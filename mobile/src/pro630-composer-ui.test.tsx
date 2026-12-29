@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   app: {} as any,
   offered: [] as string[],
-  sheetChoice: "Take Photo",
+  sheetChoice: "Take photo",
   push: vi.fn(),
   setParams: vi.fn(),
   alert: vi.fn(),
@@ -115,7 +115,7 @@ vi.mock("react-native", () => {
   };
 });
 vi.mock("@mobile/ui/primitives", () => ({
-  Button: ({ label, onPress, disabled }: any) => <button type="button" disabled={disabled} onClick={onPress}>{label}</button>,
+  Button: ({ label, onPress, disabled, accessibilityLabel }: any) => <button type="button" aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>{label}</button>,
   Card: ({ children }: any) => <div>{children}</div>,
   EmptyState: ({ title, detail }: any) => <div>{title}{detail}</div>,
   StatusDot: () => null,
@@ -267,7 +267,7 @@ beforeEach(async () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   mocks.storage.clear();
   mocks.offered = [];
-  mocks.sheetChoice = "Take Photo";
+  mocks.sheetChoice = "Take photo";
   mocks.push.mockClear();
   mocks.setParams.mockClear();
   mocks.alert.mockClear();
@@ -312,7 +312,7 @@ describe("PRO-630 Rich Composer UI", () => {
     await waitFor(() => expect(container.textContent).toContain("PR Security Audit"));
     await click("Insert snippet PR Security Audit");
 
-    await waitFor(() => expect(container.textContent).toContain("Fill Template Variables"));
+    await waitFor(() => expect(container.textContent).toContain("Fill template variables"));
     const branchInput = container.querySelector('input[aria-label="Value for branch"]') as HTMLInputElement;
     const scopeInput = container.querySelector('input[aria-label="Value for scope"]') as HTMLInputElement;
     await typeInto(branchInput, "feat/pro630");
@@ -323,13 +323,14 @@ describe("PRO-630 Rich Composer UI", () => {
     expect(composer.value).toBe("Audit feat/pro630 focusing on auth");
   });
 
-  it("opens Prompt Snippets sheet, saves a new snippet, and protects read-only org snippets", async () => {
+  it("opens Prompt snippets sheet, saves a new snippet, and protects read-only org snippets", async () => {
     mocks.app = makeBaseApp();
     await act(async () => { root.render(<SessionScreen />); });
     await waitFor(() => expect(mocks.app.api.listSnippets).toHaveBeenCalled());
 
-    await click("Prompt snippets");
-    await waitFor(() => expect(container.textContent).toContain("Prompt Snippets"));
+    mocks.sheetChoice = "Prompt snippets";
+    await click("Add attachment");
+    await waitFor(() => expect(container.textContent).toContain("Prompt snippets"));
     expect(container.textContent).toContain("Org Checklist");
     expect(container.querySelector('button[aria-label="Delete snippet Org Checklist"]')).toBeNull();
     expect(container.querySelector('button[aria-label="Delete snippet PR Security Audit"]')).not.toBeNull();
@@ -373,21 +374,41 @@ describe("PRO-630 Rich Composer UI", () => {
       );
     });
 
-    expect(container.textContent).toContain("Queued Messages");
-    await click("Send queued message #1 now");
+    expect(container.textContent).toContain("Sends after this turn");
+    await click("Send queued message #1 right away");
     expect(onSendNow).toHaveBeenCalledWith("q1");
 
-    await click("Edit queued message #2");
+    await click("Options for queued message #2");
+    await click("Edit");
     const editInput = container.querySelector('input[aria-label="Edit queued message #2"]') as HTMLInputElement;
     await typeInto(editInput, "Updated second follow-up");
     await click("Save edit");
     expect(onEdit).toHaveBeenCalledWith("q2", "Updated second follow-up");
 
-    await click("Move queued message #2 up");
+    await click("Options for queued message #2");
+    await click("Move up");
     expect(onEdit).toHaveBeenCalledWith("q2", "First follow-up");
 
-    await click("Cancel queued message #1");
+    await click("Options for queued message #1");
+    await click("Remove");
     expect(onCancel).toHaveBeenCalledWith("q1");
+
+    // The queue moves while a menu is open: the menu stays with its message, and closes once that message is gone.
+    const tray = (items: typeof held.items) => act(async () => {
+      root.render(<HeldQueueTray held={{ ...held, items }} canEdit pendingItemId={null} onEdit={onEdit} onCancel={onCancel} onSendNow={onSendNow} />);
+    });
+    onCancel.mockClear();
+    await click("Options for queued message #2");
+    await tray([held.items[1]]);
+    await click("Remove");
+    expect(onCancel.mock.calls).toEqual([["q2"]]);
+    await tray(held.items);
+    await click("Options for queued message #1");
+    await tray([held.items[1]]);
+    expect(container.querySelector('[aria-label="Remove"]')).toBeNull();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    await tray(held.items);
+    expect(container.querySelector('[aria-label="Remove"]')).toBeNull();
 
     // Viewer mode: read-only, no mutating controls
     await act(async () => {
@@ -403,8 +424,8 @@ describe("PRO-630 Rich Composer UI", () => {
       );
     });
     expect(container.textContent).toContain("View-only");
-    expect(container.querySelector('button[aria-label="Send queued message #1 now"]')).toBeNull();
-    expect(container.querySelector('button[aria-label="Cancel queued message #1"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Send queued message #1 right away"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Options for queued message #1"]')).toBeNull();
 
     // Paused queue with runtime error (e.g. 20s terminal prompt fallback) surfaces paused label and reason
     await act(async () => {
@@ -419,11 +440,11 @@ describe("PRO-630 Rich Composer UI", () => {
         />,
       );
     });
-    expect(container.textContent).toContain("· paused");
+    expect(container.textContent).toContain("Queue paused");
     expect(container.textContent).toContain("waited on a terminal prompt for 20s");
   });
 
-  it("wires Claude Fast Mode toggle and 5 Favourite Model Loadouts in SessionControls, gated on composerExtras and Driver scope", async () => {
+  it("wires Fast mode toggle and 5 Favourite Model Loadouts in SessionControls, gated on composerExtras and Driver scope", async () => {
     mocks.app = makeBaseApp();
     await act(async () => {
       root.render(
@@ -443,10 +464,10 @@ describe("PRO-630 Rich Composer UI", () => {
 
     await click("Opus");
     const dialog = container.querySelector('[role="dialog"]')!;
-    expect(dialog.textContent).toContain("Claude Fast Mode");
-    expect(dialog.textContent).toContain("FAVOURITE LOADOUTS");
+    expect(dialog.textContent).toContain("Fast mode");
+    expect(dialog.textContent).toContain("Favourite loadouts");
 
-    await click("Claude Fast Mode");
+    await click("Fast mode");
     await waitFor(() => expect(mocks.app.api.setFastMode).toHaveBeenCalledWith("s1", "t1", true));
 
     // Reopen and apply Slot #1 (claude sonnet low fast)
@@ -462,7 +483,7 @@ describe("PRO-630 Rich Composer UI", () => {
     expect(codexSlot.disabled).toBe(true);
   });
 
-  it("supports Take Photo via launchCameraAsync in composer + sheet and declares NSCameraUsageDescription in app.json", async () => {
+  it("supports Take photo via launchCameraAsync in composer + sheet and declares NSCameraUsageDescription in app.json", async () => {
     // Verify app.json covers both QR pairing and attaching photos to chats
     expect(appConfigJson.expo.ios.infoPlist.NSCameraUsageDescription).toMatch(/QR|pairing/i);
     expect(appConfigJson.expo.ios.infoPlist.NSCameraUsageDescription).toMatch(/photo/i);
@@ -478,7 +499,7 @@ describe("PRO-630 Rich Composer UI", () => {
     await waitFor(() => expect(mocks.app.api.deviceScope).toHaveBeenCalled());
 
     await click("Add attachment");
-    expect(mocks.offered).toContain("Take Photo");
+    expect(mocks.offered).toContain("Take photo");
     await waitFor(() => expect(ImagePicker.launchCameraAsync).toHaveBeenCalled());
 
     await click("Send");

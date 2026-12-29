@@ -88,7 +88,7 @@ it("keeps cloud send errors visible across live progress and does not supersede 
   const cloud = { kind: "cloud", key: "cloud:org-1:ws-1:sess-1", logSessionId: "sess-1" };
   const cloudKey = composerSendScope(cloud, "tab-1");
   const cloudOp = beginComposerSend(cloudKey, null, 10)!;
-  const cloudErr = new Error("Connect to this workspace once");
+  const cloudErr = new Error("Connect to this VM once");
   finishComposerSend(cloudKey, cloudOp, cloudErr);
   const view = renderHook(() => useComposerSend(cloudKey));
   expect(view.result.current.error).toBe(cloudErr);

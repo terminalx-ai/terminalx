@@ -12,7 +12,7 @@ import { LocalShareButton } from "./ShareSessionDialog";
 import { useLocalShare } from "@/lib/localSharing";
 import { PanelPresence } from "@/components/layout/PanelPresence";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowsExpand, BookOpen, CalendarClock, Check, ChevronDown, ChevronRight, CircleAlert, CircleDot, Cloud, Columns2, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRightFilled, Plus, Server, SessionContinue, SquareTerminal, Terminal, ArrowLeft } from "@/icons";
+import { ArrowsExpand, BookOpen, CalendarClock, Check, ChevronDown, ChevronRight, CircleAlert, CircleDot, Cloud, FolderOpen, GitBranch, Globe, Laptop, LogoGitlab, MessageSquare, PanelLeft, PanelRightFilled, Plus, Server, SessionContinue, SquareTerminal, Terminal, ArrowLeft } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { describeGithubIdentity, refreshGithubIdentity, useGithubIdentity } from "@/lib/githubIdentity";
 import type { GithubIdentity } from "@/lib/api";
@@ -36,9 +36,9 @@ import type { SessionEntry } from "@/types/session";
 import { followedLayout, layoutOf, tabKey, useTabState, workspaceKey } from "@/lib/tabLayouts";
 import { TabView } from "./TabView";
 import { useRemoteTabRow } from "@/lib/remoteTabRow";
-import { LazyTabBody, SplitPaneMenuButton, WorkspacePanes, useWorkspacePaneLayout } from "./WorkspacePanes";
+import { LazyTabBody, SplitPaneMenuButton, SplitPaneMenuItems, WorkspacePanes, useWorkspacePaneLayout, type SplitPaneStart } from "./WorkspacePanes";
 import { ChatTabMenu } from "./ChatTabMenu";
-import { openWorkspaceSplitPane, useWorkspaceSplitTree } from "@/lib/workspaceSplitTree";
+import { useWorkspaceSplitTree } from "@/lib/workspaceSplitTree";
 import { findPaneLeaf } from "@/lib/paneTree";
 import { EmptySession } from "./EmptySession";
 import { TabAccountLabel, TabActions } from "./TabStrip";
@@ -441,6 +441,12 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         : undefined,
     [cloud.manage, chatTabId, session.id],
   );
+  // Review notes go straight to the session's agent there, as one message. Read-only and away, they wait in Changes.
+  const sendNotes = useMemo(() => {
+    const tab = session.tabs.find((item) => item.id === chatTabId);
+    if (!cloud.manage || !cloud.connected || !tab || tab.front === "terminal" || cloud.backend.readOnlyReason || cloud.backend.sendHeldReason) return undefined;
+    return (prompt: string) => cloud.backend.send(tab.id, prompt, []);
+  }, [cloud.manage, cloud.connected, cloud.backend, chatTabId, session.tabs]);
   const [offlineDesktop, setOfflineDesktop] = useState(
     () => !cloud.fileSource && !!cloudDesktop && (peekPanelTab() === "computer" || rememberedPanelTab(session.id) === "computer"),
   );
@@ -481,14 +487,14 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
                 : cloud.connected && cloud.checkout === "gone"
                 ? "This session’s worktree is no longer in the workspace."
                 : cloud.locked === "deleted"
-                ? "This workspace was deleted. Its changes, files and Git went with it, and any previews that were open ended."
+                ? "This VM was deleted. Its changes, files and Git went with it, and any previews that were open ended."
                 : cloud.locked
-                  ? "Changes, Files and Git are only shown to people this workspace is shared with."
+                  ? "Changes, Files and Git are only shown to people this VM is shared with."
                   : cloud.comingUp
-                    ? "The workspace is starting. Changes, Files and Git appear once it runs."
+                    ? "The VM is starting. Changes, Files and Git appear once it runs."
                   : cloud.asleep
-                    ? "The workspace is stopped. Changes, Files and Git appear once it runs again; sending a message wakes it."
-                    : "Changes, Files and Git appear once the workspace is connected."}
+                    ? "The VM is stopped. Changes, Files and Git appear once it runs again; sending a message wakes it."
+                    : "Changes, Files and Git appear once the VM is connected."}
             </span>
           )}
         </div>
@@ -521,6 +527,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         sessionId={session.id}
         mentionTabId={chatTabId}
         onSendCommentsToChat={sendToCloudChat}
+        onSendNotes={sendNotes}
         onSendImageAnnotationsToChat={sendToCloudChat}
         statusKey={session.tabs.map((item) => item.status).join(",")}
         rootName={cloud.workspaceName}
@@ -532,7 +539,7 @@ function CloudPanelHost({ session, cloud, tab, checkFix, cloudDesktop }: { sessi
         repositories={cloud.repositories && cloud.repositories.length > 1 ? { list: cloud.repositories.map((repo) => repo.repo), selected: cloud.repository, onSelect: cloud.selectRepository } : undefined}
         repositoriesError={!cloud.gitSource ? cloud.repositoriesError : null}
         onRetryRepositories={cloud.retryRepositories}
-        readOnlyReason={cloud.checkout === "unnamed" ? "This is the workspace’s own folder, not this session’s worktree, so it is view only here." : cloud.manage ? null : (cloud.backend.readOnlyReason ?? "View only: commits, pushes and file edits need manage access to this workspace.")}
+        readOnlyReason={cloud.checkout === "unnamed" ? "This is the workspace’s own folder, not this session’s worktree, so it is view only here." : cloud.manage ? null : (cloud.backend.readOnlyReason ?? "View only: commits, pushes and file edits need manage access to this VM.")}
         ports={ports ? () => ports(true) : undefined}
         portsCount={portsCount}
         computer={!!cloudDesktop}
@@ -726,7 +733,7 @@ function CloudSessionEmpty({
           ) : (
             <>
               <span>No chats in this session</span>
-              <span className="text-xs text-faint">Start a new chat, or open a terminal on {machine.name} from the side panel.</span>
+              <span className="text-xs text-faint">Start a new chat, or open a terminal on {machine.name} from the right panel.</span>
               {cloud.canAddTabs && cloud.manage && (
                 <Button size="xs" variant="default" className="mt-2" disabled={startingTab} onClick={startNewChat} data-testid="machine-session-new-chat">
                   {startingTab ? "Starting chat…" : "New chat"}
@@ -736,13 +743,13 @@ function CloudSessionEmpty({
           )
         ) : cloud.comingUp ? (
           <>
-            <CloudResumeStatus stacked orgId={cloud.orgId} workspaceId={cloud.workspaceId} title="Starting workspace…" askedAt={start.startedAt} />
+            <CloudResumeStatus stacked orgId={cloud.orgId} workspaceId={cloud.workspaceId} title="Waking VM…" askedAt={start.startedAt} />
             {wayOn}
             <CloudLastSaved cloud={cloud} />
           </>
         ) : cloud.asleep ? (
           <>
-            <span>Workspace stopped</span>
+            <span>VM stopped</span>
             <span className="text-xs text-faint">
               {cloud.backend.readOnlyReason ? "Its saved conversations appear here; nothing runs while it is stopped." : "Its saved conversations appear here; nothing runs until you start it or send a message."}
             </span>
@@ -759,7 +766,7 @@ function CloudSessionEmpty({
           <>
             <span>No chats in this session</span>
             <span className="text-xs text-faint">
-              {cloud.manage ? "Start a new chat or open a terminal in the side panel." : "Only this workspace's creator or an organization owner or admin can start a chat or open a terminal."}
+              {cloud.manage ? "Start a new chat or open a terminal in the right panel." : "Only this VM's creator or an organization owner or admin can start a chat or open a terminal."}
             </span>
             {cloud.canAddTabs && cloud.manage && (
               <Button size="xs" variant="default" className="mt-2" disabled={startingTab} onClick={startNewChat} data-testid="cloud-session-new-chat">
@@ -805,7 +812,7 @@ function CloudLocation({
     ? { orgId: cloud.orgId, workspaceId: cloud.workspaceId, sessionId, title: cloud.session.title }
     : undefined;
   const [error, run] = useLifecycleRun();
-  const title = `Runs in the cloud workspace ${cloud.workspaceName} (${location.provider}, ${location.org}), not on this computer.`;
+  const title = `Runs in the cloud VM ${cloud.workspaceName} (${location.provider}, ${location.org}), not on this computer.`;
   const chipClass = cn("ml-1 flex max-w-[30%] items-center overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline", HEADER_CHIP_YIELDS, yields && HEADER_TIGHT);
   const chip = (
     <>
@@ -831,13 +838,13 @@ function CloudLocation({
               className={cn(chipClass, "outline-none transition-colors hover:bg-veil-strong hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40")}
               data-testid="session-location"
               title={title}
-              aria-label={`Cloud workspace ${cloud.workspaceName}: actions`}
+              aria-label={`Cloud VM ${cloud.workspaceName}: actions`}
             >
               {chip}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-[17rem]">
-            <DropdownMenuLabel className="truncate">Workspace · {cloud.workspaceName}</DropdownMenuLabel>
+            <DropdownMenuLabel className="truncate">VM · {cloud.workspaceName}</DropdownMenuLabel>
             {item && <WorkspaceActionItems item={item} detailsAllowed={!cloud.locked} onLifecycle={setRequest} run={run} archived={item.workspace.state === "archived"} />}
             {/* For anyone who can read the workspace's files; a locked session has none to copy. */}
             {item && mirrorOffered && (
@@ -881,7 +888,7 @@ function CloudLocation({
       {!cloud.locked && (
         <span
           className={cn(
-            "ml-1 flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs hairline",
+            "ml-1 flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-2xs hairline",
             connection.tone === "live" ? "text-foreground" : "text-muted-foreground",
           )}
           data-testid="session-connection"
@@ -1092,16 +1099,18 @@ export const SessionView = memo(function SessionView({
   const canTransfer = cloud && !machine && !compact && !start && !cloud.locked && cloud.connected && cloud.manage
     && privacy.ready && !privacy.enabled && phase2Ready(desktopAccount, cloud.orgId, "workspaceTransferToLocal")
     && cloud.client?.hasCapability("workspace-transfer/3");
-  // PRO-404: a machine session's branch, diff size and next Git step, read and run on the machine (21.08). Nothing is read for any other session.
+  // PRO-404: a machine session's branch, diff size and next Git step, read and run on the machine (21.08).
+  // A cloud workspace's is read the same way, but only while its panel is open: that is where its step is said.
+  const cloudBranch = !!cloud && !machine && !cloud.locked && prefs.panelOpen;
   const machineBranch = useMachineBranch({
     session,
-    machineName: machine?.name ?? "",
+    machineName: machine?.name ?? cloud?.workspaceName ?? "",
     backend,
-    gitSource: !cloud?.locked ? machine?.branchGit?.source : undefined,
-    fileSource: machine ? cloud?.fileSource : undefined,
-    remote: machine?.branchGit?.remote ?? null,
+    gitSource: cloudBranch ? cloud.gitSource : !cloud?.locked ? machine?.branchGit?.source : undefined,
+    fileSource: machine || cloudBranch ? cloud?.fileSource : undefined,
+    remote: (cloudBranch ? cloud.repositories?.find((repo) => repo.repo === cloud.repository)?.remote : machine?.branchGit?.remote) ?? null,
     baseRef: machine?.branchGit?.baseRef ?? null,
-    connected: !!machine && !!cloud?.connected,
+    connected: (!!machine || cloudBranch) && !!cloud?.connected,
     tabId: activeTab?.id,
   });
   // The side panel follows the agent tab while a review, terminal or page is on screen (PRO-392): swapping it for a
@@ -1180,6 +1189,18 @@ export const SessionView = memo(function SessionView({
   const tabsInPanes = (!cloud && !compact) || remotePanes;
   const paneLayout = useWorkspacePaneLayout(session, selected, stripRow, remoteTabRow);
   const activeSplitTree = useWorkspaceSplitTree(paneLayout.row.workspace);
+  // What a split starts from: the open tab, in the first pane. The calm header offers it under ⋮, the full one by its own button.
+  const splitFrom: SplitPaneStart | null = tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null)
+    ? {
+        workspace: paneLayout.row.workspace,
+        remote: !!cloud,
+        ...(selected?.kind === "terminal"
+          ? { initialKind: "terminal", initialPayload: { terminalId: selected.id } }
+          : selected?.kind === "browser"
+            ? { initialKind: "preview", initialTitle: "Preview", initialPayload: { pageId: selected.id } }
+            : { initialKind: "chat", initialTitle: activeTab?.title?.trim() || undefined, initialPayload: selected?.kind === "agent" ? { tabId: selected.id } : undefined }),
+      }
+    : null;
   // In a split, the tab keys act on the chat in use, which can be another than the session's selected one.
   const splitLeaf = activeSplitTree ? findPaneLeaf(activeSplitTree.root, activeSplitTree.focusedPaneId) : null;
   const splitChat = splitLeaf?.kind === "chat" && typeof splitLeaf.payload?.tabId === "string" && agentIds.includes(splitLeaf.payload.tabId) ? splitLeaf.payload.tabId : null;
@@ -1580,7 +1601,7 @@ export const SessionView = memo(function SessionView({
           )}
 
           {/* At the right edge whatever the width. */}
-          {/* Calm header keeps only subtle session actions, Session Overview, and right-panel toggle; legacy action pills remain opt-in. */}
+          {/* The calm header has fixed places: ··· for everything about the session, the next step when there is one, Open in, then the terminal and the panel. What was an icon here and a row in ··· is only the row. */}
           <div
             data-testid="session-header-actions"
             className={cn(
@@ -1603,37 +1624,9 @@ export const SessionView = memo(function SessionView({
                 activeTabId={activeTab?.id ?? null}
                 terminalView={menuTerminalView}
                 onContinue={continueTab}
+                splitItems={splitFrom && <SplitPaneMenuItems {...splitFrom} />}
                 overflowItems={
                   <>
-                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
-                      <DropdownMenuItem
-                        data-testid="session-menu-split-pane"
-                        onSelect={() =>
-                          openWorkspaceSplitPane(paneLayout.row.workspace, {
-                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
-                            initialTitle:
-                              selected?.kind === "agent"
-                                ? (activeTab?.title?.trim() || undefined)
-                                : selected?.kind === "browser"
-                                  ? "Preview"
-                                  : undefined,
-                            initialPayload:
-                              selected?.kind === "terminal"
-                                ? { terminalId: selected.id }
-                                : selected?.kind === "agent"
-                                  ? { tabId: selected.id }
-                                  : selected?.kind === "browser"
-                                    ? { pageId: selected.id }
-                                    : undefined,
-                            direction: "horizontal",
-                            newKind: "terminal",
-                            newTitle: "Terminal",
-                          })
-                        }
-                      >
-                        <Columns2 /> Split pane right
-                      </DropdownMenuItem>
-                    )}
                     {!quick && !compact && (session.projectPath || session.cwd) && (
                       <DropdownMenuItem data-testid="session-menu-shared-memory" onSelect={() => setSharedMemoryOpen(true)}>
                         <BookOpen /> Project shared memory
@@ -1664,37 +1657,9 @@ export const SessionView = memo(function SessionView({
                 activeTabId={activeTab?.id ?? null}
                 terminalView={menuTerminalView}
                 onContinue={continueTab}
+                splitItems={splitFrom && <SplitPaneMenuItems {...splitFrom} />}
                 overflowItems={
                   <>
-                    {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
-                      <DropdownMenuItem
-                        data-testid="session-menu-split-pane"
-                        onSelect={() =>
-                          openWorkspaceSplitPane(paneLayout.row.workspace, {
-                            initialKind: selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat",
-                            initialTitle:
-                              selected?.kind === "agent"
-                                ? (activeTab?.title?.trim() || undefined)
-                                : selected?.kind === "browser"
-                                  ? "Preview"
-                                  : undefined,
-                            initialPayload:
-                              selected?.kind === "terminal"
-                                ? { terminalId: selected.id }
-                                : selected?.kind === "agent"
-                                  ? { tabId: selected.id }
-                                  : selected?.kind === "browser"
-                                    ? { pageId: selected.id }
-                                    : undefined,
-                            direction: "horizontal",
-                            newKind: "terminal",
-                            newTitle: "Terminal",
-                          })
-                        }
-                      >
-                        <Columns2 /> Split pane right
-                      </DropdownMenuItem>
-                    )}
                     <DropdownMenuItem
                       data-testid="session-menu-zen-mode"
                       onSelect={() => setPrefs({ zenMode: !prefs.zenMode })}
@@ -1705,7 +1670,7 @@ export const SessionView = memo(function SessionView({
                 }
               />
             )}
-            {((calmLocalHeader && !session.worktreeRemoved) || (calmHeader && cloud && !start && !cloud.locked && !session.worktreeRemoved)) && <span aria-hidden data-testid="session-header-actions-divider" className="mx-1 h-4 w-px shrink-0 bg-hairline" />}
+            {((calmLocalHeader && !session.worktreeRemoved) || (calmHeader && cloud && !start && !cloud.locked && !session.worktreeRemoved)) && <span aria-hidden data-testid="session-header-actions-divider" className={cn("mx-1 h-4 w-px shrink-0 bg-hairline", calmLocalHeader && prefs.panelOpen && HEADER_NARROWEST_YIELDS)} />}
             {/* PRO-355: ports forwarded to this Mac (subtle icon chip that also drives live auto-forward detection and toasts). */}
             {cloud && cloud.ports.offered && !cloud.locked && !compact && (
               <PortForwardChip
@@ -1720,9 +1685,9 @@ export const SessionView = memo(function SessionView({
               />
             )}
             {/* A lead's run in a word (18.01, 18.03): it needs you, or how many workers run. Opens the Run view. */}
-            {runOffered && <RunPill run={run} onOpen={() => showRunView(session.id, true)} />}
+            {runOffered && !runShown && <RunPill run={run} onOpen={() => showRunView(session.id, true)} />}
             {/* The keys that open the Run view (Go → Run View), while this session leads a run (18.01). */}
-            {runOffered && run && <RunViewHint className="@max-[560px]/session-header:hidden" />}
+            {runOffered && run && !runShown && <RunViewHint className="@max-[560px]/session-header:hidden" />}
             {/* Subtle compact OS sandbox pill: rendered ONLY when a non-unrestricted profile is active with enforcement != off. */}
             {sandboxPill && (
               <WithTooltip label={sandboxPill.tooltip}>
@@ -1733,7 +1698,7 @@ export const SessionView = memo(function SessionView({
                   aria-label={sandboxPill.ariaLabel}
                   onClick={() => openSettingRow("securitySandbox.profile")}
                   className={cn(
-                    "mr-1 inline-flex h-6 max-w-52 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-2xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "mr-1 inline-flex h-6 max-w-52 shrink-0 items-center gap-1.5 rounded-[8px] border px-2.5 text-2xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                     sandboxPill.dotTone === "error"
                       ? "border-pill-error-border bg-pill-error-bg text-pill-error-fg hover:bg-pill-error-bg/80"
                       : "border-hairline-strong bg-card text-secondary-foreground hover:bg-selected hover:text-foreground",
@@ -1784,7 +1749,7 @@ export const SessionView = memo(function SessionView({
               <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant={calmHeader ? "icon" : "header"} enableMenuShortcut={!runOffered} className={calmHeader ? cn(HEADER_ICON_BUTTON, HEADER_OPEN_IN_YIELDS) : "@max-[600px]/session-header:hidden"} />
             )}
             {/* Context handoff: carry the open tab's context into a new session, agent, or workspace. */}
-            {continueTab && !start && (
+            {!calmHeader && continueTab && !start && (
               <WithTooltip label={continueLabel}>
                 <Button
                   variant="ghost"
@@ -1802,9 +1767,9 @@ export const SessionView = memo(function SessionView({
             {local && !cloud && !compact && offersRunMenu(session, project) && <RunMenu key={`run-menu:${session.id}`} session={session} project={project} />}
             {/* A machine session's are the machine's, run there (PRO-403), tucked behind legacy header mode. */}
             {!calmHeader && machine && cloud && !compact && <MachineRunMenu key={`run-menu:${session.id}`} cloud={cloud} />}
-            {/* The Git keys and palette rows live here; the calm header mounts them without the pill. */}
-            {local && !quick && isGit && !session.worktreeRemoved && <BranchGitButton key={`branch-git:${session.id}`} session={session} tabId={activeTab?.id} keysOnly={calmLocalHeader} />}
-            {local && !quick && !compact && (session.projectPath || session.cwd) && (
+            {/* The next step of this branch, named: Commit and push, Create PR, Fix 2 failing checks, Merge. The calm header draws it only while there is one to take. */}
+            {local && !quick && isGit && !session.worktreeRemoved && <BranchGitButton key={`branch-git:${session.id}`} session={session} tabId={activeTab?.id} nextStep={calmLocalHeader} />}
+            {!calmHeader && local && !quick && !compact && (session.projectPath || session.cwd) && (
               <WithTooltip label="Project shared memory">
                 <Button
                   variant="ghost"
@@ -1818,7 +1783,7 @@ export const SessionView = memo(function SessionView({
                 </Button>
               </WithTooltip>
             )}
-            {!calmHeader && machine && !compact && <MachineBranchButton key={`machine-branch:${session.id}`} branch={machineBranch} workspace={cloud?.removableWorkspace} />}
+            {(machine || cloudBranch) && !compact && <MachineBranchButton key={`machine-branch:${session.id}`} branch={machineBranch} workspace={machine ? cloud?.removableWorkspace : undefined} keysOnly={calmHeader || !machine} />}
             {/* Local Share button stays in SessionMenu in the calm header until a share is active or guests wait. */}
             {local && !compact && (!calmHeader || localShare.active || localShare.people.length > 0) && <LocalShareButton sessionId={session.id} />}
             {/* A cloud workspace session's Run, Git and Share (#1289), tucked behind showLegacyHeaderActions (accessible via location chip & Session Overview). */}
@@ -1855,28 +1820,10 @@ export const SessionView = memo(function SessionView({
                 </Button>
               </WithTooltip>
             )}
-            {tabsInPanes && !start && !compact && (!paneLayout.showStrip || activeSplitTree !== null) && (
+            {!calmHeader && splitFrom && (
               <SplitPaneMenuButton
-                workspace={paneLayout.row.workspace}
-                remote={!!cloud}
-                initialKind={selected?.kind === "terminal" ? "terminal" : selected?.kind === "browser" ? "preview" : "chat"}
-                initialTitle={
-                  selected?.kind === "agent"
-                    ? (activeTab?.title?.trim() || undefined)
-                    : selected?.kind === "browser"
-                      ? "Preview"
-                      : undefined
-                }
-                initialPayload={
-                  selected?.kind === "terminal"
-                    ? { terminalId: selected.id }
-                    : selected?.kind === "agent"
-                      ? { tabId: selected.id }
-                      : selected?.kind === "browser"
-                        ? { pageId: selected.id }
-                        : undefined
-                }
-                className={cn(calmHeader ? cn(HEADER_ICON_BUTTON, "px-0") : "size-7 px-0", (cloud || calmHeader) && HEADER_SPLIT_YIELDS)}
+                {...splitFrom}
+                className={cn("size-7 px-0", cloud && HEADER_SPLIT_YIELDS)}
               />
             )}
             {/* The bottom terminal, opened and closed from the header (and by its shortcut). */}
@@ -1891,7 +1838,7 @@ export const SessionView = memo(function SessionView({
                 onToggle={() => setPrefs({ terminalDrawerOpen: !prefs.terminalDrawerOpen })}
               />
             )}
-            {!compact && (
+            {!compact && (!calmHeader || prefs.zenMode) && (
               <WithTooltip label="Zen mode" shortcut="app.zenMode">
                 <Button
                   variant="ghost"
@@ -1907,7 +1854,7 @@ export const SessionView = memo(function SessionView({
             )}
             {chrome?.trailing}
             {/* Immediately left of the rightmost panel toggle so the Overview popover hugs the right edge rather than covering chat text. */}
-            {!compact && (
+            {!compact && !calmHeader && (
               <SessionOverviewMenu
                 session={session}
                 activeTabId={panelTab?.id ?? activeTab?.id ?? session.activeTab ?? session.tabs[0]?.id ?? null}
@@ -1940,7 +1887,7 @@ export const SessionView = memo(function SessionView({
         {/* Only a session that leads a run, or has its Run view open, has the two views: one with no run looks like any other (#1404). */}
         {runOffered && (!!run || runShown) && <RunStrip runShown={runShown} waiting={run?.state === "awaitingApproval"} paused={run?.state === "needsYou"} onChange={(shown) => showRunView(session.id, shown)} />}
         {runShown && (
-          <Suspense fallback={<div className="flex min-h-0 flex-1 items-center justify-center text-xs text-faint">Loading run view…</div>}>
+          <Suspense fallback={<div className="tx-late flex min-h-0 flex-1 items-center justify-center text-xs text-faint">Loading run view…</div>}>
             <RunView session={session} pieceColumn={pieceColumn} onShowChat={() => showRunView(session.id, false)} />
           </Suspense>
         )}
@@ -2140,7 +2087,7 @@ export const SessionView = memo(function SessionView({
         <CloudPanelPlaceholder testId="cloud-start-panel">
           <div className="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
             <p className="text-sm">Nothing to show yet</p>
-            <p className="text-xs text-muted-foreground">Changes, checks and files appear once the workspace is connected.</p>
+            <p className="text-xs text-muted-foreground">Changes, checks and files appear once the VM is connected.</p>
           </div>
         </CloudPanelPlaceholder>
       ) : <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} cloudDesktop={renderSideBySideDesktop} />)}

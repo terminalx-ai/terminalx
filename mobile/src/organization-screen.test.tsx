@@ -180,11 +180,11 @@ it("shows what compute and which agent logins the organization has, and opens ea
   mocks.catalog.api.credentials.mockResolvedValue([login("codex"), login("claude"), login("cursor", "revoked"), login("github")]);
   await show(<OrganizationScreen />);
   expect(mocks.catalog.api.providers).toHaveBeenCalledExactlyOnceWith("org-team");
-  expect(container.textContent).toContain("Cloud workspaces");
+  expect(container.textContent).toContain("Cloud VMs");
   // Compute TerminalX holds the key for is not something this organization connected.
   expect(row("Compute")!.getAttribute("aria-label")).toBe("Compute, Boat · connected");
   expect(row("Agent logins")!.getAttribute("aria-label")).toBe("Agent logins, Codex, Claude Code · connected");
-  expect(container.textContent).toContain("Owners and admins manage these. Members use them when they launch a workspace.");
+  expect(container.textContent).toContain("Owners and admins manage these. Members use them when they launch a VM.");
   await act(async () => row("Compute")!.click());
   expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/compute", params: { orgId: "org-team" } });
   await act(async () => row("Agent logins")!.click());

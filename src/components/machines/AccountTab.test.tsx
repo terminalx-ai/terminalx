@@ -126,7 +126,7 @@ describe("Add a machine → On your account (screen 21.03)", () => {
     await within(dialog).findByText("Waiting for approval on Mac mini…");
     expect(mocks.invoke).toHaveBeenCalledWith("machines_inspect_code", { code: CODE });
     expect(within(dialog).getByTestId("machine-fingerprint").textContent).toContain("CEF4·2468");
-    expect(within(dialog).getByText("Mac mini shows the same one")).toBeTruthy();
+    expect(within(dialog).getByText("Does Mac mini show these same characters?")).toBeTruthy();
     expect(mocks.invoke).not.toHaveBeenCalledWith("machines_account_finish", expect.anything());
     await act(async () => pairAnswer.resolve({ paired: true, machine: pairedMachine() }));
     expect(await within(dialog).findByText("Paired with Mac mini")).toBeTruthy();

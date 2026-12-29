@@ -322,7 +322,7 @@ try {
       },
       assertFn: async (page) => {
         const trigger = page.locator('[data-testid="swarm-config-trigger"]');
-        check((await trigger.count()) === 0, "expected swarm-config-trigger to remain removed even while Swarm mode is active (#1965)");
+        check((await trigger.count()) === 0, "expected swarm-config-trigger to remain removed even while Team mode is active (#1965)");
         const sent = await page.locator('[data-testid="proof-sent-log"]').textContent();
         check(sent?.includes("@coordinator"), "expected plain-text Task 2 to launch as Swarm coordinator prompt");
         const createdCount = await page.evaluate(() => window.__swarmCreatedCalls?.length ?? 0);
@@ -331,7 +331,7 @@ try {
         await menuBtn.click();
         const swarmOpt = page.locator('[data-testid="composer-option-swarm"]');
         await swarmOpt.waitFor({ timeout: 5_000 });
-        check((await swarmOpt.getAttribute("aria-checked")) === "true", "expected sticky Swarm mode active in + menu");
+        check((await swarmOpt.getAttribute("aria-checked")) === "true", "expected sticky Team mode active in + menu");
         await page.keyboard.press("Escape");
         await page.locator('[data-testid="composer-option-swarm"]').waitFor({ state: "detached", timeout: 5_000 }).catch(() => {});
         const noHOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
@@ -367,9 +367,9 @@ try {
       assertFn: async (page) => {
         const swarmGroup = page.locator('[role="group"][aria-label="Swarm"]');
         const text = await swarmGroup.textContent();
-        check(text?.includes("Default Swarm mode for new sessions"), "expected Swarm default toggle setting");
+        check(text?.includes("Start new sessions as a team"), "expected Swarm default toggle setting");
         check(text?.includes("Default worker count"), "expected Swarm default worker count setting");
-        const workspaceVal = await swarmGroup.locator('select[aria-label="Default worker workspace"]').inputValue();
+        const workspaceVal = await swarmGroup.locator('select[aria-label="Where agents change files"]').inputValue();
         check(workspaceVal === "inherit", `expected workspace default 'inherit', got '${workspaceVal}'`);
       },
     },

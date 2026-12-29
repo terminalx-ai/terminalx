@@ -175,14 +175,14 @@ export function CloudAgentTerminal({
   let status: { text: string; action?: { label: string; start: boolean } } | null = null;
   if (!client) {
     // Also from the key that asked for it, before the header has heard.
-    if (target.comingUp || (target.asleep && waking && !blocked)) status = { text: "The workspace is starting. The agent's terminal appears once it runs." };
+    if (target.comingUp || (target.asleep && waking && !blocked)) status = { text: "The VM is starting. The agent's terminal appears once it runs." };
     else if (target.asleep) {
       status = {
         text: blocked
-          ? "Stopped: nothing runs while the workspace is stopped."
-          : "Stopped: the workspace is asleep. Typing here wakes it, as sending a message does.",
+          ? "Stopped: nothing runs while the VM is stopped."
+          : "Stopped: the VM is asleep. Typing here wakes it, as sending a message does.",
       };
-    } else status = { text: "Connecting to the workspace…" };
+    } else status = { text: "Connecting to the VM…" };
   } else if (terminal?.gone === "closed") status = { text: "This terminal closed with its tab." };
   else if (blocked) status = { text: `Read-only. ${controller}${blocked}` };
   else if (!live && attaching && !error) {
@@ -214,7 +214,7 @@ export function CloudAgentTerminal({
         </div>
       )}
       {failure && client && (
-        <p className="shrink-0 border-b border-destructive/20 bg-destructive/8 px-3 py-1 text-xs text-destructive" data-testid="cloud-agent-terminal-notice" role="alert">
+        <p className="shrink-0 border-b border-destructive/20 px-3 py-1 text-xs text-destructive" data-testid="cloud-agent-terminal-notice" role="alert">
           {error ? `That did not work: ${inputErrorText(error, true, machine?.name)}` : `Input was not delivered: ${inputErrorText(failure, true, machine?.name)}`}
         </p>
       )}

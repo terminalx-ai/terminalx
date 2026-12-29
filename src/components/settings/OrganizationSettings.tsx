@@ -34,18 +34,21 @@ import { phase2Ready } from "@/lib/phase2Readiness";
 /** "an owner", for "You are an owner of Acme" and the pages' subtitle. */
 export const ORGANIZATION_ROLE: Record<string, string> = { owner: "an owner", admin: "an administrator", member: "a member" };
 
-/** An organization's pages, nested under it in the Settings menu as a project's are (PRO-464, design 11.16). */
+/**
+ * An organization's pages, in the order a project's are in: what it is, its code, what its workspaces run in and with,
+ * and last what to look at when something is wrong. Nested under it in the Settings menu as a project's are (PRO-464, design 11.16).
+ */
 export type OrganizationPage = "general" | "members" | "cloudCompute" | "billing" | "agentLogins" | "modelAccess" | "github" | "workspace" | "environment" | "diagnostics";
 export const ORGANIZATION_PAGES: readonly { page: OrganizationPage; label: string; icon: LucideIcon }[] = [
   { page: "general", label: "General", icon: Settings2 },
   { page: "members", label: "Members", icon: Users },
-  { page: "cloudCompute", label: "Cloud compute", icon: Cpu },
   { page: "billing", label: "Billing", icon: CreditCard },
+  { page: "github", label: "GitHub", icon: Github },
+  { page: "environment", label: "Environment", icon: Variable },
+  { page: "workspace", label: "VMs", icon: SlidersHorizontal },
+  { page: "cloudCompute", label: "Compute", icon: Cpu },
   { page: "agentLogins", label: "Agent logins", icon: KeyRound },
   { page: "modelAccess", label: "Model access", icon: Waypoints },
-  { page: "github", label: "GitHub", icon: Github },
-  { page: "workspace", label: "Workspace settings", icon: SlidersHorizontal },
-  { page: "environment", label: "Environment", icon: Variable },
   { page: "diagnostics", label: "Diagnostics", icon: Stethoscope },
 ];
 
@@ -131,48 +134,44 @@ export function OrganizationSettings({ organization, page = "general", onDeleted
   const content = (() => {
     switch (shown) {
       case "members":
-        return <RegisteredSetting setting="organizations.members" instance={organization.id}><div className="contents"><OrganizationMembers accountEmail={accountEmail} contextRevision={contextRevision} organizationId={organization.id} plan={organization.plan} /></div></RegisteredSetting>;
+        return <RegisteredSetting setting="organizations.members" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationMembers accountEmail={accountEmail} contextRevision={contextRevision} organizationId={organization.id} plan={organization.plan} /></div></RegisteredSetting>;
       case "cloudCompute":
         return <OrganizationCloudCompute key={organization.id} organizationName={name} panels={{
-          providers: <RegisteredSetting setting="organizations.providers" instance={organization.id}><div className="contents">
-            <ProviderControls contextRevision={contextRevision} />
-            <GrokBuildProviderCard organizationId={organization.id} enabled={status.grokBuildCloudAgents === true} />
-          </div></RegisteredSetting>,
-          limits: <RegisteredSetting setting="organizations.compute" instance={organization.id}><div className="contents"><OrganizationCompute contextRevision={contextRevision} organizationId={organization.id} /></div></RegisteredSetting>,
+          providers: <RegisteredSetting setting="organizations.providers" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><ProviderControls contextRevision={contextRevision} /><GrokBuildProviderCard organizationId={organization.id} enabled={status.grokBuildCloudAgents === true} /></div></RegisteredSetting>,
+          limits: <RegisteredSetting setting="organizations.compute" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationCompute contextRevision={contextRevision} organizationId={organization.id} /></div></RegisteredSetting>,
         }} />;
       case "billing":
-        return <RegisteredSetting setting="organizations.billing" instance={organization.id}><div className="contents"><OrganizationBilling key={organization.id} organization={organization} contextRevision={contextRevision} /></div></RegisteredSetting>;
+        return <RegisteredSetting setting="organizations.billing" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationBilling key={organization.id} organization={organization} contextRevision={contextRevision} /></div></RegisteredSetting>;
       case "agentLogins":
         return <>
-          <RegisteredSetting setting="organizations.agentLogins" instance={organization.id}><div className="contents"><OrganizationAgentLogins key={organization.id} contextRevision={contextRevision} organizationId={organization.id} organizationName={name} /></div></RegisteredSetting>
-          <RegisteredSetting setting="organizations.organizationRoutes" instance={organization.id}><div className="contents"><OrganizationRoutes key={`organization-routes-${organization.id}`} contextRevision={contextRevision} organizationId={organization.id} organizationName={name}
+          <RegisteredSetting setting="organizations.agentLogins" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationAgentLogins key={organization.id} contextRevision={contextRevision} organizationId={organization.id} organizationName={name} /></div></RegisteredSetting>
+          <RegisteredSetting setting="organizations.organizationRoutes" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationRoutes key={`organization-routes-${organization.id}`} contextRevision={contextRevision} organizationId={organization.id} organizationName={name}
             renderAdd={({ routes, onAdded }) => <AddOrganizationRoute contextRevision={contextRevision} organizationId={organization.id} organizationName={name} routes={routes} onAdded={onAdded} />} /></div></RegisteredSetting>
         </>;
       case "modelAccess":
-        return <RegisteredSetting setting="organizations.agentRoutes" instance={organization.id}><div className="contents"><OrganizationAgentRoutes key={`routes-${organization.id}`} contextRevision={contextRevision} organizationId={organization.id} organizationName={name} /></div></RegisteredSetting>;
+        return <RegisteredSetting setting="organizations.agentRoutes" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationAgentRoutes key={`routes-${organization.id}`} contextRevision={contextRevision} organizationId={organization.id} organizationName={name} /></div></RegisteredSetting>;
       case "github":
-        return <RegisteredSetting setting="organizations.github" instance={organization.id}><div className="contents"><OrganizationGithubApp contextRevision={contextRevision} /></div></RegisteredSetting>;
+        return <RegisteredSetting setting="organizations.github" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationGithubApp contextRevision={contextRevision} /></div></RegisteredSetting>;
       case "workspace":
-        return <RegisteredSetting setting="organizations.workspace" instance={organization.id}><div className="contents"><OrganizationWorkspaceConfig contextRevision={contextRevision} /></div></RegisteredSetting>;
+        return <RegisteredSetting setting="organizations.workspace" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationWorkspaceConfig contextRevision={contextRevision} /></div></RegisteredSetting>;
       case "environment":
-        return <RegisteredSetting setting="organizations.environment" instance={organization.id}><div className="contents"><OrganizationEnvironment contextRevision={contextRevision} organizationId={organization.id} /></div></RegisteredSetting>;
+        return <RegisteredSetting setting="organizations.environment" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationEnvironment contextRevision={contextRevision} organizationId={organization.id} /></div></RegisteredSetting>;
       case "diagnostics":
-        return <RegisteredSetting setting="organizations.diagnostics" instance={organization.id}><div className="contents"><OrganizationDiagnostics contextRevision={contextRevision} member={member} /></div></RegisteredSetting>;
+        return <RegisteredSetting setting="organizations.diagnostics" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationDiagnostics contextRevision={contextRevision} member={member} /></div></RegisteredSetting>;
       case "general":
         return <>
           <RegisteredSetting setting="organizations.overview" instance={organization.id}><div>
             <p className="text-xs text-muted-foreground">
-              You are {ORGANIZATION_ROLE[organization.role] ?? organization.role} of {name}. {active ? `It is your ${activeLabel}.` : `It is not your ${activeLabel}.`} What you
-              change on this page applies to {name} only.
+              {active ? `This is your ${activeLabel}.` : `This is not your ${activeLabel}.`} What you change here applies to {name} only.
             </p>
             {unfinished && <Button className="mt-2" size="sm" aria-label={`Finish setting up ${name}`} onClick={() => openCloudSetup({ kind: "resume", organizationId: organization.id })}>Finish setting up</Button>}
           </div></RegisteredSetting>
-          <RegisteredSetting setting="organizations.console" instance={organization.id}><div className="contents"><OrganizationConsoleLink organizationId={organization.id} organizationName={name} member={member} /></div></RegisteredSetting>
-          <RegisteredSetting setting="organizations.workStatus" instance={organization.id}><div className="contents"><OrganizationWorkStatusSettings key={organization.id} organization={organization} /></div></RegisteredSetting>
+          <RegisteredSetting setting="organizations.console" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationConsoleLink organizationId={organization.id} organizationName={name} member={member} /></div></RegisteredSetting>
+          <RegisteredSetting setting="organizations.workStatus" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationWorkStatusSettings key={organization.id} organization={organization} /></div></RegisteredSetting>
           {!active && <RegisteredSetting setting="organizations.activate"><div className="rounded-lg border border-hairline p-3" data-testid="organization-settings-inactive">
             <div className="text-sm font-medium">Other settings of {name}</div>
-            <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
-              {member ? "Diagnostics" : "Members, compute, GitHub, workspace settings, environment, diagnostics and teardown"} of {name} are changed while it is your {activeLabel}.
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              {member ? "Diagnostics" : "Members, compute, GitHub, VM settings, environment, diagnostics and teardown"} of {name} are changed while it is your {activeLabel}.
               Its agent logins{managesWorkStatus(organization) ? " and work status" : ""} are changed as it is. So is your own model access in it.
             </p>
             <Button className="mt-2" size="sm" variant="outline" disabled={switching || !contextRevision} onClick={() => void makeActive()}>
@@ -185,8 +184,8 @@ export function OrganizationSettings({ organization, page = "general", onDeleted
               </p>
             )}
           </div></RegisteredSetting>}
-          {active && <RegisteredSetting setting="organizations.teardown" instance={organization.id}><div className="contents"><OrganizationCloudTeardown contextRevision={contextRevision} organizationId={organization.id} organizationName={name} member={member} /></div></RegisteredSetting>}
-          <RegisteredSetting setting="organizations.delete" instance={organization.id}><div className="contents"><OrganizationDelete organization={organization} contextRevision={contextRevision}
+          {active && <RegisteredSetting setting="organizations.teardown" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationCloudTeardown contextRevision={contextRevision} organizationId={organization.id} organizationName={name} member={member} /></div></RegisteredSetting>}
+          <RegisteredSetting setting="organizations.delete" instance={organization.id}><div className="flex min-w-0 flex-col gap-4 empty:hidden"><OrganizationDelete organization={organization} contextRevision={contextRevision}
             unavailableReason={organization.isPersonal ? "Personal/default organizations cannot be deleted." : undefined}
             remove={deleteOrganization} onDeleted={onDeleted} /></div></RegisteredSetting>
         </>;

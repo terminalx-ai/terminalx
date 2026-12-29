@@ -203,6 +203,19 @@ it("asks to trust committed scripts, runs nothing until then, and Not now only h
   expect(screen.queryByRole("region", { name: "Repository trust" })).toBeNull();
 });
 
+it("offers the trust button for any setting that holds work up, not only for scripts", async () => {
+  state.resolve.mockResolvedValue(resolved({ branchPrefix: { value: "team/", source: "repositoryShared" } }, { hash: "h", required: true, keys: ["branchPrefix", "environment"] }));
+  render(<RepositoryScriptsTab projectPath="/a" />);
+  const banner = await screen.findByRole("region", { name: "Repository trust" });
+  expect(banner.textContent).toContain("branchPrefix, environment");
+  expect(banner.textContent).not.toContain("wants to run commands");
+  state.resolve.mockResolvedValue(resolved({ branchPrefix: { value: "team/", source: "repositoryShared" } }, { hash: "h", required: false, keys: ["branchPrefix", "environment"] }));
+  fireEvent.click(within(banner).getByRole("button", { name: "Review and trust" }));
+  await screen.findByText("Repository settings trusted. Work can start.");
+  expect(state.review).toHaveBeenCalledWith("/a");
+  expect(screen.queryByRole("region", { name: "Repository trust" })).toBeNull();
+});
+
 it("runs the saved setup now in the current workspace, and only once edits are saved and trusted", async () => {
   state.sessions = [
     { id: "archived", projectPath: "/a", cwd: "/a/old", worktreeName: "old", archived: true, tabs: [] },
@@ -229,7 +242,7 @@ it("explains the environment a script runs with", async () => {
   expect(info.textContent).toContain("$TERMINALX_REPO_ROOT is the project root");
   expect(within(info).getAllByRole("listitem")).toHaveLength(3);
   expect(within(info).getByRole("button", { name: "your and the project’s variables" })).toBeTruthy();
-  expect(info.textContent).not.toContain("No matching workspace");
+  expect(info.textContent).not.toContain("No matching VM");
   expect(reportContext.githubRepo).not.toHaveBeenCalled();
   expect(reportContext.client).not.toHaveBeenCalled();
 });
@@ -272,7 +285,7 @@ it("reports only from a connected manager runtime listing this repository and cl
   expect(call).toHaveBeenCalledWith("environment.cancel", expect.anything());
   await waitFor(() => expect(reportContext.githubRepo).toHaveBeenCalledWith("/b"));
   fireEvent.click(await screen.findByRole("button", { name: "Environment info" }));
-  expect(await screen.findByText("No matching workspace with tool reporting is connected.")).toBeTruthy();
+  expect(await screen.findByText("No matching VM with tool reporting is connected.")).toBeTruthy();
   expect(call.mock.calls.filter(([method]) => method === "environment.report")).toHaveLength(1);
 });
 
@@ -293,14 +306,15 @@ it("does not offer scripts for folders or unavailable projects", () => {
   expect(screen.queryByLabelText("Archive script")).toBeNull();
 });
 
-it("does not ask to trust a committed script that a local override replaces", async () => {
+it("asks to trust a local file nobody has looked at, since that holds work up too", async () => {
   state.resolve.mockResolvedValue(resolved({ setupScript: { value: "make setup", source: "repositoryLocal" } }, { hash: "h", required: true, keys: ["setupScript"] }));
   state.sessions = [{ id: "s1", projectPath: "/a", cwd: "/a/w", worktreeName: "feature", tabs: [] }] as unknown as SessionEntry[];
   render(<RepositoryScriptsTab projectPath="/a" />);
   await screen.findByText("From .terminalx/settings.local.json · local override");
-  expect(screen.queryByRole("region", { name: "Repository trust" })).toBeNull();
-  expect(screen.queryByText(/not trusted yet/)).toBeNull();
-  expect(button("Run setup now").disabled).toBe(false);
+  const banner = screen.getByRole("region", { name: "Repository trust" });
+  expect(banner.textContent).toContain("This project’s settings file sets setupScript.");
+  expect(within(banner).getByRole("button", { name: "Review and trust" })).toBeTruthy();
+  expect(button("Run setup now").disabled).toBe(true);
 });
 
 function SettingsHarness() {

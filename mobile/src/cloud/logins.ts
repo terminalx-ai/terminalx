@@ -75,14 +75,14 @@ export function loginDetail(agent: LoginAgent, credential: CloudCredential | nul
 /** The console's authorization, word for word: the server takes no login without it. */
 export const LOGIN_CONSENT = "I am an organization admin and authorize these credentials to be encrypted and installed at runtime on organization machines. Members can use the connected accounts through agents and Git.";
 
-export const LOGINS_INTRO = "What each agent signs in with on this organization’s cloud workspaces. Members use these logins; they do not sign in themselves.";
-export const LOGINS_ONE_IS_ENOUGH = "One agent is enough to launch a workspace.";
-export const memberNote = (organization: string): string => `Owners and admins manage agent logins. You use them when you launch a workspace in ${organization}.`;
+export const LOGINS_INTRO = "What each agent signs in with on this organization’s cloud VMs. Members use these logins; they do not sign in themselves.";
+export const LOGINS_ONE_IS_ENOUGH = "One agent is enough to launch a VM.";
+export const memberNote = (organization: string): string => `Owners and admins manage agent logins. You use them when you launch a VM in ${organization}.`;
 export const LOGINS_UNREAD = { title: "Agent logins could not be read", detail: "The service could not be reached. Nothing was changed." };
 
 /** The line over a form: what the login is for. */
 export function loginPurpose(agent: LoginAgent, organization: string): string {
-  return agent.group === "repositories" ? `What clones private repositories into ${organization}’s cloud workspaces.` : `How ${agent.name} signs in on ${organization}’s cloud workspaces.`;
+  return agent.group === "repositories" ? `What clones private repositories into ${organization}’s cloud VMs.` : `How ${agent.name} signs in on ${organization}’s cloud VMs.`;
 }
 
 export const KEY_HELP = "Sent once, encrypted, and never shown again. It is checked before it is saved.";
@@ -91,7 +91,7 @@ export const checkingText = (agent: LoginAgent): string => `Checking the ${agent
 
 /** Under a login its issuer stopped accepting: what to do so the agent keeps working. */
 export function signInRequiredNote(agent: LoginAgent, credential: Pick<CloudCredential, "authKind">, organization: string): string {
-  return `${agent.issuer} no longer accepts this login. ${isSubscription(credential) ? "Sign in again" : "Replace it"} to keep ${agent.name} working in ${organization}’s workspaces.`;
+  return `${agent.issuer} no longer accepts this login. ${isSubscription(credential) ? "Sign in again" : "Replace it"} to keep ${agent.name} working in ${organization}’s VMs.`;
 }
 
 export const CODEX_WORDS = {
@@ -116,7 +116,7 @@ export function offlineText(expiresAt: number): string {
 }
 
 export function connectedText(credential: Pick<CloudCredential, "displayIdentity">, organization: string): { title: string; detail: string } {
-  return { title: credential.displayIdentity ? `Codex connected as ${credential.displayIdentity}.` : "Codex connected.", detail: `${organization}’s cloud workspaces sign Codex in with this ChatGPT plan.` };
+  return { title: credential.displayIdentity ? `Codex connected as ${credential.displayIdentity}.` : "Codex connected.", detail: `${organization}’s cloud VMs sign Codex in with this ChatGPT plan.` };
 }
 
 /** What kind of refusal an error is; anything that is not the service's own answer is `unknown`. */
@@ -168,7 +168,7 @@ export const CLAUDE_WORDS = {
 export function claudeConnectedText(credential: Pick<CloudCredential, "displayIdentity">, organization: string): { title: string; detail: string } {
   return {
     title: credential.displayIdentity ? `Claude Code connected as ${credential.displayIdentity}.` : "Claude Code connected.",
-    detail: `${organization}’s cloud workspaces sign Claude Code in with this Claude plan.`,
+    detail: `${organization}’s cloud VMs sign Claude Code in with this Claude plan.`,
   };
 }
 
@@ -233,7 +233,7 @@ export function changeRefusal(error: unknown): string {
  * sentence is the desktop's own, until the owner words one for the phone (PRO-523).
  */
 export function revokeQuestion(agent: LoginAgent): { title: string; body: string } {
-  return { title: `Revoke ${agent.name}’s login?`, body: "Workspaces no longer receive it. Replace it to use this agent again." };
+  return { title: `Revoke ${agent.name}’s login?`, body: "VMs no longer receive it. Replace it to use this agent again." };
 }
 
 export function removeQuestion(agent: LoginAgent, credential: Pick<CloudCredential, "authKind">): { title: string; body: string } {
@@ -242,4 +242,4 @@ export function removeQuestion(agent: LoginAgent, credential: Pick<CloudCredenti
 }
 
 /** `cloud_workspace_credential_in_use`: a workspace that still exists was set up with this very login. */
-export const STILL_IN_USE = { title: "Still in use", body: "A workspace was set up with this login. Delete that workspace first, or replace the login instead." };
+export const STILL_IN_USE = { title: "Still in use", body: "A VM was set up with this login. Delete that VM first, or replace the login instead." };

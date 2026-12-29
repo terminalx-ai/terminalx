@@ -50,7 +50,7 @@ export function GoalBanner({ goal, onCommand, onEdit }: {
         <Target aria-hidden className="size-[15px] shrink-0 text-info" />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2 text-xs">
-            <span className="shrink-0 text-2xs font-semibold uppercase tracking-[.08em] text-info">
+            <span className="shrink-0 text-2xs font-semibold text-info">
               Goal · <span className={state.tone}>{state.label}</span>
             </span>
             <span className="min-w-0 truncate text-foreground" title={goal.objective} data-testid="goal-objective">{goal.objective}</span>

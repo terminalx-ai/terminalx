@@ -3,13 +3,13 @@ import { openPairPhone } from "@/lib/pairing";
 import { copyText } from "@/lib/clipboard";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useState, type ReactNode } from "react";
-import { Archive, ArrowLeftRight, CircleDot, Copy, EllipsisVertical, FolderOpen, FolderSync, GitBranch, Link, Pencil, SessionContinue, Smartphone, SquareTerminal, Target, Unplug, UserPlus } from "@/icons";
+import { Archive, ArrowLeftRight, ArrowsExpand, CircleDot, Columns2, Copy, EllipsisVertical, FolderOpen, FolderSync, GitBranch, Link, Pencil, SessionContinue, Smartphone, SquareTerminal, Target, Unplug, UserPlus } from "@/icons";
 import { message } from "@tauri-apps/plugin-dialog";
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { openShareDialog } from "@/components/cloud/CloudShareDialog";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
 import { RenameBranchDialog } from "@/components/layout/RenameBranchDialog";
 import { api, errorMessage } from "@/lib/api";
 import { useAccount } from "@/lib/account";
@@ -60,7 +60,7 @@ function pathBasename(path: string): string {
  * (the sidebar's menus, the Changes panel, the tab's view switch); a row
  * with a shortcut shows the keys the keymap has for it now.
  */
-export function SessionMenu({ session, branch, cloud = false, cloudModel, activeTabId, terminalView, onContinue, overflowItems, trigger = "inline", className }: {
+export function SessionMenu({ session, branch, cloud = false, cloudModel, activeTabId, terminalView, onContinue, splitItems, overflowItems, trigger = "inline", className }: {
   session: SessionEntry;
   /** The branch checked out in the session's folder, or null when detached. */
   branch: string | null;
@@ -72,6 +72,8 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
   activeTabId?: string | null;
   terminalView: SessionMenuTerminalView | null;
   onContinue: (() => void) | null;
+  /** The rows of "Split pane", where the session's tabs can stand side by side. */
+  splitItems?: ReactNode;
   /** Extra overflow items rendered at the end of the menu for narrow headers. */
   overflowItems?: ReactNode;
   /**
@@ -144,7 +146,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
     return null;
   })();
   const transferDisabledReason = cloudModel && !cloudModel.client
-    ? (cloudModel.machine ? `Connect to ${cloudModel.machine.name} to transfer` : "Connect to this workspace to transfer")
+    ? (cloudModel.machine ? `Connect to ${cloudModel.machine.name} to transfer` : "Connect to this VM to transfer")
     : undefined;
   const shortcut = (id: ShortcutId) => {
     const caps = keys(id);
@@ -229,23 +231,9 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
           </DropdownMenuTrigger>
         </WithTooltip>
         <DropdownMenuContent align={trigger === "header" ? "end" : "start"} className="min-w-[16rem] max-w-[22rem] shadow-elevated" data-testid="session-menu">
-          {!cloud && !quick && (
-            <>
-              <DropdownMenuItem data-row="target" onSelect={() => showPanelTab("changes")} title="Changes compares against this branch. Choose another in the Changes panel.">
-                <Target /> Target branch
-                <span className="ml-auto min-w-0 truncate pl-4 font-mono text-xs text-muted-foreground" data-testid="session-menu-target">{target ?? "automatic"}</span>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-            </>
-          )}
           {!cloud && (
             <DropdownMenuItem data-row="rename-session" onSelect={() => openRenameSession(session.id)}>
               <Pencil /> Rename session…
-            </DropdownMenuItem>
-          )}
-          {branchRenamable && (
-            <DropdownMenuItem data-row="rename-branch" onSelect={() => setRenamingBranch(true)}>
-              <GitBranch /> Rename branch…
             </DropdownMenuItem>
           )}
           {!cloud && !quick && (session.issue ? (
@@ -260,12 +248,15 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
           ))}
           {!cloud && (
             <>
-              <DropdownMenuItem data-row="copy-link" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={copyLink}>
-                <Link /> Copy link
-                {shortcut("session.copyLink")}
-              </DropdownMenuItem>
+              {/* A link is shared from an account. Signed out, Share… is the one that offers the sign-in. */}
+              {accountStatus.state === "signed-in" && (
+                <DropdownMenuItem data-row="copy-link" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={copyLink}>
+                  <Link /> Copy link
+                  {shortcut("session.copyLink")}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem data-row="share" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={() => openSessionShare(session.id)}>
-                <UserPlus /> Share session…
+                <UserPlus /> Share…
               </DropdownMenuItem>
             </>
           )}
@@ -303,7 +294,7 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
               )}
               {/* Sharing is an organization's: a paired machine belongs to none. */}
               {!machine && <DropdownMenuItem data-row="share" disabled={privacy.enabled} title={privacy.enabled ? PRIVACY_MESSAGE : undefined} onSelect={openCloudShare}>
-                <UserPlus /> Share workspace…
+                <UserPlus /> Share VM…
               </DropdownMenuItem>}
               {(!machine || canManageRemote || canAskRemote) && <DropdownMenuSeparator />}
             </>
@@ -322,7 +313,6 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
             </>
           )}
           {!cloud && <DropdownMenuSeparator />}
-          {branch && <DropdownMenuItem onSelect={() => void copyText(branch).catch(failed("Could not copy the branch name"))}><Copy /> Copy branch name</DropdownMenuItem>}
           {!cloud && <DropdownMenuItem onSelect={() => void revealItemInDir(session.cwd).catch(failed("Could not reveal the workspace"))}><FolderOpen /> {revealInFileManager}</DropdownMenuItem>}
           {(transferSource || transferDisabledReason) && (
             <DropdownMenuItem
@@ -334,8 +324,41 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
               <ArrowLeftRight /> Transfer to another machine…
             </DropdownMenuItem>
           )}
-          {onContinue && <DropdownMenuItem onSelect={onContinue}><SessionContinue /> Continue in New Session…</DropdownMenuItem>}
+          {onContinue && <DropdownMenuItem onSelect={onContinue}><SessionContinue /> Continue in a new session…</DropdownMenuItem>}
           {!cloud && <DropdownMenuItem onSelect={() => openPairPhone()}><Smartphone /> Pair a phone…</DropdownMenuItem>}
+          <DropdownMenuSeparator />
+          {/* What concerns the branch, and what concerns the view, each one step down: the first list is what you do to the session. */}
+          {(branch || (!cloud && !quick)) && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger data-row="branch"><GitBranch /> <span className="min-w-0 flex-1 truncate">Branch</span></DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-[15rem]">
+                {branch && <DropdownMenuItem onSelect={() => void copyText(branch).catch(failed("Could not copy the branch name"))}><Copy /> Copy branch name</DropdownMenuItem>}
+          {branchRenamable && (
+                <DropdownMenuItem data-row="rename-branch" onSelect={() => setRenamingBranch(true)}>
+                  <GitBranch /> Rename branch…
+                </DropdownMenuItem>
+              )}
+                {!cloud && !quick && (
+              <DropdownMenuItem data-row="target" onSelect={() => showPanelTab("changes")} title="Changes compares against this branch. Choose another in the Changes panel.">
+                    <Target /> Target branch
+                    <span className="ml-auto min-w-0 truncate pl-4 font-mono text-xs text-muted-foreground" data-testid="session-menu-target">{target ?? "automatic"}</span>
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
+          {splitItems && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger data-row="split" data-testid="session-menu-split-pane"><Columns2 /> <span className="min-w-0 flex-1 truncate">Split pane</span></DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-56">{splitItems}</DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
+          {overflowItems && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger data-row="view"><ArrowsExpand /> <span className="min-w-0 flex-1 truncate">View</span></DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="min-w-[15rem]">{overflowItems}</DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
           {(!cloud || terminalView) && <DropdownMenuSeparator />}
           {terminalView && (
             <DropdownMenuItem data-row="terminal-view" disabled={!terminalView.available} onSelect={() => terminalView.toggle()}>
@@ -354,12 +377,6 @@ export function SessionMenu({ session, branch, cloud = false, cloudModel, active
               <Archive /> Archive session
               {shortcut("session.archive")}
             </DropdownMenuItem>
-          )}
-          {overflowItems && (
-            <>
-              <DropdownMenuSeparator />
-              {overflowItems}
-            </>
           )}
         </DropdownMenuContent>
       </DropdownMenu>

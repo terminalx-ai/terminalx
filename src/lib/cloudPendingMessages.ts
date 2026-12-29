@@ -218,7 +218,7 @@ export function nextGraceEnd(messages: readonly PendingCloudMessage[], tracks: R
 export type WorkspaceStatus = "starting" | "resuming" | "connecting" | "live" | "stopped" | "unavailable" | null;
 
 /** Under a message the workspace cannot take: it needs attention or was deleted (#1582). Settled, and it can be removed. */
-export const NOT_DELIVERABLE_LINE = "Won't be delivered: the workspace can't be reached. Remove it, or send it again once the workspace is repaired.";
+export const NOT_DELIVERABLE_LINE = "Won't be delivered: the VM can't be reached. Remove it, or send it again once the VM is repaired.";
 
 /**
  * A message that cannot reach its workspace as it stands (#1582): not sent
@@ -243,16 +243,16 @@ export function waitingLine(message: PendingCloudMessage, workspace: WorkspaceSt
   if (entry.state === "unsent") return "Not sent yet — will retry";
   switch (workspace) {
     case "starting":
-      return "Starting the workspace…";
+      return "Starting the VM…";
     case "resuming":
-      return "Resuming the workspace…";
+      return "Waking the VM…";
     case "connecting":
       return "Connecting…";
     case "live":
       return "Delivering to the agent…";
   }
   // No chip to go by: what the server said it did to the machine for this message.
-  if (entry.wake === "queued" || entry.wake === "in-progress") return "Starting the workspace…";
-  if (entry.wake === "unavailable") return "Waiting for the workspace: it could not be started now";
-  return "Queued for the workspace";
+  if (entry.wake === "queued" || entry.wake === "in-progress") return "Waking the VM…";
+  if (entry.wake === "unavailable") return "Waiting for the VM: it could not be started now";
+  return "Queued for the VM";
 }

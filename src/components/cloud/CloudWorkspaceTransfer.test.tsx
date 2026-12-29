@@ -110,7 +110,7 @@ it("keeps the cloud copy running and restores the finished move after a remount"
 
   render(view());
   expect(await screen.findByRole("button", { name: "Open local session" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Archive cloud workspace" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Archive cloud VM" })).toBeTruthy();
   expect(mocks.archive).not.toHaveBeenCalled();
 });
 
@@ -181,7 +181,7 @@ it("still moves against a runtime without the preview", async () => {
 
 it.each([
   ["transfer_submodules", "This checkout contains Git submodules. Transfer supports the main repository only.", "This checkout contains Git submodules. Transfer supports the main repository only."],
-  ["transfer_too_large", "server limit", "This workspace is too large to move."],
+  ["transfer_too_large", "server limit", "This VM is too large to move."],
   ["transfer_fetch_first", "Fetch commit abc in your local clone before transferring topic.", "Fetch commit abc in your local clone before transferring topic. Then try again."],
 ])("shows the typed %s state without archiving", async (code, message, expected) => {
   mocks.invoke.mockRejectedValueOnce({ code, message });
@@ -195,7 +195,7 @@ it.each([
 });
 
 it("offers the editors over SSH only when workspace SSH is ready and the person may set it up", async () => {
-  mocks.openEditor.mockRejectedValueOnce(new Error("Workspace SSH is unavailable"));
+  mocks.openEditor.mockRejectedValueOnce(new Error("VM SSH is unavailable"));
   const view = render(<CloudWorkspaceTransfer cloud={model(runtime())} accountRevision="r" sessionId="session-editors" tabId="tab" />);
   fireEvent.click(screen.getByRole("button", { name: "Move to this computer…" }));
   await screen.findByText("Bring topic");
@@ -210,7 +210,7 @@ it("offers the editors over SSH only when workspace SSH is ready and the person 
   fireEvent.click(screen.getByRole("button", { name: /^Zed/ }));
   expect(mocks.openEditor).toHaveBeenCalledExactlyOnceWith({ orgId: "org", workspaceId: "workspace" }, "zed", worktree, undefined);
   expect((screen.getByRole("button", { name: /^Cursor/ }) as HTMLButtonElement).disabled).toBe(true);
-  expect(await screen.findByText("Workspace SSH is unavailable")).toBeTruthy();
+  expect(await screen.findByText("VM SSH is unavailable")).toBeTruthy();
   expect(mocks.invoke).not.toHaveBeenCalled();
   mocks.privateMode = true;
   view.rerender(<CloudWorkspaceTransfer cloud={model(runtime())} accountRevision="r" sessionId="session-editors" tabId="tab" />);

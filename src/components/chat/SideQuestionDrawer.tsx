@@ -6,16 +6,7 @@
  * into the main composer draft—without interrupting or polluting the main turn.
  */
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import {
-  ArrowDownToLine,
-  ArrowUp,
-  ChevronDown,
-  ChevronUp,
-  MessageCircleQuestion,
-  RefreshCw,
-  Trash2,
-  X,
-} from "@/icons";
+import { ArrowDownToLine, ArrowUp, ChevronRight, RefreshCw, Trash2, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -31,6 +22,8 @@ import {
   type SideQuestionResponder,
 } from "@/lib/sideQuestions";
 import { WithTooltip } from "@/components/ui/tooltip";
+import { FoldBody } from "@/components/ui/Fold";
+import { Markdown } from "./Markdown";
 
 export interface SideQuestionDrawerProps {
   sessionId: string;
@@ -47,11 +40,6 @@ export interface SideQuestionDrawerProps {
   /** Optional note shown when the main turn is actively running. */
   mainTurnBusy?: boolean;
   className?: string;
-}
-
-function formatChars(count: number): string {
-  if (count < 1000) return `${count} chars`;
-  return `${(count / 1000).toFixed(1)}k chars`;
 }
 
 export function SideQuestionDrawer({
@@ -127,58 +115,17 @@ export function SideQuestionDrawer({
         className,
       )}
     >
-      {/* Header */}
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border-subtle bg-surface-subtle px-3 py-2 text-xs">
-        <div className="flex min-w-0 items-center gap-2">
-          <MessageCircleQuestion aria-hidden className="size-3.5 shrink-0 text-accent" />
-          <span className="shrink-0 font-medium text-foreground">Side question</span>
-          <span className="min-w-0 truncate text-2xs text-muted-foreground @max-[440px]/side-q:hidden">
-            {mainTurnBusy ? "Main turn keeps running" : "Ephemeral · won't pollute main chat"}
-          </span>
-        </div>
-
-        <div className="ml-auto flex min-w-0 max-w-full shrink-0 items-center gap-1">
-          {snapshot && (
-            <button
-              type="button"
-              data-testid="side-question-snapshot-toggle"
-              aria-expanded={showSnapshot}
-              onClick={() => setShowSnapshot((prev) => !prev)}
-              className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-control border border-border-subtle bg-composer/70 px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-              title="Inspect inherited session context snapshot"
-            >
-              <span className="truncate">
-                Snapshot: {snapshot.includedTurnCount}{" "}
-                {snapshot.includedTurnCount === 1 ? "turn" : "turns"} · {formatChars(snapshot.totalChars)}
-              </span>
-              {showSnapshot ? (
-                <ChevronUp aria-hidden className="size-2.5 shrink-0" />
-              ) : (
-                <ChevronDown aria-hidden className="size-2.5 shrink-0" />
-              )}
-            </button>
-          )}
-          <WithTooltip label="Refresh bounded snapshot from current session">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="size-6"
-              aria-label="Refresh context snapshot"
-              data-testid="side-question-refresh"
-              disabled={thinking}
-              onClick={() => refreshSideQuestionSnapshot(sessionId, turns)}
-            >
-              <RefreshCw className="size-3" aria-hidden />
-            </Button>
-          </WithTooltip>
+      <header className="flex min-w-0 items-center gap-2 py-1.5 pr-1.5 pl-4 text-xs">
+        <h2 className="shrink-0 font-medium text-foreground">Side question</h2>
+        <span className="min-w-0 truncate text-muted-foreground @max-[440px]/side-q:hidden">
+          {mainTurnBusy ? "The agent keeps working" : "Stays out of the chat"}
+        </span>
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {messages.length > 0 && (
-            <WithTooltip label="Clear side question thread">
+            <WithTooltip label="Clear and start again">
               <Button
-                type="button"
                 variant="ghost"
-                size="icon-sm"
-                className="size-6"
+                size="icon-xs"
                 aria-label="Clear side question"
                 data-testid="side-question-clear"
                 disabled={thinking}
@@ -187,125 +134,55 @@ export function SideQuestionDrawer({
                   openSideQuestionThread(sessionId, turns, { fresh: true });
                 }}
               >
-                <Trash2 className="size-3" aria-hidden />
+                <Trash2 aria-hidden />
               </Button>
             </WithTooltip>
           )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="size-6"
-            aria-label="Close side question"
-            data-testid="side-question-close"
-            onClick={handleClose}
-          >
-            <X className="size-3" aria-hidden />
-          </Button>
+          <WithTooltip label="Close">
+            <Button variant="ghost" size="icon-xs" aria-label="Close side question" data-testid="side-question-close" onClick={handleClose}>
+              <X aria-hidden />
+            </Button>
+          </WithTooltip>
         </div>
-      </div>
+      </header>
 
-      {/* Optional bounded context snapshot preview */}
-      {showSnapshot && snapshot && (
-        <div
-          data-testid="side-question-snapshot-preview"
-          className="max-h-32 overflow-y-auto scrollbar-thin border-b border-border-subtle bg-surface-subtle/60 px-3 py-2 text-2xs text-muted-foreground"
-        >
-          {snapshot.turns.length === 0 ? (
-            <div>No prior turns captured yet. Your side question will run with an empty context snapshot.</div>
-          ) : (
-            <div className="space-y-1">
-              {snapshot.turns.map((entry, index) => (
-                <div key={`${entry.turnSeq}-${entry.role}-${index}`} className="truncate">
-                  <span className="font-medium text-foreground">
-                    {entry.role === "user" ? "You:" : "Agent:"}
-                  </span>{" "}
-                  <span>{entry.text}</span>
-                </div>
-              ))}
-              {snapshot.truncated && (
-                <div className="text-2xs text-faint">
-                  Trimmed to latest {snapshot.includedTurnCount} of {snapshot.sourceTurnCount} turns to keep side questions fast.
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Ephemeral message list */}
-      <div
-        data-testid="side-question-messages"
-        className="max-h-52 space-y-2 overflow-y-auto scrollbar-thin px-3 py-2.5 text-xs"
-      >
+      <div data-testid="side-question-messages" className="max-h-64 space-y-3 overflow-y-auto scrollbar-thin px-4 pt-1 pb-3 text-sm">
         {messages.length === 0 ? (
-          <div className="py-1 text-muted-foreground" data-testid="side-question-empty">
-            Ask a quick clarification or sanity check using this session’s recent context. Nothing is sent to the main thread unless you insert it into your draft.
-          </div>
+          <p className="text-muted-foreground" data-testid="side-question-empty">
+            Ask about what is going on here without interrupting the agent. It answers from the chat so far, and you can put the answer in your message.
+          </p>
         ) : (
-          messages.map((msg) => (
-            <div
-              key={msg.id}
-              data-testid={`side-question-msg-${msg.role}`}
-              className={cn(
-                "rounded-lg px-2.5 py-2",
-                msg.role === "user"
-                  ? "ml-6 bg-veil-strong text-foreground"
-                  : "mr-4 border border-border-subtle bg-surface-subtle text-foreground",
-              )}
-            >
-              <div className="whitespace-pre-wrap break-words leading-relaxed">{msg.text}</div>
-              {msg.role === "assistant" && onInsertIntoDraft && (
-                <div className="mt-1.5 flex justify-end">
-                  <button
-                    type="button"
-                    data-testid={`side-question-insert-${msg.id}`}
-                    onClick={() => onInsertIntoDraft(msg.text)}
-                    className="inline-flex items-center gap-1 rounded-control border border-border-control bg-composer px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-                  >
-                    <ArrowDownToLine aria-hidden className="size-2.5" />
-                    <span>Insert into draft</span>
-                  </button>
-                </div>
+          messages.map((msg) => msg.role === "user" ? (
+            <p key={msg.id} data-testid="side-question-msg-user" className="font-medium whitespace-pre-wrap text-foreground wrap-anywhere">{msg.text}</p>
+          ) : (
+            <div key={msg.id} data-testid="side-question-msg-assistant" className="min-w-0">
+              <Markdown text={msg.text} remoteImages={false} />
+              {onInsertIntoDraft && (
+                <Button variant="secondary" size="xs" className="mt-2" data-testid={`side-question-insert-${msg.id}`} onClick={() => onInsertIntoDraft(msg.text)}>
+                  <ArrowDownToLine aria-hidden />
+                  <span>Put in my message</span>
+                </Button>
               )}
             </div>
           ))
         )}
         {thinking && (
-          <div
-            role="status"
-            data-testid="side-question-thinking"
-            className="flex items-center justify-between gap-2 text-2xs text-muted-foreground"
-          >
-            <span className="flex items-center gap-1.5">
-              <ProcessingMark tone="current" decorative className="size-3" />
-              <span>Answering side question…</span>
-            </span>
-            <button
-              type="button"
-              data-testid="side-question-cancel"
-              onClick={handleCancel}
-              className="rounded-control border border-border-control bg-composer px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-            >
-              Cancel
-            </button>
+          <div role="status" data-testid="side-question-thinking" className="flex items-center gap-2 text-xs text-muted-foreground">
+            <ProcessingMark tone="current" decorative className="size-3.5" />
+            <span>Answering…</span>
+            <Button variant="ghost" size="xs" data-testid="side-question-cancel" onClick={handleCancel}>Stop</Button>
           </div>
         )}
         {thread?.error && (
-          <div
-            role="alert"
-            data-testid="side-question-error"
-            className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-2xs text-destructive"
-          >
+          <p role="alert" data-testid="side-question-error" className="text-xs text-destructive wrap-anywhere">
             {thread.error}
-          </div>
+          </p>
         )}
       </div>
 
-      {/* Dedicated input */}
       <form
         onSubmit={(event) => void submit(event)}
-        className="flex items-center gap-1.5 border-t border-border-subtle bg-surface-subtle/40 px-2.5 py-1.5 focus-within:bg-surface-subtle/75"
+        className="mx-3 mb-2 flex h-9 items-center gap-1.5 rounded-[10px] pr-1 pl-3 tx-field"
       >
         <input
           ref={inputRef}
@@ -314,23 +191,58 @@ export function SideQuestionDrawer({
           onChange={(event) => setQuestion(event.target.value)}
           onKeyDown={handleKeyDown}
           disabled={thinking}
-          placeholder="Ask a quick side question… (Enter to ask, Esc to close)"
-          aria-label="Side question input"
+          placeholder={messages.length ? "Ask something else" : "Ask a side question"}
+          aria-label="Side question"
           data-testid="side-question-input"
-          className="min-w-0 flex-1 bg-transparent px-1 py-0.5 text-xs text-foreground placeholder:text-faint outline-none disabled:opacity-60"
+          className="min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-faint outline-none disabled:opacity-60"
         />
         <Button
           type="submit"
           size="icon-sm"
           variant={question.trim() ? "accent" : "secondary"}
-          className="size-6 shrink-0"
+          className="shrink-0"
           aria-label="Ask side question"
           data-testid="side-question-submit"
           disabled={thinking || !question.trim()}
         >
-          <ArrowUp className="size-3" aria-hidden />
+          <ArrowUp aria-hidden />
         </Button>
       </form>
+
+      {/* What the answer is based on, for whoever asks: out of the way until then. */}
+      {snapshot && (
+        <div className="px-3 pb-2">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="side-question-snapshot-toggle"
+              aria-expanded={showSnapshot}
+              onClick={() => setShowSnapshot((prev) => !prev)}
+              className="flex min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-xs text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              <ChevronRight aria-hidden className={cn("size-3 shrink-0 transition-transform duration-150", showSnapshot && "rotate-90")} />
+              <span className="truncate">
+                {snapshot.includedTurnCount === 0 ? "Nothing in the chat to read yet" : `Reads the last ${snapshot.includedTurnCount === 1 ? "turn" : `${snapshot.includedTurnCount} turns`} of the chat`}
+              </span>
+            </button>
+            <WithTooltip label="Read the chat again">
+              <Button variant="ghost" size="icon-xs" aria-label="Read the chat again" data-testid="side-question-refresh" disabled={thinking} onClick={() => refreshSideQuestionSnapshot(sessionId, turns)}>
+                <RefreshCw aria-hidden />
+              </Button>
+            </WithTooltip>
+          </div>
+          <FoldBody open={showSnapshot} lazy>
+            <div data-testid="side-question-snapshot-preview" className="max-h-32 space-y-1 overflow-y-auto scrollbar-thin px-1 pt-1 text-xs text-muted-foreground">
+              {snapshot.turns.length === 0 ? "The answer will come without knowing this chat." : snapshot.turns.map((entry, index) => (
+                <div key={`${entry.turnSeq}-${entry.role}-${index}`} className="truncate">
+                  <span className="font-medium text-foreground">{entry.role === "user" ? "You:" : "Agent:"}</span> {entry.text}
+                </div>
+              ))}
+              {snapshot.truncated && <div className="text-faint">Shortened: {snapshot.includedTurnCount} of {snapshot.sourceTurnCount} turns, so the answer comes quickly.</div>}
+            </div>
+          </FoldBody>
+        </div>
+      )}
     </section>
   );
 }

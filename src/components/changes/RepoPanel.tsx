@@ -2,7 +2,7 @@ import { useReviewComments } from "./ReviewComments";
 import { bindingText } from "@/lib/shortcuts";
 import { DiscardDialog, DiscardButton, workingDiscardTarget, type DiscardTarget } from "./DiscardDialog";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ArrowUpFromLine, Check, ChevronRight, CloudDownload, TriangleAlert } from "@/icons";
+import { ArrowDownToLine, ChevronRight, CloudDownload, TriangleAlert } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { commitRange } from "@/lib/changesScope";
 import { useGitWorkingChanges, type ChangeRange } from "@/lib/changes";
@@ -28,7 +28,7 @@ export type RepoView = "uncommitted" | "history";
  * writes, and each refetches. `source` is a cloud repository (PRO-27);
  * without it this is the local checkout at `cwd`.
  */
-export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange: setSub, author, embedded = false, onReviewCommit, revision = 0, onOpenDiff, openFileAction, reviewTabId, onSendImageAnnotationsToChat }: {
+export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange: setSub, author, embedded = false, stepAbove = false, onReviewCommit, revision = 0, onOpenDiff, openFileAction, reviewTabId, onSendImageAnnotationsToChat }: {
   openFileAction?: (path: string) => (() => void) | undefined;
   onOpenDiff?: (file: ChangedFile, range: ChangeRange) => void;
   cwd?: string;
@@ -40,6 +40,8 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
   author?: string | null;
   /** Inside the Changes tab, whose scope picks the view: no switch of its own. */
   embedded?: boolean;
+  /** The Changes view already offers the next step above, so the commit form does not compete with it. */
+  stepAbove?: boolean;
   onReviewCommit?: (sha: string) => void;
   revision?: number;
   reviewTabId?: string | null;
@@ -218,7 +220,7 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
           {!embedded && <p className="px-3 pb-2 text-xs text-muted-foreground">Commit uncommitted changes here. Changes reviews all workspace work against your target branch.</p>}
           {writable && <div className={cn("px-3 pb-2", embedded && "pt-2")}>
             {author !== undefined && (
-              <div className="mb-1 truncate px-1 text-2xs text-faint" data-testid="commit-author">
+              <div className="mb-1 truncate px-1 text-xs text-faint" data-testid="commit-author">
                 {author ? `Committing as ${author}` : "No Git identity on this computer: set user.name and user.email to commit."}
               </div>
             )}
@@ -241,7 +243,7 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
                 className="w-full resize-none bg-transparent px-1 text-xs outline-none placeholder:text-faint"
               />
               {previousMessage !== null && (
-                <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-2xs text-muted-foreground" role="status">
+                <div className="mb-1.5 flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground" role="status">
                   <span>Replaced your previous commit message.</span>
                   <Button
                     type="button"
@@ -256,23 +258,24 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
                   </Button>
                 </div>
               )}
-              {source.generateCommitMessage && <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-2xs">
-                <Checkbox className="text-2xs text-foreground" label="Write commit messages with the agent" checked={prefs.writeCommitMessagesWithAgent} onChange={(on) => setPrefs({ writeCommitMessagesWithAgent: on })}>Write commit messages with the agent</Checkbox>
+              {source.generateCommitMessage && <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs">
+                <Checkbox className="min-w-0 shrink text-xs text-foreground" label="Write commit messages with the agent" checked={prefs.writeCommitMessagesWithAgent} onChange={(on) => setPrefs({ writeCommitMessagesWithAgent: on })}>Write commit messages with the agent</Checkbox>
                 <span className="text-faint">Uses your own quota.</span>
                 {prefs.writeCommitMessagesWithAgent && <><select aria-label="Commit message agent" value={commitAgent} onChange={(event) => setCommitAgent(event.target.value as "claude" | "codex")} className="rounded bg-background px-1 py-0.5"><option value="claude">Claude</option><option value="codex">Codex</option></select><Button size="xs" variant="secondary" disabled={!staged.length || !!busy} onClick={generateMessage}>{busy === "generate message" ? <ProcessingMark size="icon" tone="current" decorative /> : null}Generate message</Button></>}
               </div>}
               <div className="flex items-center gap-1">
                 <Button
                   size="sm"
-                  variant="accent"
+                  variant={stepAbove ? "secondary" : "default"}
+                  busy={busy === "commit"}
                   disabled={!message.trim() || !files.length || !!busy || !!status?.conflicted?.length}
                   onClick={commit}
                 >
-                  {busy === "commit" ? <ProcessingMark size="icon" tone="current" decorative /> : <Check />} {commitLabel}
+                  {commitLabel}
                 </Button>
                 <WithTooltip label="Push">
-                  <Button size="sm" variant="secondary" disabled={!!busy} onClick={push}>
-                    {busy === "push" ? <ProcessingMark size="icon" tone="current" decorative /> : <ArrowUpFromLine />} Push
+                  <Button size="sm" variant="secondary" busy={busy === "push"} disabled={!!busy} onClick={push}>
+                    Push
                   </Button>
                 </WithTooltip>
                 <WithTooltip label="Pull (fast-forward only)">
@@ -294,12 +297,12 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
           <div className={cn("shrink-0 overflow-y-auto scrollbar-thin", current ? "max-h-[35%] border-b border-hairline" : "flex-1")}>
             {source.stagePaths && source.unstagePaths ? <div className="space-y-2 px-2 pb-2">
               <section aria-label="Staged">
-                <div className="flex items-center justify-between px-2 py-1 text-xs"><h3 className="font-medium">Staged · {staged.length}</h3><Button size="xs" variant="ghost" disabled={!staged.length || !!busy} onClick={() => void run("unstage all", async () => { await source.unstageAll?.(); })}>Unstage all</Button></div>
+                <div className="flex items-center justify-between px-2 py-1 text-xs"><h3 className="font-medium">Staged{staged.length > 0 && ` · ${staged.length}`}</h3><Button size="xs" variant="ghost" className={cn(!staged.length && "invisible")} disabled={!staged.length || !!busy} onClick={() => void run("unstage all", async () => { await source.unstageAll?.(); })}>Unstage all</Button></div>
                 <ReviewFileList workspace={source.key} base={head ?? undefined} files={staged} selected={selectedStaged ? selected : null} onSelect={(p) => { setSelectedStaged(true); setSelected(p); }} empty="Nothing staged yet."
                   trailing={(file) => <Button size="xs" variant="ghost" disabled={!!busy} onClick={() => unstageFile(file)}>Unstage</Button>} />
               </section>
               <section aria-label="Unstaged">
-                <div className="flex items-center justify-between px-2 py-1 text-xs"><h3 className="font-medium">Unstaged · {unstaged.length}</h3><Button size="xs" variant="ghost" disabled={!unstaged.length || !!busy} onClick={() => void run("stage all", () => source.stagePaths!(unstaged.flatMap(pathArgs)))}>Stage all</Button></div>
+                <div className="flex items-center justify-between px-2 py-1 text-xs"><h3 className="font-medium">Not staged{unstaged.length > 0 && ` · ${unstaged.length}`}</h3><Button size="xs" variant="ghost" className={cn(!unstaged.length && "invisible")} disabled={!unstaged.length || !!busy} onClick={() => void run("stage all", () => source.stagePaths!(unstaged.flatMap(pathArgs)))}>Stage all</Button></div>
                 <ReviewFileList workspace={source.key} base={head ?? undefined} files={unstaged} selected={!selectedStaged ? selected : null} onSelect={(p) => { setSelectedStaged(false); setSelected(p); }} empty="Working tree is clean."
                   trailing={(file) => <Button size="xs" variant="ghost" disabled={!!busy} onClick={() => stageFile(file)}>Stage</Button>} />
               </section>
@@ -336,7 +339,7 @@ export function RepoPanel({ cwd, source: given, active, view: sub, onViewChange:
             <div role="alert" className="mx-1.5 my-2 text-xs text-destructive">Couldn’t read the history. {historyError} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></div>
           )}
           {commits === null ? (
-            <div role="status" className="flex items-center gap-1.5 px-2 py-4 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading history…</div>
+            <div role="status" className="tx-late flex items-center gap-1.5 px-2 py-4 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" /> Loading history…</div>
           ) : commits.length === 0 && !historyError ? (
             <div className="px-2 py-4 text-xs text-muted-foreground">No commits yet.</div>
           ) : null}
@@ -386,7 +389,7 @@ function CommitRow({ source, commit, open, onToggle, onReview, reviewTabId, onSe
         <ChevronRight className={cn("mt-0.5 size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />
         <div className="min-w-0 flex-1">
           <div className="truncate text-xs">{commit.subject}</div>
-          <div className="truncate text-2xs text-faint">
+          <div className="truncate text-xs text-faint">
             <span className="font-mono">{commit.shortSha}</span> · {commit.author} · {relativeTime(commit.date)}
           </div>
         </div>

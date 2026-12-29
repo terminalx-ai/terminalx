@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // New releases of the agents' CLIs, in WebKit, light and dark: the card rests in the bottom-right corner over the
 // composer, never over an open approval, Later leaves a button in the sidebar that opens the same list, Update all runs one agent after the other
-// with its progress, a failure says why and shows what the updater printed, and Settings → Agents has it all.
+// with its progress, a failure says why and shows what the updater printed, and Settings → Agents and models has it all.
 // pnpm build && node scripts/webkit/agent-updates.mjs
 // Set AGENT_UPDATES_SHOTS to a directory to also save screenshots.
 import assert from "node:assert/strict";

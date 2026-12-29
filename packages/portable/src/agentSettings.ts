@@ -158,7 +158,7 @@ export const DEFAULT_PERMISSION_MODE = BYPASS_MODE;
 export const FIRST_RUN_PERMISSION_MODE = "manual";
 
 /**
- * Every new automation starts in "Bypass permissions". Automations run
+ * Every new automation starts in "Full access". Automations run
  * unattended, so any mode that stops to ask would leave a run parked until
  * someone notices. The default is deliberately independent of the mode the
  * reader last used for an interactive session (`prefs.lastMode`): the two
@@ -167,11 +167,11 @@ export const FIRST_RUN_PERMISSION_MODE = "manual";
 export const DEFAULT_AUTOMATION_MODE = BYPASS_MODE;
 
 export const PERMISSION_MODES: { id: string; label: string; hint: string }[] = [
-  { id: "plan", label: "Plan", hint: "Read and plan only; no edits or commands." },
-  { id: "manual", label: "Ask every time", hint: "Every edit and command waits for you." },
-  { id: "auto", label: "Auto", hint: "Routine actions are approved; risky ones ask." },
-  { id: "acceptEdits", label: "Accept edits", hint: "File edits go through; commands still ask." },
-  { id: BYPASS_MODE, label: "Bypass permissions", hint: "Runs every command and edit without asking. Only in a tree you can throw away." },
+  { id: "plan", label: "Plan", hint: "Reads and plans. Changes nothing." },
+  { id: "manual", label: "Ask every time", hint: "Each edit and command waits for you." },
+  { id: "auto", label: "Auto", hint: "Routine steps run. Risky ones ask." },
+  { id: "acceptEdits", label: "Accept edits", hint: "File edits run. Commands ask." },
+  { id: BYPASS_MODE, label: "Full access", hint: "Runs every command and edit without asking. Best on a copy you can throw away." },
 ];
 
 /** Spellings of a picker mode that older tabs and other clients still carry. */
@@ -203,7 +203,7 @@ export function modeIsUnguarded(id: string): boolean {
 }
 
 /**
- * What "Bypass permissions" comes down to for one agent: the flag its CLI is
+ * What "Full access" comes down to for one agent: the flag its CLI is
  * launched with, and what that flag stops doing. The hint in the picker is
  * one line; this is what the reader is asked to agree to, so it says which
  * protections are gone rather than that some are.

@@ -796,13 +796,13 @@ export interface BotsSetQuietHoursParams {
 }
 
 // ---------------------------------------------------------------------------
-// PRO-639 — Live Swarm Board & Orchestrator Runs (`swarmOrchestration: 1`)
+// PRO-639 — Live swarm Board & Orchestrator Runs (`swarmOrchestration: 1`)
 // ---------------------------------------------------------------------------
 
 export type SwarmMemberState = "working" | "waiting" | "blocked" | "stopped" | "done" | "killed";
 export type SwarmWakeMode = "working" | "mentions" | "anything";
 export type SwarmWorkspaceMode = "inherit" | "share" | "branch";
-export type SwarmMachineKind = "local" | "ssh" | "cloud-vm";
+export type SwarmMachineKind = "local" | "auto" | "machine" | "ssh" | "cloud-vm";
 
 export interface SwarmMachineTarget {
   kind: SwarmMachineKind;

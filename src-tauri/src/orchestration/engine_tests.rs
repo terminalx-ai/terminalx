@@ -3382,7 +3382,7 @@ fn with_its_switch_off_the_lead_may_not_take_a_piece_of_an_approved_plan_over() 
     host.settings.lock().unwrap().lead_takes_over = false;
     let error = engine::take_over(&host, &id, "cli", engine::By::Cli, true).unwrap_err();
     assert_eq!((error.code, error.details["piece"].as_str()), ("person_only", Some("cli")));
-    assert!(error.recovery.as_deref().unwrap().contains("Let the lead take over blocked pieces"), "{error:?}");
+    assert!(error.recovery.as_deref().unwrap().contains("Let the main agent take over blocked pieces"), "{error:?}");
     // Skipping and widening stay refused, as with the switch on.
     assert_eq!(engine::skip(&host, &id, "cli", engine::By::Cli).unwrap_err().code, "person_only");
     assert_eq!(engine::widen(&host, &id, "cli", &[], engine::By::Cli).map(|_| ()).unwrap_err().code, "person_only");

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { bringUpOldCopy, hasMore, isNotNow, lookForOldCopy, sayNotNow, useOldCopy, wayText, workThereNow, type WorkThere } from "@/lib/oldServerCopy";
 import type { ServerLooked } from "@/lib/sshFleet";
 import type { PairedMachine } from "@/types/machines";
@@ -67,13 +67,13 @@ export function OldServerCopy({ machine, client, fresh = false, onNotNow }: { ma
     return (
       <div role="group" aria-label={`End what runs on ${name}?`} className="grid gap-2 text-xs">
         <div>
-          <div className="font-medium text-foreground">TerminalX {copy.version} is ready on {name}, and nothing was ended.</div>
+          <div className="text-sm font-medium text-foreground">TerminalX {copy.version} is ready on {name}, and nothing was ended.</div>
           <p className="mt-0.5 text-muted-foreground">Something runs there that the new version cannot take along. When that has ended, press again; or end it now.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {onNotNow && <Button size="sm" variant="outline" disabled={preparing} onClick={notNow}>Not now</Button>}
-          <Button size="sm" variant="outline" disabled={preparing} onClick={() => void bringUpOldCopy(machine, copy.looked, false)}>Try again</Button>
-          <Button size="sm" variant="outline" disabled={preparing} onClick={() => void ask(copy.looked)}>End it now…</Button>
+          {onNotNow && <Button size="sm" variant="ghost" disabled={preparing} onClick={notNow}>Not now</Button>}
+          <Button size="sm" variant="ghost" disabled={preparing} onClick={() => void ask(copy.looked)}>End it now…</Button>
+          <Button size="sm" variant="secondary" disabled={preparing} onClick={() => void bringUpOldCopy(machine, copy.looked, false)}>Try again</Button>
         </div>
         {asking && <BringUpConfirm name={name} asking={asking} busy={preparing} onCancel={() => setAsking(null)} onConfirm={() => void confirm(asking)} />}
       </div>
@@ -95,12 +95,12 @@ export function OldServerCopy({ machine, client, fresh = false, onNotNow }: { ma
   return (
     <div role="group" aria-label={`Bring ${name} up to date?`} className="grid gap-2 text-xs">
       <div>
-        <div className="font-medium text-foreground">{name} was set up by an earlier version of this app.</div>
+        <div className="text-sm font-medium text-foreground">{name} was set up by an earlier version of this app.</div>
         <p className="mt-0.5 text-muted-foreground">It cannot update itself that way, and after a restart it is only back when you connect. Bring it to TerminalX {looked.newest}? Agents and terminals there go on, and nothing is ended without asking you.</p>
       </div>
       <div className="flex flex-wrap gap-2">
-        {onNotNow && <Button size="sm" variant="outline" disabled={preparing} onClick={notNow}>Not now</Button>}
-        <Button size="sm" variant="outline" disabled={preparing} onClick={() => void bringUpOldCopy(machine, looked, false)}>Bring it up to date</Button>
+        {onNotNow && <Button size="sm" variant="ghost" disabled={preparing} onClick={notNow}>Not now</Button>}
+        <Button size="sm" variant="secondary" disabled={preparing} onClick={() => void bringUpOldCopy(machine, looked, false)}>Bring it up to date</Button>
       </div>
     </div>
   );
@@ -129,10 +129,12 @@ function BringUpConfirm({ name, asking, busy, onCancel, onConfirm }: { name: str
           cancel.current?.focus();
         }}
       >
-        <DialogTitle className="text-sm font-semibold leading-6">Bring {name} to TerminalX {asking.looked.newest}?</DialogTitle>
-        <DialogDescription className="mt-1 text-xs leading-[19px] text-muted-foreground">
-          TerminalX on {name} is stopped and started again as a service. Its chats stay. If the new version does not come up, the earlier one is started again.
-        </DialogDescription>
+        <DialogHeader className="mb-0">
+          <DialogTitle>Bring {name} to TerminalX {asking.looked.newest}?</DialogTitle>
+          <DialogDescription>
+            TerminalX on {name} is stopped and started again as a service. Its chats stay. If the new version does not come up, the earlier one is started again.
+          </DialogDescription>
+        </DialogHeader>
         <section className="mt-4 grid gap-1.5" aria-label="What this ends">
           <div className={sectionLabel}>{ends ?? "What this ends"}</div>
           {!work ? (
@@ -158,12 +160,12 @@ function BringUpConfirm({ name, asking, busy, onCancel, onConfirm }: { name: str
             <p className="text-xs text-muted-foreground">They lose {name} for that time, and reconnect by themselves.</p>
           </section>
         )}
-        <div className="mt-5 flex flex-wrap justify-end gap-2">
-          <Button ref={cancel} size="sm" variant="outline" onClick={onCancel}>Not now</Button>
-          <Button size="sm" variant={quiet ? "accent" : "outline"} disabled={busy} onClick={onConfirm}>
+        <DialogFooter>
+          <Button ref={cancel} variant="ghost" onClick={onCancel}>Not now</Button>
+          <Button variant={quiet ? "default" : "danger"} disabled={busy} onClick={onConfirm}>
             {quiet ? "Update" : ends ? "End them and update" : "Update all the same"}
           </Button>
-        </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

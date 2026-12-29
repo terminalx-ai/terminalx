@@ -14,10 +14,10 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-describe("Settings › Advanced › Sync files in new cloud workspaces (PRO-143)", () => {
+describe("Settings → Advanced → Sync files in new cloud workspaces (PRO-143)", () => {
   it("defaults off and toggles the preference", () => {
     render(<AdvancedTab />);
-    const toggle = screen.getByRole("switch", { name: "Sync files in new cloud workspaces" });
+    const toggle = screen.getByRole("switch", { name: "Copy cloud VMs to this computer" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(getPrefs().syncFilesInNewCloudWorkspaces).toBe(false);
 

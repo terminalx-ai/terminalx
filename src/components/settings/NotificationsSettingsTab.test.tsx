@@ -25,9 +25,10 @@ vi.mock("@/components/ui/NotificationsOffCard", () => ({
 }));
 
 vi.mock("./GeneralBehaviorSettings", () => ({
-  CompletionSoundControl: () => <div data-testid="completion-sound-control" />,
+  CompletionSoundControl: ({ disabled }: { disabled?: boolean }) => <button type="button" data-testid="completion-sound-control" disabled={disabled} />,
 }));
 
+import { setPrefs } from "@/lib/prefs";
 import { NotificationsSettingsTab } from "./NotificationsSettingsTab";
 
 describe("NotificationsSettingsTab mobile push settings", () => {
@@ -55,13 +56,13 @@ describe("NotificationsSettingsTab mobile push settings", () => {
     );
 
     const masterSwitch = screen.getByRole("switch", {
-      name: "Send push notifications to mobile",
+      name: "Notifications on your phone",
     });
     const finishedSwitch = screen.getByRole("switch", {
-      name: "Mobile push: Agent finishes its turn",
+      name: "On your phone: An agent finishes its turn",
     });
     const usageLimitSwitch = screen.getByRole("switch", {
-      name: "Mobile push: Agent reaches a usage limit",
+      name: "On your phone: An agent reaches its usage limit",
     });
 
     expect(masterSwitch.getAttribute("aria-checked")).toBe("true");
@@ -88,5 +89,13 @@ describe("NotificationsSettingsTab mobile push settings", () => {
     );
     expect(masterSwitch.getAttribute("aria-checked")).toBe("false");
     expect(finishedSwitch).toHaveProperty("disabled", true);
+  });
+
+  it("switches off which sound while Sounds are off", () => {
+    setPrefs({ sounds: false });
+    try {
+      render(<NotificationsSettingsTab />);
+      expect(screen.getByTestId("completion-sound-control")).toHaveProperty("disabled", true);
+    } finally { setPrefs({ sounds: true }); }
   });
 });

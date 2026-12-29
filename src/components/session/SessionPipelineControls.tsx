@@ -99,7 +99,7 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
       {/* Nothing to press until a switch is on; then one small button, and when it starts. */}
       {chosen && tabId && <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-faint">Starts after the current turn</span>
-        <Button size="xs" variant="accent" className="text-xs" disabled={busy} onClick={() => void enable()}>Turn on autopilot</Button>
+        <Button size="xs" disabled={busy} onClick={() => void enable()}>Turn on autopilot</Button>
       </div>}
     </> : <>
       <PipelineLaunchControls launch={launch} disabled={busy} />
@@ -110,6 +110,6 @@ export function SessionPipelineControls({ session, project, tabId, pipeline, pla
         {!tabId ? <span className="text-xs text-muted-foreground">Open a conversation first.</span> : !chosen ? <span className="text-xs text-muted-foreground">Turn on a switch above first.</span> : null}
       </div>
     </>}
-    {!pipeline && <Button size="xs" className="text-xs" disabled={busy || !tabId || !launch.settings.enabled} onClick={() => void adopt()}>Adopt existing PR</Button>}
+    {!pipeline && <Button size="xs" variant="ghost" className="self-start" disabled={busy || !tabId || !launch.settings.enabled} onClick={() => void adopt()}>Use an existing pull request</Button>}
   </div>;
 }

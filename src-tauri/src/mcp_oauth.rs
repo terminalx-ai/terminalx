@@ -597,7 +597,7 @@ impl McpOAuthState {
         if !pin_ok {
             return Err(OAuthError::new(
                 "invalid_pin",
-                "Invalid or expired 6-digit TerminalX Consent PIN. Generate a fresh PIN in TerminalX Settings › MCP › External MCP Server.",
+                "That one-time code is wrong or has expired. Make a new one in TerminalX Settings → MCP servers → Let other apps use TerminalX.",
             ));
         }
 
@@ -951,7 +951,7 @@ pub fn render_consent_html(
 <body>
   <div class="card">
     <h1>Authorize {client_name}</h1>
-    <p>An external agent is requesting MCP access to TerminalX on this computer. Enter the 6-digit Consent PIN from <strong>TerminalX → Settings → MCP → External MCP Server</strong> to approve.</p>
+    <p>An external agent is requesting MCP access to TerminalX on this computer. Enter the 6-digit one-time code from <strong>TerminalX → Settings → MCP servers → Let other apps use TerminalX</strong> to approve.</p>
     <div class="meta"><strong>Redirect URI:</strong> {redirect}</div>
     {error_html}
     <form method="POST" action="/oauth/authorize">
@@ -962,7 +962,7 @@ pub fn render_consent_html(
         {machines_box}
         {cloud_box}
       </div>
-      <label class="pin-label" for="pin">6-Digit TerminalX Consent PIN</label>
+      <label class="pin-label" for="pin">One-time code from TerminalX</label>
       <input id="pin" name="pin" type="text" inputmode="numeric" maxlength="12" autocomplete="one-time-code" placeholder="000 000" />
       <div class="actions">
         <button class="secondary" type="submit" name="decision" value="deny" formnovalidate>Deny</button>

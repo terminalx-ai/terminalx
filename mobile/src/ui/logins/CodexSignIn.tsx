@@ -112,8 +112,8 @@ export function CodexSignIn({ flow, organization, consent, onDone, onUseKey, onB
 const styles = StyleSheet.create({
   center: { alignItems: "center", gap: 8, paddingTop: 70, paddingHorizontal: 16 },
   title: { fontSize: 17, fontWeight: "600", textAlign: "center" },
-  detail: { fontSize: 14, lineHeight: 21, textAlign: "center" },
-  how: { fontSize: 14, lineHeight: 21, marginHorizontal: 4 },
+  detail: { fontSize: 15, lineHeight: 21, textAlign: "center" },
+  how: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
   waiting: { flexDirection: "row", alignItems: "flex-start", gap: 10, marginHorizontal: 4 },
-  waitingText: { flex: 1, fontSize: 14, lineHeight: 21 },
+  waitingText: { flex: 1, fontSize: 15, lineHeight: 21 },
 });

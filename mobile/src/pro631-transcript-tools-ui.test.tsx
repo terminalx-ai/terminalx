@@ -235,7 +235,7 @@ function makeApp(overrides: {
 
 function getButton(label: string): HTMLButtonElement {
   const btn = [...container.querySelectorAll("button")].find(
-    (b) => b.textContent === label || b.getAttribute("aria-label") === label,
+    (b) => b.textContent === label || b.getAttribute("aria-label") === label || b.getAttribute("aria-label")?.startsWith(`${label}, `),
   );
   if (!btn) throw new Error(`Button not found: ${label}`);
   return btn;
@@ -271,13 +271,16 @@ afterEach(async () => {
   container.remove();
 });
 
+/** An item of the session's own menu, the "…" in its header. */
+const pick = async (label: string) => { await click("Session menu"); await click(label); };
+
 describe("PRO-631 Transcript Tools & Checkpoints UI", () => {
   it("supports ChatFind search bar with match counter, prev/next navigation, and scroll-to-match", async () => {
     mocks.app = makeApp();
     await act(async () => { root.render(<SessionScreen />); });
-    await waitFor(() => expect(container.querySelector('[data-testid="transcript-tools-bar"]')).not.toBeNull());
+    await waitFor(() => expect(mocks.app.api.turnCheckpoints).toHaveBeenCalled());
 
-    await click("Find in chat");
+    await pick("Find in chat");
     const searchInput = container.querySelector('input[aria-label="Find in chat"]') as HTMLInputElement;
     await typeInto(searchInput, "deletePreflight");
 
@@ -298,9 +301,9 @@ describe("PRO-631 Transcript Tools & Checkpoints UI", () => {
     await act(async () => { root.render(<SessionScreen />); });
     await waitFor(() => expect(mocks.app.api.turnCheckpoints).toHaveBeenCalled());
 
-    await click("Open prompt map");
+    await pick("Jump to a turn");
     const dialog = container.querySelector('[role="dialog"]')!;
-    expect(dialog.textContent).toContain("Prompt Map");
+    expect(dialog.textContent).toContain("Prompt map");
     expect(dialog.textContent).toContain("2 turns");
     expect(dialog.textContent).toContain("cp #1 · 2 files");
 
@@ -311,9 +314,9 @@ describe("PRO-631 Transcript Tools & Checkpoints UI", () => {
   it("runs ephemeral SideQuestion without mutating main thread and blocks Viewers", async () => {
     mocks.app = makeApp();
     await act(async () => { root.render(<SessionScreen />); });
-    await waitFor(() => expect(container.querySelector('[data-testid="transcript-tools-bar"]')).not.toBeNull());
+    await waitFor(() => expect(mocks.app.api.turnCheckpoints).toHaveBeenCalled());
 
-    await click("Ask side question");
+    await pick("Ask a side question");
     await waitFor(() => expect(container.querySelector('[data-testid="side-question-sheet"]')).not.toBeNull());
     const sqInput = container.querySelector('input[aria-label="Ask a side question"]') as HTMLInputElement;
     await typeInto(sqInput, "Does deviceScope cache status.get?");
@@ -327,7 +330,7 @@ describe("PRO-631 Transcript Tools & Checkpoints UI", () => {
     mocks.app = makeApp({ deviceScope: "viewer" });
     await act(async () => { root.render(<SessionScreen />); });
     await waitFor(() => expect(mocks.app.api.deviceScope).toHaveBeenCalled());
-    await click("Ask side question");
+    await pick("Ask a side question");
     expect(container.querySelector('input[aria-label="Ask a side question"]')).toBeNull();
     expect(container.textContent).toContain("view-only");
   });
@@ -344,11 +347,11 @@ describe("PRO-631 Transcript Tools & Checkpoints UI", () => {
     expect(container.querySelector('[data-testid="checkpoint-action-sheet"]')).not.toBeNull();
     await click("Undo");
     await waitFor(() => expect(container.textContent).toContain("Overlapping edits detected"));
-    await click("Confirm Undo");
+    await click("Confirm undo");
     await waitFor(() => expect(mocks.app.api.undoTurn).toHaveBeenCalledWith("s1", "t1", 1, "tok-overlap-1"));
 
     // Reset Chat preview dialog with worktree file revert toggle + overlap token
-    await click("Reset chat");
+    await pick("Reset chat");
     await waitFor(() => expect(mocks.app.api.previewResetChat).toHaveBeenCalled());
     await waitFor(() => expect(container.querySelector('[data-testid="reset-chat-dialog"]')).not.toBeNull());
     await click("Also revert worktree files");
@@ -366,7 +369,7 @@ describe("PRO-631 Transcript Tools & Checkpoints UI", () => {
     }));
 
     // Fork into new session
-    await click("Fork conversation");
+    await pick("Fork conversation");
     await waitFor(() => expect(container.querySelector('[data-testid="fork-sheet"]')).not.toBeNull());
     await click("New session");
     await click("Fork into session");

@@ -496,7 +496,7 @@ export interface RunRefusal {
   details?: { piece?: string; other?: string; path?: string; limit?: number; [key: string]: unknown };
 }
 
-/** Settings → Orchestrator: the app-wide values, and each project's own by its path. */
+/** Settings → Runs: the app-wide values, and each project's own by its path. */
 export interface OrchestratorSettings {
   requireApproval: boolean;
   pieceLimit: number;

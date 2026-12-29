@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/controls";
+import { SkeletonRows } from "@/components/ui/SurfaceState";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { SessionAgentControls } from "@/components/session/SessionAgentControls";
-import { HandoffScene } from "@/components/session/HandoffScene";
 import { errorMessage } from "@/lib/api";
-import { cn } from "@/lib/cn";
 import { continuationPrompt, type ContextMode, type ContinuationContext } from "@/lib/continuation";
 import type { CloudSessionModel } from "@/lib/cloudSession";
 import { launchSettingsOf, useSessionAgent, type LaunchSettings } from "@/lib/useSessionAgent";
@@ -110,61 +109,52 @@ export function MachineContinueDialog({ cloud, source, onClose }: { cloud: Cloud
   const agentName = selection.harness?.name ?? "the agent";
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !starting) close(); }}>
-      <DialogContent width="max-w-[34rem]" className="max-h-[calc(100vh-2rem)] overflow-y-auto p-6" showClose={!starting} onEscapeKeyDown={(e) => e.stopPropagation()}>
+      <DialogContent width="max-w-[30rem]" showClose={!starting} onEscapeKeyDown={(e) => e.stopPropagation()}>
         <div data-testid="machine-continue" className="contents">
-        <HandoffScene className="mb-8 mt-6" />
-        <DialogHeader>
-          <DialogTitle className="text-base font-semibold">Continue in a new tab</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">
-            Opens a new agent tab in this session on {name} that carries over this tab's conversation, so the agent picks up where it left off. This tab stays open.
-          </DialogDescription>
-        </DialogHeader>
-        {loading ? (
-          <p role="status" className="mt-5 flex items-center gap-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3" />Preparing context on {name}…</p>
-        ) : context && (
-          <>
-            <div role="group" aria-label="New tab settings" className="mt-5 flex flex-col gap-2">
-              <span className="text-xs font-medium text-foreground">Agent</span>
-              <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
-                <SessionAgentControls selection={selection} disabled={starting || !!made} fill />
+          <DialogHeader>
+            <DialogTitle className="pe-8 text-base font-semibold">Continue in a new tab</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">A new agent on {name} picks up where this conversation is. This tab stays open.</DialogDescription>
+          </DialogHeader>
+          {loading ? (
+            <div role="status"><span className="text-xs text-muted-foreground">Preparing context on {name}…</span><SkeletonRows rows={2} className="-mx-2" /></div>
+          ) : context && (
+            <div className="grid gap-5">
+              <div role="group" aria-label="New tab settings" className="grid gap-1.5">
+                <span className="text-xs font-medium text-foreground">Agent</span>
+                <div className="flex min-w-0 items-center gap-1.5"><SessionAgentControls selection={selection} disabled={starting || !!made} fill /></div>
+              </div>
+              <div className="grid gap-1.5">
+                <span className="text-xs font-medium text-foreground">What it reads first</span>
+                <Segmented<ContextMode>
+                  aria-label="Context"
+                  value={mode}
+                  onChange={setMode}
+                  disabled={starting}
+                  className="justify-self-start"
+                  options={[
+                    { value: "focused", label: "Recent context" },
+                    { value: "full", label: "Full transcript", disabled: !context.transcriptPath },
+                  ]}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {mode === "focused" ? "The latest messages and the workspace. It looks further back only when it needs to." : `The whole saved conversation on ${name}. Slower to start, and it uses more context.`}
+                  {!context.transcriptPath && <> <span>{context.fullUnavailableReason ?? "The full transcript is not available."}</span></>}
+                  {context.partialCapture && " Older content is left out."}
+                </p>
               </div>
             </div>
-            <fieldset disabled={starting} className="mt-4 flex flex-col gap-2">
-              <legend className="mb-2 text-xs font-medium text-foreground">Context</legend>
-              <div className="grid h-8 grid-cols-2 gap-0.5 rounded-md bg-veil-raised p-0.5 text-xs">
-                <Choice checked={mode === "focused"} onChange={() => setMode("focused")} label="Recent context" />
-                <Choice checked={mode === "full"} disabled={!context.transcriptPath} onChange={() => setMode("full")} label="Full transcript" />
-              </div>
-              <p id="machine-full-context-help" className="text-xs text-faint">
-                {mode === "focused" ? "Recent status and the workspace; older history is read only when needed." : `Reads the whole saved history on ${name} first: slower, and uses more context.`}
-                {!context.transcriptPath && <> <span>{context.fullUnavailableReason ?? "The full transcript is not available."}</span></>}
-                {context.partialCapture && " Older content is left out."}
-              </p>
-            </fieldset>
-          </>
-        )}
-        {starting && <p role="status" className="mt-4 text-sm text-muted-foreground">{made ? `Sending the handoff to ${agentName} on ${name}…` : `Opening a new tab on ${name}…`}</p>}
-        {made && !starting && error && <p className="mt-4 text-xs text-muted-foreground">The new tab is open. Try again to send it the handoff, or open it to check.</p>}
-        {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
-        <DialogFooter className="mt-6">
-          <Button variant="ghost" disabled={starting} onClick={() => { if (made) selectSessionTab(cloud.backend.key, { kind: "agent", id: made }); close(); }}>{made ? "Open New Tab" : "Cancel"}</Button>
-          {!loading && !context && <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>}
-          <Button disabled={loading || starting || !context || !selection.harness || !cloud.connected} onClick={() => void start()}>
-            {starting && <ProcessingMark tone="current" decorative className="size-3.5" />}
-            {made ? "Send Handoff" : "Continue"}
-          </Button>
-        </DialogFooter>
+          )}
+          {starting && <p role="status" className="mt-4 text-xs text-muted-foreground">{made ? `Sending the handoff to ${agentName} on ${name}…` : `Opening a new tab on ${name}…`}</p>}
+          {error && <p role="alert" className="mt-4 text-xs break-words text-destructive">{error}</p>}
+          {made && !starting && error && <p className="mt-1 text-xs text-muted-foreground">The new tab is open. Try again to send it the handoff, or open it to check.</p>}
+          <DialogFooter>
+            <Button variant="ghost" disabled={starting} onClick={() => { if (made) selectSessionTab(cloud.backend.key, { kind: "agent", id: made }); close(); }}>{made ? "Open the new tab" : "Cancel"}</Button>
+            {!loading && !context
+              ? <Button onClick={() => setAttempt((n) => n + 1)}>Retry</Button>
+              : <Button busy={starting} disabled={loading || !context || !selection.harness || !cloud.connected} onClick={() => void start()}>{made ? "Send the handoff" : "Continue"}</Button>}
+          </DialogFooter>
         </div>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function Choice({ checked, disabled, onChange, label }: { checked: boolean; disabled?: boolean; onChange: () => void; label: string }) {
-  return (
-    <label className={cn("flex cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-card text-foreground shadow-sm", disabled && "cursor-not-allowed opacity-50")}>
-      <input type="radio" name="machine-continuation-mode" checked={checked} disabled={disabled} onChange={onChange} aria-describedby="machine-full-context-help" className="sr-only" />
-      {label}
-    </label>
   );
 }

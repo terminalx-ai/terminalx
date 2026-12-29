@@ -42,7 +42,7 @@ afterEach(() => { for (const toast of getErrorToasts()) dismissError(toast.id); 
 it("collapses, edits without pausing, keeps attachments inline, reorders from the keyboard, deletes, pauses and resumes", async () => {
   const changed = vi.fn();
   render(<TrayWith changed={changed} />);
-  expect(screen.getByText("Queued Messages")).toBeTruthy();
+  expect(screen.getByText("Queued messages")).toBeTruthy();
   expect(screen.getByTestId("held-count").textContent).toBe("3");
   expect(screen.getByText("Sends after agent finishes working")).toBeTruthy();
   // Row actions follow the Send now -> Edit -> Delete order with crisp tooltips.

@@ -75,9 +75,9 @@ export function ExecutionLocation({ provider, name, className }: { provider: str
   useCloudProviderDescriptors();
   return (
     <span
-      className={cn("inline-flex shrink-0 items-center gap-1 rounded-full border border-hairline bg-well/80 px-2 py-0.5 text-2xs text-muted-foreground", className)}
+      className={cn("inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-hairline bg-well/80 px-2 py-0.5 text-xs text-muted-foreground", className)}
       data-testid="cloud-execution-location"
-      title={`Commands run in the cloud workspace ${name} (${providerName(provider)}), not on this computer.`}
+      title={`Commands run in the cloud VM ${name} (${providerName(provider)}), not on this computer.`}
     >
       <Cloud className="size-3 text-faint" /> Cloud · {providerName(provider)}
     </span>
@@ -365,7 +365,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
         <div
           className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1 -my-1 scrollbar-none"
           role="tablist"
-          aria-label="Workspace views"
+          aria-label="VM views"
           onKeyDown={handleTablistKeyDown}
         >
         {terminals.map((terminal) => {
@@ -378,7 +378,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
               aria-selected={isSelected}
               tabIndex={isSelected ? 0 : -1}
               variant={isSelected ? "secondary" : "ghost"}
-              title={opened.machine ? `${terminal.title} runs on ${opened.name}` : `${terminal.title} runs in the cloud workspace ${opened.name}`}
+              title={opened.machine ? `${terminal.title} runs on ${opened.name}` : `${terminal.title} runs in the cloud VM ${opened.name}`}
               onClick={() => {
                 setSelectedLocalId(null);
                 selectCloudTerminal(key, terminal.id);
@@ -533,7 +533,7 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
           Preparing to sync files…
         </div>
       )}
-      {error && <p className="border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">Terminal: {error}</p>}
+      {error && <p className="border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive">Terminal: {error}</p>}
       {/* Terminal views stay mounted across reconnects and view switches:
           they live on the runtime, and their streams resume from the last byte. */}
       <div className={view.kind === "terminal" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
@@ -563,8 +563,8 @@ function WorkspaceViewBody({ opened, state, agentRequest = 0, initialAgent = fal
                 ? `No terminals on ${opened.name}.`
                 : `Terminals appear once ${opened.name} is connected.`
               : connected
-                ? "No terminals in this workspace."
-                : "Terminals appear once the workspace is connected."}
+                ? "No terminals in this VM."
+                : "Terminals appear once the VM is connected."}
           </div>
         )}
       </div>
@@ -643,13 +643,13 @@ export function describe(state: WorkspaceConnectionState): string {
     case "reconnecting":
       return `Reconnecting (attempt ${state.attempt})…`;
     case "opening":
-      return "Checking the workspace…";
+      return "Checking the VM…";
     case "waitingForRuntime":
-      return "Waiting for the workspace runtime…";
+      return "Waiting for the VM runtime…";
     case "suspended":
       return "Suspended";
     case "updateRequired":
-      return "Update TerminalX to connect to this workspace";
+      return "Update TerminalX to connect to this VM";
     case "unavailable":
       return "Can't be reached";
     case "stopped":

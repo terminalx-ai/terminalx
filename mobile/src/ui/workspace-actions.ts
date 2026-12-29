@@ -40,7 +40,7 @@ export function workspaceActions({ catalog, item, openDelete, openSettings, open
 
   const canSettings = catalog.api?.updatesWorkspaceSettings?.() === true || catalog.api?.listsWorkspaceSnapshots?.() === true;
   if (openSettings && canSettings && !deleting) {
-    actions.push({ name: "settings", label: "Workspace settings", run: openSettings });
+    actions.push({ name: "settings", label: "VM settings", run: openSettings });
   }
   if (openAntigravitySignIn && !deleting) {
     actions.push({ name: "antigravity-sign-in", label: "Antigravity sign-in", run: openAntigravitySignIn });
@@ -50,7 +50,7 @@ export function workspaceActions({ catalog, item, openDelete, openSettings, open
     const busy = error instanceof CloudApiError && error.refusal === "workspace-busy";
     Alert.alert(busy ? "Not right now" : title, launchRefusal(error).text, [{ text: "OK" }]);
   };
-  const stop = () => void catalog.stop(orgId, id).catch((error: unknown) => refused("The workspace was not stopped", error));
+  const stop = () => void catalog.stop(orgId, id).catch((error: unknown) => refused("The VM was not stopped", error));
   const askStop = async () => {
     // The provider's own billing line is quoted in the question; without it the question still asks.
     const providers = await catalog.api.providers(orgId).catch(() => [] as CloudProvider[]);
@@ -60,15 +60,15 @@ export function workspaceActions({ catalog, item, openDelete, openSettings, open
       ? [{ text: "Stop anyway", style: "destructive", onPress: stop }, { text: "Cancel", style: "cancel" }]
       : [{ text: "Cancel", style: "cancel" }, { text: "Stop", onPress: stop }]);
   };
-  const askStart = () => Alert.alert("Start this workspace?", "It is billed to the organization while it runs.", [
+  const askStart = () => Alert.alert("Wake this VM?", "It is billed to the organization while it runs.", [
     { text: "Cancel", style: "cancel" },
-    { text: "Start", onPress: () => void catalog.start(orgId, id).catch((error: unknown) => Alert.alert("The workspace did not start", resumeFailure(error).text, [{ text: "OK" }])) },
+    { text: "Wake", onPress: () => void catalog.start(orgId, id).catch((error: unknown) => Alert.alert("The VM did not start", resumeFailure(error).text, [{ text: "OK" }])) },
   ]);
 
   if (!deleting) {
     if (stopping === "failed") actions.push({ name: "stop", label: "Retry stop", run: stop });
-    else if (workspace.state === "ready" && !stopping) actions.push({ name: "stop", label: "Stop workspace", run: () => void askStop() });
-    else if (workspace.state === "suspended") actions.push({ name: "start", label: "Start workspace", run: askStart });
+    else if (workspace.state === "ready" && !stopping) actions.push({ name: "stop", label: "Stop VM", run: () => void askStop() });
+    else if (workspace.state === "suspended") actions.push({ name: "start", label: "Wake VM", run: askStart });
   }
 
   // PRO-632: Archive / Unarchive lifecycle action gated on server capability flag.
@@ -79,30 +79,30 @@ export function workspaceActions({ catalog, item, openDelete, openSettings, open
         void catalog.api
           .unarchiveWorkspace(orgId, id)
           .then((lifecycle) => catalog.adopt(orgId, lifecycle))
-          .catch((error: unknown) => refused("The workspace was not unarchived", error));
+          .catch((error: unknown) => refused("The VM was not unarchived", error));
       const askUnarchive = () =>
         Alert.alert(
-          "Unarchive this workspace?",
-          "Restores this workspace to the active list in a stopped state until you explicitly start it.",
+          "Unarchive this VM?",
+          "Restores this VM to the active list in a stopped state until you explicitly start it.",
           [{ text: "Cancel", style: "cancel" }, { text: "Unarchive", onPress: unarchive }],
         );
-      actions.push({ name: "unarchive", label: "Unarchive workspace", run: askUnarchive });
+      actions.push({ name: "unarchive", label: "Unarchive VM", run: askUnarchive });
     } else {
       const archive = () =>
         void catalog.api
           .archiveWorkspace(orgId, id)
           .then((lifecycle) => catalog.adopt(orgId, lifecycle))
-          .catch((error: unknown) => refused("The workspace was not archived", error));
+          .catch((error: unknown) => refused("The VM was not archived", error));
       const askArchive = () =>
         Alert.alert(
-          "Archive this workspace?",
-          "Stops compute and moves this workspace out of the active list. Saved encrypted conversations remain readable, and managers can unarchive anytime.",
+          "Archive this VM?",
+          "Stops compute and moves this VM out of the active list. Saved encrypted conversations remain readable, and managers can unarchive anytime.",
           [{ text: "Cancel", style: "cancel" }, { text: "Archive", style: "destructive", onPress: archive }],
         );
-      actions.push({ name: "archive", label: "Archive workspace", run: askArchive });
+      actions.push({ name: "archive", label: "Archive VM", run: askArchive });
     }
   }
 
-  if (!deleting) actions.push({ name: "delete", label: "Delete workspace…", destructive: true, run: openDelete });
+  if (!deleting) actions.push({ name: "delete", label: "Delete VM…", destructive: true, run: openDelete });
   return actions;
 }

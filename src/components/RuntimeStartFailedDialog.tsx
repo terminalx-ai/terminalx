@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { exit, relaunch } from "@tauri-apps/plugin-process";
-import { Copy, Cpu, MessageSquareWarning, RotateCw, ScrollText } from "@/icons";
+import { MessageSquareWarning, RotateCw, ScrollText } from "@/icons";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { CopySwap } from "@/components/ui/CopySwap";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, localRuntime, type LocalRuntimeStartFailed } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { shortPath } from "@/lib/paths";
@@ -105,22 +106,18 @@ export function RuntimeStartFailedDialog({ failed }: { failed: LocalRuntimeStart
         width="max-w-[600px]"
         showClose={false}
         // Over a darker backdrop: nothing behind it can be used until this is answered.
-        className="p-6"
         overlayClassName="bg-black/65"
         onOpenAutoFocus={(event) => { event.preventDefault(); restart.current?.focus(); }}
         onEscapeKeyDown={(event) => event.preventDefault()}
         onInteractOutside={(event) => event.preventDefault()}
       >
-        <div className="flex gap-3.5">
-          <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-destructive/15 text-destructive [&_svg]:size-[19px]" aria-hidden><Cpu /></span>
-          <div className="min-w-0">
-            <DialogTitle className="text-base font-semibold">TerminalX couldn't start its agent runtime</DialogTitle>
-            <DialogDescription className="mt-1 text-xs leading-5 text-muted-foreground">
-              The process that runs Claude Code and Codex in their terminals stopped while starting, so no session can run. Your sessions, worktrees and drafts are safe on disk.
-            </DialogDescription>
-          </div>
-        </div>
-        <div aria-label="What failed" role="group" className="mt-4 space-y-1 rounded-md border border-border bg-well px-3 py-2.5 font-mono text-xs leading-5 select-text">
+        <DialogHeader>
+          <DialogTitle>TerminalX couldn't start its agent runtime</DialogTitle>
+          <DialogDescription>
+            The process that runs Claude Code and Codex in their terminals stopped while starting, so no session can run. Your sessions, worktrees and drafts are safe on disk.
+          </DialogDescription>
+        </DialogHeader>
+        <div aria-label="What failed" role="group" className="space-y-1 rounded-lg bg-well px-3 py-2.5 font-mono text-xs select-text">
           <div className="text-destructive">{endedLine(failed)}</div>
           {failed.error && (
             <div
@@ -133,23 +130,21 @@ export function RuntimeStartFailedDialog({ failed }: { failed: LocalRuntimeStart
           <div className="text-faint">{contextLine(failed)}</div>
         </div>
         <p className="mt-3 text-xs text-muted-foreground">Restarting fixes this most of the time. If it comes back, send a report with the logs so we can look.</p>
-        {problem && <p role="alert" className="mt-2 text-xs text-destructive">{problem}</p>}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
-          <Button variant="ghost" className="shrink-0 whitespace-nowrap text-xs" disabled={busy !== null} onClick={() => void leave("quit")}>
+        {problem && <p role="alert" className="mt-3 text-xs text-destructive">{problem}</p>}
+        <DialogFooter>
+          <Button variant="ghost" className="me-auto" disabled={busy !== null} onClick={() => void leave("quit")}>
             {busy === "quit" ? "Quitting…" : "Quit"}
           </Button>
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-            <Button variant="outline" className="shrink-0 whitespace-nowrap text-xs text-muted-foreground [&_svg]:size-3.5" onClick={() => void copyLogs()}>
-              <Copy />{copied ? "Copied" : "Copy logs"}
-            </Button>
-            <Button variant="outline" className="shrink-0 whitespace-nowrap text-xs text-muted-foreground [&_svg]:size-3.5" onClick={() => void act(() => openExternalWebUrl(reportUrl(failed)))}>
-              <MessageSquareWarning />Report…
-            </Button>
-            <Button ref={restart} className="shrink-0 whitespace-nowrap text-xs font-medium [&_svg]:size-3.5" disabled={busy !== null} onClick={() => void leave("restart")}>
-              <RotateCw />{busy === "restart" ? "Restarting…" : "Restart TerminalX"}
-            </Button>
-          </div>
-        </div>
+          <Button variant="ghost" onClick={() => void copyLogs()}>
+            <CopySwap copied={copied} />{copied ? "Copied" : "Copy logs"}
+          </Button>
+          <Button variant="secondary" onClick={() => void act(() => openExternalWebUrl(reportUrl(failed)))}>
+            <MessageSquareWarning />Report…
+          </Button>
+          <Button ref={restart} disabled={busy !== null} onClick={() => void leave("restart")}>
+            <RotateCw />{busy === "restart" ? "Restarting…" : "Restart TerminalX"}
+          </Button>
+        </DialogFooter>
         {failed.log && <LogFooter path={shortPath(failed.log)} />}
       </DialogContent>
     </Dialog>

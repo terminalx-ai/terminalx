@@ -47,6 +47,7 @@ import {
   pipelineBadgeLabel,
   pipelineStateTone,
 } from "./issue-format";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
@@ -126,10 +127,9 @@ export function IssuePipelineDrawer({
           ? palette.info
           : palette.muted;
 
-  const toneSoft = paletteTint(toneColor, "24") ?? palette.raised;
-  const toneBorder = paletteTint(toneColor, "55") ?? palette.border;
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
+  const toneSoft = "transparent";
+  const infoSoft = "transparent";
+  const accentSoft = palette.selected;
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
   const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
 
@@ -202,7 +202,6 @@ export function IssuePipelineDrawer({
                 <View
                   style={[
                     styles.statusBadge,
-                    { backgroundColor: toneSoft, borderColor: toneBorder },
                   ]}
                 >
                   <View style={[styles.statusDot, { backgroundColor: toneColor }]} />
@@ -258,14 +257,14 @@ export function IssuePipelineDrawer({
               </View>
             </View>
 
-            <Pressable
+            <Pressable hitSlop={5}
               accessibilityRole="button"
               accessibilityLabel="Close pipeline drawer"
               testID="close-pipeline-drawer"
               onPress={onClose}
               style={({ pressed }) => [
                 styles.closeButton,
-                { backgroundColor: palette.raised, opacity: pressed ? 0.7 : 1 },
+                { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] },
               ]}
             >
               <X size={16} color={palette.muted} strokeWidth={2.2} />
@@ -290,7 +289,7 @@ export function IssuePipelineDrawer({
                 accessibilityRole="alert"
                 style={[
                   styles.errorBox,
-                  { backgroundColor: dangerSoft, borderColor: dangerBorder },
+                  { borderColor: dangerBorder },
                 ]}
               >
                 <Text style={[styles.errorText, { color: palette.danger }]}>{error}</Text>
@@ -432,7 +431,7 @@ export function IssuePipelineDrawer({
               })}
             </View>
 
-            {/* Jump-to-Reviewer Session Card */}
+            {/* Jump-to-Reviewer session Card */}
             {pipeline?.reviewer?.sessionId ? (
               <View
                 testID="reviewer-session-card"
@@ -446,14 +445,14 @@ export function IssuePipelineDrawer({
                 </View>
                 <View style={styles.infoCardBody}>
                   <Text style={[styles.infoCardTitle, { color: palette.ink }]} numberOfLines={1}>
-                    Reviewer Session
+                    Reviewer session
                   </Text>
                   <Text style={[styles.infoCardSub, { color: palette.muted }]} numberOfLines={1}>
                     {`Round ${pipeline.round} · ${pipeline.reviewer.sessionId}`}
                   </Text>
                 </View>
                 {onJumpToSession ? (
-                  <Pressable
+                  <Pressable hitSlop={5}
                     accessibilityRole="button"
                     accessibilityLabel="Jump to reviewer session"
                     testID="jump-reviewer-button"
@@ -463,7 +462,7 @@ export function IssuePipelineDrawer({
                     }}
                     style={({ pressed }) => [
                       styles.jumpButton,
-                      { backgroundColor: accentSoft, opacity: pressed ? 0.72 : 1 },
+                      { backgroundColor: accentSoft, transform: [{ scale: pressed ? 0.97 : 1 }] },
                     ]}
                   >
                     <Text style={[styles.jumpText, { color: palette.accent }]}>Jump</Text>
@@ -473,7 +472,7 @@ export function IssuePipelineDrawer({
               </View>
             ) : null}
 
-            {/* Author Session Jump Card when viewing from another session or issue detail */}
+            {/* Author session Jump Card when viewing from another session or issue detail */}
             {pipeline?.author?.sessionId && pipeline.author.sessionId !== sessionId && onJumpToSession ? (
               <View
                 style={[
@@ -486,13 +485,13 @@ export function IssuePipelineDrawer({
                 </View>
                 <View style={styles.infoCardBody}>
                   <Text style={[styles.infoCardTitle, { color: palette.ink }]} numberOfLines={1}>
-                    Author Session
+                    Author session
                   </Text>
                   <Text style={[styles.infoCardSub, { color: palette.muted }]} numberOfLines={1}>
                     {pipeline.branch}
                   </Text>
                 </View>
-                <Pressable
+                <Pressable hitSlop={5}
                   accessibilityRole="button"
                   accessibilityLabel="Jump to author session"
                   onPress={() => {
@@ -501,7 +500,7 @@ export function IssuePipelineDrawer({
                   }}
                   style={({ pressed }) => [
                     styles.jumpButton,
-                    { backgroundColor: accentSoft, opacity: pressed ? 0.72 : 1 },
+                    { backgroundColor: accentSoft, transform: [{ scale: pressed ? 0.97 : 1 }] },
                   ]}
                 >
                   <Text style={[styles.jumpText, { color: palette.accent }]}>Open</Text>
@@ -527,7 +526,7 @@ export function IssuePipelineDrawer({
                 <Text style={[styles.toggleDesc, { color: palette.muted }]}>
                   {trial
                     ? `This ${pipeline ? "run" : "project"} is in Trial. Leave Trial on your computer first.`
-                    : "Pause at Ready to Merge and prompt for approval on this run."}
+                    : "Pause at Ready to merge and prompt for approval on this run."}
                 </Text>
               </View>
               <Switch
@@ -536,7 +535,7 @@ export function IssuePipelineDrawer({
                 value={confirmBeforeAutoMerge}
                 disabled={!canMutate || busy || trial || progress?.isTerminal}
                 onValueChange={handleToggleConfirmMerge}
-                trackColor={{ false: palette.raised, true: palette.success }}
+                {...switchColors(palette, confirmBeforeAutoMerge)}
               />
             </View>
 
@@ -544,7 +543,7 @@ export function IssuePipelineDrawer({
             {recentEvents.length > 0 ? (
               <View style={styles.eventsSection}>
                 <Text style={[styles.eventsHeading, { color: palette.muted }]}>
-                  RECENT ACTIVITY
+                  Recent activity
                 </Text>
                 <View
                   style={[
@@ -594,7 +593,7 @@ export function IssuePipelineDrawer({
                 testID="pipeline-cancel-confirm"
                 style={[
                   styles.cancelConfirmBox,
-                  { backgroundColor: dangerSoft, borderColor: dangerBorder },
+                  { borderColor: dangerBorder },
                 ]}
               >
                 <Text style={[styles.cancelConfirmTitle, { color: palette.danger }]}>
@@ -610,7 +609,7 @@ export function IssuePipelineDrawer({
                     onPress={() => setConfirmCancel(false)}
                     style={({ pressed }) => [
                       styles.controlButton,
-                      { backgroundColor: palette.card, opacity: pressed ? 0.72 : 1 },
+                      { backgroundColor: palette.card, transform: [{ scale: pressed ? 0.97 : 1 }] },
                     ]}
                   >
                     <Text style={[styles.controlLabel, { color: palette.ink }]}>Keep running</Text>
@@ -623,10 +622,10 @@ export function IssuePipelineDrawer({
                     onPress={handleConfirmCancel}
                     style={({ pressed }) => [
                       styles.controlButton,
-                      { backgroundColor: palette.danger, opacity: busy ? 0.5 : pressed ? 0.78 : 1 },
+                      { backgroundColor: palette.danger, opacity: busy ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
                     ]}
                   >
-                    <Text style={[styles.controlLabel, { color: "#ffffff" }]}>
+                    <Text style={[styles.controlLabel, { color: palette.page }]}>
                       {busy ? "Cancelling…" : "Cancel run"}
                     </Text>
                   </Pressable>
@@ -659,7 +658,7 @@ export function IssuePipelineDrawer({
                     styles.primaryButton,
                     {
                       backgroundColor: palette.accent,
-                      opacity: busy ? 0.5 : pressed ? 0.78 : 1,
+                      opacity: busy ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                     },
                   ]}
                 >
@@ -680,7 +679,7 @@ export function IssuePipelineDrawer({
                     onPress={() => void onPause(pipeline.id)}
                     style={({ pressed }) => [
                       styles.controlButton,
-                      { backgroundColor: palette.raised, opacity: busy ? 0.5 : pressed ? 0.72 : 1 },
+                      { backgroundColor: palette.raised, opacity: busy ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
                     ]}
                   >
                     <Pause size={16} color={palette.ink} strokeWidth={2.1} />
@@ -699,7 +698,7 @@ export function IssuePipelineDrawer({
                       styles.controlButton,
                       {
                         backgroundColor: palette.accent,
-                        opacity: busy ? 0.5 : pressed ? 0.78 : 1,
+                        opacity: busy ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}
                   >
@@ -721,7 +720,7 @@ export function IssuePipelineDrawer({
                         backgroundColor: dangerSoft,
                         borderWidth: StyleSheet.hairlineWidth,
                         borderColor: dangerBorder,
-                        opacity: busy ? 0.5 : pressed ? 0.72 : 1,
+                        opacity: busy ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}
                   >
@@ -749,8 +748,8 @@ const styles = StyleSheet.create({
   },
   sheet: {
     maxHeight: "86%",
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingTop: 10,
@@ -781,26 +780,20 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   sheetTitle: {
-    fontSize: 18,
-    fontWeight: "700",
+    fontSize: 17,
+    fontWeight: "600",
     letterSpacing: -0.3,
   },
-  statusBadge: {
-    flexDirection: "row",
+  statusBadge: { flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+    gap: 5 },
   statusDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
   },
   statusBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   subtitleRow: {
@@ -811,16 +804,16 @@ const styles = StyleSheet.create({
   },
   monoAccent: {
     fontFamily: MONO,
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   monoMuted: {
     fontFamily: MONO,
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   subtitleMeta: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontVariant: ["tabular-nums"],
   },
   closeButton: {
@@ -842,7 +835,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   loadingText: {
-    fontSize: 13.5,
+    fontSize: 13,
   },
   errorBox: {
     borderRadius: 12,
@@ -854,7 +847,7 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   stepperCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
   },
@@ -915,16 +908,16 @@ const styles = StyleSheet.create({
   },
   stageLabel: {
     flex: 1,
-    fontSize: 14,
-    lineHeight: 19,
+    fontSize: 15,
+    lineHeight: 20,
   },
   stageMeta: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
   stageNote: {
-    fontSize: 12.5,
+    fontSize: 13,
     lineHeight: 18,
     marginTop: 3,
   },
@@ -950,7 +943,7 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   infoCardTitle: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
   },
   infoCardSub: {
@@ -960,7 +953,7 @@ const styles = StyleSheet.create({
   jumpButton: {
     minHeight: 34,
     paddingHorizontal: 11,
-    borderRadius: 9,
+    borderRadius: 10,
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
@@ -991,7 +984,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   toggleTitle: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
     flexShrink: 1,
   },
@@ -1003,9 +996,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   eventsHeading: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
-    letterSpacing: 0.7,
     marginLeft: 2,
   },
   eventsCard: {
@@ -1025,16 +1017,16 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   eventKind: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   eventTime: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontVariant: ["tabular-nums"],
   },
   eventMsg: {
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   eventLink: {
     fontSize: 12,
@@ -1047,8 +1039,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   cancelConfirmTitle: {
-    fontSize: 14.5,
-    fontWeight: "700",
+    fontSize: 15,
+    fontWeight: "600",
   },
   cancelConfirmDesc: {
     fontSize: 13,
@@ -1074,7 +1066,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   primaryButtonText: {
-    fontSize: 15.5,
+    fontSize: 15,
     fontWeight: "600",
   },
   controlRow: {

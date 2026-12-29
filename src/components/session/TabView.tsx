@@ -73,7 +73,7 @@ import { Button } from "@/components/ui/button";
 import { failureOf } from "@/components/chat/TurnBlock";
 import { TerminalPromptCard } from "@/components/chat/AskCards";
 import { terminalPromptError } from "@/lib/terminalPrompt";
-import { ArrowLeftRight, History, MessageSquare, Play, X } from "@/icons";
+import { History, MessageSquare, Play, X } from "@/icons";
 import { forkNotice, showForkError, showForkSuccess } from "@/lib/forkNotices";
 import { AgentMark } from "@/components/AgentMark";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -107,7 +107,7 @@ import type { EditMessageRequest, ResetTarget } from "@/components/chat/Chat";
 import { ContinuationDialog } from "./ContinuationDialog";
 import { ModelSelectionDialog } from "@/components/models/ModelSelectionDialog";
 import { ContinueOnDeviceDialog } from "./ContinueOnDeviceDialog";
-import { useFencedTab, type HandoffSource } from "@/lib/crossDeviceHandoff";
+import { useSourceLockState, type HandoffSource } from "@/lib/crossDeviceHandoff";
 import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
 import { connectedCloudClient, retainCloudConnection, waitCloudConnected } from "@/lib/cloudConnections";
 import { getMachineConnections } from "@/lib/machineConnections";
@@ -201,6 +201,14 @@ export function handoffsFor(t: Transcript, changed: boolean, deleteWorkspace?: (
 /** Once the frame now being drawn is on screen. */
 function afterPaint(then: () => void) {
   requestAnimationFrame(() => setTimeout(then, 0));
+}
+
+/** The project's name where its path is a key and not a folder: a paired machine's project, a cloud VM without a repository. */
+function remoteProjectName(session: SessionEntry, backend: SessionBackend): string | null {
+  if (backend.projectName) return backend.projectName;
+  const cloud = parseCloudWorkspaceKey(backend.key);
+  if (!cloud || session.projectPath !== cloudWorkspaceKey(cloud.orgId, cloud.workspaceId)) return null;
+  return findCloudWorkspace(getCloudCatalog(), cloud.orgId, cloud.workspaceId)?.workspace.name ?? "Cloud VM";
 }
 
 /** When a conversation ended, as a short local time; the day too when that was not today. */
@@ -432,7 +440,8 @@ export function TabView({
   const [remoteHandoff, setRemoteHandoff] = useState<{ agent: string; model?: string; effort?: string | null; purpose: RemoteHandoffPurpose; actions: HandoffActions } | null>(null);
   const handOffTo = remoteCounterpart && handoff ? (purpose: RemoteHandoffPurpose) => setRemoteHandoff({ agent: remoteCounterpart.id, purpose, actions: handoff }) : undefined;
   const [deviceHandoffOpen, setDeviceHandoffOpen] = useState(false);
-  const fencedForHandoff = useFencedTab(tab.id);
+  const handoffLock = useSourceLockState(tab.id);
+  const fencedForHandoff = handoffLock !== null;
   const [notesOpen, setNotesOpen] = useState(false);
   // The retry and resume flows restart a local agent process; a cloud tab's runtime recovers itself.
   // A tab that is a terminal has no agent to recover: what went wrong there is said as it is.
@@ -578,17 +587,17 @@ export function TabView({
   // Actively running a turn: the composer's working placeholder, TurnTrackPill (Steer/Queue/Interrupt),
   // and Stop button belong only to an in-progress turn, never to a stopped/waiting/Needs-attention tab.
   const working = !readOnly && tab.status === "in_progress" && !recovery;
-  // Fork from a turn (PRO-379): supported for Claude and Codex PTY sessions locally, or cloud runtimes with fork.
+  // Fork from a turn (PRO-379): Claude and Codex, whatever their chat runs over here, or a remote runtime with fork.
   const forkSupportedAgent = tab.harness === "claude" || tab.harness === "codex";
-  const canFork = canReset && forkSupportedAgent && (local ? !tab.transport : !!turnActions?.fork);
+  const canFork = canReset && forkSupportedAgent && (local || !!turnActions?.fork);
   const chatUnavailable = useMemo(() => {
     if (readOnly) return undefined;
     if (!canFork && canReset && !backend.unavailable?.fork) {
       return {
         ...backend.unavailable,
         fork: !forkSupportedAgent
-          ? `Forking a turn isn't available for ${agentLabel} tabs.`
-          : "Forking a turn isn't supported for this tab transport.",
+          ? `${agentLabel} chats can't be forked from a turn.`
+          : "This chat can't be forked from a turn where it runs.",
       };
     }
     return backend.unavailable;
@@ -1044,7 +1053,7 @@ export function TabView({
     if (!cloudSessionWebUrl(item.workspace, orgSlug, { session: parsed.sessionId, tab: tab.id })) return undefined;
     return (turnKey: string) => {
       const url = cloudSessionWebUrl(item.workspace, orgSlug, { session: parsed.sessionId!, tab: tab.id, turn: turnKey });
-      if (!url) return Promise.reject(new Error("Refresh this workspace to get its link."));
+      if (!url) return Promise.reject(new Error("Refresh this VM to get its link."));
       return Promise.resolve(url);
     };
   }, [local, session.id, tab.id]);
@@ -2053,8 +2062,9 @@ export function TabView({
   // messages' width, after what the agent said (PRO-382).
   // Only while the tab waits on it, as the banner did: once the turn moves on, an answer on its way is no request.
   const asksInChat = !recovery && tab.status === "waiting" && transcript.pendingAsks.length > 0;
+  const namedProject = remoteProjectName(session, backend);
   // A quick chat (`isQuickChat`) has no project: its path is a scratch directory that names nothing.
-  const projectName = session.kind === "quick" ? null : basename(session.projectPath) || null;
+  const projectName = session.kind === "quick" ? null : namedProject || basename(session.projectPath) || null;
   const askMeta = [tab.permissionMode ? modeLabel(tab.permissionMode) : null, projectName].filter(Boolean).join(" · ") || null;
   // A question the agent's CLI drew in its own terminal and is stopped on (PRO-460). A request or a recovery says
   // more; over the terminal the reader is looking at the question itself.
@@ -2169,8 +2179,8 @@ export function TabView({
     : null;
   const remoteMachineId = !local ? parseMachineKey(backend.key)?.machineId : undefined;
   const cloudWorkspaceName = cloudParsed
-    ? (findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace.name ?? session.title ?? "Cloud workspace")
-    : "Cloud workspace";
+    ? (findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace.name ?? session.title ?? "Cloud VM")
+    : "Cloud VM";
   const canManageCloudWorkspace = Boolean(
     !local &&
     cloudParsed &&
@@ -2339,7 +2349,7 @@ export function TabView({
     setStopped(false);
     if (!local) {
       if (!request.text.trim()) {
-        throw new Error("Re-attach files in the composer before sending an attachment-only message on a cloud workspace.");
+        throw new Error("Re-attach files in the composer before sending an attachment-only message on a cloud VM.");
       }
       const out = await backend.send(tab.id, request.text, []);
       for (const ev of out.events) applyEvent(ev);
@@ -2487,7 +2497,9 @@ export function TabView({
     clearTabViewError(tab.id);
   }, [sendScope, tab.id]);
   const composerDisabledReason = fencedForHandoff
-    ? "This session is being handed off to another device."
+    ? handoffLock === "moving"
+      ? "This session is being handed off to another device."
+      : `${handoffLock === "moved" ? "This chat was continued on another device. Go on there" : "This chat may already run on another device. Look there first"}, or unlock it here with Continue on another device in the + menu.`
     : (gate?.blocked ?? notice ?? readOnlyNotice);
   const onDismissComposerNotice = !fencedForHandoff && !gate?.blocked && notice ? dismissComposerNotice : undefined;
   // It says to stop the agent first. Its turn can be over while helpers or commands it started still run, and nothing
@@ -2630,7 +2642,7 @@ export function TabView({
         machineId: machineParsed.machineId,
         machineName: machine?.name ?? machineParsed.machineId,
         ...(machineParsed.projectId ? { projectId: machineParsed.projectId } : {}),
-        projectName: basename(session.projectPath || session.cwd) || session.title || "project",
+        projectName: namedProject || basename(session.projectPath || session.cwd) || session.title || "project",
         title: session.title,
         branch: session.branch ?? null,
         sessionId: backend.logSessionId,
@@ -2654,7 +2666,7 @@ export function TabView({
         orgId: cloudParsed.orgId,
         workspaceId: cloudParsed.workspaceId,
         workspaceName: wsItem?.workspace.name ?? cloudParsed.workspaceId,
-        projectName: basename(session.projectPath || session.cwd) || session.title || "project",
+        projectName: namedProject || basename(session.projectPath || session.cwd) || session.title || "project",
         title: session.title,
         branch: session.branch ?? null,
         sessionId: backend.logSessionId,
@@ -2669,6 +2681,7 @@ export function TabView({
     }
     return null;
   }, [
+    namedProject,
     readOnly,
     optimistic,
     backend,
@@ -2859,7 +2872,7 @@ export function TabView({
             editingHeldIndex,
             waking: outbox?.workspaceStatus === "resuming",
             onLinkIssue: (local && session.kind !== "quick") || (!local && (cloudParsed?.sessionId || parseMachineKey(session.id)?.sessionId) && remoteClient?.hasCapability("session/7") && !backend.readOnlyReason) ? () => openLinkIssue(session.id) : undefined,
-            autoPr: local && !optimistic && !readOnly && session.kind !== "quick" ? (narrow) => <SessionAutoPrMenu session={session} project={autoPrProject} place={autoPrPlace} narrow={narrow} /> : undefined,
+            autoPr: local && !optimistic && !readOnly && session.kind !== "quick" ? (narrow, home) => <SessionAutoPrMenu session={session} project={autoPrProject} place={autoPrPlace} narrow={narrow} home={home} /> : undefined,
             beforeSend: local && session.bot?.home && typeof session.bot.id === "string" ? <AlsoSendsTo botId={session.bot.id} /> : undefined,
             aiEditor: local
               ? (tab.harness === "claude" ? localAiEditor(session.id, tab.id) : draftAiEditor(session.cwd))
@@ -2867,10 +2880,10 @@ export function TabView({
                 ? remoteAiEditor(remoteClient, backend.logSessionId, tab.id, tab.harness)
                 : null,
             aiEditorUnavailable: local
-              ? "Sign in to Claude Code to use the AI Editor"
+              ? "Sign in to Claude Code to use the AI editor"
               : remoteAiAssist
-                ? (backend.readOnlyReason ?? "Connect to this workspace to use the AI Editor")
-                : "Update this workspace's runtime to use the AI Editor",
+                ? (backend.readOnlyReason ?? "Connect to this workspace to use the AI editor")
+                : "Update this workspace's runtime to use the AI editor",
             setupRunning: setup?.status === "running" || setup?.status === "pending" || setup?.status === "stopping",
             followUps: backend.changeHeldQueue ? followUps : undefined,
             sendScope,
@@ -2985,26 +2998,11 @@ export function TabView({
               : remoteCounterpart?.id === "codex" && handOffTo ? () => handOffTo({ kind: "continue" }) : undefined,
             onAppSlashCommand: canAppSlashCommands ? handleAppSlashCommand : undefined,
             availableAppCommands,
+            onContinueOnDevice: deviceHandoffSource && !readOnly && !viewing && !gate?.blocked && (!gate || (gate.mayConfigure && gate.mayStop)) && handoffLock !== "moving" ? () => setDeviceHandoffOpen(true) : undefined,
             allowSwarm: local,
             mentionExtras,
           }}
         />
-        {deviceHandoffSource && !readOnly && !viewing && !gate?.blocked && (!gate || (gate.mayConfigure && gate.mayStop)) && (
-          <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] items-center justify-end px-6 pb-2 @max-[520px]:px-3.5">
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              disabled={fencedForHandoff}
-              onClick={() => setDeviceHandoffOpen(true)}
-              className="h-6 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
-              data-testid="tab-continue-on-device"
-            >
-              <ArrowLeftRight className="size-3" aria-hidden />
-              Continue on another device…
-            </Button>
-          </div>
-        )}
         </>
         )
         }
@@ -3134,7 +3132,7 @@ export function TabView({
       </div>
     )}
     {viewRefusal && (
-      <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-pill-waiting-border bg-pill-waiting-bg px-4 py-1.5 text-xs text-foreground" data-testid="terminal-view-refused">
+      <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-pill-waiting-border px-4 py-1.5 text-xs text-foreground" data-testid="terminal-view-refused">
         <span className="min-w-0 flex-1">{viewRefusal}</span>
         <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => clearTabViewError(tab.id)}>
           <X />

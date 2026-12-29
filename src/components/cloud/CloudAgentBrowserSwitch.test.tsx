@@ -42,26 +42,26 @@ it("turns on for an owner and says who did it and when", async () => {
   fireEvent.click(screen.getByRole("switch", { name: "Cloud browser for agents" }));
   await screen.findByText(/^On · turned on by you, /);
   expect(m.get).toHaveBeenLastCalledWith("ws", "org", true);
-  expect(screen.queryByText("Only the workspace owner and admins can change this.")).toBeNull();
+  expect(screen.queryByText("Only the VM owner and admins can change this.")).toBeNull();
   expect(screen.getByTestId("agent-browser-signed-in").textContent).toBe("It uses the desktop’s Chrome, with any sites signed in there.");
 });
 
 it("is read-only for drivers and viewers", async () => {
   m.get.mockResolvedValue({ enabled: true, canChange: false });
   render(<CloudAgentBrowserSwitch item={item} />);
-  await screen.findByText("Only the workspace owner and admins can change this.");
+  await screen.findByText("Only the VM owner and admins can change this.");
   state("On");
   expect((screen.getByRole("switch") as HTMLButtonElement).disabled).toBe(true);
 });
 
-it("says the environment lacks the desktop packages and links to Cloud compute", async () => {
+it("says the environment lacks the desktop packages and links to the organization's settings", async () => {
   m.get.mockResolvedValue({ enabled: true, canChange: true });
   rememberCloudBrowserOffer(KEY, "packages-missing");
   render(<CloudAgentBrowserSwitch item={item} />);
   await screen.findByTestId("agent-browser-missing");
   state("Not offered · this environment has no desktop packages");
   expect((screen.getByRole("switch") as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Open Cloud compute" }));
+  fireEvent.click(screen.getByRole("button", { name: "Open organization settings" }));
   expect(m.settings).toHaveBeenCalledWith("org");
 });
 
@@ -75,7 +75,7 @@ it("asks before turning off, saying the desktop's Chrome restarts, and says what
   m.get.mockResolvedValueOnce({ enabled: false, canChange: true });
   render(<CloudAgentBrowserSwitch item={item} />);
   await screen.findByText("On");
-  expect(screen.getByTestId("agent-browser-limits").textContent).toContain("it is not a boundary against other programs the workspace runs");
+  expect(screen.getByTestId("agent-browser-limits").textContent).toContain("it is not a boundary against other programs the VM runs");
   expect(screen.getByTestId("agent-browser-limits").textContent).toContain("restarts Chrome on a running desktop");
   fireEvent.click(screen.getByRole("switch", { name: "Cloud browser for agents" }));
   expect(m.get).toHaveBeenCalledTimes(1);

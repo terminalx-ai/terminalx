@@ -228,9 +228,7 @@ it("leaves commands, base branches, folders, bots, runs' workers and other forge
   await send(session(), "Go", { isGit: true, forge: "localOnly" });
   expect(calls("issue_pipeline_stand_by")).toEqual([]);
   render(<SessionAutoPrMenu session={session({ cwd: "/repo", branch: "main" })} project={project} place={place} />);
-  expect(screen.getByRole("button", { name: "Auto PR: not available here" })).toBeTruthy();
-  open();
-  expect(screen.getByTestId("auto-pr-mode").textContent).toContain("You are working on main itself");
+  expect(screen.queryByTestId("auto-pr")).toBeNull();
 });
 
 it("starts nothing by itself in a session an automation made, and says so, until a person turns it on there", async () => {

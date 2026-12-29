@@ -253,8 +253,8 @@ describe("the tab strip", () => {
     if (input === "right-click") fireEvent.contextMenu(title);
     else fireEvent.keyDown(title, { key: "F10", shiftKey: true });
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getByRole("menuitem", { name: "Share session…" })).toBeTruthy();
-    expect(within(menu).getByRole("menuitem", { name: "Fork session" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Share…" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Fork into a new session" })).toBeTruthy();
   });
 
   it("draws nothing for a single tab where a strip would only repeat it", () => {

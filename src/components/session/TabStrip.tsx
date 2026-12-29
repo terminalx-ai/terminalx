@@ -519,14 +519,14 @@ export function newTabBlockedReason(cloud: Pick<CloudSessionModel, "backend" | "
   if (cloud.machine) return cloud.connected && cloud.manage ? null : `Tabs and terminals open once ${cloud.machine.name} is connected.`;
   if (!cloud.connected) {
     // #1582: nothing is connecting to a workspace that needs attention or was deleted; say why instead.
-    if (cloud.unavailable) return `The workspace can't be reached, so no tabs or terminals can be opened. ${cloud.unavailable}`;
-    if (!cloud.asleep) return "Connecting to the workspace…";
+    if (cloud.unavailable) return `The VM can't be reached, so no tabs or terminals can be opened. ${cloud.unavailable}`;
+    if (!cloud.asleep) return "Connecting to the VM…";
     return cloud.canWakeForTerminal
-      ? "Stopped: sending a message or choosing Terminal wakes the workspace. Agent tabs are added once it runs."
-      : "Stopped: sending a message wakes the workspace. Terminals and new tabs need a workspace admin.";
+      ? "Stopped: sending a message or choosing Terminal wakes the VM. Agent tabs are added once it runs."
+      : "Stopped: sending a message wakes the VM. Terminals and new tabs need a VM admin.";
   }
   // A driver gets here too, so not "View only": tabs and terminals are a manager's.
-  return cloud.manage ? null : "New tabs and terminals need a workspace admin.";
+  return cloud.manage ? null : "New tabs and terminals need a VM admin.";
 }
 
 /** The disabled menu's reason: a plain sentence, not the uppercase section header. */
@@ -659,8 +659,8 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs, keysO
         ) : (
           <>
             {wakesForTerminal ? (
-              <DropdownMenuItem onSelect={() => run("Couldn’t open a new terminal", () => openRemoteTerminal({ wake: true }))} aria-label="Cloud terminal on the VM: wakes the workspace">
-                <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-xs text-warning">wakes the workspace</span>
+              <DropdownMenuItem onSelect={() => run("Couldn’t open a new terminal", () => openRemoteTerminal({ wake: true }))} aria-label="Cloud terminal on the VM: wakes the VM">
+                <TerminalSquare /><span>Cloud terminal</span><span className="ml-auto pl-3 text-xs text-warning">wakes the VM</span>
               </DropdownMenuItem>
             ) : (
               <DropdownMenuItem disabled={!!blocked} onSelect={() => run("Couldn’t open a new terminal", () => openRemoteTerminal())}>
@@ -684,7 +684,7 @@ function CloudTabActions({ session, selected, cloud, onShowPorts, newTabs, keysO
             <DropdownMenuSeparator />
             {/* Never wakes the workspace: the panel only says it is stopped. */}
             <DropdownMenuItem onSelect={onShowPorts}>
-              <Globe /><span>Ports and previews</span><span className="ml-auto pl-3 text-xs text-faint">side panel</span>
+              <Globe /><span>Ports and previews</span><span className="ml-auto pl-3 text-xs text-faint">right panel</span>
             </DropdownMenuItem>
           </>
         )}

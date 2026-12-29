@@ -35,7 +35,7 @@ describe("personal workspace layout", () => {
     expect(mine().find((s) => s.id === b)).not.toHaveProperty("sort");
     updateCloudSection("org", MY_WORKSPACES, { sort: "created" });
     renameCloudSection("org", MY_WORKSPACES, "Changed"); deleteCloudSection("org", MY_WORKSPACES);
-    expect(mine().find((s) => s.id === MY_WORKSPACES)).toMatchObject({ name: "My workspaces", sort: "created" });
+    expect(mine().find((s) => s.id === MY_WORKSPACES)).toMatchObject({ name: "My VMs", sort: "created" });
   });
   it("moves one workspace from a legacy project section; deleting a section never changes its workspaces", () => {
     setPrefs({ cloudSections: { "account-a": { org: [{ id: "old", name: "Legacy", projects: ["repo"] }, { id: "new", name: "New", projects: [] }] } } });
@@ -77,7 +77,7 @@ describe("personal workspace layout", () => {
     expect(getPrefs().cloudSections["account-b"]).toBeUndefined();
   });
   it("reorders personal sections across built-in preference records", () => {
-    setPrefs({ cloudSections: { "account-a": { org: [{ id: "a", name: "A", projects: [] }, { id: MY_WORKSPACES, name: "My workspaces", projects: [], collapsed: true }, { id: "b", name: "B", projects: [] }] } } });
+    setPrefs({ cloudSections: { "account-a": { org: [{ id: "a", name: "A", projects: [] }, { id: MY_WORKSPACES, name: "My VMs", projects: [], collapsed: true }, { id: "b", name: "B", projects: [] }] } } });
     moveCloudSection("org", "a", 1);
     expect(mine().filter((s) => !s.id.startsWith("builtin:")).map((s) => s.id)).toEqual(["b", "a"]);
     expect(mine().find((s) => s.id === MY_WORKSPACES)?.collapsed).toBe(true);

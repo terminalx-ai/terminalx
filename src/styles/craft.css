@@ -1,0 +1,323 @@
+/*
+ * Craft: how controls feel. One place for the material of a button, the way it answers a press, and the few motions
+ * the app allows itself.
+ *
+ *   - A press answers within a frame: the control gives by 3% and comes back. Nothing waits for the network to do it.
+ *   - Things you open grow from what opened them, 160 ms, starting fast. Things that close leave faster than they came.
+ *   - Things used a hundred times a day (rows, tabs, keys) change at once: no transition to sit through.
+ *   - Corners are concentric: an outer radius is the inner one plus the padding between them.
+ *   - Reduce Motion keeps every change of state and drops every movement (accessibility.css).
+ */
+
+.tx-pressable,
+[data-pressable] {
+  transform-origin: center;
+  transition:
+    transform var(--duration-press) var(--ease-out-strong),
+    background-color 120ms ease,
+    color 120ms ease,
+    box-shadow 120ms ease,
+    opacity 120ms ease;
+}
+.tx-pressable:active:not(:disabled):not([aria-disabled="true"]),
+[data-pressable]:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(0.97);
+  transition-duration: 60ms;
+}
+.tx-pressable[data-busy="true"] {
+  cursor: progress;
+}
+
+/*
+ * The filled, quiet material of a normal button and of a picked choice. In a layer, unlike the rest of this file: the
+ * focus ring is a shadow too, and it and a `bg-*` on the element must win over the material.
+ */
+@layer components {
+  .tx-control {
+    background: var(--control);
+    box-shadow: var(--control-edge);
+  }
+  .tx-control:hover:not(:disabled) {
+    background: var(--control-hover);
+  }
+  .tx-control:active:not(:disabled) {
+    background: var(--control-press);
+  }
+  .tx-control-solid {
+    box-shadow: var(--control-solid-edge);
+  }
+}
+/* A ghost button that wears the material (New session in the sidebar): its own hover is the fill the material rests on. */
+.tx-control.hover\:bg-\(--control\):hover:not(:disabled, :active) {
+  background: var(--control-hover);
+}
+
+/* One label or icon giving way to another in the same box: the old blurs out as the new comes in, so neither jumps. */
+.tx-swap {
+  display: inline-grid;
+  place-items: center;
+}
+.tx-swap > * {
+  grid-area: 1 / 1;
+  transition:
+    opacity 160ms var(--ease-out-strong),
+    transform 160ms var(--ease-out-strong),
+    filter 160ms var(--ease-out-strong);
+}
+.tx-swap > [data-shown="false"] {
+  opacity: 0;
+  transform: scale(0.82);
+  filter: blur(2px);
+  pointer-events: none;
+}
+
+/* A tick that draws itself: copied, saved, done. */
+@keyframes tx-tick {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+.tx-tick path {
+  stroke-dasharray: 1;
+  animation: tx-tick 220ms var(--ease-out-strong) both;
+}
+
+/* Menus and popovers grow from the control that opened them. */
+@keyframes tx-menu-in {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+@utility animate-menu-in {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, var(--radix-context-menu-content-transform-origin, var(--radix-popover-content-transform-origin, top)));
+  animation: tx-menu-in var(--duration-menu) var(--ease-out-strong) both;
+}
+/* What you open in the chat unfolds in place instead of appearing whole. */
+@keyframes tx-unfold {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.tx-unfold {
+  animation: tx-unfold 180ms var(--ease-out-strong) both;
+}
+
+/* The thread that ties opened steps to the line they came from. */
+.tx-thread {
+  position: relative;
+}
+.tx-thread::before {
+  content: "";
+  position: absolute;
+  inset: 2px auto 2px 7px;
+  width: 1px;
+  background: var(--hairline-strong);
+}
+
+/*
+ * Pages (components/ui/page.tsx). A row is plain until the pointer or the keyboard reaches it; then the whole of it
+ * lights, and the actions that belong to it come forward in the place they always have.
+ */
+.tx-row-target::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+}
+.tx-row-opens:hover {
+  background: var(--control);
+}
+/* A row that has unfolded is a small page of its own: lighting all of it would be a slab. */
+.tx-row-opens:has([aria-expanded="true"]:not([aria-haspopup])):hover {
+  background: none;
+}
+.tx-row-opens:active:not(:has(button:not(.tx-row-target):active)) {
+  background: var(--control-press);
+}
+.tx-row[data-selected] {
+  background: var(--control-hover);
+}
+.tx-row-target:focus-visible::after {
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+@media (hover: hover) {
+  /* At rest they take no room, so the state and the time end every row at one edge; they then come in over them.
+     This file is outside the layers, so an `end-*` class loses to it: a row with a control that stays at its end says
+     with --row-actions-end where the actions stop. */
+  .tx-row-actions {
+    position: absolute;
+    inset-block: 4px;
+    inset-inline-end: var(--row-actions-end, 8px);
+    padding-inline-start: 12px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 90ms ease;
+    background: linear-gradient(var(--control), var(--control)), var(--background);
+  }
+  .tx-row:not(.tx-row-opens) .tx-row-actions {
+    background: var(--background);
+  }
+  .tx-row[data-selected] .tx-row-actions {
+    background: linear-gradient(var(--control-hover), var(--control-hover)), var(--background);
+  }
+  .tx-row:hover .tx-row-actions,
+  .tx-row:focus-within .tx-row-actions,
+  .tx-row[data-selected] .tx-row-actions,
+  .tx-row-actions:has([aria-expanded="true"], [data-state="open"], [data-busy="true"]) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* What needs you, and what a page must tell you: a hairline of the tone, never a slab of it. */
+.tx-needs-you {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warning) 34%, transparent);
+}
+.tx-notice {
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+.tx-notice[data-tone="attention"] {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warning) 40%, transparent);
+}
+.tx-notice[data-tone="failed"] {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--destructive) 40%, transparent);
+}
+
+/* A place to type: an outline, so it never reads as a button. */
+.tx-field {
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  transition: box-shadow 120ms ease;
+}
+.tx-field:hover {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 26%, transparent);
+}
+.tx-field:focus-within {
+  box-shadow: inset 0 0 0 1px var(--ring), 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
+}
+
+/* Something is running: the dot breathes, slowly. */
+@keyframes tx-breathe {
+  50% { opacity: 0.35; }
+}
+.tx-breathe {
+  animation: tx-breathe 2s ease-in-out infinite;
+}
+
+/* Steps: a line joins each to the next, and fills as they are done. */
+.tx-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset: 22px auto 2px 9.5px;
+  width: 1px;
+  background: var(--hairline-strong);
+}
+.tx-step[data-state="done"]:not(:last-child)::before {
+  background: var(--foreground);
+}
+.tx-step-mark {
+  color: var(--muted-foreground);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+.tx-step[data-state="done"] .tx-step-mark,
+.tx-step[data-state="now"] .tx-step-mark {
+  background: var(--foreground);
+  color: var(--background);
+  box-shadow: none;
+}
+.tx-step[data-state="failed"] .tx-step-mark {
+  background: var(--destructive);
+  color: var(--destructive-foreground);
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-pressable:active,
+  [data-pressable]:active {
+    transform: none !important;
+  }
+  .tx-swap > * {
+    filter: none !important;
+    transform: none !important;
+  }
+  .tx-breathe {
+    animation: none;
+  }
+}
+
+/* ---- Overview, issues and projects ---- */
+
+/* A card stands for a thing you can open: a hairline, and the quiet fill under the pointer. Never a shadow on a page. */
+.tx-work-card {
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+.tx-work-card:is(article):hover {
+  background: var(--control);
+}
+.tx-work-card[data-focused="true"],
+.tx-work-card:focus-within {
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+
+/*
+ * The Run view (components/orchestration): the bar that fills a segment a piece, the cards of the Board and the Map,
+ * the lines between them, and a row whose last change was refused.
+ */
+.tx-run-bar > span {
+  background: var(--hairline-strong);
+  transition: background-color 240ms ease;
+}
+.tx-run-bar > [data-segment="settled"] {
+  background: var(--color-success);
+}
+.tx-run-bar > [data-segment="working"] {
+  background: var(--info);
+}
+.tx-run-bar > [data-segment="needsYou"] {
+  background: var(--warning);
+}
+.tx-piece-card {
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  transition: opacity 120ms ease;
+}
+.tx-piece-card:hover {
+  background: var(--control);
+}
+.tx-piece-card[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--foreground);
+}
+.tx-piece-edge {
+  stroke: var(--hairline-strong);
+  stroke-width: 1.5;
+}
+.tx-piece-edge-lit {
+  stroke: var(--muted-foreground);
+}
+.tx-piece-refused {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--destructive) 50%, transparent);
+}
+
+/* Cloud VMs: a row's controls lie over the end of its note, so its state and time keep their columns. */
+.tx-vm-actions {
+  background: linear-gradient(var(--control), var(--control)), var(--background);
+}
+
+/* A wait shows its words only once it is long enough to notice, so a quick page never flashes them. */
+.tx-late {
+  animation: tx-late 160ms ease-out 400ms backwards;
+}
+
+@keyframes tx-late {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The window's corner cards: a hover that never lets the page show through. */
+.tx-corner-notice.tx-row-opens {
+  cursor: pointer;
+}
+.tx-corner-notice.tx-row-opens:hover {
+  background: linear-gradient(var(--control), var(--control)), var(--popover);
+}
+.tx-corner-notice.tx-row-opens:active:not(:has(button:not(.tx-row-target):active)) {
+  background: linear-gradient(var(--control-press), var(--control-press)), var(--popover);
+}

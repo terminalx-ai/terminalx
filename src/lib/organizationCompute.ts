@@ -334,13 +334,13 @@ export function alertMessage(alert: ComputeAlert): string {
   const provider = alert.provider ? providerLabel(alert.provider) : "the provider";
   switch (alert.code) {
     case "provisioning-paused":
-      return "New workspaces are paused. Existing workspaces keep running and billing.";
+      return "New VMs are paused. Existing VMs keep running and billing.";
     case "workspace-limit-reached":
-      return "The workspace limit is reached. New workspaces are refused until one is archived or deleted.";
+      return "The VM limit is reached. New VMs are refused until one is archived or deleted.";
     case "workspace-limit-near":
-      return "The organization is close to its workspace limit.";
+      return "The organization is close to its VM limit.";
     case "running-limit-reached":
-      return "The running limit is reached. New and resumed workspaces are refused until one is suspended.";
+      return "The running limit is reached. New and woken VMs are refused until one is stopped.";
     case "running-limit-near":
       return "The organization is close to its running limit.";
     case "provider-usage-unavailable":
@@ -348,13 +348,13 @@ export function alertMessage(alert: ComputeAlert): string {
     case "provider-usage-delayed":
       return `${provider}'s billing report is out of date. Spend since then may exceed the estimates shown.`;
     case "retained-storage-charging":
-      return "Stopped and archived workspaces keep disks or snapshots that the provider continues to charge for.";
+      return "Stopped and archived VMs keep disks or snapshots that the provider continues to charge for.";
     case "cleanup-pending":
-      return `A deleted workspace still has resources at ${provider} that may be charging until cleanup finishes.`;
+      return `A deleted VM still has resources at ${provider} that may be charging until cleanup finishes.`;
     case "attention-required":
-      return "A workspace needs attention and may still be running on the provider.";
+      return "A VM needs attention and may still be running on the provider.";
     case "idle-suspend-disabled":
-      return "A running workspace never suspends when idle, so it bills continuously.";
+      return "A running VM never suspends when idle, so it bills continuously.";
     default:
       return "Check cloud compute usage.";
   }
@@ -397,7 +397,7 @@ export function usageText(used: number, limit: number | null): string {
  * hour nor a day is limited: there is nothing to tell.
  */
 export function createBudgetSentence(perHour: number | null, perDay: number | null): string | null {
-  const workspaces = (count: number) => `${count} workspace${count === 1 ? "" : "s"}`;
+  const workspaces = (count: number) => `${count} VM${count === 1 ? "" : "s"}`;
   if (perHour !== null && perDay !== null) return `Each person can create ${workspaces(perHour)} an hour and ${perDay} a day.`;
   if (perHour !== null) return `Each person can create ${workspaces(perHour)} an hour.`;
   if (perDay !== null) return `Each person can create ${workspaces(perDay)} a day.`;
@@ -423,7 +423,7 @@ export interface LimitsText {
 export type LimitField = keyof LimitsText;
 
 export const LIMIT_LABEL: Record<LimitField, string> = {
-  maxWorkspaces: "Workspaces",
+  maxWorkspaces: "VMs",
   maxRunningWorkspaces: "Running at once",
   perMember: "Running per person",
   createsPerHour: "New per person, per hour",
@@ -452,7 +452,7 @@ export function checkLimits(text: LimitsText, view: Pick<ComputePolicyView, "wor
 
   // The older server's one rule for the workspace limit, in its one sentence.
   const ceiling = view.workspaceCeiling;
-  const withinCeiling = `Workspaces must be a whole number from 1 to ${ceiling}, the most this TerminalX service allows.`;
+  const withinCeiling = `VMs must be a whole number from 1 to ${ceiling}, the most this TerminalX service allows.`;
 
   for (const field of Object.keys(values) as LimitField[]) {
     const typed = text[field].trim();
@@ -468,12 +468,12 @@ export function checkLimits(text: LimitsText, view: Pick<ComputePolicyView, "wor
   const { maxWorkspaces, maxRunningWorkspaces, perMember, createsPerHour, createsPerDay } = values;
   if (ceiling !== null && !text.maxWorkspaces.trim()) refuse(["maxWorkspaces"], withinCeiling);
   if (maxRunningWorkspaces !== null && maxWorkspaces !== null && maxRunningWorkspaces > maxWorkspaces) {
-    refuse(["maxRunningWorkspaces"], "Running at once must be no larger than the workspace limit.");
+    refuse(["maxRunningWorkspaces"], "Running at once must be no larger than the VM limit.");
   } else if (maxRunningWorkspaces !== null && view.runningWorkspaceCeiling !== null && maxRunningWorkspaces > view.runningWorkspaceCeiling) {
     refuse(["maxRunningWorkspaces"], `Running at once must be no larger than ${view.runningWorkspaceCeiling}, the most this TerminalX service allows.`);
   }
   if (perMember !== null && maxWorkspaces !== null && perMember > maxWorkspaces) {
-    refuse(["perMember"], "Running per person must be no larger than the workspace limit.");
+    refuse(["perMember"], "Running per person must be no larger than the VM limit.");
   }
   if (createsPerHour !== null && createsPerDay !== null && createsPerHour > createsPerDay) {
     refuse(["createsPerHour", "createsPerDay"], "New per person, per hour must be no larger than per day.");

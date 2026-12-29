@@ -195,6 +195,6 @@ const styles = StyleSheet.create({
   input: { flex: 1, alignSelf: "stretch", paddingVertical: 0 },
   dots: { flex: 1, alignSelf: "stretch", justifyContent: "center" },
   text: { fontSize: 16 },
-  paste: { fontSize: 14, fontWeight: "600" },
+  paste: { fontSize: 15, fontWeight: "600" },
   line: { fontSize: 13, lineHeight: 18, marginTop: 6, marginHorizontal: 4 },
 });

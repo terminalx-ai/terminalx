@@ -114,7 +114,7 @@ function setupCommand(harness: HarnessInfo, state: AgentReadiness["state"]): str
 
 /** "Ready", as the first-run screen marks an agent that can run. */
 export function ReadyBadge() {
-  return <span className="flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-add/10 px-2 text-xs text-add"><Check aria-hidden className="size-3" />Ready</span>;
+  return <span className="flex h-6 shrink-0 items-center gap-1.5 text-xs text-add"><Check aria-hidden className="size-3" />Ready</span>;
 }
 
 /**

@@ -95,7 +95,7 @@ export function connectOutcome(attempt: Pick<GithubConnectAttempt, "state" | "er
     case "waiting":
       return null;
     case "connected":
-      return { connected: true, tone: "success", again: null, text: `Connected ${attempt.installation?.accountLogin || "the installation"}. Choose which repositories cloud workspaces can use.` };
+      return { connected: true, tone: "success", again: null, text: `Connected ${attempt.installation?.accountLogin || "the installation"}. Choose which repositories cloud VMs can use.` };
     case "failed":
       return { connected: false, ...(FAILED[attempt.errorCode ?? ""] ?? { tone: "danger" as const, again: AGAIN, text: FALLBACK }) };
     case "expired":
@@ -238,10 +238,10 @@ export function repositoryProblem(repository: Pick<CloudGithubRepository, "state
       return "The repository was deleted, transferred or made inaccessible. Remove it from the selection or restore access on GitHub.";
     case "github_installation_suspended":
     case "installation-suspended":
-      return "The installation is suspended on GitHub, so no workspace can reach this repository until it is unsuspended.";
+      return "The installation is suspended on GitHub, so no VM can reach this repository until it is unsuspended.";
     case "github_installation_revoked":
     case "installation-revoked":
-      return "The GitHub App was uninstalled, so no workspace can reach this repository. Connect the installation again.";
+      return "The GitHub App was uninstalled, so no VM can reach this repository. Connect the installation again.";
     default:
       return "The installation no longer grants this repository.";
   }
@@ -251,14 +251,14 @@ export function repositoryProblem(repository: Pick<CloudGithubRepository, "state
 export function suspendedInstallations(app: Pick<CloudGithubApp, "installations" | "repositories">): { id: string; title: string; text: string }[] {
   return app.installations
     .filter((installation) => installation.state === "suspended" && app.repositories.some((repository) => repository.installationId === installation.id))
-    .map((installation) => ({ id: installation.id, title: `${installation.accountLogin} is suspended on GitHub`, text: "The installation is suspended on GitHub, so no workspace can reach its repositories until it is unsuspended." }));
+    .map((installation) => ({ id: installation.id, title: `${installation.accountLogin} is suspended on GitHub`, text: "The installation is suspended on GitHub, so no VM can reach its repositories until it is unsuspended." }));
 }
 
 /** Whether another repository can still be added to a launch. */
 export const launchFull = (chosen: readonly unknown[]): boolean => chosen.length >= MAX_LAUNCH_REPOSITORIES;
 
 export const WORDS = {
-  lede: "Optional. Each repository is cloned before the workspace becomes available.",
+  lede: "Optional. Each repository is cloned before the VM becomes available.",
   connectDetail: "Choose repositories from a list, private ones included.",
   connectHow: "You finish on GitHub, in the browser, then come back here.",
   ask: "No GitHub installation is connected yet. Only owners and admins can connect GitHub or choose repositories.",
@@ -271,13 +271,13 @@ export const WORDS = {
   typedToken: "A private repository is cloned with the GitHub token saved in Agent logins.",
   typedLede: "For a repository that is not in the list. It is checked when you review the price.",
   typedChecked: "A URL you type is checked when you review the price.",
-  full: "A workspace takes up to five repositories. Remove one to choose another.",
-  noneMember: "No repositories are chosen for cloud workspaces. An owner or admin chooses them.",
-  noneAdmin: "No repositories are chosen yet. Choose the ones every workspace may clone.",
+  full: "A VM takes up to five repositories. Remove one to choose another.",
+  noneMember: "No repositories are chosen for cloud VMs. An owner or admin chooses them.",
+  noneAdmin: "No repositories are chosen yet. Choose the ones every VM may clone.",
   notLoaded: "The organization’s repositories could not be loaded.",
-  noMatchLaunch: "Only the repositories chosen for this organization’s workspaces are listed.",
+  noMatchLaunch: "Only the repositories chosen for this organization’s VMs are listed.",
   noMatchOrganization: "Search looks through everything the installation grants, on GitHub.",
-  organizationLede: "Pick the repositories cloud workspaces clone. Every workspace gets its own copy of each one.",
+  organizationLede: "Pick the repositories cloud VMs clone. Every VM gets its own copy of each one.",
   grantsNone: "This installation grants no repositories. Grant some on GitHub, then refresh.",
   truncated: "Only the first 1,000 repositories are listed. Search to narrow the list.",
   tooMany: `Choose at most ${MAX_GITHUB_REPOSITORIES} repositories in total.`,

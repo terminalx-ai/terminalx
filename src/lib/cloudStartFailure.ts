@@ -48,7 +48,7 @@ export function resolveCloudStartFailure(item: CloudWorkspaceListItem, input: Cl
     attention,
     message,
     label: setupFailed ? "Setup failed" : "Didn't start",
-    title: setupFailed ? `Setup failed for ${workspace.name}` : "The cloud workspace didn't start",
+    title: setupFailed ? `Setup failed for ${workspace.name}` : "The cloud VM didn't start",
     githubAccess,
     retryResume: attention.recovery.operationAction === "resume" && authorityKnown && workspaceAuthority(workspace).lifecycle,
   };

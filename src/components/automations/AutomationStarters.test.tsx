@@ -67,7 +67,7 @@ const saved = () => mocks.createAutomation.mock.calls[0]![0] as AutomationInput;
 
 it("offers tickets, upkeep and preparing a project, and starts that one as an ordinary session", () => {
   const onChoose = vi.fn();
-  render(<AutomationStarters heading="Start with one of these" onChoose={onChoose} />);
+  render(<AutomationStarters onChoose={onChoose} />);
   fireEvent.click(screen.getByRole("button", { name: "Set up: Work on tickets" }));
   fireEvent.click(screen.getByRole("button", { name: "Set up: Look for upkeep" }));
   expect(onChoose.mock.calls).toEqual([["tickets"], ["upkeep"]]);
@@ -152,6 +152,20 @@ it("saves it switched off where something is missing, and says when GitHub refus
   fireEvent.click(off);
   await waitFor(() => expect(calls.onSaved).toHaveBeenCalled());
   expect(saved().enabled).toBe(false);
+});
+
+it("waits for the check when Turn on is pressed at once, and then offers to save it switched off", async () => {
+  let answer!: (value: { ready: boolean; items: { id: string; standing: "missing"; text: string }[] }) => void;
+  vi.mocked(automationsApi.readiness).mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  open("tickets");
+  await waitFor(() => expect(turnOn().disabled).toBe(false));
+  fireEvent.click(turnOn());
+  await waitFor(() => expect(automationsApi.readiness).toHaveBeenCalled());
+  answer({ ready: false, items: [{ id: "agent", standing: "missing", text: "Claude Code is not signed in." }] });
+  await screen.findByRole("button", { name: "Save switched off" });
+  expect(await screen.findByText("Claude Code is not signed in.")).toBeTruthy();
+  expect(ensureLabels).not.toHaveBeenCalled();
+  expect(mocks.createAutomation).not.toHaveBeenCalled();
 });
 
 it("hands upkeep tickets on only when a person says so, and only to an automation that is there", async () => {

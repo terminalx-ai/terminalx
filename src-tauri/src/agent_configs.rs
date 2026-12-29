@@ -1,5 +1,5 @@
 //! Copy MCP servers, slash commands and skills between Claude Code and Codex
-//! (PRO-153, Settings › General › Copy agent configs, design 09.05).
+//! (PRO-153, Settings → General → Copy agent configs, design 09.05).
 //!
 //! What is compared, in the reader's own homes (`$CLAUDE_CONFIG_DIR` and
 //! `$CODEX_HOME` move them, as they move the CLIs):
@@ -176,20 +176,33 @@ impl Homes {
     pub fn current() -> Result<Self> {
         let home = dirs::home_dir().context("no home directory")?;
         let env_dir = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let (claude_dir, claude_json) = match env_dir("CLAUDE_CONFIG_DIR") {
+        let backups = crate::store::root()?.join("backups");
+        Ok(Self::at(home, env_dir("CLAUDE_CONFIG_DIR"), crate::harness::codex::home::user_root(), backups))
+    }
+
+    /// The homes under `home`, with `claude` and `codex` standing in for
+    /// `~/.claude` and `~/.codex` where they are given. A Claude folder of
+    /// its own holds its `.claude.json` too.
+    pub(crate) fn at(home: PathBuf, claude: Option<PathBuf>, codex: Option<PathBuf>, backups: PathBuf) -> Self {
+        let (claude_dir, claude_json) = match claude {
             Some(dir) => (dir.clone(), dir.join(".claude.json")),
             None => (home.join(".claude"), home.join(".claude.json")),
         };
-        let codex_dir = crate::harness::codex::home::user_root().unwrap_or_else(|| home.join(".codex"));
-        let backups = crate::store::root()?.join("backups");
-        Ok(Homes { home, claude_json, claude_dir, codex_dir, backups })
+        let codex_dir = codex.unwrap_or_else(|| home.join(".codex"));
+        Homes { home, claude_json, claude_dir, codex_dir, backups }
     }
 
-    fn codex_toml(&self) -> PathBuf {
+    /// The standard homes under `home`, with nothing set to move them.
+    #[cfg(test)]
+    pub(crate) fn in_home(home: &Path) -> Self {
+        Self::at(home.to_path_buf(), None, None, home.join("terminalx-backups"))
+    }
+
+    pub(crate) fn codex_toml(&self) -> PathBuf {
         self.codex_dir.join("config.toml")
     }
 
-    fn pretty(&self, path: &Path) -> String {
+    pub(crate) fn pretty(&self, path: &Path) -> String {
         match path.strip_prefix(&self.home) {
             Ok(rest) if !rest.as_os_str().is_empty() => {
                 let rest = rest.to_string_lossy();
@@ -1448,6 +1461,73 @@ fn write_file(path: &Path, bytes: &[u8], made: &mut Vec<PathBuf>) -> Result<()> 
     crate::store::write_atomic(&real, bytes)
 }
 
+/// The text of an agent's settings file, to change it and write it back;
+/// `None` when it is not there or empty. One that cannot be read is an error,
+/// so that nothing is ever written over it.
+fn text_to_edit(homes: &Homes, path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok((!text.trim().is_empty()).then_some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(anyhow!("{} can't be read, so it was left as it is ({e}).", homes.pretty(path))),
+    }
+}
+
+/// `~/.claude.json`, to change it and write it back: see [`text_to_edit`]. One that does not parse is an error too.
+pub(crate) fn claude_json_to_edit(homes: &Homes) -> Result<Option<serde_json::Map<String, Value>>> {
+    let Some(text) = text_to_edit(homes, &homes.claude_json)? else { return Ok(None) };
+    let shown = homes.pretty(&homes.claude_json);
+    let root: serde_json::Map<String, Value> = serde_json::from_str(&text).map_err(|e| anyhow!("{shown} has a mistake in it, so it was left as it is. Correct the file, then try again ({e})."))?;
+    if root.get("mcpServers").is_some_and(|servers| !servers.is_object()) {
+        bail!("`mcpServers` in {shown} is not a list of servers, so the file was left as it is. Correct it, then try again.");
+    }
+    Ok(Some(root))
+}
+
+/// The servers in Codex's `config.toml`, to decide what to change there with [`edit_codex_servers`]; none when the
+/// file is not there or empty. One that cannot be read or does not parse is an error: see [`text_to_edit`].
+pub(crate) fn codex_servers_to_edit(homes: &Homes) -> Result<toml::Table> {
+    let path = homes.codex_toml();
+    let Some(text) = text_to_edit(homes, &path)? else { return Ok(toml::Table::new()) };
+    let shown = homes.pretty(&path);
+    // Its message alone: the whole error quotes the line, which may hold a key.
+    let mut root = text.parse::<toml::Table>().map_err(|e| anyhow!("{shown} has a mistake in it, so it was left as it is. Correct the file, then try again ({}).", e.message()))?;
+    match root.remove("mcp_servers") {
+        None => Ok(toml::Table::new()),
+        Some(toml::Value::Table(servers)) => Ok(servers),
+        Some(_) => bail!("`mcp_servers` in {shown} is not a list of servers, so the file was left as it is. Correct it, then try again."),
+    }
+}
+
+/// Codex's `config.toml` with `add` put in (or brought up to date) and `drop` taken out. Everything else keeps its
+/// place and its comments, and a file that already says this is not written.
+pub(crate) fn edit_codex_servers(homes: &Homes, add: &[(String, Managed)], drop: &BTreeSet<String>) -> Result<()> {
+    let path = homes.codex_toml();
+    let before = text_to_edit(homes, &path)?.unwrap_or_default();
+    let current = codex_servers_of(&before)?;
+    let add: Vec<(String, Transport)> = add.iter().map(|(name, server)| (name.clone(), server.transport())).filter(|server| !holds(&current, std::slice::from_ref(server))).collect();
+    let mut written = before.clone();
+    if !add.is_empty() {
+        written = codex_with(&written, &add)?.0;
+    }
+    if drop.iter().any(|name| current.contains_key(name)) {
+        written = codex_without(&written, drop)?;
+    }
+    if written == before {
+        return Ok(());
+    }
+    write_back(homes, &path, written.as_bytes())
+}
+
+/// What the person is told when a plugin's server has the name of one of their own, which stays.
+pub(crate) fn kept_own_server(homes: &Homes, path: &Path, name: &str, agent: &str) -> String {
+    format!("{} already has a server named “{name}” that this plugin did not add, so yours was kept. {agent} uses yours, not the plugin’s.", homes.pretty(path))
+}
+
+/// Writes one of those files in a single step, through a link if it is one, so a stop part way leaves the old file whole.
+pub(crate) fn write_back(homes: &Homes, path: &Path, bytes: &[u8]) -> Result<()> {
+    write_file(path, bytes, &mut Vec::new()).with_context(|| format!("write {}", homes.pretty(path)))
+}
+
 /// Where the link at `link` leads, for a refusal: the folder it resolves to,
 /// or, for a dangling link, where it would be with `.` and `..` taken out,
 /// and never an empty name when the link cannot be read.
@@ -1699,7 +1779,7 @@ pub(crate) fn install_skill(homes: &Homes, source: &Path, name: &str, side: Dire
 
 // ------------------------------------------------------------------ managed servers (PRO-239)
 
-/// How a server that Settings › MCP manages is reached. A secret is never
+/// How a server that Settings → MCP servers manages is reached. A secret is never
 /// written here: each is named by the variable TerminalX puts in the
 /// environment of the agents it starts, and the agents read it from there.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1729,7 +1809,7 @@ impl Managed {
     }
 }
 
-/// A server found in an agent's own file, for Settings › MCP's import.
+/// A server found in an agent's own file, for Settings → MCP servers's import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Found {
     pub name: String,
@@ -1752,7 +1832,7 @@ fn found_of(name: &str, server: &Server) -> Option<Found> {
     let target = match server.transport.as_ref().ok()? {
         Transport::Stdio { command, args, env } => FoundTarget::Command { command: command.clone(), args: args.clone(), env: env.iter().map(|(k, v)| (k.clone(), render(v))).collect() },
         Transport::Http { url, headers } => FoundTarget::Url { url: url.clone(), headers: headers.iter().map(|(k, v)| (k.clone(), render(v))).collect() },
-        // Settings › MCP writes streamable HTTP only; an SSE server stays as the person set it up.
+        // Settings → MCP servers writes streamable HTTP only; an SSE server stays as the person set it up.
         Transport::Sse { .. } => return None,
     };
     Some(Found { name: name.to_string(), target })
@@ -1890,7 +1970,7 @@ fn sync_file(path: &Path, servers: &[(String, Transport)], drop: &BTreeSet<Strin
     Ok(true)
 }
 
-/// The server names in the two files Settings › MCP writes (`~/.claude.json`,
+/// The server names in the two files Settings → MCP servers writes (`~/.claude.json`,
 /// Codex's `config.toml`), whoever added them; a file not there has none.
 pub(crate) fn managed_names(homes: &Homes) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
     let names = |path: &Path, parse: fn(&str) -> Result<BTreeMap<String, Server>>| -> Result<BTreeSet<String>> {
@@ -1902,7 +1982,7 @@ pub(crate) fn managed_names(homes: &Homes) -> Result<(BTreeSet<String>, BTreeSet
     Ok((names(&homes.claude_json, claude_servers_of)?, names(&homes.codex_toml(), codex_servers_of)?))
 }
 
-/// Bring Claude Code's and Codex's own files to the servers Settings › MCP
+/// Bring Claude Code's and Codex's own files to the servers Settings → MCP servers
 /// manages: `claude` and `codex` are what each should hold, and `drop` the
 /// names it wrote before and no longer wants in that agent. Servers the
 /// person added themselves are never touched: the caller leaves their names

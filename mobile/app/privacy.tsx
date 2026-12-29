@@ -33,6 +33,6 @@ export default function PrivacyScreen() {
 const styles = StyleSheet.create({
   page: { padding: 20, gap: 22 },
   section: { gap: 6 },
-  title: { fontSize: 17, fontWeight: "700" },
+  title: { fontSize: 17, fontWeight: "600" },
   body: { fontSize: 15, lineHeight: 22 },
 });

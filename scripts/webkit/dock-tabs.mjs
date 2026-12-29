@@ -88,7 +88,7 @@ async function check(browser, url, colorScheme) {
     "Setup is shown": (await dock.getByRole("tab", { name: /^Setup/ }).getAttribute("aria-selected")) === "true",
     "Run has a status dot": (await dock.getByRole("tab", { name: /^Run/ }).getByRole("img", { name: "Not running" }).count()) === 1,
     "Setup says where to add the script": (await dock.getByTestId("setup-empty").innerText()).includes("Settings → Projects → Scripts"),
-    "After setup label is upper case": (await dock.getByTestId("setup-empty").innerText()).includes("AFTER SETUP"),
+    "After setup label is said in sentence case": (await dock.getByTestId("setup-empty").innerText()).includes("After setup"),
     "nothing spills or overlaps": await dock.evaluate((node, fn) => { const r = new Function(`return ${fn}`)()(node); return !r.overflow && !r.overlaps.length && r.rowInside; }, layout.toString()),
   });
   if (shots) await dock.screenshot({ path: join(shots, `dock-no-setup-run-${colorScheme}.png`) });
@@ -133,7 +133,7 @@ async function check(browser, url, colorScheme) {
     "tabs are Setup, Run, Terminal, Device": JSON.stringify(await tabs(dock)) === JSON.stringify(["Setup", "Run", "Terminal", "Device"]),
     "Setup has its outcome dot": (await dock.getByRole("tab", { name: /^Setup/ }).getByRole("img", { name: "Setup succeeded" }).count()) === 1,
     "Run's dot says running": (await dock.getByRole("tab", { name: /^Run/ }).getByRole("img", { name: "Running" }).count()) === 1,
-    "AFTER SETUP label": (await pane.innerText()).includes("AFTER SETUP"),
+    "After setup label": (await pane.innerText()).includes("After setup"),
     "script in a mono block": (await pane.getByTestId("setup-script").innerText()).startsWith("bun install") && /mono|menlo|courier|consolas/i.test(font),
     "outcome with duration and exit code": /^✓ Last setup finished in \d+s · exit 0$/.test(outcome),
     "Rerun is kept": (await pane.getByRole("button", { name: "Rerun" }).count()) === 1,

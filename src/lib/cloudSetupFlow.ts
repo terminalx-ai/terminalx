@@ -27,6 +27,8 @@ export const FLOW_LABELS: Record<FlowStep, string> = {
 export interface FlowProgress {
   step: FlowStep;
   passed: FlowStep[];
+  /** Of those, the ones left for later: gone on from without what they set up. They are not shown as done. */
+  later?: FlowStep[];
   /** Set by "Finish and open the setup check". */
   finishedAt: number | null;
 }
@@ -38,7 +40,8 @@ export function flowOf(record: OrganizationSetupRecord | null | undefined): Flow
   const flow = record?.flow;
   if (!flow || typeof flow !== "object" || !isFlowStep(flow.step)) return null;
   const passed = Array.isArray(flow.passed) ? flow.passed.filter(isFlowStep) : [];
-  return { step: flow.step, passed, finishedAt: typeof flow.finishedAt === "number" ? flow.finishedAt : null };
+  const later = Array.isArray(flow.later) ? flow.later.filter(isFlowStep) : [];
+  return { step: flow.step, passed, ...(later.length ? { later } : {}), finishedAt: typeof flow.finishedAt === "number" ? flow.finishedAt : null };
 }
 
 /** An organization whose flow was started here and not finished: its row offers "Finish setting up". */
@@ -47,13 +50,18 @@ export function unfinishedFlow(record: OrganizationSetupRecord | null | undefine
   return Boolean(record?.organizationId && flow && flow.finishedAt === null);
 }
 
-/** The record moved to `step`, the step it leaves counted as passed when the person goes forward. */
-export function moveFlow(record: OrganizationSetupRecord, step: FlowStep): OrganizationSetupRecord {
+/**
+ * The record moved to `step`, the step it leaves counted as passed when the person goes forward. `later` says whether
+ * the step was left undone; without it, what was known about the step stands.
+ */
+export function moveFlow(record: OrganizationSetupRecord, step: FlowStep, later?: boolean): OrganizationSetupRecord {
   const flow = flowOf(record) ?? { step: "organization", passed: [], finishedAt: null };
   const from = flow.step;
   const forward = FLOW_STEPS.indexOf(step) > FLOW_STEPS.indexOf(from);
   const passed = forward && !flow.passed.includes(from) ? [...flow.passed, from] : flow.passed;
-  return { ...record, flow: { ...flow, step, passed } };
+  const { later: before = [], ...rest } = flow;
+  const undone = later === undefined ? before : later ? [...before.filter((name) => name !== from), from] : before.filter((name) => name !== from);
+  return { ...record, flow: { ...rest, step, passed, ...(undone.length ? { later: undone } : {}) } };
 }
 
 export function finishFlow(record: OrganizationSetupRecord, now = Date.now()): OrganizationSetupRecord {

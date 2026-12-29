@@ -218,3 +218,9 @@ describe("the decisions left after the follow-up (PRO-499)", () => {
     expect(goesOn({ minute: 0, minutes: undefined })).toBe(false);
   });
 });
+
+it("moves every day of a weekly duty along with the one dragged", () => {
+  const twice = preset("weekly", 9, 0, ["MO", "SU"]);
+  expect(movedSchedule(twice, { day: 0, minute: 540 }, { day: 0, minute: 600 }, "UTC")).toEqual({ schedule: preset("weekly", 10, 0, ["MO", "SU"]) });
+  expect(movedSchedule(twice, { day: 0, minute: 540 }, { day: 1, minute: 540 }, "UTC")).toEqual({ schedule: preset("weekly", 9, 0, ["MO", "TU"]) });
+});

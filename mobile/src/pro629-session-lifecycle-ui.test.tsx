@@ -78,7 +78,7 @@ vi.mock("expo-speech-recognition", () => ({
 vi.mock("@mobile/pairing/account", () => ({ accountHostIdentityMatches: () => true }));
 vi.mock("@terminalx/portable/dashboard", () => ({}));
 vi.mock("@mobile/ui/glass", () => ({
-  GlassIconButton: ({ label, onPress }: any) => <button aria-label={label} onClick={onPress} />,
+  GlassIconButton: ({ label, onPress, testID }: any) => <button data-testid={testID} aria-label={label} onClick={onPress} />,
   LargeTitle: ({ title }: any) => <h1>{title}</h1>,
 }));
 vi.mock("@mobile/ui/primitives", () => ({
@@ -306,6 +306,9 @@ const clickTestId = async (id: string) => {
   await act(async () => { el!.click(); });
 };
 
+/** An item of the Sessions header's menu, which is opened first unless it is already. */
+const pick = async (id: string) => { if (!byTestId("sessions-menu-sheet")) await clickTestId("sessions-menu"); await clickTestId(id); };
+
 const clickLabel = async (label: string) => {
   const el = byLabel(label);
   expect(el, `missing button "${label}"`).toBeDefined();
@@ -456,7 +459,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
   it("offers explicit selection, checkbox rows and bulk archive without opening sessions", async () => {
     setupAppMock({ sessions: [makeSession("bulk-1"), makeSession("bulk-2")] });
     await render(<SessionsScreen />);
-    await clickTestId("select-sessions");
+    await pick("select-sessions");
     expect((byTestId("bulk-archive-sessions") as HTMLButtonElement).disabled).toBe(true);
     await clickTestId("session-row-bulk-1");
     expect(byTestId("session-row-bulk-1")?.getAttribute("role")).toBe("checkbox");
@@ -472,6 +475,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     expect(byTestId("selected-session-count")?.textContent).toBe("0 selected");
     expect(mocks.app.refreshSessions).toHaveBeenCalled();
     await clickLabel("Done selecting sessions");
+    await clickTestId("sessions-menu");
     expect(byTestId("select-sessions")).not.toBeNull();
   });
 
@@ -479,8 +483,8 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     setupAppMock({ archivedSessions: [makeSession("restore-1", { archived: true }), makeSession("restore-2", { archived: true })] });
     mocks.app.api.setSessionArchived.mockResolvedValueOnce({ done: false, message: "Host refused" });
     await render(<SessionsScreen />);
-    await clickTestId("filter-archived");
-    await clickTestId("select-sessions");
+    await pick("filter-archived");
+    await pick("select-sessions");
     await clickLabel("Select all shown");
     await clickTestId("bulk-restore-sessions");
     expect(mocks.app.api.setSessionArchived.mock.calls).toEqual([["restore-1", false], ["restore-2", false]]);
@@ -490,7 +494,9 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     await clickTestId("bulk-restore-sessions");
     expect(mocks.app.api.setSessionArchived).toHaveBeenLastCalledWith("restore-1", false);
     expect(byTestId("selected-session-count")?.textContent).toBe("0 selected");
-    await clickTestId("filter-all");
+    // The filter the list is narrowed to is said over it, and taken off there.
+    await clickTestId("sessions-narrowed");
+    await clickTestId("sessions-menu");
     expect(byTestId("select-sessions")).not.toBeNull();
     expect(byTestId("bulk-restore-sessions")).toBeNull();
   });
@@ -517,7 +523,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
         scratchFiles: sessionId === "quick" ? 2 : undefined },
     }));
     await render(<SessionsScreen />);
-    await clickTestId("select-sessions");
+    await pick("select-sessions");
     await clickLabel("Select all shown");
     await clickTestId("bulk-delete-sessions");
     expect(byTestId("delete-scratch-warning")).toBeNull();
@@ -535,7 +541,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
       ok: true, preflight: { sessionId, isWorktree: true, dirtyFiles: 1, unpushedCommits: 0, openPrUrl: null },
     }));
     await render(<SessionsScreen />);
-    await clickTestId("select-sessions");
+    await pick("select-sessions");
     await clickLabel("Select all shown");
     await clickTestId("bulk-delete-sessions");
     expect(mocks.app.api.deleteSessionPreflight.mock.calls).toEqual([["delete-1"]]);
@@ -562,7 +568,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
       ok: true, preflight: { sessionId, isWorktree: false, dirtyFiles: 0, unpushedCommits: 0, openPrUrl: null },
     }));
     await render(<SessionsScreen />);
-    await clickTestId("select-sessions");
+    await pick("select-sessions");
     await clickLabel("Select all shown");
     await clickTestId("bulk-delete-sessions");
     await clickLabel("Cancel");
@@ -579,7 +585,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
       : { ok: true, preflight: { sessionId, isWorktree: false, dirtyFiles: 0, unpushedCommits: 0, openPrUrl: null } });
     mocks.app.api.deleteSession.mockResolvedValueOnce({ done: false, message: "Session busy" });
     await render(<SessionsScreen />);
-    await clickTestId("select-sessions");
+    await pick("select-sessions");
     await clickLabel("Select all shown");
     await clickTestId("bulk-delete-sessions");
     expect((byTestId("confirm-delete-button") as HTMLButtonElement).disabled).toBe(true);
@@ -601,7 +607,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     let finish!: (result: unknown) => void;
     oldApi.setSessionArchived.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     await render(<SessionsScreen />);
-    await clickTestId("select-sessions");
+    await pick("select-sessions");
     await clickLabel("Select all shown");
     await clickTestId("bulk-archive-sessions");
     expect(oldApi.setSessionArchived).toHaveBeenCalledTimes(1);
@@ -620,7 +626,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     let finish!: (result: unknown) => void;
     mocks.app.api.deleteSessionPreflight.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     await render(<SessionsScreen />);
-    await clickTestId("select-sessions");
+    await pick("select-sessions");
     await clickLabel("Select all shown");
     await clickTestId("bulk-delete-sessions");
     expect(byTestId("delete-preflight-loading")).not.toBeNull();
@@ -638,7 +644,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     setupAppMock({ sessions: [makeSession("refresh-failure")] });
     mocks.app.refreshSessions.mockRejectedValue(new Error("Offline"));
     await render(<SessionsScreen />);
-    await clickTestId("select-sessions");
+    await pick("select-sessions");
     await clickLabel("Select all shown");
     await clickTestId("bulk-archive-sessions");
     expect(byTestId("bulk-session-result")?.textContent).toContain("Archived 1 session. Could not refresh");
@@ -652,12 +658,13 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
 
     await render(<SessionsScreen />);
     expect(mocks.app.api.summaries).toHaveBeenCalledWith({ includeArchived: true });
+    await clickTestId("sessions-menu");
     expect(byTestId("filter-archived")?.textContent).toContain("Archived");
     expect(byTestId("filter-archived")?.textContent).toContain("1");
     expect(byTestId("live-status-filter-idle")?.textContent).toContain("Idle");
 
     // Switch to Archived filter and restore the archived row.
-    await clickTestId("filter-archived");
+    await pick("filter-archived");
     expect(byTestId("session-row-s-arch")).not.toBeNull();
     expect(byTestId("archived-badge-s-arch")?.textContent).toBe("Archived");
     expect(byTestId("restore-session-s-arch")).not.toBeNull();
@@ -671,7 +678,7 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     expect(mocks.app.api.setSessionArchived).toHaveBeenLastCalledWith("s-arch", true);
 
     // Switch filter back to "all" so module-scoped chosen.filter doesn't leak to subsequent tests.
-    await clickTestId("filter-all");
+    await pick("filter-all");
   });
 
   it("filters and groups sessions using live runtime status chips and By status toggle", async () => {
@@ -694,20 +701,20 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     expect(byTestId("session-row-s-unread")).not.toBeNull();
     expect(byTestId("session-row-s-idle")).not.toBeNull();
 
-    await clickTestId("live-status-filter-unread");
+    await pick("live-status-filter-unread");
     expect(byTestId("session-row-s-unread")).not.toBeNull();
     expect(byTestId("session-row-s-run")).toBeNull();
     expect(byTestId("session-row-s-idle")).toBeNull();
 
-    await clickTestId("filter-all");
+    await pick("filter-all");
     expect(byTestId("session-row-s-run")).not.toBeNull();
     expect(byTestId("session-row-s-idle")).not.toBeNull();
 
-    await clickTestId("sessions-group-by-status");
+    await pick("sessions-group-by-status");
     expect(byTestId("status-group-header-running")).not.toBeNull();
     expect(byTestId("status-group-header-unread")).not.toBeNull();
     expect(byTestId("status-group-header-idle")).not.toBeNull();
-    await clickTestId("sessions-group-by-project");
+    await pick("sessions-group-by-project");
 
     // Collapsing and expanding a project header hides/shows its rows.
     const projectHeader = byTestId("project-group-header-project:raccoon");
@@ -814,7 +821,8 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     setupAppMock({ sessions: [active, active2], archivedSessions: [archived], sessionLifecycle: true, canDrive: false });
 
     await render(<SessionsScreen />);
-    // Viewer sees live status filter & Archived filter tab without write controls
+    // Viewer sees live status filter & Archived filter without write controls
+    await clickTestId("sessions-menu");
     expect(byTestId("live-status-filter-idle")).not.toBeNull();
     expect(byTestId("filter-archived")).not.toBeNull();
     // Viewer sees NO merged cleanup banner
@@ -824,14 +832,15 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
     await longPressTestId("session-row-s-v1");
     expect(byTestId("session-lifecycle-sheet")).toBeNull();
     // Archived filter shows archived row WITHOUT Restore button
-    await clickTestId("filter-archived");
+    await pick("filter-archived");
     expect(byTestId("session-row-s-v3")).not.toBeNull();
     expect(byTestId("restore-session-s-v3")).toBeNull();
-    await clickTestId("filter-all");
+    await pick("filter-all");
 
     // Older host without sessionLifecycle hides Archived filter and banner, while keeping live status chips
     setupAppMock({ sessions: [active, active2], sessionLifecycle: false, canDrive: true });
     await render(<SessionsScreen key="older-host" />);
+    await clickTestId("sessions-menu");
     expect(byTestId("filter-archived")).toBeNull();
     expect(byTestId("select-sessions")).toBeNull();
     expect(byTestId("live-status-filter-idle")).not.toBeNull();
@@ -892,31 +901,32 @@ describe("PRO-629 Sessions Tab lifecycle UI", () => {
 });
 
 describe("PRO-629 Enhanced New Session Screen (29.04)", () => {
-  it("supports collapsible Start Target picker for baseRef, existing branch, and open PR (mutually exclusive)", async () => {
+  it("supports the Starts from row for baseRef, existing branch, and open PR (mutually exclusive)", async () => {
     setupAppMock({ sessionLifecycle: true });
     await render(<NewSessionScreen />);
 
     // Fetches project-scoped branches & open PRs on sessionLifecycle host.
     expect(mocks.app.api.newSessionOptions).toHaveBeenCalledWith("p-raccoon");
-    expect(byTestId("start-target-card")).not.toBeNull();
-    expect(byTestId("start-target-options")).toBeNull();
+    expect(byTestId("start-target-toggle")).not.toBeNull();
+    expect(byTestId("pick-base-ref")).toBeNull();
 
-    // Expand collapsible start target card.
+    // The row opens its choices.
     await clickTestId("start-target-toggle");
-    expect(byTestId("start-target-options")).not.toBeNull();
 
     // 1. Choose Base ref
     await clickTestId("pick-base-ref");
     expect(byTestId("branch-pr-picker-sheet")).not.toBeNull();
     await clickTestId("base-ref-option-origin/release-2.0");
-    expect(byTestId("start-target-toggle")?.textContent).toContain("Base ref: origin/release-2.0");
+    expect(byTestId("start-target-toggle")?.textContent).toContain("origin/release-2.0");
 
     // 2. Switch to Existing branch (mutually exclusive)
+    await clickTestId("start-target-toggle");
     await clickTestId("pick-existing-branch");
     await clickTestId("branch-option-feat/auth-v2");
-    expect(byTestId("start-target-toggle")?.textContent).toContain("Branch: feat/auth-v2");
+    expect(byTestId("start-target-toggle")?.textContent).toContain("feat/auth-v2");
 
     // 3. Switch to Checkout PR #1422
+    await clickTestId("start-target-toggle");
     await clickTestId("pick-checkout-pr");
     await clickTestId("pr-option-1422");
     expect(byTestId("start-target-toggle")?.textContent).toContain("PR #1422");
@@ -936,8 +946,9 @@ describe("PRO-629 Enhanced New Session Screen (29.04)", () => {
     expect(sentReq.checkoutBranch).toBeUndefined();
 
     // Switching to On the checkout clears start target and hides picker
+    await clickTestId("new-session-workspace");
     await clickLabel("On the checkout");
-    expect(byTestId("start-target-card")).toBeNull();
+    expect(byTestId("start-target-toggle")).toBeNull();
   });
 
   it("attaches initial photos, camera shots, files, and pasted images with validateInitialImages enforcement", async () => {
@@ -1051,6 +1062,6 @@ describe("PRO-629 Enhanced New Session Screen (29.04)", () => {
     await clickTestId("pick-checkout-pr");
     await typeInput("Filter git starting points", "#999");
     await clickTestId("start-target-custom-pr");
-    expect(byTestId("start-target-toggle")?.textContent).toContain("Checkout PR #999");
+    expect(byTestId("start-target-toggle")?.textContent).toContain("PR #999");
   });
 });

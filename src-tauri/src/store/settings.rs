@@ -1409,7 +1409,7 @@ pub struct ExperimentalSettings {
     /// `terminalx sessions usage` answers either way.
     pub session_cost: bool,
     /// Show orchestration runs in the app (PRO-274): a session's Run view,
-    /// with the plan to approve, and Settings → Orchestrator. Temporarily
+    /// with the plan to approve, and Settings → Runs. Temporarily
     /// forced off for all users (including existing settings files that saved
     /// `true`) and hidden from Settings → Experimental until UX is redesigned.
     /// The `terminalx runs` commands work either way.

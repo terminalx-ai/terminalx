@@ -42,7 +42,7 @@ export function showRerunFailed({ prNumber, error, runUrl }: { prNumber: number;
 export function showFixFailed({ error, retry, logUrl, key }: { error: string; retry?: () => unknown; logUrl?: string | null; key: string }): string {
   const reason = githubReason(error);
   return showError(`${reason} Nothing was sent to the agent.`, null, {
-    title: "Couldn't start Fix errors",
+    title: "Couldn't start fixing the checks",
     key: `fix-errors:${key}`,
     tone: "error",
     copy: false,

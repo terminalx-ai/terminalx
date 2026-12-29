@@ -18,7 +18,7 @@ function DevicesTabContent() {
 
   if (!pairing.ready) {
     return (
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="tx-late flex items-center gap-2 text-sm text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-4" /> Loading devices…
       </div>
     );
@@ -124,7 +124,7 @@ function DevicesTabContent() {
         <p className="mb-2.5 text-xs leading-relaxed text-muted-foreground">
           Each device has its own revocable credential. Revoking one ends its live connection at once; Disconnect ends it and keeps the pairing.
         </p>
-        <PairedDeviceList className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40" />
+        <PairedDeviceList />
       </section></RegisteredSetting>
 
       {pairing.status.lastError && <p role="alert" className="text-xs text-destructive">{pairing.status.lastError}</p>}

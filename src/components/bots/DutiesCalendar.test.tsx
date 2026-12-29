@@ -222,7 +222,7 @@ describe("the week of duties (PRO-473, design 23.13)", () => {
     await screen.findAllByTestId("calendar-block");
     const next = within(screen.getByTestId("calendar-next")).getAllByRole("listitem").map((item) => item.textContent);
     expect(next).toEqual(["13:30Stalled sessionsArgus · to TerminalX", "14:00Look aroundAtlas · to TerminalX", "18:00Daily statusAtlas · to TerminalX"]);
-    expect(screen.getAllByTestId("calendar-total").map((total) => total.textContent)).toEqual(["412checks", "401nothing new", "11reports"]);
+    expect(screen.getByTestId("calendar-totals").textContent).toBe("412 checks, 401 of them with nothing new. 11 reports.");
     expect(screen.getByTestId("calendar-quiet").textContent).toBe("Atlas: 22:00–07:00, only urgent reports reach your notifications");
     expect(screen.getByTestId("calendar-week").textContent).toContain("16–22 Nov");
   });
@@ -357,7 +357,7 @@ describe("the week of duties (PRO-473, design 23.13)", () => {
     const logs = screen.getAllByTestId("calendar-log").map((log) => log.textContent);
     expect(logs[0]).toBe("Stalled sessions: history not kept before Wed 10:00. Its log keeps its newest 100 runs, so the counts are at least these.");
     expect(logs[1]).toBe("Daily status: its run log could not be read, so its past runs are not shown. runs.jsonl: line 3 is not JSON");
-    expect(screen.getAllByTestId("calendar-total").every((total) => total.textContent?.startsWith("at least"))).toBe(true);
+    expect(screen.getByTestId("calendar-totals").textContent).toMatch(/^At least /);
   });
 
   it("covers a day's column as not kept only when that is true of every duty drawn (PRO-497)", async () => {

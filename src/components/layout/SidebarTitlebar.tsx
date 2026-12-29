@@ -1,11 +1,13 @@
+import { startPicking } from "@/lib/rowSelection";
 import { selectSidebarSort, useSidebarOrder } from "@/lib/sidebarOrder";
 import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
 import { useCloudProjectChoices } from "@/components/session/CloudNewSession";
 import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { canonicalProject, sidebarProjectOf } from "@/lib/sidebarView";
-import { Check, ChevronDown, Cloud, Home, Info, ListFilter, Monitor, PanelLeftFilled, Search, SlidersHorizontal, X } from "@/icons";
+import { Check, ChevronDown, Cloud, Home, Info, ListFilter, Monitor, PanelLeftFilled, Search, SlidersHorizontal } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { WithTooltip } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
@@ -200,46 +202,29 @@ function MarkAllReadNotices() {
   return (
     <InNoticeColumn>
       {notices.map((notice) => (
-        <div
+        <CornerNotice
           key={notice.id}
-          role="status"
           data-testid="mark-all-read-toast"
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
-            event.stopPropagation();
-            dismissMarkAllReadNotice(notice.id);
-          }}
-          className="pointer-events-auto flex items-start justify-between gap-3 rounded-xl bg-popover px-4 py-3 text-card-foreground shadow-elevated hairline animate-fade-in"
-        >
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium leading-snug">
-              Marked {notice.count} {notice.count === 1 ? "conversation" : "conversations"} as read
-            </div>
-            <div className="mt-2.5 flex items-center gap-2">
-              <button
-                type="button"
-                disabled={busyId === notice.id}
-                onClick={() => {
-                  setBusyId(notice.id);
-                  void undoMarkAllRead(notice)
-                    .catch(reportError("Couldn't restore unread status"))
-                    .finally(() => setBusyId((current) => (current === notice.id ? null : current)));
-                }}
-                className="inline-flex h-7 items-center justify-center rounded-full bg-veil-strong px-3.5 text-xs font-medium text-foreground/90 transition-colors hover:bg-veil-raised hover:text-foreground disabled:opacity-60"
-              >
-                Undo
-              </button>
-            </div>
-          </div>
-          <button
-            type="button"
-            aria-label="Dismiss"
-            onClick={() => dismissMarkAllReadNotice(notice.id)}
-            className="rounded-sm p-0.5 text-faint transition-colors hover:bg-veil-strong hover:text-foreground"
-          >
-            <X className="size-3.5" />
-          </button>
-        </div>
+          icon={Check}
+          tone="done"
+          title={`Marked ${notice.count} ${notice.count === 1 ? "conversation" : "conversations"} as read`}
+          onDismiss={() => dismissMarkAllReadNotice(notice.id)}
+          actions={
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busyId === notice.id}
+              onClick={() => {
+                setBusyId(notice.id);
+                void undoMarkAllRead(notice)
+                  .catch(reportError("Couldn't restore unread status"))
+                  .finally(() => setBusyId((current) => (current === notice.id ? null : current)));
+              }}
+            >
+              Undo
+            </Button>
+          }
+        />
       ))}
     </InNoticeColumn>
   );
@@ -256,9 +241,9 @@ const GROUP_BY_OPTIONS: readonly { id: SidebarGroupBy; label: string }[] = [
 ];
 
 const SORT_BY_OPTIONS: readonly { id: "updated" | "created" | "custom"; label: string }[] = [
-  { id: "updated", label: "Last Response" },
+  { id: "updated", label: "Last response" },
   { id: "created", label: "Created" },
-  { id: "custom", label: "Manual Order" },
+  { id: "custom", label: "Manual order" },
 ];
 
 const LAST_ACTIVITY_OPTIONS: readonly { id: SidebarLastActivity; label: string }[] = [
@@ -319,7 +304,7 @@ function ViewSwitch({ checked }: { checked: boolean }) {
     >
       <span
         className={cn(
-          "block size-3.5 rounded-full bg-white shadow-button transition-transform",
+          "block size-3.5 rounded-full bg-(--switch-thumb) shadow-button transition-transform",
           checked ? "translate-x-[15px]" : "translate-x-[1px]",
         )}
       />
@@ -328,7 +313,7 @@ function ViewSwitch({ checked }: { checked: boolean }) {
 }
 
 /**
- * Compact 4-row Sidebar View popover (`Group By >`, `Sort By >`, `Archived Only`,
+ * Compact 4-row Sidebar View popover (`Group by >`, `Sort by >`, `Archived Only`,
  * collapsible `Advanced ⌄`) with nested hover/click flyout submenus for Filters,
  * Subtitle, Decorations, Auto Pin, and Mark All as Read with Undo toast.
  */
@@ -339,6 +324,8 @@ export function ViewMenu() {
   const order = useSidebarOrder();
   const menu = useRowMenu();
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  // Only what the list shows of this computer can be picked, and never a bot's own chat.
+  const canPick = useSessionStore().sessions.some((session) => !session.bot?.home && !!session.archived === showArchived) && prefs.sidebarEnvironment !== "remote";
 
   const groupBy = effectiveSidebarGroupBy(prefs);
   const groupLabel = GROUP_BY_OPTIONS.find((item) => item.id === groupBy)?.label ?? "Project";
@@ -348,7 +335,7 @@ export function ViewMenu() {
     : prefs.sidebarSort === "created"
       ? "created"
       : "updated";
-  const sortLabel = SORT_BY_OPTIONS.find((item) => item.id === activeSort)?.label ?? "Last Response";
+  const sortLabel = SORT_BY_OPTIONS.find((item) => item.id === activeSort)?.label ?? "Last response";
 
   const lastActivityLabel = LAST_ACTIVITY_OPTIONS.find((item) => item.id === prefs.sidebarLastActivity)?.label ?? "Any time";
   const envLabel = ENVIRONMENT_OPTIONS.find((item) => item.id === prefs.sidebarEnvironment)?.label ?? "All";
@@ -401,7 +388,7 @@ export function ViewMenu() {
         <DropdownMenuContent align="start" sideOffset={6} className="w-[244px] rounded-xl p-1.5" data-testid="sidebar-view-popover">
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="gap-1.5 [&>svg:last-child]:ml-1">
-              <span className="min-w-0 flex-1 truncate">Group By</span>
+              <span className="min-w-0 flex-1 truncate">Group by</span>
               <span className="shrink-0 pl-2 text-xs text-muted-foreground">{groupLabel}</span>
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="w-44 rounded-xl p-1.5" sideOffset={6}>
@@ -421,7 +408,7 @@ export function ViewMenu() {
 
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="gap-1.5 [&>svg:last-child]:ml-1">
-              <span className="min-w-0 flex-1 truncate">Sort By</span>
+              <span className="min-w-0 flex-1 truncate">Sort by</span>
               <span className="shrink-0 pl-2 text-xs text-muted-foreground">{sortLabel}</span>
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="w-44 rounded-xl p-1.5" sideOffset={6}>
@@ -445,8 +432,12 @@ export function ViewMenu() {
             aria-checked={showArchived}
             onSelect={() => setShowArchived(!showArchived)}
           >
-            <span className="min-w-0 flex-1 truncate">Archived Only</span>
+            <span className="min-w-0 flex-1 truncate">Archived only</span>
             <ViewSwitch checked={showArchived} />
+          </DropdownMenuItem>
+
+          <DropdownMenuItem data-testid="view-select-sessions" disabled={!canPick} onSelect={() => startPicking()}>
+            <span className="min-w-0 flex-1 truncate">Select sessions</span>
           </DropdownMenuItem>
 
           <DropdownMenuSeparator />
@@ -474,7 +465,7 @@ export function ViewMenu() {
                 <DropdownMenuSubContent className="w-[228px] rounded-xl p-1.5" sideOffset={6}>
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger className="gap-1.5 [&>svg:last-child]:ml-1">
-                      <span className="min-w-0 flex-1 truncate">Last Activity</span>
+                      <span className="min-w-0 flex-1 truncate">Last activity</span>
                       <span className="shrink-0 pl-2 text-xs text-muted-foreground">{lastActivityLabel}</span>
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent className="w-40 rounded-xl p-1.5" sideOffset={6}>
@@ -522,7 +513,7 @@ export function ViewMenu() {
                       setPrefs({ sidebarShowAutomations: !prefs.sidebarShowAutomations });
                     }}
                   >
-                    <span className="min-w-0 flex-1 truncate">Show Automations</span>
+                    <span className="min-w-0 flex-1 truncate">Show automations</span>
                     <ViewSwitch checked={prefs.sidebarShowAutomations} />
                   </DropdownMenuItem>
 
@@ -534,7 +525,7 @@ export function ViewMenu() {
                       setPrefs({ sidebarShowPlugins: !prefs.sidebarShowPlugins });
                     }}
                   >
-                    <span className="min-w-0 flex-1 truncate">Show Plugins</span>
+                    <span className="min-w-0 flex-1 truncate">Show plugins</span>
                     <ViewSwitch checked={prefs.sidebarShowPlugins} />
                   </DropdownMenuItem>
 
@@ -596,7 +587,7 @@ export function ViewMenu() {
                       setPrefs({ sidebarDecorationsPr: !prefs.sidebarDecorationsPr });
                     }}
                   >
-                    <span className="min-w-0 flex-1 truncate">Pull Requests</span>
+                    <span className="min-w-0 flex-1 truncate">Pull requests</span>
                     <ViewSwitch checked={prefs.sidebarDecorationsPr} />
                   </DropdownMenuItem>
                 </DropdownMenuSubContent>
@@ -611,7 +602,7 @@ export function ViewMenu() {
                 }}
               >
                 <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 truncate">
-                  <span className="truncate">Auto Pin</span>
+                  <span className="truncate">Pin automatically</span>
                   <WithTooltip label="Automatically pin conversations when you send a message">
                     <span
                       aria-label="Automatically pin conversations when you send a message"
@@ -629,7 +620,7 @@ export function ViewMenu() {
                   void markAllReadWithUndo().catch(reportError("Couldn't mark conversations as read"));
                 }}
               >
-                <span className="min-w-0 flex-1 truncate">Mark All as Read</span>
+                <span className="min-w-0 flex-1 truncate">Mark all as read</span>
               </DropdownMenuItem>
             </>
           )}

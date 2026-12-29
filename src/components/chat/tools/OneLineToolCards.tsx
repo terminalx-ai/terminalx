@@ -157,7 +157,7 @@ export function humanizeToolSearchQuery(query: string, done: boolean): { verb: s
   }
 
   if (SWARM_TOOL_HINT_RE.test(trimmed)) {
-    return { verb: `${baseVerb} swarm tools`, target: "" };
+    return { verb: `${baseVerb} team tools`, target: "" };
   }
 
   const mcpServers = new Set<string>();

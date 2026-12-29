@@ -48,9 +48,9 @@ describe("confirmDeleteSession", () => {
     expect(soleWorkspaceOf).toHaveBeenCalledWith("s1");
     const request = ask.mock.calls[0][0];
     // The question is the title; what happens is the body; the action is red and on the right.
-    expect(request).toMatchObject({ title: 'Delete "Fix login"?', action: "Delete", destructive: true });
-    expect(request.body).toContain("provider-side usage");
-    expect(request.body).toContain("managed Codex rollout files");
+    expect(request).toMatchObject({ title: 'Delete “Fix login”?', action: "Delete", destructive: true });
+    expect(request.body).toContain("usage already spent on your plan does not come back");
+    expect(request.body).toContain("The copies Claude Code and Codex keep of it go too");
     expect(request.body).toContain("Its workspace quiet-amber-fox stays, with the other sessions in it.");
     expect(choose).not.toHaveBeenCalled();
     expect(message).not.toHaveBeenCalled();
@@ -78,7 +78,7 @@ describe("confirmDeleteSession", () => {
     await confirmDeleteSession(session);
     const request = choose.mock.calls[0][0];
     expect(request.body).toContain("It is the last session in the workspace quiet-amber-fox");
-    expect(request).toMatchObject({ title: 'Delete "Fix login"?', action: "Delete session", alternative: "Also delete the workspace…", destructive: true });
+    expect(request).toMatchObject({ title: 'Delete “Fix login”?', action: "Delete session", alternative: "Also delete the workspace…", destructive: true });
     expect(message).not.toHaveBeenCalled();
     expect(deleteSession).toHaveBeenCalledWith("s1");
     expect(openWorkspaceDelete).not.toHaveBeenCalled();
@@ -126,7 +126,7 @@ describe("confirmDeleteSession", () => {
       expect(quickChatScratch).toHaveBeenCalledWith("q1");
       expect(soleWorkspaceOf).not.toHaveBeenCalled();
       expect(ask.mock.calls[0][0]).toEqual({
-        title: 'Delete "What is a monad?"?',
+        title: 'Delete “What is a monad?”?',
         body: `Its transcript and attachments are removed.\n\n${CONVERSATION_DELETION}`,
         action: "Delete",
         destructive: true,

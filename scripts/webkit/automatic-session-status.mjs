@@ -10,11 +10,9 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { launch, open, serve } from "./harness.mjs";
 
-/** The overview's view is chosen in its Display menu (02.15). */
+/** List, board or table: the switch beside the search. */
 async function showView(page, name) {
-  await page.getByRole("button", { name: "Display", exact: true }).click();
-  await page.getByRole("button", { name, exact: true }).click();
-  await page.keyboard.press("Escape");
+  await page.getByRole("radio", { name, exact: true }).click();
 }
 
 const pr = (number, fields) => ({ branch: "", checked: true, headMatches: true, pr: { number, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "SUCCESS", inMergeQueue: false, ...fields } });
@@ -89,7 +87,7 @@ try {
     const sidebar = page.getByRole("navigation", { name: "Conversations" });
     await sidebar.getByRole("button", { name: new RegExp(rows[0].title) }).first().waitFor();
     // Per-project lists fold beyond 6 sessions behind "Show N More"; expand so all 11 rows are checked.
-    const showMore = sidebar.getByRole("button", { name: /^Show \d+ More$/ }).first();
+    const showMore = sidebar.getByRole("button", { name: /^Show \d+ more$/ }).first();
     if (await showMore.isVisible().catch(() => false)) {
       await showMore.click();
     }
@@ -121,15 +119,19 @@ try {
       const tr = table.getByRole("row", { name: new RegExp(row.title) });
       const badge = tr.locator("[data-session-status]");
       await badge.scrollIntoViewIfNeeded();
+      // A row that was out of view is drawn a moment after it comes into it, and has no text to read before.
+      for (const until = Date.now() + 5_000; !(await badge.innerText()).trim() && Date.now() < until;) await page.waitForTimeout(50);
+      const drawn = await badge.boundingBox();
+      assert.ok(drawn && drawn.width > 0 && drawn.height > 0, `table: ${row.title}'s status has a size`);
       assert.equal((await badge.innerText()).trim(), row.label, `table: ${row.title}`);
       // PRO-385: the one status the row shows is in the Status column; the board's bucket ("Done") is not.
       const cells = await tr.locator("td").allInnerTexts();
       assert.equal(cells.filter((text) => text.trim() === "Done").length, 0, `table: ${row.title} shows no "Done" (${JSON.stringify(cells)})`);
-      // No machine is paired in this fixture, so there is no Where column (PRO-346): Status is the fifth.
-      assert.equal(await tr.locator("td").nth(4).locator("[data-session-status]").count(), 1, `table: ${row.title} status sits in the Status column`);
+      // No machine is paired in this fixture, so there is no Where column (PRO-346): Status is the second.
+      assert.equal(await tr.locator("td").nth(1).locator("[data-session-status]").count(), 1, `table: ${row.title} status sits in the Status column`);
     }
     if (width === 1440) {
-      // PRO-385 (02.01, 02.05): every default column in view, uppercase tracked headers, 12px cells (PRO-176 --type-xs), 44px rows.
+      // PRO-385 (02.01, 02.05): every default column in view, headers in sentence case, cells in the workbench size, 44px rows.
       const layout = await table.evaluate((element) => {
         const scroller = element.parentElement;
         const headers = [...element.querySelectorAll("thead th")];
@@ -138,7 +140,6 @@ try {
         return {
           headers: headers.map((th) => th.innerText.trim()),
           transform: getComputedStyle(headers[0].querySelector("button")).textTransform,
-          tracking: parseFloat(getComputedStyle(headers[0]).letterSpacing),
           lastRight: headers.at(-1).getBoundingClientRect().right,
           scrollerRight: scroller.getBoundingClientRect().right,
           scrollWidth: scroller.scrollWidth, clientWidth: scroller.clientWidth, docWidth: document.documentElement.scrollWidth,
@@ -146,32 +147,21 @@ try {
           fontSize: getComputedStyle(cell).fontSize,
         };
       });
-      assert.deepEqual(layout.headers, ["SESSION", "PROJECT", "BRANCH", "CHANGES", "STATUS", "AGENT", "OWNER", "ACTIVE"], "table: the designed columns, in order (Where joins only with a machine paired, PRO-346)");
-      assert.equal(layout.transform, "uppercase", "table: headers are uppercase");
-      assert.ok(layout.tracking > 0, "table: headers are tracked");
+      assert.deepEqual(layout.headers, ["Session", "Status", "Project", "Branch", "Changes", "Agent", "Owner", "Active"], "table: the designed columns, in order (Where joins only with a machine paired, PRO-346)");
+      assert.equal(layout.transform, "none", "table: headers are in sentence case");
       assert.ok(layout.scrollWidth <= layout.clientWidth && layout.lastRight <= layout.scrollerRight + 0.5 && layout.docWidth <= width, `table: every column fits at 1440 without horizontal scroll ${JSON.stringify(layout)}`);
       assert.deepEqual(layout.rowHeights, [44], "table: 44px rows");
-      assert.equal(layout.fontSize, "12px", "table: 12px cells");
-      // The toolbar row: search first, the chips after it, New session last, nothing overlapping or wrapped.
+      assert.equal(layout.fontSize, "13px", "table: 13px cells");
+      // One row: the search, then List/Board/Table, the table's own options and one Filter button, none over another.
       const toolbar = await page.evaluate(() => {
-        const header = document.querySelector('input[aria-label="Search sessions"]').closest("header");
-        const items = [...header.children].map((child) => child.getBoundingClientRect()).map(({ left, right, top, bottom }) => ({ left, right, top, bottom }));
-        return { items, header: header.getBoundingClientRect().toJSON(), text: header.innerText };
+        const row = document.querySelector('input[aria-label="Search sessions"]').closest("label").parentElement;
+        return { items: [...row.children].map((child) => child.getBoundingClientRect()).map(({ left, right, top, height }) => ({ left, right, middle: top + height / 2 })), text: row.innerText };
       });
-      for (let i = 1; i < toolbar.items.length; i++) assert.ok(toolbar.items[i].left >= toolbar.items[i - 1].right - 0.5 && Math.abs(toolbar.items[i].top - toolbar.items[0].top) < 6, `toolbar: item ${i} sits after the one before it on one row ${JSON.stringify(toolbar)}`);
-      for (const label of ["Everyone", "Hiding automations", "Hiding archived", "Last active", "Display", "New session"]) assert.ok(toolbar.text.includes(label), `toolbar: ${label}`);
-      assert.ok(!toolbar.text.includes("Agents"), "toolbar: no page heading");
+      for (let i = 1; i < toolbar.items.length; i++) assert.ok(toolbar.items[i].left >= toolbar.items[i - 1].right - 0.5 && Math.abs(toolbar.items[i].middle - toolbar.items[0].middle) < 6, `toolbar: item ${i} sits after the one before it on one row ${JSON.stringify(toolbar)}`);
+      for (const label of ["List", "Board", "Table", "Filter"]) assert.ok(toolbar.text.includes(label), `toolbar: ${label}`);
       if (screenshots) await page.screenshot({ path: join(screenshots, `table-1440-${colorScheme}.png`) });
-      // The people picker (02.05) and the Display menu (02.15), as captures.
-      await page.getByRole("button", { name: /^People: / }).click();
-      const picker = page.getByRole("dialog", { name: "Filter by people" });
-      await picker.getByRole("checkbox", { name: /Anyone/ }).waitFor();
-      assert.equal(await picker.getByRole("checkbox", { name: /You/ }).count(), 1, "people: you are listed");
       const settled = () => page.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity));
-      await settled();
-      if (screenshots) await page.screenshot({ path: join(screenshots, `people-1440-${colorScheme}.png`) });
-      await page.keyboard.press("Escape");
-      await page.getByRole("button", { name: "Display", exact: true }).click();
+      await page.getByRole("button", { name: "Columns", exact: true }).click();
       const menu = page.getByRole("menu");
       for (const name of ["Project", "Branch", "Line changes", "Status", "Agent", "Owner", "Last active"]) assert.equal(await menu.getByRole("menuitemcheckbox", { name, exact: true }).getAttribute("aria-checked"), "true", `display: ${name} shown`);
       assert.equal(await menu.getByRole("menuitemcheckbox", { name: "Where", exact: true }).count(), 0, "display: no Where without a paired machine (PRO-346)");
@@ -186,11 +176,13 @@ try {
     await page.getByRole("button", { name: "local-0 overview", exact: true }).click();
     const overview = page.getByTestId("project-overview");
     for (const row of rows) {
-      const badge = overview.getByRole("button", { name: new RegExp(row.title) }).locator("[data-session-status]");
-      assert.equal((await badge.innerText()).trim(), row.label, `overview: ${row.title}`);
+      // Each session once: the pull request's state is in words, and what a place on the page already says is not said again.
+      const line = overview.locator("li[data-row]").filter({ hasText: row.title });
+      await line.first().waitFor({ state: "attached" });
+      assert.equal(await line.count(), 1, `overview: ${row.title} is listed once`);
+      if (/PR #/.test(row.label)) assert.ok((await line.textContent()).includes(row.label), `overview: ${row.title}`);
     }
     if (screenshots && width === 1360) {
-      await overview.getByText("Sessions", { exact: true }).scrollIntoViewIfNeeded();
       await page.screenshot({ path: join(screenshots, `overview-${colorScheme}.png`) });
     }
     console.log(`ok session status rows, table and overview at ${width}px (${colorScheme})`);

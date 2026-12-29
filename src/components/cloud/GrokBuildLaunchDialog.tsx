@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Cloud, GitBranch, Play } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Checkbox, Segmented } from "@/components/ui/controls";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Notice } from "@/components/ui/page";
 import { OnyxSelect } from "@/components/ui/select";
+import { cn } from "@/lib/cn";
 import {
   api,
   type CloudSelectedRepository,
@@ -26,6 +27,8 @@ const DEFAULT_PLATFORMS: readonly GrokBuildPlatformDescriptor[] = [
   { id: "windows", label: "Windows", beta: true, branchSelection: false },
   { id: "macos", label: "macOS", beta: true, branchSelection: false },
 ];
+
+const FIELD = "tx-field w-full min-w-0 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint";
 
 function createIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -156,56 +159,46 @@ export function GrokBuildLaunchDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg" data-testid="grok-build-launch-dialog">
+      <DialogContent data-testid="grok-build-launch-dialog">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-sm">
-            <Cloud className="size-4 text-accent" />
-            Launch Grok Build Cloud Agent
-          </DialogTitle>
-          <DialogDescription className="text-xs">
-            Run an autonomous coding task on a dedicated Ubuntu, Windows, or macOS cloud VM.
-          </DialogDescription>
+          <DialogTitle>New Grok Build agent</DialogTitle>
+          <DialogDescription>It works on one task on its own VM. Grok Build bills the run to the connected account.</DialogDescription>
         </DialogHeader>
 
-        <form className="flex flex-col gap-3.5" onSubmit={(e) => void handleSubmit(e)}>
-          {/* Operating system selector */}
+        <form className="flex flex-col gap-4" onSubmit={(e) => void handleSubmit(e)}>
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-foreground">Operating system</span>
-            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Operating system">
-              {(GROK_BUILD_PLATFORMS as readonly GrokBuildPlatform[]).map((id) => {
-                const desc = effectivePlatforms.find((item) => item.id === id);
-                const selected = platform === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    data-testid={`grok-build-os-${id}`}
-                    onClick={() => setPlatform(id)}
-                    className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-colors ${
-                      selected
-                        ? "border-accent bg-accent/10 text-foreground"
-                        : "border-hairline bg-card text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    <span className="text-xs font-medium">{desc?.label ?? grokBuildPlatformLabel(id)}</span>
-                    <span className="text-2xs text-faint">{desc?.beta ? "Beta preview" : "Standard"}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <label htmlFor="grok-build-prompt-input" className="text-xs font-medium text-foreground">Task</label>
+            <textarea
+              id="grok-build-prompt-input"
+              rows={4}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder="Run the end-to-end tests, check every feature, and record a video."
+              className={cn(FIELD, "py-2")}
+              data-testid="grok-build-prompt-input"
+            />
+            {prompt.trim() && validation.prompt && <p className="text-xs text-destructive">{validation.prompt}</p>}
           </div>
 
-          {/* Repository picker */}
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="grok-build-repo-input" className="text-xs font-medium text-foreground">
-              GitHub repository
-            </label>
+            <span className="text-xs font-medium text-foreground">Operating system</span>
+            <Segmented
+              aria-label="Operating system"
+              value={platform}
+              onChange={setPlatform}
+              options={(GROK_BUILD_PLATFORMS as readonly GrokBuildPlatform[]).map((id) => ({
+                value: id,
+                label: <span data-testid={`grok-build-os-${id}`}>{effectivePlatforms.find((item) => item.id === id)?.label ?? grokBuildPlatformLabel(id)}</span>,
+              }))}
+            />
+            {selectedPlatform.beta && <p className="text-xs text-muted-foreground">{selectedPlatform.label} VMs are in beta.</p>}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="grok-build-repo-input" className="text-xs font-medium text-foreground">GitHub repository</label>
             {repositories.length > 0 && (
               <OnyxSelect
-                aria-label="Choose organization repository"
-                variant="compact"
+                aria-label="Choose a repository of the organization"
                 value={repositories.some((r) => r.cloneUrl === repository) ? repository : "__custom__"}
                 onValueChange={(value) => {
                   if (value !== "__custom__") setRepository(value);
@@ -215,7 +208,7 @@ export function GrokBuildLaunchDialog({
                     value: repo.cloneUrl!,
                     label: repo.fullName || repo.cloneUrl!,
                   })),
-                  { value: "__custom__", label: "Custom GitHub URL…" },
+                  { value: "__custom__", label: "Another GitHub address" },
                 ]}
               />
             )}
@@ -225,98 +218,67 @@ export function GrokBuildLaunchDialog({
               value={repository}
               onChange={(e) => setRepository(e.target.value)}
               placeholder="https://github.com/owner/repo"
-              className="h-8 rounded-md border border-hairline bg-background px-2.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              className={cn(FIELD, "h-9")}
               data-testid="grok-build-repo-input"
             />
-            {repository.trim() && validation.repository && (
-              <p className="text-2xs text-destructive">{validation.repository}</p>
-            )}
+            {repository.trim() && validation.repository && <p className="text-xs text-destructive">{validation.repository}</p>}
           </div>
 
-          {/* Branch (Ubuntu only) + Model */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1">
-              <label htmlFor="grok-build-branch-input" className="flex items-center gap-1 text-xs font-medium text-foreground">
-                <GitBranch className="size-3 text-faint" />
-                Starting branch <span className="font-normal text-faint">(optional)</span>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label htmlFor="grok-build-branch-input" className="text-xs font-medium text-foreground">
+                Starting branch <span className="font-normal text-muted-foreground">(optional)</span>
               </label>
               <input
                 id="grok-build-branch-input"
                 type="text"
                 value={branchSupported ? branch : ""}
                 disabled={!branchSupported}
+                aria-describedby={branchSupported ? undefined : "grok-build-branch-note"}
                 onChange={(e) => setBranch(e.target.value)}
-                placeholder={branchSupported ? "Default branch" : "Default branch (Ubuntu only)"}
-                className="h-8 rounded-md border border-hairline bg-background px-2.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50"
+                placeholder="Default branch"
+                className={cn(FIELD, "h-9 disabled:cursor-not-allowed disabled:opacity-50")}
                 data-testid="grok-build-branch-input"
               />
               {!branchSupported && (
-                <p className="text-2xs text-faint" data-testid="grok-build-branch-note">
-                  {grokBuildPlatformLabel(platform)} launches use the repository's default branch.
+                <p id="grok-build-branch-note" className="text-xs text-muted-foreground" data-testid="grok-build-branch-note">
+                  {grokBuildPlatformLabel(platform)} VMs always start from the default branch.
                 </p>
               )}
-              {branchSupported && validation.branch && (
-                <p className="text-2xs text-destructive">{validation.branch}</p>
-              )}
+              {branchSupported && validation.branch && <p className="text-xs text-destructive">{validation.branch}</p>}
             </div>
 
-            <div className="flex flex-col gap-1">
+            <div className="flex min-w-0 flex-col gap-1.5">
               <span className="text-xs font-medium text-foreground">Model</span>
               <OnyxSelect
                 aria-label="Model"
                 data-testid="grok-build-model-select"
-                variant="compact"
                 value={model || "__auto__"}
                 onValueChange={(value) => setModel(value === "__auto__" ? "" : value)}
                 options={[
-                  { value: "__auto__", label: "Auto (Grok Build default)" },
+                  { value: "__auto__", label: "Chosen by Grok Build" },
                   ...models.map((item) => ({ value: item.id, label: item.displayName || item.id })),
                 ]}
               />
             </div>
           </div>
 
-          {/* Task prompt */}
-          <div className="flex flex-col gap-1">
-            <label htmlFor="grok-build-prompt-input" className="text-xs font-medium text-foreground">
-              Task prompt
-            </label>
-            <textarea
-              id="grok-build-prompt-input"
-              rows={4}
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Run end-to-end tests on this branch, verify all features, and record a video."
-              className="rounded-md border border-hairline bg-background px-2.5 py-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-              data-testid="grok-build-prompt-input"
-            />
-          </div>
-
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={autoCreatePr}
-              onChange={(e) => setAutoCreatePr(e.target.checked)}
-              data-testid="grok-build-auto-pr"
-            />
-            <span>Automatically open a pull request when the agent finishes</span>
-          </label>
+          <Checkbox checked={autoCreatePr} onChange={setAutoCreatePr} label="Open a pull request when the agent finishes" className="shrink self-start">
+            <span data-testid="grok-build-auto-pr">Open a pull request when the agent finishes</span>
+          </Checkbox>
 
           {error && (
-            <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert" data-testid="grok-build-launch-error">
-              {error}
-            </p>
+            <div data-testid="grok-build-launch-error">
+              <Notice tone="failed" title={retrySameKey ? "It is not certain that the agent started" : "The agent did not start"}>{error}</Notice>
+            </div>
           )}
 
-          <div className="flex items-center justify-end gap-2 border-t border-hairline pt-3">
-            <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={() => onOpenChange(false)}>
-              Cancel
+          <DialogFooter className="mt-1">
+            <Button variant="ghost" disabled={submitting} onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="submit" variant="accent" busy={submitting} disabled={!canSubmit} data-testid="grok-build-launch-submit">
+              {retrySameKey ? "Try again" : `Start on ${grokBuildPlatformLabel(platform)}`}
             </Button>
-            <Button type="submit" variant="accent" size="sm" disabled={!canSubmit} data-testid="grok-build-launch-submit">
-              {submitting ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />}
-              {retrySameKey ? "Retry launch" : `Launch on ${grokBuildPlatformLabel(platform)}`}
-            </Button>
-          </div>
+          </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>

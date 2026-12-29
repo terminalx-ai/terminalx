@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Bot, BotChat, BotTeamLine, NeedsYouEntry } from "@mobile/data/bots";
 import type { HostApi, SessionSummary } from "@mobile/data/host-api";
-import type { BotStatusKind } from "@mobile/ui/bots";
 
 export type BotSessionOrigin =
   | "home"
@@ -236,19 +235,6 @@ export function buildBotSessions({
   });
 
   return rows;
-}
-
-/** Whether a Bot card should auto-expand in `By bot` mode (active `Needs you`, `Working`, or `Failed`). */
-export function shouldAutoExpandBot(
-  statusKind: BotStatusKind,
-  sessions: readonly BotSessionRowItem[],
-): boolean {
-  if (statusKind === "needsYou" || statusKind === "working" || statusKind === "failed") {
-    return true;
-  }
-  return sessions.some(
-    (s) => s.status === "needsYou" || s.status === "running" || s.status === "failed",
-  );
 }
 
 /** Groups sessions across all bots into desktop's 4 live status buckets for `By status` mode. */

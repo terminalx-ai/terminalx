@@ -1,4 +1,4 @@
-import { CheckCircle2, X } from "@/icons";
+import { CheckCircle2, Cloud } from "@/icons";
 import { useReassignedNotices, dismissReassignedNotice } from "@/lib/desktopInbox";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { usePeople } from "@/lib/cloudPeople";
@@ -6,6 +6,7 @@ import { selectCloudWorkspace } from "@/lib/sessions";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { dismissWorkspaceReassignReceipt, useWorkspaceReassignReceipt } from "@/lib/workspaceFollowing";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 
 export function WorkspaceReassignedNotices() {
   const notices = useReassignedNotices();
@@ -25,19 +26,29 @@ export function WorkspaceReassignedNotices() {
   const sentWorkspace = receipt && visibleWorkspace(receipt.orgId, receipt.workspaceId);
   if (!receipt && visible.length === 0) return null;
   return <>
-    {receipt && <aside className="pointer-events-auto flex items-start gap-2.5 rounded-xl bg-popover p-3 text-sm shadow-surface hairline">
-      <CheckCircle2 aria-hidden className="mt-0.5 size-4 shrink-0 text-add" />
-      <div role="status" className="min-w-0 flex-1 break-words font-medium">
-        {receipt.reassigned
-          ? sentWorkspace ? `Reassigned ${sentWorkspace.name} to ${receipt.targetName}` : "Workspace reassigned"
+    {receipt && (
+      <CornerNotice
+        icon={CheckCircle2}
+        tone="done"
+        title={receipt.reassigned
+          ? sentWorkspace ? `Reassigned ${sentWorkspace.name} to ${receipt.targetName}` : "VM reassigned"
           : "The server confirmed the earlier reassignment."}
-      </div>
-      <Button size="icon-xs" variant="ghost" aria-label="Dismiss reassignment confirmation" onClick={dismissWorkspaceReassignReceipt}><X /></Button>
-    </aside>}
-    {visible.map((notice) => <aside key={notice.id} role="status" className="pointer-events-auto rounded-lg bg-popover p-3 text-xs shadow-surface hairline">
-      <div className="flex items-start gap-2"><span className="min-w-0 flex-1 break-words">{name(notice.actorId)} reassigned to you {notice.name}</span><Button size="icon-xs" variant="ghost" aria-label="Dismiss reassignment" onClick={() => dismissReassignedNotice(notice.id)}><X /></Button></div>
-      {notice.note && <p className="my-2 whitespace-pre-wrap break-words text-muted-foreground">{notice.note}</p>}
-      <Button variant="ghost" size="sm" onClick={() => selectCloudWorkspace(`cloud:${notice.organizationId}:${notice.workspaceId}`)}>Open workspace</Button>
-    </aside>)}
+        onDismiss={dismissWorkspaceReassignReceipt}
+        dismissLabel="Dismiss reassignment confirmation"
+      />
+    )}
+    {visible.map((notice) => (
+      <CornerNotice
+        key={notice.id}
+        icon={Cloud}
+        tone="attention"
+        title={`${name(notice.actorId)} reassigned to you ${notice.name}`}
+        onDismiss={() => dismissReassignedNotice(notice.id)}
+        dismissLabel="Dismiss reassignment"
+        actions={<Button variant="secondary" size="sm" onClick={() => selectCloudWorkspace(`cloud:${notice.organizationId}:${notice.workspaceId}`)}>Open VM</Button>}
+      >
+        {notice.note && <span className="whitespace-pre-wrap">{notice.note}</span>}
+      </CornerNotice>
+    ))}
   </>;
 }

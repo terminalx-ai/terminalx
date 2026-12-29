@@ -351,7 +351,7 @@ export function ChatTabMenu({
           className="absolute top-full z-(--z-menu) mt-1.5 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-hairline-strong bg-popover shadow-2xl"
         >
           <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2">
-            <span className="text-2xs font-medium uppercase tracking-[.05em] text-faint">
+            <span className="text-2xs font-medium text-faint">
               Chats in this session · {chatTabs.length}
             </span>
             {!noNewTab && (

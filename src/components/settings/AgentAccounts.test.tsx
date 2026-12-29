@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { openAgent } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessInfo, SessionEntry } from "@/types/session";
 import type { AgentReadiness } from "@/lib/agentReadiness";
@@ -150,10 +151,12 @@ const account = (name: string) => within(list()).getByRole("listitem", { name })
 const toast = (title: string) => screen.getByRole("status", { name: title });
 
 function show(harnesses: HarnessInfo[] = [claude, codex]) {
-  return render(<>
+  const view = render(<>
     <AgentsPanel harnesses={harnesses} checkRun={0} busy={false} onRecheck={() => {}} />
     <AgentLoginToasts />
   </>);
+  openAgent(harnesses[0].id);
+  return view;
 }
 
 beforeEach(() => {
@@ -290,10 +293,10 @@ describe("Agents · several accounts (#980)", () => {
   it("lists each account with its kind, address, plan and own login state", async () => {
     twoAccounts();
     show();
-    await waitFor(() => expect(account("ada@work.example · team").textContent).toContain("ada@work.example · Team · Acme · Signed in"));
+    await waitFor(() => expect(account("ada@work.example · team").textContent).toContain("ada@work.example · Team · AcmeSigned in"));
     expect(account("ada@work.example · team").textContent).toContain("Subscription");
-    expect(account("ada@side.example · pro").textContent).toContain("ada@side.example · Pro · Sign in required");
-    expect(account("This Mac's login").textContent).toContain("ada@example.com · Max · Signed in");
+    expect(account("ada@side.example · pro").textContent).toContain("ada@side.example · ProSign in required");
+    expect(account("This Mac's login").textContent).toContain("ada@example.com · MaxSigned in");
     expect(calls("agent_accounts_readiness")).toEqual(expect.arrayContaining([{ harness: "claude", accountId: WORK }, { harness: "claude", accountId: SIDE }]));
     expect(calls("agent_accounts_readiness").some((args) => (args as { accountId: string }).accountId === "local")).toBe(false);
   });

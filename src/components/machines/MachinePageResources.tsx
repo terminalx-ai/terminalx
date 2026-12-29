@@ -14,14 +14,14 @@ export function MachinePageResources({ name, client, connected }: { name: string
   let body;
   if (resources && meters.length) {
     body = (
-      <div className="grid gap-x-6 gap-y-3 px-3.5 py-3 sm:grid-cols-3" data-testid="machine-resource-meters">
+      <div className="grid gap-x-6 gap-y-3 px-3.5 py-2 sm:grid-cols-3" data-testid="machine-resource-meters">
         {meters.map((meter) => (
           <div key={meter.id} className="grid min-w-0 gap-1.5" data-testid="machine-resource" data-resource={meter.id}>
             <div className="flex min-w-0 items-baseline justify-between gap-2 text-xs">
               <span className="text-muted-foreground">{meter.label}</span>
               <span className="truncate tabular-nums text-foreground">{meter.value}</span>
             </div>
-            <div className="h-1 overflow-hidden rounded-full bg-well" role="meter" aria-label={meter.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meter.fraction * 100)}>
+            <div className="h-1 overflow-hidden rounded-full bg-(--control)" role="meter" aria-label={meter.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meter.fraction * 100)}>
               <div className="h-full rounded-full bg-muted-foreground/70" style={{ width: `${meter.fraction * 100}%` }} />
             </div>
           </div>
@@ -39,7 +39,7 @@ export function MachinePageResources({ name, client, connected }: { name: string
     body = <p className="px-3.5 py-3 text-xs text-muted-foreground">{text}</p>;
   }
   return (
-    <section className="grid gap-2.5" data-testid="machine-resources" aria-label="Resources">
+    <section className="grid gap-1" data-testid="machine-resources" aria-label="Resources">
       <div className="flex items-baseline justify-between gap-3">
         <h3 className={pageHeading}>Resources</h3>
         {resources && readAt !== null && (

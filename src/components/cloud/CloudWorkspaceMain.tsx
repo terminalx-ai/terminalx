@@ -1,3 +1,4 @@
+import { cn } from "@/lib/cn";
 import { WorkspaceFollowButton } from "./WorkspaceFollowing";
 import { workspaceLabel, workspaceOwner } from "@/lib/cloudWorkspaceLinks";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -267,7 +268,7 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
             <span className="shrink-0 text-xs text-faint @max-[560px]/cloud-header:hidden" aria-hidden>›</span>
           </>
         )}
-        <span className="min-w-0 truncate text-sm font-medium">{item ? workspaceLabel(item.workspace) : "Cloud workspace"}</span>
+        <span className="min-w-0 truncate text-sm font-medium">{item ? workspaceLabel(item.workspace) : "Cloud VM"}</span>
         {item && workspaceOwner(item.workspace) && (
           <span className="truncate text-xs text-faint @max-[620px]/cloud-header:hidden" data-testid="cloud-workspace-owner">
             {workspaceOwner(item.workspace)}
@@ -277,12 +278,12 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         {item && !locked && <WorkspaceFollowButton key={`${item.workspace.orgId}:${item.workspace.id}`} item={item} />}
         {item && <ExecutionLocation provider={item.workspace.provider} name={item.workspace.name} className="@max-[680px]/cloud-header:hidden" />}
         <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground" data-testid="cloud-connection-state" title={statusTooltip}>
-          {!restarting && (startFailure?.label ?? (startResuming ? "Resuming" : rowState?.label))}
+          {!restarting && (startFailure?.label ?? (startResuming ? "Waking" : rowState?.label))}
           {!restarting && !startFailure && opened && state.state !== "idle" && state.state !== "suspended" ? ` · ${describe(state)}` : ""}
         </span>
         {stopped && !startFailure && !startResuming && (
           <Button size="sm" variant="outline" className="shrink-0" disabled={resuming} onClick={() => void resume()}>
-            {resuming ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Resume
+            {resuming ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Wake
           </Button>
         )}
         <WindowControls />
@@ -291,8 +292,8 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         canInspect={(row) => openable(row) || inspectable(row)} onInspect={inspect}
         onDiagnostics={startDiagnostics ? () => health("start-diagnostics") : undefined} />}
       {item && legacyAttention && canOpen && !locked && !restarting && <CloudWorkspaceAttention item={item} input={{ agentRan, connection: state.state }} onOpenSession={inspect} />}
-      {unresponsive && <section aria-label="Workspace health" className="shrink-0 border-b border-hairline bg-well px-4 py-3 text-xs">
-        <p className="font-medium">Cloud workspace unresponsive</p>
+      {unresponsive && <section aria-label="VM health" className="shrink-0 border-b border-hairline bg-well px-4 py-3 text-xs">
+        <p className="font-medium">Cloud VM unresponsive</p>
         <p className="mt-1 text-muted-foreground">TerminalX is trying to reconnect to the runtime.</p>
         <div className="mt-2 flex flex-wrap gap-2">
           {canRestartWorkspace(item) && <Button size="xs" variant="outline" onClick={() => health("restart")}><RotateCcw /> Restart</Button>}
@@ -304,16 +305,16 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         <CloudDiagnosticsDialog request={{ orgId: item.workspace.orgId, workspaceId: item.workspace.id }} onClose={() => setHealthAction(null)} />}
       {stopped && !startResuming && (
         <div className="shrink-0 border-b border-hairline bg-well/80 px-4 py-1.5 text-xs text-muted-foreground" role="status" data-testid="cloud-stopped-banner">
-          Stopped. Saved agent conversations are shown; nothing runs until you resume it.
+          Stopped. Saved agent conversations are shown; nothing runs until you wake it.
           {saved && <span data-testid="cloud-last-saved"> {saved}</span>}
         </div>
       )}
       {member && item && parsed && <CloudResourceNotice workspaceKey={cloudWorkspaceKey(parsed.orgId, parsed.workspaceId)} manage={state.state === "connected" && state.authority === "manage"} />}
-      {error && <p role="alert" className="shrink-0 border-b border-destructive/20 bg-destructive/8 px-4 py-1.5 text-xs text-destructive">Could not open this workspace. {error} <Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Try again</Button></p>}
+      {error && <p role="alert" className="shrink-0 border-b border-destructive/20 px-4 py-1.5 text-xs text-destructive">Could not open this VM. {error} <Button size="xs" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Try again</Button></p>}
       {!member ? (
         <Centered>
           <span className="flex flex-col items-center gap-2">
-            You no longer have access to this cloud workspace from here.
+            You no longer have access to this cloud VM from here.
             <Button size="sm" variant="outline" onClick={() => selectSession(null)}>
               Back
             </Button>
@@ -322,10 +323,10 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
       ) : locked && item && parsed ? (
         <NotSharedNotice kind="removed" onBack={() => selectSession(null)} onRecheck={recheck} />
       ) : !item && org?.fetchedAt ? (
-        <Centered>This cloud workspace was deleted, or you no longer have access to it.</Centered>
+        <Centered>This cloud VM was deleted, or you no longer have access to it.</Centered>
       ) : !item ? (
-        <Centered>
-          <ProcessingMark decorative className="mr-2 size-4" /> Loading the workspace…
+        <Centered late>
+          <ProcessingMark decorative className="mr-2 size-4" /> Loading the VM…
         </Centered>
       ) : deleting ? (
         <div className="p-4">
@@ -345,8 +346,8 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
         />
       ) : (
         !error && !startFailure && !startResuming && (
-          <Centered>
-            <ProcessingMark decorative className="mr-2 size-4" /> Checking the workspace…
+          <Centered late>
+            <ProcessingMark decorative className="mr-2 size-4" /> Checking the VM…
           </Centered>
         )
       )}
@@ -354,6 +355,6 @@ export function CloudWorkspaceMain({ workspaceKey, sidebarOpen, onToggleSidebar 
   );
 }
 
-function Centered({ children }: { children: React.ReactNode }) {
-  return <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground">{children}</div>;
+function Centered({ children, late = false }: { children: React.ReactNode; /** A wait: said only once it is long enough to notice. */ late?: boolean }) {
+  return <div className={cn("flex min-h-0 flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground", late && "tx-late")}>{children}</div>;
 }

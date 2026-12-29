@@ -46,7 +46,7 @@ export function CheckpointBadge({
       {totals.additions > 0 ? <Text style={[styles.addStat, { color: palette.success }]}>+{totals.additions}</Text> : null}
       {totals.deletions > 0 ? <Text style={[styles.delStat, { color: palette.danger }]}>-{totals.deletions}</Text> : null}
       {stateLabel ? (
-        <View style={[styles.statePill, { backgroundColor: checkpoint.undone ? `${palette.warning}22` : `${palette.success}20` }]}>
+        <View style={[styles.statePill]}>
           <Text style={[styles.statePillText, { color: checkpoint.undone ? palette.warning : palette.success }]}>{stateLabel}</Text>
         </View>
       ) : null}
@@ -154,7 +154,7 @@ export function CheckpointActionSheet({
         </View>
 
         {unavailable ? (
-          <View style={[styles.warnBox, { backgroundColor: `${palette.warning}1a`, borderColor: `${palette.warning}44` }]}>
+          <View style={[styles.warnBox, { backgroundColor: "transparent", borderColor: `${palette.warning}44` }]}>
             <Text style={[styles.warnText, { color: palette.warning }]}>{unavailable}</Text>
           </View>
         ) : null}
@@ -180,7 +180,7 @@ export function CheckpointActionSheet({
         </ScrollView>
 
         {overlapConfirm ? (
-          <View style={[styles.warnBox, { backgroundColor: `${palette.warning}1a`, borderColor: `${palette.warning}44` }]}>
+          <View style={[styles.warnBox, { backgroundColor: "transparent", borderColor: `${palette.warning}44` }]}>
             <Text style={[styles.warnTitle, { color: palette.ink }]}>Overlapping edits detected</Text>
             <Text style={[styles.warnText, { color: palette.muted }]}>
               Later changes also touched: {overlapConfirm.overlap.join(", ")}. Confirm to continue anyway.
@@ -188,7 +188,7 @@ export function CheckpointActionSheet({
             <View style={styles.actionRow}>
               <Button label="Cancel" kind="secondary" size="small" disabled={busy} onPress={() => setOverlapConfirm(null)} style={styles.flex} />
               <Button
-                label={overlapConfirm.action === "undo" ? "Confirm Undo" : "Confirm Restore"}
+                label={overlapConfirm.action === "undo" ? "Confirm undo" : "Confirm restore"}
                 kind="danger"
                 size="small"
                 disabled={busy}
@@ -283,12 +283,12 @@ export function CheckpointActionSheet({
 const styles = StyleSheet.create({
   badge: { flexDirection: "row", alignItems: "center", alignSelf: "flex-start", gap: 6, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 9, paddingVertical: 5, marginTop: 6 },
   badgeTitle: { fontSize: 12, fontWeight: "600" },
-  addStat: { fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
-  delStat: { fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
-  statePill: { borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1 },
-  statePillText: { fontSize: 10, fontWeight: "700" },
+  addStat: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  delStat: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  statePill: {  },
+  statePillText: { fontSize: 12, fontWeight: "600" },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.48)" },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, gap: 12, maxHeight: "82%" },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 20, paddingTop: 10, gap: 12, maxHeight: "82%" },
   grabber: { alignSelf: "center", width: 36, height: 5, borderRadius: 3 },
   headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },

@@ -4,7 +4,7 @@
  * Allows Drivers to pick Merge / Squash / Rebase strategy, toggle Merge
  * Autopilot (`pr.setAutopilot`), and confirm merging (`pr.merge`).
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AlertTriangle, Check, GitMerge, X, Zap } from "lucide-react-native";
@@ -28,19 +28,19 @@ const STRATEGY_OPTIONS: ReadonlyArray<{
     id: "squash",
     label: "Squash and merge",
     description: "Combine branch commits into a single commit on the base branch.",
-    confirmLabel: "Confirm Squash & Merge",
+    confirmLabel: "Confirm squash & merge",
   },
   {
     id: "merge",
     label: "Create a merge commit",
     description: "Keep all commits from this branch and add a merge commit.",
-    confirmLabel: "Confirm Merge Commit",
+    confirmLabel: "Confirm merge commit",
   },
   {
     id: "rebase",
     label: "Rebase and merge",
     description: "Replay commits linearly onto the base branch without a merge commit.",
-    confirmLabel: "Confirm Rebase & Merge",
+    confirmLabel: "Confirm rebase & merge",
   },
 ];
 
@@ -52,15 +52,29 @@ export interface MergePrSheetProps {
   onClose: () => void;
 }
 
+/**
+ * What is merged is what the sheet shows: this pull request at this commit, onto this branch, by the chosen method.
+ * The pull request is read again behind it, also by switching on Autopilot here. What a new read changes is said in
+ * words, and nothing is merged until the person has agreed to it.
+ */
 export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePrSheetProps) {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
   const [strategy, setStrategy] = useState<PrMergeStrategy>("squash");
   const [autopilot, setAutopilot] = useState<boolean>(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  /** The pull request as the person sees it here, until they ask for the latest. */
+  const [asked, setAsked] = useState<PullRequest | null>(null);
+  /** How Autopilot was told to merge from here; null when it was switched on elsewhere, which does not say. */
+  const [autopilotVia, setAutopilotVia] = useState<PrMergeStrategy | null>(null);
+  // As a ref too: a second tap lands before the first one's render.
+  const sending = useRef(false);
 
   useEffect(() => {
-    if (!visible || !pr) return;
+    if (!visible) return setAsked(null);
+    if (!pr || asked) return;
+    setAsked(pr);
+    setAutopilotVia(null);
     const def = pr.mergeMethods?.default?.toLowerCase();
     if (def === "merge" || def === "squash" || def === "rebase") {
       setStrategy(def);
@@ -71,11 +85,21 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
     } else {
       setStrategy("rebase");
     }
-    setAutopilot(Boolean(pr.autoMergeEnabled));
     setLocalError(null);
-  }, [visible, pr]);
+  }, [visible, pr, asked]);
 
-  if (!visible || !pr) return null;
+  // Autopilot is not chosen here and then sent, it is on or off: a new read says which.
+  const isOn = Boolean(pr?.autoMergeEnabled);
+  useEffect(() => { if (visible) setAutopilot(isOn); }, [visible, isOn]);
+
+  if (!visible || !pr || !asked) return null;
+
+  const changes = pr.url !== asked.url || pr.number !== asked.number
+    ? [`This branch now has another pull request, #${pr.number}, into ${pr.base}.`]
+    : [
+      pr.headSha !== asked.headSha ? `There is a new commit${pr.headSha ? `, ${pr.headSha.slice(0, 7)}` : ""}.` : null,
+      pr.base !== asked.base ? `It now merges into ${pr.base}, not ${asked.base}.` : null,
+    ].filter((line) => line !== null);
 
   const isAllowed = (id: PrMergeStrategy): boolean => {
     if (!pr.mergeMethods) return true;
@@ -84,22 +108,41 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
 
   const activeStrategy = STRATEGY_OPTIONS.find((s) => s.id === strategy) ?? STRATEGY_OPTIONS[0];
 
-  const handleToggleAutopilot = async () => {
-    const next = !autopilot;
+  /** Why what the sheet shows cannot be merged as it stands; it holds for Autopilot too, which merges later. */
+  const notNow = !asked.headSha
+    ? "Your computer did not say which commit this is, so it cannot be merged from here. Close this and refresh."
+    : !isAllowed(strategy)
+      ? `The repository does not allow “${activeStrategy.label}”. Choose another way to merge.`
+      : null;
+  const held = changes.length > 0 || notNow !== null;
+  const blocked = prSync.busy || held || pr.isDraft || pr.state !== "OPEN";
+
+  /** One request at a time, however often it is pressed. */
+  const send = async (work: () => Promise<void>) => {
+    if (sending.current) return;
+    sending.current = true;
     setLocalError(null);
-    const res = await prSync.setAutopilot(pr.number, next, { method: strategy, url: pr.url });
+    try { await work(); } finally { sending.current = false; }
+  };
+
+  const handleToggleAutopilot = () => send(async () => {
+    const next = !autopilot;
+    // Switching it off is always possible; switching it on agrees to a merge.
+    if (next && held) return;
+    const res = await prSync.setAutopilot(asked.number, next, { method: strategy, url: asked.url });
     if (res.ok) {
       setAutopilot(res.value.enabled);
+      setAutopilotVia(res.value.enabled ? strategy : null);
     } else {
       setLocalError(res.message);
     }
-  };
+  });
 
-  const handleConfirmMerge = async () => {
-    setLocalError(null);
-    const res = await prSync.mergePr(pr.number, strategy, {
-      url: pr.url,
-      headSha: pr.headSha || undefined,
+  const handleConfirmMerge = () => send(async () => {
+    if (blocked) return;
+    const res = await prSync.mergePr(asked.number, strategy, {
+      url: asked.url,
+      headSha: asked.headSha,
     });
     if (res.ok) {
       onMerged?.();
@@ -107,7 +150,7 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
     } else {
       setLocalError(res.message);
     }
-  };
+  });
 
   const errorMessage = localError ?? prSync.error;
 
@@ -121,12 +164,17 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
       >
         <View style={[styles.header, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
           <View style={styles.headerMeta}>
-            <Text style={[styles.title, { color: palette.ink }]}>Merge Pull Request #{pr.number}</Text>
+            <Text style={[styles.title, { color: palette.ink }]}>Merge pull request #{asked.number}</Text>
             <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
-              {pr.base} ← {pr.head}
+              {asked.base} ← {asked.head}
             </Text>
+            {asked.headSha ? (
+              <Text testID="merge-head-pin" style={[styles.subtitle, { color: palette.muted }]}>
+                Merges the branch as of {asked.headSha.slice(0, 7)}. If someone pushes first, nothing is merged.
+              </Text>
+            ) : null}
           </View>
-          <Pressable
+          <Pressable hitSlop={5}
             accessibilityRole="button"
             accessibilityLabel="Close merge PR sheet"
             onPress={onClose}
@@ -137,6 +185,37 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
         </View>
 
         <ScrollView contentContainerStyle={styles.content} style={styles.body}>
+          {changes.length ? (
+            <View
+              accessibilityRole="alert"
+              style={[
+                styles.warningCard,
+                { backgroundColor: tint(palette.warning, "20"), borderColor: tint(palette.warning, "58") },
+              ]}
+            >
+              <AlertTriangle size={15} color={palette.warning} />
+              <Text style={[styles.warningText, { color: palette.ink }]}>
+                {changes.join(" ")} Nothing is merged until you agree to it.
+              </Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Use the latest" hitSlop={12} onPress={() => setAsked(pr)}>
+                <Text style={[styles.strategyTitle, { color: palette.link }]}>Use the latest</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {!changes.length && notNow ? (
+            <View
+              accessibilityRole="alert"
+              style={[
+                styles.warningCard,
+                { backgroundColor: tint(palette.warning, "20"), borderColor: tint(palette.warning, "58") },
+              ]}
+            >
+              <AlertTriangle size={15} color={palette.warning} />
+              <Text style={[styles.warningText, { color: palette.ink }]}>{notNow}</Text>
+            </View>
+          ) : null}
+
           {pr.mergeBlockedBy ? (
             <View
               accessibilityRole="alert"
@@ -165,7 +244,7 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
           ) : null}
 
           <View style={styles.section}>
-            <Text style={[styles.eyebrow, { color: palette.muted }]}>MERGE STRATEGY</Text>
+            <Text style={[styles.eyebrow, { color: palette.muted }]}>Merge strategy</Text>
             {STRATEGY_OPTIONS.map((opt) => {
               const allowed = isAllowed(opt.id);
               const selected = strategy === opt.id;
@@ -209,17 +288,19 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
                 <Zap size={14} color={palette.accent} />
               </View>
               <View style={styles.strategyCopy}>
-                <Text style={[styles.strategyTitle, { color: palette.ink }]}>Merge Autopilot</Text>
+                <Text style={[styles.strategyTitle, { color: palette.ink }]}>Merge with Autopilot</Text>
                 <Text style={[styles.strategyDesc, { color: palette.muted }]}>
-                  Automatically merge via {strategy} once required checks and reviews turn green.
+                  {autopilot
+                    ? `On: merges${autopilotVia ? ` via ${autopilotVia}` : ""} once required checks and reviews turn green.`
+                    : `Automatically merge via ${strategy} once required checks and reviews turn green.`}
                 </Text>
               </View>
             </View>
-            <Pressable
+            <Pressable hitSlop={8}
               accessibilityRole="switch"
-              accessibilityLabel="Toggle Merge Autopilot"
+              accessibilityLabel="Toggle merge Autopilot"
               accessibilityState={{ checked: autopilot }}
-              disabled={prSync.busy}
+              disabled={prSync.busy || (held && !autopilot)}
               onPress={() => void handleToggleAutopilot()}
               style={[
                 styles.switchTrack,
@@ -256,13 +337,13 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={activeStrategy.confirmLabel}
-            disabled={prSync.busy || pr.isDraft || pr.state !== "OPEN"}
+            disabled={blocked}
             onPress={() => void handleConfirmMerge()}
             style={[
               styles.confirmBtn,
               {
                 backgroundColor: palette.accent,
-                opacity: prSync.busy || pr.isDraft || pr.state !== "OPEN" ? 0.5 : 1,
+                opacity: blocked ? 0.5 : 1,
               },
             ]}
           >
@@ -290,7 +371,7 @@ const styles = StyleSheet.create({
   },
   headerMeta: { flex: 1, minWidth: 0 },
   title: { fontSize: 16, fontWeight: "600" },
-  subtitle: { fontSize: 11.5, fontFamily: MONO_FONT, marginTop: 1 },
+  subtitle: { fontSize: 12, fontFamily: MONO_FONT, marginTop: 1 },
   iconBtn: {
     width: 34,
     height: 34,
@@ -309,16 +390,16 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
   },
-  warningText: { flex: 1, fontSize: 12.5, lineHeight: 18 },
-  errorText: { flex: 1, fontSize: 12.5, fontWeight: "500" },
+  warningText: { flex: 1, fontSize: 13, lineHeight: 18 },
+  errorText: { flex: 1, fontSize: 13, fontWeight: "500" },
   section: { gap: 8 },
-  eyebrow: { fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  eyebrow: { fontSize: 12, fontWeight: "600" },
   strategyCard: {
     flexDirection: "row",
     alignItems: "flex-start",
     gap: 10,
     padding: 12,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: 1,
   },
   radioOuter: {
@@ -332,7 +413,7 @@ const styles = StyleSheet.create({
   },
   radioInner: { width: 8, height: 8, borderRadius: 4 },
   strategyCopy: { flex: 1, minWidth: 0, gap: 2 },
-  strategyTitle: { fontSize: 13.5, fontWeight: "600" },
+  strategyTitle: { fontSize: 13, fontWeight: "600" },
   strategyDesc: { fontSize: 12, lineHeight: 17 },
   autopilotCard: {
     flexDirection: "row",
@@ -383,7 +464,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  cancelText: { fontSize: 14, fontWeight: "600" },
+  cancelText: { fontSize: 15, fontWeight: "600" },
   confirmBtn: {
     flex: 1,
     minHeight: 44,
@@ -394,5 +475,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 7,
   },
-  confirmText: { fontSize: 14, fontWeight: "600" },
+  confirmText: { fontSize: 15, fontWeight: "600" },
 });

@@ -143,7 +143,7 @@ describe("the Phase 2 cloud workspace header", () => {
     expect(auto.getAttribute("aria-checked")).toBe("false");
     expect(key()).toBe(false);
     await waitFor(() => expect(forwarding.getAttribute("aria-checked")).toBe("false"));
-    expect((await screen.findByText(/Port forwarding is off for this workspace/)).textContent).toContain("Looking here never starts it");
+    expect((await screen.findByText(/Port forwarding is off for this VM/)).textContent).toContain("Looking here never wakes it");
     await waitFor(() => expect(row(5173).getAttribute("data-state")).toBe("waiting"));
     expect((auto as HTMLButtonElement).disabled).toBe(true);
     expect(key()).toBe(false);
@@ -200,7 +200,7 @@ describe("the Phase 2 cloud workspace header", () => {
     draw(<PortsPopover workspaceKey="ws-1" client={client} state={live} connectionId={connectionId} mayOpen active phase2 />);
     expect(await screen.findByText("No ports detected")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Forward a port" }));
-    const workspace = screen.getByRole("textbox", { name: "Workspace port" });
+    const workspace = screen.getByRole("textbox", { name: "VM port" });
     const local = screen.getByRole("textbox", { name: "Local port (optional)" });
     fireEvent.change(workspace, { target: { value: "22" } });
     fireEvent.change(local, { target: { value: "70000" } });
@@ -416,11 +416,11 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
   });
 
   it("has words for restarting and unavailable connections, and asks nothing of them", async () => {
-    expect(connectionText({ state: "reconnecting", attempt: 2, reason: "closed", retryInMs: 1000 })).toEqual({ text: "The connection to the workspace dropped. Reconnecting…", restarting: true });
+    expect(connectionText({ state: "reconnecting", attempt: 2, reason: "closed", retryInMs: 1000 })).toEqual({ text: "The connection to the VM dropped. Reconnecting…", restarting: true });
     expect(connectionText({ state: "waitingForRuntime" }).text).toContain("starting or restarting");
     expect(connectionText({ state: "connecting", attempt: 1 }).restarting).toBe(true);
-    expect(connectionText({ state: "updateRequired" }).text).toBe("Update TerminalX to preview this workspace's ports.");
-    expect(connectionText({ state: "suspended" }).text).toContain("Looking here never starts it");
+    expect(connectionText({ state: "updateRequired" }).text).toBe("Update TerminalX to preview this VM's ports.");
+    expect(connectionText({ state: "suspended" }).text).toContain("Looking here never wakes it");
     // #1582: a workspace that needs attention is not connecting; nothing reads as on its way.
     expect(connectionText({ state: "unavailable", reason: "attention-required" })).toEqual({ text: expect.stringContaining("can't be reached") as unknown as string, restarting: false });
     expect(connectionText({ state: "unavailable", reason: "attention-required" }).text).not.toMatch(/Connecting/);
@@ -436,7 +436,7 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
     const { client } = setup(live, () => ({ detected: false, ports: [], streams: [] }));
     draw(<CloudPortsView workspaceKey="ws-1" client={client} state={live} connectionId="cloud-1" mayOpen active />);
     expect((await screen.findByTestId("cloud-ports-empty")).textContent).toContain("cannot list its listening ports");
-    const input = screen.getByRole("textbox", { name: "Workspace port" });
+    const input = screen.getByRole("textbox", { name: "VM port" });
     fireEvent.change(input, { target: { value: "99999" } });
     expect((screen.getByRole("button", { name: "Forward this port" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(input, { target: { value: "8080" } });
@@ -463,7 +463,7 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
     const stopped: WorkspaceConnectionState = { state: "suspended" };
     const { runtime, client } = setup(stopped);
     draw(<CloudPortsView workspaceKey="ws-1" client={client} state={stopped} connectionId="cloud-1" mayOpen active />);
-    expect(screen.getByTestId("cloud-ports-stopped").textContent).toContain("Looking here never starts it");
+    expect(screen.getByTestId("cloud-ports-stopped").textContent).toContain("Looking here never wakes it");
     expect(screen.queryByRole("button", { name: "Forward" })).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -493,8 +493,8 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
   });
 
   it("puts every refusal in words", () => {
-    expect(portErrorMessage("cloud_port_not_connected", 3000)).toContain("never starts it");
-    expect(portErrorMessage({ code: "forbidden" }, 3000)).toBe("You do not have access to this workspace's ports.");
+    expect(portErrorMessage("cloud_port_not_connected", 3000)).toContain("never wakes it");
+    expect(portErrorMessage({ code: "forbidden" }, 3000)).toBe("You do not have access to this VM's ports.");
     expect(portErrorMessage("cloud_port_invalid", 0)).toContain("between 1 and 65535");
     expect(portErrorMessage("cloud_port_in_use", 5173)).toBe('Port 5173 is already in use on this computer. Untick "Same port number on this computer" to use a free one.');
     expect(portErrorMessage("something_new", 3000)).toBe("The port could not be forwarded. Try again.");
@@ -504,7 +504,7 @@ describe("the Ports tab (PRO-28, 14.11)", () => {
 describe("signed-in preview links per port (PRO-135)", () => {
   const cloudKey = "cloud:org-1:ws-preview-1";
   const expectedNote =
-    "Only people who can see this workspace open it, after signing in to TerminalX. Never public; turning it off ends it within seconds, and unsharing someone ends their access.";
+    "Only people who can see this VM open it, after signing in to TerminalX. Never public; turning it off ends it within seconds, and unsharing someone ends their access.";
 
   function installPreviewMocks(initialCanManage = true, initialLinks: { port: number; url: string; hostname: string }[] = []) {
     let links = initialLinks.map((entry, idx) => ({
@@ -614,9 +614,9 @@ describe("CloudPorts desktop parity fixes", () => {
     draw(<CloudPortsView workspaceKey="ws-1" client={client} state={live} connectionId="cloud-1" mayOpen active />);
     await waitFor(() => expect(screen.getAllByTestId("cloud-port")).toHaveLength(2));
     expect(screen.getByRole("switch", { name: "Forward new ports automatically" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Manage in Settings › Connections" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Manage in Settings → Connections" })).toBeTruthy();
 
-    const input = screen.getByRole("textbox", { name: "Workspace port" });
+    const input = screen.getByRole("textbox", { name: "VM port" });
     fireEvent.change(input, { target: { value: "22" } });
     fireEvent.submit(screen.getByTestId("cloud-port-input"));
     expect((await screen.findByRole("alert")).textContent).toContain("Port 22 is kept for SSH");

@@ -155,6 +155,10 @@ vi.mock("@/components/cloud/CloudShareDialog", () => ({
 }));
 
 vi.mock("@/components/cloud/WorkspaceActions", () => ({
+  WorkspaceActionItems: ({ item, run }: { item: CloudWorkspaceListItem; run: (work: () => Promise<void>) => void }) => (
+    <button type="button" data-testid="mock-workspace-actions" data-workspace={item.workspace.id}
+      onClick={() => run(async () => { throw { code: "COMPUTE_QUOTA_EXCEEDED" }; })}>Workspace actions</button>
+  ),
   WorkspaceLifecycleDialog: (props: { request: { item: CloudWorkspaceListItem; action: string }; onClose: () => void }) => {
     mocks.lifecycleDialogProps.push(props);
     return (
@@ -235,6 +239,13 @@ function makeDashboardSession(overrides: Partial<CloudDashboardSession> = {}): C
   } as CloudDashboardSession;
 }
 
+/** Menus open on the pointer going down, as they do for a person. */
+const openMenu = (trigger: HTMLElement) => fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+const openDesktopOf = (card: HTMLElement) => {
+  openMenu(within(card).getByTestId("cloud-vm-more"));
+  fireEvent.click(screen.getByTestId("cloud-vm-desktop"));
+};
+
 function renderView(props?: { onOpenSettings?: (tab?: SettingsTab) => void }) {
   return render(
     <TooltipProvider>
@@ -272,7 +283,10 @@ describe("CloudVmsView", () => {
     renderView({ onOpenSettings });
 
     expect(screen.getByTestId("cloud-vms-signed-out")).toBeTruthy();
-    expect(screen.getByText(/Cloud VMs with live Linux desktops/i)).toBeTruthy();
+    expect(screen.getByText("A computer for your agents that stays on")).toBeTruthy();
+    // Nothing of a list or its actions before there is an account.
+    expect(screen.queryByTestId("cloud-vms-new")).toBeNull();
+    expect(screen.queryByTestId("cloud-vms-more")).toBeNull();
 
     fireEvent.click(screen.getByTestId("cloud-vms-sign-in"));
     expect(onOpenSettings).toHaveBeenCalledWith("account");
@@ -290,12 +304,15 @@ describe("CloudVmsView", () => {
 
     renderView();
     const empty = screen.getByTestId("cloud-vms-empty");
-    expect(empty.textContent).toContain("No Cloud VMs yet");
+    expect(empty.textContent).toContain("No cloud VMs yet");
+    // One solid button: the empty page's own.
+    expect(screen.queryByTestId("cloud-vms-new")).toBeNull();
 
     fireEvent.click(screen.getByTestId("cloud-vms-empty-primary"));
     expect(mocks.openNewCloudWorkspace).toHaveBeenCalledWith(true);
 
-    fireEvent.click(screen.getByTestId("cloud-vms-empty-refresh"));
+    openMenu(screen.getByTestId("cloud-vms-more"));
+    fireEvent.click(screen.getByTestId("cloud-vms-refresh"));
     expect(mocks.refreshCloudCatalog).toHaveBeenCalledWith("org-1");
   });
 
@@ -308,13 +325,13 @@ describe("CloudVmsView", () => {
 
     renderView();
     const primary = screen.getByTestId("cloud-vms-empty-primary");
-    expect(primary.textContent).toContain("Set up Cloud VMs");
+    expect(primary.textContent).toContain("Set up cloud VMs");
 
     fireEvent.click(primary);
     expect(mocks.openCloudSetup).toHaveBeenCalledWith({ kind: "resume", organizationId: "org-beta" });
   });
 
-  it("renders live status strip, org scope selector, filter tabs, and cards without em-dash placeholders", () => {
+  it("says how the VMs stand in one line, and narrows to one organization", () => {
     mocks.accountStatus = {
       state: "signed-in",
       identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
@@ -357,40 +374,23 @@ describe("CloudVmsView", () => {
 
     renderView();
 
-    const strip = screen.getByTestId("cloud-vms-status-strip");
-    expect(strip.textContent).toContain("2 running");
-    expect(strip.textContent).toContain("1 suspended");
-    expect(strip.textContent).toContain("1 shared");
-    expect(strip.textContent).toContain("2 active sessions");
+    expect(screen.getByTestId("cloud-vms-summary").textContent).toContain("2 running, 1 stopped.");
     expect(screen.getByTestId("cloud-vms-view").textContent).not.toContain("—");
-
-    // 3 VMs => search input stays hidden.
-    expect(screen.queryByTestId("cloud-vms-search")).toBeNull();
-
-    // All 3 cards visible initially.
+    // Three are read, not searched.
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByTestId("cloud-vms-filters")).toBeNull();
     expect(screen.getAllByTestId("cloud-vm-card")).toHaveLength(3);
+    const metas = screen.getAllByTestId("cloud-vm-meta").map((meta) => meta.textContent);
+    expect(metas).toContain("You · Acme · acme/web · feat/cloud-desktop");
+    expect(metas).toContain("Sam · shared in Acme · acme/web · feat/cloud-desktop");
 
-    // Filter: Running
-    fireEvent.click(screen.getByTestId("cloud-vms-filter-running"));
-    expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-1", "ws-2"]);
-
-    // Filter: Shared with me
-    fireEvent.click(screen.getByTestId("cloud-vms-filter-shared"));
-    expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-2"]);
-
-    // Filter: Suspended
-    fireEvent.click(screen.getByTestId("cloud-vms-filter-suspended"));
-    expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-3"]);
-
-    // Reset to All and scope to org-2 via OnyxSelect
-    fireEvent.click(screen.getByTestId("cloud-vms-filter-all"));
     expect(document.querySelectorAll("select")).toHaveLength(0);
     fireEvent.click(screen.getByTestId("cloud-vms-org-scope"));
     fireEvent.click(screen.getByRole("option", { name: "Labs" }));
     expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-3"]);
   });
 
-  it("counts a waking VM as starting in the strip and the filters alike, and says how long it has been", () => {
+  it("counts a waking VM as starting, and says how long it has been", () => {
     mocks.accountStatus = {
       state: "signed-in",
       identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
@@ -405,18 +405,9 @@ describe("CloudVmsView", () => {
         repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live", error: null, sessions: {} },
     };
     renderView();
-    const strip = screen.getByTestId("cloud-vms-status-strip").textContent;
-    expect(strip).toContain("1 running");
-    expect(strip).toContain("2 starting");
-    expect(screen.getByTestId("cloud-vms-filter-running").textContent).toBe("Running1");
-    expect(screen.getByTestId("cloud-vms-filter-starting").textContent).toBe("Starting2");
-    const shown = () => screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace")).sort();
-    fireEvent.click(screen.getByTestId("cloud-vms-filter-running"));
-    expect(shown()).toEqual(["ws-up"]);
-    fireEvent.click(screen.getByTestId("cloud-vms-filter-starting"));
-    expect(shown()).toEqual(["ws-almost", "ws-waking"]);
-    const pill = screen.getAllByTestId("cloud-vm-status-pill")[0];
-    expect(pill.textContent).toMatch(/^Resuming · 4m 1[23]s$/);
+    expect(screen.getByTestId("cloud-vms-summary").textContent).toContain("1 running, 2 starting, 1 stopped.");
+    const pill = screen.getAllByTestId("cloud-vm-status-pill").find((state) => state.textContent?.startsWith("Waking"))!;
+    expect(pill.textContent).toMatch(/^Waking · 4m 1[23]s$/);
     expect(pill.title).toBe("The machine is on. Waiting for TerminalX on it to connect. This is taking longer than usual.");
   });
 
@@ -436,7 +427,7 @@ describe("CloudVmsView", () => {
     };
     mocks.resumeCloudWorkspace.mockRejectedValueOnce({ code: "COMPUTE_QUOTA_EXCEEDED" });
     renderView();
-    fireEvent.click(screen.getByRole("button", { name: "Wake" }));
+    fireEvent.click(screen.getByRole("button", { name: "Wake beta-dev" }));
     const banner = await screen.findByTestId("compute-quota-exceeded-banner");
     expect(banner.textContent).toContain("beta-dev can't start: Labs has used the TerminalX compute included in this billing period.");
     expect(within(banner).getByRole("button", { name: "View billing" })).toBeTruthy();
@@ -468,8 +459,8 @@ describe("CloudVmsView", () => {
     it("says why on its card, with what to do about it, and nothing on the others", () => {
       const card = show(failed(), makeWorkspace({ id: "ws-up" }));
       const reason = within(card("ws-failed")).getByTestId("cloud-row-attention");
-      expect(reason.textContent).toContain("The agent is not installed in the workspace image.");
-      expect(within(reason).getByRole("button", { name: "Open session" }).title).toContain("choose an agent available in the workspace image");
+      expect(reason.textContent).toContain("The agent is not installed in the VM image.");
+      expect(within(reason).getByRole("button", { name: "Open session" }).title).toContain("choose an agent available in the VM image");
       expect(within(card("ws-up")).queryByTestId("cloud-row-attention")).toBeNull();
     });
 
@@ -503,11 +494,11 @@ describe("CloudVmsView", () => {
 
     renderView();
 
-    expect(screen.getByTestId("cloud-vm-card").textContent).toContain("Shared · Demo · demo-2");
+    expect(screen.getByTestId("cloud-vm-card").textContent).toContain("Sam · shared in Demo · demo-2");
     fireEvent.click(screen.getByTestId("cloud-vms-org-scope"));
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["All organizations", "Demo · demo", "Demo · demo-2", "Labs"]);
     fireEvent.click(screen.getByRole("option", { name: "Demo · demo" }));
-    expect(screen.getByText("No Cloud VMs in Demo · demo")).toBeTruthy();
+    expect(screen.getByText("No cloud VMs in Demo · demo")).toBeTruthy();
   });
 
   it("keeps the cards where they are while the pointer or the keyboard is on them, and sorts them once it leaves", () => {
@@ -532,45 +523,51 @@ describe("CloudVmsView", () => {
     again();
     // The card says its new state where it is.
     expect(cards()).toEqual(["ws-1", "ws-2"]);
-    expect(within(screen.getAllByTestId("cloud-vm-card")[0]).getByText("Suspended")).toBeTruthy();
+    expect(within(screen.getAllByTestId("cloud-vm-card")[0]).getByText("Stopped")).toBeTruthy();
     fireEvent.pointerLeave(screen.getByTestId("cloud-vms-list"));
     expect(cards()).toEqual(["ws-2", "ws-1"]);
   });
 
-  it("shows search input when more than 3 VMs exist and filters by name or branch", () => {
+  it("offers a search and a filter once there are more VMs than one reads, with only the states there are", () => {
     mocks.accountStatus = {
       state: "signed-in",
       identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
       organizations: [{ id: "org-1", name: "Acme", slug: "acme", role: "owner", cloud: { enabled: true, flags: {} } }],
     } as AccountStatus;
-
+    const many = [
+      makeWorkspace({ id: "ws-oauth", name: "beta-api", launch: { state: "running", phase: "running", workBranch: "fix/oauth" } as never }),
+      makeWorkspace({ id: "ws-shared", name: "shared-staging", accessMode: "organization", createdBy: "user-teammate", ownerName: "Sam", sharedWith: 2, you: { role: "driver", canApprove: true } }),
+      ...Array.from({ length: 7 }, (_, index) => makeWorkspace({ id: `ws-${index}`, name: `box-${index}`, state: "suspended" })),
+    ];
     mocks.catalog.orgs = {
-      "org-1": {
-        orgId: "org-1",
-        workspaces: [
-          makeWorkspace({ id: "ws-1", name: "alpha-web" }),
-          makeWorkspace({ id: "ws-2", name: "beta-api", launch: { state: "running", phase: "running", workBranch: "fix/oauth" } as never }),
-          makeWorkspace({ id: "ws-3", name: "gamma-ios" }),
-          makeWorkspace({ id: "ws-4", name: "delta-ml" }),
-        ],
-        repositories: null,
-        repositoriesAt: null,
-        quota: null,
-        fetchedAt: Date.now(),
-        source: "live",
-        error: null,
-        sessions: {},
-      },
+      "org-1": { orgId: "org-1", workspaces: many, repositories: null, repositoriesAt: null, quota: null, fetchedAt: Date.now(), source: "live", error: null, sessions: {} },
     };
-
     renderView();
-    const search = screen.getByTestId("cloud-vms-search");
+    const shown = () => screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"));
+    const search = screen.getByRole("searchbox", { name: "Search cloud VMs" });
     expectNoAutocorrect(search);
     fireEvent.change(search, { target: { value: "oauth" } });
-    expect(screen.getAllByTestId("cloud-vm-card").map((el) => el.getAttribute("data-workspace"))).toEqual(["ws-2"]);
+    expect(shown()).toEqual(["ws-oauth"]);
+    fireEvent.change(search, { target: { value: "" } });
+
+    const pick = (id: string) => {
+      openMenu(screen.getByTestId("cloud-vms-filters"));
+      fireEvent.click(screen.getByTestId(`cloud-vms-filter-${id}`));
+    };
+    openMenu(screen.getByTestId("cloud-vms-filters"));
+    // Nothing is starting, so nothing offers to show it.
+    expect(screen.queryByTestId("cloud-vms-filter-starting")).toBeNull();
+    fireEvent.click(screen.getByTestId("cloud-vms-filter-running"));
+    expect(shown().sort()).toEqual(["ws-oauth", "ws-shared"]);
+    pick("shared");
+    expect(shown()).toEqual(["ws-shared"]);
+    pick("suspended");
+    expect(shown()).toHaveLength(7);
+    fireEvent.click(screen.getByRole("button", { name: "Remove filter: Stopped" }));
+    expect(shown()).toHaveLength(9);
   });
 
-  it("supports Open Chat, Inline Desktop Drawer (retainCloudConnection + CloudDesktopPane + side-by-side), Share, Wake, and Stop", async () => {
+  it("opens a VM's chat from its row, its desktop from its menu, and shares, stops and wakes it in place", async () => {
     mocks.accountStatus = {
       state: "signed-in",
       identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
@@ -605,7 +602,7 @@ describe("CloudVmsView", () => {
     const suspendedCard = cards[1];
 
     // Open Chat on VM with sessions -> opens newest session
-    fireEvent.click(within(runningCard).getByTestId("cloud-vm-open-chat"));
+    fireEvent.click(within(runningCard).getByRole("button", { name: "Open #12 · alpha-dev" }));
     expect(mocks.selectCloudSession).toHaveBeenCalledWith("cloud:org-1:ws-1:newest");
 
     // Open Chat on VM with 0 sessions -> opens structured NewSessionView composer for its project
@@ -613,7 +610,7 @@ describe("CloudVmsView", () => {
     expect(mocks.startCloudSessionIn).toHaveBeenCalledWith("cloud:org-1:github.com/acme/web");
 
     // Desktop button opens inline drawer and retains connection
-    fireEvent.click(within(runningCard).getByTestId("cloud-vm-desktop"));
+    openDesktopOf(runningCard);
     expect(screen.getByTestId("cloud-vm-desktop-drawer")).toBeTruthy();
     expect(mocks.retainCloudConnection).toHaveBeenCalledWith({ orgId: "org-1", workspaceId: "ws-1" }, "connect");
     await waitFor(() => {
@@ -649,16 +646,28 @@ describe("CloudVmsView", () => {
 
     // Wake & Desktop button on suspended VM resumes VM and opens inline desktop drawer
     mocks.resumeCloudWorkspace.mockClear();
+    let woken!: () => void;
+    mocks.resumeCloudWorkspace.mockImplementationOnce(() => new Promise<undefined>((resolve) => { woken = () => resolve(undefined); }));
+    openMenu(within(suspendedCard).getByTestId("cloud-vm-more"));
     await act(async () => {
-      fireEvent.click(within(suspendedCard).getByTestId("cloud-vm-desktop"));
+      fireEvent.click(screen.getByTestId("cloud-vm-desktop"));
     });
     expect(mocks.resumeCloudWorkspace).toHaveBeenCalledWith(suspendedVm);
     expect(screen.getByTestId("cloud-vm-desktop-drawer")).toBeTruthy();
+    expect(screen.getByTestId("cloud-vm-desktop-status").textContent).toBe("Waking");
+    // Nothing wakes it any more: it is stopped, and says so.
+    await act(async () => woken());
+    expect(screen.getByTestId("cloud-vm-desktop-status").textContent).toBe("Stopped");
+    // Its own dialog role must not keep Escape from closing it.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("cloud-vm-desktop-drawer")).toBeNull();
+    openMenu(within(suspendedCard).getByTestId("cloud-vm-more"));
+    await act(async () => { fireEvent.click(screen.getByTestId("cloud-vm-desktop")); });
     fireEvent.click(screen.getByTestId("cloud-vm-desktop-close"));
     expect(screen.queryByTestId("cloud-vm-desktop-drawer")).toBeNull();
   });
 
-  it("gates Wake & Desktop on lifecycle authority for non-managers and surfaces wake failure with Retry inside the drawer", async () => {
+  it("says who can wake a stopped VM to someone who cannot, and offers another try beside a desktop that did not wake", async () => {
     mocks.accountStatus = {
       state: "signed-in",
       identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
@@ -699,28 +708,31 @@ describe("CloudVmsView", () => {
     const viewerCard = cards.find((el) => el.getAttribute("data-workspace") === "ws-viewer")!;
     const mgrCard = cards.find((el) => el.getAttribute("data-workspace") === "ws-mgr")!;
 
-    const viewerDesktop = within(viewerCard).getByTestId("cloud-vm-desktop") as HTMLButtonElement;
-    expect(viewerDesktop.disabled).toBe(true);
-    expect(viewerDesktop.title).toContain("managers");
+    expect(within(viewerCard).queryByTestId("cloud-vm-wake")).toBeNull();
+    openMenu(within(viewerCard).getByTestId("cloud-vm-more"));
+    const viewerDesktop = screen.getByTestId("cloud-vm-desktop");
+    expect(viewerDesktop.getAttribute("aria-disabled")).toBe("true");
+    expect(viewerDesktop.textContent).toContain("Only its managers can wake a stopped VM.");
+    fireEvent.keyDown(viewerDesktop, { key: "Escape" });
 
     // Manager wake failure surfaces inside drawer with Retry instead of sticking on Waking...
     mocks.resumeCloudWorkspace.mockRejectedValueOnce({ code: "cloud_provider_unavailable" }).mockResolvedValueOnce(undefined);
+    openMenu(within(mgrCard).getByTestId("cloud-vm-more"));
     await act(async () => {
-      fireEvent.click(within(mgrCard).getByTestId("cloud-vm-desktop"));
+      fireEvent.click(screen.getByTestId("cloud-vm-desktop"));
     });
-    expect(screen.getByTestId("cloud-vm-desktop-status").textContent).toBe("Wake failed");
+    expect(screen.getByTestId("cloud-vm-desktop-status").textContent).toBe("Could not wake");
     const drawerError = screen.getByTestId("cloud-vm-desktop-error");
-    expect(drawerError.textContent).toContain("Retry");
     expect(screen.getByTestId("cloud-vm-desktop-backdrop").className).not.toContain("bg-black/25");
 
     await act(async () => {
-      fireEvent.click(within(drawerError).getByRole("button", { name: "Retry" }));
+      fireEvent.click(within(drawerError).getByRole("button", { name: "Try again" }));
     });
     expect(mocks.resumeCloudWorkspace).toHaveBeenCalledTimes(2);
     expect(screen.queryByTestId("cloud-vm-desktop-error")).toBeNull();
   });
 
-  it("supports keyboard arrow navigation on filter tabs, uses refreshCloudFeed when active, and clears drawer if VM disappears", async () => {
+  it("refreshes through the feed when it is in use, and closes the desktop of a VM that is gone", async () => {
     mocks.accountStatus = {
       state: "signed-in",
       identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
@@ -736,23 +748,16 @@ describe("CloudVmsView", () => {
 
     // Refresh routes through refreshCloudFeed when feed is active.
     await act(async () => {
+      openMenu(screen.getByTestId("cloud-vms-more"));
+    });
+    await act(async () => {
       fireEvent.click(screen.getByTestId("cloud-vms-refresh"));
     });
     expect(mocks.refreshCloudFeed).toHaveBeenCalledTimes(1);
     expect(mocks.refreshCloudCatalog).not.toHaveBeenCalled();
 
-    // Arrow key navigation + roving tabindex on filter tablist.
-    const tablist = screen.getByTestId("cloud-vms-filters");
-    const allTab = screen.getByTestId("cloud-vms-filter-all");
-    const runningTab = screen.getByTestId("cloud-vms-filter-running");
-    expect(allTab.getAttribute("tabindex")).toBe("0");
-    expect(runningTab.getAttribute("tabindex")).toBe("-1");
-    fireEvent.keyDown(tablist, { key: "ArrowRight" });
-    expect(runningTab.getAttribute("aria-selected")).toBe("true");
-    expect(runningTab.getAttribute("tabindex")).toBe("0");
-
     // Open desktop drawer, then remove VM from catalog -> drawer closes automatically.
-    fireEvent.click(screen.getByTestId("cloud-vm-desktop"));
+    openDesktopOf(screen.getByTestId("cloud-vm-card"));
     expect(screen.getByTestId("cloud-vm-desktop-drawer")).toBeTruthy();
     mocks.catalog = { ...mocks.catalog, orgs: { "org-1": { ...mocks.catalog.orgs["org-1"], workspaces: [] } } };
     view.rerender(<TooltipProvider><CloudVmsView /></TooltipProvider>);
@@ -796,4 +801,43 @@ it("opens the chat that waits for an answer, on its waiting tab, before a newer 
   fireEvent.click(screen.getAllByTestId("cloud-vm-open-chat")[0]);
   expect(mocks.selectCloudSession).toHaveBeenCalledWith("cloud:org-1:ws-1:asks");
   expect(mocks.selectSessionTab).toHaveBeenCalledWith("cloud:org-1:ws-1:asks", { kind: "agent", id: "t2" });
+});
+
+describe("what the page says about the list itself", () => {
+  const signIn = () => {
+    mocks.accountStatus = {
+      state: "signed-in",
+      identity: { name: "Alex", email: "alex@acme.dev", organization: "Acme", organizationId: "org-1" },
+      organizations: [{ id: "org-1", name: "Acme", role: "owner", cloud: { enabled: true, flags: {} } }],
+    } as unknown as AccountStatus;
+  };
+  const org = (overrides: object) => ({ orgId: "org-1", workspaces: [], repositories: null, repositoriesAt: null, quota: null, fetchedAt: null, source: "cache", error: null, sessions: {}, ...overrides }) as never;
+
+  it("does not say there are no VMs while it has not heard yet", () => {
+    signIn();
+    mocks.catalog = { ...mocks.catalog, orgs: { "org-1": org({}) } };
+    renderView();
+    expect(screen.getByTestId("cloud-vms-loading")).toBeTruthy();
+    expect(screen.queryByTestId("cloud-vms-empty")).toBeNull();
+  });
+
+  it("says which organization could not be read, keeps its VMs, and offers another try", () => {
+    signIn();
+    mocks.catalog = { ...mocks.catalog, orgs: { "org-1": org({ workspaces: [makeWorkspace()], fetchedAt: 1, error: "cloud_workspace_unavailable" }) } };
+    renderView();
+    const notice = screen.getByText("Acme could not be updated").closest<HTMLElement>("[role=status]")!;
+    expect(notice.textContent).toContain("The cloud service did not answer. Its VMs are shown as they were.");
+    expect(screen.getAllByTestId("cloud-vm-card")).toHaveLength(1);
+    fireEvent.click(within(notice).getByRole("button", { name: "Try again" }));
+    expect(mocks.refreshCloudCatalog).toHaveBeenCalledWith("org-1");
+  });
+
+  it("says that the organization is out of compute when an action from the row's menu is refused for it", async () => {
+    signIn();
+    mocks.catalog = { ...mocks.catalog, orgs: { "org-1": org({ workspaces: [makeWorkspace({ state: "suspended", launch: null as never })], fetchedAt: 1, source: "live" }) } };
+    renderView();
+    openMenu(screen.getByTestId("cloud-vm-more"));
+    await act(async () => { fireEvent.click(screen.getByTestId("mock-workspace-actions")); });
+    expect(screen.getByTestId("compute-quota-exceeded-banner").textContent).toContain("alpha-dev can't start");
+  });
 });

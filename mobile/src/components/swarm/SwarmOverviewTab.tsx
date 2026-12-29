@@ -7,7 +7,6 @@ import type {
   SwarmBoardMessage,
 } from "@mobile/data/host-api";
 import { EmptyState } from "@mobile/ui/primitives";
-import { useLargeText } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
 import {
   deriveArtifactTimeline,
@@ -44,7 +43,6 @@ export function SwarmOverviewTab({
   refreshControl,
 }: SwarmOverviewTabProps) {
   const { palette } = useTheme();
-  const largeText = useLargeText();
 
   const groups = useMemo(() => deriveWorkGroups(swarm, members), [swarm, members]);
   const artifacts = useMemo(() => deriveArtifactTimeline(messages), [messages]);
@@ -54,7 +52,7 @@ export function SwarmOverviewTab({
     swarm.overview?.overview?.goal?.line?.trim()
     || swarm.goal?.trim()
     || swarm.overview?.overview?.goal?.title?.trim()
-    || "Coordinating multi-agent swarm work.";
+    || "Several agents share this task.";
 
   const isolatedWorktrees = useMemo(
     () => members.filter((m) => m.hasIsolatedWorktree && m.state !== "killed").length,
@@ -74,10 +72,6 @@ export function SwarmOverviewTab({
     ? groups.filter((g) => g.tone === "success").length
     : counts.done;
 
-  const infoTone = toneColors(palette, "info");
-  const warningTone = toneColors(palette, "warning");
-  const neutralTone = toneColors(palette, "muted");
-  const successTone = toneColors(palette, "success");
 
   return (
     <ScrollView
@@ -92,7 +86,7 @@ export function SwarmOverviewTab({
         testID="swarm-goal-card"
       >
         <View style={styles.rowBetween}>
-          <Text style={[styles.eyebrow, { color: palette.accent }]}>GOAL</Text>
+          <Text style={[styles.eyebrow, { color: palette.accent }]}>Goal</Text>
           {metaLine ? (
             <View style={styles.metaRow}>
               <Clock size={12} color={palette.muted} strokeWidth={2} />
@@ -104,71 +98,25 @@ export function SwarmOverviewTab({
         </View>
         <Text style={[styles.goalText, { color: palette.ink }]}>{goalText}</Text>
 
-        {/* Status Summary KPI Strip */}
-        <View style={[styles.kpiGrid, largeText && styles.kpiGridLarge]}>
-          <View
-            style={[
-              styles.kpiTile,
-              largeText && styles.kpiTileHalf,
-              { backgroundColor: infoTone.bg, borderColor: infoTone.border },
-            ]}
-          >
-            <Text style={[styles.kpiNumber, { color: infoTone.fg }]}>{counts.working}</Text>
-            <Text style={[styles.kpiLabel, { color: infoTone.fg }]} numberOfLines={1}>
-              Working
-            </Text>
-          </View>
-          <View
-            style={[
-              styles.kpiTile,
-              largeText && styles.kpiTileHalf,
-              showBlockedTile
-                ? { backgroundColor: warningTone.bg, borderColor: warningTone.border }
-                : { backgroundColor: neutralTone.bg, borderColor: neutralTone.border },
-            ]}
-          >
-            <Text style={[styles.kpiNumber, { color: showBlockedTile ? warningTone.fg : neutralTone.fg }]}>
-              {showBlockedTile ? blockedTotal : standingByTotal}
-            </Text>
-            <Text style={[styles.kpiLabel, { color: showBlockedTile ? warningTone.fg : neutralTone.fg }]} numberOfLines={1}>
-              {showBlockedTile ? "Blocked" : "Standing by"}
-            </Text>
-          </View>
-          <View
-            style={[
-              styles.kpiTile,
-              largeText && styles.kpiTileHalf,
-              { backgroundColor: successTone.bg, borderColor: successTone.border },
-            ]}
-          >
-            <Text style={[styles.kpiNumber, { color: successTone.fg }]}>{doneCount}</Text>
-            <Text style={[styles.kpiLabel, { color: successTone.fg }]} numberOfLines={1}>
-              Done
-            </Text>
-          </View>
-          <View
-            style={[
-              styles.kpiTile,
-              largeText && styles.kpiTileHalf,
-              { backgroundColor: palette.raised, borderColor: palette.border },
-            ]}
-          >
-            <Text style={[styles.kpiNumber, { color: palette.ink }]}>{overallPct}%</Text>
-            <Text style={[styles.kpiLabel, { color: palette.muted }]} numberOfLines={1}>
-              Overall
-            </Text>
-          </View>
-        </View>
+        <Text testID="swarm-summary" style={[styles.summary, { color: palette.muted }]}>
+          {[
+            showBlockedTile ? `${blockedTotal} blocked` : null,
+            counts.working ? `${counts.working} working` : null,
+            !showBlockedTile && standingByTotal ? `${standingByTotal} standing by` : null,
+            doneCount ? `${doneCount} done` : null,
+            `${overallPct}% overall`,
+          ].filter(Boolean).join(" · ")}
+        </Text>
       </View>
 
       {/* Live Work-Group Progress Cards */}
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-            WORK GROUPS · {groups.length}
+          <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+            Work groups · {groups.length}
           </Text>
           <Text style={[styles.sectionMeta, { color: palette.muted }]}>
-            Live · Seq #{swarm.latestSeq}
+            Live
           </Text>
         </View>
 
@@ -176,7 +124,7 @@ export function SwarmOverviewTab({
           <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
             <EmptyState
               title="No work groups published yet"
-              detail="Work-group progress cards appear as the coordinator assigns slices."
+              detail="Work-group progress cards appear as the main agent assigns slices."
             />
           </View>
         ) : (
@@ -204,7 +152,7 @@ export function SwarmOverviewTab({
                   {
                     backgroundColor: palette.card,
                     borderColor: highlightBorder,
-                    opacity: pressed ? 0.85 : 1,
+                    transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
@@ -228,7 +176,7 @@ export function SwarmOverviewTab({
                     </View>
                   </View>
 
-                  <View style={[styles.stateBadge, { backgroundColor: tone.bg, borderColor: tone.border }]}>
+                  <View style={[styles.stateBadge]}>
                     {group.tone === "success" ? (
                       <Check size={12} color={tone.fg} strokeWidth={2.4} />
                     ) : group.tone === "warning" ? (
@@ -270,8 +218,8 @@ export function SwarmOverviewTab({
       {/* Artifact & Screenshot Timeline */}
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-            ARTIFACT & SCREENSHOT TIMELINE
+          <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+            Artifact & screenshot timeline
           </Text>
           {artifacts.length > 0 ? (
             <Pressable
@@ -306,7 +254,7 @@ export function SwarmOverviewTab({
                 style={({ pressed }) => [
                   styles.timelineRow,
                   idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border },
-                  { opacity: pressed ? 0.78 : 1 },
+                  { transform: [{ scale: pressed ? 0.97 : 1 }] },
                 ]}
               >
                 {item.kind === "screenshot" ? (
@@ -348,7 +296,7 @@ export function SwarmOverviewTab({
                     </Text>
                   </View>
                   <View style={styles.badgeRow}>
-                    <View style={[styles.artifactTag, { backgroundColor: palette.raised }]}>
+                    <View style={[styles.artifactTag]}>
                       <Text style={[styles.artifactTagText, { color: palette.muted }]} numberOfLines={1}>
                         {item.badge}
                       </Text>
@@ -370,7 +318,7 @@ const styles = StyleSheet.create({
   scroll: { flex: 1 },
   content: { padding: 16, gap: 16, paddingBottom: 32 },
   card: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 16,
     gap: 10,
@@ -386,9 +334,8 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
   },
   eyebrow: {
-    fontSize: 11.5,
-    fontWeight: "700",
-    letterSpacing: 0.7,
+    fontSize: 12,
+    fontWeight: "600",
   },
   metaRow: {
     flexDirection: "row",
@@ -401,39 +348,10 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
   goalText: {
-    fontSize: 14.5,
+    fontSize: 15,
     lineHeight: 21,
   },
-  kpiGrid: {
-    flexDirection: "row",
-    gap: 6,
-    paddingTop: 4,
-  },
-  kpiGridLarge: {
-    flexWrap: "wrap",
-  },
-  kpiTile: {
-    flex: 1,
-    minWidth: 68,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingVertical: 8,
-    paddingHorizontal: 6,
-    alignItems: "center",
-    gap: 3,
-  },
-  kpiTileHalf: {
-    flexBasis: "47%",
-  },
-  kpiNumber: {
-    fontSize: 16,
-    fontWeight: "700",
-    fontVariant: ["tabular-nums"],
-  },
-  kpiLabel: {
-    fontSize: 11,
-    fontWeight: "600",
-  },
+  summary: { fontSize: 15, lineHeight: 20, fontVariant: ["tabular-nums"] },
   section: { gap: 8 },
   sectionHeader: {
     flexDirection: "row",
@@ -442,20 +360,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   sectionTitle: {
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: "600",
-    letterSpacing: 0.7,
   },
   sectionMeta: {
     fontSize: 12,
     fontVariant: ["tabular-nums"],
   },
   viewAll: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   groupCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     gap: 10,
@@ -488,26 +405,20 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   groupSubtitle: {
-    fontSize: 12.5,
+    fontSize: 13,
     flexShrink: 1,
   },
-  stateBadge: {
-    flexDirection: "row",
+  stateBadge: { flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexShrink: 0,
-  },
+    flexShrink: 0 },
   stateDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
   },
   stateBadgeText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
   },
   progressTrack: {
@@ -521,7 +432,7 @@ const styles = StyleSheet.create({
   },
   noteText: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
     flex: 1,
   },
   pctText: {
@@ -529,7 +440,7 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
   timelineCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -600,20 +511,16 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   timelineTitle: {
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: "600",
   },
   badgeRow: {
     flexDirection: "row",
     marginTop: 2,
   },
-  artifactTag: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
+  artifactTag: {  },
   artifactTagText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "500",
   },
 });

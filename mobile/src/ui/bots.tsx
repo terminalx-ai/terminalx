@@ -1,6 +1,6 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { BookOpen, Bot as BotGlyph, Bug, CircleQuestionMark, ClipboardList, Compass, Eye, PenTool, Rocket, ShieldCheck } from "lucide-react-native";
+import { BookOpen, Bot as BotGlyph, Bug, ClipboardList, Compass, Eye, PenTool, Rocket, ShieldCheck } from "lucide-react-native";
 import { answerOrder, questionKey, type Bot, type BotItem, type TeamTone } from "../data/bots";
 import type { HostApi } from "../data/host-api";
 import { screenMessage } from "../transport/connection-errors";
@@ -61,23 +61,12 @@ const MARKS: Record<string, typeof Compass> = {
   "chief-of-staff": ClipboardList,
 };
 
-/** The colour a bot's mark is drawn in: the same for a role everywhere it shows. */
-function markColor(roleTemplateId: string, palette: Palette): string {
-  switch (roleTemplateId) {
-    case "ux-designer": return "#a78bfa";
-    case "security-auditor": case "qa-engineer": return palette.success;
-    case "watcher": case "docs-writer": return palette.info;
-    default: return palette.warning;
-  }
-}
-
-/** A bot's mark on a tinted square, with a canonical status dot when notable. */
+/** A bot's mark on a quiet square: colour is kept for its status dot, drawn when there is one to say. */
 export function BotAvatar({ bot, size = 40, dot }: { bot: Pick<Bot, "roleTemplateId" | "name">; size?: number; dot?: BotStatusKind | null }) {
   const { palette } = useTheme();
   const Mark = MARKS[bot.roleTemplateId] ?? BotGlyph;
-  const color = markColor(bot.roleTemplateId, palette);
-  return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.avatar, { width: size, height: size, borderRadius: size * 0.28, backgroundColor: `${color}26` }]}>
-    <Mark size={size * 0.5} color={color} strokeWidth={1.8} />
+  return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.avatar, { width: size, height: size, borderRadius: size * 0.28, backgroundColor: palette.raised }]}>
+    <Mark size={size * 0.5} color={palette.ink} strokeWidth={1.8} />
     {dot ? <View testID={`bot-avatar-dot-${dot}`} style={[styles.dot, { borderColor: palette.card, backgroundColor: botStatusColor(dot, palette) }]} /> : null}
   </View>;
 }
@@ -88,29 +77,29 @@ export function BotStatusDot({ kind, size = 8, testID }: { kind: BotStatusKind; 
   return <View testID={testID} style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: botStatusColor(kind, palette) }} />;
 }
 
-/** Canonical tinted status pill for bot rows and session rows. */
+/** A status as a word with its dot, for bot rows and session rows. */
 export function BotStatusPill({ kind, label, testID }: { kind: BotStatusKind; label?: string; testID?: string }) {
   const { palette } = useTheme();
   const color = botStatusColor(kind, palette);
-  return <View testID={testID} style={[styles.statusPill, { backgroundColor: `${color}20`, borderColor: `${color}40` }]}>
+  return <View testID={testID} style={styles.statusPill}>
     <View style={[styles.statusPillDot, { backgroundColor: color }]} />
     <Text numberOfLines={1} style={[styles.statusPillText, { color }]}>{label ?? botStatusLabel(kind)}</Text>
   </View>;
 }
 
-/** "NEEDS YOU · 3", in the warning colour with a question mark, as the board heads the section. */
+/** "Needs you 3", in the warning colour with its dot, as every page heads what waits for this person. */
 export function NeedsYouHeading({ count }: { count: number }) {
   const { palette } = useTheme();
   return <View accessibilityRole="header" accessibilityLabel={`Needs you, ${count}`} style={styles.heading}>
-    <CircleQuestionMark size={14} color={palette.warning} strokeWidth={2} />
-    <Text style={[styles.headingText, { color: palette.warning }]}>{`NEEDS YOU · ${count}`}</Text>
+    <View style={[styles.statusPillDot, { backgroundColor: palette.warning }]} />
+    <Text style={[styles.headingText, { color: palette.warning }]}>{count > 1 ? `Needs you ${count}` : "Needs you"}</Text>
   </View>;
 }
 
-/** A section's name, quiet and in small capitals ("IN PROGRESS · 3", "TEAM · 4 BOTS"). */
+/** A section's name, in sentence case ("In progress · 3"). */
 export function BotSection({ children }: { children: string }) {
   const { palette } = useTheme();
-  return <Text accessibilityRole="header" style={[styles.section, { color: palette.muted }]}>{children.toUpperCase()}</Text>;
+  return <Text accessibilityRole="header" style={[styles.section, { color: palette.ink }]}>{children}</Text>;
 }
 
 /** How an answer from the phone went, in words: null once the bot has it. */
@@ -150,8 +139,8 @@ export function useBotAnswer(api: HostApi, onAnswered?: () => void) {
 /**
  * A bot's question on one of its items, as 23.08 draws it on a bot's Home:
  * the question, the item's summary under it, the recommended answer first
- * and wide, the rest side by side. `compact` is the Bots tab's newest
- * question: the recommended answer, and Open for the rest.
+ * and solid, the rest under it. `compact` is the Bots tab's newest
+ * question, which leaves out the summary.
  */
 export function BotQuestionCard({ bot, item, asker, busy, disabled, error, compact, time, onAnswer, onOpen }: {
   bot: Pick<Bot, "id" | "name">;
@@ -170,22 +159,16 @@ export function BotQuestionCard({ bot, item, asker, busy, disabled, error, compa
   const question = item.question;
   if (!question) return null;
   const answers = answerOrder(question);
-  const first = answers[0];
-  const rest = answers.slice(1);
-  const recommended = first?.recommended ? first : null;
   return <Card testID="bot-question-card" style={[styles.card, { borderColor: `${palette.warning}66` }]}>
     {asker ? <View style={styles.askerRow}>{asker}{time ? <Text style={[styles.time, { color: palette.muted }]}>{time}</Text> : null}</View> : null}
     <Pressable accessibilityRole="button" accessibilityHint="Opens the question with every answer and room to reply" onPress={onOpen}>
       <Text style={[styles.question, { color: palette.ink }]}>{question.text}</Text>
       {!compact && item.summary ? <Text style={[styles.summary, { color: palette.muted }]}>{item.summary}</Text> : null}
     </Pressable>
-    {compact ? <View style={styles.row}>
-      {recommended ? <Button label={recommended.label} disabled={disabled || busy} accessibilityHint={`Answers ${bot.name} with its recommended answer`} accessibilityState={{ busy }} onPress={() => onAnswer(recommended.index)} style={styles.grow} /> : null}
-      <Button label="Open" kind="secondary" onPress={onOpen} style={recommended ? undefined : styles.grow} />
-    </View> : <>
-      {first ? <Button label={first.recommended ? `${first.label} · recommended` : first.label} kind={first.recommended ? "primary" : "secondary"} disabled={disabled || busy} accessibilityState={{ busy }} onPress={() => onAnswer(first.index)} /> : null}
-      {rest.length ? <View style={styles.row}>{rest.map((answer) => <Button key={answer.index} label={answer.label} kind="secondary" disabled={disabled || busy} onPress={() => onAnswer(answer.index)} style={styles.grow} />)}</View> : null}
-    </>}
+    {/* A few answers are all here, the recommended one solid. More than that, or none, and the question opens. */}
+    {compact && answers.length > 3 ? <Button label="See the answers" kind="secondary" onPress={onOpen} />
+      : answers.length ? <View style={styles.answers}>{answers.map((answer) => <Button key={answer.index} label={answer.label} accessibilityHint={answer.recommended ? `${bot.name} recommends this` : undefined} kind={answer.recommended ? "primary" : "secondary"} disabled={disabled || busy} accessibilityState={{ busy }} onPress={() => onAnswer(answer.index)} />)}</View>
+        : <Button label="Reply" kind="secondary" onPress={onOpen} />}
     {error ? <Text accessibilityLiveRegion="polite" style={[styles.error, { color: palette.danger }]}>{error}</Text> : null}
   </Card>;
 }
@@ -202,20 +185,19 @@ export function Asker({ bot }: { bot: Pick<Bot, "roleTemplateId" | "name"> }) {
 const styles = StyleSheet.create({
   avatar: { alignItems: "center", justifyContent: "center" },
   dot: { position: "absolute", right: -2, bottom: -2, width: 11, height: 11, borderRadius: 6, borderWidth: 2 },
-  statusPill: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
+  statusPill: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
   statusPillDot: { width: 6, height: 6, borderRadius: 3 },
-  statusPillText: { fontSize: 11, fontWeight: "600" },
+  statusPillText: { fontSize: 13, fontWeight: "500" },
   heading: { flexDirection: "row", alignItems: "center", gap: 6, marginLeft: 4, marginTop: 8 },
-  headingText: { fontSize: 12, fontWeight: "700", letterSpacing: 0.8 },
-  section: { fontSize: 12, fontWeight: "600", letterSpacing: 0.8, marginLeft: 4, marginTop: 8 },
+  headingText: { fontSize: 15, fontWeight: "600" },
+  section: { fontSize: 15, lineHeight: 20, fontWeight: "600", marginLeft: 4, marginTop: 12 },
   card: { padding: 14, gap: 10 },
   askerRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   asker: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8 },
   askerText: { flexShrink: 1, fontSize: 13 },
   time: { fontSize: 13, fontVariant: ["tabular-nums"] },
   question: { fontSize: 16, fontWeight: "600", lineHeight: 22 },
-  summary: { fontSize: 14, lineHeight: 20, marginTop: 4 },
-  row: { flexDirection: "row", gap: 8 },
-  grow: { flex: 1 },
+  summary: { fontSize: 15, lineHeight: 20, marginTop: 4 },
+  answers: { gap: 8 },
   error: { fontSize: 13, lineHeight: 18 },
 });

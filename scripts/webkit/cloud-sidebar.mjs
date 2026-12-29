@@ -23,7 +23,7 @@ let failed = 0;
 const page = await open(browser, server.url, { cloud: true, localProjects: 1, archived: true }, { width: 1000, height: 520 });
 await sidebar(page);
 await page.getByTestId("cloud-tombstone-notice").waitFor();
-await page.getByRole("button", { name: /^Archived workspaces/ }).click();
+await page.getByRole("button", { name: /^Archived VMs/ }).click();
 await page.getByTestId("cloud-archived-note").waitFor();
 
 const layout = await page.evaluate(() => {
@@ -103,7 +103,7 @@ const dialog = await page.evaluate(() => {
   return { box: { left: box.left, right: box.right, top: box.top, bottom: box.bottom }, overlay: { left: overlay.left, right: overlay.right, top: overlay.top, bottom: overlay.bottom }, viewport: { width: innerWidth, height: innerHeight }, sidebarCovered: !!top?.closest("[data-dialog-overlay]") };
 });
 failed += report(
-  "new cloud workspace dialog",
+  "new cloud VM dialog",
   {
     "the dialog is inside the window": dialog.box.left >= -SLACK && dialog.box.top >= -SLACK && dialog.box.right <= dialog.viewport.width + SLACK && dialog.box.bottom <= dialog.viewport.height + SLACK,
     "the overlay covers the whole window": dialog.overlay.left <= SLACK && dialog.overlay.top <= SLACK && dialog.overlay.right >= dialog.viewport.width - SLACK && dialog.overlay.bottom >= dialog.viewport.height - SLACK,

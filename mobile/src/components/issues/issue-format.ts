@@ -194,11 +194,11 @@ export function openSafeExternalUrlWithConfirmation(url?: string | null): void {
 
 export const PIPELINE_DRAWER_STAGES: readonly { id: PipelineStage; label: string }[] = [
   { id: "work", label: "Working" },
-  { id: "pullRequest", label: "PR Opened" },
+  { id: "pullRequest", label: "PR opened" },
   { id: "review", label: "Reviewing" },
-  { id: "address", label: "Addressing Feedback" },
-  { id: "resolve", label: "CI Checks" },
-  { id: "merge", label: "Ready to Merge / Merged" },
+  { id: "address", label: "Addressing feedback" },
+  { id: "resolve", label: "CI checks" },
+  { id: "merge", label: "Ready to merge / merged" },
 ];
 
 export function pipelineStateTone(state: PipelineState, stopped: boolean): IssueSemanticTone {
@@ -220,7 +220,7 @@ export function pipelineBadgeLabel(state: PipelineState, stopped: boolean): stri
   if (stopped || state === "stopped") return "Paused";
   switch (state) {
     case "working":
-      return "Autopilot Running";
+      return "Autopilot running";
     case "waiting":
       return "Waiting on checks";
     case "readyToMerge":

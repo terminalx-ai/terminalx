@@ -79,16 +79,16 @@ export function EmptySession({ session }: { session: SessionEntry }) {
             <LocalNewTabItems session={session} />
           </DropdownMenuContent>
         </AsyncDropdownMenu>
-        <Button variant="secondary" size="sm" disabled={!!busy || !closed.length} onClick={() => closed.length && reopen(closed[0].tab.id)}>
+        {closed.length > 0 && <Button variant="secondary" size="sm" disabled={!!busy} onClick={() => reopen(closed[0].tab.id)}>
           <RotateCcw aria-hidden /> Reopen closed tab
           {reopenKeys ? (
             <span className="ml-1 flex gap-0.5" aria-hidden>
               {keycaps(reopenKeys).map((cap, index) => (
-                <kbd key={index} className="rounded border border-hairline bg-veil-card px-1 font-sans text-2xs text-muted-foreground">{cap}</kbd>
+                <kbd key={index} className="rounded border border-hairline bg-veil-card px-1 font-sans text-xs text-muted-foreground">{cap}</kbd>
               ))}
             </span>
           ) : null}
-        </Button>
+        </Button>}
       </div>
       {error && <p role="alert" className="mt-3 text-center text-sm text-destructive">{error}</p>}
       {closed.length > 0 && (
@@ -98,11 +98,11 @@ export function EmptySession({ session }: { session: SessionEntry }) {
             {closed.map(({ tab, closedAt }) => {
               const label = tabLabel(tab, agentName);
               return (
-                <li key={tab.id} className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 hairline">
+                <li key={tab.id} className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 hover:bg-(--control)">
                   <AgentMark id={tab.harness} className="size-4 shrink-0" />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm text-foreground" title={label}>{label}</div>
-                    <div className="truncate text-2xs text-faint">
+                    <div className="truncate text-xs text-faint">
                       {agentName(tab.harness)} · closed {closedWhen(closedAt)}
                     </div>
                   </div>

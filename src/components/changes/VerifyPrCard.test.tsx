@@ -284,14 +284,14 @@ describe("VerifyPrCard", () => {
     expect(await screen.findByTestId("verify-suggested-step-typecheck")).toBeTruthy();
     expect(screen.getByTestId("verify-suggested-step-unit-tests")).toBeTruthy();
     expect(screen.getByTestId("verify-suggested-step-e2e-flow")).toBeTruthy();
-    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Local Host");
+    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("on this computer");
 
     const cloudBtn = screen.getByTestId("verify-runtime-cloudVm") as HTMLButtonElement;
     const localVmBtn = screen.getByTestId("verify-runtime-localVm") as HTMLButtonElement;
     expect(cloudBtn.disabled).toBe(true);
     expect(localVmBtn.disabled).toBe(true);
-    expect(cloudBtn.title).toContain("no guest VM runtime ID");
-    expect(localVmBtn.title).toContain("no guest VM runtime ID");
+    expect(cloudBtn.title).toContain("has none running");
+    expect(localVmBtn.title).toContain("has none running");
 
     // When bound VM runtime IDs are supplied, VM buttons unlock and pass vmId on start
     rerender(
@@ -304,18 +304,16 @@ describe("VerifyPrCard", () => {
     await waitFor(() =>
       expect(mocks.suggestPlan).toHaveBeenCalledWith("/repos/runtime-gateway", "localVm"),
     );
-    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Local VM Guest");
+    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("own Linux machine");
 
     fireEvent.click(screen.getByTestId("verify-runtime-cloudVm"));
     await waitFor(() =>
       expect(mocks.suggestPlan).toHaveBeenCalledWith("/repos/runtime-gateway", "cloudVm"),
     );
-    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("Cloud Workspace Guest");
+    expect(screen.getByTestId("verify-runtime-subtitle").textContent).toContain("this workspace’s cloud VM");
 
-    // Record video toggle is disabled on guest VMs and sends recordVideo: false (#16)
-    const recordToggle = screen.getByTestId("verify-record-video-toggle") as HTMLInputElement;
-    expect(recordToggle.disabled).toBe(true);
-    expect(recordToggle.checked).toBe(false);
+    // Recording is not offered on guest VMs and sends recordVideo: false (#16)
+    expect(screen.queryByTestId("verify-record-video-toggle")).toBeNull();
 
     mocks.start.mockResolvedValue(passedRunRecord());
     fireEvent.click(screen.getByTestId("verify-start-button"));
@@ -366,7 +364,7 @@ describe("VerifyPrCard", () => {
 
     // Live running state shows progress bar, isolation badge, and step statuses
     expect(await screen.findByTestId("verify-progress-bar")).toBeTruthy();
-    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Local Detached Clone");
+    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("This computer");
     expect(screen.getByTestId("verify-step-typecheck").getAttribute("data-step-status")).toBe("passed");
     expect(screen.getByTestId("verify-step-unit-tests").getAttribute("data-step-status")).toBe("running");
     expect(screen.getByTestId("verify-step-typecheck").textContent).toContain("4.2s");
@@ -399,9 +397,10 @@ describe("VerifyPrCard", () => {
       }),
     );
     expect(screen.getByTestId("verify-footer-status").textContent).toContain(
-      "Posted verification report to PR #418",
+      "Report posted on #418",
     );
-    expect(screen.getByTestId("verify-publish-button").textContent).toContain("Posted to PR #418");
+    // Posted once: the button that did it gives way to the way to it.
+    expect(screen.queryByTestId("verify-publish-button")).toBeNull();
   });
 
   it("retries status polling with backoff after transient errors instead of stopping permanently", async () => {
@@ -454,7 +453,7 @@ describe("VerifyPrCard", () => {
 
     await waitFor(() => expect(mocks.cancel).toHaveBeenCalledWith("vpr-418"));
     await waitFor(() =>
-      expect(screen.getByTestId("verify-run-state").textContent).toBe("Cancelled"),
+      expect(screen.getByTestId("verify-run-state").textContent).toBe("Stopped"),
     );
     expect(screen.getByTestId("verify-step-unit-tests").getAttribute("data-step-status")).toBe("cancelled");
   });
@@ -578,7 +577,7 @@ describe("VerifyPrCard", () => {
       ),
     );
     expect(await screen.findByTestId("verify-isolation-badge")).toBeTruthy();
-    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Local VM Guest");
+    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Local VM");
   });
 
   it("displays Cloud Workspace Guest badge for cloud VM verification runs and never auto-selects global cloudVmId", async () => {
@@ -628,7 +627,7 @@ describe("VerifyPrCard", () => {
       ),
     );
     expect(await screen.findByTestId("verify-isolation-badge")).toBeTruthy();
-    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Cloud Workspace Guest");
+    expect(screen.getByTestId("verify-isolation-badge").textContent).toContain("Cloud VM");
   });
 
   it("never silently falls back to localHost when a selected VM is unavailable or disconnects (#2) and hides isolation badge on failed provisioning (#16)", async () => {
@@ -656,7 +655,7 @@ describe("VerifyPrCard", () => {
     expect(screen.getByTestId("verify-runtime-localHost").getAttribute("aria-checked")).toBe("false");
     expect((screen.getByTestId("verify-start-button") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByTestId("verify-runtime-unavailable-notice").textContent).toContain(
-      "Local Detached Clone",
+      "This computer",
     );
 
     // Explicit click on Local Detached Clone opts into localHost and re-enables Verify.

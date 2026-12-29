@@ -18,7 +18,7 @@ try {
   page.setDefaultTimeout(30_000);
   const rail = await sidebar(page);
   await rail.getByTestId("sidebar-filter").click();
-  await page.getByRole("menuitem", { name: /^Group By/ }).hover();
+  await page.getByRole("menuitem", { name: /^Group by/ }).hover();
   await page.getByRole("menuitemradio", { name: "Status", exact: true }).click();
   await rail.getByRole("button", { name: "Needs attention 2", exact: true }).waitFor();
   assert.deepEqual(
@@ -32,7 +32,6 @@ try {
   // Manual workflow "Set status" submenu is removed from session menus.
   await rail.getByRole("button", { name: "Chat 0", exact: true }).hover();
   await rail.getByRole("button", { name: "Menu for Chat 0", exact: true }).click();
-  await page.getByRole("menuitem", { name: "More", exact: true }).hover();
   await page.getByRole("menuitem", { name: "Move to section", exact: true }).waitFor();
   assert.equal(await page.getByRole("menuitem", { name: "Set status", exact: true }).count(), 0);
   await page.keyboard.press("Escape");
@@ -48,7 +47,7 @@ try {
   await rail.getByRole("button", { name: "Unread 2", exact: true }).waitFor();
 
   await rail.getByTestId("sidebar-filter").click();
-  await page.getByRole("menuitem", { name: /^Sort By/ }).hover();
+  await page.getByRole("menuitem", { name: /^Sort by/ }).hover();
   await page.getByRole("menuitemradio", { name: "Created", exact: true }).click();
   await rail.getByTestId("sidebar-filter").click();
   await page.getByTestId("view-advanced-toggle").click();

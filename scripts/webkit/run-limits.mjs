@@ -2,7 +2,7 @@
 // PRO-280: a run's worker limit and budget in WebKit, at the window's wide and
 // narrow sizes, light and dark: a running run on a subscription with a queued
 // and a stalled piece, a run that reached its budget on a usage window, a plan
-// that would not fit in what is left of a window, and Settings → Orchestrator's
+// that would not fit in what is left of a window, and Settings → Runs's
 // limits; and (PRO-335) a run with No limit on its budgets, the approval view's
 // warning for one, and the settings' No limit and Off switches. A synthetic run behind the Tauri stub, answered the way the engine
 // answers; nothing is started.
@@ -118,11 +118,11 @@ function setup({ mode, scene }) {
 
 /** Nothing scrolls sideways, leaves the view, overlaps, or is smaller than 10.5px. */
 const layoutOf = (view) => view.evaluate((node) => {
-  const buttons = [...node.querySelectorAll("button, select, input")].filter((element) => element.getBoundingClientRect().width > 0).map((element) => element.getBoundingClientRect());
+  const buttons = [...node.querySelectorAll("button, select, input")].filter((element) => element.getBoundingClientRect().width > 0 && !element.closest("[inert]")).map((element) => element.getBoundingClientRect());
   const bounds = node.getBoundingClientRect();
   return {
-    scrolls: [node, ...node.querySelectorAll("*")].some((element) => element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).overflowX !== "hidden" && getComputedStyle(element).overflowX !== "clip" && !element.matches("select, input, textarea, code, .truncate")),
-    outside: [...node.querySelectorAll("button, select, input, h1, [role=row]")].filter((element) => { const box = element.getBoundingClientRect(); return box.width > 0 && (box.left < bounds.left - 1 || box.right > bounds.right + 1); }).length,
+    scrolls: [node, ...node.querySelectorAll("*")].some((element) => element.scrollWidth > element.clientWidth + 1 && ["auto", "scroll"].includes(getComputedStyle(element).overflowX) && !element.matches("select, input, textarea, code, .truncate")),
+    outside: [...node.querySelectorAll("button, select, input, h1, li[data-piece]")].filter((element) => { if (element.closest("[inert]")) return false; const box = element.getBoundingClientRect(); return box.width > 0 && (box.left < bounds.left - 1 || box.right > bounds.right + 1); }).length,
     overlaps: buttons.some((box, index) => buttons.slice(index + 1).some((other) => box.left < other.right - 0.5 && box.right > other.left + 0.5 && box.top < other.bottom - 0.5 && box.bottom > other.top + 0.5)),
     smallest: Math.min(...[...node.querySelectorAll("*")].filter((element) => element.children.length === 0 && element.textContent.trim() && element.getBoundingClientRect().width > 0).map((element) => parseFloat(getComputedStyle(element).fontSize))),
   };
@@ -151,7 +151,7 @@ try {
       const runView = async (page) => {
         await page.getByTestId("run-strip").getByRole("tab", { name: /^Run/ }).click();
         const view = page.getByTestId("run-view");
-        await view.getByRole("table").waitFor();
+        await view.getByTestId("run-pieces").getByRole("list").first().waitFor();
         return view;
       };
 
@@ -164,12 +164,10 @@ try {
         const budget = await view.getByTestId("run-budget").textContent();
         const label = await resetLabel(page);
         const checks = {
-          // PRO-383 (18.01): a subscription's points lead, the window and its reset under them, the dollars last.
-          "the budget leads with the subscription's points, then the window and its reset, then the dollars": budget.startsWith("Budgetsubscription 9 of 25 points") && (await view.getByTestId("run-window").textContent()) === `5h window at 41% · resets ${label}` && (await view.getByTestId("run-window").getAttribute("title")) === "The run pauses past 85% of the window" && budget.indexOf("9 of 25 points") < budget.indexOf("$"),
-          "the lead card says how many run and how many may at once": (await view.getByTestId("run-workers").textContent()).includes("2 running·2 workers at a time"),
+          "what the run used is said in a line: the window, its reset and where the run pauses, then the dollars": (await view.getByTestId("run-points").textContent()) === "Used 9% of your Claude 5h window, of 25% allowed." && (await view.getByTestId("run-window").textContent()) === `The window is 41% full and resets at ${label}; the run pauses at 85%.` && !budget.slice(0, budget.indexOf("allowed")).includes("$"),
+          "the run says how many are at work, and about it how many may be": (await view.getByTestId("run-subtitle").textContent()).includes("under way") && (await view.getByTestId("run-about").textContent()).includes("Up to 2 agents at once."),
           "a stalled worker's piece says so": (await view.locator('[data-piece="pipeline"]').getAttribute("data-piece-state")) === "stalled" && (await view.locator('[data-piece="pipeline"]').textContent()).includes("Stalled"),
-          "a queued piece says the run's limit holds it": size.width < 1200 || (await view.locator('[data-piece="cli"]').textContent()).includes("Queued: 2 workers at a time in this run"),
-          "dollar figures are said to be API-equivalent": (await view.getByText(/Dollar figures are API-equivalent, not billed/).count()) === 1,
+          "a queued piece says the run's limit holds it": (await view.locator('li[data-piece="cli"]').textContent()).includes("Waits for a free place: 2 agents work at once in this run"),
           "nothing scrolls sideways, leaves the view, overlaps or is too small": tidy(layout),
           "no browser errors": errors.length === 0,
         };
@@ -182,7 +180,7 @@ try {
         const { page, errors } = await start("paused");
         const strip = page.getByTestId("run-strip");
         await strip.waitFor();
-        const flagged = await strip.getByRole("status", { name: "The run reached its budget and waits for you" }).count();
+        const flagged = await strip.getByRole("status", { name: "The run reached its limit and waits for you" }).count();
         const view = await runView(page);
         const notice = view.getByTestId("run-paused");
         await notice.waitFor();
@@ -192,23 +190,23 @@ try {
         const label = await resetLabel(page);
         const checks = {
           "the Run tab is flagged while the run waits for the person": flagged === 1,
-          "the run is headed as paused": (await view.getByTestId("run-state").textContent()) === "Run paused, needs you",
+          "the run is headed as paused": (await view.getByTestId("run-state").textContent()) === "Paused, needs you",
           "the notice names the window, its level and when it resets": text.includes("Paused: the Claude 5h window") && text.includes("87%") && text.includes(`It resets at ${label}.`),
-          "it says running workers finish their turn": text.includes("Workers already in a turn finish it"),
-          "a queued piece waits for the person": size.width < 1200 || (await view.locator('[data-piece="cli"]').textContent()).includes("Waits for you: the run reached its budget"),
+          "it says running agents finish their turn": text.includes("Agents already at work finish their turn"),
+          "a queued piece waits for the person": size.width < 1200 || (await view.locator('[data-piece="cli"]').textContent()).includes("Waits for you: the run reached its limit"),
           "nothing scrolls sideways, leaves the view, overlaps or is too small": tidy(layout),
         };
-        await notice.getByRole("button", { name: "Raise the budget", exact: true }).click();
+        await notice.getByRole("button", { name: "Raise the limit", exact: true }).click();
         await shot(page, "paused-raise");
-        const points = notice.getByRole("spinbutton", { name: "Points of a window this run may use" });
+        const points = notice.getByRole("spinbutton", { name: "Share of a usage window this run may use" });
         await points.fill("40");
         await points.press("Enter");
         await page.waitForFunction(() => window.__RUNS__.calls.some((call) => call.name === "setLimits"));
-        await notice.getByRole("button", { name: `Resume after the reset, ${label}`, exact: true }).click();
+        await notice.getByRole("button", { name: `Resume at ${label}`, exact: true }).click();
         await view.getByTestId("run-resumes-at").waitFor();
         const calls = await page.evaluate(() => window.__RUNS__.calls);
         checks["raising the budget saves this run's limits"] = JSON.stringify(calls[0]) === JSON.stringify({ name: "setLimits", args: { id: "01a1cabc-2fa5-7380-8770-af2097ca9149", limits: { workers: 2, dollars: 15, points: 40, ceiling: 85 } } });
-        checks["resume after the reset is asked once, and the run says when it goes on"] = calls.filter((call) => call.name === "resume").length === 1 && calls.at(-1).args.afterReset === true && (await view.getByTestId("run-resumes-at").textContent()).includes(`Goes on by itself at ${label}`);
+        checks["resume after the reset is asked once, and the run says when it goes on"] = calls.filter((call) => call.name === "resume").length === 1 && calls.at(-1).args.afterReset === true && (await view.getByTestId("run-resumes-at").textContent()).startsWith(`Paused until ${label}`);
         await shot(page, "paused-resumes");
         checks["no browser errors"] = errors.length === 0;
         failed += report(`paused, ${at}`, checks, { layout, errors, calls });
@@ -222,18 +220,18 @@ try {
         const summary = view.getByRole("region", { name: "Plan summary" });
         await summary.getByRole("alert").waitFor();
         const label = await resetLabel(page);
-        // The run's own limits and its windows open from the plan card's Budget chip (PRO-383).
-        await summary.getByRole("button", { name: /^Budget: / }).click();
+        // The run's own limits and its windows unfold under the line that says them.
+        await summary.getByRole("button", { name: "Change limits" }).click();
         const layout = await layoutOf(view);
         await shot(page, "approval");
         const checks = {
           "the warning says the run would pass the window's level, and when the window resets": (await summary.getByRole("alert").textContent()).includes(`about 15 points from now. It resets at ${label}.`),
-          "the windows it draws on are listed, with what a run's points mean": (await view.getByTestId("run-windows").textContent()).includes(`Claude 5h at 70%, resets ${label}`) && (await view.getByTestId("run-windows").textContent()).includes("the window is shared with everything else you run"),
-          "this run's worker limit, points and level can be changed; no dollar budget on a subscription": (await summary.getByRole("spinbutton", { name: "Workers at once in this run" }).inputValue()) === "2" && (await summary.getByRole("spinbutton", { name: "Points of a window this run may use" }).inputValue()) === "25" && (await summary.getByRole("spinbutton", { name: "Pause when a window passes" }).inputValue()) === "85" && (await summary.getByRole("spinbutton", { name: "Dollars this run may spend" }).count()) === 0,
+          "the windows it draws on are listed, and that everything else draws on them too": (await view.getByTestId("run-windows").textContent()) === `Your Claude 5h window is 70% full now and resets at ${label}. Everything else you run draws on it too.`,
+          "this run's worker limit, points and level can be changed; no dollar budget on a subscription": (await summary.getByRole("spinbutton", { name: "Agents at once in this run" }).inputValue()) === "2" && (await summary.getByRole("spinbutton", { name: "Share of a usage window this run may use" }).inputValue()) === "25" && (await summary.getByRole("spinbutton", { name: "Pause when a window passes" }).inputValue()) === "85" && (await summary.getByRole("spinbutton", { name: "Dollars this run may spend" }).count()) === 0,
           "nothing scrolls sideways, leaves the view, overlaps or is too small": tidy(layout),
         };
-        await summary.getByRole("spinbutton", { name: "Points of a window this run may use" }).fill("15");
-        await summary.getByRole("spinbutton", { name: "Points of a window this run may use" }).press("Enter");
+        await summary.getByRole("spinbutton", { name: "Share of a usage window this run may use" }).fill("15");
+        await summary.getByRole("spinbutton", { name: "Share of a usage window this run may use" }).press("Enter");
         await page.waitForFunction(() => window.__RUNS__.calls.some((call) => call.name === "setLimits"));
         const calls = await page.evaluate(() => window.__RUNS__.calls);
         checks["a changed points budget is saved for this run"] = calls[0].args.limits.points === 15;
@@ -250,8 +248,8 @@ try {
         await shot(page, "no-limit-running");
         const budget = await view.getByTestId("run-budget").textContent();
         const checks = {
-          "points and dollars are shown as used and spent, with No limit for each": budget.includes("9 points usedNo limit") && budget.includes("$12345.60 spentNo limit") && !budget.includes(" of $"),
-          "the window level still holds, and says so": (await view.getByTestId("run-window").getAttribute("title")) === "The run pauses past 85% of the window",
+          "what was used and spent is said, with no limit for each": budget.includes("Used 9% of your Claude 5h window, with no limit set.") && budget.includes("Spent $12345.60, with no limit set.") && !budget.includes(" of $"),
+          "the window level still holds, and says so": (await view.getByTestId("run-window").textContent()).includes("the run pauses at 85%"),
           "nothing scrolls sideways, leaves the view, overlaps or is too small": tidy(layout),
           "no browser errors": errors.length === 0,
         };
@@ -268,17 +266,16 @@ try {
         const layout = await layoutOf(view);
         await shot(page, "no-limit-approval");
         const alerts = await summary.getByRole("alert").allTextContents();
-        await summary.getByRole("button", { name: /^Budget: / }).click();
+        await summary.getByRole("button", { name: "Change limits" }).click();
         const checks = {
           "one warning says the run has no limit and what still stops it": alerts.length === 1 && alerts[0].includes("no limit on dollars or points") && alerts[0].includes("passes 85%"),
-          // A subscription's points first (PRO-383).
-          "the budget says No limit for each": (await summary.textContent()).includes("BudgetNo points limit · No dollar limit"),
-          "neither budget has a field while it is No limit": (await summary.getByRole("spinbutton", { name: "Points of a window this run may use" }).count()) === 0 && (await summary.getByRole("spinbutton", { name: "Dollars this run may spend" }).count()) === 0,
+          "the limits say there is none for each": (await summary.textContent()).includes("Uses no limit on your subscription and no limit on API spend"),
+          "neither budget has a field while it is No limit": (await summary.getByRole("spinbutton", { name: "Share of a usage window this run may use" }).count()) === 0 && (await summary.getByRole("spinbutton", { name: "Dollars this run may spend" }).count()) === 0,
           "nothing scrolls sideways, leaves the view, overlaps or is too small": tidy(layout),
         };
-        await summary.getByRole("button", { name: "Pause when a window passes: Turn off" }).click();
+        await summary.getByRole("button", { name: "Pause when a window passes: Never pause" }).click();
         await page.waitForFunction(() => window.__RUNS__.calls.some((call) => call.name === "setLimits"));
-        await summary.getByText("Off: can use the whole window").waitFor();
+        await summary.getByText("Never, it may fill the window").waitFor();
         await shot(page, "no-limit-approval-ceiling-off");
         const calls = await page.evaluate(() => window.__RUNS__.calls);
         checks["turning the window level off saves it for this run"] = JSON.stringify(calls[0].args.limits) === JSON.stringify({ workers: 2, dollars: "none", points: "none", ceiling: "none" });
@@ -290,14 +287,14 @@ try {
       // Settings → Models → Orchestrator: the worker limits, the budget and the stall time (design 18.05).
       {
         const { page, errors } = await start("none");
-        const { settings } = await openSettingsSection(page, "Models", { subTab: "Orchestrator" });
+        const { settings } = await openSettingsSection(page, "Agents and models", { subTab: "Agent teams" });
         const tab = settings.getByTestId("orchestrator-settings");
         await page.waitForFunction(() => document.querySelector('input[aria-label="Budget per run, subscription"]')?.disabled === false);
         if (shots) await page.waitForTimeout(300);
         await shot(page, "settings");
         const value = (name) => tab.getByRole("spinbutton", { name, exact: true }).inputValue();
         const checks = {
-          "the rows show the stored limits": (await value("Workers at once, per run")) === "4" && (await value("Workers at once, whole app")) === "8" && (await value("Budget per run, API key")) === "15" && (await value("Budget per run, subscription")) === "25" && (await value("Pause when a window passes")) === "85" && (await value("Mark a worker stalled after")) === "10",
+          "the rows show the stored limits": (await value("Agents at once, per run")) === "4" && (await value("Agents at once, whole app")) === "8" && (await value("Budget per run, API key")) === "15" && (await value("Budget per run, subscription")) === "25" && (await value("Pause when a window passes")) === "85" && (await value("Mark an agent stalled after")) === "10",
           "a budget and stalls group says what each limit does": (await tab.textContent()).includes("Budget and stalls") && (await tab.textContent()).includes("Sessions you start by hand are not counted."),
           // The page is one column wide: two cards, one under the other, each with its new row (PRO-362).
           "the Budget and stalls card sits under the Runs card, as wide": await tab.evaluate((node) => {
@@ -311,8 +308,8 @@ try {
         await tab.getByRole("spinbutton", { name: "Budget per run, subscription", exact: true }).press("Enter");
         await tab.getByRole("spinbutton", { name: "Pause when a window passes", exact: true }).fill("90");
         await tab.getByRole("spinbutton", { name: "Pause when a window passes", exact: true }).press("Enter");
-        await tab.getByRole("spinbutton", { name: "Workers at once, per run", exact: true }).fill("0");
-        await tab.getByRole("spinbutton", { name: "Workers at once, per run", exact: true }).press("Enter");
+        await tab.getByRole("spinbutton", { name: "Agents at once, per run", exact: true }).fill("0");
+        await tab.getByRole("spinbutton", { name: "Agents at once, per run", exact: true }).press("Enter");
         await page.waitForFunction(() => window.__RUNS__.calls.filter((call) => call.name === "setSettings").length === 2);
         await page.waitForTimeout(100);
         const calls = await page.evaluate(() => window.__RUNS__.calls.filter((call) => call.name === "setSettings").map((call) => call.args));
@@ -327,7 +324,7 @@ try {
         const layout = await layoutOf(settings.locator("section").first());
         checks["nothing scrolls sideways or overlaps"] = !layout.scrolls && !layout.overlaps;
         // PRO-335: No limit for the dollar budget, and the window level off, app-wide.
-        await openSettingsSection(page, "Models", { subTab: "Orchestrator" });
+        await openSettingsSection(page, "Agents and models", { subTab: "Agent teams" });
         await tab.getByRole("switch", { name: "Budget per run, API key: No limit" }).click();
         await tab.getByRole("switch", { name: "Pause when a window passes: Off" }).click();
         await tab.getByText("Off: a run can use the whole window").waitFor();

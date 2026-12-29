@@ -113,8 +113,8 @@ describe("an organization's settings pages (PRO-107, PRO-464)", () => {
 
   it("offers a non-active organization's General the way to the pages the service keeps on the active one", () => {
     render(<OrganizationSettings organization={beta} onDeleted={vi.fn()} />);
-    expect(screen.getByTestId("organization-settings").textContent).toContain("You are an administrator of Beta. It is not your default organization. What you change on this page applies to Beta only.");
-    expect(screen.getByTestId("organization-settings-inactive").textContent).toContain("Members, compute, GitHub, workspace settings, environment, diagnostics and teardown of Beta are changed while it is your default organization.");
+    expect(screen.getByTestId("organization-settings").textContent).toContain("This is not your default organization. What you change here applies to Beta only.");
+    expect(screen.getByTestId("organization-settings-inactive").textContent).toContain("Members, compute, GitHub, VM settings, environment, diagnostics and teardown of Beta are changed while it is your default organization.");
     expect(screen.queryByTestId("section-teardown")).toBeNull();
     cleanup();
     // A page it does not have while not active shows General, with that way.
@@ -144,7 +144,7 @@ describe("an organization's settings pages (PRO-107, PRO-464)", () => {
     expect(screen.queryByRole("button", { name: /Connect|Log in|Disconnect|Replace/ })).toBeNull();
     cleanup();
     render(<OrganizationSettings organization={{ ...beta, role: "member" }} onDeleted={vi.fn()} />);
-    expect(screen.getByTestId("organization-settings").textContent).toContain("You are a member of Beta.");
+    expect(screen.getByTestId("organization-settings").textContent).toContain("This is not your default organization.");
   });
 
   it("puts each section of the active organization on its own page", async () => {
@@ -154,7 +154,7 @@ describe("an organization's settings pages (PRO-107, PRO-464)", () => {
       expect(screen.getByTestId("organization-settings").dataset.organizationPage).toBe(page);
     };
     shown("general");
-    expect(screen.getByTestId("organization-settings").textContent).toContain("You are an owner of Acme. It is your default organization.");
+    expect(screen.getByTestId("organization-settings").textContent).toContain("This is your default organization. What you change here applies to Acme only.");
     expect(screen.queryByTestId("organization-settings-inactive")).toBeNull();
     // Removing cloud resources and deleting the organization are on General.
     expect(screen.getByTestId("section-teardown")).toBeTruthy();
@@ -221,7 +221,7 @@ describe("which pages an organization has (PRO-464)", () => {
   const labels = (role: string, active: boolean) => organizationPages({ role }, active).map((entry) => entry.label);
   it("lists every page for an owner or administrator of the active organization", () => {
     for (const role of ["owner", "admin"]) {
-      expect(labels(role, true)).toEqual(["General", "Members", "Cloud compute", "Agent logins", "Model access", "GitHub", "Workspace settings", "Environment", "Diagnostics"]);
+      expect(labels(role, true)).toEqual(["General", "Members", "GitHub", "Environment", "VMs", "Compute", "Agent logins", "Model access", "Diagnostics"]);
     }
   });
   it("leaves out the pages a member cannot manage, and the active-only pages of another organization", () => {
@@ -231,7 +231,7 @@ describe("which pages an organization has (PRO-464)", () => {
   });
   it("adds Billing for any role only where its readiness is on (PRO-596)", () => {
     const withBilling = (role: string, active: boolean) => organizationPages({ role }, active, true).map((entry) => entry.label);
-    expect(withBilling("owner", true)).toEqual(["General", "Members", "Cloud compute", "Billing", "Agent logins", "Model access", "GitHub", "Workspace settings", "Environment", "Diagnostics"]);
+    expect(withBilling("owner", true)).toEqual(["General", "Members", "Billing", "GitHub", "Environment", "VMs", "Compute", "Agent logins", "Model access", "Diagnostics"]);
     expect(withBilling("member", false)).toEqual(["General", "Billing", "Agent logins", "Model access"]);
     expect(labels("owner", true)).not.toContain("Billing");
     expect(organizationPageForRow("organizations.billing")).toBe("billing");

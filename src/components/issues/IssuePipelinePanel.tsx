@@ -106,7 +106,7 @@ function Finding({ finding }: { finding: PipelineFinding }) {
   const place = finding.file ? `${finding.file}${finding.line ? `:${finding.line}` : ""}` : null;
   return (
     <li className="flex items-start gap-2 text-xs">
-      <span className={cn("mt-px shrink-0 rounded px-1 py-px text-2xs font-medium uppercase tracking-wide", SEVERITY_TONE[finding.severity])}>
+      <span className={cn("mt-px shrink-0 rounded px-1 py-px text-2xs font-medium", SEVERITY_TONE[finding.severity])}>
         {finding.severity}
         {finding.security ? " · security" : ""}
       </span>
@@ -280,7 +280,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const reviewButton = unpushed && stopButtons.some(({ commit }) => commit) && (
-    <Button key="review" size="sm" variant={guarded ? "accent" : "outline"} disabled={!change.files} title={`Opens what commit ${unpushed.head!.slice(0, 7)} changes, in the author session's side panel.`} onClick={reviewChange}>Review the change</Button>
+    <Button key="review" size="sm" variant={guarded ? "accent" : "outline"} disabled={!change.files} title={`Opens what commit ${unpushed.head!.slice(0, 7)} changes, in the author session's right panel.`} onClick={reviewChange}>Review the change</Button>
   );
   const ciFixButtonRow = stopButtons.map(({ action, label, title, commit }, index) => (
     <Button key={action} size="sm" variant={index === 0 && !fixLater && !guarded ? "accent" : "outline"} title={title}
@@ -395,7 +395,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
         <p className="flex items-start gap-1.5 text-2xs text-faint" data-testid="pipeline-asleep">
           <Cloud className="mt-px size-3 shrink-0" />
           <span>
-            Its cloud workspace is asleep. This is where it stood when it was last read, {readWhen(place.readAt)}; it goes on when the workspace wakes, and Stop, Resume or a review wakes it now.
+            Its cloud VM is asleep. This is where it stood when it was last read, {readWhen(place.readAt)}; it goes on when the VM wakes, and Stop, Resume or a review wakes it now.
           </span>
         </p>
       )}
@@ -425,7 +425,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
       </ol>
 
       {(stop || checks?.outcome === "failed") && (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+        <div className="flex items-start gap-2 rounded-lg border border-destructive/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
           <CircleAlert className="mt-0.5 size-3.5 shrink-0 text-destructive" />
           <div className="min-w-0 flex-1">
             <p role="status" data-testid="pipeline-check-failed"><span className="font-medium text-foreground">
@@ -447,7 +447,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
       {!done && place && (
         <p className="rounded-lg bg-well px-3 py-2 text-xs text-muted-foreground" data-testid="pipeline-cloud-merge">
           <span className="block font-medium text-foreground">A person merges this one</span>
-          A cloud workspace stops at Ready to merge. Merge here uses your own GitHub sign-in, only at the reviewed commit, with its checks passed and no finding of medium severity or higher open. A cloud workspace does not fix failed checks yet.
+          A cloud VM stops at Ready to merge. Merge here uses your own GitHub sign-in, only at the reviewed commit, with its checks passed and no finding of medium severity or higher open. A cloud VM does not fix failed checks yet.
         </p>
       )}
 
@@ -535,7 +535,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
 
       {pipeline.verdict && findings.length > 0 && (
         <div>
-          <div className="mb-1 text-2xs font-medium uppercase tracking-wide text-faint">
+          <div className="mb-1 text-2xs font-medium text-faint">
             {countOf(findings.length, "open finding")} · review {pipeline.verdict.round} of <span className="font-mono normal-case">{pipeline.verdict.commit.slice(0, 7)}</span>
           </div>
           <ul className="flex flex-col gap-1.5">

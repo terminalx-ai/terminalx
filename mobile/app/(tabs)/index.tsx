@@ -22,7 +22,8 @@ import { useConnectionState, type ConnectionState } from "@mobile/state/connecti
 import type { HostPoolSnapshot } from "@mobile/transport/host-pool";
 import { ConnectionLine } from "@mobile/ui/ConnectionLine";
 import { usePullRefresh } from "@mobile/ui/pull-refresh";
-import { Button, Card, EmptyState, Screen, SectionTitle } from "@mobile/ui/primitives";
+import { Button, Card, EmptyState, Screen, SectionTitle, StatusDot } from "@mobile/ui/primitives";
+import { PickRow } from "@mobile/ui/PickRow";
 import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
 import { FOLDABLE_SPLIT_MIN_WIDTH, MIN_SPLIT_HEIGHT } from "@mobile/ui/layout-breakpoints";
 import { liveStatusColor, LiveStatusGroupIcon } from "@mobile/ui/RowStatusMark";
@@ -217,7 +218,7 @@ function MachinesScreen() {
   const masterList = (
     <Screen title="Machines" titleActions={add} refreshControl={session ? <RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} /> : undefined}>
       {approvalCard}{errorCard}
-      {paired.length ? <Card>{paired.map((machine, index) => <MachineRow key={machine.id} machine={machine} connection={state} divided={index > 0} compact={layout.isSplit} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
+      {paired.length ? <Card>{paired.map((machine, index) => <MachineRow key={machine.id} machine={machine} connection={state} divided={index > 0} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
         if (layout.isSplit) {
           setSelectedMachineId(machine.id);
           return;
@@ -229,7 +230,7 @@ function MachinesScreen() {
       {session && app.installationState === "reauthentication-required" ? <StateCard title="Sign in again to see your account’s machines" detail="For your security, pairing needs a recent sign-in." action="Sign in again" onPress={() => void app.signIn()} /> : null}
       {session && app.installationState === "approval-required" ? <StateCard title="Waiting for approval" detail="Approve this phone from your TerminalX account, then retry." action="Retry" onPress={() => void app.refreshMachines()} /> : null}
       {session && app.loadingMachines && !paired.length && !shownAvailable.length ? <EmptyState title="Loading" detail="Looking for machines on your account." /> : null}
-      {shownAvailable.length ? <><SectionTitle>Available to pair</SectionTitle><Card>{shownAvailable.map((machine, index) => <MachineRow key={machine.id} machine={machine} divided={index > 0} compact={layout.isSplit} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
+      {shownAvailable.length ? <><SectionTitle>Available to pair</SectionTitle><Card>{shownAvailable.map((machine, index) => <MachineRow key={machine.id} machine={machine} divided={index > 0} selected={layout.isSplit && selectedMachine?.id === machine.id} onPress={() => {
         if (layout.isSplit) {
           setSelectedMachineId(machine.id);
           return;
@@ -238,33 +239,20 @@ function MachinesScreen() {
         else if (machine.pairBlocked) menu.open(machine);
         else void app.pairAvailable(machine.host);
       }} onMenu={() => menu.open(machine)} />)}</Card></> : null}
-      {hidden.length ? <Pressable accessibilityRole="button" onPress={() => setShowHidden((value) => !value)} hitSlop={8} style={styles.link}><Text style={[styles.linkText, { color: palette.accent }]}>{showHidden ? "Hide the hidden machines" : `Show ${hidden.length} hidden ${hidden.length === 1 ? "machine" : "machines"}`}</Text></Pressable> : null}
-      {!paired.length && !shownAvailable.length && !(session && app.loadingMachines) ? <EmptyState title="No machines yet" detail="Tap + to pair with the QR code in TerminalX on your computer. For a server, open its page there and choose Pair Phone (QR)." /> : null}
+      {hidden.length ? <Pressable accessibilityRole="button" onPress={() => setShowHidden((value) => !value)} hitSlop={8} style={styles.link}><Text style={[styles.linkText, { color: palette.link }]}>{showHidden ? "Hide the hidden machines" : `Show ${hidden.length} hidden ${hidden.length === 1 ? "machine" : "machines"}`}</Text></Pressable> : null}
+      {!paired.length && !shownAvailable.length && !(session && app.loadingMachines) ? <EmptyState title="No machines yet" detail="Tap + to pair with the QR code in TerminalX on your computer. For a server, open its page there and choose Pair a phone." /> : null}
       {!session ? <Card style={styles.stateCard}><Text style={[styles.rowTitle, { color: palette.ink }]}>See every machine on your account</Text><Text style={[styles.detail, { color: palette.muted }]}>Sign in with the account you use in TerminalX on your computer.</Text><Button label={app.signingIn ? "Signing in…" : "Sign in"} disabled={app.signingIn} accessibilityState={{ disabled: app.signingIn, busy: app.signingIn }} icon={app.signingIn ? (color) => <Spinner size={16} color={color} /> : undefined} kind="secondary" onPress={() => void app.signIn()} /></Card> : null}
 
-      {paired.length ? <Text style={[styles.note, { color: palette.muted }]}>The phone talks to one machine at a time. Tap another one to switch.</Text> : null}
+      {paired.length > 1 ? <Text style={[styles.note, { color: palette.muted }]}>The phone talks to one machine at a time. Tap another one to switch.</Text> : null}
 
-      {/* PRO-643 Host Resources Monitor trigger (capability-gated on statsResources: 1) */}
-      {app.activeHost && hasStatsResources ? (
-        <Card style={styles.resourcesCard}>
-          <View style={[styles.resourcesRow, layout.isSplit && styles.resourcesRowStacked]}>
-            <View style={layout.isSplit ? styles.resourcesCopyStacked : styles.rowCopy}>
-              <Text style={[styles.rowTitle, { color: palette.ink }]}>Host resources</Text>
-              <Text style={[styles.rowDetail, { color: palette.muted }]}>
-                {`Monitor CPU, RAM, and orphaned processes on ${menu.nameOf(app.activeHost)}.`}
-              </Text>
-            </View>
-            <Button
-              testID="machines-host-resources-trigger"
-              label="Monitor"
-              kind="secondary"
-              size="small"
-              icon={(color) => <Cpu size={14} color={color} />}
-              onPress={() => setResourcesSheetOpen(true)}
-            />
-          </View>
+      {/* What the machine in use offers beyond its sessions. Its resources only where it reports them (PRO-643). */}
+      {app.activeHost && state === "connected" ? <>
+        <SectionTitle>{`On ${menu.nameOf(app.activeHost)}`}</SectionTitle>
+        <Card>
+          {hasStatsResources ? <PickRow testID="machines-host-resources-trigger" first label="Processor and memory" value="" onPress={() => setResourcesSheetOpen(true)} /> : null}
+          <PickRow testID="machines-settings-trigger" first={!hasStatsResources} label="Settings" value="" onPress={() => router.push("/machine-settings")} />
         </Card>
-      ) : null}
+      </> : null}
 
       {/* PRO-637 SSH Fleet & Workspace Transfer section (capability-gated on multiMachineTransfer: 1) */}
       {app.activeHost ? (
@@ -358,9 +346,10 @@ function MachinesScreen() {
                   const statusId: LiveStatusGroup | null = item.id === "all" ? null : item.id;
                   const on = detailStatusFilter === item.id;
                   const count = statusId !== null ? selectedLiveCounts[statusId] : selectedChatRows.length;
+                  if (statusId !== null && !count && !on) return null;
                   const tone = statusId !== null ? liveStatusColor(statusId, palette) : palette.ink;
                   return (
-                    <Pressable
+                    <Pressable hitSlop={6}
                       key={item.id}
                       accessibilityRole="tab"
                       accessibilityState={{ selected: on }}
@@ -416,8 +405,8 @@ function MachinesScreen() {
                 selectedSections.map((section) => (
                   <View key={section.key} style={{ marginBottom: 10 }}>
                     {section.title ? (
-                      <Text style={[styles.detailSectionHeading, { color: palette.muted }]}>
-                        {`${section.title.toUpperCase()}  ${section.data.length}`}
+                      <Text style={[styles.detailSectionHeading, { color: palette.ink }]}>
+                        {`${section.title}  ${section.data.length}`}
                       </Text>
                     ) : null}
                     {section.data.map((item, index) => (
@@ -566,7 +555,7 @@ function MachinesScreen() {
 }
 
 /** One machine: tap to use it (or pair it); "…" or a long press for its menu. */
-function MachineRow({ machine, connection, divided, compact = false, selected = false, onPress, onMenu }: { machine: Machine; connection?: ConnectionState; divided: boolean; compact?: boolean; selected?: boolean; onPress(): void; onMenu(): void }) {
+function MachineRow({ machine, connection, divided, selected = false, onPress, onMenu }: { machine: Machine; connection?: ConnectionState; divided: boolean; selected?: boolean; onPress(): void; onMenu(): void }) {
   const { palette } = useTheme();
   const active = machine.kind === "paired" && machine.active;
   const pairable = machine.kind === "available" && machine.pairBlocked === null;
@@ -577,23 +566,21 @@ function MachineRow({ machine, connection, divided, compact = false, selected = 
       <View style={styles.rowCopy}>
         <View style={styles.nameLine}>
           <Text numberOfLines={1} style={[styles.rowTitle, styles.shrink, { color: palette.ink }]}>{machine.name}</Text>
-          {active && !compact ? <View style={[styles.badge, { backgroundColor: `${palette.success}26` }]}><Text style={[styles.badgeText, { color: palette.success }]}>Active</Text></View> : null}
         </View>
-        {/* The machine this phone is using says its connection in the words every screen uses (#983); disconnected on the Mac keeps its own line and action. Connected reads in green (22.05). */}
+        {/* The machine this phone is using says its connection in the words every screen uses (#983); disconnected on the Mac keeps its own line and action. A state is a word with a dot. */}
         <View style={styles.nameLine}>
           {active && connection && connection !== "none" && connection !== "held" && connection !== "connected" ? <ConnectionLine state={connection} />
-            : <Text numberOfLines={1} style={[styles.rowDetail, styles.shrink, { color: toneColor(machine.tone, palette) }]}>{machine.state}</Text>}
-          {active && compact ? <View style={[styles.badge, { backgroundColor: `${palette.success}26` }]}><Text style={[styles.badgeText, { color: palette.success }]}>Active</Text></View> : null}
+            : <>{machine.tone === "connected" ? <StatusDot color={palette.success} /> : machine.tone === "attention" ? <StatusDot color={palette.warning} /> : null}<Text numberOfLines={1} style={[styles.rowDetail, styles.shrink, { color: toneColor(machine.tone, palette) }]}>{machine.state}</Text></>}
         </View>
       </View>
     </Pressable>
-    {pairable ? <Pressable accessibilityRole="button" accessibilityLabel={`Pair ${machine.name}`} hitSlop={5} onPress={onPress} style={({ pressed }) => [styles.pairButton, { backgroundColor: palette.raised, opacity: pressed ? 0.7 : 1 }]}><Text style={[styles.pairLabel, { color: palette.accent }]}>Pair</Text></Pressable> : null}
+    {pairable ? <Pressable accessibilityRole="button" accessibilityLabel={`Pair ${machine.name}`} hitSlop={5} onPress={onPress} style={({ pressed }) => [styles.pairButton, { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] }]}><Text style={[styles.pairLabel, { color: palette.ink }]}>Pair</Text></Pressable> : null}
     <DeviceOptionsButton name={machine.name} onPress={onMenu} />
   </View>;
 }
 
 function toneColor(tone: MachineTone, palette: Palette) {
-  return tone === "connected" ? palette.success : tone === "attention" ? palette.warning : palette.muted;
+  return tone === "attention" ? palette.warning : palette.muted;
 }
 
 function StateCard({ title, detail, action, onPress }: { title: string; detail: string; action: string; onPress(): void }) {
@@ -658,10 +645,10 @@ function PairingSheet({ visible, server, progress, error, onClearError, onClose,
           <Pressable accessibilityRole="button" accessibilityLabel="Close" disabled={busy} onPress={close} hitSlop={12}><X color={palette.ink} /></Pressable>
         </View>
         <ScrollView style={styles.flex} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.modalBody, { paddingBottom: insets.bottom + 16 }]}>
-          {server && !progress ? <><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_HELP}</Text><Text selectable style={[styles.detail, { color: palette.ink }]}>{SERVER_QR_COMMAND}</Text><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_NOT_FOUND}</Text><Text selectable style={[styles.detail, { color: palette.ink }]}>{SERVER_INSTALL_COMMAND}</Text></> : null}
+          {server && !progress ? <><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_HELP}</Text><Text selectable style={[styles.detail, styles.mono, { color: palette.ink }]}>{SERVER_QR_COMMAND}</Text><Text style={[styles.detail, { color: palette.muted }]}>{SERVER_QR_NOT_FOUND}</Text><Text selectable style={[styles.detail, styles.mono, { color: palette.ink }]}>{SERVER_INSTALL_COMMAND}</Text></> : null}
           <View style={[styles.segment, { backgroundColor: palette.raised }]}>
-            <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("scan")} style={[styles.segmentItem, mode === "scan" && { backgroundColor: palette.card }]}><QrCode size={16} color={mode === "scan" ? palette.ink : palette.muted} /><Text style={{ color: mode === "scan" ? palette.ink : palette.muted }}>Scan</Text></Pressable>
-            <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("type")} style={[styles.segmentItem, mode === "type" && { backgroundColor: palette.card }]}><Keyboard size={16} color={mode === "type" ? palette.ink : palette.muted} /><Text style={{ color: mode === "type" ? palette.ink : palette.muted }}>Type code</Text></Pressable>
+            <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("scan")} style={[styles.segmentItem, mode === "scan" && { backgroundColor: palette.thumb }]}><QrCode size={16} color={mode === "scan" ? palette.ink : palette.muted} /><Text style={{ color: mode === "scan" ? palette.ink : palette.muted }}>Scan</Text></Pressable>
+            <Pressable accessibilityRole="button" disabled={busy} onPress={() => selectMode("type")} style={[styles.segmentItem, mode === "type" && { backgroundColor: palette.thumb }]}><Keyboard size={16} color={mode === "type" ? palette.ink : palette.muted} /><Text style={{ color: mode === "type" ? palette.ink : palette.muted }}>Type code</Text></Pressable>
           </View>
           {busy && progress ? <PairingApproval progress={progress} /> : visible && mode === "scan" ? permission?.granted ? <>
             <PairingScanner key={cameraGeneration} enabled={!scanned && !busy} onScan={scan} />
@@ -705,10 +692,11 @@ const styles = StyleSheet.create({
   signedOut: { flexGrow: 1, justifyContent: "center", paddingHorizontal: 30, gap: 16 },
   // The logo stands above the title, in the middle of the screen (PRO-578).
   logo: { alignItems: "center", paddingBottom: 8 },
-  heroTitle: { fontSize: 32, lineHeight: 37, fontWeight: "700", letterSpacing: -0.8 },
+  heroTitle: { fontSize: 28, lineHeight: 37, fontWeight: "600", letterSpacing: -0.8 },
   heroDetail: { fontSize: 16, lineHeight: 23 },
-  detail: { fontSize: 14, lineHeight: 19 },
-  rowDetail: { fontSize: 13, lineHeight: 17 },
+  detail: { fontSize: 15, lineHeight: 20 },
+  mono: { fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", fontSize: 13 },
+  rowDetail: { fontSize: 13, lineHeight: 18 },
   row: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, flexDirection: "row", alignItems: "center", gap: 12 },
   rowCopy: { flex: 1, gap: 3 },
   // The row that connects and the options button are siblings, so each is its own accessibility element (a button inside a pressable row is hidden from VoiceOver).
@@ -716,35 +704,33 @@ const styles = StyleSheet.create({
   hostRowMain: { flex: 1, paddingRight: 6 },
   rowTitle: { fontSize: 16, fontWeight: "600" },
   shrink: { flexShrink: 1 },
-  nameLine: { flexDirection: "row", alignItems: "center", gap: 8 },
-  badge: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
-  badgeText: { fontSize: 12, fontWeight: "600" },
+  nameLine: { flexDirection: "row", alignItems: "center", gap: 6 },
   pairButton: { minHeight: 34, borderRadius: 10, paddingHorizontal: 12, justifyContent: "center", marginRight: 2 },
-  pairLabel: { fontSize: 14, fontWeight: "600" },
+  pairLabel: { fontSize: 15, fontWeight: "600" },
   note: { fontSize: 13, lineHeight: 19, paddingHorizontal: 4 },
   link: { alignSelf: "flex-start", minHeight: 44, justifyContent: "center", paddingHorizontal: 4, paddingVertical: 4 },
-  linkText: { fontSize: 14, fontWeight: "600" },
+  linkText: { fontSize: 15, fontWeight: "600" },
   errorPanel: { padding: 16, gap: 8 },
-  errorTitle: { fontSize: 17, fontWeight: "700" },
+  errorTitle: { fontSize: 17, fontWeight: "600" },
   actions: { flexDirection: "row", gap: 8, marginTop: 4 },
   flex: { flex: 1 },
   stateCard: { padding: 16, gap: 10 },
   modal: { flex: 1, paddingHorizontal: 16, gap: 16 },
   modalBody: { flexGrow: 1, gap: 16 },
   modalHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  modalTitle: { fontSize: 24, fontWeight: "700" },
+  modalTitle: { fontSize: 20, fontWeight: "600" },
   segment: { flexDirection: "row", padding: 3, borderRadius: 10 },
   segmentItem: { flex: 1, minHeight: 44, borderRadius: 8, flexDirection: "row", gap: 7, alignItems: "center", justifyContent: "center" },
   cameraPermission: { flex: 1, justifyContent: "center", gap: 16, paddingHorizontal: 28 },
   codeForm: { gap: 14 },
   approval: { padding: 20, gap: 12, alignItems: "center" },
   // The same characters, the same size as on the Mac, so they are compared at a glance.
-  fingerprint: { fontSize: 30, lineHeight: 38, fontWeight: "700", letterSpacing: 2, fontVariant: ["tabular-nums"] },
+  fingerprint: { fontSize: 28, lineHeight: 38, fontWeight: "600", letterSpacing: 2, fontVariant: ["tabular-nums"] },
   codeInput: { minHeight: 120, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, textAlignVertical: "top", fontSize: 15 },
   detailHeroCard: { padding: 18, gap: 14 },
   detailHeroTop: { flexDirection: "row", alignItems: "center", gap: 14 },
   detailIconBox: { width: 48, height: 48, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  detailHeroTitle: { flexShrink: 1, fontSize: 20, fontWeight: "700", letterSpacing: -0.4 },
+  detailHeroTitle: { flexShrink: 1, fontSize: 20, fontWeight: "600", letterSpacing: -0.4 },
   detailActionsRow: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
   detailHeaderActions: { flexDirection: "row", alignItems: "center", gap: 8 },
   detailSessionsRoot: { flex: 1, minHeight: 0 },
@@ -753,15 +739,11 @@ const styles = StyleSheet.create({
   detailFilters: { flexDirection: "row", alignItems: "center", gap: 6 },
   detailFilterChip: { minHeight: 32, borderRadius: 10, paddingHorizontal: 11, paddingVertical: 6, flexDirection: "row", alignItems: "center", gap: 5 },
   detailFilterText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  detailSearch: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 38, borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12 },
+  detailSearch: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 38, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12 },
   detailSearchInput: { flex: 1, fontSize: 15, paddingVertical: 6 },
   detailSectionList: { paddingTop: 10, paddingBottom: 28 },
-  detailSectionHeading: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7, marginHorizontal: 20, marginTop: 6, marginBottom: 8 },
+  detailSectionHeading: { fontSize: 15, fontWeight: "600", marginHorizontal: 20, marginTop: 6, marginBottom: 8 },
   detailEmptyWrap: { paddingHorizontal: 24, alignItems: "center", gap: 12 },
-  resourcesCard: { padding: 14 },
-  resourcesRow: { flexDirection: "row", alignItems: "center", gap: 12 },
-  resourcesRowStacked: { flexDirection: "column", alignItems: "stretch", gap: 10 },
-  resourcesCopyStacked: { gap: 3 },
 });
 
 // Signed out, the heading and its sentence stop growing at a set size, so Sign in stays in sight on an SE (PRO-601).

@@ -73,7 +73,7 @@ export function ReadingAloudBar({
   const isPaused = snapshot.state === "paused";
 
   const tone = isError ? palette.danger : palette.info;
-  const toneSoft = paletteTint(tone, "24") ?? palette.raised;
+  const toneSoft = "transparent";
   const toneBorder = paletteTint(tone, "57") ?? palette.border;
 
   const elapsedLabel = formatReadAloudTime(snapshot.elapsedMs);
@@ -108,7 +108,7 @@ export function ReadingAloudBar({
       ]}
     >
       <View style={styles.topRow}>
-        <View style={[styles.iconBadge, { backgroundColor: toneSoft }]}>
+        <View style={[styles.iconBadge]}>
           {isError ? (
             <AlertCircle size={15} color={tone} />
           ) : isLoading ? (
@@ -135,7 +135,7 @@ export function ReadingAloudBar({
         </View>
 
         {!isError && onChangeRate ? (
-          <Pressable
+          <Pressable hitSlop={6}
             testID="read-aloud-rate"
             accessibilityRole="button"
             accessibilityLabel={`Playback speed ${rateLabel}`}
@@ -147,7 +147,7 @@ export function ReadingAloudBar({
         ) : null}
 
         {!isError && !isLoading ? (
-          <Pressable
+          <Pressable hitSlop={5}
             testID="read-aloud-toggle-pause"
             accessibilityRole="button"
             accessibilityLabel={isPaused ? "Resume reading aloud" : "Pause reading aloud"}
@@ -163,7 +163,7 @@ export function ReadingAloudBar({
           </Pressable>
         ) : null}
 
-        <Pressable
+        <Pressable hitSlop={5}
           testID="read-aloud-stop"
           accessibilityRole="button"
           accessibilityLabel="Stop reading aloud"
@@ -203,7 +203,7 @@ export function ReadingAloudBar({
 
 const styles = StyleSheet.create({
   bar: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -214,13 +214,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  iconBadge: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+  iconBadge: { width: 30,
     alignItems: "center",
-    justifyContent: "center",
-  },
+    justifyContent: "center" },
   copy: { flex: 1, minWidth: 0, gap: 1 },
   titleRow: {
     flexDirection: "row",
@@ -228,9 +224,9 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 6,
   },
-  title: { fontSize: 13.5, fontWeight: "700" },
+  title: { fontSize: 13, fontWeight: "600" },
   timeSummary: { fontSize: 12, fontVariant: ["tabular-nums"] },
-  subtitle: { fontSize: 11.5, lineHeight: 15 },
+  subtitle: { fontSize: 12, lineHeight: 16 },
   rateBtn: {
     minHeight: 32,
     paddingHorizontal: 8,
@@ -240,7 +236,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  rateText: { fontSize: 12, fontWeight: "700", fontVariant: ["tabular-nums"] },
+  rateText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   circleBtn: {
     width: 34,
     height: 34,
@@ -253,7 +249,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  scrubberTime: { fontSize: 11, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  scrubberTime: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
   track: {
     flex: 1,
     height: 6,

@@ -1,12 +1,13 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import { Check, CheckCheck, Eye, FileCode2, FileText, Film, Image as ImageIcon } from "lucide-react-native";
-import { askAgentNote, COMPACTING_LINE, compactionStatus, messageTime, questionAnswers, questionsLabel, toggleQuestionChoice } from "@terminalx/portable/transcript";
+import { Check, CheckCheck, FileCode2, FileText, Film, Image as ImageIcon } from "lucide-react-native";
+import { COMPACTING_LINE, compactionStatus, messageTime, questionAnswers, questionsLabel, toggleQuestionChoice } from "@terminalx/portable/transcript";
 import type { PendingAsk, QuestionChoices, ToolCall, Turn, WorkItem } from "@terminalx/portable/transcript";
 import type { TurnCheckpointSummary } from "../data/host-api";
 import type { MediaPreviewLoader } from "../data/use-transcript-tools";
 import { useConversationState } from "../state/conversation-state";
 import { useTranscriptReveal } from "./TranscriptList";
+import { agentNoteOf, askWords, isPlainTool } from "./asks";
 import { Button, Card } from "./primitives";
 import { useTheme } from "./theme";
 import { Markdown, MarkdownBlock } from "./Markdown";
@@ -63,19 +64,45 @@ function rowContainsQuery(row: TurnRow, query: string): boolean {
 // How a conversation is drawn: the same cards for a session on a paired Mac
 // and for a tab of a cloud workspace.
 
+/** The most of a call that is drawn before the person asks for all of it: a whole file can be very long. */
+const SENT_AT_ONCE = 2_000;
+
+/**
+ * An agent waiting for approval, as a question: what it wants to do, the command or file it is about, and the
+ * answers in one row a thumb reaches, Allow last. What else the call carries is never left out: beside a command or
+ * something to read it is one tap away; for a change, or a tool only the agent knows, it is what is being approved
+ * and shows at once. A long one says how much of it is still to be read.
+ */
 export function PermissionCard({ ask, connected, answering, error, onRespond }: { ask: PendingAsk; connected: boolean; answering: boolean; error?: string; onRespond(optionId: string): void }) {
   const { palette } = useTheme();
+  const [all, setAll] = useState(false);
   const options = ask.kind === "permission" ? ask.options ?? [] : [];
-  const agentNote = askAgentNote(ask);
+  const agentNote = agentNoteOf(ask);
+  const words = askWords(ask);
+  const sent = words.rest ? JSON.stringify(words.rest, null, 2) : "";
+  const open = all || !words.subject || !isPlainTool(ask.toolName);
+  const left = all ? 0 : Math.max(0, sent.length - SENT_AT_ONCE);
+  const allow = options.find((option) => option.kind === "allow_once") ?? null;
+  const deny = options.find((option) => option.kind === "deny") ?? null;
+  const others = options.filter((option) => option !== allow && option !== deny);
+  const off = !connected || answering;
   return <Card style={[styles.permission, { borderColor: `${palette.warning}66` }]}>
-    <Text style={[styles.permissionLabel, { color: palette.warning }]}>Permission waiting</Text>
-    <LinkedText style={[styles.cardTitle, { color: palette.ink }]}>{ask.title ?? ask.toolName ?? "Permission request"}</LinkedText>
+    <View style={styles.askLabel}><View style={[styles.askDot, { backgroundColor: palette.warning }]} /><Text style={[styles.permissionLabel, { color: palette.warning }]}>Needs your approval</Text></View>
+    <Text accessibilityRole="header" style={[styles.cardTitle, { color: palette.ink }]}>{linkedText(words.question)}</Text>
+    {words.subject ? <View testID="permission-subject" style={[styles.askSubject, { borderColor: palette.border }]}><LinkedText style={[styles.monoSmall, { color: palette.ink }]}>{words.subject}</LinkedText></View> : null}
     {/* Why the card is up, in the desktop card's words (#775), apart from what the agent says of the call. */}
-    {ask.reason ? <Text testID="permission-reason" style={[styles.body, { color: palette.ink }]}>{ask.reason}</Text> : null}
-    {agentNote ? <Text testID="permission-agent-note" selectable style={[styles.body, { color: palette.muted }]}><Text style={styles.agentLabel}>Agent: </Text>{linkedText(agentNote)}</Text>
-      : ask.description ? <LinkedText style={[styles.body, { color: palette.muted }]}>{ask.description}</LinkedText> : null}
-    {ask.input !== undefined ? <LinkedText style={[styles.monoSmall, { color: palette.muted }]}>{safeJson(ask.input)}</LinkedText> : null}
-    {options.length ? <View style={styles.permissionActions}>{options.map((option) => <Button key={option.id} label={option.label} kind={option.kind === "deny" ? "danger" : option.kind === "allow_once" ? "primary" : "secondary"} disabled={!connected || answering} onPress={() => onRespond(option.id)} style={styles.permissionAction} />)}</View> : <Text style={[styles.body, { color: palette.muted }]}>Answer this request from your computer.</Text>}
+    {ask.reason ? <Text testID="permission-reason" style={[styles.askNote, { color: palette.ink }]}>{ask.reason}</Text> : null}
+    {agentNote ? <Text testID="permission-agent-note" selectable style={[styles.askNote, { color: palette.muted }]}><Text style={styles.agentLabel}>Agent: </Text>{linkedText(agentNote)}</Text>
+      : ask.description ? <LinkedText style={[styles.askNote, { color: palette.muted }]}>{ask.description}</LinkedText> : null}
+    {sent && open ? <LinkedText style={[styles.monoSmall, { color: palette.muted }]}>{left ? `${sent.slice(0, SENT_AT_ONCE)}…` : sent}</LinkedText> : null}
+    {sent && (!open || left) ? <Pressable accessibilityRole="button" hitSlop={12} onPress={() => setAll(true)} style={styles.askMore}><Text style={[styles.askNote, { color: palette.link }]}>{open ? `Show the rest, ${left.toLocaleString("en-US")} more characters` : "Show everything it sends"}</Text></Pressable> : null}
+    {options.length ? <View style={styles.answers}>
+      {allow || deny ? <View style={styles.permissionActions}>
+        {deny ? <Button label={deny.label} kind="secondary" disabled={off} onPress={() => onRespond(deny.id)} style={styles.permissionAction} /> : null}
+        {allow ? <Button label={allow.label} disabled={off} onPress={() => onRespond(allow.id)} style={styles.permissionAction} /> : null}
+      </View> : null}
+      {others.map((option) => <Button key={option.id} label={option.label} kind={allow ? "plain" : "secondary"} disabled={off} onPress={() => onRespond(option.id)} />)}
+    </View> : <Text style={[styles.askNote, { color: palette.muted }]}>Answer this request from your computer.</Text>}
     {!connected ? <Text style={[styles.permissionHint, { color: palette.warning }]}>Reconnect before answering.</Text> : null}
     {error ? <LinkedText style={[styles.permissionHint, { color: palette.danger }]}>{`${error} The request may have lapsed; check your computer.`}</LinkedText> : null}
   </Card>;
@@ -117,8 +144,8 @@ export function QuestionCard({ ask, stateKey, connected, answering, readOnly = n
   const [draft, setDraft] = useConversationState<QuestionDraft>(`${stateKey}:question:${ask.requestId}`, NO_ANSWERS);
   const questions = ask.questions ?? [];
   const blocked = !connected || answering;
-  return <Card testID="question-card" style={[styles.permission, { borderColor: `${palette.info}66` }]}>
-    <Text style={[styles.permissionLabel, { color: palette.info }]}>{questionsLabel(questions.length)}</Text>
+  return <Card testID="question-card" style={[styles.permission, { borderColor: `${palette.warning}66` }]}>
+    <View style={styles.askLabel}><View style={[styles.askDot, { backgroundColor: palette.warning }]} /><Text style={[styles.permissionLabel, { color: palette.warning }]}>{questionsLabel(questions.length)}</Text></View>
     {questions.map((question, qi) => {
       const picked = draft.chosen[qi] ?? [];
       return <View key={qi} style={styles.question}>
@@ -129,7 +156,7 @@ export function QuestionCard({ ask, stateKey, connected, answering, readOnly = n
           // The row is the choice. A link in its text takes its own tap, so opening one chooses nothing.
           return <Pressable key={oi} testID={`question-${qi}-option-${oi}`} accessibilityRole={question.multiSelect ? "checkbox" : "radio"} accessibilityLabel={option.description ? `${option.label}. ${option.description}` : option.label} accessibilityState={{ checked: on, disabled: !!readOnly }} disabled={!!readOnly}
             onPress={() => setDraft((current) => ({ ...current, chosen: toggleQuestionChoice(current.chosen, qi, oi, question.multiSelect) }))}
-            style={[styles.choice, { borderColor: on ? palette.accent : palette.border, backgroundColor: on ? `${palette.accent}1c` : "transparent" }]}>
+            style={[styles.choice, { borderColor: on ? palette.accent : "transparent", backgroundColor: on ? palette.selected : palette.raised }]}>
             <View style={[styles.choiceMark, question.multiSelect ? styles.choiceBox : styles.choiceRound, { borderColor: on ? palette.accent : palette.muted, backgroundColor: on ? palette.accent : "transparent" }]}>
               {on ? question.multiSelect ? <Check size={13} color={palette.accentInk} strokeWidth={3} /> : <View style={[styles.choiceDot, { backgroundColor: palette.accentInk }]} /> : null}
             </View>
@@ -244,9 +271,9 @@ export const TranscriptRow = memo(function TranscriptRow({ row }: { row: TurnRow
     testID={isJumpHighlighted ? "transcript-highlighted-row" : isActiveHit ? "transcript-active-hit" : isMatchedHit ? "transcript-search-hit" : undefined}
     style={[
       row.startsTurn ? styles.turnStart : styles.row,
-      isJumpHighlighted && [styles.jumpHighlightedRow, { borderColor: palette.accent, backgroundColor: `${palette.accent}1f` }],
-      !isJumpHighlighted && isActiveHit && [styles.activeHitRow, { borderLeftColor: palette.accent, backgroundColor: `${palette.accent}18` }],
-      isMatchedHit && [styles.matchedHitRow, { backgroundColor: `${palette.accent}0c` }],
+      isJumpHighlighted && [styles.jumpHighlightedRow, { borderColor: palette.accent }],
+      !isJumpHighlighted && isActiveHit && [styles.activeHitRow, { borderLeftColor: palette.accent, backgroundColor: palette.selected }],
+      isMatchedHit && [styles.matchedHitRow, { backgroundColor: palette.selected }],
     ]}
   >
     {row.kind === "prompt" ? (
@@ -281,6 +308,8 @@ function formatArtifactCardBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const ARTIFACT_KIND_WORDS = { markdown: "Markdown", image: "Image", video: "Video", pdf: "PDF", html: "Web page", text: "Text", excalidraw: "Drawing" } as const;
+
 /** In-chat card for `terminalx.artifact.publish` calls (never displays raw host paths). */
 export function ArtifactPublishedCard({ call }: { call: ToolCall }) {
   const { palette } = useTheme();
@@ -297,36 +326,28 @@ export function ArtifactPublishedCard({ call }: { call: ToolCall }) {
   const version = typeof input.version === "number" && Number.isFinite(input.version) ? input.version : 1;
   const kind = typeof input.kind === "string" && input.kind.trim() ? input.kind.trim().toLowerCase() : "";
   const sizeLabel = typeof input.sizeBytes === "number" ? formatArtifactCardBytes(input.sizeBytes) : "";
-  const kindLabel = kind ? kind.toUpperCase() : "";
-  const metaText = [kindLabel, sizeLabel].filter(Boolean).join(" · ");
+  const kindLabel = kind && kind in ARTIFACT_KIND_WORDS ? ARTIFACT_KIND_WORDS[kind as keyof typeof ARTIFACT_KIND_WORDS] : "";
+  const metaText = [kindLabel, sizeLabel].filter(Boolean).map((part) => ` · ${part}`).join("");
   const Icon = kind === "video" ? Film : kind === "image" ? ImageIcon : kind === "pdf" || kind === "markdown" || kind === "text" ? FileText : FileCode2;
   const canOpen = Boolean(slug && tools?.onOpenArtifact);
 
   return (
-    <Card testID="artifact-published-card" style={[styles.artifactCard, { borderColor: palette.border }]}>
-      <View style={[styles.artifactHeader, { borderBottomColor: palette.border }]}>
-        <Icon size={15} color={palette.accent} />
-        <Text style={[styles.artifactHeaderLabel, { color: palette.muted }]}>Artifact published</Text>
-        <View style={[styles.artifactVersionBadge, { backgroundColor: palette.raised }]}>
-          <Text testID="artifact-card-version" style={[styles.artifactVersionText, { color: palette.ink }]}>{`v${version}`}</Text>
-        </View>
-        {metaText ? <Text style={[styles.artifactMeta, { color: palette.faint }]}>{metaText}</Text> : null}
-      </View>
-      <View style={styles.artifactBody}>
+    <Card testID="artifact-published-card" style={styles.artifactCard}>
+      <Icon size={20} color={palette.muted} />
+      <View style={styles.artifactWords}>
         <Text numberOfLines={2} testID="artifact-card-title" style={[styles.artifactTitle, { color: palette.ink }]}>{title}</Text>
-        {canOpen ? (
-          <Pressable
-            testID="artifact-card-open"
-            accessibilityRole="button"
-            accessibilityLabel={`Open artifact ${title}`}
-            onPress={() => tools?.onOpenArtifact?.({ slug, title, version })}
-            style={[styles.artifactOpenBtn, { backgroundColor: palette.accent }]}
-          >
-            <Eye size={14} color={palette.accentInk} />
-            <Text style={[styles.artifactOpenLabel, { color: palette.accentInk }]}>Open</Text>
-          </Pressable>
-        ) : null}
+        <Text style={[styles.artifactMeta, { color: palette.muted }]}>Published <Text testID="artifact-card-version">{`v${version}`}</Text>{metaText}</Text>
       </View>
+      {canOpen ? (
+        <Button
+          testID="artifact-card-open"
+          kind="secondary"
+          size="small"
+          label="Open"
+          accessibilityLabel={`Open artifact ${title}`}
+          onPress={() => tools?.onOpenArtifact?.({ slug, title, version })}
+        />
+      ) : null}
     </Card>
   );
 }
@@ -387,16 +408,15 @@ const MessageTime = memo(function MessageTime({ ts, align = "left" }: { ts?: str
   </View>;
 });
 
-function safeJson(value: unknown) { try { return JSON.stringify(value, null, 2).slice(0, 2_000); } catch { return "Input unavailable"; } }
 
 const styles = StyleSheet.create({
   row: { paddingTop: 8 },
   turnStart: { paddingTop: 22 },
   reader: { alignSelf: "flex-end", maxWidth: "85%", alignItems: "flex-end", gap: 4 },
-  promptBubble: { borderRadius: 22, borderBottomRightRadius: 6, paddingHorizontal: 16, paddingVertical: 11 },
+  promptBubble: { borderRadius: 18, borderBottomRightRadius: 8, paddingHorizontal: 16, paddingVertical: 11 },
   deliveryNote: { fontSize: 13, lineHeight: 18, textAlign: "right" },
   readerFoot: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 5 },
-  deliveryMark: { fontSize: 13, lineHeight: 17, paddingTop: 2 },
+  deliveryMark: { fontSize: 13, lineHeight: 18, paddingTop: 2 },
   tick: { paddingTop: 2 },
   work: { gap: 8, paddingHorizontal: 2 },
   errorBlock: { gap: 4 },
@@ -406,39 +426,40 @@ const styles = StyleSheet.create({
   thoughtText: { fontSize: 13, lineHeight: 19 },
   compacting: { fontSize: 13, lineHeight: 19, paddingHorizontal: 3, paddingTop: 12 },
   time: { paddingTop: 2 },
-  timeText: { fontSize: 11 },
+  timeText: { fontSize: 12 },
   agentLabel: { fontWeight: "600" },
-  permission: { padding: 15, gap: 7, marginTop: 10 },
-  permissionLabel: { fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4 },
-  permissionActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
-  permissionAction: { minHeight: 40, flexGrow: 1 },
+  permission: { padding: 16, gap: 10, marginTop: 12 },
+  askLabel: { flexDirection: "row", alignItems: "center", gap: 6 },
+  askDot: { width: 6, height: 6, borderRadius: 3 },
+  askNote: { fontSize: 15, lineHeight: 21 },
+  askSubject: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 },
+  askMore: { alignSelf: "flex-start" },
+  answers: { gap: 6, marginTop: 4 },
+  permissionLabel: { fontSize: 13, lineHeight: 18, fontWeight: "500" },
+  // Deny, then Allow, side by side: the answer most often given is under the thumb.
+  permissionActions: { flexDirection: "row", gap: 8 },
+  permissionAction: { flex: 1 },
   permissionHint: { fontSize: 12, lineHeight: 17 },
-  cardTitle: { fontSize: 16, fontWeight: "700" },
+  cardTitle: { fontSize: 17, lineHeight: 23, fontWeight: "600" },
   question: { gap: 8, marginTop: 4 },
   // A row is the whole touch target: 44 pt at least, taller with a description.
   choice: { minHeight: 44, flexDirection: "row", alignItems: "flex-start", gap: 11, borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 11 },
   choiceMark: { width: 20, height: 20, borderWidth: 1.5, alignItems: "center", justifyContent: "center", marginTop: 1 },
   choiceRound: { borderRadius: 10 },
-  choiceBox: { borderRadius: 5 },
+  choiceBox: { borderRadius: 8 },
   choiceDot: { width: 8, height: 8, borderRadius: 4 },
   choiceText: { flex: 1, gap: 2 },
   choiceLabel: { fontSize: 15, lineHeight: 21, fontWeight: "600" },
   choiceDescription: { fontSize: 13, lineHeight: 18 },
   answerField: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
   questionAction: { minHeight: 44, flexGrow: 1 },
-  monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 11, lineHeight: 16 },
+  monoSmall: { fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontSize: 12, lineHeight: 17 },
   activeHitRow: { borderLeftWidth: 3, borderRadius: 10, paddingLeft: 8, paddingRight: 4, paddingBottom: 4 },
   jumpHighlightedRow: { borderWidth: 1.5, borderRadius: 12, paddingHorizontal: 8, paddingVertical: 6 },
   matchedHitRow: { borderRadius: 8, paddingHorizontal: 4, paddingBottom: 2 },
   checkpointWrap: { alignItems: "flex-end" },
-  artifactCard: { overflow: "hidden", padding: 0 },
-  artifactHeader: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  artifactHeaderLabel: { fontSize: 12, fontWeight: "600" },
-  artifactVersionBadge: { borderRadius: 5, paddingHorizontal: 6, paddingVertical: 1 },
-  artifactVersionText: { fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
-  artifactMeta: { marginLeft: "auto", fontSize: 11, fontWeight: "500" },
-  artifactBody: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, paddingHorizontal: 12, paddingVertical: 10 },
-  artifactTitle: { flex: 1, fontSize: 14, fontWeight: "600", lineHeight: 19 },
-  artifactOpenBtn: { flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 9, paddingHorizontal: 11, paddingVertical: 7 },
-  artifactOpenLabel: { fontSize: 12.5, fontWeight: "600" },
+  artifactCard: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
+  artifactMeta: { fontSize: 13, lineHeight: 18, fontVariant: ["tabular-nums"] },
+  artifactWords: { flex: 1, gap: 2 },
+  artifactTitle: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
 });

@@ -28,7 +28,7 @@ const base = (overrides: Partial<ToolCall>): ToolCall => ({
   ...overrides,
 });
 
-it("renders TodoWrite as a checklist with progress bar and update count (PRO-227)", () => {
+it("renders TodoWrite as a checklist with its progress and update count (PRO-227)", () => {
   render(
     <ToolCallRow
       todoUpdateCount={4}
@@ -52,10 +52,10 @@ it("renders TodoWrite as a checklist with progress bar and update count (PRO-227
   expect(screen.getByTestId("todo-card")).toBeTruthy();
   expect(screen.getByTestId("todo-progress").textContent).toBe("3 of 5 done");
   expect(screen.getByText("Writing tests")).toBeTruthy();
-  expect(screen.getByTestId("todo-footer").textContent).toContain("Updated 4 times");
+  expect(screen.getByTitle(/Updated 4 times/)).toBeTruthy();
 });
 
-it("expands a Task call to the sub-agent's tool calls and answer with Formatted and Raw views (PRO-227)", async () => {
+it("expands a Task call to the sub-agent's tool calls and answer with a raw view (PRO-227)", async () => {
   const transcript: SidechainTranscript = {
     available: true,
     callId: "task-1",
@@ -95,11 +95,11 @@ it("expands a Task call to the sub-agent's tool calls and answer with Formatted 
   );
 
   expect(screen.getByTestId("subagent-card").textContent).toContain("Audit auth middleware");
-  fireEvent.click(screen.getByRole("button", { name: /Expand subagent/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Expand agent/ }));
 
   await waitFor(() => expect(loader).toHaveBeenCalledWith("sess-1", "tab-1", "task-1", "Inspect src/auth/"));
   await waitFor(() => expect(screen.getAllByTestId("subagent-tool-step")).toHaveLength(3));
-  expect(screen.getByTestId("subagent-more-tools").textContent).toBe("+ 2 more tool calls");
+  expect(screen.getByTestId("subagent-more-tools").textContent).toBe("Show 2 more steps");
   fireEvent.click(screen.getByTestId("subagent-more-tools"));
   expect(screen.getAllByTestId("subagent-tool-step")).toHaveLength(5);
 

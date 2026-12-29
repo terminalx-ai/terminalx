@@ -45,7 +45,7 @@ afterEach(() => { cleanup(); localStorage.clear(); });
 it("finds the session's PR itself and shows its threads inline and in the footer, with no PR panel", async () => {
   const source = fakeSource(`cloud:alone-${++n}|repo`, true);
   render(<ChangesPanel source={source} sessionId="s" events={[]} version={0} active live={false} />);
-  expect((await screen.findByTestId("changes-review-threads")).textContent).toBe("PR #14 review threads1 open · 2 resolved");
+  expect((await screen.findByTestId("changes-review-threads")).textContent).toBe("1 open thread on #142 resolved");
   expect(source.prs).toHaveBeenCalledWith("feature");
   expect(source.reviewThreads).toHaveBeenCalledWith(snapshot.url);
   expect(read).toHaveBeenCalledTimes(1);

@@ -111,12 +111,12 @@ fn scan_dir(dir: &Path, source: &str, out: &mut BTreeMap<String, ClaudeSubagent>
     }
 }
 
-/// Discover sub-agents in `<home>/.claude/agents` and `<project>/.claude/agents`.
+/// Discover sub-agents in `<claude_dir>/agents`, the person's own Claude folder, and `<project>/.claude/agents`.
 /// Project definitions override user definitions with the same name.
-pub fn discover_in(project: Option<&Path>, home: Option<&Path>) -> Vec<ClaudeSubagent> {
+pub fn discover_in(project: Option<&Path>, claude_dir: Option<&Path>) -> Vec<ClaudeSubagent> {
     let mut found = BTreeMap::new();
-    if let Some(home) = home {
-        scan_dir(&home.join(".claude/agents"), "user", &mut found);
+    if let Some(claude_dir) = claude_dir {
+        scan_dir(&claude_dir.join("agents"), "user", &mut found);
     }
     if let Some(project) = project {
         scan_dir(&project.join(".claude/agents"), "project", &mut found);
@@ -125,7 +125,8 @@ pub fn discover_in(project: Option<&Path>, home: Option<&Path>) -> Vec<ClaudeSub
 }
 
 pub fn list(cwd: &Path) -> Vec<ClaudeSubagent> {
-    discover_in(Some(cwd), dirs::home_dir().as_deref())
+    let homes = crate::agent_configs::Homes::current().ok();
+    discover_in(Some(cwd), homes.as_ref().map(|homes| homes.claude_dir.as_path()))
 }
 
 #[cfg(test)]
@@ -160,7 +161,7 @@ mod tests {
         )
         .unwrap();
 
-        let agents = discover_in(Some(project.path()), Some(home.path()));
+        let agents = discover_in(Some(project.path()), Some(&home.path().join(".claude")));
         let names: Vec<_> = agents.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, vec!["code-reviewer", "docs", "tester"]);
 
@@ -175,5 +176,18 @@ mod tests {
         let tester = agents.iter().find(|a| a.name == "tester").unwrap();
         assert_eq!(tester.source, "project");
         assert_eq!(tester.description, "Runs targeted tests");
+    }
+
+    #[test]
+    fn a_claude_folder_that_is_set_holds_the_persons_own_subagents() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, claude) = (dir.path().join("home"), dir.path().join("claude-work"));
+        for (folder, name) in [(home.join(".claude/agents"), "standard"), (claude.join("agents"), "chosen")] {
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(format!("{name}.md")), "---\ndescription: Helps\n---\nHelp.\n").unwrap();
+        }
+        let homes = crate::agent_configs::Homes::at(home, Some(claude), None, dir.path().join("backups"));
+        let found = discover_in(None, Some(&homes.claude_dir));
+        assert_eq!(found.iter().map(|agent| agent.name.as_str()).collect::<Vec<_>>(), ["chosen"]);
     }
 }

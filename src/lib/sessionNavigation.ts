@@ -156,12 +156,16 @@ export function stepAttentionSession() {
     ...getCloudDashboard().filter((session) => visibleIds.has(session.orgId)),
     ...getMachineDashboard(),
   ], getSessionPipelines()), store.selectedSessionId);
-  if (!next) return;
+  if (next) openAttentionSession(next);
+}
+
+/** Opens a session that waits, wherever it runs, on the tab that asks. */
+export function openAttentionSession(next: DashboardSession) {
   if (isCloudDashboardSession(next)) openCloudSession(next.key, attentionTab(next)?.tabId);
   else if (isMachineDashboardSession(next)) openMachineSession(next.key);
   else {
     selectSession(next.id);
-    const session = store.sessions.find((entry) => entry.id === next.id);
+    const session = getSessionStore().sessions.find((entry) => entry.id === next.id);
     const tab = session?.tabs.find((entry) => entry.status === "waiting");
     if (tab) setSelectedAgent(next.id, tab.id);
   }

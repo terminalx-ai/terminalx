@@ -1,30 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { open as openDirectoryDialog } from "@tauri-apps/plugin-dialog";
-import {
-  AlertTriangle,
-  ArrowLeftRight,
-  CheckCircle2,
-  Cloud,
-  Flame,
-  FolderOpen,
-  GitBranch,
-  Monitor,
-  Server,
-  Settings,
-  ShieldAlert,
-  SquareTerminal,
-  X,
-} from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { Check, CheckCircle2, Cloud, FolderOpen, Monitor, Server, SquareTerminal, X } from "@/icons";
 import { OpenSshHostDialog } from "@/components/machines/OpenSshHostDialog";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/controls";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Facts, Notice, Section, StateWord } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { cn } from "@/lib/cn";
@@ -157,12 +138,6 @@ function sourceOriginLabel(source: TransferDialogSource): string {
     case "cloud":
       return source.workspaceName;
   }
-}
-
-function SourceOriginIcon({ kind }: { kind: TransferDialogSource["kind"] }) {
-  if (kind === "local") return <Monitor className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />;
-  if (kind === "cloud") return <Cloud className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />;
-  return <Server className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />;
 }
 
 function TargetIcon({ kind }: { kind: TransferTarget["kind"] }) {
@@ -422,7 +397,7 @@ export function TransferProjectDialog({
     setForceAcknowledged(false);
     setViewState({
       phase: "cancelled",
-      message: "Transfer aborted safely. Target host files remain untouched.",
+      message: "Transfer cancelled. The work there was not touched.",
     });
   };
 
@@ -451,341 +426,95 @@ export function TransferProjectDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && handleClose()}>
-      <DialogContent
-        width={inConflict ? "max-w-[640px]" : "max-w-[540px]"}
-        showClose={false}
-        className="gap-0 overflow-hidden rounded-2xl p-0"
-        data-testid="transfer-project-dialog"
-      >
-        <header className="flex items-start gap-3 border-b border-hairline px-5 py-4">
-          <div
-            className={cn(
-              "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border",
-              inConflict
-                ? "border-warning/35 bg-warning/15 text-warning"
-                : "border-hairline bg-raised text-muted-foreground",
-            )}
-          >
-            {inConflict ? (
-              <ShieldAlert className="size-4" aria-hidden />
+      <DialogContent width="max-w-[520px]" className="p-0" data-testid="transfer-project-dialog">
+        <header className="px-6 pt-6">
+          <DialogTitle className="pr-7 text-base font-semibold tracking-tight text-foreground">
+            {viewState.phase === "conflict" ? `Work on ${viewState.target.name} would be overwritten` : "Transfer to another machine"}
+          </DialogTitle>
+          <DialogDescription className="mt-1 text-sm text-muted-foreground" data-testid="transfer-source-pill">
+            {viewState.phase === "conflict" ? (
+              `${source.projectName} has changes there that are not committed and did not come from here. Nothing was changed.`
             ) : (
-              <ArrowLeftRight className="size-4" aria-hidden />
+              <>
+                <span className="text-foreground">{source.projectName}</span> from {sourceOriginLabel(source)}
+                {source.branch && <>, on <span className="font-mono text-xs" title={source.branch} data-testid="transfer-source-branch">{source.branch}</span></>}
+              </>
             )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <DialogTitle className="text-sm font-semibold tracking-tight text-foreground">
-                {inConflict ? "Working Tree Fingerprint Mismatch" : "Transfer to another machine"}
-              </DialogTitle>
-              {inConflict && (
-                <span className="rounded-full bg-warning/15 px-2 py-0.5 text-3xs font-medium text-warning">
-                  Anti-Clobber Guard
-                </span>
-              )}
-            </div>
-            <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              {inConflict
-                ? `Transferring ${source.projectName} paused. Target host has uncommitted edits that do not match the expected working-tree SHA-256 fingerprint.`
-                : "Moves your project with unpushed commits and uncommitted changes. Secrets and ignored files stay behind."}
-            </DialogDescription>
-          </div>
-          <DialogClose asChild>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Close"
-              className="shrink-0 text-faint hover:text-foreground"
-            >
-              <X />
-            </Button>
-          </DialogClose>
+          </DialogDescription>
         </header>
 
         {viewState.phase === "conflict" ? (
-          <div className="grid gap-4 px-5 py-4" data-testid="transfer-conflict-guard">
+          <div className="flex flex-col gap-4 px-6 py-5" data-testid="transfer-conflict-guard">
             {viewState.staleRetry && (
-              <div
-                role="alert"
-                data-testid="transfer-conflict-stale-notice"
-                className="flex items-start gap-2.5 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs text-foreground"
-              >
-                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-                <div className="min-w-0 flex-1 leading-relaxed">
-                  Target host changed after your last review. Force overwrite was refused with a stale fingerprint — inspect the refreshed fingerprint and dirty files below before confirming again.
-                </div>
+              <div data-testid="transfer-conflict-stale-notice">
+                <Notice tone="attention" title={`${viewState.target.name} changed after you looked`}>So nothing was overwritten. This is how it is now.</Notice>
               </div>
             )}
-            {/* Side-by-side SHA-256 working-tree fingerprint comparison */}
-            <div className="grid grid-cols-1 items-center gap-3 sm:grid-cols-[1fr_auto_1fr]">
-              <div className="space-y-2 rounded-xl border border-card-edge bg-shell p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Source Snapshot
-                  </span>
-                  <span className="rounded-full bg-add/15 px-2 py-0.5 text-3xs font-medium text-add">
-                    Expected
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  <SourceOriginIcon kind={source.kind} />
-                  <span className="truncate">{sourceOriginLabel(source)}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-card px-2.5 py-1.5 font-mono text-2xs">
-                  <span className="text-3xs text-faint">SHA-256</span>
-                  <span
-                    className="font-medium text-foreground"
-                    title={viewState.conflict.expectedFingerprint ?? undefined}
-                    data-testid="conflict-source-fingerprint"
-                  >
-                    {formatShortFingerprint(viewState.conflict.expectedFingerprint)}
-                  </span>
-                </div>
-                <div className="truncate font-mono text-3xs text-faint">
-                  {source.projectName}
-                  {source.branch ? ` · ${source.branch}` : ""}
-                </div>
-              </div>
-
-              <div className="flex justify-center">
-                <div
-                  aria-label="Fingerprints do not match"
-                  className="flex size-7 items-center justify-center rounded-full border border-destructive/35 bg-destructive/15 font-mono text-xs font-semibold text-destructive"
-                >
-                  ≠
-                </div>
-              </div>
-
-              <div className="space-y-2 rounded-xl border border-warning/40 bg-shell p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-3xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Target Host
-                  </span>
-                  <span className="rounded-full bg-warning/15 px-2 py-0.5 text-3xs font-medium text-warning">
-                    {viewState.conflict.conflictingPaths.length}{" "}
-                    {viewState.conflict.conflictingPaths.length === 1 ? "dirty file" : "dirty files"}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  <TargetIcon kind={viewState.target.kind} />
-                  <span className="truncate">{viewState.target.name}</span>
-                </div>
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-hairline bg-card px-2.5 py-1.5 font-mono text-2xs">
-                  <span className="text-3xs text-faint">SHA-256</span>
-                  <span
-                    className="font-medium text-warning"
-                    title={viewState.conflict.actualFingerprint}
-                    data-testid="conflict-target-fingerprint"
-                  >
-                    {formatShortFingerprint(viewState.conflict.actualFingerprint)}
-                  </span>
-                </div>
-                <div
-                  className="truncate font-mono text-3xs text-faint"
-                  title={viewState.conflict.targetPath}
-                >
-                  {shortHomePath(viewState.conflict.targetPath)}
-                </div>
-              </div>
-            </div>
-
-            {/* Conflicting dirty paths list */}
-            <div
-              className="overflow-hidden rounded-xl border border-hairline bg-shell"
-              data-testid="conflict-dirty-paths"
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-hairline px-3.5 py-2 text-2xs">
-                <span className="font-medium text-foreground">
-                  Conflicting files on target host ({viewState.conflict.conflictingPaths.length})
-                </span>
-                <span className="text-3xs text-faint">Protected from silent overwrite</span>
-              </div>
+            <div data-testid="conflict-dirty-paths">
               {viewState.conflict.conflictingPaths.length > 0 ? (
-                <ul className="max-h-36 divide-y divide-hairline overflow-y-auto font-mono text-2xs scrollbar-thin">
-                  {viewState.conflict.conflictingPaths.map((dirtyPath) => (
-                    <li
-                      key={dirtyPath}
-                      className="flex items-center justify-between gap-2 px-3.5 py-1.5"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="w-3.5 shrink-0 text-center font-semibold text-warning">
-                          M
-                        </span>
-                        <span className="truncate text-foreground" title={dirtyPath}>
-                          {dirtyPath}
-                        </span>
-                      </div>
-                      <span className="shrink-0 text-3xs text-faint">uncommitted</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="px-3.5 py-2.5 text-xs text-muted-foreground">
-                  {viewState.conflict.reason}
-                </div>
-              )}
+                <>
+                  <h3 className="text-sm font-medium">
+                    Changed there <span className="ms-1 text-xs font-normal text-faint tabular-nums">{viewState.conflict.conflictingPaths.length}</span>
+                  </h3>
+                  <ul className="mt-1.5 flex max-h-40 flex-col gap-1 overflow-y-auto font-mono text-xs text-muted-foreground scrollbar-thin">
+                    {viewState.conflict.conflictingPaths.map((dirtyPath) => <li key={dirtyPath} className="truncate" title={dirtyPath}>{dirtyPath}</li>)}
+                  </ul>
+                </>
+              ) : <p className="text-sm text-muted-foreground">{viewState.conflict.reason}</p>}
             </div>
-
-            {/* Transcripts & Checkpoints checkbox */}
-            <label
-              className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-hairline bg-raised px-3.5 py-2.5 text-xs select-none"
-              data-testid="transfer-include-session-artifacts"
-            >
-              <input
-                type="checkbox"
-                checked={includeSessionArtifacts}
-                onChange={(event) => setIncludeSessionArtifacts(event.target.checked)}
-                className="mt-0.5 size-3.5 rounded-sm accent-primary"
-              />
-              <span className="min-w-0">
-                <span className="font-medium text-foreground">
-                  Include Claude/Codex transcripts &amp; checkpoints
-                </span>
-                <span className="mt-0.5 block text-2xs text-muted-foreground">
-                  Bundles session transcripts and restore checkpoints with automatic secret scrubbing.
-                </span>
-              </span>
-            </label>
-
-            {/* Explicit Force Overwrite Safety Confirmation Drawer */}
+            <Section fold title="Details" note={shortHomePath(viewState.conflict.targetPath)}>
+              <Facts facts={[
+                { label: "Folder there", value: <span className="font-mono text-xs">{shortHomePath(viewState.conflict.targetPath)}</span> },
+                { label: "Expected files", value: <span className="font-mono text-xs" title={viewState.conflict.expectedFingerprint ?? undefined} data-testid="conflict-source-fingerprint">{formatShortFingerprint(viewState.conflict.expectedFingerprint)}</span> },
+                { label: "Files there now", value: <span className="font-mono text-xs" title={viewState.conflict.actualFingerprint} data-testid="conflict-target-fingerprint">{formatShortFingerprint(viewState.conflict.actualFingerprint)}</span> },
+              ]} />
+            </Section>
             {forceDrawerOpen && (
-              <div
-                className="space-y-2.5 rounded-xl border border-destructive/40 bg-destructive/10 p-3.5"
-                data-testid="transfer-force-confirm-box"
-              >
-                <div className="flex items-center gap-2 text-xs font-semibold text-destructive">
-                  <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
-                  Explicit Overwrite Confirmation Required
-                </div>
-                <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground select-none">
+              <div data-testid="transfer-force-confirm-box" className="tx-unfold">
+                <label className="flex cursor-pointer items-start gap-2.5 text-sm text-foreground select-none">
                   <input
                     type="checkbox"
                     checked={forceAcknowledged}
                     onChange={(event) => setForceAcknowledged(event.target.checked)}
                     data-testid="transfer-force-ack"
-                    className="mt-0.5 size-3.5 rounded-sm accent-destructive"
+                    className="mt-1 size-3.5 rounded-sm accent-destructive"
                   />
                   <span>
-                    I understand that{" "}
-                    {viewState.conflict.conflictingPaths.length > 0
-                      ? `${viewState.conflict.conflictingPaths.length} dirty ${viewState.conflict.conflictingPaths.length === 1 ? "file" : "files"}`
-                      : "uncommitted edits"}{" "}
-                    on {viewState.target.name} (
-                    <code className="font-mono text-2xs">
-                      {formatShortFingerprint(viewState.conflict.actualFingerprint)}
-                    </code>
-                    ) will be permanently replaced.
+                    Replace {dirtyCount(viewState.conflict)} on {viewState.target.name} with the files from here. This can’t be undone.
                   </span>
                 </label>
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => {
-                      setForceDrawerOpen(false);
-                      setForceAcknowledged(false);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="danger"
-                    disabled={!forceAcknowledged}
-                    data-testid="transfer-confirm-force"
-                    onClick={() =>
-                      void runTransfer({
-                        target: viewState.target,
-                        forceOverwrite: true,
-                        expectedTargetFingerprint: viewState.conflict.actualFingerprint,
-                      })
-                    }
-                  >
-                    Confirm Force Overwrite
-                  </Button>
-                </div>
               </div>
             )}
           </div>
         ) : (
-        <div className="grid gap-4 px-5 py-4">
-          {/* Source pill */}
-          <div className="flex flex-wrap items-center gap-2" data-testid="transfer-source-pill">
-            <span className="text-xs text-faint">From</span>
-            <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-hairline bg-raised px-2.5 py-1 text-xs text-foreground">
-              <SourceOriginIcon kind={source.kind} />
-              <span className="truncate font-medium">{sourceOriginLabel(source)}</span>
-              <span aria-hidden className="text-faint">·</span>
-              <span className="truncate font-mono text-xs text-muted-foreground">{source.projectName}</span>
-            </span>
-            {source.branch && (
-              <span
-                className="inline-flex max-w-[14rem] items-center gap-1 rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs text-muted-foreground"
-                title={source.branch}
-                data-testid="transfer-source-branch"
-              >
-                <GitBranch className="size-3 shrink-0 text-faint" aria-hidden />
-                <span className="truncate">{source.branch}</span>
-              </span>
-            )}
-          </div>
-
-          {/* Destination list */}
-          <div className="grid gap-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-foreground">Destination</span>
-              {targets.length > 0 && (
-                <span className="text-2xs text-faint">
-                  {targets.filter((target) => target.available).length} ready
-                </span>
-              )}
-            </div>
-
-            {targets.length === 0 ? (
-              <div
-                className="grid gap-3 rounded-xl border border-hairline bg-well/60 px-4 py-4 text-center"
-                data-testid="transfer-empty-state"
-              >
-                <div className="grid gap-1">
-                  <p className="text-xs font-medium text-foreground">No other machines connected</p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    Connect an SSH host or pair another computer in Settings to transfer projects across machines.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setSshDialogOpen(true)}
-                  >
-                    <SquareTerminal /> Connect SSH host…
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      openSettingRow("machines.yours");
-                      handleClose();
-                    }}
-                  >
-                    <Settings /> Machine settings
-                  </Button>
-                </div>
+        <div className="flex flex-col gap-6 px-6 py-5">
+          {targets.length === 0 ? (
+            <div data-testid="transfer-empty-state">
+              <p className="text-sm font-medium">There is no other machine yet</p>
+              <p className="mt-1 text-sm text-muted-foreground">Connect one over SSH, or pair a computer that runs TerminalX.</p>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <Button variant="accent" onClick={() => setSshDialogOpen(true)}><SquareTerminal /> Connect SSH host…</Button>
+                <Button
+                  variant="ghost"
+                  onClick={() => {
+                    openSettingRow("machines.yours");
+                    handleClose();
+                  }}
+                >
+                  Machine settings
+                </Button>
               </div>
-            ) : (
-              <div
-                role="radiogroup"
-                aria-label="Destination machine"
-                data-testid="transfer-target-list"
-                className="grid max-h-[280px] gap-1.5 overflow-y-auto pr-1 scrollbar-thin"
-              >
+            </div>
+          ) : (
+            <section aria-labelledby="transfer-where">
+              <h3 id="transfer-where" className="mb-1 text-sm font-medium">Where to</h3>
+              <div role="radiogroup" aria-label="Destination machine" data-testid="transfer-target-list" className="-mx-3 flex max-h-[280px] flex-col overflow-y-auto scrollbar-thin">
                 {targets.map((target) => {
                   const selected = target.id === selectedTargetId && target.available;
                   const disabled = !target.available || running || succeeded;
-                  const hasExisting = Boolean(target.existingProject);
+                  const line = !target.available
+                    ? target.reason
+                    : [target.routeLabel, target.existingProject ? "has this repository" : null].filter(Boolean).join(" · ");
                   return (
                     <button
                       key={target.id}
@@ -805,134 +534,33 @@ export function TransferProjectDialog({
                         }
                       }}
                       className={cn(
-                        "flex w-full items-start gap-3 rounded-xl border px-3 py-2.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-                        selected
-                          ? "border-ring bg-selected/60"
-                          : "border-hairline bg-well/40 hover:bg-surface-hover",
-                        !target.available && "cursor-not-allowed opacity-55 hover:bg-well/40",
-                        (running || succeeded) && target.available && "cursor-default",
+                        "flex w-full shrink-0 items-center gap-3 rounded-lg px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45",
+                        selected ? "bg-(--control)" : target.available && "hover:bg-(--control)",
+                        !target.available && "cursor-not-allowed opacity-60",
                       )}
                     >
-                      <span
-                        aria-hidden
-                        className={cn(
-                          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors",
-                          selected ? "border-foreground bg-foreground" : "border-hairline-strong bg-transparent",
-                        )}
-                      >
-                        {selected && <span className="size-1.5 rounded-full bg-background" />}
+                      <TargetIcon kind={target.kind} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-foreground">{target.name}</span>
+                        {line && <span className="block truncate text-xs text-muted-foreground" title={line}>{line}</span>}
                       </span>
-                      <div className="mt-0.5 shrink-0">
-                        <TargetIcon kind={target.kind} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-xs font-medium text-foreground">
-                            {target.name}
-                          </span>
-                          {target.routeLabel && (
-                            <span className="shrink-0 rounded-md border border-hairline bg-raised px-1.5 py-0.5 text-2xs text-muted-foreground">
-                              {target.routeLabel}
-                            </span>
-                          )}
-                          {target.available && hasExisting && (
-                            <span className="shrink-0 rounded-md border border-add/30 bg-add/10 px-1.5 py-0.5 text-2xs text-add">
-                              Matching repo
-                            </span>
-                          )}
-                        </div>
-                        {!target.available && target.reason ? (
-                          <p className="mt-0.5 truncate text-xs text-muted-foreground" title={target.reason}>
-                            {target.reason}
-                          </p>
-                        ) : target.existingProject?.path ? (
-                          <p
-                            className="mt-0.5 truncate font-mono text-2xs text-faint"
-                            title={target.existingProject.path}
-                          >
-                            {shortHomePath(target.existingProject.path)}
-                          </p>
-                        ) : null}
-                      </div>
+                      {selected && <Check className="size-4 shrink-0" aria-hidden />}
                     </button>
                   );
                 })}
               </div>
-            )}
-          </div>
-
-          {/* Destination & handoff options */}
-          {selectedTarget?.available && (
-            <div className="grid gap-3 rounded-xl border border-hairline bg-well/40 px-3.5 py-3">
-              {selectedTarget.kind === "local" ? (
-                <div className="grid gap-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-foreground">Destination folder</div>
-                      <div
-                        className="mt-0.5 truncate font-mono text-xs text-muted-foreground"
-                        title={localPreviewPath}
-                        data-testid="transfer-local-folder"
-                      >
-                        {localPreviewPath}
-                      </div>
+              {selectedTarget?.available && (
+                <div className="mt-3 flex flex-col gap-2">
+                  {selectedTarget.kind === "local" ? (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="min-w-0 text-xs text-muted-foreground">
+                        In <span className="font-mono text-foreground" title={localPreviewPath} data-testid="transfer-local-folder">{localPreviewPath}</span>
+                      </span>
+                      <Button variant="ghost" size="sm" disabled={running || succeeded} onClick={() => void chooseLocalFolder()}><FolderOpen /> Change…</Button>
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={running || succeeded}
-                      onClick={() => void chooseLocalFolder()}
-                    >
-                      <FolderOpen /> Change…
-                    </Button>
-                  </div>
-                  {selectedTarget.existingProject?.path && !localParentCustom && (
-                    <label className="flex cursor-pointer items-start gap-2 text-xs text-muted-foreground">
-                      <input
-                        type="checkbox"
-                        checked={createWorktree}
-                        disabled={running || succeeded}
-                        onChange={(event) => setCreateWorktree(event.target.checked)}
-                        className="mt-0.5 size-3.5 rounded-sm accent-foreground"
-                      />
-                      <span>
-                        <span className="font-medium text-foreground">Create new worktree</span>
-                        <span className="block text-2xs text-faint">
-                          Adds an isolated branch worktree inside your existing local repository.
-                        </span>
-                      </span>
-                    </label>
-                  )}
-                  {folderPickerError && (
-                    <p role="alert" className="text-xs text-destructive">
-                      {folderPickerError}
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <div className="grid gap-2">
-                  {hasMatchingExistingProject ? (
-                    <label className="flex cursor-pointer items-start gap-2 text-xs text-muted-foreground">
-                      <input
-                        type="checkbox"
-                        checked={createWorktree}
-                        disabled={running || succeeded}
-                        onChange={(event) => setCreateWorktree(event.target.checked)}
-                        className="mt-0.5 size-3.5 rounded-sm accent-foreground"
-                      />
-                      <span>
-                        <span className="font-medium text-foreground">Create new worktree</span>
-                        <span className="block text-2xs text-faint">
-                          Reuses the matching project on {selectedTarget.name} without touching its main checkout.
-                        </span>
-                      </span>
-                    </label>
-                  ) : (
-                    <div className="grid gap-1">
-                      <label htmlFor="transfer-remote-folder" className="text-xs font-medium text-foreground">
-                        Destination folder
-                      </label>
+                  ) : !hasMatchingExistingProject && (
+                    <div>
+                      <label htmlFor="transfer-remote-folder" className="mb-1.5 block text-xs text-muted-foreground">Destination folder</label>
                       <input
                         id="transfer-remote-folder"
                         type="text"
@@ -942,141 +570,74 @@ export function TransferProjectDialog({
                         autoComplete="off"
                         placeholder={DEFAULT_REMOTE_PARENT}
                         onChange={(event) => setRemoteParent(event.target.value)}
-                        className="h-8 w-full min-w-0 rounded-lg border border-hairline bg-background px-2.5 font-mono text-xs text-foreground placeholder:text-faint outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
+                        className="tx-field h-8 w-full min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-xs outline-none placeholder:text-faint disabled:opacity-60"
                       />
                     </div>
                   )}
+                  {(selectedTarget.kind === "local" ? selectedTarget.existingProject?.path && !localParentCustom : hasMatchingExistingProject) && (
+                    <Choice checked={createWorktree} disabled={running || succeeded} onChange={setCreateWorktree} title="Create new worktree"
+                      note={`Beside the repository that is there already. Its own checkout is not touched.`} />
+                  )}
+                  {folderPickerError && <p role="alert" className="text-xs text-destructive">{folderPickerError}</p>}
                 </div>
               )}
+            </section>
+          )}
 
-              <div className="border-t border-hairline pt-2.5">
-                <label
-                  className="flex cursor-pointer items-start gap-2 text-xs"
-                  data-testid="transfer-include-session-artifacts"
-                >
-                  <input
-                    type="checkbox"
-                    checked={includeSessionArtifacts}
-                    disabled={running || succeeded}
-                    onChange={(event) => setIncludeSessionArtifacts(event.target.checked)}
-                    className="mt-0.5 size-3.5 rounded-sm accent-primary"
-                  />
-                  <span className="min-w-0">
-                    <span className="font-medium text-foreground">
-                      Include Claude/Codex transcripts &amp; checkpoints
-                    </span>
-                    <span className="mt-0.5 block text-2xs leading-relaxed text-muted-foreground">
-                      Bundles session transcripts and restore checkpoints with automatic secret scrubbing.
-                    </span>
-                  </span>
-                </label>
-              </div>
-
+          {selectedTarget?.available && viewState.phase !== "running" && !succeeded && (
+            <section aria-labelledby="transfer-what" className="flex flex-col gap-3">
+              <h3 id="transfer-what" className="text-sm font-medium">What goes along</h3>
+              <p className="flex items-start gap-2.5 text-sm">
+                <Check className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
+                <span>All commits and uncommitted changes<span className="block text-xs text-muted-foreground">Also the ones that were never pushed.</span></span>
+              </p>
               {source.sessionId && (
-                <div className="border-t border-hairline pt-2.5">
-                  <label
-                    className="flex cursor-pointer items-start gap-2 text-xs"
-                    data-testid="transfer-carry-conversation"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={carryConversation}
-                      disabled={running || succeeded}
-                      onChange={(event) => setCarryConversation(event.target.checked)}
-                      className="mt-0.5 size-3.5 rounded-sm accent-foreground"
-                    />
-                    <span className="min-w-0">
-                      <span className="font-medium text-foreground">Carry conversation context</span>
-                      <span className="mt-0.5 block text-2xs leading-relaxed text-muted-foreground">
-                        Seeds the transferred session with recent conversation turns so the agent can pick up where it left off.
-                      </span>
-                    </span>
-                  </label>
+                <div data-testid="transfer-carry-conversation">
+                  <Choice checked={carryConversation} onChange={setCarryConversation} title="This conversation" note="Its last turns, so the agent there goes on from here." />
                 </div>
               )}
-            </div>
+              <div data-testid="transfer-include-session-artifacts">
+                <Choice checked={includeSessionArtifacts} onChange={setIncludeSessionArtifacts} title="Agent transcripts and restore points" note="Claude’s and Codex’s, with secrets taken out." />
+              </div>
+              <p className="flex items-start gap-2.5 text-sm text-muted-foreground">
+                <X className="mt-0.5 size-4 shrink-0 text-faint" aria-hidden />
+                <span>Secrets and files Git ignores stay behind<span className="block text-xs">The project here is kept as it is.</span></span>
+              </p>
+            </section>
           )}
 
-          {/* Live progress */}
           {viewState.phase === "running" && (
-            <div
-              className="grid gap-2 rounded-xl border border-hairline bg-raised px-3.5 py-3"
-              data-testid="transfer-progress"
-              role="status"
-              aria-live="polite"
-            >
-              <div className="flex items-center gap-2 text-xs text-foreground">
-                <ProcessingMark decorative className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">{progressStatusLine(viewState.progress)}</span>
+            <div data-testid="transfer-progress" role="status" aria-live="polite">
+              <div className="flex items-center justify-between gap-3">
+                <StateWord tone="working" live className="text-sm">{progressStatusLine(viewState.progress)}</StateWord>
                 {typeof viewState.progress.percent === "number" && (
-                  <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
-                    {Math.min(100, Math.max(0, Math.round(viewState.progress.percent)))}%
-                  </span>
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{Math.min(100, Math.max(0, Math.round(viewState.progress.percent)))}%</span>
                 )}
               </div>
-              <div
-                className="h-1.5 overflow-hidden rounded-full bg-well"
-                role="progressbar"
-                aria-label="Transfer progress"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={progressPercent(viewState.progress)}
-              >
-                <div
-                  className="h-full rounded-full bg-foreground/80 transition-[width] duration-200 ease-out"
-                  style={{ width: `${progressPercent(viewState.progress)}%` }}
-                />
+              <div className="mt-2 h-1 overflow-hidden rounded-full bg-(--control)" role="progressbar" aria-label="Transfer progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progressPercent(viewState.progress)}>
+                <div className="h-full rounded-full bg-info transition-[width] duration-200 ease-out" style={{ width: `${progressPercent(viewState.progress)}%` }} />
               </div>
             </div>
           )}
 
-          {/* Cancelled notice */}
           {viewState.phase === "cancelled" && (
-            <div
-              className="rounded-xl border border-hairline bg-well/60 px-3.5 py-2.5 text-xs text-muted-foreground"
-              role="status"
-              data-testid="transfer-cancelled"
-            >
-              {viewState.message ?? "Transfer cancelled. No changes were applied on the destination."}
-            </div>
+            <div data-testid="transfer-cancelled"><Notice>{viewState.message ?? "Transfer cancelled. Nothing was changed on the destination."}</Notice></div>
           )}
 
-          {/* Error alert */}
           {viewState.phase === "error" && (
-            <div
-              role="alert"
-              data-testid="transfer-error"
-              className="flex items-start gap-2.5 rounded-xl border border-destructive/35 bg-destructive/10 px-3.5 py-3 text-xs text-destructive"
-            >
-              <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
-              <div className="min-w-0 flex-1 break-words leading-relaxed">{viewState.message}</div>
-            </div>
+            <div data-testid="transfer-error"><Notice tone="failed" title="The transfer stopped"><span className="break-words">{viewState.message}</span></Notice></div>
           )}
 
-          {/* Success confirmation */}
           {viewState.phase === "success" && (
-            <div
-              role="status"
-              data-testid="transfer-success"
-              className="flex items-start gap-2.5 rounded-xl border border-add/35 bg-add/10 px-3.5 py-3 text-xs text-foreground"
-            >
-              <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-add" aria-hidden />
+            <div role="status" data-testid="transfer-success" className="flex items-start gap-2.5">
+              <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-success" aria-hidden />
               <div className="min-w-0 flex-1">
-                <div className="font-medium">
-                  Transferred {viewState.outcome.projectName} to {viewState.targetName}
-                </div>
-                <div className="mt-0.5 break-all font-mono text-2xs text-muted-foreground" title={viewState.outcome.worktreePath}>
-                  {shortHomePath(viewState.outcome.worktreePath)}
-                </div>
-                {viewState.outcome.conversationCarried && (
-                  <div className="mt-0.5 text-2xs text-muted-foreground">
-                    Conversation context carried into the new session.
-                  </div>
-                )}
+                <div className="text-sm font-medium">Transferred {viewState.outcome.projectName} to {viewState.targetName}</div>
+                <div className="mt-0.5 break-all font-mono text-xs text-muted-foreground" title={viewState.outcome.worktreePath}>{shortHomePath(viewState.outcome.worktreePath)}</div>
+                {viewState.outcome.conversationCarried && <div className="mt-0.5 text-xs text-muted-foreground">Its session goes on from this conversation.</div>}
                 {viewState.outcome.sessionArtifacts && viewState.outcome.sessionArtifacts.entries.length > 0 && (
-                  <div className="mt-0.5 text-2xs text-muted-foreground">
-                    Bundled {viewState.outcome.sessionArtifacts.entries.length} transcript &amp; checkpoint{" "}
-                    {viewState.outcome.sessionArtifacts.entries.length === 1 ? "artifact" : "artifacts"}.
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    With {viewState.outcome.sessionArtifacts.entries.length} {viewState.outcome.sessionArtifacts.entries.length === 1 ? "transcript or restore point" : "transcripts and restore points"}.
                   </div>
                 )}
               </div>
@@ -1085,61 +646,63 @@ export function TransferProjectDialog({
         </div>
         )}
 
-        <footer className="flex items-center justify-between gap-2 border-t border-hairline px-5 py-3">
+        <footer className="flex flex-wrap items-center justify-end gap-2 px-6 pb-5">
           {viewState.phase === "conflict" ? (
-            <>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                data-testid="transfer-force-trigger"
-                onClick={() => {
-                  setForceDrawerOpen((open) => !open);
-                  setForceAcknowledged(false);
-                }}
-              >
-                <Flame className="size-3.5" />
-                Force Overwrite
-              </Button>
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                data-testid="transfer-abort"
-                onClick={handleAbortConflict}
-              >
-                Abort Transfer
-              </Button>
-            </>
+            forceDrawerOpen ? (
+              <>
+                <Button variant="ghost" data-testid="transfer-force-back" onClick={() => { setForceDrawerOpen(false); setForceAcknowledged(false); }}>Back</Button>
+                <Button
+                  variant="danger"
+                  disabled={!forceAcknowledged}
+                  data-testid="transfer-confirm-force"
+                  onClick={() =>
+                    void runTransfer({
+                      target: viewState.target,
+                      forceOverwrite: true,
+                      expectedTargetFingerprint: viewState.conflict.actualFingerprint,
+                    })
+                  }
+                >
+                  Overwrite
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button variant="ghost" data-testid="transfer-force-trigger" onClick={() => { setForceDrawerOpen(true); setForceAcknowledged(false); }}>Overwrite them…</Button>
+                <Button variant="accent" data-testid="transfer-abort" onClick={handleAbortConflict}>Keep them</Button>
+              </>
+            )
+          ) : running ? (
+            <Button variant="secondary" onClick={handleCancelTransfer}>Cancel</Button>
+          ) : succeeded ? (
+            <Button variant="accent" onClick={handleClose}>Done</Button>
           ) : (
-            <div className="ml-auto flex items-center gap-2">
-              {running ? (
-                <Button type="button" variant="outline" size="sm" onClick={handleCancelTransfer}>
-                  Cancel
+            <>
+              <Button variant="ghost" onClick={handleClose}>Cancel</Button>
+              {targets.length > 0 && (
+                <Button variant="accent" disabled={!canStart} onClick={() => void runTransfer()}>
+                  {viewState.phase === "error" ? "Try again" : "Transfer project"}
                 </Button>
-              ) : succeeded ? (
-                <Button type="button" size="sm" onClick={handleClose}>
-                  Done
-                </Button>
-              ) : (
-                <>
-                  <Button type="button" variant="outline" size="sm" onClick={handleClose}>
-                    Cancel
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={!canStart}
-                    onClick={() => void runTransfer()}
-                  >
-                    {viewState.phase === "error" ? "Try again" : "Transfer project"}
-                  </Button>
-                </>
               )}
-            </div>
+            </>
           )}
         </footer>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** "2 files", or what is known when the files are not. */
+function dirtyCount(conflict: AntiClobberConflict): string {
+  const count = conflict.conflictingPaths.length;
+  return count === 0 ? "the uncommitted work" : `${count} changed ${count === 1 ? "file" : "files"}`;
+}
+
+/** Something that goes along unless it is taken off. */
+function Choice({ checked, disabled, onChange, title, note }: { checked: boolean; disabled?: boolean; onChange: (on: boolean) => void; title: string; note: string }) {
+  return (
+    <Checkbox checked={checked} disabled={disabled} onChange={onChange} label={title} className="w-full items-start gap-2.5 text-sm text-foreground [&>span:first-child]:mx-px [&>span:first-child]:mt-[3px]">
+      <span className="min-w-0">{title}<span className="block text-xs text-muted-foreground">{note}</span></span>
+    </Checkbox>
   );
 }

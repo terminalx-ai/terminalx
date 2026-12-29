@@ -14,7 +14,7 @@ export const PLAN_A_RUN_PROMPT =
 
 /** The Orchestrate button's tooltip: what it does, and that the run asks first. */
 export const ORCHESTRATE_TITLE =
-  "Start this session as an orchestration lead: it plans a run that splits the work across worker sessions. The run waits for your Approve before any worker starts.";
+  "Start this session as a main agent: it plans a run that splits the work between other agents. The run waits for your Approve before any agent starts.";
 
 /** Where a start could lead a run: a session of a git project on this computer, not a cloud session, a quick chat or a compact window. */
 export interface LeadPlace {

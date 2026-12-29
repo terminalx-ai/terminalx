@@ -99,7 +99,7 @@ export function PipelineLines({ pipeline, asking }: { pipeline: PipelineSummary;
               event.stopPropagation();
               void openExternalWebUrl(pr.url);
             }}
-            className="relative z-10 ml-auto flex shrink-0 items-center gap-1 rounded-sm text-2xs tabular-nums text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="relative z-10 ml-auto flex shrink-0 items-center gap-1 rounded-sm text-xs tabular-nums text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <PrIcon aria-hidden className={cn("size-3", PR_COLOR[pr.state])} />#{pr.number}
           </button>
@@ -134,7 +134,7 @@ export function IssuePill({ issue }: { issue: { identifier: string; title: strin
         void openExternalWebUrl(issue.url);
       }}
       title={issue.title}
-      className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      className="relative z-10 flex shrink-0 items-center gap-1 rounded-sm text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       <CircleDot className="size-2.5" />
       <span className="font-mono">{issue.identifier}</span>

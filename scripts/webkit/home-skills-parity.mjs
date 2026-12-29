@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 // Home / StartScreen, Customizations (Skills/Plugins/MCP) & Machines WebKit parity regression test:
 // - Home / StartScreen / NewSessionView across all 4 palettes (den, slate, moss, ember), Dark & Light, and narrow (680px):
-//   * Palette-specific --home-glow & 2-layer composer --surface-frame separation
+//   * One flat page: no glow behind the heading, pure black or white in den, and a --surface-frame of its own in the tinted palettes
 //   * 0 native <select> / unstyled native checkboxes, 0 horizontal overflow, 0 hover layout shift
 //   * Project / Agent-Model / + popovers render inside viewport bounds
 // - Customizations (SkillsView + InstallSkillDialog) in Dark & Light at 1280px & 680px:
-//   * Auto-collapsed empty Plugins section, non-empty source badges, 0 hover shift on SkillCards
-//   * Inline detail expansion, '/' search focus + Escape clear + borderless empty filter Reset
-//   * Marketplace | Installed keyboard tab navigation, InstallSkillDialog viewport fit & Escape dismissal
+//   * Where each skill is from is said, 0 hover shift on its row
+//   * A skill's own page, '/' search focus + Escape clear + an empty search that can be cleared
+//   * In use here | Discover by keyboard, InstallSkillDialog viewport fit & Escape dismissal
 // - Machines (MachinesSettings + AddMachineDialog + OpenSshHostDialog) in Dark & Light at 1280px & 680px:
 //   * 0 native selects/checkboxes, 0 horizontal overflow, inline rename form narrow safety, modal focus & Escape
-// - Setup guide (OnboardingChecklist) + BrowserImportDialog in Dark & Light at 1280px & 680px:
-//   * 24px dialog corners, viewport fit, 0 native selects/checkboxes, 0 hover shift on repo pills & cards
+// - Setup guide (SetupGuideDialog, as Settings and the command palette open it) + BrowserImportDialog in Dark & Light at 1280px & 680px:
+//   * 20px dialog corners, viewport fit, 0 native selects/checkboxes, 0 hover shift on the found repositories
 //   * Nested dialog Escape layering: Escape clears Filter sites / cancels inline New profile without dismissing dialog
 // - BrowserSettingsTab + BrowserImportDialog in Dark (1280px) & Light (680px):
-//   * 0 native selects/checkboxes, 0 horizontal overflow, inline Add profile Escape cancel, 24px import dialog fit
+//   * 0 native selects/checkboxes, 0 horizontal overflow, inline Add profile Escape cancel, 20px import dialog fit
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { transformWithEsbuild } from "vite";
@@ -25,6 +25,8 @@ const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { StartScreen } from '/src/components/start/StartScreen.tsx';
+import { SetupGuideDialog } from '/src/components/start/SetupGuide.tsx';
+import { closeQuickSetup, openQuickSetup, useQuickSetupOpen } from '/src/lib/quickSetup.ts';
 import { ProjectStartDialogHost } from '/src/components/start/ProjectStartDialogs.tsx';
 import { SkillsView } from '/src/components/skills/SkillsView.tsx';
 import { MachinesSettings } from '/src/components/machines/MachinesSettings.tsx';
@@ -46,6 +48,12 @@ if (view === 'machines') {
   await Promise.race([refreshPairedMachines().catch(() => {}), new Promise((done) => setTimeout(done, 2000))]);
 }
 
+// The guide as AppShell mounts it. Settings and the command palette open it with this same call.
+window.__OPEN_SETUP_GUIDE__ = openQuickSetup;
+function SetupGuideHost() {
+  return useQuickSetupOpen() ? <SetupGuideDialog open onOpenChange={(next) => { if (!next) closeQuickSetup(); }} onOpenSettings={() => {}} /> : null;
+}
+
 createRoot(document.getElementById('root')).render(
   <TooltipProvider>
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -53,6 +61,7 @@ createRoot(document.getElementById('root')).render(
         <>
           <StartScreen onOpenSettings={() => {}} />
           <ProjectStartDialogHost />
+          <SetupGuideHost />
         </>
       ) : view === 'skills' ? (
         <SkillsView projectPath="/repos/terminalx" initialAgent={null} />
@@ -323,22 +332,32 @@ try {
     const label = `home-${cfg.theme}-${cfg.mode}-${cfg.width}`;
     const { context, page, errors } = await openPage("home", cfg);
     try {
-      await page.waitForSelector('[data-testid="home-radial-glow"]', { timeout: 10000 });
       await page.waitForSelector('[data-composer-box]', { timeout: 10000 });
       await assertCleanControlsAndOverflow(page, label);
 
       const tokens = await page.evaluate(() => {
         const bodyStyle = getComputedStyle(document.body);
-        const glowStyle = getComputedStyle(document.querySelector('[data-testid="home-radial-glow"]'));
+        // As painted, so that two ways to write one colour count as that colour.
+        const context = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
+        const painted = (token) => {
+          context.clearRect(0, 0, 1, 1);
+          context.fillStyle = bodyStyle.getPropertyValue(token).trim();
+          context.fillRect(0, 0, 1, 1);
+          return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).join(",");
+        };
+        const start = document.querySelector('[data-testid="start-screen"]');
         return {
-          glowBg: glowStyle.backgroundImage,
-          surfacePage: bodyStyle.getPropertyValue("--surface-page").trim(),
-          surfaceFrame: bodyStyle.getPropertyValue("--surface-frame").trim(),
+          gradients: [start, ...start.querySelectorAll("*")].filter((el) => !el.closest("[data-composer-box]") && getComputedStyle(el).backgroundImage.includes("radial-gradient")).length,
+          surfacePage: painted("--surface-page"),
+          surfaceFrame: painted("--surface-frame"),
           composerBg: getComputedStyle(document.querySelector('[data-composer-box]')).backgroundColor,
         };
       });
-      assert.ok(tokens.glowBg.includes("radial-gradient"), `${label}: expected radial-gradient on home-radial-glow, got ${tokens.glowBg}`);
-      assert.ok(tokens.surfaceFrame && tokens.surfaceFrame !== tokens.surfacePage, `${label}: expected distinct --surface-frame (${tokens.surfaceFrame}) vs --surface-page (${tokens.surfacePage})`);
+      assert.equal(tokens.gradients, 0, `${label}: expected a flat page, found ${tokens.gradients} radial gradients`);
+      if (cfg.theme === "den") {
+        const pure = cfg.mode === "dark" ? "0,0,0" : "255,255,255";
+        assert.deepEqual([tokens.surfacePage, tokens.surfaceFrame], [pure, pure], `${label}: expected a pure ${cfg.mode === "dark" ? "black" : "white"} page and frame`);
+      } else assert.notEqual(tokens.surfaceFrame, tokens.surfacePage, `${label}: expected distinct --surface-frame vs --surface-page (${tokens.surfacePage})`);
 
       // Verify zero hover layout shift on Recent projects rows & toolbar triggers
       const recentRow = page.locator('[data-testid="recent-projects"] button').first();
@@ -384,38 +403,34 @@ try {
     const label = `skills-${cfg.mode}-${cfg.width}`;
     const { context, page, errors } = await openPage("skills", cfg);
     try {
-      await page.waitForSelector('[data-testid="skill-card"]', { timeout: 10000 });
+      await page.waitForSelector('[data-testid="skill-row"]', { timeout: 10000 });
       await assertCleanControlsAndOverflow(page, label);
 
       // Verify unified max-w-4xl (896px) column width at wide viewports and 0px scrollbar shift on Installed <-> Marketplace
       if (cfg.width >= 1280) {
-        const colBox = await page.getByTestId("customizations-column").boundingBox();
+        const colBox = await page.locator(".max-w-4xl").first().boundingBox();
         assert.ok(colBox && Math.abs(colBox.width - 896) <= 1, `${label}: expected max-w-4xl (896px) column, got ${colBox?.width}`);
       }
       const h1 = page.locator("h1").first();
       const h1Installed = await h1.boundingBox();
-      await page.getByRole("tab", { name: "Marketplace" }).click();
-      await page.waitForSelector('[data-testid="customizations-marketplace"]', { timeout: 5000 });
+      await page.getByRole("radio", { name: "Discover" }).click();
+      await page.waitForSelector('[data-testid="plugins-discover"]', { timeout: 5000 });
       const h1Marketplace = await h1.boundingBox();
       assert.ok(h1Installed && h1Marketplace, `${label}: missing h1 boundingBox`);
       assert.equal(Math.round((h1Marketplace.x - h1Installed.x) * 10) / 10, 0, `${label}: h1.x shifted on Installed -> Marketplace (${h1Installed.x} -> ${h1Marketplace.x})`);
       assert.equal(Math.round((h1Marketplace.y - h1Installed.y) * 10) / 10, 0, `${label}: h1.y shifted on Installed -> Marketplace (${h1Installed.y} -> ${h1Marketplace.y})`);
-      await page.getByRole("tab", { name: "Installed" }).click();
-      await page.waitForSelector('[data-testid="skill-card"]', { timeout: 5000 });
+      await page.getByRole("radio", { name: "In use here" }).click();
+      await page.waitForSelector('[data-testid="skill-row"]', { timeout: 5000 });
 
-      // Empty Plugins section auto-collapses when skills exist
-      const pluginsBtn = page.locator('section[aria-label="Plugins"] button').first();
-      assert.equal(await pluginsBtn.getAttribute("aria-expanded"), "false", `${label}: empty Plugins section should auto-collapse`);
-
-      // Source badges are never blank
-      const badges = await page.locator('[data-testid="skill-source-badge"]').allTextContents();
+      // Where a skill is from is never blank
+      const badges = await page.locator('[data-testid="skill-source"]').allTextContents();
       assert.ok(badges.length >= 2, `${label}: expected source badges`);
       for (const text of badges) {
         assert.ok(text.trim().length > 0, `${label}: found blank skill source badge`);
       }
 
       // Zero hover layout shift on SkillCard
-      const firstCard = page.getByTestId("skill-card").first();
+      const firstCard = page.getByTestId("skill-row").first();
       const cardBefore = await firstCard.boundingBox();
       await firstCard.hover();
       await page.waitForTimeout(80);
@@ -423,32 +438,35 @@ try {
       assert.equal(Math.round(cardAfter.height - cardBefore.height), 0, `${label}: skill card height shifted on hover`);
       assert.equal(Math.round(cardAfter.width - cardBefore.width), 0, `${label}: skill card width shifted on hover`);
 
-      // Inline detail expansion
-      await firstCard.locator("button").first().click();
-      await page.waitForSelector('text="Open in editor"', { timeout: 5000 });
-      await assertCleanControlsAndOverflow(page, `${label}-expanded`);
+      // A skill opens on a page of its own, and Escape comes back
+      await firstCard.locator(".tx-row-target").click();
+      await page.getByRole("button", { name: "Open in editor" }).waitFor({ timeout: 5000 });
+      await assertCleanControlsAndOverflow(page, `${label}-skill`);
+      await page.keyboard.press("Escape");
+      await page.waitForSelector('[data-testid="skill-row"]', { timeout: 5000 });
 
       // '/' focuses search, unmatched query shows borderless empty state (0 dashed boxes), Reset filters recovers
       await page.keyboard.press("/");
-      const search = page.getByLabel("Search customizations");
+      const search = page.getByRole("searchbox", { name: "Search plugins" });
       await assert.ok(await search.evaluate((el) => document.activeElement === el), `${label}: '/' should focus search input`);
       await search.fill("definitely-no-such-skill");
-      await page.waitForSelector('[data-testid="customizations-empty-filter"]', { timeout: 5000 });
+      await page.waitForSelector('[data-testid="plugins-no-match"]', { timeout: 5000 });
       const dashedCount = await page.locator('[data-testid="customizations-view"] .border-dashed').count();
       assert.equal(dashedCount, 0, `${label}: expected 0 dashed empty boxes`);
-      await page.getByRole("button", { name: "Reset filters" }).click();
-      await page.waitForSelector('[data-testid="skill-card"]', { timeout: 5000 });
+      await page.getByRole("button", { name: "Clear search and filters" }).click();
+      await page.waitForSelector('[data-testid="skill-row"]', { timeout: 5000 });
 
-      // Marketplace | Installed keyboard navigation
-      const installedTab = page.getByRole("tab", { name: "Installed" });
-      await installedTab.focus();
-      await page.keyboard.press("ArrowLeft");
-      assert.equal(await page.getByRole("tab", { name: "Marketplace" }).getAttribute("aria-selected"), "true");
+      // The switch works from the keyboard
+      const views = page.getByRole("radiogroup", { name: "What to show" });
+      await views.focus();
       await page.keyboard.press("ArrowRight");
-      assert.equal(await installedTab.getAttribute("aria-selected"), "true");
+      assert.equal(await page.getByRole("radio", { name: "Discover" }).getAttribute("aria-checked"), "true");
+      await page.keyboard.press("ArrowLeft");
+      assert.equal(await page.getByRole("radio", { name: "In use here" }).getAttribute("aria-checked"), "true");
 
       // InstallSkillDialog opens within viewport & dismisses on Escape
-      await page.getByRole("button", { name: "Create" }).click();
+      await page.getByRole("button", { name: "Add your own" }).click();
+      await page.getByRole("menuitem", { name: /A skill from git/ }).click();
       const dialog = page.getByTestId("install-skill-dialog");
       await dialog.waitFor({ state: "visible", timeout: 5000 });
       const dlgBox = await dialog.boundingBox();
@@ -481,8 +499,8 @@ try {
       await assertCleanControlsAndOverflow(page, `${label}-rename`);
       await page.keyboard.press("Escape");
 
-      // Open SSH Host dialog opens within viewport, lists discovered host, dismisses on Escape
-      await page.getByRole("button", { name: "Open SSH Host" }).first().click();
+      // Open SSH host dialog opens within viewport, lists discovered host, dismisses on Escape
+      await page.getByRole("button", { name: "Open SSH host" }).first().click();
       const sshDialog = page.getByTestId("open-ssh-host-dialog");
       await sshDialog.waitFor({ state: "visible", timeout: 5000 });
       const sshBox = await sshDialog.boundingBox();
@@ -515,7 +533,7 @@ try {
     });
   }
 
-  // 4. Setup guide (OnboardingChecklist) + nested BrowserImportDialog in Dark (1280px) & Light (680px)
+  // 4. Setup guide + nested BrowserImportDialog in Dark (1280px) & Light (680px)
   for (const cfg of [
     { mode: "dark", width: 1280 },
     { mode: "light", width: 680 },
@@ -523,13 +541,14 @@ try {
     const label = `onboarding-browser-import-${cfg.mode}-${cfg.width}`;
     const { context, page, errors } = await openPage("home", cfg);
     try {
-      const setupBtn = page.getByTestId("start-setup-guide-btn");
-      await setupBtn.waitFor({ state: "visible", timeout: 10000 });
-      await setupBtn.click();
+      await page.waitForSelector('[data-composer-box]', { timeout: 10000 });
+      await page.evaluate(() => window.__OPEN_SETUP_GUIDE__());
 
-      const setupDialog = page.getByTestId("start-setup-guide-dialog");
+      const setupDialog = page.getByTestId("setup-guide-dialog");
       await setupDialog.waitFor({ state: "visible", timeout: 5000 });
-      await page.waitForSelector('[data-testid="onboarding-found-repos"]', { timeout: 5000 });
+      // There are projects already, so that step is done: going back to it offers the repositories found here.
+      await setupDialog.getByRole("button", { name: "Project", exact: true }).click();
+      await page.waitForSelector('[data-testid="setup-found-projects"]', { timeout: 5000 });
       await waitForSettled(setupDialog);
       await assertCleanControlsAndOverflow(page, `${label}-setup`);
 
@@ -542,23 +561,24 @@ try {
           overflowX: el.scrollWidth - el.clientWidth,
         };
       });
-      assert.equal(setupMetrics.radius, "24px", `${label}: Setup guide dialog expected 24px radius, got ${setupMetrics.radius}`);
+      assert.equal(setupMetrics.radius, "20px", `${label}: Setup guide dialog expected 20px radius, got ${setupMetrics.radius}`);
       assert.ok(setupMetrics.width <= cfg.width, `${label}: Setup guide dialog overflows width (${setupMetrics.width} > ${cfg.width})`);
       assert.ok(setupMetrics.height <= 840, `${label}: Setup guide dialog overflows viewport height (${setupMetrics.height})`);
       assert.ok(setupMetrics.overflowX <= 1, `${label}: Setup guide dialog internal horizontal overflow ${setupMetrics.overflowX}px`);
 
-      // Zero hover shift on detected repo pill inside OnboardingChecklist
-      const repoPill = page.locator('[data-testid="onboarding-found-repos"] button').first();
+      // Zero hover shift on a found repository
+      const repoPill = page.locator('[data-testid="setup-found-projects"] li').first();
       const pillBefore = await repoPill.boundingBox();
       await repoPill.hover();
       await page.waitForTimeout(80);
       const pillAfter = await repoPill.boundingBox();
-      assert.ok(pillBefore && pillAfter, `${label}: missing repo pill boundingBox`);
-      assert.equal(Math.round(pillAfter.height - pillBefore.height), 0, `${label}: repo pill height shifted on hover`);
-      assert.equal(Math.round(pillAfter.width - pillBefore.width), 0, `${label}: repo pill width shifted on hover`);
+      assert.ok(pillBefore && pillAfter, `${label}: missing found repository boundingBox`);
+      assert.equal(Math.round(pillAfter.height - pillBefore.height), 0, `${label}: found repository height shifted on hover`);
+      assert.equal(Math.round(pillAfter.width - pillBefore.width), 0, `${label}: found repository width shifted on hover`);
 
-      // Open nested BrowserImportDialog from OnboardingChecklist
-      await page.getByTestId("onboarding-import-browser").click();
+      // Open nested BrowserImportDialog from what the guide leaves for later
+      await setupDialog.getByRole("button", { name: /^More to set up/ }).click();
+      await page.getByTestId("setup-import-browser").click();
       const importDialog = page.getByTestId("browser-import-dialog");
       await importDialog.waitFor({ state: "visible", timeout: 5000 });
       await page.waitForSelector('[data-testid="import-domain-github.com"]', { timeout: 5000 });
@@ -574,7 +594,7 @@ try {
           overflowX: el.scrollWidth - el.clientWidth,
         };
       });
-      assert.equal(importMetrics.radius, "24px", `${label}: BrowserImportDialog expected 24px radius, got ${importMetrics.radius}`);
+      assert.equal(importMetrics.radius, "20px", `${label}: BrowserImportDialog expected 20px radius, got ${importMetrics.radius}`);
       assert.ok(importMetrics.width <= cfg.width, `${label}: BrowserImportDialog overflows width (${importMetrics.width} > ${cfg.width})`);
       assert.ok(importMetrics.height <= 840, `${label}: BrowserImportDialog overflows viewport height (${importMetrics.height})`);
       assert.ok(importMetrics.overflowX <= 1, `${label}: BrowserImportDialog internal horizontal overflow ${importMetrics.overflowX}px`);
@@ -641,7 +661,7 @@ try {
       await addInput.press("Escape");
       await addInput.waitFor({ state: "hidden", timeout: 5000 });
 
-      // Import logins dialog opens from BrowserSettingsTab with 24px corners and dismisses cleanly on Escape
+      // Import logins dialog opens from BrowserSettingsTab with 20px corners and dismisses cleanly on Escape
       await page.getByTestId("settings-browser-import-btn").click();
       const importDialog = page.getByTestId("browser-import-dialog");
       await importDialog.waitFor({ state: "visible", timeout: 5000 });
@@ -657,7 +677,7 @@ try {
           overflowX: el.scrollWidth - el.clientWidth,
         };
       });
-      assert.equal(dialogMetrics.radius, "24px", `${label}: expected 24px dialog radius, got ${dialogMetrics.radius}`);
+      assert.equal(dialogMetrics.radius, "20px", `${label}: expected 20px dialog radius, got ${dialogMetrics.radius}`);
       assert.ok(dialogMetrics.width <= cfg.width, `${label}: import dialog overflows width`);
       assert.ok(dialogMetrics.height <= 840, `${label}: import dialog overflows height`);
       assert.ok(dialogMetrics.overflowX <= 1, `${label}: import dialog internal horizontal overflow ${dialogMetrics.overflowX}px`);

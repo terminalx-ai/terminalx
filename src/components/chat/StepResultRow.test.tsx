@@ -34,8 +34,7 @@ describe("StepResultRow", () => {
     expect(details.textContent).toContain("ACTION_FAILED");
     expect(screen.getByTestId("step-result-file").textContent).toBe("step_4.json");
     const raw = screen.getByTestId("step-result-raw");
-    expect(raw.tagName).toBe("DETAILS");
-    expect((raw as HTMLDetailsElement).open).toBe(false);
+    expect(raw.dataset.state).toBe("closed");
     expect(raw.textContent).toContain("Show raw output");
     expect(raw.textContent).not.toContain("someone");
     expect(raw.textContent).not.toContain("b15f8ee2");

@@ -38,12 +38,12 @@ export function modeNote(mode: string, tickets = false): string {
   // A ticket's run does not end at a question: it goes to sleep with it until somebody answers.
   if (tickets) {
     const asks = "A ticket that has to ask goes to Needs you with the question, and its VM sleeps until you answer.";
-    if (mode === "bypassPermissions") return `Bypass permissions runs edits and commands without asking inside the ticket's VM. ${asks}`;
+    if (mode === "bypassPermissions") return `Full access runs edits and commands without asking inside the ticket's VM. ${asks}`;
     return mode === "acceptEdits" ? asks : `Auto approves routine actions, commits and tests among them. ${asks} A model without Auto stops at once and says so.`;
   }
   switch (mode) {
     case "bypassPermissions":
-      return "Bypass permissions runs edits and commands without asking inside the workspace's VM.";
+      return "Full access runs edits and commands without asking inside the VM.";
     case "manual":
       return "Ask every time stops at the agent's first edit or command: nobody is there to approve it, and the run ends as failed. Pick it only for a task that needs neither.";
     case "plan":
@@ -122,15 +122,15 @@ export function costLines(estimate: CloudScheduleEstimate, maxRunMinutes: number
   const upTo = bounded ? "up to" : "about";
   const lines = [
     bounded
-      ? `Each run wakes this workspace and can keep it on for up to ${estimate.perRunMaxMinutes} minutes (starting it, the ${maxRunMinutes}-minute limit, and ending the run): up to ${formatMicros(estimate.perRunMaxMicros, currency)} at ${rate}. The moment it takes to stop afterwards is not counted.`
-      : `Each run wakes this workspace and costs about ${formatMicros(estimate.perRunMaxMicros, currency)} (${maxRunMinutes} minutes at ${rate}). Starting and stopping the workspace can add up to 25 minutes to a run, which is not in these figures.`,
+      ? `Each run wakes this VM and can keep it on for up to ${estimate.perRunMaxMinutes} minutes (starting it, the ${maxRunMinutes}-minute limit, and ending the run): up to ${formatMicros(estimate.perRunMaxMicros, currency)} at ${rate}. The moment it takes to stop afterwards is not counted.`
+      : `Each run wakes this VM and costs about ${formatMicros(estimate.perRunMaxMicros, currency)} (${maxRunMinutes} minutes at ${rate}). Starting and stopping the VM can add up to 25 minutes to a run, which is not in these figures.`,
   ];
   lines.push(
     estimate.keepsMachineRunning
-      ? `The workspace is left running after a run, so this can cost up to ${formatMicros(estimate.monthlyMaxMicros, currency)} a month (the machine on all month) unless someone stops it or it goes idle.`
+      ? `The VM is left running after a run, so this can cost up to ${formatMicros(estimate.monthlyMaxMicros, currency)} a month (the machine on all month) unless someone stops it or it goes idle.`
       : `About ${estimate.monthlyRuns} ${estimate.monthlyRuns === 1 ? "run" : "runs"} a month: ${upTo} ${formatMicros(estimate.monthlyMaxMicros, currency)} a month.`,
   );
-  lines.push(`At most ${estimate.maxRunsPerDay} runs in any 24 hours. A run holds one of the organization's running-workspace slots while it runs.`);
+  lines.push(`At most ${estimate.maxRunsPerDay} runs in any 24 hours. A run holds one of the organization's running-VM slots while it runs.`);
   return lines;
 }
 
@@ -139,14 +139,14 @@ const PAUSED: Record<string, string> = {
   "paused-all": "Paused with every other scheduled task of the organization.",
   "creator-not-manager": "Paused: the person it ran for is no longer an owner or admin.",
   "provider-disconnected": "Paused: the organization's compute provider is not connected.",
-  "workspace-unavailable": "Paused: the workspace is archived or deleted.",
-  "workspace-private": "Paused: the workspace became private and is not the task owner's.",
+  "workspace-unavailable": "Paused: the VM is archived or deleted.",
+  "workspace-private": "Paused: the VM became private and is not the task owner's.",
   "repeated-failures": "Paused after several runs in a row failed.",
   "needs-approval":
     "Paused: a run stopped at a permission request and nobody was there to answer it, so it was ended. It would stop there every time. Make the task again with a mode that asks less (Accept edits or Auto), or a prompt that needs no approval.",
-  "cleanup-failed": "Paused: the workspace a run started could not be stopped again. Check that it is not still running.",
+  "cleanup-failed": "Paused: the VM a run started could not be stopped again. Check that it is not still running.",
   "prompt-forbidden": "Paused: its prompt would run as a command in the agent's CLI.",
-  "provider-bills-asleep": "Paused: this workspace's provider keeps charging for the machine after it is switched off, so ticket runs are not offered on it.",
+  "provider-bills-asleep": "Paused: this VM's provider keeps charging for the machine after it is switched off, so ticket runs are not offered on it.",
 };
 
 /**
@@ -158,7 +158,7 @@ export function resumeBlocked(schedule: Pick<CloudSchedule, "state" | "pausedRea
   if (schedule.state !== "paused") return null;
   switch (schedule.pausedReason) {
     case "workspace-unavailable":
-      return "Its workspace is archived or deleted, so it cannot run. Delete the task.";
+      return "Its VM is archived or deleted, so it cannot run. Delete the task.";
     case "provider-disconnected":
       return "Connect the organization's compute provider first.";
     case "provider-bills-asleep":
@@ -181,8 +181,8 @@ export function pausedText(schedule: Pick<CloudSchedule, "state" | "pausedReason
 
 const RUN_STATE: Record<string, string> = {
   queued: "Waiting to start",
-  "creating-workspace": "Creating workspace",
-  provisioning: "Starting the workspace",
+  "creating-workspace": "Creating VM",
+  provisioning: "Starting the VM",
   working: "Running",
   completed: "Completed",
   succeeded: "Succeeded",
@@ -201,14 +201,14 @@ const RUN_CATEGORY: Record<string, string> = {
   "not-dispatched": "nothing picked it up in time",
   "schedule-paused": "the task was paused",
   "needs-approval": "the agent asked for an approval and nobody was there to give it; a mode that asks less (Accept edits or Auto) may let it finish",
-  "agent-credential-required": "the agent has no login in this workspace",
-  "agent-unavailable": "the agent is not installed in this workspace",
+  "agent-credential-required": "the agent has no login in this VM",
+  "agent-unavailable": "the agent is not installed in this VM",
   "agent-start-failed": "the agent did not start",
   "agent-failed": "the agent reported an error",
   "agent-exited": "the agent exited",
   "project-unavailable": "the project folder is missing",
-  "runtime-error": "the workspace's runtime restarted or failed",
-  "runtime-unsupported": "the workspace's runtime cannot run scheduled tasks",
+  "runtime-error": "the VM's runtime restarted or failed",
+  "runtime-unsupported": "the VM's runtime cannot run scheduled tasks",
   canceled: "its turn was stopped",
   "shell-command-forbidden": "its prompt is a shell command",
   "slash-command-forbidden": "its prompt is a slash command",
@@ -250,31 +250,31 @@ export function whenText(at: number | undefined | null): string | null {
 
 const ERRORS: Record<string, string> = {
   organization_admin_required: "Only an owner or admin of the organization can manage scheduled tasks.",
-  cloud_workspace_not_found: "That workspace or scheduled task no longer exists, or is private to someone else.",
+  cloud_workspace_not_found: "That VM or scheduled task no longer exists, or is private to someone else.",
   cloud_provider_connection_required: "The organization's compute provider is not connected, so nothing could be started.",
-  cloud_schedule_runtime_unsupported: "This workspace's runtime cannot run scheduled tasks yet. Resume the workspace once so it updates, then try again.",
-  cloud_schedule_cleanup_pending: "A run of this task is still starting or stopping its workspace. Pause the task, then delete it when the workspace has stopped.",
+  cloud_schedule_runtime_unsupported: "This VM's runtime cannot run scheduled tasks yet. Wake the VM once so it updates, then try again.",
+  cloud_schedule_cleanup_pending: "A run of this task is still starting or stopping its VM. Pause the task, then delete it when the VM has stopped.",
   cloud_schedule_run_active: "This automation has a queued or running task. Wait for it to finish, then save again.",
   cloud_schedule_prompt_shell_command: "The prompt starts with “!”, which the agent's CLI would run as a shell command with nobody watching. Write it as a request instead.",
   cloud_schedule_prompt_slash_command: "The prompt starts with a slash command, which changes what the agent may do. Write it as a request instead.",
   cloud_schedule_prompt_file_mention: "The prompt mentions a file outside the project with “@”. Mention only files inside the project.",
   cloud_schedule_needs_approval:
     "Its runs would stop at the same permission request again, and its mode and prompt cannot be changed. Delete the task and make it again with a mode that asks less (Accept edits or Auto), or a prompt that needs no approval.",
-  cloud_workspace_quota_exceeded: "There are already as many scheduled tasks as allowed (10 per workspace, 50 per organization).",
+  cloud_workspace_quota_exceeded: "There are already as many scheduled tasks as allowed (10 per VM, 50 per organization).",
   cloud_workspace_request_invalid: "The server did not accept those settings.",
   cloud_workspace_prompt_too_long: "The prompt is empty or longer than 32 KB.",
   cloud_workspace_unavailable: "The server could not be reached. Nothing was changed.",
-  cloud_provisioning_paused: "New cloud workspaces are paused for the organization, so nothing new starts.",
+  cloud_provisioning_paused: "New cloud VMs are paused for the organization, so nothing new starts.",
   cloud_ticket_agent_cannot_work: "This agent asks before it commits, so it cannot finish a ticket alone. Choose another agent.",
-  cloud_ticket_mode_cannot_work: "In this mode no ticket can end in a pull request. Choose Bypass permissions or Auto.",
+  cloud_ticket_mode_cannot_work: "In this mode no ticket can end in a pull request. Choose Full access or Auto.",
   cloud_ticket_cap_below_one_hour: "The daily cap is below one hour of this machine, so nothing could start. Raise it, or leave it blank for no cap.",
   cloud_ticket_daily_cap_reached: "This automation has started its number of tickets for 24 hours. Raise “Tickets per day”, or let it wait.",
   cloud_ticket_github_permission_missing: "The TerminalX GitHub App may not read the checks of this repository, so nothing can be verified. Accept its new permissions on GitHub, or choose “I merge”.",
   cloud_ticket_held: "Somebody else is working on this ticket, so it cannot start here now.",
-  cloud_ticket_provider_bills_asleep: "This workspace's provider keeps charging for the machine after it is switched off, so ticket runs are not offered on it.",
+  cloud_ticket_provider_bills_asleep: "This VM's provider keeps charging for the machine after it is switched off, so ticket runs are not offered on it.",
   cloud_ticket_label_required: "Name the label that starts a ticket. Without one, every new issue would start a VM.",
   cloud_ticket_run_over: "This run is already over.",
-  cloud_ticket_running_limit_reached: "The organization has as many workspaces running as it allows. Stop one, or raise the limit under Cloud compute in the organization's settings.",
+  cloud_ticket_running_limit_reached: "The organization has as many VMs running as it allows. Stop one, or raise the limit in Settings → Organizations → Compute.",
   cloud_ticket_runs_disabled: "Ticket runs are turned off on this server. A run that had started can still be stopped.",
   cloud_ticket_spend_cap_reached: "A spending cap is reached, so nothing new starts. An owner or admin can raise it.",
   cloud_schedule_estimate_not_supported: "This server cannot say yet what a scheduled task costs, so a new one cannot be saved here. Tasks that exist can still be paused, resumed and deleted.",
@@ -300,7 +300,7 @@ export function scheduleFailureMessage(error: unknown): string {
 
 /** Two codes that say something else about tickets than about a schedule. */
 const TICKET_WORDS: Record<string, string> = {
-  cloud_workspace_quota_exceeded: "The organization has no room for another workspace. Archive some, or raise the limit in Compute settings.",
+  cloud_workspace_quota_exceeded: "The organization has no room for another VM. Archive some, or raise the limit in Compute settings.",
   cloud_schedule_run_active: "Stop its tickets first: the trigger and the repository cannot change while tickets are queued or at work.",
 };
 
@@ -505,7 +505,7 @@ export function useSchedulesOffer(orgId: string, enabled = true, privateWorkspac
 }
 
 
-export const AUTOMATION_HOLD = "Fresh-workspace and GitHub automations are not enabled yet. Existing automations can still be read, paused and deleted.";
+export const AUTOMATION_HOLD = "Fresh-VM and GitHub automations are not enabled yet. Existing automations can still be read, paused and deleted.";
 /** The events of the GitHub trigger; a ticket is a trigger of its own. */
 export const GITHUB_EVENTS = [
   { value: "opened", label: "PR opened" },
@@ -674,7 +674,7 @@ export function automationCostLines(estimate: CloudScheduleEstimate, maxRunMinut
   if (trigger === "ticket") return ticketCostLines(estimate, ticketLimitsShown(tickets?.limits), tickets?.spendCap ?? "", tickets?.archiveOnPrMerge === true);
   const lines = costLines(estimate, maxRunMinutes);
   if (fresh) {
-    lines[0] = `Each run creates a fresh workspace. The quoted total is ${estimate.perRunMaxMinutes ?? "unknown"} minutes, including ${estimate.createPerRunMinutes ?? "an unspecified number of"} minutes for creation, starting, the ${maxRunMinutes}-minute run limit and reporting grace: ${formatMicros(estimate.perRunMaxMicros, estimate.currency)} per run. Creation is already included in that total.`;
+    lines[0] = `Each run creates a fresh VM. The quoted total is ${estimate.perRunMaxMinutes ?? "unknown"} minutes, including ${estimate.createPerRunMinutes ?? "an unspecified number of"} minutes for creation, starting, the ${maxRunMinutes}-minute run limit and reporting grace: ${formatMicros(estimate.perRunMaxMicros, estimate.currency)} per run. Creation is already included in that total.`;
     lines[1] = `${estimate.monthlyRuns} assumed runs a month: ${formatMicros(estimate.monthlyMaxMicros, estimate.currency)} a month.${estimate.keepsMachineRunning ? " Includes a machine-month for every fresh run left running." : ""}`;
   }
   if (trigger === "webhook") lines.push("Webhook estimate assumes up to 24 runs per day and 720 per month. There is no scheduled next run.");

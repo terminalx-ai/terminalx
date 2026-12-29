@@ -362,7 +362,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
                   aria-label="Prompt to agent"
                   {...textProps}
                   disabled={!canDrive || sending}
-                  className="min-h-20 w-full resize-y rounded-lg border border-hairline bg-card p-3 text-sm"
+                  className="tx-field min-h-20 w-full resize-y rounded-composer bg-composer p-3 text-sm outline-none placeholder:text-placeholder"
                   placeholder={
                     anotherDrives
                       ? `${lease?.holder.displayName} is driving this tab`
@@ -450,7 +450,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
                   {...textProps}
                   value={note}
                   onChange={(event) => setNote(event.target.value)}
-                  className="w-full rounded-md border border-hairline p-2 text-sm"
+                  className="tx-field w-full rounded-[10px] bg-transparent p-2 text-sm outline-none placeholder:text-faint"
                 />
                 <Button size="sm" disabled={!note.trim()} type="submit">
                   Post note

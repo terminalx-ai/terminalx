@@ -59,7 +59,7 @@ function PromptRow({ title, description, saved, held, open, onToggle, chips, foo
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-1.5 text-xs font-medium">
             {title}
-            {saved.trim() && <span className="rounded bg-accent/15 px-1.5 text-2xs font-normal text-accent">Edited</span>}
+            {saved.trim() && <span className="rounded bg-accent/15 px-1.5 text-xs font-normal text-accent">Edited</span>}
             {chips}
           </span>
           <span className="block text-xs text-muted-foreground">{description}</span>
@@ -90,7 +90,7 @@ function PromptRow({ title, description, saved, held, open, onToggle, chips, foo
 }
 
 /**
- * Settings › Prompts (PRO-154, designs 10.04 and 10.05): what TerminalX adds
+ * Settings → Prompts (PRO-154, designs 10.04 and 10.05): what TerminalX adds
  * to the agent for each action. Your own prompts stay on this computer; an
  * organization's shared ones are set by its owners and admins and sent first.
  */
@@ -168,7 +168,7 @@ export function PromptsSettings() {
               return (
                 <PromptRow key={`shared-${action.key}`} title={action.title} description={action.shared} saved={entry?.body ?? ""} held={held[action.key] ?? null}
                   open={open === action.key} onToggle={toggle} readOnly={!shared?.canEdit} saveLabel="Save for everyone"
-                  chips={!!entry?.body.trim() && <span className="flex items-center gap-1 rounded bg-veil-strong px-1.5 text-2xs font-normal text-muted-foreground"><Building2 className="size-3" />Set by {orgLabel(org.name)}</span>}
+                  chips={!!entry?.body.trim() && <span className="flex items-center gap-1 rounded bg-veil-strong px-1.5 text-xs font-normal text-muted-foreground"><Building2 className="size-3" />Set by {orgLabel(org.name)}</span>}
                   footer={() => entry?.updatedAt ? `Last edited${entry.updatedBy ? ` by ${personName(entry.updatedBy)}` : ""} · ${ago(entry.updatedAt)}` : ""}
                   onSave={(text) => saveShared(action.key, text)} />
               );

@@ -11,7 +11,7 @@ import { openInDefaultExternalApp, useExternalApps } from "@/lib/externalApps";
 import { copyShareLink } from "@/lib/localSharing";
 import { showPanelTab } from "@/lib/panelTab";
 import { prepareNewSessionOverview } from "@/lib/newSessionOverview";
-import { isUnread } from "@/lib/dashboard";
+import { bucketSessions, isUnread, type DashboardSession } from "@/lib/dashboard";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { setSelectedAgent } from "@/lib/terminal";
 import { editLocalSection, openSectionDialog, useLocalSections, type LocalSectionEdit } from "@/lib/localSections";
@@ -109,12 +109,14 @@ import {
   type LucideIcon,
   Trash2,
   Server,
+  ListChecks,
 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { HighlightedText } from "@/components/ui/HighlightedText";
 import { SETTINGS_SECTIONS as SETTINGS_PAGES, settingsSectionOffered } from "@/lib/settingsSections";
 import { searchSettings } from "@/lib/settingsSearch";
+import { openQuickSetup } from "@/lib/quickSetup";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { requestProjectSettings } from "@/lib/projectAdded";
 import type { SettingsSection } from "@/components/settings/settingsRegistry";
@@ -139,6 +141,8 @@ import {
   buildCloudPaletteProjects,
   buildCloudPaletteSessions,
   buildCloudPaletteSessionTabs,
+  buildMachinePaletteSessions,
+  buildMachinePaletteSessionTabs,
   withCloudProjects,
   withCloudSessions,
   type MatchRange,
@@ -153,7 +157,7 @@ import { api, errorMessage, files, gh, issues, type FileHit, type Issue, type Pu
 import { openFile } from "@/lib/editors";
 import { runShortcut, useHotkey } from "@/lib/hotkeys";
 import { issuePromptWithComments, issueWorktreeName, pullRequestPrompt } from "@/lib/issueSession";
-import { pipelineSettings, startPipeline } from "@/lib/issuePipeline";
+import { pipelineSettings, startPipeline, useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
 import { defaultLaunchForAgent, launchDefaults } from "@/lib/useSessionAgent";
@@ -176,7 +180,10 @@ import {
   useSessionStore,
 } from "@/lib/sessions";
 import { ORGANIZATION_SHORTCUTS, SHORTCUT_ACTIONS, actionAvailable, defaultBindings, isMac, joinKeycaps, keycaps, shortcutAction, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
-import { openCloudSession, openCloudWorkspaceChat, useCloudDashboard } from "@/lib/cloudDashboard";
+import { isCloudDashboardSession, openCloudSession, openCloudWorkspaceChat, useCloudDashboard } from "@/lib/cloudDashboard";
+import { machineSessionStatus, useAllMachineSessions } from "@/lib/machineCatalog";
+import { openMachineSession, useMachineDashboard } from "@/lib/machineDashboard";
+import { selectSessionTab } from "@/lib/terminal";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
 import { useAccount } from "@/lib/account";
 import { defaultOrgId, lastActivity, liveCloudOrgIds } from "@/lib/cloudCatalog";
@@ -235,6 +242,8 @@ const SETTINGS_PAGE_ICONS: Record<SettingsSection, LucideIcon> = {
   experimental: FlaskConical,
   advanced: Wrench,
   about: Info,
+  conversations: MessageSquare,
+  browser: Globe,
 };
 
 /**
@@ -320,6 +329,8 @@ interface PaletteRow {
   sessionId?: string;
   /** Cloud session key when this row belongs to a cloud session. */
   cloudKey?: string;
+  /** Machine session key when this row belongs to a session on a paired machine. */
+  machineKey?: string;
   /** Indented child row nested under a parent session on the Sessions tab. */
   nested?: boolean;
   id: string;
@@ -707,6 +718,7 @@ export function CommandPalette({
   const privacy = useDataPrivacy();
   // Live row facts for local sessions so both session rows (PRO-197) and state-gated session actions (PRO-201) stay in sync with the sidebar.
   const localRowFacts = useSessionRowFacts(open ? store.sessions : []);
+  const pipelines = useSessionPipelines();
   // Lightweight local branch snapshot for the open session's PR URL, failing check count and branch actions (PRO-201).
   const [branchSnapshot, setBranchSnapshot] = useState<BranchSnapshot | null>(null);
   useEffect(() => {
@@ -725,6 +737,8 @@ export function CommandPalette({
 
   // What of the cloud this account is offered from here: its live organizations' sessions, and a new workspace in the default one.
   const { status: account } = useAccount();
+  // A session's link is shared from an account: signed out, there is none to copy.
+  const signedIn = account.state === "signed-in";
   const switchingEnabled = useOrganizationSwitchingEnabled();
   const switchTargets = useMemo(() => switchingEnabled ? organizationSwitchTargets(account) : [], [account, switchingEnabled, privacy.enabled]);
   const tabs = switchTargets.length ? [...PALETTE_TABS, ORGANIZATIONS_TAB] : PALETTE_TABS;
@@ -788,6 +802,10 @@ export function CommandPalette({
       if (shortcut.id === "app.shortcuts") extra.push("keyboard shortcuts", "customize shortcuts", "edit shortcuts");
       if (shortcut.id === "app.reportIssue") extra.push("report an issue", "feedback", "bug", "github");
       if (shortcut.id === "app.nextAttention") extra.push("go to next session needing attention", "next attention", "unread", "needs you");
+      // The names these pages had before, for people who still look for them.
+      if (shortcut.id === "app.stats") extra.push("stats & usage", "statistics");
+      if (shortcut.id === "app.agentDashboard") extra.push("dashboard", "agent dashboard");
+      if (shortcut.id === "app.runView") extra.push("orchestrator", "orchestration");
       return extra;
     };
 
@@ -960,7 +978,7 @@ export function CommandPalette({
           run: () => openLinkIssue(currentSession.id),
         }, [...keymap["session.linkIssue"], "Session shortcut", "link an issue to the session", "github issue", "linear"]));
       }
-      if (sessionActionState.copyLink) {
+      if (sessionActionState.copyLink && signedIn) {
         gatedSessionEntries.push(indexPaletteItem({
           id: "command:shortcut:session.copyLink",
           group: "commands" as const,
@@ -1016,42 +1034,43 @@ export function CommandPalette({
         icon: Gauge,
         run: () => void setStatusSettings({ visible: !statusSettings.visible }),
       }),
+      // One row, for the way it is not shown now: the other would do nothing.
       indexPaletteItem({
-        id: "command:usage-used",
+        id: "command:usage-percent",
         group: "commands" as const,
-        primary: "Show usage as Used",
-        secondary: statusSettings.percent === "used" ? "Current percentage display" : "Status bar percentage display",
+        primary: statusSettings.percent === "used" ? "Show how much usage is left" : "Show how much usage is used",
+        secondary: "In the status bar",
         recentAt: 19,
         icon: BarChart3,
-        run: () => void setStatusSettings({ percent: "used" }),
-      }, ["used remaining percent"]),
+        run: () => void setStatusSettings({ percent: statusSettings.percent === "used" ? "remaining" : "used" }),
+      }, ["used remaining percent usage"]),
       indexPaletteItem({
-        id: "command:usage-remaining",
+        id: "command:setup-guide",
         group: "commands" as const,
-        primary: "Show usage as Remaining",
-        secondary: statusSettings.percent === "remaining" ? "Current percentage display" : "Status bar percentage display",
-        recentAt: 18,
-        icon: BarChart3,
-        run: () => void setStatusSettings({ percent: "remaining" }),
-      }, ["used remaining percent"]),
-      ...THEMES.map((item, index) =>
+        primary: "Set up TerminalX…",
+        secondary: "Agents, a project, permissions and a first task",
+        recentAt: 2,
+        icon: ListChecks,
+        run: openQuickSetup,
+      }, ["setup guide quick setup onboarding first run install agent sign in permissions microphone"]),
+      ...THEMES.filter((item) => item.id !== theme.theme).map((item, index) =>
         indexPaletteItem({
           id: `command:theme:${item.id}`,
           group: "commands" as const,
           primary: `Theme: ${item.name}`,
-          secondary: theme.theme === item.id ? "Current theme" : "Change the application theme",
+          secondary: "",
           recentAt: 10 - index,
           icon: Palette,
           run: () => setTheme(item.id),
         }),
       ),
-      indexPaletteItem({ id: "command:mode:system", group: "commands" as const, primary: "Appearance: System", secondary: theme.mode === "system" ? "Current appearance" : "Follow the system appearance", recentAt: 5, icon: Palette, run: () => setMode("system") }),
-      indexPaletteItem({ id: "command:mode:light", group: "commands" as const, primary: "Appearance: Light", secondary: theme.mode === "light" ? "Current appearance" : "Use the light appearance", recentAt: 4, icon: Sun, run: () => setMode("light") }),
-      indexPaletteItem({ id: "command:mode:dark", group: "commands" as const, primary: "Appearance: Dark", secondary: theme.mode === "dark" ? "Current appearance" : "Use the dark appearance", recentAt: 3, icon: Moon, run: () => setMode("dark") }),
+      indexPaletteItem({ id: "command:mode:system", group: "commands" as const, primary: "Appearance: same as the system", secondary: theme.mode === "system" ? "Current" : "", recentAt: 5, icon: Palette, run: () => setMode("system") }),
+      indexPaletteItem({ id: "command:mode:light", group: "commands" as const, primary: "Appearance: light", secondary: theme.mode === "light" ? "Current" : "", recentAt: 4, icon: Sun, run: () => setMode("light") }),
+      indexPaletteItem({ id: "command:mode:dark", group: "commands" as const, primary: "Appearance: dark", secondary: theme.mode === "dark" ? "Current" : "", recentAt: 3, icon: Moon, run: () => setMode("dark") }),
       indexPaletteItem({ id: "command:settings:search", group: "commands" as const, primary: "Search settings…", secondary: "Find a setting by name and open it", recentAt: 2, icon: Settings, keepOpen: true, run: () => { setScope("settings"); setQuery(""); setSelected(0); } }, ["preferences options configure"]),
       indexPaletteItem({ id: "command:new-issue", group: "commands" as const, primary: "New issue…", secondary: "Create a GitHub or Linear issue for the project", recentAt: 2, icon: CircleDot, run: () => openNewIssue() }, ["issue create new bug feature github linear ticket"]),
       indexPaletteItem({ id: "command:pair-phone", group: "commands" as const, primary: "Pair a phone…", secondary: `Drive ${thisComputer}'s sessions from the TerminalX phone app`, recentAt: 2, icon: Smartphone, run: () => openPairPhone() }, ["phone iphone android mobile pair pairing device qr remote"]),
-      indexPaletteItem({ id: "command:worktree-cleanup", group: "commands" as const, primary: "Clean up worktrees…", secondary: "Review and remove safe worktrees across open projects, here and on cloud workspaces", recentAt: 2, icon: Trash2, run: () => openWorktreeCleanup() }, ["worktree workspace cleanup disk space remove delete prune"]),
+      indexPaletteItem({ id: "command:worktree-cleanup", group: "commands" as const, primary: "Clean up worktrees…", secondary: "Review and remove safe worktrees across open projects, here and on cloud VMs", recentAt: 2, icon: Trash2, run: () => openWorktreeCleanup() }, ["worktree workspace cleanup disk space remove delete prune"]),
       indexPaletteItem({ id: "command:local-section:create", group: "commands" as const, primary: "New section…", secondary: "Group sessions across local projects", recentAt: 2, icon: FolderPlus, run: () => openSectionDialog({ kind: "create" }) }, ["create sidebar local section"]),
       ...(selectedSession && !store.selectedCloudWorkspace ? [indexPaletteItem({ id: "command:local-section:move", group: "commands" as const, primary: "Move to section…", secondary: inSection ? `In ${inSection.name}` : "", recentAt: 3, icon: FolderInput, keepOpen: true, session: true, run: () => enterSubview({ kind: "move", sessionIds: [selectedSession.id], returnScope: "actions", returnQuery: "" }) }, [conversationTitle(selectedSession), "move session sidebar section"])] : []),
       // The start screen's three ways to a project, for after the first one exists.
@@ -1070,19 +1089,19 @@ export function CommandPalette({
       indexPaletteItem({
         id: "command:cloud-vms",
         group: "commands" as const,
-        primary: "Open Cloud VMs",
-        secondary: "Manage cloud workspaces and open live interactive Linux desktops",
+        primary: "Open cloud VMs",
+        secondary: "Manage cloud VMs and open live interactive Linux desktops",
         recentAt: 2,
         icon: Cloud,
         run: () => openCloudVms(),
-      }, ["cloud vm desktop browser novnc multiplayer fleet"]),
+      }, ["cloud vm cloud workspace desktop browser novnc multiplayer fleet"]),
       // Narrows the palette to cloud sessions (by kind, not by the word "cloud"). Choosing one only selects it.
       ...(cloud.live
-        ? [indexPaletteItem({ id: "command:cloud-go", group: "commands" as const, primary: "Go to cloud session…", secondary: "List the sessions in your organizations' cloud workspaces", recentAt: 1, icon: Cloud, keepOpen: true, run: () => { setScope("cloud"); setQuery(""); setSelected(0); } }, ["cloud workspace session open"])]
+        ? [indexPaletteItem({ id: "command:cloud-go", group: "commands" as const, primary: "Go to cloud session…", secondary: "List the sessions in your organizations' cloud VMs", recentAt: 1, icon: Cloud, keepOpen: true, run: () => { setScope("cloud"); setQuery(""); setSelected(0); } }, ["cloud workspace session open"])]
         : []),
       // Creating a workspace is an owner's or admin's; nobody else is offered it.
       ...(cloud.mayCreate
-        ? [indexPaletteItem({ id: "command:cloud-new-workspace", group: "commands" as const, primary: "New cloud workspace…", secondary: `A new machine in ${cloud.orgName}: repositories, first prompt and price`, recentAt: 1, icon: Cloud, run: () => openNewCloudWorkspace() }, ["cloud workspace create vm"])]
+        ? [indexPaletteItem({ id: "command:cloud-new-workspace", group: "commands" as const, primary: "New cloud VM…", secondary: `A new machine in ${cloud.orgName}: repositories, first prompt and price`, recentAt: 1, icon: Cloud, run: () => openNewCloudWorkspace() }, ["cloud workspace create vm"])]
         : []),
     ];
     // PRO-363: the open local session's project actions and preview URLs, as the header's Run menu and Open button list them.
@@ -1104,7 +1123,7 @@ export function CommandPalette({
         ]
       : [];
     return [...runEntries, ...gatedSessionEntries, ...shortcutEntries, ...extras];
-  }, [sections, store.projects, store.showArchived, selectedSession, store.selectedCloudWorkspace, localRowFacts, branchSnapshot, privacy.enabled, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, onOpenSettings, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches, introSlides]);
+  }, [sections, store.projects, store.showArchived, selectedSession, store.selectedCloudWorkspace, localRowFacts, branchSnapshot, privacy.enabled, signedIn, cloud.live, cloud.mayCreate, cloud.orgName, runAction, enterSubview, onOpenSettings, keymap, statusSettings.percent, statusSettings.visible, theme.mode, theme.theme, switches, introSlides]);
 
   const fileEntries = useMemo<FileEntry[]>(
     () => fileHits.map((hit, index) => indexPaletteItem({
@@ -1191,6 +1210,15 @@ export function CommandPalette({
 
   // Cloud sessions of every live organization sit among the sessions (PRO-23 CS-19).
   const cloudSessions = useCloudDashboard();
+  // And those on paired machines, from what the sidebar and its count read. One that is also here is listed once, as the
+  // local session, unless that one is archived.
+  const pairedSessions = useMachineDashboard();
+  const machineSessions = useMemo(() => {
+    if (!pairedSessions.length) return pairedSessions;
+    const here = new Set(store.sessions.filter((session) => !session.archived).map((session) => session.id));
+    return pairedSessions.filter((session) => !here.has(session.sessionId));
+  }, [pairedSessions, store.sessions]);
+  const machineRows = useAllMachineSessions();
   const { visibleIds, selectedOrganization } = useOrganizationVisibility();
   const { organizationDisplay } = usePrefs();
   const currentOrganization = (organizationDisplay === "one" ? selectedOrganization : null) ?? switchTargets[0]?.id;
@@ -1225,18 +1253,24 @@ export function CommandPalette({
     return withCloudProjects(
       withCloudSessions(
         basePaletteIndex,
-        buildCloudPaletteSessions(visibleCloud, store.harnesses),
-        buildCloudPaletteSessionTabs(visibleCloud, store.harnesses),
+        [...buildCloudPaletteSessions(visibleCloud, store.harnesses), ...buildMachinePaletteSessions(machineSessions, store.harnesses)],
+        [...buildCloudPaletteSessionTabs(visibleCloud, store.harnesses), ...buildMachinePaletteSessionTabs(machineSessions, store.harnesses)],
       ),
       buildCloudPaletteProjects(projects),
     );
-  }, [open, basePaletteIndex, cloudSessions, cloudProjects, store.harnesses, visibleIds, deferredQuery]);
+  }, [open, basePaletteIndex, cloudSessions, machineSessions, cloudProjects, store.harnesses, visibleIds, deferredQuery]);
 
   const localSessionById = useMemo(() => new Map(store.sessions.map((session) => [session.id, session])), [store.sessions]);
   const cloudSessionByKey = useMemo(() => new Map(cloudSessions.map((session) => [session.key, session])), [cloudSessions]);
+  const machineRowByKey = useMemo(() => new Map(machineRows.map((row) => [row.key as string, row])), [machineRows]);
   const projectByPath = useMemo(() => new Map(store.projects.map((project) => [project.path, project])), [store.projects]);
 
-  const statusForSession = useCallback((sessionId: string, cloudKey?: string): StatusDescription => {
+  const statusForSession = useCallback((sessionId: string, cloudKey?: string, machineKey?: string): StatusDescription => {
+    if (machineKey) {
+      // As the sidebar's row says it: a machine that is away keeps its saved branch and pull request.
+      const row = machineRowByKey.get(machineKey);
+      return sessionStatus(row?.rowStatus ?? { tabs: row ? [{ status: machineSessionStatus(row) }] : [] });
+    }
     if (cloudKey) {
       const cloudEntry = cloudSessionByKey.get(cloudKey);
       if (cloudEntry) {
@@ -1247,18 +1281,24 @@ export function CommandPalette({
     const localEntry = localSessionById.get(sessionId);
     if (!localEntry) return sessionStatus({ tabs: [] });
     return sessionStatus(localRowFacts[localEntry.id] ?? localEntry.rowStatus ?? localEntry);
-  }, [cloudSessionByKey, localRowFacts, localSessionById]);
+  }, [cloudSessionByKey, machineRowByKey, localRowFacts, localSessionById]);
 
-  const unreadForSession = useCallback((sessionId: string, cloudKey?: string): boolean => {
+  const unreadForSession = useCallback((sessionId: string, cloudKey?: string, machineKey?: string): boolean => {
+    if (machineKey) return machineRowByKey.get(machineKey)?.tabs.some((tab) => tab.unread) ?? false;
     if (cloudKey) {
       const cloudEntry = cloudSessionByKey.get(cloudKey);
       return cloudEntry ? isUnread(cloudEntry) : false;
     }
     const localEntry = localSessionById.get(sessionId);
     return localEntry ? isUnread(localEntry) : false;
-  }, [cloudSessionByKey, localSessionById]);
+  }, [cloudSessionByKey, machineRowByKey, localSessionById]);
 
-  const openSessionTab = useCallback((tab: Pick<PaletteSessionTabItem, "sessionId" | "tabId" | "cloudKey">) => {
+  const openSessionTab = useCallback((tab: Pick<PaletteSessionTabItem, "sessionId" | "tabId" | "cloudKey" | "machineKey">) => {
+    if (tab.machineKey) {
+      openMachineSession(tab.machineKey);
+      selectSessionTab(tab.machineKey, { kind: "agent", id: tab.tabId });
+      return;
+    }
     if (tab.cloudKey) {
       openCloudSession(tab.cloudKey, tab.tabId);
       return;
@@ -1268,15 +1308,22 @@ export function CommandPalette({
     void setActiveTab(tab.sessionId, tab.tabId);
   }, []);
 
+  // Overview's own rule, as the sidebar's line uses it.
+  const needsYouIds = useMemo(() => new Set(open ? bucketSessions(withPipelines<DashboardSession>([
+    ...store.sessions.map((session) => ({ ...session, rowStatus: localRowFacts[session.id] ?? session.rowStatus })),
+    ...cloudSessions,
+    ...machineSessions,
+  ], pipelines)).needs.map((session) => (isCloudDashboardSession(session) ? session.key : session.id)) : []), [open, store.sessions, localRowFacts, cloudSessions, machineSessions, pipelines]);
+
   const needsYouCount = useMemo(() => {
     if (!open) return 0;
     let count = 0;
     for (const item of paletteIndex.sessions) {
       if (item.archived) continue;
-      if (sessionStatusBucket(statusForSession(item.sessionId, item.cloudKey), false) === "needs") count++;
+      if (needsYouIds.has(item.cloudKey ?? item.machineKey ?? item.sessionId)) count++;
     }
     return count;
-  }, [open, paletteIndex.sessions, statusForSession]);
+  }, [open, paletteIndex.sessions, needsYouIds]);
 
   const sessionFilterChips = useMemo(
     () => buildSessionFilterChips(store.projects, filterState.saved, needsYouCount),
@@ -1566,24 +1613,26 @@ export function CommandPalette({
     }
 
     const makeSessionRow = (match: PaletteMatch<typeof paletteIndex.sessions[number]>): PaletteRow => {
-      const local = match.item.cloudKey ? undefined : localSessionById.get(match.item.sessionId);
-      const project = match.item.cloudKey ? undefined : projectByPath.get(match.item.projectPath);
-      const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey);
-      const unread = unreadForSession(match.item.sessionId, match.item.cloudKey);
+      const { cloudKey, machineKey } = match.item;
+      const local = cloudKey || machineKey ? undefined : localSessionById.get(match.item.sessionId);
+      const project = cloudKey || machineKey ? undefined : projectByPath.get(match.item.projectPath);
+      const rowStatus = statusForSession(match.item.sessionId, cloudKey, machineKey);
+      const unread = unreadForSession(match.item.sessionId, cloudKey, machineKey);
       return entityRow(
         { ...match, item: { ...match.item, secondary: `${match.item.secondary} · ${relativeTime(match.item.modified)}` } },
         "session",
         // A cloud session is selected, never woken (PRO-23 CS-19).
-        () => (match.item.cloudKey ? openCloudSession(match.item.cloudKey) : selectSession(match.item.sessionId)),
+        () => (cloudKey ? openCloudSession(cloudKey) : machineKey ? openMachineSession(machineKey) : selectSession(match.item.sessionId)),
         {
           agentId: match.item.agentIds[0],
           sessionId: match.item.sessionId,
-          cloudKey: match.item.cloudKey,
+          cloudKey,
+          machineKey,
           sessionStatus: rowStatus,
           unread,
           project,
           issueId: local?.issue?.identifier,
-          ...(match.item.cloudKey ? { icon: Cloud } : {}),
+          ...(cloudKey ? { icon: Cloud } : {}),
         },
       );
     };
@@ -1592,6 +1641,7 @@ export function CommandPalette({
       kind: "session-tab",
       sessionId: match.item.sessionId,
       cloudKey: match.item.cloudKey,
+      machineKey: match.item.machineKey,
       nested,
       primary: nested ? `${match.item.harnessName}${match.item.model ? ` · ${match.item.model}` : match.item.tabTitle !== match.item.harnessName ? ` · ${match.item.tabTitle}` : ""}` : match.item.primary,
       secondary: nested ? (match.item.tabTitle !== match.item.harnessName && match.item.model ? `${match.item.tabTitle} · ${tabStatusSummary(match.item)}` : tabStatusSummary(match.item)) : `${match.item.secondary} · ${tabStatusSummary(match.item)}`,
@@ -1657,7 +1707,7 @@ export function CommandPalette({
       const local = currentOrganization === ONLY_THIS_MAC;
       const scopedSessions = entityMatches.sessions.flatMap(({ item }, index) => {
         const workspace = item.cloudKey && parseCloudWorkspaceKey(item.cloudKey);
-        return (local ? !item.cloudKey : workspace && workspace.orgId === currentOrganization) ? [sessionRows[index]] : [];
+        return (local ? !item.cloudKey && !item.machineKey : workspace && workspace.orgId === currentOrganization) ? [sessionRows[index]] : [];
       });
       const currentOrg = switchTargets.find((target) => target.id === currentOrganization)?.org;
       const sessionLocation = currentOrg ? organizationName(currentOrg) : thisComputer;
@@ -1714,23 +1764,26 @@ export function CommandPalette({
       const combined = [...sessionPool, ...extraFromTabs];
       const byBucket = new Map<string, PaletteRow[]>();
       for (const match of combined) {
-        const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey);
-        const local = match.item.cloudKey ? undefined : localSessionById.get(match.item.sessionId);
-        const isMine = !match.item.cloudKey ? !local?.bot && !local?.botStarted : true;
+        const elsewhere = match.item.cloudKey ?? match.item.machineKey;
+        const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey, match.item.machineKey);
+        const local = elsewhere ? undefined : localSessionById.get(match.item.sessionId);
+        const needsYou = needsYouIds.has(elsewhere ?? match.item.sessionId);
+        const isMine = !elsewhere ? !local?.bot && !local?.botStarted : true;
         const passes = sessionMatchesFilterChip(
           {
             projectPath: match.item.projectPath,
             archived: match.item.archived,
-            isLocal: !match.item.cloudKey,
+            isLocal: !elsewhere,
             isMine,
             status: rowStatus,
+            needsYou,
             searchText: `${match.item.primary} ${match.item.secondary}`,
           },
           activeSessionChipId,
           filterState.saved,
         );
         if (!passes) continue;
-        const bucket = sessionStatusBucket(rowStatus, match.item.archived);
+        const bucket = sessionStatusBucket(rowStatus, match.item.archived, needsYou);
         const bucketRows = byBucket.get(bucket) ?? [];
         const childTabs = matchedTabsBySession.get(match.item.sessionId) ?? [];
         if (searched && !sessionPool.some((entry) => entry.item.sessionId === match.item.sessionId) && childTabs.length > 0) {
@@ -1838,7 +1891,7 @@ export function CommandPalette({
 
   const subview = activeSubview?.kind ?? null;
   const activeRow = selectableRows[selected];
-  const actionableSessionId = activeRow && (activeRow.kind === "session" || activeRow.kind === "session-tab") && activeRow.sessionId && !activeRow.cloudKey
+  const actionableSessionId = activeRow && (activeRow.kind === "session" || activeRow.kind === "session-tab") && activeRow.sessionId && !activeRow.cloudKey && !activeRow.machineKey
     ? activeRow.sessionId
     : null;
 
@@ -1942,7 +1995,7 @@ export function CommandPalette({
         showClose={false}
         layout="pinned"
         width="max-w-[42.5rem]"
-        overlayClassName="bg-black/45"
+        overlayClassName="bg-(--scrim)"
         data-testid="command-palette-dialog"
         className={cn(
           "bottom-auto top-24 max-h-[min(40rem,calc(100dvh-8rem))] gap-0 overflow-hidden rounded-[16px] border-0 bg-popover p-0 shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]",
@@ -2004,7 +2057,7 @@ export function CommandPalette({
           </div>
         ) : (
           <>
-            <div role="tablist" aria-label="Search in" className={cn("flex h-11 shrink-0 items-center gap-1.5 border-b border-hairline px-3 scrollbar-thin", switchTargets.length > 0 && "overflow-x-auto")}>
+            <div role="tablist" aria-label="Search in" className={cn("flex h-10 shrink-0 items-center gap-1 px-3 pt-1.5 scrollbar-thin", switchTargets.length > 0 && "overflow-x-auto")}>
               {tabs.map((item) => (
                 <button
                   key={item.id}
@@ -2013,9 +2066,9 @@ export function CommandPalette({
                   aria-selected={tab === item.id}
                   tabIndex={-1}
                   className={cn(
-                    "flex h-7 shrink-0 items-center rounded-full px-3 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "flex h-7 shrink-0 items-center rounded-[9px] px-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                     tab === item.id
-                      ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
+                      ? "bg-(--control-hover) text-foreground"
                       : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                   )}
                   onClick={() => {
@@ -2066,7 +2119,7 @@ export function CommandPalette({
               )}
               {group.divider && (at > 0 || group.note) && group.rows.length > 0 && <div className="my-1.5 border-t border-hairline" />}
               {group.label && (
-                <h2 id={`palette-group-${group.id}`} className="truncate px-3 pb-1.5 pt-3 text-xs font-medium uppercase tracking-[.07em] text-faint">
+                <h2 id={`palette-group-${group.id}`} className="truncate px-3 pb-1.5 pt-3 text-xs font-medium text-faint">
                   {group.label}
                   {group.labelDetail && <> · <span className="normal-case tracking-normal">{group.labelDetail}</span></>}
                 </h2>
@@ -2334,7 +2387,7 @@ function PaletteResultRow({
       className={cn(
         "flex w-full items-center rounded-xl px-3 text-left outline-none transition-colors",
         row.layout ? "h-9 gap-2.5" : "gap-3 py-2",
-        selected ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]" : "text-muted-foreground hover:bg-veil-raised",
+        selected ? "bg-(--control-hover) text-foreground" : "text-muted-foreground hover:bg-veil-raised",
       )}
     >
       {row.layout ? <>
@@ -2374,12 +2427,11 @@ function PaletteResultRow({
           </span>
         </>}
       </> : row.kind === "session" ? <>
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-veil-raised text-muted-foreground">
+        <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
           {row.sessionStatus ? <StatusMarkIcon status={row.sessionStatus} /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : <Icon className="size-4" />}
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1.5">
-            {row.project ? <ProjectGlyph project={row.project} size={13} /> : row.cloudKey ? <Cloud className="size-3 shrink-0 text-faint" aria-hidden /> : null}
             <span className="min-w-0 truncate text-sm font-medium text-foreground">
               <HighlightedText text={row.primary} ranges={row.primaryRanges} />
             </span>
@@ -2392,7 +2444,7 @@ function PaletteResultRow({
         </span>
         {row.chord && <Keycap>{chordCap(row.chord)}</Keycap>}
       </> : <>
-      <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-veil-raised text-muted-foreground">
+      <span className="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
         {busy ? <ProcessingMark tone="current" decorative className="size-3.5" /> : row.agentId ? <AgentMark id={row.agentId} className="size-4" decorative /> : row.project ? <ProjectGlyph project={row.project} /> : <Icon className="size-4" />}
       </span>
       <span className="min-w-0 flex-1">

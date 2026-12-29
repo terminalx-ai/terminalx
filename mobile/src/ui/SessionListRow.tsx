@@ -98,7 +98,7 @@ export const SessionListRow = memo(function SessionListRow({
   return (
     <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }, first && styles.top, last && styles.bottom]}>
       {first ? null : <View style={[styles.divider, { backgroundColor: palette.border }]} />}
-      <View style={[styles.rowShell, row.archived && styles.archivedRow, active && !selecting && { backgroundColor: palette.selected }, first && styles.top, last && !open && styles.bottom]}>
+      <View style={[styles.rowShell, row.archived && styles.archivedRow, active && !selecting && { backgroundColor: palette.selected }, first && styles.roundTop, last && !open && styles.roundBottom]}>
         {active && !selecting ? <View testID={`session-row-active-bar-${row.session.id}`} style={[styles.activeBar, { backgroundColor: palette.accent }]} /> : null}
         <Pressable
           testID={`session-row-${row.session.id}`}
@@ -125,7 +125,7 @@ export const SessionListRow = memo(function SessionListRow({
             <View style={styles.titleLine}>
               <Text numberOfLines={1} style={[styles.title, { color: palette.ink }]}>{row.title}</Text>
               {row.archived ? (
-                <View testID={`archived-badge-${row.session.id}`} style={[styles.archivedBadge, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+                <View testID={`archived-badge-${row.session.id}`} style={[styles.archivedBadge]}>
                   <Text style={[styles.archivedBadgeText, { color: palette.muted }]}>Archived</Text>
                 </View>
               ) : null}
@@ -156,7 +156,7 @@ export const SessionListRow = memo(function SessionListRow({
               onPress={onRestore}
               style={({ pressed }) => [
                 styles.restoreBtn,
-                { backgroundColor: palette.raised, borderColor: palette.border, opacity: pressed ? 0.72 : 1 },
+                { backgroundColor: palette.raised, borderColor: palette.border, transform: [{ scale: pressed ? 0.97 : 1 }] },
               ]}
             >
               <Text style={[styles.restoreText, { color: palette.ink }]}>Restore</Text>
@@ -172,7 +172,7 @@ export const SessionListRow = memo(function SessionListRow({
             accessibilityLabel={[tab.name, tab.status.words, spokenTime(tab.time)].filter(Boolean).join(", ")}
             accessibilityHint={statusTooltip(tab.status.status)}
             onPress={() => onOpen(tab.id)}
-            style={({ pressed }) => [styles.tab, pressed && { backgroundColor: palette.raised }, last && index === row.tabs.length - 1 && styles.bottom]}
+            style={({ pressed }) => [styles.tab, pressed && { backgroundColor: palette.raised }, last && index === row.tabs.length - 1 && styles.roundBottom]}
           >
             <View style={styles.tabMark}><RowStatusMark mark={tab.status.mark} status={tab.status.status} palette={palette} size={16} /></View>
             <Text numberOfLines={1} style={[styles.tabName, { color: palette.ink }]}>{tab.name}</Text>
@@ -184,7 +184,7 @@ export const SessionListRow = memo(function SessionListRow({
   );
 });
 
-const RADIUS = 16;
+const RADIUS = 14;
 // After 22.04: rows in a card per section, a 20pt mark at the edge, three lines, the time at the end.
 const styles = StyleSheet.create({
   trailing: { alignItems: "flex-end", gap: 6 },
@@ -192,6 +192,9 @@ const styles = StyleSheet.create({
   card: { marginHorizontal: 16, borderLeftWidth: StyleSheet.hairlineWidth, borderRightWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   top: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: RADIUS, borderTopRightRadius: RADIUS },
   bottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: RADIUS, borderBottomRightRadius: RADIUS },
+  // What is inside the card follows its corners without drawing a second edge.
+  roundTop: { borderTopLeftRadius: RADIUS, borderTopRightRadius: RADIUS },
+  roundBottom: { borderBottomLeftRadius: RADIUS, borderBottomRightRadius: RADIUS },
   divider: { height: StyleSheet.hairlineWidth },
   rowShell: { flexDirection: "row", alignItems: "center", position: "relative" },
   activeBar: { position: "absolute", left: 0, top: 8, bottom: 8, width: 3, borderTopRightRadius: 3, borderBottomRightRadius: 3, zIndex: 2 },
@@ -202,10 +205,10 @@ const styles = StyleSheet.create({
   body: { flex: 1, minWidth: 0 },
   titleLine: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
   title: { flexShrink: 1, fontSize: 16, lineHeight: 21, fontWeight: "600", letterSpacing: -0.3 },
-  archivedBadge: { paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 6, borderWidth: StyleSheet.hairlineWidth },
-  archivedBadgeText: { fontSize: 10.5, fontWeight: "600" },
+  archivedBadge: {  },
+  archivedBadgeText: { fontSize: 12, fontWeight: "600" },
   status: { marginTop: 2, fontSize: 13, lineHeight: 18 },
-  words: { fontWeight: "600" },
+  words: { fontWeight: "500" },
   branch: { marginTop: 3, fontSize: 12, lineHeight: 16, fontFamily: MONO },
   time: { fontSize: 13, lineHeight: 21, fontVariant: ["tabular-nums"] },
   restoreBtn: {

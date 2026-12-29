@@ -455,7 +455,7 @@ export class CloudWorkspaceSession {
     validateCloudImages(images);
     if (this.client.connection.state !== "connected") {
       const check = offlineAttachmentSizeGuidance(text, images);
-      throw new CloudSendError("attachment-too-large", check.guidance ?? "Attachments require a running workspace.");
+      throw new CloudSendError("attachment-too-large", check.guidance ?? "Attachments require a running VM.");
     }
     const refs = await this.uploadImages(tabId, images);
     return this.command(tabId, "send", { text, images: refs }, options);

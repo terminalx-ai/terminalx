@@ -159,9 +159,9 @@ describe("PRO-161 & PRO-260: Account identity card, GitHub PAT, and Linear OAuth
   it("keeps GitHub and Linear rows visible and connected when signed out of TerminalX (09.41)", async () => {
     accountStatus = signedOut();
     act(() => mocks.onAccountStatus?.({ payload: accountStatus }));
-    render(<AccountTab />);
+    render(<IntegrationsTab />);
     expect(await screen.findByText(/Signed in as pareshd/)).toBeTruthy();
-    expect(await screen.findByText(/Connected to the Procyon Labs workspace/)).toBeTruthy();
+    expect(await screen.findByText(/Connected with OAuth to Procyon Labs/)).toBeTruthy();
   });
 
   it("validates GitHub PAT format, saves token to Keychain, shows token account, and restores gh on removal", async () => {
@@ -169,7 +169,7 @@ describe("PRO-161 & PRO-260: Account identity card, GitHub PAT, and Linear OAuth
     expect(validateGitHubPatFormat("ghp_short")).toMatch(/incomplete/);
     expect(validateGitHubPatFormat("github_pat_11ABCDEFG0123456789_abcdefghijklmnop")).toBeNull();
 
-    render(<AccountTab />);
+    render(<IntegrationsTab />);
     const ghRow = await screen.findByTestId("account-github-row");
     fireEvent.click(within(ghRow).getByRole("button", { name: "Manage" }));
 
@@ -195,18 +195,18 @@ describe("PRO-161 & PRO-260: Account identity card, GitHub PAT, and Linear OAuth
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("github_pat_set", { token: validPat }));
     expect(await within(sheet).findByTestId("github-pat-account")).toBeTruthy();
     expect(within(sheet).getByTestId("github-pat-account").textContent).toContain("work-bot");
-    expect(screen.getByTestId("account-github-identity").textContent).toContain("work-bot");
+    await waitFor(() => expect(ghRow.textContent).toContain("Signed in as work-bot, with a personal access token"));
 
     // Removing restores gh login.
     fireEvent.click(within(sheet).getByRole("button", { name: /Remove token/ }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("github_pat_remove"));
-    await waitFor(() => expect(screen.getByTestId("account-github-identity").textContent).toContain("pareshd"));
+    await waitFor(() => expect(ghRow.textContent).toContain("Signed in as pareshd, with the GitHub CLI"));
   });
 
   it("shows Linear OAuth workspace and scopes in Manage, revokes on Disconnect, and offers Switch to OAuth for API keys", async () => {
-    render(<AccountTab />);
-    const linearRow = await screen.findByTestId("linear-row-account");
-    expect(within(linearRow).getByText(/Connected to the Procyon Labs workspace/)).toBeTruthy();
+    render(<IntegrationsTab />);
+    const linearRow = await screen.findByTestId("linear-row-connections");
+    expect(await within(linearRow).findByText(/Connected with OAuth to Procyon Labs/)).toBeTruthy();
 
     fireEvent.click(within(linearRow).getByRole("button", { name: "Manage" }));
     const dialog = await screen.findByTestId("linear-manage-dialog");
@@ -227,10 +227,18 @@ describe("PRO-161 & PRO-260: Account identity card, GitHub PAT, and Linear OAuth
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("linear_oauth_start"));
   });
 
-  it("surfaces Linear OAuth row in Settings › Connections › Accounts (09.24)", async () => {
+  it("keeps GitHub and Linear off Account, which links to their one page", async () => {
+    render(<AccountTab />);
+    expect(within(screen.getByRole("region", { name: "Connections" })).getByRole("button", { name: "Open connections" })).toBeTruthy();
+    expect(screen.queryByTestId("account-github-row")).toBeNull();
+    expect(screen.queryByTestId("linear-row-account")).toBeNull();
+    await act(async () => {});
+  });
+
+  it("surfaces Linear OAuth row in Settings → Connections → Accounts (09.24)", async () => {
     render(<IntegrationsTab />);
     const row = await screen.findByTestId("linear-row-connections");
-    expect(within(row).getByText(/Connected with OAuth to Procyon Labs/)).toBeTruthy();
+    expect(await within(row).findByText(/Connected with OAuth to Procyon Labs/)).toBeTruthy();
     expect(within(row).getByRole("button", { name: "Manage" })).toBeTruthy();
   });
 

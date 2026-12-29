@@ -4,7 +4,7 @@ import { cn } from "@/lib/cn";
 
 export const Tabs = TabsPrimitive.Root;
 
-/** Pill-shaped tab track with a subtle 0.5px inset hairline rim. */
+/** A tab track in the control material. */
 export const TabsList = React.forwardRef<
   React.ComponentRef<typeof TabsPrimitive.List>,
   React.ComponentPropsWithoutRef<typeof TabsPrimitive.List>
@@ -12,7 +12,7 @@ export const TabsList = React.forwardRef<
   <TabsPrimitive.List
     ref={ref}
     className={cn(
-      "inline-flex items-center gap-0.5 rounded-full bg-well p-0.5 text-muted-foreground hairline",
+      "inline-flex items-center gap-0.5 rounded-[10px] bg-(--control) p-0.5 text-muted-foreground",
       className,
     )}
     {...props}
@@ -20,7 +20,7 @@ export const TabsList = React.forwardRef<
 ));
 TabsList.displayName = "TabsList";
 
-/** Pill tab trigger with calm active elevation and keyboard focus ring. */
+/** Tab trigger with calm active elevation and keyboard focus ring. */
 export const TabsTrigger = React.forwardRef<
   React.ComponentRef<typeof TabsPrimitive.Trigger>,
   React.ComponentPropsWithoutRef<typeof TabsPrimitive.Trigger>
@@ -28,7 +28,7 @@ export const TabsTrigger = React.forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "tx-pressable inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-selected data-[state=active]:text-foreground data-[state=active]:shadow-hairline",
+      "tx-pressable inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[8px] px-3 py-1 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-(--surface-thumb) data-[state=active]:text-foreground data-[state=active]:shadow-button",
       className,
     )}
     {...props}

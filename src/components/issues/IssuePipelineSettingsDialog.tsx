@@ -37,7 +37,7 @@ function SwitchDefaultControl({ choice, onChange, disabled, "aria-label": ariaLa
 }
 
 const REVIEWER_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-const LOCAL_CMD_INPUT = "h-8 min-w-0 rounded-lg border border-hairline bg-well px-2.5 text-xs text-foreground outline-none transition-colors hover:border-hairline-strong focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-60";
+const LOCAL_CMD_INPUT = "h-8 min-w-0 tx-field rounded-[10px] px-2.5 text-xs text-foreground outline-none disabled:opacity-60";
 
 const REVIEWER_AGENTS = [
   { id: "claude", name: "Claude Code" },
@@ -155,7 +155,7 @@ function StillInTrial({ automations }: { automations: Automation[] }) {
   };
   return (
     <div className="py-2.5">
-      <div data-testid="automations-in-trial" className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-well px-3.5 py-2.5">
+      <div data-testid="automations-in-trial" className="flex items-center justify-between gap-4 py-2.5">
         <div className="min-w-0">
           <div className="text-xs font-medium">{one ? "1 automation still starts its runs in Trial" : `${automations.length} automations still start their runs in Trial`}</div>
           <p className="break-words text-xs leading-relaxed text-muted-foreground">{automations.map((automation) => automation.name).join(", ")}. Switched to Auto, new runs merge once reviewed, with their checks passed.</p>
@@ -324,7 +324,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
             />
             {mode === "trial" && (
               <div className="py-2.5">
-                <div data-testid="project-trial" className="flex items-center justify-between gap-4 rounded-xl border border-hairline bg-well px-3.5 py-2.5">
+                <div data-testid="project-trial" className="flex items-center justify-between gap-4 py-2.5">
                   <div className="min-w-0">
                     <div className="text-xs font-medium">This project is in Trial</div>
                     <p className="text-xs leading-relaxed text-muted-foreground">{trialSummary(pipelines, project.path)} Switch to Auto to let new runs merge by themselves. Runs already in Trial stay in it until you leave it on each.</p>
@@ -538,7 +538,7 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
         <DialogHeader>
           <DialogTitle className="text-sm font-semibold">Autopilot · {project.fullName}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            A session started from an issue in this project's cloud workspaces is carried on to a pull request and a review by a second session there, and stops at Ready to merge. You merge it from the issue page, with your own GitHub sign-in. These settings are kept on this computer and go to the workspace with each issue session started from here.
+            A session started from an issue in this project's cloud VMs is carried on to a pull request and a review by a second session there, and stops at Ready to merge. You merge it from the issue page, with your own GitHub sign-in. These settings are kept on this computer and go to the workspace with each issue session started from here.
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col divide-y divide-hairline">

@@ -71,8 +71,11 @@ beforeEach(async () => {
 }, 60_000);
 afterEach(cleanup);
 
+/** How the phone connects has a good answer already, so it is folded. */
+const openConnection = () => fireEvent.click(screen.getByRole("button", { name: /^Connection/ }));
+
 describe("Pair a phone dialog", () => {
-  it("shows the design's sections in order and makes a Relay code with a countdown when it opens", async () => {
+  it("shows the code to scan and how long it lasts, with everything else folded", async () => {
     const ready = { ...emptyStatus, relay: relayReady };
     await boot(ready, (command) => {
       if (command === "pairing_generate") return { ...ready, activePairing: code() };
@@ -83,34 +86,20 @@ describe("Pair a phone dialog", () => {
     act(() => pairing.openPairPhone());
 
     const dialog = await screen.findByRole("dialog", { name: "Pair a phone" });
-    expect(within(dialog).getByText("Drive this computer's sessions and your cloud workspaces from the TerminalX phone app")).toBeTruthy();
+    expect(within(dialog).getByText("Open TerminalX on the phone, tap Add a machine (+), and scan this.")).toBeTruthy();
     await within(dialog).findByAltText("TerminalX phone pairing QR code");
     expect(mocks.invoke).toHaveBeenCalledWith("pairing_generate", { connectionMode: "automatic" });
     expect(mocks.qr).toHaveBeenCalledWith("terminalx://pair?code=relay-code", expect.objectContaining({ margin: 4, scale: 8 }));
     expect(within(dialog).getByText(/^Expires in 4:5\d$/)).toBeTruthy();
-    expect(within(dialog).getByRole("radio", { name: "Relay and nearby" }).getAttribute("aria-checked")).toBe("true");
-    expect(within(dialog).getByText("Relay is ready")).toBeTruthy();
+    // Relay works, so nothing is said about it, and nobody is paired yet, so there is no list.
+    expect(within(dialog).queryByTestId("relay-status")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /^Paired phones/ })).toBeNull();
+    expect(within(dialog).queryByRole("radio")).toBeNull();
 
-    const text = dialog.textContent ?? "";
-    const order = [
-      "Pair a phone",
-      "Expires in",
-      "Generate a new code",
-      "How the phone reaches this computer",
-      "Relay and nearby",
-      "Only this network",
-      "Phone can be on cellular or any Wi-Fi. Nearby, it tries this computer directly first, then falls back to Relay. Every path is end-to-end encrypted.",
-      "Relay is ready",
-      "On the phone",
-      "Open TerminalX and tap Add a machine (+)",
-      "Scan this code, then compare the fingerprint",
-      "Approve here when the phone asks",
-      "Keep this computer awake while a phone is connected",
-      "Paired devices",
-    ];
-    const at = order.map((label) => text.indexOf(label));
-    expect(at.every((index) => index >= 0)).toBe(true);
-    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    openConnection();
+    expect(within(dialog).getByRole("radio", { name: "Relay and nearby" }).getAttribute("aria-checked")).toBe("true");
+    expect(within(dialog).getByText("Phone can be on cellular or any Wi-Fi. Nearby, it tries this computer directly first, then falls back to Relay. Every path is end-to-end encrypted.")).toBeTruthy();
+    expect(within(dialog).getByRole("switch", { name: "Keep this computer awake while a phone is connected" })).toBeTruthy();
   });
 
   it("counts down and replaces an expired code with an expired state that cannot be scanned", async () => {
@@ -147,6 +136,7 @@ describe("Pair a phone dialog", () => {
     await waitFor(() => expect(mocks.qr).toHaveBeenLastCalledWith("terminalx://pair?code=relay-1", expect.any(Object)));
     expect(mocks.invoke).toHaveBeenLastCalledWith("pairing_generate", { connectionMode: "automatic" });
 
+    openConnection();
     fireEvent.click(screen.getByRole("radio", { name: "Only this network" }));
     await waitFor(() => expect(mocks.qr).toHaveBeenLastCalledWith("terminalx://pair?code=local-code", expect.any(Object)));
     expect(mocks.invoke).toHaveBeenLastCalledWith("pairing_generate", { connectionMode: "local-only" });
@@ -155,7 +145,7 @@ describe("Pair a phone dialog", () => {
     expect(screen.queryByTestId("relay-status")).toBeNull();
   });
 
-  it("names the Relay problem instead of Relay is ready and still pairs on Only this network", async () => {
+  it("names the Relay problem with the one way on: this network", async () => {
     const message = "TerminalX Relay service is temporarily unavailable. Retrying automatically.";
     const down = { ...emptyStatus, relay: { phase: "offline" as const, message, attempt: 4 } };
     await boot(down, (command, args) => {
@@ -167,20 +157,20 @@ describe("Pair a phone dialog", () => {
     await screen.findByRole("dialog");
 
     expect(screen.getByText(message)).toBeTruthy();
-    expect(screen.queryByText("Relay is ready")).toBeNull();
-    expect(screen.getByText("Choose Only this network to pair a phone nearby meanwhile.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Generate a new code" }).matches(":disabled")).toBe(true);
+    // No code can be made, so nothing offers to.
+    expect(screen.queryByRole("button", { name: "Generate a new code" })).toBeNull();
     expect(mocks.invoke).not.toHaveBeenCalledWith("pairing_generate", expect.anything());
 
-    fireEvent.click(screen.getByRole("radio", { name: "Only this network" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use this network" }));
     await screen.findByAltText("TerminalX phone pairing QR code");
     expect(mocks.invoke).toHaveBeenCalledWith("pairing_generate", { connectionMode: "local-only" });
     expect(screen.queryByText(message)).toBeNull();
 
     // Relay comes back: the Relay path can make a code again.
     push({ ...down, relay: relayReady, activePairing: localCode() });
+    openConnection();
     fireEvent.click(screen.getByRole("radio", { name: "Relay and nearby" }));
-    expect(screen.getByText("Relay is ready")).toBeTruthy();
+    expect(screen.queryByTestId("relay-status")).toBeNull();
   });
 
   it("makes the Relay code by itself once Relay comes back while the dialog is open", async () => {
@@ -192,7 +182,7 @@ describe("Pair a phone dialog", () => {
     act(() => pairing.openPairPhone());
     render(<PairPhoneDialogHost />);
     await screen.findByText("Relay is connecting…");
-    expect(screen.getByText("A Relay code needs Relay. Choose Only this network to pair nearby.")).toBeTruthy();
+    expect(screen.getByText("It appears here once Relay is ready.")).toBeTruthy();
     expect(mocks.invoke).not.toHaveBeenCalledWith("pairing_generate", expect.anything());
 
     push({ ...connecting, relay: relayReady });
@@ -214,6 +204,38 @@ describe("Pair a phone dialog", () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith("pairing_generate", expect.anything());
   });
 
+  it("offers remote control where it is off, and makes the code once it is on", async () => {
+    const off = { ...emptyStatus, relay: relayReady, remoteControl: false };
+    let refuse = true;
+    await boot(off, (command, args) => {
+      if (command === "pairing_set_remote_control") {
+        if (refuse) throw new Error("The port is in use.");
+        return { ...off, remoteControl: args.enabled === true };
+      }
+      if (command === "pairing_generate") return { ...off, remoteControl: true, activePairing: code() };
+      throw new Error(command);
+    });
+    act(() => pairing.openPairPhone());
+    render(<PairPhoneDialogHost />);
+    const dialog = await screen.findByRole("dialog", { name: "Pair a phone" });
+    expect(within(dialog).getByText("Phones cannot control this computer yet.")).toBeTruthy();
+    // Nothing that cannot work yet: no code, no path to choose, and no code was asked for.
+    expect(within(dialog).queryByTestId("pairing-code")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /^Connection/ })).toBeNull();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("pairing_generate", expect.anything());
+
+    const turnOn = within(dialog).getByRole("button", { name: "Turn on remote control" });
+    await act(async () => fireEvent.click(turnOn));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("The port is in use.");
+
+    refuse = false;
+    await act(async () => fireEvent.click(turnOn));
+    await within(dialog).findByAltText("TerminalX phone pairing QR code");
+    expect(mocks.invoke).toHaveBeenCalledWith("pairing_set_remote_control", { enabled: true });
+    expect(mocks.invoke).toHaveBeenCalledWith("pairing_generate", { connectionMode: "automatic" });
+    expect(within(dialog).getByText("Open TerminalX on the phone, tap Add a machine (+), and scan this.")).toBeTruthy();
+  });
+
   it("keeps a code error beside Generate a new code until a retry succeeds", async () => {
     const message = "Another program is using port 6768. Close it and retry.";
     const ready = { ...emptyStatus, relay: relayReady };
@@ -226,6 +248,7 @@ describe("Pair a phone dialog", () => {
     render(<PairPhoneDialogHost />);
     act(() => pairing.openPairPhone());
     await screen.findByRole("dialog");
+    openConnection();
     fireEvent.click(screen.getByRole("radio", { name: "Only this network" }));
     expect((await screen.findByRole("alert")).textContent).toBe(message);
     busyPort = false;
@@ -242,6 +265,8 @@ describe("Pair a phone dialog", () => {
     });
     act(() => pairing.openPairPhone());
     render(<PairPhoneDialogHost />);
+    await screen.findByRole("dialog");
+    openConnection();
     const toggle = await screen.findByRole("switch", { name: "Keep this computer awake while a phone is connected" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
@@ -275,7 +300,10 @@ describe("approval prompt", () => {
     expect(Array.from(fingerprint.children, (line) => line.textContent)).toEqual(["CEF4·2468", "FE26·9E4B"]);
     expect(within(prompt).getByText(/Scanned through TerminalX Relay · declines in 1:5\d/)).toBeTruthy();
     expect(screen.queryByAltText("TerminalX phone pairing QR code")).toBeNull();
-    expect(screen.getByRole("radio", { name: "Relay and nearby" }).matches(":disabled")).toBe(true);
+    // One step at a time: the question is all there is.
+    expect(screen.getByRole("dialog", { name: "Is this your phone?" })).toBeTruthy();
+    expect(within(prompt).getByText("Does the phone show these same characters?")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Connection/ })).toBeNull();
 
     fireEvent.click(within(prompt).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("pairing_approve", { requestId: "req-1" }));
@@ -322,10 +350,10 @@ describe("approval prompt", () => {
     render(<PairPhoneDialogHost />);
     const prompt = await screen.findByRole("group", { name: "Approve this phone" });
     expect(screen.getByRole("dialog", { name: "Let this phone in?" })).toBeTruthy();
-    expect(within(prompt).getByText("A phone on your account wants in")).toBeTruthy();
+    expect(screen.getByText("It is signed in to your account and wants to use this computer.")).toBeTruthy();
     expect(within(prompt).getByText(/Came through TerminalX Relay · declines in/)).toBeTruthy();
     // It scanned nothing: no word of how to.
-    expect(screen.queryByText("Scan this code, then compare the fingerprint")).toBeNull();
+    expect(screen.queryByText(/scan this/)).toBeNull();
     expect(screen.queryByText(/^Scanned/)).toBeNull();
     const decline = within(prompt).getByRole("button", { name: "Decline" });
     await waitFor(() => expect(document.activeElement).toBe(decline));

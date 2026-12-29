@@ -86,7 +86,7 @@ try {
    await page.waitForFunction(()=>document.activeElement?.classList.contains('cm-content'));
  }
 
- await centre.getByRole('button',{name:'Add all to chat (2)',exact:true}).click();
+ await centre.getByRole('button',{name:'Add all to chat',exact:true}).click();
  const composer = page.locator('[data-composer]:visible');
  const draft = await composer.inputValue();
  assert.equal((draft.match(/src\/review.ts:2-3/g)||[]).length,2);

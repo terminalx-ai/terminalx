@@ -63,8 +63,8 @@ export function plainWords(value: string): string {
 export const TICKET_ENDS: Record<string, string> = {
   "stopped-by-user": "a person stopped it",
   "pull-request-closed": "its pull request was closed without a merge",
-  "repository-not-connected": "a repository of its workspace is not connected through the GitHub App, and a ticket's VM gets no personal GitHub sign-in",
-  "github-cli-missing": "its workspace has no GitHub CLI that can open a pull request, so the agent was not started",
+  "repository-not-connected": "a repository of its VM is not connected through the GitHub App, and a ticket's VM gets no personal GitHub sign-in",
+  "github-cli-missing": "its VM has no GitHub CLI that can open a pull request, so the agent was not started",
 };
 
 /** The same as a sentence of its own; any other reason in plain words. */
@@ -127,13 +127,13 @@ export function ticketRun(run: object & { state: string }): TicketRun | null {
 
 const WAITS: Record<string, string> = {
   parallel: "Waiting for a free place: as many VMs are at work as this automation may have at once.",
-  "running-limit": "Waiting: the organization has as many workspaces running as it allows.",
+  "running-limit": "Waiting: the organization has as many VMs running as it allows.",
   "daily-cap": "Waiting: this automation has started its number of tickets for 24 hours.",
   "spend-cap": "Waiting: a spending cap leaves no room for another VM.",
-  "provisioning-paused": "Waiting: new cloud workspaces are paused for the organization.",
+  "provisioning-paused": "Waiting: new cloud VMs are paused for the organization.",
   paused: "The automation is paused.",
   "ticket-held": "Somebody else is working on this ticket.",
-  "workspace-limit": "The organization has no room for another workspace. Archive some, or raise the limit in Compute settings.",
+  "workspace-limit": "The organization has no room for another VM. Archive some, or raise the limit in Compute settings.",
 };
 
 // Not "free": some providers charge for the disk of a stopped machine.
@@ -247,8 +247,8 @@ export function mergesWhenVerified(autopilot: unknown): boolean {
 
 /** A refusal about the repositories of a workspace, with their names where the server gave them; null for any other code. */
 export function repositoryRefusal(code: string, names?: string): string | null {
-  if (code === "cloud_ticket_repository_not_connected") return `Connect ${names ?? "every private repository of this workspace"} through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.`;
-  if (code === "cloud_ticket_repository_not_in_workspace") return `This workspace does not contain ${names ?? "that repository"}, so its VMs could not work on those tickets. Choose another repository, or a workspace that has it.`;
+  if (code === "cloud_ticket_repository_not_connected") return `Connect ${names ?? "every private repository of this VM"} through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.`;
+  if (code === "cloud_ticket_repository_not_in_workspace") return `This VM does not contain ${names ?? "that repository"}, so the VMs made for those tickets could not work on them. Choose another repository, or a VM that has it.`;
   if (code === "cloud_workspace_repository_verification_unavailable") return "GitHub could not be reached to check the repositories, so nothing was changed. Try again in a moment.";
   return null;
 }

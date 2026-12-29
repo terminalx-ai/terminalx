@@ -16,7 +16,7 @@ it.each([["cloud", "Cloud"], ["ship", "Ship"], ["server", "Server"], ["container
   await page.show(<ProviderMark testID="mark" icon={icon} />);
   expect(page.icon(glyph)).not.toBeNull();
   expect(page.container.querySelectorAll("[data-icon]")).toHaveLength(1);
-  expect(page.icon(glyph)!.dataset).toMatchObject({ size: "17", color: "#ab9aa0" });
+  expect(page.icon(glyph)!.dataset).toMatchObject({ size: "17", color: "#ababab" });
 });
 
 it.each([["a shape this app does not have", "rocket"], ["a word that is not a shape at all", "constructor"], ["no shape", undefined]])("draws a box for %s", async (_what, icon) => {
@@ -29,23 +29,23 @@ it("draws an initial where there is no shape, in the board's rounded square, dar
   await page.show(<ProviderMark testID="mark" letter="codex" />);
   expect(page.byId("mark")!.textContent).toBe("C");
   expect(page.container.querySelector("[data-icon]")).toBeNull();
-  expect(page.styleOf(page.byId("mark"))).toMatchObject({ width: 32, height: 32, borderRadius: 9, backgroundColor: "#20181b", borderColor: "#ffffff1a" });
+  expect(page.styleOf(page.byId("mark"))).toMatchObject({ width: 32, height: 32, borderRadius: 10, backgroundColor: "#1a1a1a", borderColor: "#ffffff26" });
   expect(page.byId("mark")!.getAttribute("aria-hidden")).toBe("true");
   appearance.scheme = "light";
   await page.show(<ProviderMark testID="mark" letter="G" />);
-  expect(page.styleOf(page.byId("mark"))).toMatchObject({ backgroundColor: "#f2f0ec", borderColor: "#706d7035" });
+  expect(page.styleOf(page.byId("mark"))).toMatchObject({ backgroundColor: "#f0f0f0", borderColor: "#0000001f" });
 });
 
 it("draws name and state, the description, then how it bills, and opens when pressed", async () => {
   const open = vi.fn();
   await page.show(<ProviderRow testID="row" {...AGENT37} badge="not-connected" onPress={open} />);
   const row = page.byId("row")!;
-  expect(page.styleOf(page.byText("Agent37"))).toMatchObject({ fontSize: 16, fontWeight: "600", color: "#f4ecee" });
+  expect(page.styleOf(page.byText("Agent37"))).toMatchObject({ fontSize: 16, fontWeight: "600", color: "#ffffff" });
   expect(page.byText("Not connected")).not.toBeNull();
-  expect(page.styleOf(page.byText(AGENT37.description))).toMatchObject({ fontSize: 13, lineHeight: 18, color: "#ab9aa0" });
-  expect(page.styleOf(page.byText(AGENT37.billing)).color).toBe("#7a6a70");
+  expect(page.styleOf(page.byText(AGENT37.description))).toMatchObject({ fontSize: 13, lineHeight: 18, color: "#ababab" });
+  expect(page.styleOf(page.byText(AGENT37.billing)).color).toBe("#8c8c8c");
   expect(page.icon("Server")).not.toBeNull();
-  expect(page.icon("ChevronRight")!.dataset).toMatchObject({ size: "18", color: "#7a6a70" });
+  expect(page.icon("ChevronRight")!.dataset).toMatchObject({ size: "18", color: "#8c8c8c" });
   expect(row.getAttribute("role")).toBe("button");
   expect(row.getAttribute("aria-label")).toBe(`Agent37, Not connected, ${AGENT37.description}, ${AGENT37.billing}`);
   expect(page.styleOf(row)).toMatchObject({ minHeight: 56, alignItems: "flex-start", paddingHorizontal: 14, paddingVertical: 12 });
@@ -63,7 +63,7 @@ it("is not a button and has no chevron for someone who may not open it", async (
 it("draws a hairline above every row of a card but the first", async () => {
   await page.show(<><ProviderRow testID="first" {...AGENT37} /><ProviderRow testID="second" {...AGENT37} divided /></>);
   expect(page.styleOf(page.byId("first")).borderTopWidth).toBeUndefined();
-  expect(page.styleOf(page.byId("second"))).toMatchObject({ borderTopWidth: 1, borderTopColor: "#ffffff1a" });
+  expect(page.styleOf(page.byId("second"))).toMatchObject({ borderTopWidth: 1, borderTopColor: "#ffffff26" });
 });
 
 it("draws no pill when the state is not known, and none of the lines it was not given", async () => {

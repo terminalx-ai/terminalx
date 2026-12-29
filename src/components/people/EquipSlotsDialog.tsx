@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { ArrowRight, Bot, Check, Link2, Sparkles, TriangleAlert } from "@/icons";
+import { ArrowRight, Bot, Link2, Sparkles } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/cn";
@@ -36,20 +36,20 @@ export const possessive = (name: string) => {
 
 function SlotCell({ slot, theirs }: { slot: FavouriteSlot | null; theirs?: boolean }) {
   if (!slot) {
-    return <div className="flex h-9 items-center justify-center rounded-md border border-dashed border-hairline-strong text-2xs font-medium tracking-wide text-faint">EMPTY</div>;
+    return <div className="flex h-9 items-center justify-center rounded-[10px] text-xs text-faint shadow-[inset_0_0_0_1px_var(--hairline)]">Empty</div>;
   }
   const { model, effort } = slotLabel(slot);
   const Icon = slot.agent === "claude" ? Sparkles : Bot;
   const agent = AGENT_NAMES[slot.agent] ?? slot.agent;
   return (
-    <div className={cn("flex h-9 min-w-0 items-center gap-2 rounded-md border px-2.5 text-xs", theirs ? "border-accent/60 bg-accent/5" : "border-hairline bg-veil")}
+    <div className={cn("flex h-9 min-w-0 items-center gap-2 rounded-[10px] px-2.5 text-xs", theirs ? "bg-(--control)" : "text-muted-foreground shadow-[inset_0_0_0_1px_var(--hairline)]")}
       title={[agent, model, effort, slot.fast ? "Fast" : null, slot.mode ? modeLabel(slot.mode) : null].filter(Boolean).join(" · ")}>
       <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <span className="shrink-0 text-muted-foreground">{agent}</span>
       <span className="truncate font-medium">{model}</span>
       {effort && <span className="shrink-0 text-muted-foreground">{effort}</span>}
-      {slot.fast && <span className="shrink-0 rounded bg-accent/15 px-1 text-2xs font-medium text-accent">Fast</span>}
-      {slot.mode && <span className="ml-auto shrink-0 truncate text-2xs text-faint">{modeLabel(slot.mode)}</span>}
+      {slot.fast && <span className="shrink-0 text-muted-foreground">Fast</span>}
+      {slot.mode && <span className="ml-auto shrink-0 truncate text-xs text-faint">{modeLabel(slot.mode)}</span>}
     </div>
   );
 }
@@ -83,23 +83,23 @@ export function EquipSlotsDialog({ offer, onClose }: { offer: EquipOffer; onClos
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="max-w-[580px]">
         {offer.link && (
-          <p className="mb-3 flex min-w-0 items-center gap-2 rounded-md border border-hairline px-2.5 py-1.5 text-xs text-muted-foreground">
+          <p className="mb-3 flex min-w-0 items-center gap-2 pr-7 text-xs text-muted-foreground">
             <Link2 className="size-3.5 shrink-0" />
             <span className="shrink-0">Opened from a link</span>
             <code className="truncate text-faint">{offer.link}</code>
           </p>
         )}
-        <DialogTitle className="text-sm font-semibold">{fromLink ? "A link wants to set your model slots" : `Use ${name} favourite model slots?`}</DialogTitle>
-        <DialogDescription className="text-xs text-muted-foreground">
+        <DialogTitle className="pr-7 text-base font-semibold tracking-tight">{fromLink ? "A link wants to set your model slots" : `Use ${name} favourite model slots?`}</DialogTitle>
+        <DialogDescription className="mt-1 text-sm text-muted-foreground">
           {fromLink
             ? `It says it is from “${offer.name}”, which TerminalX can’t check. Slot 1 becomes your default model.`
             : `${offer.name} shares these with ${offer.organization}. Slot 1 becomes your default model.`}
         </DialogDescription>
         <div className="mt-4 grid grid-cols-[1rem_1fr_1rem_1fr] items-center gap-x-2 gap-y-2" role="table" aria-label="Your slots and theirs">
           <span />
-          <span className="text-2xs font-medium tracking-wide text-faint">YOUR SLOTS NOW</span>
+          <span className="text-xs text-muted-foreground">Yours now</span>
           <span />
-          <span className="truncate text-2xs font-medium uppercase tracking-wide text-faint">{fromLink ? "From the link" : `${name} slots`}</span>
+          <span className="truncate text-xs text-muted-foreground">{fromLink ? "From the link" : `${name} slots`}</span>
           {Array.from({ length: SLOT_COUNT }, (_, index) => (
             <div key={index} role="row" className="contents">
               <span className="text-xs text-faint">{index + 1}</span>
@@ -109,13 +109,10 @@ export function EquipSlotsDialog({ offer, onClose }: { offer: EquipOffer; onClos
             </div>
           ))}
         </div>
-        <p className="mt-4 flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
-          <TriangleAlert className="size-3.5 shrink-0 text-warning" />
-          This replaces your {SLOT_COUNT} slots. You can undo from the toast that follows.
-        </p>
+        <p className="mt-4 text-xs text-muted-foreground">This replaces your {SLOT_COUNT} slots. You can undo from the toast that follows.</p>
         <div className="mt-4 flex justify-end gap-2">
-          <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
-          <Button variant="accent" size="sm" onClick={() => { equipWithUndo(offer); onClose(); }}><Check />Equip</Button>
+          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="accent" onClick={() => { equipWithUndo(offer); onClose(); }}>Equip</Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -155,7 +152,7 @@ export function openSlotsLink(data: string, link: string) {
   }
   const read = readSlotsLink(data);
   if (!read) {
-    showError("It may have been cut off when it was pasted. Ask for it to be copied again from Settings › Default models.", undefined, {
+    showError("It may have been cut off when it was pasted. Ask for it to be copied again from Settings → Default models.", undefined, {
       title: "This link has no model slots in it", key: "slots-link", tone: "warning", icon: "link-off", copy: false,
     });
     return;

@@ -37,11 +37,11 @@ describe("Share session", () => {
     mocks.sessions = [{ id: "local-session", tabs: [{ id: "a", permissionMode: "bypassPermissions" }, { id: "b", permissionMode: "acceptEdits" }] }];
     render(<ShareSessionDialogHost />);
     act(() => openSessionShare("local-session"));
-    expect((await screen.findByTestId("share-unguarded")).textContent).toContain("Bypass is on");
+    expect((await screen.findByTestId("share-unguarded")).textContent).toContain("Full access is on");
     // The host decides, with one more click: the first turns Create into a confirmation, the second shares.
     fireEvent.click(screen.getByRole("button", { name: "Create share link" }));
     expect(mocks.invoke).not.toHaveBeenCalledWith("session_share_create", expect.anything());
-    fireEvent.click(screen.getByRole("button", { name: "Share in Bypass anyway" }));
+    fireEvent.click(screen.getByRole("button", { name: "Share with full access anyway" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("session_share_create", expect.anything()));
     const picker = screen.getByLabelText("Session permissions") as HTMLSelectElement;
     expect(picker.value).toBe("__mixed__");
@@ -224,7 +224,7 @@ describe("Share session", () => {
     });
     mocks.invoke.mockResolvedValue({ ...EMPTY_SHARE, active: true, people: [guest("ana", "Ana", true), guest("kim", "Kim", false)] });
     render(<LocalShareButton sessionId="waiting-session" />);
-    const button = screen.getByRole("button", { name: "Share session…" });
+    const button = screen.getByRole("button", { name: "Share…" });
     await waitFor(() => expect(screen.getByTestId("share-waiting").textContent).toBe("· 1 waiting"));
     // The label stays Share, with whoever waits beside it; who is in is said on hover.
     expect(button.textContent).toBe("Share· 1 waiting");
@@ -234,10 +234,10 @@ describe("Share session", () => {
 
     mocks.invoke.mockResolvedValue({ ...EMPTY_SHARE, active: true, people: [guest("ana", "Ana", true), guest("kim", "Kim", true)] });
     render(<LocalShareButton sessionId="admitted-session" />);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Share session…" }).getAttribute("title")).toBe("Ana · Kim"));
-    expect(screen.getByRole("button", { name: "Share session…" }).textContent).toBe("Share");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Share…" }).getAttribute("title")).toBe("Ana · Kim"));
+    expect(screen.getByRole("button", { name: "Share…" }).textContent).toBe("Share");
     expect(screen.queryByTestId("share-waiting")).toBeNull();
-    expect(screen.getByRole("button", { name: "Share session…" }).hasAttribute("aria-describedby")).toBe(false);
+    expect(screen.getByRole("button", { name: "Share…" }).hasAttribute("aria-describedby")).toBe(false);
   });
   it("requires sign-in before offering to create a link", async () => {
     mocks.signedIn = false;

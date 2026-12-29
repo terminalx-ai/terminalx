@@ -1,21 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ThisComputer, thisComputer } from "@/lib/platform";
-import { CheckCircle2, Lock, LogIn, Monitor, RotateCw, Server } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { Segmented } from "@/components/ui/controls";
+import { Notice } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
 import { signIn, useAccount } from "@/lib/account";
 import { cn } from "@/lib/cn";
 import { machinesApi } from "@/lib/machines";
 import type { AccountMachine, MachineAccountDirectory } from "@/types/machines";
-import { FingerprintBox, PlatformIcon, machineSummary, osLabel, seenText, soft } from "./machineText";
+import { PlatformIcon, osLabel, seenText } from "./machineText";
+import { PairingCheck } from "./PairingCheck";
 import { failureCopy, type MachinePairing } from "./useMachinePairing";
-
-const ROUTE_OPTIONS = [
-  { value: "relayAndNearby" as const, label: "Relay and nearby" },
-  { value: "thisNetwork" as const, label: "Only this network" },
-];
 
 /** Why `machines_account_request` stopped, by the prefix the command refuses with. */
 export function requestFailure(message: string, name: string): string {
@@ -36,15 +31,6 @@ export function requestFailure(message: string, name: string): string {
     default:
       return message;
   }
-}
-
-function MachineGlyph({ machine }: { machine: AccountMachine }) {
-  const Icon = machine.platform === "linux" ? Server : Monitor;
-  return (
-    <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted">
-      <Icon className="size-[15px] text-muted-foreground" aria-hidden />
-    </span>
-  );
 }
 
 function rowLine(machine: AccountMachine): string {
@@ -177,30 +163,24 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
   let body;
   if (directory?.signedIn === false) {
     body = (
-      <div className="mt-3 grid justify-items-start gap-2 rounded-lg border border-hairline px-4 py-4" data-testid="account-sign-in">
-        <div className="text-xs font-medium">Sign in to see the computers on your account</div>
-        <p className={soft}>Computers signed in to the same TerminalX account are listed here. Without an account, pair with a code or set up a headless server.</p>
-        <div className="flex flex-wrap gap-2">
-          <Button size="sm" onClick={() => void signIn().catch(() => undefined)}>
-            <LogIn /> Sign in
-          </Button>
-          <Button size="sm" variant="outline" onClick={onUseCode}>Use a pairing code</Button>
+      <div className="flex flex-col items-start gap-2 py-2" data-testid="account-sign-in">
+        <div className="text-sm font-medium">Sign in to see the computers on your account</div>
+        <p className="text-sm text-muted-foreground">They are listed here by name, ready to connect. Without an account, use a code from the other computer.</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button variant="accent" onClick={() => void signIn().catch(() => undefined)}>Sign in</Button>
+          <Button variant="ghost" onClick={onUseCode}>Use a pairing code</Button>
         </div>
       </div>
     );
   } else if (error) {
     body = (
-      <div role="alert" className="mt-3 grid justify-items-start gap-2 text-xs">
-        <span className="font-medium text-destructive">Could not read your account’s computers</span>
-        <span className="text-muted-foreground">{error}</span>
-        <Button size="sm" variant="outline" onClick={() => void load()}><RotateCw /> Try again</Button>
-      </div>
+      <Notice tone="failed" title="Could not read your account’s computers" action={<Button size="sm" variant="secondary" onClick={() => void load()}>Try again</Button>}>{error}</Notice>
     );
   } else if (!directory) {
-    body = <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading your account…</div>;
+    body = <div className="flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading your account…</div>;
   } else if (directory.installation !== "ready") {
     body = (
-      <p role="status" className={cn(soft, "mt-3")}>
+      <p role="status" className="text-sm text-muted-foreground">
         {directory.installation === "approvalRequired"
           ? `Your account has not approved ${thisComputer} yet. Approve it from a device that is already signed in, then reopen this tab.`
           : `Your account asks ${thisComputer} to sign in again. Sign out and in under Settings → Account, then reopen this tab.`}
@@ -211,20 +191,20 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
     const firstOnline = others.find((machine) => machine.availability === "online" && !machine.paired)?.hostId;
     body =
       others.length === 0 ? (
-        <p className={cn(soft, "mt-3")} data-testid="account-empty">
+        <p className="text-sm text-muted-foreground" data-testid="account-empty">
           No other computer is signed in as {directory.email}. Sign in to TerminalX on it with that address, or pair it with a code.
         </p>
       ) : (
-        <ul className="mt-3 rounded-lg border border-hairline" aria-label="Computers on your account">
+        <ul className="flex flex-col" aria-label="Computers on your account">
           {others.map((machine) => {
             const dim = machine.availability !== "online";
             const mine = asking?.hostId === machine.hostId;
             return (
-              <li key={machine.hostId} className="flex h-[58px] items-center gap-3 border-b border-hairline px-3.5 last:border-b-0" data-testid="account-machine" data-availability={machine.availability}>
-                <MachineGlyph machine={machine} />
-                <div className="min-w-0 flex-1 leading-[18px]">
-                  <div className={cn("truncate text-xs font-medium", dim && "text-muted-foreground")}>{machine.name}</div>
-                  <div className={cn("truncate text-xs", mine && asking?.error ? "text-destructive" : "text-faint")} title={mine && asking?.error ? asking.error : undefined}>
+              <li key={machine.hostId} className="flex min-h-12 items-center gap-3 py-1.5" data-testid="account-machine" data-availability={machine.availability}>
+                <PlatformIcon platform={machine.platform} className="size-5 shrink-0 text-muted-foreground" />
+                <div className="min-w-0 flex-1">
+                  <div className={cn("truncate text-sm font-medium", dim && "text-muted-foreground")}>{machine.name}</div>
+                  <div className={cn("text-xs", mine && asking?.error ? "text-destructive" : "text-muted-foreground")}>
                     {mine && asking?.error ? asking.error : mine ? `Asking ${machine.name} for a one-time grant…` : rowLine(machine)}
                   </div>
                 </div>
@@ -235,11 +215,11 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
                 ) : machine.availability === "offline" ? (
                   <span className="shrink-0 text-xs whitespace-nowrap text-faint">Offline</span>
                 ) : mine && !asking?.error ? (
-                  <Button size="sm" variant="outline" onClick={cancelAsking}>
+                  <Button size="sm" variant="ghost" onClick={cancelAsking}>
                     <ProcessingMark size="icon" tone="current" decorative /> Cancel
                   </Button>
                 ) : (
-                  <Button size="sm" variant={machine.hostId === firstOnline ? "default" : "outline"} disabled={!!asking && !asking.error} onClick={() => void connect(machine)}>
+                  <Button size="sm" variant={machine.hostId === firstOnline ? "accent" : "secondary"} disabled={!!asking && !asking.error} onClick={() => void connect(machine)}>
                     {mine ? "Try again" : "Connect"}
                   </Button>
                 )}
@@ -251,91 +231,42 @@ export function AccountTab({ pairing, onClose, onDone, onUseCode }: { pairing: M
   }
 
   return (
-    <>
-      <div className="px-5 pb-5 pt-4">
-        <p className={soft}>Computers signed in to your TerminalX account. Connecting asks that computer for a one-time grant, then pairs the two directly.</p>
-        {body}
-        <div className="mt-3 flex items-start gap-2 text-xs leading-[18px] text-faint">
-          <Lock className="mt-[2px] size-[13px] shrink-0" aria-hidden />
-          <span>The account lists only each computer’s name and public key. Projects, sessions and terminal output never go through it.</span>
-        </div>
-      </div>
-    </>
+    <div className="px-6 pt-5 pb-6">
+      {body}
+      {directory?.signedIn !== false && (
+        <p className="mt-4 text-xs text-muted-foreground">
+          Connecting asks that computer for a one-time grant, then pairs the two directly. The account lists only each computer’s name and public key. Projects, sessions and terminal output never go through it.
+        </p>
+      )}
+    </div>
   );
 }
 
 /** The grant's offer is in: the person compares the fingerprint, then chooses Allow on the machine. */
 function AccountPairing({ pairing, name, onBack, onClose, onDone }: { pairing: MachinePairing; name: string; onBack: () => void; onClose: () => void; onDone: () => void }) {
-  const { step, inspected, route, setRoute, routeError, ask } = pairing;
+  const { step, inspected, ask } = pairing;
   const failure = step.kind === "failed" ? failureCopy(step.reason, name) : null;
+  const askAgain = step.kind === "failed" && (step.reason === "not-approved" || step.reason === "code-inactive");
   return (
     <>
-      <div className="grid grid-cols-[minmax(0,1fr)_260px] max-[699px]:grid-cols-1" data-testid="account-pairing">
-        <div className="grid min-w-0 content-start gap-3 p-5">
-          {step.kind === "inspecting" || !inspected ? (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading {name}’s answer…</div>
-          ) : (
-            <div className="flex items-center gap-3 rounded-lg border border-hairline px-3 py-2.5" data-testid="machine-card">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-well">
-                <PlatformIcon platform={inspected.machine.os.family} className="size-4 text-muted-foreground" />
-              </span>
-              <div className="min-w-0 flex-1 leading-5">
-                <div className="truncate text-xs font-medium">{inspected.machine.name}</div>
-                <div className="truncate text-xs text-muted-foreground">{machineSummary(inspected.machine.os, inspected.machine.version)}</div>
-              </div>
-            </div>
-          )}
-          {step.kind === "invalid" && (
-            <div role="alert" className="grid gap-0.5 text-xs">
-              <span className="font-medium text-destructive">{name}’s answer could not be read</span>
-              <span className="text-muted-foreground">{step.detail ?? "Pair with a code from that computer instead."}</span>
-            </div>
-          )}
-          <div className="mt-1 text-xs font-medium uppercase tracking-[.08em] text-faint">How {thisComputer} reaches it</div>
-          <Segmented aria-label={`How ${thisComputer} reaches it`} value={route} onChange={setRoute} options={ROUTE_OPTIONS} className="justify-self-start" disabled={step.kind === "paired"} />
-          {routeError && <p role="alert" className="text-xs text-destructive">Paired, but the route was not saved: {routeError}</p>}
-        </div>
-        <div className="grid min-w-0 content-start gap-3 border-l border-hairline p-5 max-[699px]:border-l-0 max-[699px]:border-t">
-          {inspected && <FingerprintBox fingerprint={inspected.fingerprint} caption={`${name} shows the same one`} />}
-          {step.kind === "paired" ? (
-            <div className="grid gap-1" role="status">
-              <div className="flex items-center gap-2 text-xs font-medium text-add"><CheckCircle2 className="size-4 shrink-0" aria-hidden /> Paired with {name}</div>
-              <p className={soft}>It is in Your machines and in the sidebar.</p>
-            </div>
-          ) : (
-            <ol className={cn(soft, "grid list-decimal gap-1 pl-4 text-foreground")}>
-              <li>Compare this fingerprint with the one on {name}.</li>
-              <li>Choose Allow there.</li>
-            </ol>
-          )}
-          {step.kind === "waiting" && (
-            <div className="flex items-center gap-2 text-xs text-info" role="status">
-              <ProcessingMark tone="current" decorative className="size-4 shrink-0" /> Waiting for approval on {name}…
-            </div>
-          )}
-          {failure && (
-            <div role="alert" className="grid gap-0.5 text-xs">
-              <span className="font-medium text-destructive">{failure.title}</span>
-              <span className="text-muted-foreground">{step.kind === "failed" && (step.reason === "not-approved" || step.reason === "code-inactive") ? `Go back and choose Connect to ask ${name} once more.` : failure.detail}</span>
-            </div>
-          )}
-          {step.kind === "fault" && (
-            <div role="alert" className="grid gap-0.5 text-xs">
-              <span className="font-medium text-destructive">Pairing stopped</span>
-              <span className="break-words text-muted-foreground">{step.message}</span>
-            </div>
-          )}
-        </div>
+      <div className="px-6 py-5" data-testid="account-pairing">
+        {step.kind === "invalid" ? (
+          <Notice tone="failed" title={`${name}’s answer could not be read`}>{step.detail ?? "Pair with a code from that computer instead."}</Notice>
+        ) : inspected ? (
+          <PairingCheck pairing={pairing} name={name} answer="choose Allow" pairedNote="It is in Your machines and in the sidebar."
+            failureDetail={askAgain ? `Go back and choose Connect to ask ${name} once more.` : undefined} />
+        ) : (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading {name}’s answer…</div>
+        )}
       </div>
-      <footer className="flex min-h-14 flex-wrap items-center gap-2 border-t border-hairline px-5 py-2.5">
-        <span className="mr-auto text-xs text-muted-foreground">The grant works once and lasts five minutes.</span>
+      <footer className="flex flex-wrap items-center gap-2 px-6 pb-5">
         {step.kind === "paired" ? (
-          <Button size="sm" onClick={onDone}>Done</Button>
+          <Button variant="accent" className="ml-auto" onClick={onDone}>Done</Button>
         ) : (
           <>
-            {failure?.retry && step.kind === "failed" && <Button variant="outline" size="sm" onClick={ask}>Try again</Button>}
-            <Button variant="outline" size="sm" onClick={onBack}>Back</Button>
-            <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+            <Button variant="ghost" className="-ml-2.5" onClick={onBack}>Back</Button>
+            <Button variant="ghost" className="ml-auto" onClick={onClose}>Cancel</Button>
+            {failure?.retry && <Button variant="accent" onClick={ask}>Try again</Button>}
           </>
         )}
       </footer>

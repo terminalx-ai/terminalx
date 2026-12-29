@@ -1394,7 +1394,7 @@ fn a_claude_card_in_bypass_mode_says_claudes_safety_check_asked() {
     let command = r#"a=("${(@f)$(printf "x\ny")}"); echo ${#a}"#;
     let input = json!({"command": command, "description": "Split printf output into lines"});
     let safety = claude::mapper::safety_check_reason("Bash");
-    assert!(safety.contains("Claude Code's safety check") && safety.contains("Bypass permissions"), "{safety}");
+    assert!(safety.contains("Claude Code's safety check") && safety.contains("Full access"), "{safety}");
     for (tab_mode, hook_mode, reason) in [
         ("bypassPermissions", Some("bypassPermissions"), Some(safety)),
         ("bypassPermissions", None, Some(safety)),

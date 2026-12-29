@@ -7,7 +7,7 @@ import { useSharedSetupsOrg } from "@/lib/sharedSetups";
 import { SettingsFileError } from "./SettingsFile";
 import { useInvites } from "@/lib/myInvites";
 import { CantSaveToast, OpenSettingsFileButton } from "./SettingSources";
-import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Fragment, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   AppWindow,
   BarChart3,
@@ -55,6 +55,7 @@ import { openBot, useSessionStore } from "@/lib/sessions";
 import { userFileKeys } from "@/lib/settingSources";
 import {
   isRowLink,
+  movedRowAgent,
   resolveSetting,
   settingById,
   SETTINGS_ROWS,
@@ -64,6 +65,7 @@ import {
   type SettingsSection,
 } from "./settingsRegistry";
 import { settingsSectionRenderers } from "./sectionRenderers";
+import { REVEAL_SETTING_EVENT } from "./SettingsCard";
 import { SettingsHeaderSlotProvider } from "./settingsHeaderActions";
 import { PROJECT_PAGES, projectPageForRow, projectPages, type ProjectPage } from "./RepositoriesTab";
 import { ACTIONS_SUBTITLE } from "./RepositoryActionsPage";
@@ -75,18 +77,14 @@ import {
   roleManagesOrganizationPage,
   type OrganizationPage,
 } from "./OrganizationSettings";
-import { OrganizationSwitcherDropdown } from "./OrganizationSwitcherDropdown";
 import { BotsSettingsTab } from "./BotsSettingsTab";
-import { BrowserSettingsTab } from "./BrowserSettingsTab";
-import { ConversationsSettingsTab } from "./ConversationsSettingsTab";
 import { GiveFeedbackSettingsTab } from "./GiveFeedbackSettingsTab";
 import { AGENTS_SUBTITLE } from "./SettingsSections";
-import { signIn, useAccount } from "@/lib/account";
+import { useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { defaultOrgId } from "@/lib/cloudCatalog";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { organizationName } from "@/lib/organizationVisibility";
-import { openCloudSetup } from "@/lib/cloudSetupFlow";
 import { forgetAgentLoginsRequest, onOpenOrganizationSettings, takeOrganizationRequest } from "@/lib/settingsLinks";
 import { issues } from "@/lib/api";
 import { shortPath } from "@/lib/paths";
@@ -111,13 +109,17 @@ export type PrimarySettingsTab =
   | "project"
   | "conversations"
   | "feedback"
-  | "account";
+  | "account"
+  | "organizations"
+  | "transcription"
+  | "mcp"
+  | "stats";
 
 /** Legacy section names, primary tab names, and stable row ids are all accepted by every entry point. */
 export type SettingsTab = SettingsSection | SettingId | PrimarySettingsTab;
 export const DEFAULT_SETTINGS_TAB: SettingsTab = "general";
 
-type DedicatedView = "browser" | "bots" | "conversations" | "feedback" | null;
+type DedicatedView = "bots" | "feedback" | null;
 
 export interface PrimarySettingsTabSpec {
   id: PrimarySettingsTab;
@@ -129,55 +131,50 @@ export interface PrimarySettingsTabSpec {
 }
 
 export const PRIMARY_SETTINGS_TABS: readonly PrimarySettingsTabSpec[] = [
-  { id: "general", label: "General", icon: Settings, defaultSection: "general", sections: ["general", "experimental", "advanced"] },
-  { id: "application", label: "Application", icon: AppWindow, defaultSection: "about", sections: ["about", "machines", "devices", "storage"] },
+  { id: "general", label: "General", icon: Settings, defaultSection: "general", sections: ["general", "advanced", "experimental"] },
+  { id: "application", label: "Updates and devices", icon: AppWindow, defaultSection: "about", sections: ["about", "machines", "devices", "storage"] },
   { id: "appearance", label: "Appearance", icon: Palette, defaultSection: "appearance", sections: ["appearance"] },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard, defaultSection: "shortcuts", sections: ["shortcuts"] },
   { id: "notifications", label: "Notifications", icon: Bell, defaultSection: "notifications", sections: ["notifications"] },
-  { id: "models", label: "Models", icon: Sparkles, defaultSection: "agents", sections: ["agents", "defaultModels", "swarm", "stats", "transcription", "mcp", "orchestrator", "localVms"] },
-  { id: "environment", label: "Environment", icon: KeyRound, defaultSection: "environment", sections: ["environment"] },
-  { id: "securitySandbox", label: "Security & Sandbox", icon: ShieldCheck, defaultSection: "securitySandbox", sections: ["securitySandbox"] },
-  { id: "browser", label: "Browser", icon: Globe, defaultSection: "general", dedicated: "browser", sections: [] },
+  { id: "transcription", label: "Voice", icon: Mic, defaultSection: "transcription", sections: ["transcription"] },
+  { id: "models", label: "Agents and models", icon: Sparkles, defaultSection: "agents", sections: ["agents", "defaultModels", "swarm", "orchestrator", "localVms"] },
+  { id: "mcp", label: "MCP servers", icon: Server, defaultSection: "mcp", sections: ["mcp"] },
+  { id: "stats", label: "Usage", icon: BarChart3, defaultSection: "stats", sections: ["stats"] },
+  { id: "environment", label: "Secrets and variables", icon: KeyRound, defaultSection: "environment", sections: ["environment"] },
+  { id: "securitySandbox", label: "Limits and safety", icon: ShieldCheck, defaultSection: "securitySandbox", sections: ["securitySandbox"] },
+  { id: "browser", label: "Browser and links", icon: Globe, defaultSection: "browser", sections: ["browser"] },
   { id: "bots", label: "Bots", icon: Bot, defaultSection: "general", dedicated: "bots", sections: [] },
-  { id: "project", label: "Project", icon: FolderGit2, defaultSection: "repositories", sections: ["repositories", "git", "projects"] },
-  { id: "conversations", label: "Conversations", icon: MessageSquare, defaultSection: "general", dedicated: "conversations", sections: ["prompts"] },
-  { id: "feedback", label: "Give Feedback", icon: MessageSquare, defaultSection: "general", dedicated: "feedback", sections: [] },
-  { id: "account", label: "Account", icon: UserRound, defaultSection: "account", sections: ["account", "integrations", "organizations"] },
+  { id: "project", label: "Projects", icon: FolderGit2, defaultSection: "repositories", sections: ["repositories", "git", "projects"] },
+  { id: "conversations", label: "Chats", icon: MessageSquare, defaultSection: "conversations", sections: ["conversations", "prompts"] },
+  { id: "feedback", label: "Give feedback", icon: MessageSquare, defaultSection: "general", dedicated: "feedback", sections: [] },
+  { id: "account", label: "Account", icon: UserRound, defaultSection: "account", sections: ["account", "integrations"] },
+  { id: "organizations", label: "Organizations", icon: Building2, defaultSection: "organizations", sections: ["organizations"] },
 ];
 
 const DEDICATED_COPY: Record<Exclude<DedicatedView, null>, { title: string; subtitle?: string }> = {
-  browser: {
-    title: "Browser",
-    subtitle: "Built-in browser runtime, website link routing, link actions, and preview defaults.",
-  },
   bots: {
     title: "Bots",
     subtitle: "Your AI teammate with a name, memory and automations.",
   },
-  conversations: {
-    title: "Conversations",
-    subtitle: "Defaults for standalone and project conversations, transcript layout, and worktree behavior.",
-  },
   feedback: {
-    title: "Give Feedback",
+    title: "Give feedback",
+    subtitle: "What is broken, or what would make TerminalX better.",
   },
 };
 
 const SUBTAB_LABELS: Partial<Record<SettingsSection, string>> = {
-  about: "Updates & About",
-  machines: "Machines & SSH",
-  agents: "Agents",
-  swarm: "Swarm",
-  defaultModels: "Default models",
-  stats: "Stats & usage",
-  transcription: "Voice",
-  repositories: "Projects",
-  git: "Git defaults",
-  projects: "Templates",
-  integrations: "Connections",
-  organizations: "Organizations",
+  machines: "Machines and SSH",
+  conversations: "Your chats",
   prompts: "Action prompts",
 };
+
+/**
+ * Several agents at work together is one page, however many of its parts are switched on: Swarm, and under it runs and
+ * local virtual machines while their experiments are on. Each part is still a section, so links to it stay good.
+ */
+const TOGETHER: readonly SettingsSection[] = ["swarm", "orchestrator", "localVms"];
+/** The pages that say what they are by where they are in the menu, so they have no tabs above them. */
+const MENU_ONLY: ReadonlySet<PrimarySettingsTab> = new Set<PrimarySettingsTab>(["project", "organizations"]);
 
 /** Each section's icon (used in search results and sub-tabs). */
 const SECTION_ICONS: Record<SettingsSection, LucideIcon> = {
@@ -208,6 +205,8 @@ const SECTION_ICONS: Record<SettingsSection, LucideIcon> = {
   experimental: FlaskConical,
   advanced: Wrench,
   about: Info,
+  conversations: MessageSquare,
+  browser: Globe,
 };
 
 function primaryTabForSection(section: SettingsSection): PrimarySettingsTab {
@@ -254,7 +253,7 @@ export const SETTING_HIGHLIGHT_FADE_MS = 700;
  * Only pages whose mount reads local settings and nothing more: a page that scans disk or the network on mount
  * (Storage's leftover scan, Agents' install checks, Account, Machines…) is not started by typing a query.
  */
-const LIVE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["general", "notifications", "appearance", "swarm", "orchestrator", "experimental"]);
+const LIVE_CONTROL_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["general", "conversations", "browser", "notifications", "appearance", "swarm", "orchestrator", "experimental"]);
 
 /** The row kept at a user-file key, for the Can't save toast to name. */
 const userKeySettingTitle = (key: string) => SETTINGS_ROWS.find((row) => row.layout !== "content" && userFileKeys(row.storage.location).includes(key))?.title;
@@ -269,23 +268,22 @@ interface Destination {
   primaryTab?: PrimarySettingsTab;
 }
 
-const MAIN_SETTINGS_TAB_IDS: readonly PrimarySettingsTab[] = [
-  "general",
-  "application",
-  "appearance",
-  "shortcuts",
-  "notifications",
-  "models",
-  "environment",
-  "securitySandbox",
-  "browser",
-  "bots",
+/** The settings pages by whose question they answer: how the app looks and reaches you, what agents are and may do, the app itself. */
+const SETTINGS_NAV_GROUPS: readonly { id: string; label: string; tabs: readonly PrimarySettingsTab[] }[] = [
+  { id: "you", label: "For you", tabs: ["appearance", "notifications", "shortcuts", "transcription"] },
+  { id: "agents", label: "Agents", tabs: ["models", "conversations", "mcp", "securitySandbox", "environment", "bots", "stats"] },
+  { id: "app", label: "App", tabs: ["general", "browser", "application"] },
 ];
 
-const navSectionHeadingClass = "px-2.5 pb-1.5 text-2xs font-semibold uppercase tracking-[0.06em] text-faint";
+const PROJECT_DEFAULTS: readonly { section: SettingsSection; label: string }[] = [
+  { section: "git", label: "Git defaults" },
+  { section: "projects", label: "Templates" },
+];
+
+const navSectionHeadingClass = "px-2.5 pb-1 text-xs font-medium text-faint";
 
 const navClass = (selected: boolean) => cn(
-  "flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2.5 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-[9px] px-2.5 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
   selected
     ? "bg-selected font-medium text-foreground"
     : "text-foreground/85 hover:bg-surface-hover hover:text-foreground",
@@ -299,7 +297,7 @@ const projectNavClass = (selected: boolean) => cn(
 );
 
 const subTabClass = (active: boolean) => cn(
-  "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+  "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
   active
     ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
     : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -307,13 +305,13 @@ const subTabClass = (active: boolean) => cn(
 
 function InviteBadge({ count, className }: { count: number; className?: string }) {
   if (!count) return null;
-  return <span className={cn("tx-status-pill tx-pill-error shrink-0 text-2xs tabular-nums", className)}>{count} invite{count === 1 ? "" : "s"}</span>;
+  return <span className={cn("tx-status-pill tx-pill-error shrink-0 text-xs tabular-nums", className)}>{count} invite{count === 1 ? "" : "s"}</span>;
 }
 
 /** The listbox option id of a search result. */
 const resultId = (id: string) => `settings-result-${id}`;
 
-export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initialProjectPath, openRequest = 0, onOpenSkills }: {
+export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initialProjectPath, openRequest = 0, onOpenSkills, onDrawn }: {
   onBack: () => void;
   initialTab?: SettingsTab;
   /** The repository instance for a repository-scoped row link. */
@@ -321,6 +319,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   /** Repeated requests return to the requested row even after navigation within Settings. */
   openRequest?: number;
   onOpenSkills?: () => void;
+  /** Told when this page is on screen, with its own window buttons, and when it is gone. */
+  onDrawn?: (drawn: boolean) => void;
 }) {
   const localBoundary = useSettingsLeaveBoundary();
   const { guards: leaveGuards, warning: leaveWarning, canLeave } = useContext(SettingsLeaveBoundaryContext) ?? localBoundary;
@@ -486,12 +486,14 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
   useEffect(() => {
     if (section !== "organizations" || !activeOrganizationId || !target || settingById(target)?.scope !== "organization") return;
     setOrganizationId((open) => open ?? activeOrganizationId);
-  }, [section, target, activeOrganizationId, openRequest]);
+    // Not on openRequest: a new link has not set its own target yet, and the old one would put its organization back.
+  }, [section, target, activeOrganizationId]);
 
   useEffect(() => {
     if (section === "repositories" && project?.path) {
       setProjectsOpen(true);
     }
+    if (section === "git" || section === "projects") setProjectsOpen(true);
   }, [section, project?.path, openRequest]);
 
   useEffect(() => {
@@ -512,9 +514,11 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     root.scrollTop = 0;
     if (!target) {
       if (!hasChildOverlay()) headingRef.current?.focus({ preventScroll: true });
+      if (TOGETHER.indexOf(section) > 0) root.querySelector(`[data-search-page="${section}"]`)?.scrollIntoView?.({ block: "start" });
       return;
     }
     let markedRow: HTMLElement | null = null;
+    let settle: number | undefined;
     const reveal = () => {
       if (resultsRef.current) return true;
       const row = [...root.querySelectorAll<HTMLElement>("[data-setting-id]")].find((element) => element.dataset.settingId === target);
@@ -529,14 +533,21 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
         markedRow = visible;
       }
       if (visible.closest("[hidden]")) return false;
+      // Behind a fold: ask the folds around it to open, and come back when they have.
+      if (visible.closest("[inert]")) {
+        visible.dispatchEvent(new CustomEvent(REVEAL_SETTING_EVENT, { bubbles: true }));
+        return false;
+      }
       visible.scrollIntoView?.({ block: "start" });
+      // A fold or an agent's details are still growing when the row is first shown, so it is put in place again once they stand.
+      settle = window.setTimeout(() => visible.scrollIntoView?.({ block: "start" }), 320);
       if (!hasChildOverlay()) { visible.tabIndex = -1; visible.focus({ preventScroll: true }); }
       return true;
     };
-    if (reveal()) return;
+    if (reveal()) return () => window.clearTimeout(settle);
     const observer = new MutationObserver(() => { if (reveal()) observer.disconnect(); });
-    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
-    return () => observer.disconnect();
+    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "inert"] });
+    return () => { observer.disconnect(); window.clearTimeout(settle); };
   }, [primaryTab, dedicated, section, projectPath, project?.path, projectPage, organization?.id, organizationPageShown, target, openRequest, selectionRequest, highlightRow]);
 
   useEffect(() => {
@@ -573,11 +584,17 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     };
   }, []);
 
+  useLayoutEffect(() => {
+    onDrawn?.(true);
+    return () => onDrawn?.(false);
+  }, [onDrawn]);
+
   const trapDialogTab = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Tab" || hasChildOverlay()) return;
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const focusables = [...dialog.querySelectorAll<HTMLElement>(
+    // The whole page, not the dialog alone: the window's buttons sit above it, and Tab reaches them too.
+    const page = dialogRef.current?.parentElement;
+    if (!page) return;
+    const focusables = [...page.querySelectorAll<HTMLElement>(
       'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
     )].filter((el) => {
       if (el.closest("[hidden], [aria-hidden='true'], [inert]")) return false;
@@ -589,11 +606,11 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     const last = focusables[focusables.length - 1];
     const active = document.activeElement as HTMLElement | null;
     if (event.shiftKey) {
-      if (!active || active === first || !dialog.contains(active)) {
+      if (!active || active === first || !page.contains(active)) {
         event.preventDefault();
         last.focus();
       }
-    } else if (!active || active === last || !dialog.contains(active)) {
+    } else if (!active || active === last || !page.contains(active)) {
       event.preventDefault();
       first.focus();
     }
@@ -692,22 +709,15 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     return path ? choose("repositories", { path, row: match.id }) : choose("repositories");
   };
 
-  const createOrganization = () => {
-    if (account.state === "signed-in" && account.identity) openCloudSetup({ kind: "create" });
-    else void signIn();
-  };
-
   const activePrimarySpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === primaryTab) ?? PRIMARY_SETTINGS_TABS[0];
-  const offeredSubSections = activePrimarySpec.sections.filter((key) => offered(key));
-  const showSubTabs = !searching && (
-    (activePrimarySpec.dedicated ? offeredSubSections.length > 0 : offeredSubSections.length > 1)
-  );
+  const offeredSections = activePrimarySpec.sections.filter((key) => offered(key));
+  const together = !dedicated && TOGETHER.includes(section);
+  const tabSections = offeredSections.filter((key) => TOGETHER.indexOf(key) <= 0);
+  const showSubTabs = !searching && !MENU_ONLY.has(primaryTab) && tabSections.length > 1;
   const showingProjectPages = !dedicated && section === "repositories" && !!project;
   const showStickySubTabs = showSubTabs;
-  const mountedSectionForSearch = dedicated ? null : section;
-  const mainSettingsTabs = MAIN_SETTINGS_TAB_IDS.map((id) => PRIMARY_SETTINGS_TABS.find((tab) => tab.id === id)!);
+  const mountedForSearch: readonly SettingsSection[] = dedicated ? [] : together ? TOGETHER : [section];
   const projectTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "project")!;
-  const conversationsTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "conversations")!;
   const feedbackTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "feedback")!;
   const accountTabSpec = PRIMARY_SETTINGS_TABS.find((tab) => tab.id === "account")!;
   const accountInitial = account.state === "signed-in"
@@ -718,7 +728,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     <div
       data-testid={compactHeader ? "settings-narrow-search" : "settings-nav-search"}
       className={cn(
-        "flex h-8 w-full min-w-0 items-center gap-2 rounded-full border px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
+        "flex h-8 w-full min-w-0 items-center gap-2 rounded-[10px] border px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
         searchOpen || searching
           ? "border-ring/40 bg-selected text-foreground"
           : "border-hairline bg-well text-muted-foreground hover:border-border-control",
@@ -757,7 +767,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           variant="ghost"
           size="icon-sm"
           aria-label="Clear settings search"
-          className="-mr-1.5 size-6 rounded-full"
+          className="-mr-1.5 size-6 rounded-[10px]"
           onClick={() => {
             changeQuery("");
             inputRef.current?.focus();
@@ -770,7 +780,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           variant="ghost"
           size="icon-sm"
           aria-label="Close settings search"
-          className="-mr-1.5 size-6 rounded-full"
+          className="-mr-1.5 size-6 rounded-[10px]"
           onClick={() => {
             setNarrowSearchOpen(false);
             setSearchOpen(false);
@@ -779,7 +789,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           <X />
         </Button>
       ) : (
-        <kbd className="shrink-0 rounded border border-hairline px-1 font-sans text-2xs leading-4 text-faint">{bindingText("mod+f")}</kbd>
+        <kbd className="shrink-0 rounded border border-hairline px-1 font-sans text-xs leading-4 text-faint">{bindingText("mod+f")}</kbd>
       )}
     </div>
   );
@@ -788,9 +798,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     <SettingsLeaveGuardContext.Provider value={leaveGuards}>
       <main
         aria-label="Settings"
+        onKeyDown={trapDialogTab}
         onClick={(event) => { if (event.target === event.currentTarget) close(); }}
         className={cn(
-          "fixed inset-0 z-(--z-dialog-overlay) flex items-center justify-center bg-black/45 p-4 sm:p-7",
+          "fixed inset-0 z-(--z-dialog-overlay) flex items-center justify-center bg-(--scrim) p-4 sm:p-7",
           !isMac && "pt-10 sm:pt-11",
         )}
       >
@@ -809,8 +820,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           aria-modal="true"
           aria-label="Settings"
           data-testid="settings-modal"
-          onKeyDown={trapDialogTab}
-          className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 flex-col overflow-hidden rounded-[24px] border border-border-control bg-background text-foreground outline-none shadow-elevated min-[720px]:flex-row"
+          className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 flex-col overflow-hidden rounded-dialog border border-border-control bg-background text-foreground outline-none shadow-elevated min-[720px]:flex-row"
         >
           <div className="flex h-12 shrink-0 items-center gap-2 border-b border-hairline bg-chrome/95 px-3 pr-12 min-[720px]:hidden" data-testid="settings-narrow-header">
             <Button
@@ -871,29 +881,30 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-3 scrollbar-thin">
               {/* Search stays pinned at the top of the scrollable rail on every tab; results render in the wide main pane. */}
               {!narrowSearchOpen && (
-                <div className="sticky top-0 z-10 -mx-3 shrink-0 bg-chrome px-3 pb-3 pt-4">
+                <div className="sticky top-0 z-10 -mx-3 shrink-0 bg-background px-3 pb-3 pt-4">
                   {renderSearchField(false)}
                 </div>
               )}
-              <div role="group" aria-labelledby="settings-group-settings" className="flex flex-col gap-0.5">
-                <div id="settings-group-settings" className={navSectionHeadingClass}>Settings</div>
-                {mainSettingsTabs.map((tab) => {
-                  const active = !searching && primaryTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      aria-current={active ? "page" : undefined}
-                      onClick={() => choosePrimaryTab(tab)}
-                      className={navClass(active)}
-                    >
-                      <span className="truncate">{tab.label}</span>
-                    </button>
-                  );
-                })}
+              <div className="flex flex-col gap-4">
+                {SETTINGS_NAV_GROUPS.map((group) => (
+                  <div key={group.id} role="group" aria-labelledby={`settings-group-${group.id}`} className="flex flex-col gap-0.5">
+                    <div id={`settings-group-${group.id}`} className={navSectionHeadingClass}>{group.label}</div>
+                    {group.tabs.map((id) => {
+                      const tab = PRIMARY_SETTINGS_TABS.find((entry) => entry.id === id)!;
+                      const active = !searching && primaryTab === tab.id;
+                      const Icon = tab.icon;
+                      return (
+                        <button key={tab.id} type="button" aria-current={active ? "page" : undefined} onClick={() => choosePrimaryTab(tab)} className={navClass(active)}>
+                          <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{tab.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
               </div>
 
-              <div role="group" aria-labelledby="settings-group-projects" className="mt-4 flex flex-col border-t border-hairline/60 pt-3.5">
+              <div role="group" aria-labelledby="settings-group-projects" className="mt-4 flex flex-col pt-0">
                 {repositories.length > 0 ? (
                   <>
                     <button
@@ -902,7 +913,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       aria-controls="settings-projects-list"
                       onClick={() => setProjectsOpen((open) => !open)}
                       className={cn(
-                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-2xs font-semibold uppercase tracking-[0.06em] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         hasActiveProject && !projectsOpen
                           ? "bg-selected/70 text-foreground hover:bg-selected"
                           : "text-faint hover:bg-surface-hover/70 hover:text-muted-foreground",
@@ -919,7 +930,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       {!projectsOpen && (
                         <span
                           aria-hidden
-                          className="ml-auto shrink-0 rounded-full bg-well px-1.5 py-0.5 text-2xs font-medium leading-none tabular-nums text-faint"
+                          className="ml-auto shrink-0 rounded-[10px] bg-well px-1.5 py-0.5 text-xs font-medium leading-none tabular-nums text-faint"
                         >
                           {repositories.length}
                         </span>
@@ -949,6 +960,14 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           </button>
                         );
                       })}
+                      {projectsOpen && PROJECT_DEFAULTS.map((entry, index) => {
+                        const current = !searching && !dedicated && section === entry.section;
+                        return (
+                          <button key={entry.section} type="button" aria-current={current ? "page" : undefined} onClick={() => choose(entry.section)} className={cn(projectNavClass(current), index === 0 && "mt-1.5")}>
+                            <span className="truncate">{entry.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </>
                 ) : (
@@ -956,17 +975,21 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     <div id="settings-group-projects" className={navSectionHeadingClass}>Projects</div>
                     <button
                       type="button"
-                      aria-current={!searching && primaryTab === "project" ? "page" : undefined}
+                      aria-current={!searching && primaryTab === "project" && section === "repositories" ? "page" : undefined}
                       onClick={() => choosePrimaryTab(projectTabSpec)}
-                      className={navClass(!searching && primaryTab === "project")}
+                      className={navClass(!searching && primaryTab === "project" && section === "repositories")}
                     >
                       <span className="truncate">Projects</span>
                     </button>
+                    {PROJECT_DEFAULTS.map((entry) => {
+                      const current = !searching && !dedicated && section === entry.section;
+                      return <button key={entry.section} type="button" aria-current={current ? "page" : undefined} onClick={() => choose(entry.section)} className={navClass(current)}><span className="truncate">{entry.label}</span></button>;
+                    })}
                   </>
                 )}
               </div>
 
-              <div role="group" aria-labelledby="settings-group-organizations" className="mt-4 flex flex-col border-t border-hairline/60 pt-3.5">
+              <div role="group" aria-labelledby="settings-group-organizations" className="mt-4 flex flex-col pt-0">
                 {memberships.length > 0 ? (
                   <>
                     <button
@@ -975,7 +998,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       aria-controls="settings-organizations-list"
                       onClick={() => setOrganizationsOpen((open) => !open)}
                       className={cn(
-                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-2xs font-semibold uppercase tracking-[0.06em] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         hasActiveOrganization && !organizationsOpen
                           ? "bg-selected/70 text-foreground hover:bg-selected"
                           : "text-faint hover:bg-surface-hover/70 hover:text-muted-foreground",
@@ -994,7 +1017,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           {pendingInvites > 0 && <InviteBadge count={pendingInvites} />}
                           <span
                             aria-hidden
-                            className="shrink-0 rounded-full bg-well px-1.5 py-0.5 text-2xs font-medium leading-none tabular-nums text-faint"
+                            className="shrink-0 rounded-[10px] bg-well px-1.5 py-0.5 text-xs font-medium leading-none tabular-nums text-faint"
                           >
                             {memberships.length}
                           </span>
@@ -1059,18 +1082,6 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   </>
                 )}
               </div>
-
-              <div role="group" aria-labelledby="settings-group-not-in-project" className="mt-4 flex flex-col gap-0.5 border-t border-hairline/60 pt-3.5">
-                <div id="settings-group-not-in-project" className={navSectionHeadingClass}>Not in Project</div>
-                <button
-                  type="button"
-                  aria-current={!searching && primaryTab === "conversations" ? "page" : undefined}
-                  onClick={() => choosePrimaryTab(conversationsTabSpec)}
-                  className={navClass(!searching && primaryTab === "conversations")}
-                >
-                  <span className="truncate">{conversationsTabSpec.label}</span>
-                </button>
-              </div>
               </div>
 
               <div className="mt-auto flex shrink-0 flex-col">
@@ -1081,22 +1092,22 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     onClick={() => choosePrimaryTab(feedbackTabSpec)}
                     className={navClass(!searching && primaryTab === "feedback")}
                   >
-                    <span className="truncate">Give Feedback</span>
+                    <span className="truncate">Give feedback</span>
                   </button>
                 </div>
                 <div className="border-t border-hairline px-3 py-2">
                   <button
                     type="button"
-                    aria-current={!searching && primaryTab === "account" && section !== "organizations" ? "page" : undefined}
+                    aria-current={!searching && primaryTab === "account" ? "page" : undefined}
                     onClick={() => choosePrimaryTab(accountTabSpec)}
                     className={cn(
                       "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-                      !searching && primaryTab === "account" && section !== "organizations"
+                      !searching && primaryTab === "account"
                         ? "bg-selected font-medium text-foreground"
                         : "text-foreground/90 hover:bg-surface-hover hover:text-foreground",
                     )}
                   >
-                    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border-subtle bg-surface-subtle text-xs font-medium text-muted-foreground">
+                    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-[10px] border border-border-subtle bg-surface-subtle text-xs font-medium text-muted-foreground">
                       {accountInitial ?? <UserRound className="size-3.5" />}
                     </span>
                     <span className="truncate">Account</span>
@@ -1112,7 +1123,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
             aria-label="Close Settings"
             aria-keyshortcuts="Escape"
             onClick={close}
-            className="absolute right-3 top-2 z-20 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 min-[720px]:right-4 min-[720px]:top-3"
+            className="absolute right-3 top-2 z-20 flex size-8 items-center justify-center rounded-[10px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 min-[720px]:right-4 min-[720px]:top-3"
           >
             <X aria-hidden className="size-4" />
           </button>
@@ -1126,22 +1137,11 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   aria-label={`${activePrimarySpec.label} sections`}
                   className={cn(
                     "mx-auto flex w-full flex-wrap items-center gap-0.5 py-3",
-                    !dedicated && section === "stats" ? "max-w-[53rem]" : "max-w-[39rem]",
+                    "max-w-[39rem]",
                   )}
                 >
-                  {activePrimarySpec.dedicated && (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={dedicated === activePrimarySpec.dedicated}
-                      onClick={() => choosePrimaryTab(activePrimarySpec)}
-                      className={subTabClass(dedicated === activePrimarySpec.dedicated)}
-                    >
-                      <span>Defaults</span>
-                    </button>
-                  )}
-                  {offeredSubSections.map((key) => {
-                    const active = !dedicated && section === key;
+                  {tabSections.map((key) => {
+                    const active = !dedicated && (section === key || (together && key === "swarm"));
                     const label = SUBTAB_LABELS[key] ?? SETTINGS_SECTIONS[key].title;
                     return (
                       <button
@@ -1149,15 +1149,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        onClick={() => {
-                          if (key === "organizations") chooseOrganization(null);
-                          else if (key === "repositories") choose("repositories", { path: project?.path ?? repositories[0]?.path, page: "general" });
-                          else choose(key);
-                        }}
+                        onClick={() => choose(key)}
                         className={subTabClass(active)}
                       >
                         <span>{label}</span>
-                        {key === "organizations" && pendingInvites > 0 && <InviteBadge count={pendingInvites} />}
                       </button>
                     );
                   })}
@@ -1169,7 +1164,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
               <section
                 ref={content}
                 className={cn(
-                  "min-w-0 flex-1 overflow-y-auto scrollbar-thin",
+                  "@container/settings min-w-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin",
                   "[&_[data-setting-highlight]]:rounded-md [&_[data-setting-highlight]]:transition-[background-color,box-shadow] [&_[data-setting-highlight]]:duration-700 [&_[data-setting-highlight]]:ease-out motion-reduce:[&_[data-setting-highlight]]:transition-none",
                   "[&_[data-setting-highlight=on]]:bg-selected [&_[data-setting-highlight=on]]:shadow-[0_0_0_6px_var(--color-selected),0_0_0_7px_color-mix(in_oklab,var(--color-accent)_40%,transparent)]",
                 )}
@@ -1196,7 +1191,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           const Icon = SECTION_ICONS[pageGroup.section];
                           return (
                             <div key={pageGroup.section} role="rowgroup" aria-labelledby={`settings-results-${pageGroup.section}`} className="mb-4 last:mb-0">
-                              <div id={`settings-results-${pageGroup.section}`} className="mb-1.5 mt-3 px-1 text-2xs font-medium uppercase tracking-[0.07em] text-faint">{pageGroup.title}</div>
+                              <div id={`settings-results-${pageGroup.section}`} className="mb-1.5 mt-3 px-1 text-xs font-medium text-faint">{pageGroup.title}</div>
                               <div className="flex flex-col gap-1">
                                 {pageGroup.matches.map((match) => {
                                   const index = results.indexOf(match);
@@ -1257,7 +1252,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     <SettingControlSlots.Provider value={slots}>
                       <div hidden aria-hidden>
                         {pages
-                          .filter((pageGroup) => pageGroup.section !== mountedSectionForSearch && LIVE_CONTROL_SECTIONS.has(pageGroup.section) && pageGroup.matches.some((match) => slots.has(match.id)))
+                          .filter((pageGroup) => !mountedForSearch.includes(pageGroup.section) && LIVE_CONTROL_SECTIONS.has(pageGroup.section) && pageGroup.matches.some((match) => slots.has(match.id)))
                           .map((pageGroup) => (
                             <div key={pageGroup.section} data-search-page={pageGroup.section}>{settingsSectionRenderers[pageGroup.section]({ onOpenSkills, onOpenSearch: openSearch })}</div>
                           ))}
@@ -1306,12 +1301,12 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     ) : (
                       <div className="min-w-0 flex-1 basis-48">
                         <h2 ref={headingRef} tabIndex={-1} id={searching ? undefined : "settings-section-title"} aria-describedby="settings-section-subtitle" className="break-words text-xl font-semibold leading-7 tracking-tight outline-none">
-                          {section === "about" ? "Application" : SETTINGS_SECTIONS[section].title}
+                          {SETTINGS_SECTIONS[together ? "swarm" : section].title}
                         </h2>
                         {section === "agents" ? (
                           <p id="settings-section-subtitle" className="mt-1 text-xs leading-relaxed text-muted-foreground">{AGENTS_SUBTITLE}</p>
                         ) : (
-                          <SettingsDescription section={section} id="settings-section-subtitle" className="mt-1" />
+                          <SettingsDescription section={together ? "swarm" : section} id="settings-section-subtitle" className="mt-1" />
                         )}
                       </div>
                     )}
@@ -1320,74 +1315,37 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   )}
 
                   {showingProjectPages && project && (
-                    <div className="mb-5 border-b border-hairline pb-3">
-                      <div role="group" aria-label={`${project.name} settings`} className="flex flex-wrap items-center gap-1">
-                        {projectPages(project).map((entry) => {
-                          const Icon = entry.icon;
-                          const current = entry.page === page;
-                          return (
-                            <button
-                              key={entry.page}
-                              type="button"
-                              aria-current={current ? "page" : undefined}
-                              onClick={() => choose("repositories", { path: project.path, page: entry.page })}
-                              className={subTabClass(current)}
-                            >
-                              <Icon aria-hidden className="size-3.5 shrink-0" />
-                              <span>{entry.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
+                    <div role="group" aria-label={`${project.name} settings`} className="-mx-2.5 mb-5 flex flex-wrap items-center gap-0.5">
+                      {projectPages(project).map((entry) => {
+                        const current = entry.page === page;
+                        return (
+                          <button key={entry.page} type="button" aria-current={current ? "page" : undefined}
+                            onClick={() => choose("repositories", { path: project.path, page: entry.page })} className={subTabClass(current)}>
+                            {entry.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
 
-                  {!dedicated && section === "organizations" && (
-                    <div className="mb-5 flex flex-col gap-2.5 rounded-xl border border-hairline bg-veil-card/40 p-3">
-                      {organization && (
-                        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-xs text-faint">
-                          <span className="whitespace-nowrap">Organizations</span>
-                          <ChevronRight aria-hidden className="size-3 shrink-0" />
-                          <span className="min-w-0 truncate">{organizationName(organization)}</span>
-                          <ChevronRight aria-hidden className="size-3 shrink-0" />
-                          <span aria-current="page" className="whitespace-nowrap text-muted-foreground">{organizationPageLabel}</span>
-                        </nav>
-                      )}
-                      <OrganizationSwitcherDropdown
-                        memberships={memberships}
-                        selectedOrganization={organization}
-                        pendingInvites={pendingInvites}
-                        canCreate={!privacy}
-                        onSelectOrganization={(id) => chooseOrganization(id)}
-                        onCreateOrganization={createOrganization}
-                      />
-                      {organization && (
-                        <div role="group" aria-label={`${organizationName(organization)} settings`} className="flex flex-wrap items-center gap-1 border-t border-hairline pt-2.5">
-                          {organizationPages(organization, organization.id === activeOrganizationId, phase2Ready(account, organization.id, "desktopBilling")).map((entry) => {
-                            const Icon = entry.icon;
-                            const current = entry.page === organizationPageShown;
-                            return (
-                              <button
-                                key={entry.page}
-                                type="button"
-                                aria-current={current ? "page" : undefined}
-                                onClick={() => chooseOrganization(organization.id, entry.page)}
-                                className={subTabClass(current)}
-                              >
-                                <Icon aria-hidden className="size-3.5 shrink-0" />
-                                <span>{entry.label}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
+                  {!dedicated && organization && (
+                    <div role="group" aria-label={`${organizationName(organization)} settings`} className="-mx-2.5 mb-5 flex flex-wrap items-center gap-0.5">
+                      {organizationPages(organization, organization.id === activeOrganizationId, phase2Ready(account, organization.id, "desktopBilling")).map((entry) => {
+                        const current = entry.page === organizationPageShown;
+                        return (
+                          <button key={entry.page} type="button" aria-current={current ? "page" : undefined}
+                            onClick={() => chooseOrganization(organization.id, entry.page)} className={subTabClass(current)}>
+                            {entry.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
 
                   <div
-                    data-search-page={dedicated ?? section}
+                    data-search-page={together ? undefined : dedicated ?? section}
                     className={cn(!dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]")}
-                    key={`${primaryTab}:${dedicated ?? ""}:${section}:${project?.path ?? ""}:${section === "repositories" ? page : ""}:${organization?.id ?? ""}:${organization ? organizationPageShown : ""}`}
+                    key={`${primaryTab}:${dedicated ?? ""}:${together ? "swarm" : section}:${project?.path ?? ""}:${section === "repositories" ? page : ""}:${organization?.id ?? ""}:${organization ? organizationPageShown : ""}`}
                   >
                   {leaveWarning && (
                     <p role="alert" className="mb-3 rounded-xl border border-pill-error-border bg-pill-error-bg px-3.5 py-2.5 text-xs text-pill-error-fg">
@@ -1397,13 +1355,8 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
                   <SettingsHeaderSlotProvider value={headerSlot}>
                     <SettingControlSlots.Provider value={searching ? slots : null}>
-                      <Suspense fallback={<div className="py-6 text-xs text-faint">Loading section…</div>}>
-                        {dedicated === "browser" ? (
-                          <BrowserSettingsTab
-                            onOpenProjectPreview={repositories[0] ? () => choose("repositories", { path: repositories[0].path, page: "general" }) : undefined}
-                            onOpenPortForwarding={() => choose("integrations")}
-                          />
-                        ) : dedicated === "bots" ? (
+                      <Suspense fallback={<div className="tx-late py-6 text-xs text-faint">Loading…</div>}>
+                        {dedicated === "bots" ? (
                           <BotsSettingsTab
                             selectedBotId={selectedBotId}
                             onSelectBot={setSelectedBotId}
@@ -1423,22 +1376,35 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                             onManageProjects={() => choose("repositories")}
                             onOpenMcp={() => choose("mcp")}
                           />
-                        ) : dedicated === "conversations" ? (
-                          <ConversationsSettingsTab />
                         ) : dedicated === "feedback" ? (
                           <GiveFeedbackSettingsTab />
                         ) : (
-                          settingsSectionRenderers[section]({
+                          (together ? TOGETHER.filter((key) => offered(key)) : [section]).map((key) => {
+                            const part = settingsSectionRenderers[key]({
                             onOpenSkills,
                             onOpenSearch: openSearch,
+                            onOpenProjectPreview: repositories[0] ? () => choose("repositories", { path: repositories[0].path, page: "general" }) : undefined,
+                            onOpenProjectVariables: (path) => choose("repositories", { path, page: "environment" }),
+                            onOpenPortForwarding: () => choose("integrations", { row: "integrations.portForwardingOneAtATime" }),
                             projectPath: project?.path,
                             projectPage: page,
                             row: target,
+                            rowAgent: target !== null && target === initial.target ? movedRowAgent(initialTab) : null,
                             openRequest,
                             onSelectRow: (row) => choose(section, { path: project?.path, row, organization: organization?.id }),
                             organizationId: organization?.id,
                             organizationPage: organizationPageShown,
                             onOpenOrganization: (id) => chooseOrganization(id),
+                            });
+                            return !together ? <Fragment key={key}>{part}</Fragment> : (
+                              <section key={key} data-search-page={key} aria-label={SETTINGS_SECTIONS[key].title} className="scroll-mt-4 not-first:mt-10">
+                                {key !== "swarm" && <>
+                                  <h3 className="text-base font-semibold text-foreground">{SETTINGS_SECTIONS[key].title}</h3>
+                                  <SettingsDescription section={key} className="mb-4 mt-0.5" />
+                                </>}
+                                {part}
+                              </section>
+                            );
                           })
                         )}
                       </Suspense>
@@ -1446,18 +1412,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   </SettingsHeaderSlotProvider>
 
                   {!dedicated && section === "repositories" && project && (
-                    <details className="group mt-6">
-                      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
-                        <span>Advanced Settings</span>
-                        <ChevronRight aria-hidden className="size-3.5 transition-transform group-open:rotate-90" />
-                      </summary>
-                      <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-hairline bg-veil-card/40 p-3.5">
-                        <OpenSettingsFileButton projectPath={project.kind !== "folder" ? project.path : null} />
-                        <Button type="button" variant="ghost" size="sm" className="rounded-full text-xs text-muted-foreground" onClick={openSearch}>
-                          <Search className="size-3.5" aria-hidden /> Search settings ({bindingText("mod+f")})
-                        </Button>
-                      </div>
-                    </details>
+                    <div className="mt-6 flex"><OpenSettingsFileButton projectPath={project.kind !== "folder" ? project.path : null} /></div>
                   )}
 
                   </div>

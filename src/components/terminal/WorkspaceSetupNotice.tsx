@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
+import { CircleX } from "@/icons";
 import { errorMessage } from "@/lib/api";
 import { applyEvent } from "@/lib/agentEvents";
 import { localSessionBackend } from "@/lib/sessionBackend";
@@ -46,22 +48,27 @@ function SetupFailure({ run }: { run: WorkspaceSetup }) {
     } catch (error) { setError(errorMessage(error)); }
     finally { setSending(false); }
   };
-  return <div role="status" className="pointer-events-auto rounded-xl bg-popover p-3 text-sm shadow-surface hairline">
-    <div className="flex items-center justify-between gap-2">
-      <span className="font-medium text-destructive">Setup failed</span>
-      <Button variant="ghost" size="xs" aria-label="Dismiss setup failure" onClick={() => dismissSetup(run)}>Dismiss</Button>
-    </div>
-    <p className="truncate text-xs text-muted-foreground">{session?.title ?? "Workspace setup"}{run.exitCode != null && ` · Exit ${run.exitCode}`}</p>
-    <div className="mt-2 flex gap-2">
-      <Button size="xs" variant="outline" onClick={() => { if (appWindow() === "main") showSetupLog(run.sessionId); else setShowLog(true); }}>Show log</Button>
-      <Button size="xs" variant="outline" disabled={!tab || sending} onClick={() => void ask()}>{sending ? "Sending…" : "Ask agent to fix"}</Button>
-    </div>
-    {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+  return <>
+    <CornerNotice
+      icon={CircleX}
+      tone="failed"
+      title="Setup failed"
+      error={error}
+      busy={sending}
+      onDismiss={() => dismissSetup(run)}
+      dismissLabel="Dismiss setup failure"
+      actions={<>
+        {tab && <Button size="sm" variant="secondary" disabled={sending} onClick={() => void ask()}>{sending ? "Sending…" : "Ask agent to fix"}</Button>}
+        <Button size="sm" variant="ghost" onClick={() => { if (appWindow() === "main") showSetupLog(run.sessionId); else setShowLog(true); }}>Show log</Button>
+      </>}
+    >
+      <span className="block truncate">{session?.title ?? "Workspace setup"}{run.exitCode != null && ` · Exited with code ${run.exitCode}`}</span>
+    </CornerNotice>
     <Dialog open={showLog} onOpenChange={setShowLog}>
       <DialogContent className="max-w-3xl">
         <DialogHeader><DialogTitle>Setup log</DialogTitle><DialogDescription>{session?.title ?? "Workspace setup"}</DialogDescription></DialogHeader>
         <div className="h-[50vh] min-h-0"><WorkspaceSetupPane run={run} /></div>
       </DialogContent>
     </Dialog>
-  </div>;
+  </>;
 }

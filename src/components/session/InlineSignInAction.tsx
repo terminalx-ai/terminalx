@@ -88,7 +88,7 @@ export function InlineSignInAction({ state }: { state: InlineSignInState }) {
       role={isError ? "alert" : "status"}
       data-testid="inline-signin-action"
       aria-label={`Signing in to ${agentName}`}
-      className="mt-2.5 rounded-control border border-border-control bg-popover px-3.5 py-3 text-xs shadow-card"
+      className="mt-2.5 rounded-control border border-hairline-strong px-3.5 py-3 text-xs"
     >
       <div className="flex items-start gap-2">
         {isWorking && <ProcessingMark decorative className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />}

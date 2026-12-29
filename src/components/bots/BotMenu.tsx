@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { Cpu, EllipsisVertical, Pencil, Trash2 } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { CalendarClock, Cpu, EllipsisVertical, FileText, Pause, Pencil, Play, Settings2, Trash2 } from "@/icons";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -8,7 +7,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { AgentModelField } from "@/components/models/AgentModelField";
 import { errorMessage } from "@/lib/api";
-import { deleteBot, updateBot } from "@/lib/bots";
+import { deleteBot, pauseBot, resumeBot, updateBot } from "@/lib/bots";
+import { openBotInspector, showBotRoleMemory } from "@/lib/botsPage";
 import { useModels } from "@/lib/models";
 import { useSessionStore } from "@/lib/sessions";
 import type { Bot } from "@/types/bots";
@@ -16,11 +16,15 @@ import type { Bot } from "@/types/bots";
 type Open = "agent" | "rename" | "delete" | null;
 
 /**
- * The bot header's menu (PRO-478): its agent and model, a rename and a delete. `onDeleted` is told once the bot is
- * gone, so the view showing it can leave.
+ * What can be done with a bot now and then (PRO-478): pause it, its agent and model, a rename and a delete. On the
+ * team page `places` adds the parts of the bot that are a press away once it is open. `onDeleted` is told once the bot
+ * is gone, so the view showing it can leave.
  */
-export function BotMenu({ bot, onDeleted }: { bot: Bot; onDeleted: () => void }) {
+export function BotMenu({ bot, onDeleted, places = false, onError }: { bot: Bot; onDeleted: () => void; places?: boolean; onError?: (error: string | null) => void }) {
   const [open, setOpen] = useState<Open>(null);
+  const turn = () => {
+    (bot.paused ? resumeBot(bot.id) : pauseBot(bot.id)).then(() => onError?.(null), (cause) => onError?.(errorMessage(cause)));
+  };
   const close = () => setOpen(null);
   return (
     <>
@@ -31,6 +35,19 @@ export function BotMenu({ bot, onDeleted }: { bot: Bot; onDeleted: () => void })
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {places && (
+            <>
+              <DropdownMenuItem onSelect={() => openBotInspector(bot.id, "duties", "duties")} data-testid="bot-menu-duties"><CalendarClock /> Duties</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => showBotRoleMemory(bot.id)} data-testid="bot-menu-role"><FileText /> Role and memory</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => openBotInspector(bot.id, "setup", "settings")} data-testid="bot-setup-open"><Settings2 /> Settings</DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          {onError && (
+            <DropdownMenuItem onSelect={turn} data-testid="bot-pause-toggle">
+              {bot.paused ? <Play /> : <Pause />} {bot.paused ? "Resume" : "Pause"}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={() => setOpen("agent")} data-testid="bot-menu-agent"><Cpu /> Agent and model…</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setOpen("rename")} data-testid="bot-menu-rename"><Pencil /> Rename…</DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -70,7 +87,7 @@ function useSave(onDone: () => void) {
 function SmallDialog({ title, note, children, onClose, busy }: { title: string; note: string; children: React.ReactNode; onClose: () => void; busy: boolean }) {
   return (
     <Dialog open onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
-      <DialogContent width="max-w-[26rem]" className="rounded-[24px] border border-hairline-strong bg-popover p-5 shadow-elevated">
+      <DialogContent width="max-w-[26rem]" className="p-5">
         {/* Clear of the Close button at the top right, however long the name. */}
         <DialogTitle className="mr-8 truncate text-sm font-semibold" title={title}>{title}</DialogTitle>
         <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">{note}</DialogDescription>
@@ -80,7 +97,7 @@ function SmallDialog({ title, note, children, onClose, busy }: { title: string; 
   );
 }
 
-const FIELD = "h-9 w-full min-w-0 rounded-xl border border-hairline bg-well px-3 text-xs text-foreground outline-none transition-colors hover:border-hairline-strong focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/20 disabled:opacity-60";
+const FIELD = "tx-field h-9 w-full min-w-0 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none disabled:opacity-60";
 
 function AgentDialog({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   const harnesses = useSessionStore().harnesses;
@@ -115,7 +132,7 @@ function AgentDialog({ bot, onClose }: { bot: Bot; onClose: () => void }) {
         {error}
         <div className="mt-1 flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button type="submit" size="sm" disabled={busy} data-testid="bot-agent-save">{busy && <ProcessingMark size="icon" tone="current" decorative />} Save</Button>
+          <Button type="submit" size="sm" busy={busy} data-testid="bot-agent-save">Save</Button>
         </div>
       </form>
     </SmallDialog>
@@ -133,7 +150,7 @@ function RenameDialog({ bot, onClose }: { bot: Bot; onClose: () => void }) {
         {error}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button type="submit" size="sm" disabled={busy || !name.trim()} data-testid="bot-rename-save">{busy && <ProcessingMark size="icon" tone="current" decorative />} Rename</Button>
+          <Button type="submit" size="sm" busy={busy} disabled={!name.trim()} data-testid="bot-rename-save">Rename</Button>
         </div>
       </form>
     </SmallDialog>

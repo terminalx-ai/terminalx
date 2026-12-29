@@ -136,9 +136,8 @@ export default function NewIssueScreen() {
   const needsJiraKey = provider === "jira" && !teamId.trim();
   const canSubmit = Boolean(linked && supported && canDrive && title.trim() && !needsJiraKey && !submitting);
 
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
-  const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
-  const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
+  const accentSoft = palette.selected;
+  const accentBorder = palette.border;
   const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
 
   const handleSubmit = async () => {
@@ -194,7 +193,7 @@ export default function NewIssueScreen() {
         />
         <View style={styles.headerCol}>
           <Text accessibilityRole="header" style={[styles.headerTitle, { color: palette.ink }]}>
-            New Issue
+            New issue
           </Text>
           <Text style={[styles.headerSub, { color: palette.muted }]} numberOfLines={1}>
             {[params.projectName || null, hostLabel].filter(Boolean).join(" · ")}
@@ -233,7 +232,7 @@ export default function NewIssueScreen() {
           >
             {/* Provider Selector (GitHub / Linear / Jira) */}
             <View style={styles.fieldGroup}>
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>TRACKER</Text>
+              <Text style={[styles.fieldLabel, { color: palette.muted }]}>Tracker</Text>
               <View
                 accessibilityRole="tablist"
                 testID="new-issue-provider-selector"
@@ -242,7 +241,7 @@ export default function NewIssueScreen() {
                 {WRITABLE_PROVIDERS.map((entry) => {
                   const active = provider === entry.id;
                   return (
-                    <Pressable
+                    <Pressable hitSlop={3}
                       key={entry.id}
                       accessibilityRole="tab"
                       accessibilityLabel={entry.label}
@@ -252,9 +251,7 @@ export default function NewIssueScreen() {
                       style={[
                         styles.providerTab,
                         active && {
-                          backgroundColor: palette.card,
-                          borderColor: palette.border,
-                          borderWidth: StyleSheet.hairlineWidth,
+                          backgroundColor: palette.thumb,
                         },
                       ]}
                     >
@@ -291,7 +288,7 @@ export default function NewIssueScreen() {
             {/* Project Picker if multiple projects exist and none fixed */}
             {sessionOptions && sessionOptions.projects.length > 1 && !params.projectId ? (
               <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: palette.muted }]}>PROJECT</Text>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>Project</Text>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
@@ -331,7 +328,7 @@ export default function NewIssueScreen() {
             {/* Title & Description Card */}
             <Card style={styles.formCard}>
               <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: palette.muted }]}>TITLE</Text>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>Title</Text>
                 <TextInput
                   accessibilityLabel="Issue title"
                   testID="new-issue-title-input"
@@ -351,7 +348,7 @@ export default function NewIssueScreen() {
               </View>
 
               <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: palette.muted }]}>DESCRIPTION</Text>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>Description</Text>
                 <TextInput
                   accessibilityLabel="Issue description"
                   testID="new-issue-description-input"
@@ -372,7 +369,7 @@ export default function NewIssueScreen() {
               </View>
 
               <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: palette.muted }]}>LABELS</Text>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>Labels</Text>
                 <TextInput
                   accessibilityLabel="Issue labels"
                   testID="new-issue-labels-input"
@@ -397,7 +394,6 @@ export default function NewIssueScreen() {
                         key={lbl}
                         style={[
                           styles.previewTag,
-                          { backgroundColor: palette.raised, borderColor: palette.border },
                         ]}
                       >
                         <Text style={[styles.previewTagText, { color: palette.muted }]}>{lbl}</Text>
@@ -411,7 +407,7 @@ export default function NewIssueScreen() {
               {provider === "linear" || provider === "jira" ? (
                 <>
                   <View style={styles.fieldGroup}>
-                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>PRIORITY</Text>
+                    <Text style={[styles.fieldLabel, { color: palette.muted }]}>Priority</Text>
                     <View style={styles.chipsWrap}>
                       {ISSUE_PRIORITIES.map((opt) => {
                         const active = priority === opt.value;
@@ -447,7 +443,7 @@ export default function NewIssueScreen() {
 
                   <View style={styles.fieldGroup}>
                     <Text style={[styles.fieldLabel, { color: palette.muted }]}>
-                      {provider === "jira" ? "JIRA PROJECT KEY (REQUIRED)" : "TEAM ID (OPTIONAL)"}
+                      {provider === "jira" ? "Jira project key (required)" : "Team ID (optional)"}
                     </Text>
                     {provider === "jira" && jiraProjects.length > 0 ? (
                       <ScrollView
@@ -517,7 +513,7 @@ export default function NewIssueScreen() {
                 testID="new-issue-error"
                 style={[
                   styles.errorBox,
-                  { backgroundColor: dangerSoft, borderColor: dangerBorder },
+                  { borderColor: dangerBorder },
                 ]}
               >
                 <Text style={[styles.errorText, { color: palette.danger }]}>{error}</Text>
@@ -556,12 +552,12 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   headerTitle: {
-    fontSize: 18,
-    fontWeight: "700",
+    fontSize: 17,
+    fontWeight: "600",
     letterSpacing: -0.3,
   },
   headerSub: {
-    fontSize: 12.5,
+    fontSize: 13,
     marginTop: 1,
   },
   content: {
@@ -573,9 +569,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   fieldLabel: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
-    letterSpacing: 0.7,
     marginLeft: 2,
   },
   providerRow: {
@@ -587,14 +582,14 @@ const styles = StyleSheet.create({
   providerTab: {
     flex: 1,
     minHeight: 38,
-    borderRadius: 9,
+    borderRadius: 10,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
   },
   providerTabText: {
-    fontSize: 13.5,
+    fontSize: 13,
   },
   jiraHintRow: {
     flexDirection: "row",
@@ -603,7 +598,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   jiraHintText: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   formCard: {
     padding: 15,
@@ -633,14 +628,9 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingTop: 2,
   },
-  previewTag: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+  previewTag: {  },
   previewTagText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "500",
   },
   chipsRow: {
@@ -655,11 +645,11 @@ const styles = StyleSheet.create({
   chip: {
     paddingHorizontal: 11,
     paddingVertical: 7,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
   chipText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   errorBox: {

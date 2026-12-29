@@ -41,7 +41,7 @@ vi.mock("react-native", () => {
     Animated: { View: Box, Value: class { constructor(public value: number) {} }, timing: () => ({ start: () => undefined, stop: () => undefined }) },
     Alert: { alert: mocks.alert },
     Switch: ({ value, onValueChange, disabled, accessibilityLabel }: any) => <input type="checkbox" aria-label={accessibilityLabel} checked={value} disabled={disabled} onChange={(event) => onValueChange(event.currentTarget.checked)} />,
-    Platform: { OS: "web", select: ({ default: fallback }: any) => fallback },
+    Platform: { OS: "web", select: ({ default: fallback }: any) => fallback }, AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove: () => undefined }) },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityState, style, hitSlop }: any) => <button disabled={disabled} aria-label={accessibilityLabel} data-hitslop={hitSlop} aria-pressed={accessibilityState?.selected} aria-expanded={accessibilityState?.expanded} data-style={JSON.stringify([typeof style === "function" ? style({ pressed: false }) : style].flat(3).filter(Boolean).reduce((all: object, entry: object) => ({ ...all, ...entry }), {}))} onClick={onPress}>{typeof children === "function" ? children({ pressed: false }) : children}</button>,
     TextInput: ({ value, onChangeText, placeholder, editable, accessibilityLabel }: any) => <input type="text" aria-label={accessibilityLabel} value={value} disabled={editable === false} onInput={(event) => onChangeText(event.currentTarget.value)} placeholder={placeholder} />,
@@ -198,18 +198,18 @@ describe("the Cloud tab", () => {
     await show(<CloudScreen />);
     const sections = [...container.querySelectorAll('[data-testid="cloud-section"]')].map((section) => section.textContent!.split(/a1|n1/)[0]);
     expect(sections).toEqual(["Acme", "Northwind"]);
-    expect(text()).not.toContain("No cloud workspaces you can see.");
+    expect(text()).not.toContain("No cloud VMs you can see.");
     expect(text()).not.toContain("E2E Box");
-    const folded = button("5 organizations with no workspaces");
+    const folded = button("5 organizations with no VMs");
     expect(folded.getAttribute("aria-expanded")).toBe("false");
     // One row in total for the five, at the end of the list (the top bar, #984, is drawn after it).
     const list = container.querySelector('[data-testid="top-bar"]')!.previousElementSibling!;
-    expect(list.textContent!.endsWith("5 organizations with no workspaces")).toBe(true);
-    await click("5 organizations with no workspaces");
-    expect(button("5 organizations with no workspaces").getAttribute("aria-expanded")).toBe("true");
+    expect(list.textContent!.endsWith("5 organizations with no VMs")).toBe(true);
+    await click("5 organizations with no VMs");
+    expect(button("5 organizations with no VMs").getAttribute("aria-expanded")).toBe("true");
     expect(text()).toContain("PersonalE2E BoxE2E VideoE2E IsolatedSandbox");
     // PRO-561: each name opens that organization's setup steps.
-    await click("E2E Video, set up cloud workspaces");
+    await click("E2E Video, set up cloud VMs");
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/setup", params: { orgId: "e2" } });
   });
 
@@ -220,7 +220,7 @@ describe("the Cloud tab", () => {
     await show(<CloudScreen />);
     expect(text().startsWith("Cloud")).toBe(true);
     const placeholders = container.querySelector('[data-testid="cloud-placeholders"]')!;
-    expect(placeholders.getAttribute("aria-label")).toBe("Loading cloud workspaces");
+    expect(placeholders.getAttribute("aria-label")).toBe("Loading cloud VMs");
     // A heading bar, then a card of three rows in the list's shape.
     expect(placeholders.children).toHaveLength(2);
     expect(placeholders.children[1].children).toHaveLength(3);
@@ -247,9 +247,9 @@ describe("the Cloud tab", () => {
     world({ state: null });
     await show(<CloudScreen />);
     // An account with nothing set up is told what is missing (25.01; its states are in cloud-setup-screen.test.tsx).
-    expect(text()).not.toContain("No cloud workspaces you can see.");
+    expect(text()).not.toContain("No cloud VMs you can see.");
     expect(text()).toContain("Four steps set one up.");
-    expect(text()).not.toContain("1 organization with no workspaces");
+    expect(text()).not.toContain("1 organization with no VMs");
     mocks.app = { session: null, signIn: vi.fn() };
     await show(<CloudScreen />);
     await click("Sign in");
@@ -265,7 +265,7 @@ describe("the Cloud tab", () => {
     const page = container.querySelector('[data-testid="screen"]')!;
     expect(page.querySelector('[data-testid="cloud-signed-out"]')).not.toBeNull();
     expect([...page.querySelectorAll("button")].map((entry) => entry.textContent)).toContain("Sign in");
-    expect(page.querySelector('[role="heading"]')?.textContent).toBe("Sign in for cloud workspaces");
+    expect(page.querySelector('[role="heading"]')?.textContent).toBe("Sign in for cloud VMs");
     // At the largest size "workspaces" alone is about 322 of the SE's 375 points; with the page's own 16 at each side it
     // fits, but any more taken at the sides breaks it inside the word ("workspac / es"). Nothing inside narrows it.
     const sides = ["padding", "paddingHorizontal", "paddingLeft", "paddingRight", "paddingStart", "paddingEnd", "margin", "marginHorizontal", "marginLeft", "marginRight", "marginStart", "marginEnd"];
@@ -363,14 +363,14 @@ describe("a cloud workspace screen", () => {
     expect(text()).not.toMatch(/Nothing saved|Showing the saved conversation/);
     // No composer: the bar says why, with Start.
     expect(container.querySelector("input")).toBeNull();
-    expect(startBar().textContent).toBe("This workspace is stoppedStart it to send a message.Start");
-    await click("Start");
+    expect(startBar().textContent).toBe("This VM is stoppedWake it to send a message.Wake");
+    await click("Wake");
     // Asked first; nothing started yet.
     expect(mocks.catalog.start).not.toHaveBeenCalled();
     const [title, message, buttons] = mocks.alert.mock.calls[0];
-    expect(title).toBe("Start this workspace?");
+    expect(title).toBe("Wake this VM?");
     expect(message).toContain("billed");
-    expect(buttons.map((entry: { text: string }) => entry.text)).toEqual(["Cancel", "Start"]);
+    expect(buttons.map((entry: { text: string }) => entry.text)).toEqual(["Cancel", "Wake"]);
     buttons[0].onPress?.();
     expect(mocks.catalog.start).not.toHaveBeenCalled();
     await act(async () => buttons[1].onPress());
@@ -386,8 +386,8 @@ describe("a cloud workspace screen", () => {
     // A manager is offered a conversation there too (25.10), over the same Start.
     expect(text()).toContain("No conversation yet Start one with an agent.");
     expect(text()).not.toMatch(/saved conversation|Nothing saved/);
-    expect(startBar().textContent).toBe("This workspace is stoppedStart it to send a message.Start");
-    await click("Start");
+    expect(startBar().textContent).toBe("This VM is stoppedWake it to send a message.Wake");
+    await click("Wake");
     await act(async () => mocks.alert.mock.calls[0][2][1].onPress());
     expect(mocks.catalog.start).toHaveBeenCalledTimes(1);
   });
@@ -402,13 +402,13 @@ describe("a cloud workspace screen", () => {
       expect(container.querySelector("input")).toBeNull();
       expect(startBar().textContent).toContain("runtime could not be set up");
       if (role === "manager") {
-        await click("Retry resume");
-        expect(mocks.alert.mock.calls.at(-1)![0]).toBe("Retry resume?");
+        await click("Retry wake");
+        expect(mocks.alert.mock.calls.at(-1)![0]).toBe("Try waking it again?");
         await act(async () => mocks.alert.mock.calls.at(-1)![2][1].onPress());
         expect(mocks.catalog.start).toHaveBeenCalled();
       } else {
-        expect(startBar().textContent).toContain("can retry resume");
-        expect(() => button("Retry resume")).toThrow();
+        expect(startBar().textContent).toContain("can try waking it again");
+        expect(() => button("Retry wake")).toThrow();
       }
     }
   });
@@ -418,7 +418,7 @@ describe("a cloud workspace screen", () => {
     mocks.catalog.getSnapshot().organizations[0].workspaces[0].latestOperation = { state: "failed", action: "resume", errorCode: "cloud_provider_unavailable" };
     await show(<CloudWorkspaceScreen />);
     expect(startBar().textContent).toContain("provider did not answer");
-    await click("Retry resume");
+    await click("Retry wake");
   });
 
   it("keeps the composer for an online workspace needing attention", async () => {
@@ -436,7 +436,7 @@ describe("a cloud workspace screen", () => {
     await show(<CloudWorkspaceScreen />);
     expect(startBar().textContent).toContain("desktop");
     expect(startBar().textContent).not.toContain("runtime could not be set up");
-    expect(() => button("Retry resume")).toThrow();
+    expect(() => button("Retry wake")).toThrow();
     expect(container.querySelector("input")).toBeNull();
   });
 
@@ -462,14 +462,14 @@ describe("a cloud workspace screen", () => {
     listed.createdBy = "u-alice";
     await show(<CloudWorkspaceScreen />);
     expect(stateLine().textContent).toBe("Stopped · You can view");
-    expect(startBar().textContent).toBe("This workspace is stoppedAlice, its creator, or an organization owner or admin can start it. Anyone who can send to it starts it by sending a message.");
-    expect(() => button("Start")).toThrow();
+    expect(startBar().textContent).toBe("This VM is stoppedAlice, its creator, or an organization owner or admin can start it. Anyone who can send to it starts it by sending a message.");
+    expect(() => button("Wake")).toThrow();
     expect(container.querySelector("input")).toBeNull();
     // A workspace whose creator is not known by name.
     listed.createdBy = null;
     snapshot.role = "viewer";
     await show(<CloudWorkspaceScreen />);
-    expect(startBar().textContent).toBe("This workspace is stoppedIts creator or an organization owner or admin can start it. Anyone who can send to it starts it by sending a message.");
+    expect(startBar().textContent).toBe("This VM is stoppedIts creator or an organization owner or admin can start it. Anyone who can send to it starts it by sending a message.");
   });
 
   it("lets a driver start a stopped workspace by sending, only after they confirm, with no Start bar (contract §11.2)", async () => {
@@ -479,18 +479,18 @@ describe("a cloud workspace screen", () => {
     expect(text()).toContain("run the tests");
     // /resume is for managers: no Start and no "who can start it" for someone who can start it by sending.
     expect(container.querySelector('[data-testid="start-bar"]')).toBeNull();
-    expect(() => button("Start")).toThrow();
+    expect(() => button("Wake")).toThrow();
     expect(text()).not.toContain("can start it");
-    expect(container.querySelector("input")!.placeholder).toBe("Message (starts the workspace)");
-    expect(container.querySelector("input")!.getAttribute("aria-label")).toBe("Message for the agent. Sending starts the workspace.");
+    expect(container.querySelector("input")!.placeholder).toBe("Message (wakes the VM)");
+    expect(container.querySelector("input")!.getAttribute("aria-label")).toBe("Message for the agent. Sending wakes the VM.");
     await type("continue");
     await click("Send");
     // Asked first; nothing sent yet.
     expect(session.send).not.toHaveBeenCalled();
     const [title, message, buttons] = mocks.alert.mock.calls[0];
-    expect(title).toBe("Start this workspace?");
+    expect(title).toBe("Wake this VM?");
     expect(message).toContain("billed");
-    expect(buttons.map((entry: { text: string }) => entry.text)).toEqual(["Cancel", "Start and send"]);
+    expect(buttons.map((entry: { text: string }) => entry.text)).toEqual(["Cancel", "Wake and send"]);
     buttons[0].onPress?.();
     expect(session.send).not.toHaveBeenCalled();
     await act(async () => buttons[1].onPress());
@@ -501,31 +501,31 @@ describe("a cloud workspace screen", () => {
     world({ state: "suspended", role: "manager" });
     mocks.catalog.start.mockRejectedValueOnce(new CloudApiError("cloud_workspace_manager_required", 403));
     await show(<CloudWorkspaceScreen />);
-    await click("Start");
+    await click("Wake");
     await act(async () => mocks.alert.mock.calls[0][2][1].onPress());
-    expect(container.querySelector('[data-testid="start-bar"] [role="alert"]')!.textContent).toBe("Only this workspace's creator or an organization owner or admin can start it.");
+    expect(container.querySelector('[data-testid="start-bar"] [role="alert"]')!.textContent).toBe("Only this VM's creator or an organization owner or admin can start it.");
     // Asking again cannot help: no button that would only be refused again.
-    expect(() => button("Start")).toThrow();
+    expect(() => button("Wake")).toThrow();
     expect(() => button("Try again")).toThrow();
 
     // The list says it is starting: the bar says so, and the composer is not back yet.
     world({ state: "resuming", role: "manager", connection: "waitingForRuntime" });
     await show(<CloudWorkspaceScreen />);
-    expect(stateLine().textContent).toBe("Starting… · You are a manager");
-    expect(startBar().textContent).toBe("Starting the workspace…The composer appears when it is running.Starting…");
-    expect(button("Starting…").disabled).toBe(true);
+    expect(stateLine().textContent).toBe("Waking… · You are a manager");
+    expect(startBar().textContent).toBe("Waking the VM…The composer appears when it is running.Waking…");
+    expect(button("Waking…").disabled).toBe(true);
     expect(container.querySelector("input")).toBeNull();
   });
 
   it("says each way a resume fails in plain words, with Try again where asking again can help (#1290)", async () => {
     const failures: [unknown, string, boolean][] = [
       [new CloudApiError("cloud_workspace_unavailable", null, "network"), "This phone could not reach the service. Check its connection, then try again.", true],
-      [new ResumeUnconfirmed(new CloudApiError("cloud_workspace_unavailable", null, "timeout"), true), "The service did not answer in time, and the list does not show the workspace starting. Try again.", true],
-      [new ResumeUnconfirmed(new CloudApiError("cloud_workspace_unavailable", null, "timeout"), false), "The service did not answer in time, and the list could not be read to check whether the workspace is starting. If it stays stopped, try again.", true],
-      [new CloudApiError("cloud_workspace_unavailable", 502, "unreadable"), "The service had a problem and did not start the workspace. Try again in a moment.", true],
-      [new CloudApiError("cloud_workspace_invalid_response", 200), "The service answered in a way this version of the app cannot read. The workspace may be starting anyway; update the app to follow it here.", false],
-      [new CloudApiError("cloud_brand_new_code", 409), "The service would not start this workspace. Try again; if it keeps failing, open it on the desktop to see why.", true],
-      [new Error("no code at all"), "This phone could not send the request to start the workspace. Try again.", true],
+      [new ResumeUnconfirmed(new CloudApiError("cloud_workspace_unavailable", null, "timeout"), true), "The service did not answer in time, and the list does not show the VM starting. Try again.", true],
+      [new ResumeUnconfirmed(new CloudApiError("cloud_workspace_unavailable", null, "timeout"), false), "The service did not answer in time, and the list could not be read to check whether the VM is starting. If it stays stopped, try again.", true],
+      [new CloudApiError("cloud_workspace_unavailable", 502, "unreadable"), "The service had a problem and did not wake the VM. Try again in a moment.", true],
+      [new CloudApiError("cloud_workspace_invalid_response", 200), "The service answered in a way this version of the app cannot read. The VM may be starting anyway; update the app to follow it here.", false],
+      [new CloudApiError("cloud_brand_new_code", 409), "The service would not wake this VM. Try again; if it keeps failing, open it on the desktop to see why.", true],
+      [new Error("no code at all"), "This phone could not send the request to wake the VM. Try again.", true],
     ];
     for (const [error, said, retry] of failures) {
       await show(null);
@@ -533,14 +533,14 @@ describe("a cloud workspace screen", () => {
       world({ state: "suspended", role: "manager" });
       mocks.catalog.start.mockRejectedValueOnce(error);
       await show(<CloudWorkspaceScreen />);
-      await click("Start");
+      await click("Wake");
       await act(async () => mocks.alert.mock.calls[0][2][1].onPress());
       expect(container.querySelector('[data-testid="start-bar"] [role="alert"]')!.textContent).toBe(said);
-      expect(startBar().textContent).toContain("The workspace did not start");
+      expect(startBar().textContent).toContain("The VM did not start");
       expect(startBar().textContent).not.toContain("That did not work");
       if (retry) {
         await click("Try again");
-        expect(mocks.alert.mock.calls.at(-1)![0]).toBe("Try starting again?");
+        expect(mocks.alert.mock.calls.at(-1)![0]).toBe("Try waking it again?");
         await act(async () => mocks.alert.mock.calls.at(-1)![2][1].onPress());
         expect(mocks.catalog.start).toHaveBeenCalledTimes(2);
         mocks.catalog.start.mockClear();
@@ -556,10 +556,10 @@ describe("a cloud workspace screen", () => {
     let finish!: (outcome: string) => void;
     mocks.catalog.start.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
     await show(<CloudWorkspaceScreen />);
-    await click("Start");
+    await click("Wake");
     await act(async () => mocks.alert.mock.calls[0][2][1].onPress());
     // Asked once however often the button would be pressed meanwhile: it is disabled while asking.
-    expect(button("Starting…").disabled).toBe(true);
+    expect(button("Waking…").disabled).toBe(true);
     const start = mocks.catalog.start;
     await act(async () => finish("in-progress"));
     expect(start).toHaveBeenCalledTimes(1);
@@ -568,7 +568,7 @@ describe("a cloud workspace screen", () => {
     mocks.catalog.workspace().state = "resuming";
     await show(<CloudWorkspaceScreen />);
     expect(container.querySelector('[data-testid="start-bar"] [role="alert"]')).toBeNull();
-    expect(startBar().textContent).toContain("Starting the workspace…The service has not confirmed yet, but the workspace is starting.");
+    expect(startBar().textContent).toContain("Waking the VM…The service has not confirmed yet, but the VM is starting.");
   });
 
   it.each(["cloud_provider_state_conflict", "cloud_provider_credential_invalid", null, "cloud_brand_new_code"])("offers Retry resume after any failed resume, with what failed: %s (#1290)", async (errorCode) => {
@@ -577,10 +577,10 @@ describe("a cloud workspace screen", () => {
     await show(<CloudWorkspaceScreen />);
     const said = startBar().textContent!;
     expect(said).toContain(errorCode === "cloud_provider_state_conflict" ? "does not allow resuming yet" : errorCode === "cloud_provider_credential_invalid" ? "An admin can repair it" : "The last resume did not finish.");
-    expect(said).toContain("Retry resume, or open it on the desktop to see more.");
-    expect(said).not.toContain("This workspace needs attention.This workspace needs attention.");
-    await click("Retry resume");
-    expect(mocks.alert.mock.calls.at(-1)![0]).toBe("Retry resume?");
+    expect(said).toContain("Try waking it again, or open it on the desktop to see more.");
+    expect(said).not.toContain("This VM needs attention.This VM needs attention.");
+    await click("Retry wake");
+    expect(mocks.alert.mock.calls.at(-1)![0]).toBe("Try waking it again?");
   });
 
   it("says a workspace's machine is gone and offers delete and a new workspace, never Retry resume (#1581)", async () => {
@@ -589,13 +589,13 @@ describe("a cloud workspace screen", () => {
     mocks.catalog.workspace().repositories = [{ fullName: "acme/web", primary: true }];
     await show(<CloudWorkspaceScreen />);
     const bar = container.querySelector('[data-testid="machine-gone-bar"]')!;
-    expect(bar.textContent).toContain("This workspace's machine no longer exists at the provider. It may have been deleted outside TerminalX.");
-    expect(bar.textContent).toContain("Conversations saved before it stopped can still be read here until the workspace is deleted.");
+    expect(bar.textContent).toContain("This VM's machine no longer exists at the provider. It may have been deleted outside TerminalX.");
+    expect(bar.textContent).toContain("Conversations saved before it stopped can still be read here until the VM is deleted.");
     expect(container.querySelector('[data-testid="start-bar"]')).toBeNull();
-    expect(() => button("Retry resume")).toThrow();
-    await click("Delete workspace…");
+    expect(() => button("Retry wake")).toThrow();
+    await click("Delete VM…");
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/delete", params: { orgId: "org-1", workspaceId: mocks.params.workspaceId } });
-    await click("New workspace");
+    await click("New VM");
     expect(mocks.push).toHaveBeenLastCalledWith({ pathname: "/cloud/new", params: { orgId: "org-1", repository: "https://github.com/acme/web" } });
   });
 
@@ -604,9 +604,9 @@ describe("a cloud workspace screen", () => {
     mocks.catalog.getSnapshot().organizations[0].workspaces[0].latestOperation = { state: "succeeded", action: "suspend" };
     mocks.catalog.workspace().machineMissingAt = 1_795_305_607_000;
     await show(<CloudWorkspaceScreen />);
-    expect(container.querySelector('[data-testid="machine-gone-bar"]')!.textContent).toContain("This workspace's machine no longer exists at the provider.");
+    expect(container.querySelector('[data-testid="machine-gone-bar"]')!.textContent).toContain("This VM's machine no longer exists at the provider.");
     expect(container.querySelector('[data-testid="start-bar"]')).toBeNull();
-    expect(() => button("Retry resume")).toThrow();
+    expect(() => button("Retry wake")).toThrow();
   });
 
   it("tells a viewer who can delete a workspace whose machine is gone (#1581)", async () => {
@@ -614,14 +614,14 @@ describe("a cloud workspace screen", () => {
     mocks.catalog.getSnapshot().organizations[0].workspaces[0].latestOperation = { state: "failed", action: "resume", errorCode: "cloud_provider_not_found" };
     await show(<CloudWorkspaceScreen />);
     expect(container.querySelector('[data-testid="machine-gone-bar"]')!.textContent).toContain("can delete it.");
-    expect(() => button("Delete workspace…")).toThrow();
-    expect(() => button("New workspace")).toThrow();
+    expect(() => button("Delete VM…")).toThrow();
+    expect(() => button("New VM")).toThrow();
   });
 
   it("says why the service refused to connect this phone to a running workspace, with Reconnect (#1290)", async () => {
     world({ role: "manager", connection: "stopped", problem: { kind: "api", code: "cloud_brand_new_code", unreachable: false } });
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("The service would not connect this phone to the workspace.");
+    expect(text()).toContain("The service would not connect this phone to the VM.");
     expect(text()).not.toContain("Not connected.");
     expect(button("Reconnect")).toBeTruthy();
   });
@@ -644,7 +644,7 @@ describe("a cloud workspace screen", () => {
     await show(<CloudWorkspaceScreen />);
     expect(text()).toContain("run the tests");
     expect(stateLine().textContent).toBe("Live · You can view");
-    expect(text()).toContain("You can view this workspace but not send to it.");
+    expect(text()).toContain("You can view this VM but not send to it.");
     expect(container.querySelector("input")).toBeNull();
     expect(() => button("Send")).toThrow();
   });
@@ -715,8 +715,8 @@ describe("a cloud workspace screen", () => {
     expect(text()).not.toContain("message a");
     expect(text()).not.toContain("message e");
     expect(text()).toContain("Not delivered yet. It is sent when the phone is back online.");
-    expect(text()).toContain("Starting the workspace…");
-    expect(text()).toContain("Your role in this workspace does not allow that.");
+    expect(text()).toContain("Waking the VM…");
+    expect(text()).toContain("Your role in this VM does not allow that.");
     await click("Cancel the message: message b");
     expect(session.cancel).toHaveBeenCalledWith("b");
   });
@@ -734,13 +734,13 @@ describe("a cloud workspace screen", () => {
     await show(<CloudWorkspaceScreen />);
     await type("hello");
     await click("Send");
-    expect(container.querySelector('[role="alert"]')!.textContent).toBe("Your role in this workspace does not allow that.");
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe("Your role in this VM does not allow that.");
     // The draft is kept when it was not sent.
     expect(container.querySelector("input")!.value).toBe("hello");
 
     world({ state: "archived" });
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("This workspace is archived. Its conversation can be read.");
+    expect(text()).toContain("This VM is archived. Its conversation can be read.");
     expect(container.querySelector("input")).toBeNull();
 
   });
@@ -753,13 +753,13 @@ describe("a cloud workspace screen", () => {
     mocks.catalog.access = () => "gone";
     mocks.catalog.opened = () => null;
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("This workspace is no longer shared with you");
+    expect(text()).toContain("This VM is no longer shared with you");
     expect(text()).not.toContain("run the tests");
     expect(text()).not.toContain("Sign in");
     expect(container.querySelector("input")).toBeNull();
     expect(first.release).toHaveBeenCalled();
 
-    for (const [access, words] of [["not-shared", "This workspace has not been shared with you"], ["deleted", "This workspace was deleted"], ["gone", "This workspace is no longer shared with you"]] as const) {
+    for (const [access, words] of [["not-shared", "This VM has not been shared with you"], ["deleted", "This VM was deleted"], ["gone", "This VM is no longer shared with you"]] as const) {
       world({ access });
       mocks.params = { workspaceId: `ws-${++counter}`, orgId: "org-1" };
       await show(<CloudWorkspaceScreen />);
@@ -780,12 +780,12 @@ describe("a cloud workspace screen", () => {
     const { session } = world({ state: "suspended", outbox: [entry] });
     await show(<CloudWorkspaceScreen />);
     expect(text()).toContain("written offline");
-    expect(text()).toContain("Not sent. This workspace is stopped, and sending starts it.");
+    expect(text()).toContain("Not sent. This VM is stopped, and sending wakes it.");
     expect(session.deliverHeld).not.toHaveBeenCalled();
-    await click("Send it and start the workspace");
+    await click("Send it and wake the VM");
     expect(session.deliverHeld).not.toHaveBeenCalled();
     const [title, message, buttons] = mocks.alert.mock.calls[0];
-    expect(title).toBe("Start this workspace?");
+    expect(title).toBe("Wake this VM?");
     expect(message).toContain("billed");
     await act(async () => buttons[1].onPress());
     expect(session.deliverHeld).toHaveBeenCalledWith({ allowWake: true });
@@ -803,7 +803,7 @@ describe("a cloud workspace screen", () => {
     expect(session.send).toHaveBeenCalledTimes(1);
     expect(session.send).toHaveBeenLastCalledWith("t1", "still there?");
     const [title, , buttons] = mocks.alert.mock.calls[0];
-    expect(title).toBe("Start this workspace?");
+    expect(title).toBe("Wake this VM?");
     // The draft waits for the answer.
     expect(container.querySelector("input")!.value).toBe("still there?");
     await act(async () => buttons[1].onPress());
@@ -814,13 +814,13 @@ describe("a cloud workspace screen", () => {
     const entry = { clientCommandId: "a", tabId: "t1", kind: "send", text: "go", requestId: null, wake: "queued", category: null, receipt: null, createdAt: 1, updatedAt: 1, error: null, state: "queued" };
     world({ state: "suspended", outbox: [entry] });
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("Starting the workspace…");
+    expect(text()).toContain("Waking the VM…");
     expect(text()).not.toContain("Stopped. Showing");
 
     const stuck = world({ connection: "stopped", problem: { kind: "gave-up" } });
     mocks.params = { workspaceId: `ws-${++counter}`, orgId: "org-1" };
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("Could not connect to this workspace.");
+    expect(text()).toContain("Could not connect to this VM.");
     await click("Reconnect");
     expect(stuck.session.reconnect).toHaveBeenCalled();
     expect(mocks.catalog.refresh).toHaveBeenCalled();
@@ -828,7 +828,7 @@ describe("a cloud workspace screen", () => {
     const odd = world({ outbox: [{ ...entry, state: "rejected", wake: null, category: "some_new_refusal_code" }], connection: "updateRequired" });
     mocks.params = { workspaceId: `ws-${++counter}`, orgId: "org-1" };
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("Update the app to connect to this workspace.");
+    expect(text()).toContain("Update the app to connect to this VM.");
     expect(text()).toContain("That did not work. Try again in a moment.");
     expect(text()).not.toContain("some_new_refusal_code");
     expect(text()).not.toContain("some new refusal code");
@@ -930,7 +930,7 @@ describe("a shared cloud workspace on the phone", () => {
     expect(mocks.catalog.retain).not.toHaveBeenCalled();
     expect(text()).not.toContain("Fix login");
     await act(async () => finish());
-    expect(text()).toContain("This workspace has not been shared with you");
+    expect(text()).toContain("This VM has not been shared with you");
     expect(mocks.catalog.refresh).toHaveBeenCalledTimes(1);
   });
 
@@ -951,7 +951,7 @@ describe("a shared cloud workspace on the phone", () => {
     // The list has not caught up (or cannot be read): access is "ok" there, the session is open, and the runtime says none.
     const { session } = world({ role: "none", access: "ok", tabs: 2, collab: { available: true, participants: [alice], notes: {} } });
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("This workspace has not been shared with you");
+    expect(text()).toContain("This VM has not been shared with you");
     // No agent tab titles, no presence, no conversation, no composer, no way into sharing.
     expect(text()).not.toContain("Fix login");
     expect(text()).not.toContain("Second 1");
@@ -966,7 +966,7 @@ describe("a shared cloud workspace on the phone", () => {
   it("says a workspace has not been shared with this person instead of an empty conversation", async () => {
     world({ role: "none", collab: { available: true } });
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("This workspace has not been shared with you");
+    expect(text()).toContain("This VM has not been shared with you");
     expect(text()).toContain("Ask an organization admin or its creator to share it.");
     expect(text()).not.toContain("run the tests");
     expect(container.querySelector('input[type="text"]')).toBeNull();
@@ -1027,7 +1027,7 @@ describe("the sharing screen", () => {
     expect(text()).toContain("Alice");
     expect(text()).toContain("Can send · can approve permissions");
     expect(text()).toContain("View only");
-    expect(text()).toContain("Only managers and the workspace's creator can change who it is shared with.");
+    expect(text()).toContain("Only managers and the VM's creator can change who it is shared with.");
     expect(() => button("Remove")).toThrow();
     expect(container.querySelector('input[type="checkbox"]')).toBeNull();
     // The roster is not read for someone who cannot add anyone.
@@ -1088,13 +1088,13 @@ describe("the sharing screen", () => {
     expect(alert()).toBe("Bob is no longer a member of this organization.");
     refuse("cloud_workspace_share_limit");
     await click("Add Alice as view only");
-    expect(alert()).toBe("This workspace is already shared with the maximum number of people (64). Remove someone first.");
+    expect(alert()).toBe("This VM is already shared with the maximum number of people (64). Remove someone first.");
     refuse("cloud_workspace_share_requires_organization_access");
     await click("Add Alice, can send");
-    expect(alert()).toBe("Make the workspace visible to the organization first.");
+    expect(alert()).toBe("Make the VM visible to the organization first.");
     refuse("cloud_workspace_share_forbidden");
     await click("Bob: Can send");
-    expect(alert()).toBe("Only organization admins and the workspace's creator can change who it is shared with.");
+    expect(alert()).toBe("Only organization admins and the VM's creator can change who it is shared with.");
     refuse("something_new_entirely");
     await click("Bob: Can send");
     expect(alert()).toBe("That did not work. Try again in a moment.");
@@ -1154,10 +1154,10 @@ describe("the sharing screen", () => {
     world();
     mocks.catalog.api.shares.mockRejectedValueOnce(Object.assign(new Error("x"), { code: "cloud_workspace_forbidden" }));
     await show(<CloudSharesScreen />);
-    expect(container.querySelector('[role="alert"]')!.textContent).toBe("You do not have access to this workspace.");
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe("You do not have access to this VM.");
     mocks.catalog.api.shares.mockResolvedValue({ shares: [], you: { role: "viewer", canApprove: false, canManageShares: false } });
     await click("Try again");
-    expect(text()).toContain("This workspace is not shared with anyone yet.");
+    expect(text()).toContain("This VM is not shared with anyone yet.");
   });
 });
 
@@ -1172,9 +1172,9 @@ describe("starting a conversation from the phone (25.10)", () => {
     await click("Start a conversation");
     expect(sheet()).toBe("conversation||");
     await act(async () => mocks.sheet.onClose());
-    await click("Workspace actions");
+    await click("VM actions");
     // No tab to add one beside: Add agent tab is not offered.
-    expect(offered()).toEqual(["New conversation", "Stop workspace", "Delete workspace…", "Cancel"]);
+    expect(offered()).toEqual(["New conversation", "Stop VM", "Delete VM…", "Cancel"]);
   });
 
   it("closing the sheet keeps what was typed for the next time it opens; starting with it clears it", async () => {
@@ -1186,7 +1186,7 @@ describe("starting a conversation from the phone (25.10)", () => {
     await click("Start a conversation");
     expect(sheet()).toBe("conversation|Update the changelog|");
     await act(async () => mocks.sheet.onStarted({ tabId: "t1", promptNotSent: false, text: "Update the changelog" }));
-    await click("Workspace actions");
+    await click("VM actions");
     await act(async () => mocks.alert.mock.calls.at(-1)![2][0].onPress());
     expect(sheet()).toBe("conversation||");
   });
@@ -1194,8 +1194,8 @@ describe("starting a conversation from the phone (25.10)", () => {
   it("a running workspace with a tab offers both, above Stop and Delete", async () => {
     world({ role: "manager", startOffer: "yes" });
     await show(<CloudWorkspaceScreen />);
-    await click("Workspace actions");
-    expect(offered()).toEqual(["New conversation", "Add agent tab", "Stop workspace", "Delete workspace…", "Cancel"]);
+    await click("VM actions");
+    expect(offered()).toEqual(["New conversation", "Add agent tab", "Stop VM", "Delete VM…", "Cancel"]);
     mocks.alert.mock.calls.at(-1)![2][1].onPress();
     await act(async () => undefined);
     expect(sheet()).toBe("tab||");
@@ -1204,30 +1204,30 @@ describe("starting a conversation from the phone (25.10)", () => {
   it("someone who may not start one is told who can, with no button and nothing new in the •••", async () => {
     world({ role: "driver", tabs: 0, startOffer: "no" });
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("No conversation yet Only this workspace's creator or an organization owner or admin can start one.");
+    expect(text()).toContain("No conversation yet Only this VM's creator or an organization owner or admin can start one.");
     expect(() => button("Start a conversation")).toThrow();
-    expect(() => button("Workspace actions")).toThrow();
+    expect(() => button("VM actions")).toThrow();
   });
 
   it("a runtime too old: the sentence to restart it, no Stop workspace under it until the live check, and the same line in the •••", async () => {
     world({ role: "manager", tabs: 0, startOffer: "old" });
     await show(<CloudWorkspaceScreen />);
-    const old = "This workspace needs a newer runtime before a phone can start a conversation. Stop it and start it again.";
+    const old = "This VM needs a newer runtime before a phone can start a conversation. Stop it and start it again.";
     expect(text()).toContain(`No conversation yet ${old}`);
     expect(() => button("Start a conversation")).toThrow();
-    expect(() => button("Stop workspace")).toThrow();
-    await click("Workspace actions");
+    expect(() => button("Stop VM")).toThrow();
+    await click("VM actions");
     expect(mocks.alert.mock.calls.at(-1)![1]).toBe(old);
-    expect(offered()).toEqual(["Stop workspace", "Delete workspace…", "Cancel"]);
+    expect(offered()).toEqual(["Stop VM", "Delete VM…", "Cancel"]);
   });
 
   it("a stopped empty workspace: the same sentence and button over the Start bar; it asks first, starts the workspace, and opens the sheet at once", async () => {
     world({ state: "suspended", role: "manager", tabs: 0 });
     await show(<CloudWorkspaceScreen />);
     expect(text()).toContain("No conversation yet Start one with an agent.");
-    expect(startBar().textContent).toContain("This workspace is stopped");
+    expect(startBar().textContent).toContain("This VM is stopped");
     await click("Start a conversation");
-    expect(mocks.alert).toHaveBeenLastCalledWith("Start this workspace?", "It is stopped. A new conversation starts it, and it is billed to the organization while it runs.", expect.any(Array));
+    expect(mocks.alert).toHaveBeenLastCalledWith("Wake this VM?", "It is stopped. A new conversation starts it, and it is billed to the organization while it runs.", expect.any(Array));
     expect(mocks.catalog.start).not.toHaveBeenCalled();
     await act(async () => mocks.alert.mock.calls.at(-1)![2][1].onPress());
     expect(mocks.catalog.start).toHaveBeenCalledWith("org-1", mocks.params.workspaceId);
@@ -1237,14 +1237,14 @@ describe("starting a conversation from the phone (25.10)", () => {
   it("someone else's stopped empty workspace keeps today's sentence", async () => {
     world({ state: "suspended", role: "viewer", tabs: 0 });
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("Nothing was said in this workspace before it stopped.");
+    expect(text()).toContain("Nothing was said in this VM before it stopped.");
     expect(() => button("Start a conversation")).toThrow();
   });
 
   it("a tab that is gone: its message not sent, and for a manager New conversation with that message", async () => {
     const { session } = world({ role: "manager", startOffer: "yes", gone: true, events: [], outbox: [{ clientCommandId: "c1", tabId: "t1", kind: "send", text: "Run the tests", state: "rejected", category: "tab-unknown" }] });
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("Not sent: this agent tab is no longer in the workspace.");
+    expect(text()).toContain("Not sent: this agent tab is no longer in the VM.");
     await click("New conversation");
     expect(sheet()).toBe("conversation|Run the tests|");
     await act(async () => mocks.sheet.onStarted({ tabId: "t1", promptNotSent: false, text: "Run the tests" }));
@@ -1255,14 +1255,14 @@ describe("starting a conversation from the phone (25.10)", () => {
   it("a tab that is gone, for someone who cannot start one, says who can", async () => {
     world({ role: "driver", startOffer: "no", gone: true, events: [], outbox: [{ clientCommandId: "c1", tabId: "t1", kind: "send", text: "Run the tests", state: "rejected", category: "tab-unknown" }] });
     await show(<CloudWorkspaceScreen />);
-    expect(text()).toContain("Ask the workspace's creator or an organization owner or admin to start a new one.");
+    expect(text()).toContain("Ask the VM's creator or an organization owner or admin to start a new one.");
     expect(() => button("New conversation")).toThrow();
   });
 
   it("opens the new tab, and when its first message may not have reached the agent, says so with the message back in the composer", async () => {
     world({ role: "manager", startOffer: "yes", tabs: 2 });
     await show(<CloudWorkspaceScreen />);
-    await click("Workspace actions");
+    await click("VM actions");
     await act(async () => mocks.alert.mock.calls.at(-1)![2][0].onPress());
     await act(async () => mocks.sheet.onStarted({ tabId: "t2", promptNotSent: true, text: "Fix the login bug" }));
     expect(sheet()).toBeNull();

@@ -137,7 +137,7 @@ const setInputValue = async (input: HTMLInputElement, value: string) => {
 };
 
 describe("SessionChangesModal & SessionHeader wiring (PRO-609)", () => {
-  it("opens from SessionHeader 'Changes / Files' action and renders DiffViewer wired to workspaceGit", async () => {
+  it("opens from SessionHeader 'Changes / files' action and renders DiffViewer wired to workspaceGit", async () => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "git.repositories") {
         return { ok: true as const, value: { repositories: [{ repo: ".", branch: "main", head: "abc123", remote: null, defaultBranch: "main" }] } };
@@ -176,7 +176,7 @@ describe("SessionChangesModal & SessionHeader wiring (PRO-609)", () => {
       );
     });
 
-    const trigger = button("Changes / Files");
+    const trigger = button("Changes / files");
     expect(trigger).toBeDefined();
     await act(async () => trigger!.click());
     expect(onChanges).toHaveBeenCalledOnce();
@@ -482,8 +482,8 @@ describe("SessionChangesModal PRO-627 multi-repo, scopes, staging, commit, and f
     });
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain("STAGED CHANGES");
-      expect(container.textContent).toContain("UNSTAGED CHANGES");
+      expect(container.textContent).toContain("Staged changes");
+      expect(container.textContent).toContain("Unstaged changes");
       expect(container.textContent).toContain("2 repos");
       expect(container.textContent).toContain("1 file staged");
     });
@@ -576,7 +576,7 @@ describe("SessionChangesModal PRO-627 multi-repo, scopes, staging, commit, and f
     });
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain("Working changes");
+      expect(button("Working changes")).toBeDefined();
     });
 
     // Switch to Branch vs base

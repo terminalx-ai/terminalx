@@ -36,8 +36,8 @@ describe("PRO-151 Keep Mac awake & Full Disk Access", () => {
       return undefined;
     });
 
-    const { SystemPowerRows } = await import("./SystemPowerSettings");
-    render(<SystemPowerRows />);
+    const { KeepAwakeAgentsRow } = await import("./SystemPowerSettings");
+    render(<KeepAwakeAgentsRow />);
 
     const toggle = await screen.findByRole("switch", { name: "Keep this Mac awake while agents work" });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("keep_awake_status"));
@@ -50,7 +50,7 @@ describe("PRO-151 Keep Mac awake & Full Disk Access", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
   });
 
-  it("shows Not granted, opens System Settings, shows error on open failure, and flips to Granted on focus return", async () => {
+  it("says it is not allowed yet, opens System Settings, shows error on open failure, and flips to Allowed on focus return", async () => {
     vi.resetModules();
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
     let fdaStatus: "not-granted" | "granted" = "not-granted";
@@ -69,10 +69,10 @@ describe("PRO-151 Keep Mac awake & Full Disk Access", () => {
       return undefined;
     });
 
-    const { SystemPowerRows, FDA_OPEN_ERROR } = await import("./SystemPowerSettings");
-    render(<SystemPowerRows />);
+    const { FullDiskAccessRow, FDA_OPEN_ERROR } = await import("./SystemPowerSettings");
+    render(<FullDiskAccessRow />);
 
-    await waitFor(() => expect(screen.getByTestId("fda-not-granted").textContent).toBe("Not granted"));
+    await waitFor(() => expect(screen.getByTestId("fda-not-granted").textContent).toBe("Not allowed yet"));
 
     // Failed System Settings launch displays the screen 09.04 fallback guidance.
     await act(async () => {
@@ -87,19 +87,19 @@ describe("PRO-151 Keep Mac awake & Full Disk Access", () => {
     });
     expect(screen.queryByTestId("fda-error")).toBeNull();
 
-    // Returning to the app after granting Full Disk Access flips the row to Granted.
+    // Returning to the app after granting Full Disk Access flips the row to Allowed.
     fdaStatus = "granted";
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
-    await waitFor(() => expect(screen.getByTestId("fda-granted").textContent).toContain("Granted"));
+    await waitFor(() => expect(screen.getByTestId("fda-granted").textContent).toContain("Allowed"));
   });
 
   it("hides both macOS-only rows on non-macOS platforms", async () => {
     vi.resetModules();
     vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
-    const { SystemPowerRows } = await import("./SystemPowerSettings");
-    const { container } = render(<SystemPowerRows />);
+    const { FullDiskAccessRow, KeepAwakeAgentsRow } = await import("./SystemPowerSettings");
+    const { container } = render(<><KeepAwakeAgentsRow /><FullDiskAccessRow /></>);
     expect(container.firstChild).toBeNull();
   });
 

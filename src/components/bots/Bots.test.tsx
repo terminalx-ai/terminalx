@@ -47,14 +47,14 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 vi.mock("@/lib/experimentalSettings", () => ({ useExperimentalSettings: () => mocks.switches, getExperimentalSettings: () => mocks.switches }));
 
 const { bootBots, resetBotsForTests } = await import("@/lib/bots");
-const { getBotsPage, getBotInspectorRequest, resetBotsPageForTests, showHireBot, showBotsTeam } = await import("@/lib/botsPage");
+const { getBotsPage, getBotInspectorRequest, openNewBotModal, resetBotsPageForTests, showBotsTeam } = await import("@/lib/botsPage");
 const { getSessionStore, openAgents, upsertSession, patchTab, removeSessions } = await import("@/lib/sessions");
 const { useLeaveBotsWhenOff } = await import("@/lib/botsPage");
 const { conflictOf, resolveKeymap } = await import("@/lib/shortcuts");
 const { BotsView } = await import("./BotsView");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 const { BotsSidebarSection, NO_BOTS_TEXT, resetBotsSidebarSkipForTests } = await import("./BotsSidebarSection");
-const { groupRoles } = await import("./HireBot");
+const { groupRoles } = await import("./botRoles");
 const { accessLabel, botSlugPreview, roleDuties, worksInLabel } = await import("./botLabels");
 
 const bot = (id: string, name: string, extra: Partial<Bot> = {}): Bot => ({
@@ -91,6 +91,13 @@ async function boot(list: BotList | Error) {
   });
 }
 
+/** A bot row's menu, opened as the keyboard opens it. */
+const rowMenu = async (name: string) => {
+  const trigger = main().getByRole("button", { name: `More for ${name}` });
+  act(() => trigger.focus());
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  return within(await screen.findByRole("menu"));
+};
 const sidebar = () => within(screen.getByRole("navigation", { name: "Sidebar" }));
 const main = () => within(screen.getByRole("main"));
 
@@ -118,13 +125,15 @@ describe("Bots: the sidebar section and the first-bot page (PRO-467)", () => {
     expect(screen.queryByTestId("bots-sidebar-section")).toBeNull();
   });
 
-  it("with no bots: the sidebar's short empty text and the first-bot page with three roles and no stale copy", async () => {
+  it("with no bots: New bot in the sidebar, and the first-bot page with three roles and no stale copy", async () => {
     await boot(listOf(0, []));
     render(<Screen />);
     expect(sidebar().getByText(NO_BOTS_TEXT)).toBeTruthy();
+    expect(sidebar().getByTestId("bots-sidebar-empty-hire")).toBeTruthy();
     expect(await main().findByText("Hire your first bot")).toBeTruthy();
     await waitFor(() => expect(main().getAllByTestId("bots-role-card").map((card) => card.dataset.role)).toEqual(["cto", "watcher", "security-auditor"]));
-    expect(main().getByRole("button", { name: /All 4 roles/ })).toBeTruthy();
+    // Every other role is a press away, in the New bot dialog.
+    expect(main().getByTestId("bots-all-roles").textContent?.trim()).toBe("New bot");
     expect(main().getByText("A bot")).toBeTruthy();
     expect(main().queryByText(/come in a later build/i)).toBeNull();
     expect(main().queryByText(/Coming with the Needs you queue/i)).toBeNull();
@@ -197,7 +206,7 @@ describe("Bots: states (PRO-467 review)", () => {
     act(() => showBotsTeam());
     render(<Screen />);
     expect(main().getByTestId("bots-reading")).toBeTruthy();
-    expect(main().queryByTestId("bots-status-strip")).toBeNull();
+    expect(main().queryByTestId("bots-status")).toBeNull();
     expect(main().queryByTestId("bots-list")).toBeNull();
     expect(main().queryByText("Hire your first bot")).toBeNull();
     expect(sidebar().queryByText(NO_BOTS_TEXT)).toBeNull();
@@ -206,7 +215,7 @@ describe("Bots: states (PRO-467 review)", () => {
   it("on a failed read shows no counts or cards and offers Retry, which reads again", async () => {
     await boot(new Error("store is locked"));
     render(<Screen />);
-    expect(main().queryByTestId("bots-status-strip")).toBeNull();
+    expect(main().queryByTestId("bots-status")).toBeNull();
     expect(main().queryByTestId("bots-list")).toBeNull();
     mocks.api.list.mockResolvedValue(listOf(3, [bot("a", "Atlas")]));
     fireEvent.click(main().getByTestId("bots-retry"));
@@ -214,13 +223,12 @@ describe("Bots: states (PRO-467 review)", () => {
     expect(main().queryByRole("alert")).toBeNull();
   });
 
-  it("counts records this version cannot read alongside the ones it can, the same in the sidebar and the status strip", async () => {
+  it("counts records this version cannot read alongside the ones it can, the same in the sidebar and under the page's name", async () => {
     await boot(listOf(2, [bot("a", "Atlas"), bot("i", "Iris", { reportsTo: "hidden-lead" })], 2));
     render(<Screen />);
     expect(screen.getByTestId("bots-sidebar-section").querySelector("[data-list-name]")?.nextElementSibling?.textContent).toBe("4");
-    const strip = main().getByTestId("bots-status-strip").textContent;
-    expect(strip).toContain("4 bots");
-    expect(strip).toContain("2 cannot be read by this version");
+    expect(main().getByTestId("bots-status").textContent).toBe("4 bots");
+    expect(main().getByTestId("bots-unreadable").textContent).toMatch(/2 bots were saved by a newer TerminalX/);
     expect(sidebar().getAllByTestId("bot-row")).toHaveLength(2);
     // Its lead may be one of the records that cannot be read: it is not called removed.
     const iris = main().getAllByTestId("bot-card")[1];
@@ -288,123 +296,76 @@ describe("Bots: the switch and the shortcut", () => {
   });
 });
 
-describe("Bots: hiring (V2.1 Quick Hire)", () => {
-  it("shows live @slug preview, pre-selects recommendedAccess, passes access to createBot, and opens the new bot directly", async () => {
-    await boot(listOf(0, []));
-    mocks.api.create.mockResolvedValue(bot("b2", "Argus Prime", { roleTemplateId: "security-auditor", roleTitle: "Security auditor", access: "readReport" }));
-    act(() => showHireBot("security-auditor"));
-    render(<Screen />);
-    await waitFor(() => expect(main().getByRole("heading", { name: "Security auditor" })).toBeTruthy());
-    // What it does comes from the role's own text; duties show static Starts off chips (no disabled switches).
-    expect(main().getByText("First thing for Security auditor.")).toBeTruthy();
-    expect(main().queryByText("Not listed.")).toBeNull();
-    expect(main().queryAllByRole("switch")).toHaveLength(0);
-    expect(main().getByText("Starts off")).toBeTruthy();
-    // Security auditor pre-selects Read & report recommendedAccess!
-    expect(main().getByTestId("bots-hire-access-readReport").getAttribute("aria-checked")).toBe("true");
-    expect(main().getByTestId("bots-hire-access-full").getAttribute("aria-checked")).toBe("false");
-    expect(main().queryByText(/More options/i)).toBeNull();
+describe("Bots: hiring", () => {
+  const dialog = () => within(screen.getByTestId("new-bot-modal"));
 
-    const submit = main().getByTestId("bots-hire-submit") as HTMLButtonElement;
-    expect(submit.disabled).toBe(true);
-    const form = main().getByTestId("bots-hire-form");
-    expect(within(form).getAllByRole("textbox")).toHaveLength(1);
-    fireEvent.change(main().getByTestId("bots-hire-name"), { target: { value: "  Argus Prime " } });
-    expect(main().getByTestId("bots-hire-slug").textContent).toBe("@argus-prime");
+  it("a role brings its name and its usual access, and the new bot's chat opens once it is hired", async () => {
+    await boot(listOf(1, [bot("1", "Atlas")]));
+    mocks.api.create.mockResolvedValue(bot("b2", "Argus Prime", { roleTemplateId: "security-auditor", roleTitle: "Security auditor", access: "readReport" }));
+    act(() => showBotsTeam());
+    render(<Screen />);
+    await act(async () => openNewBotModal("security-auditor"));
+    expect((dialog().getByTestId("bots-hire-name") as HTMLInputElement).value).toBe("Security auditor");
+    expect(dialog().getByTestId("bots-hire-access-readReport").getAttribute("aria-checked")).toBe("true");
+    expect(dialog().getByTestId("bots-hire-access-full").getAttribute("aria-checked")).toBe("false");
+    fireEvent.change(dialog().getByTestId("bots-hire-name"), { target: { value: "  Argus Prime " } });
+    const submit = dialog().getByTestId("bots-hire-submit");
     expect(submit.textContent).toMatch(/Hire Argus Prime/);
     fireEvent.click(submit);
+    // The role as it is: no text of its own is sent in place of the role's standing instructions.
     await waitFor(() => expect(mocks.api.create).toHaveBeenCalledWith("security-auditor", "Argus Prime", { access: "readReport" }));
     await waitFor(() => expect([getSessionStore().view, getSessionStore().selectedBotId]).toEqual(["bot", "b2"]));
     expect(sidebar().getByRole("button", { name: /Argus Prime, Security auditor/ })).toBeTruthy();
   });
 
   it("keeps the name and says why when hiring is refused", async () => {
-    await boot(listOf(0, []));
-    mocks.api.create.mockRejectedValue("A bot named Argus already exists.");
-    act(() => showHireBot("watcher"));
+    await boot(listOf(1, [bot("1", "Atlas")]));
+    mocks.api.create.mockRejectedValue("The bots' store is read-only.");
+    act(() => showBotsTeam());
     render(<Screen />);
-    const input = await main().findByTestId("bots-hire-name");
-    fireEvent.change(input, { target: { value: "Argus" } });
-    fireEvent.click(main().getByTestId("bots-hire-submit"));
-    expect((await main().findByRole("alert")).textContent).toMatch(/already exists/);
-    expect((input as HTMLInputElement).value).toBe("Argus");
-    expect(main().getByTestId("bots-hire-page")).toBeTruthy();
+    await act(async () => openNewBotModal("watcher"));
+    fireEvent.change(dialog().getByTestId("bots-hire-name"), { target: { value: "Argus" } });
+    fireEvent.click(dialog().getByTestId("bots-hire-submit"));
+    expect((await dialog().findByRole("alert")).textContent).toMatch(/read-only/);
+    expect((dialog().getByTestId("bots-hire-name") as HTMLInputElement).value).toBe("Argus");
   });
 
   it("offers Restart runtime when the runtime cannot confirm a hire, as pairing does", async () => {
-    await boot(listOf(0, []));
+    await boot(listOf(1, [bot("1", "Atlas")]));
     mocks.api.create.mockRejectedValue("runtime_restart_required:e1: The TerminalX runtime that is running was not started by this window, so it cannot confirm that you asked. Restarting stops what it runs: Atlas's chat.");
-    act(() => showHireBot("watcher"));
+    act(() => showBotsTeam());
     render(<Screen />);
-    fireEvent.change(await main().findByTestId("bots-hire-name"), { target: { value: "Argus" } });
-    fireEvent.click(main().getByTestId("bots-hire-submit"));
-    const alert = await main().findByRole("alert");
+    await act(async () => openNewBotModal("watcher"));
+    fireEvent.click(dialog().getByTestId("bots-hire-submit"));
+    const alert = await dialog().findByRole("alert");
     expect(alert.textContent).toMatch(/cannot confirm that you asked/);
     expect(alert.textContent).not.toMatch(/runtime_restart_required/);
-    expect(main().getByRole("button", { name: /Restart runtime/ })).toBeTruthy();
+    expect(dialog().getByRole("button", { name: /Restart runtime/ })).toBeTruthy();
   });
 
-  it("focuses the name, lets the user override access tier, and updates recommendedAccess when changing roles while keeping the name", async () => {
-    await boot(listOf(0, []));
-    act(() => showHireBot("watcher"));
-    render(<Screen />);
-    const input = (await main().findByTestId("bots-hire-name")) as HTMLInputElement;
-    expect(document.activeElement).toBe(input);
-    const defaults = main().getByTestId("bots-hire-defaults").textContent;
-    expect(defaults).toMatch(/Works inPersonal/);
-    expect(defaults).toMatch(/AccessFull access/);
-    expect(main().getByTestId("bots-hire-access-full").getAttribute("aria-checked")).toBe("true");
-    fireEvent.change(input, { target: { value: "Argus" } });
-    fireEvent.click(main().getByTestId("bots-hire-access-askOutward"));
-    expect(main().getByTestId("bots-hire-access-askOutward").getAttribute("aria-checked")).toBe("true");
-    // Switching to security-auditor updates recommendedAccess to readReport while keeping the typed name.
-    fireEvent.click(main().getAllByTestId("bots-hire-role").find((row) => row.dataset.role === "security-auditor")!);
-    await waitFor(() => expect(main().getByRole("heading", { name: "Security auditor" })).toBeTruthy());
-    expect((main().getByTestId("bots-hire-name") as HTMLInputElement).value).toBe("Argus");
-    expect(main().getByTestId("bots-hire-access-readReport").getAttribute("aria-checked")).toBe("true");
-  });
-
-  it("does not take the person to the bot when they went elsewhere while the hire ran", async () => {
-    await boot(listOf(0, []));
-    let answer!: (value: Bot) => void;
-    mocks.api.create.mockReturnValue(new Promise<Bot>((resolve) => (answer = resolve)));
-    act(() => showHireBot("watcher"));
-    render(<Screen />);
-    fireEvent.change(await main().findByTestId("bots-hire-name"), { target: { value: "Argus" } });
-    fireEvent.click(main().getByTestId("bots-hire-submit"));
-    await waitFor(() => expect(mocks.api.create).toHaveBeenCalled());
-    act(() => openAgents());
-    await act(async () => answer(bot("b2", "Argus")));
-    expect(getSessionStore().view).toBe("agents");
-  });
-
-  it("back button returns to the Bots team list and focuses its heading", async () => {
+  it("offers the roles nobody on the team has under the team, each opening New bot with it picked", async () => {
     await boot(listOf(1, [bot("1", "Atlas")]));
-    act(() => showHireBot("watcher"));
+    act(() => showBotsTeam());
     render(<Screen />);
-    fireEvent.click(await main().findByTestId("bots-hire-back"));
-    await waitFor(() => expect(document.activeElement).toBe(main().getByRole("heading", { name: "Bots", level: 1 })));
+    fireEvent.click(await main().findByRole("button", { name: /Roles you could add/ }));
+    expect(main().queryByRole("button", { name: "New bot: CTO" })).toBeNull();
+    await act(async () => { fireEvent.click(main().getByRole("button", { name: "New bot: Watcher" })); });
+    expect(dialog().getByTestId("new-bot-applied-template").textContent).toContain("Watcher");
   });
 
-  it("groups the roles, putting one this build does not place under Other, and filters them", async () => {
+  it("groups the roles, putting one this build does not place under Other", () => {
     expect(groupRoles(TEMPLATES).map((group) => [group.label, group.templates.map((value) => value.id)])).toEqual([
       ["Lead", ["cto"]],
       ["Guard", ["security-auditor", "watcher"]],
       ["Other", ["mystery"]],
     ]);
-    await boot(listOf(0, []));
-    act(() => showHireBot());
-    render(<Screen />);
-    await waitFor(() => expect(main().getAllByTestId("bots-hire-role")).toHaveLength(4));
-    fireEvent.change(main().getByRole("textbox", { name: "Search roles" }), { target: { value: "secur" } });
-    expect(main().getAllByTestId("bots-hire-role").map((row) => row.dataset.role)).toEqual(["security-auditor"]);
   });
 
-  it("the sidebar's + opens the New bot modal, and Skip hides the empty Bots section", async () => {
+  it("the sidebar's + opens the New bot modal, and an empty team still offers the first bot until it is skipped", async () => {
     await boot(listOf(1, [bot("1", "Atlas")]));
     act(() => showBotsTeam());
     render(<Screen />);
-    fireEvent.click(sidebar().getByRole("button", { name: "New Bot" }));
+    fireEvent.click(sidebar().getByRole("button", { name: "New bot" }));
     // The modal covers the whole window, so it is drawn outside the main pane.
     expect(await screen.findByTestId("new-bot-modal")).toBeTruthy();
 
@@ -412,13 +373,13 @@ describe("Bots: hiring (V2.1 Quick Hire)", () => {
     resetBotsForTests();
     await boot(listOf(2, []));
     render(<Screen />);
-    expect(sidebar().getByTestId("bots-sidebar-empty-hire").textContent).toContain("New Bot");
+    expect(within(sidebar().getByTestId("bots-sidebar-section")).getByTestId("bots-sidebar-empty-hire").textContent).toBe("New bot");
     fireEvent.click(sidebar().getByTestId("bots-sidebar-skip"));
     expect(sidebar().queryByTestId("bots-sidebar-section")).toBeNull();
   });
 });
 
-describe("Bots: V2.1 flat bot cards, Team Brief drawer & live spend (45.04)", () => {
+describe("Bots: the team, and the page's other views", () => {
   const atlas = bot("a", "Atlas");
   const iris = bot("i", "Iris", { roleTemplateId: "ux-designer", roleTitle: "UX designer", reportsTo: "a", worksIn: ["personal", "org-1"] });
   const ghost = bot("g", "Ghost", { roleTemplateId: "from-the-future", roleTitle: "Future role", reportsTo: "gone", runsOn: "cloudWorkspace", worksIn: [], paused: { at: "2026-11-20T11:00:00Z", by: "owner" } });
@@ -431,72 +392,87 @@ describe("Bots: V2.1 flat bot cards, Team Brief drawer & live spend (45.04)", ()
     expect(main().getByText("Demo · demo-2")).toBeTruthy();
   });
 
-  it("renders clean single-column bot cards with live spend, hides empty NeedsYou bar, and wires Setup to openBotInspector", async () => {
+  it("says on each bot's line only what sets it apart, with what the team spent under the page's name", async () => {
     mocks.api.spentToday.mockImplementation(async (id: string) => ({ usd: id === "a" ? 0.94 : id === "i" ? 1.56 : 0, day: "2026-11-20" }));
     await boot(listOf(4, [atlas, iris, ghost]));
     render(<Screen />);
     const cards = main().getAllByTestId("bot-card");
     expect(cards.map((card) => card.dataset.bot)).toEqual(["a", "i", "g"]);
-    // Inbox zero: NeedsYouQueue is completely hidden when 0 questions.
+    // Nothing waits for the person: nothing says so.
     expect(main().queryByTestId("bots-needs-you")).toBeNull();
-    // Status strip shows live team count and live fleet spend (no hardcoded "—").
-    await waitFor(() => expect(main().getByTestId("bots-fleet-spend").textContent).toBe("$2.50 today"));
-    expect(main().getByTestId("bots-status-strip").textContent).toContain("3 bots");
-    expect(main().getByTestId("bots-status-strip").textContent).toContain("2 active");
-    expect(main().getByTestId("bots-status-strip").textContent).toContain("1 paused");
+    await waitFor(() => expect(main().getByTestId("bots-status").textContent).toBe("3 bots · 1 paused · $2.50 spent today"));
 
-    // Card 0 (Atlas): live spend, place, duties count, worksIn
-    expect(cards[0].textContent).toContain("Atlas");
-    expect(cards[0].textContent).toContain("CTO");
+    // Atlas runs here, for the person alone, with full access: none of it is worth a word.
+    expect(within(cards[0]).getByTestId("bot-meta").textContent).toBe("CTO · $0.94 today");
     expect(within(cards[0]).getByTestId("bot-doing-now").textContent).toBe("Quiet");
-    expect(within(cards[0]).getByTestId("bot-spend-today").textContent).toBe("$0.94 today");
-    expect(within(cards[0]).getByTestId("bot-works-in").textContent).toBe("Personal");
-
-    // Card 1 (Iris): reports to Atlas
     expect(within(cards[1]).getByTestId("bot-reports-to").textContent).toBe("reports to Atlas");
+    expect(within(cards[1]).getByTestId("bot-works-in").textContent).toBe("Personal, org-1");
     expect(within(cards[1]).getByTestId("bot-spend-today").textContent).toBe("$1.56 today");
 
-    // Card 2 (Ghost): paused, unknown place & removed lead shown plainly
+    // Ghost: paused, with an unknown place and a removed lead shown plainly.
     expect(cards[2].dataset.paused).toBe("true");
     expect(within(cards[2]).getByTestId("bot-avatar-paused")).toBeTruthy();
     expect(cards[2].textContent).toContain("cloudWorkspace");
     expect(within(cards[2]).getByTestId("bot-reports-to").textContent).toBe("reports to A removed bot");
     expect(within(cards[2]).getByTestId("bot-works-in").textContent).toBe("Wherever you give it work");
 
-    // Setup icon button opens BotView inspector on setup tab.
-    fireEvent.click(within(cards[0]).getByTestId("bot-setup-open"));
-    expect(getBotInspectorRequest()).toMatchObject({ botId: "a", tab: "setup" });
-    expect([getSessionStore().view, getSessionStore().selectedBotId]).toEqual(["bot", "a"]);
-
     expect(sidebar().getAllByTestId("bot-row")).toHaveLength(3);
     expect(sidebar().getByRole("button", { name: /Ghost, Future role, Paused, runs on cloudWorkspace/ })).toBeTruthy();
   });
 
-  it("Team Brief button opens and closes the right slide-over TeamBriefEditor drawer on BotsView", async () => {
+  it("a bot's menu leads to its duties, its role and memory, and its settings", async () => {
     await boot(listOf(1, [atlas]));
+    act(() => showBotsTeam());
     render(<Screen />);
-    expect(main().queryByTestId("bots-team-brief-drawer")).toBeNull();
-    fireEvent.click(main().getByTestId("bots-team-brief-open"));
-    expect(main().getByTestId("bots-team-brief-drawer")).toBeTruthy();
-    expect(main().getByTestId("bot-team-brief")).toBeTruthy();
-    fireEvent.click(main().getByTestId("bots-team-brief-close"));
-    expect(main().queryByTestId("bots-team-brief-drawer")).toBeNull();
+    fireEvent.click((await rowMenu("Atlas")).getByTestId("bot-setup-open"));
+    expect(getBotInspectorRequest()).toMatchObject({ botId: "a", tab: "setup", subSection: "settings" });
+    expect([getSessionStore().view, getSessionStore().selectedBotId]).toEqual(["bot", "a"]);
+    act(() => showBotsTeam());
+    fireEvent.click((await rowMenu("Atlas")).getByTestId("bot-menu-duties"));
+    expect(getBotInspectorRequest()).toMatchObject({ botId: "a", subSection: "duties" });
+    act(() => showBotsTeam());
+    fireEvent.click((await rowMenu("Atlas")).getByTestId("bot-menu-role"));
+    expect(getBotsPage()).toEqual({ page: "roleMemory", botId: "a" });
   });
 
-  it("a Hand-offs button beside Calendar opens the Hand-offs page, and its Bots goes back to the team (PRO-540)", async () => {
-    await boot(listOf(1, [bot("1", "Atlas")]));
+  it("is one page looked at four ways: the switch changes the view and keeps the page's name and its button", async () => {
+    await boot(listOf(1, [atlas]));
+    act(() => showBotsTeam());
     render(<Screen />);
-    const calendar = await main().findByTestId("bots-calendar");
-    const handoffs = main().getByTestId("bots-handoffs-open");
-    expect(calendar.nextElementSibling).toBe(handoffs);
-    expect(handoffs.textContent?.trim()).toBe("Hand-offs");
-    fireEvent.click(handoffs);
+    const pick = (name: string) => fireEvent.click(main().getByRole("radio", { name }));
+    const heading = main().getByRole("heading", { name: "Bots", level: 1 });
+    expect(main().getAllByRole("radio").map((tab) => tab.textContent)).toEqual(["Team", "Duties", "Hand-offs", "Team brief"]);
+    pick("Team brief");
+    expect(getBotsPage()).toEqual({ page: "brief" });
+    expect(main().getByTestId("bot-team-brief")).toBeTruthy();
+    pick("Hand-offs");
     expect(getBotsPage()).toEqual({ page: "handoffs" });
     expect(main().getByTestId("bots-handoffs")).toBeTruthy();
-    expect(main().getByRole("heading", { name: "Hand-offs" })).toBeTruthy();
     expect(main().queryByTestId("bots-team")).toBeNull();
-    fireEvent.click(main().getByTestId("bots-handoffs-back"));
+    pick("Duties");
+    expect(main().getByTestId("bots-duties")).toBeTruthy();
+    // The same heading and button all along, not new ones in the same place.
+    expect(main().getByRole("heading", { name: "Bots", level: 1 })).toBe(heading);
+    expect(main().getByTestId("bots-hire")).toBeTruthy();
+    pick("Team");
     expect(main().getByTestId("bots-team")).toBeTruthy();
+  });
+
+  it("offers a search and Active or Paused only once the team is too big to take in at a glance", async () => {
+    await boot(listOf(1, [atlas, iris, ghost]));
+    act(() => showBotsTeam());
+    render(<Screen />);
+    expect(main().queryByRole("searchbox")).toBeNull();
+    cleanup();
+    resetBotsForTests();
+    await boot(listOf(2, [atlas, iris, ghost, ...["Ada", "Bo", "Cy", "Di", "Ed"].map((name) => bot(name, name))]));
+    render(<Screen />);
+    fireEvent.change(main().getByRole("searchbox"), { target: { value: "ux" } });
+    expect(main().getAllByTestId("bot-card").map((card) => card.dataset.bot)).toEqual(["i"]);
+    fireEvent.change(main().getByRole("searchbox"), { target: { value: "nobody" } });
+    fireEvent.click(main().getByRole("button", { name: "Show every bot" }));
+    fireEvent.click(main().getByRole("radio", { name: "Paused" }));
+    expect(main().getAllByTestId("bot-card").map((card) => card.dataset.bot)).toEqual(["g"]);
   });
 
   it("Pause all pauses every bot and then offers Resume all", async () => {
@@ -510,15 +486,16 @@ describe("Bots: V2.1 flat bot cards, Team Brief drawer & live spend (45.04)", ()
     await act(async () => {
       fireEvent.click(main().getByTestId("bots-pause-all"));
     });
-    expect(main().getByTestId("bots-all-paused")).toBeTruthy();
+    expect(main().getByTestId("bots-paused")).toBeTruthy();
+    expect(main().getByTestId("bots-status").textContent).toBe("2 bots · all paused");
     expect(mocks.api.pauseAll).toHaveBeenCalledWith("app");
-    // Every bot paused: the paused page (23.12), a row per bot with its Resume.
-    expect(main().getAllByTestId("bots-paused-was").map((cell) => cell.textContent?.trim())).toEqual(["Paused", "Paused"]);
+    // Every bot paused: each row keeps its Resume in sight.
+    expect(main().getAllByTestId("bot-doing-now").map((cell) => cell.textContent?.trim())).toEqual(["Paused", "Paused"]);
     expect(main().getAllByTestId("bots-paused-resume")).toHaveLength(2);
     await act(async () => {
       fireEvent.click(main().getByTestId("bots-resume-all"));
     });
-    expect(main().queryByTestId("bots-all-paused")).toBeNull();
+    expect(main().queryByTestId("bots-paused")).toBeNull();
     expect(main().getByTestId("bots-pause-all")).toBeTruthy();
   });
 
@@ -526,8 +503,8 @@ describe("Bots: V2.1 flat bot cards, Team Brief drawer & live spend (45.04)", ()
     const pausedAt = { at: "2026-11-20T12:00:00Z", by: "owner" };
     await boot(listOf(4, [{ ...atlas, paused: pausedAt, resumeRequest: { at: "2026-11-20T12:05:00Z", by: "cli" } }, { ...iris, paused: pausedAt }]));
     render(<Screen />);
-    await waitFor(() => expect(main().getAllByTestId("bots-paused-was")).toHaveLength(2));
-    expect(main().getAllByTestId("bots-paused-was").map((cell) => cell.textContent?.trim())).toEqual(["Paused · asks to resume", "Paused"]);
+    await waitFor(() => expect(main().getAllByTestId("bot-doing-now")).toHaveLength(2));
+    expect(main().getAllByTestId("bot-doing-now").map((cell) => cell.textContent?.trim())).toEqual(["Paused · asks to resume", "Paused"]);
     expect(sidebar().getByRole("button", { name: /Atlas, .*, Paused · asks to resume, runs on/ })).toBeTruthy();
     expect(sidebar().getByRole("button", { name: /Iris, .*, Paused, runs on/ })).toBeTruthy();
   });
@@ -553,16 +530,11 @@ describe("Bots: V2.1 flat bot cards, Team Brief drawer & live spend (45.04)", ()
       await waitFor(() => expect(main().getAllByTestId("bots-held-entry")).toHaveLength(2));
       expect(main().getByText("Both bots are paused")).toBeTruthy();
       expect(main().getByTestId("bots-paused-by").textContent).toMatch(/^You paused them from your phone at \d\d:\d\d, 18 minutes ago\. Nothing runs on its own/);
-      expect(main().getAllByTestId("bots-paused-was").map((cell) => cell.textContent)).toEqual(["Paused · was running 2 workers", "Paused · was quiet"]);
-      expect(main().getAllByTestId("bots-paused-held").map((cell) => cell.textContent)).toEqual(["2 workers stopped after their current step · 3 checks skipped so far", "Your answer is kept and used on resume"]);
+      expect(main().getAllByTestId("bot-doing-now").map((cell) => cell.textContent)).toEqual(["Paused · was running 2 workers", "Paused · was quiet"]);
+      expect(main().getAllByTestId("bot-paused-held").map((cell) => cell.textContent)).toEqual(["2 agents stopped after their current step · 3 checks skipped so far", "Your answer is kept and used on resume"]);
       expect(main().getAllByTestId("bots-held-entry").map((row) => row.dataset.kind)).toEqual(["skipped", "kept"]);
-      await waitFor(() => expect(main().getAllByTestId("bots-stat").map((card) => card.textContent)).toEqual([
-        "Working now02 workers stopped at a safe point",
-        "Needs you0you can still answer; used on resume",
-        "Held while paused43 checks skipped · 1 kept for resume",
-        "Spent today$4.50$2.50 since the pause",
-      ]));
-      expect(sidebar().getByRole("button", { name: /Atlas, .*, Paused · 2 workers stopped, runs on/ })).toBeTruthy();
+      await waitFor(() => expect(main().getByTestId("bots-paused-spend").textContent).toBe("$4.50 spent today, $2.50 of it since the pause."));
+      expect(sidebar().getByRole("button", { name: /Atlas, .*, Paused · 2 agents stopped, runs on/ })).toBeTruthy();
       expect(sidebar().getByRole("button", { name: /Iris, .*, Paused · your answer is kept, runs on/ })).toBeTruthy();
 
       mocks.api.resume.mockResolvedValue(iris);
@@ -570,23 +542,26 @@ describe("Bots: V2.1 flat bot cards, Team Brief drawer & live spend (45.04)", ()
       await waitFor(() => expect(mocks.api.resume).toHaveBeenCalledWith("i"));
       await waitFor(() => expect(main().queryByTestId("bots-paused")).toBeNull());
       // Some paused: the team again, with what the paused one holds under it.
-      expect(main().getByTestId("bot-paused-held").textContent).toBe("2 workers stopped after their current step · 3 checks skipped so far");
+      expect(main().getByTestId("bot-paused-held").textContent).toBe("2 agents stopped after their current step · 3 checks skipped so far");
       expect(main().getByText("Held while paused")).toBeTruthy();
     } finally {
       resetBotPauseForTests();
     }
   });
 
-  it("pauses and resumes one bot from its card switch", async () => {
-    // Two bots: pausing the only one would make every bot paused, and show the paused page instead of the list.
+  it("pauses one bot from its menu, and its row then keeps Resume in sight", async () => {
+    // Two bots: pausing the only one would pause the whole team.
     await boot(listOf(4, [atlas, iris]));
     mocks.api.pause.mockResolvedValue({ ...atlas, paused: { at: "2026-11-20T12:00:00Z", by: "owner" } });
+    mocks.api.resume.mockResolvedValue(atlas);
+    act(() => showBotsTeam());
     render(<Screen />);
-    fireEvent.click(main().getByRole("switch", { name: "Pause Atlas" }));
+    fireEvent.click((await rowMenu("Atlas")).getByTestId("bot-pause-toggle"));
     await waitFor(() => expect(main().getAllByTestId("bot-card").map((card) => card.dataset.paused)).toEqual(["true", "false"]));
     expect(main().queryByTestId("bots-paused")).toBeNull();
     expect(mocks.api.pause).toHaveBeenCalledWith("a", "app");
-    expect(main().getByRole("switch", { name: "Resume Atlas" })).toBeTruthy();
+    fireEvent.click(main().getByRole("button", { name: "Resume Atlas" }));
+    await waitFor(() => expect(main().getAllByTestId("bot-card").map((card) => card.dataset.paused)).toEqual(["false", "false"]));
   });
 });
 
@@ -620,16 +595,17 @@ describe("Bots: what a bot is doing, from its sessions (PRO-515)", () => {
     expect(sidebarStatus("a").dataset.doing).toBe("working");
     expect(doingNow("a").textContent?.trim()).toBe("Working · Home chat");
     expect(doingNow("a").dataset.doing).toBe("working");
-    expect(doingNow("a").className).toContain("text-info");
+    expect(doingNow("a").dataset.tone).toBe("working");
     expect(sidebar().getByRole("button", { name: /Atlas, CTO, Working · Home chat, runs on This computer/ })).toBeTruthy();
-    // Live last active metadata is shown from botLastActive instead of hardcoded "—".
-    const atlasCard = main().getAllByTestId("bot-card").find((el) => el.dataset.bot === "a")!;
-    expect(within(atlasCard).getByTestId("bot-last-active").textContent).toMatch(/^active /);
+    // When a quiet bot was last at work is at the end of its row; one at work now says so instead.
+    const card = (id: string) => within(main().getAllByTestId("bot-card").find((el) => el.dataset.bot === id)!);
+    expect(card("i").getByTestId("bot-last-active").textContent).not.toBe("");
+    expect(card("a").queryByTestId("bot-last-active")).toBeNull();
     // Iris has a chat, and nothing of hers is in a turn.
     expect(sidebarStatus("i").textContent).toBe("Quiet");
     expect(doingNow("i").textContent?.trim()).toBe("Quiet");
     expect(doingNow("i").dataset.doing).toBe("quiet");
-    expect(doingNow("i").className).toContain("text-faint");
+    expect(doingNow("i").dataset.tone).toBe("neutral");
   });
 
   it("follows the session as its turn starts and ends, with no reload", async () => {
@@ -661,16 +637,16 @@ describe("Bots: what a bot is doing, from its sessions (PRO-515)", () => {
       session("gone", "Hand-off #3", "in_progress", { bot: { id: "i" }, archived: true }),
     );
     render(<Screen />);
-    expect(sidebarStatus("a").textContent).toBe("Working · Stalled sessions and runs · 2 workers");
-    expect(doingNow("a").textContent?.trim()).toBe("Working · Stalled sessions and runs · 2 workers");
+    expect(sidebarStatus("a").textContent).toBe("Working · Stalled sessions and runs · 2 agents");
+    expect(doingNow("a").textContent?.trim()).toBe("Working · Stalled sessions and runs · 2 agents");
     expect(doingNow("i").textContent?.trim()).toBe("Quiet");
     // The duty's run ends: the run he leads is what he is on.
     act(() => patchTab("duty", "duty-t", { status: "completed" }));
-    expect(doingNow("a").textContent?.trim()).toBe("Working · Phase 2: restarting blocked runs · 2 workers");
+    expect(doingNow("a").textContent?.trim()).toBe("Working · Phase 2: restarting blocked runs · 2 agents");
     // Only workers left at work.
     act(() => patchTab("lead", "lead-t", { status: "completed" }));
     act(() => patchTab("w1", "w1-t", { status: "completed" }));
-    expect(sidebarStatus("a").textContent).toBe("Working · 1 worker");
+    expect(sidebarStatus("a").textContent).toBe("Working · 1 agent");
     // Iris's hand-off chat, in a turn: hers.
     seed(session("handoff", "Hand-off #4 from Atlas", "in_progress", { bot: { id: "i" } }));
     expect(doingNow("i").textContent?.trim()).toBe("Working · Hand-off #4 from Atlas");
@@ -682,10 +658,10 @@ describe("Bots: what a bot is doing, from its sessions (PRO-515)", () => {
     render(<Screen />);
     expect(sidebarStatus("a").textContent).toBe("Waiting for you · Review #12");
     expect(doingNow("a").dataset.doing).toBe("waiting");
-    expect(doingNow("a").className).toContain("text-warning");
+    expect(doingNow("a").dataset.tone).toBe("attention");
     seed(session("busy", "Chat with Atlas", "in_progress", { bot: { id: "a" } }));
     expect(doingNow("a").textContent?.trim()).toBe("Working · Chat with Atlas");
-    expect(doingNow("a").className).toContain("text-info");
+    expect(doingNow("a").dataset.tone).toBe("working");
   });
 
   it("a paused bot keeps its paused lines whatever its sessions say", async () => {
@@ -701,15 +677,15 @@ describe("Bots: what a bot is doing, from its sessions (PRO-515)", () => {
   });
 });
 
-describe("Bots: NeedsYouQueue slim Inbox-Zero bar", () => {
-  it("hides completely when 0 items exist, and collapses overflow > 1 in slim mode with Open chat CTA", async () => {
+describe("Bots: what waits for the person", () => {
+  it("is not there when nothing waits, and shows the first three of many with the rest a press away", async () => {
     const { NeedsYouQueue } = await import("./NeedsYouQueue");
     const atlas = bot("a", "Atlas");
-    const { rerender } = render(<TooltipProvider><NeedsYouQueue bots={[atlas]} needs={{ entries: [], counts: [] }} slim /></TooltipProvider>);
+    const { rerender } = render(<TooltipProvider><NeedsYouQueue bots={[atlas]} needs={{ entries: [], counts: [] }} /></TooltipProvider>);
     expect(screen.queryByTestId("bots-needs-you")).toBeNull();
 
     const now = new Date().toISOString();
-    const item = (number: number, text: string) => ({
+    const item = (number: number) => ({
       kind: "item" as const,
       botId: "a",
       at: now,
@@ -722,21 +698,19 @@ describe("Bots: NeedsYouQueue slim Inbox-Zero bar", () => {
         spentUsd: 0,
         created: now,
         modified: now,
-        question: { id: `q-${number}`, text, answers: ["Skip", "Proceed"], recommended: 1, asked: now },
+        question: { id: `q-${number}`, text: `Question ${number}?`, answers: ["Skip", "Proceed"], recommended: 1, asked: now },
       },
     });
-    rerender(
-      <TooltipProvider>
-        <NeedsYouQueue bots={[atlas]} needs={{ entries: [item(1, "Ship build?"), item(2, "Tag release?")], counts: [] }} slim />
-      </TooltipProvider>,
-    );
-    expect(screen.getAllByTestId("needs-you-row")).toHaveLength(1);
-    expect(screen.getByTestId("needs-you-open").textContent).toBe("Open chat →");
-    const expand = screen.getByTestId("bots-needs-you-expand");
-    expect(expand.textContent).toContain("+1 more");
-    fireEvent.click(expand);
-    expect(screen.getAllByTestId("needs-you-row")).toHaveLength(2);
-    expect(screen.getByTestId("bots-needs-you-expand").textContent).toContain("Show less");
+    const show = (count: number) => rerender(<TooltipProvider><NeedsYouQueue bots={[atlas]} needs={{ entries: Array.from({ length: count }, (_, index) => item(index + 1)), counts: [] }} /></TooltipProvider>);
+    // Four are simply shown: a button for one more would take the row it hides.
+    show(4);
+    expect(screen.getAllByTestId("needs-you-row")).toHaveLength(4);
+    show(6);
+    expect(screen.getAllByTestId("needs-you-row")).toHaveLength(3);
+    const more = screen.getByTestId("bots-needs-you-expand");
+    expect(more.textContent).toBe("Show 3 more");
+    fireEvent.click(more);
+    expect(screen.getAllByTestId("needs-you-row")).toHaveLength(6);
   });
 });
 
@@ -745,6 +719,7 @@ describe("Bots: labels", () => {
     expect(roleDuties(TEMPLATES[0].role)).toEqual(["First thing for CTO.", "Second thing."]);
     expect(roleDuties("No headings here")).toEqual([]);
     expect(accessLabel("full")).toBe("Full access");
+    expect(accessLabel("askOutward")).toBe("Asks before acting outside");
     expect(accessLabel("ownerOnly")).toBe("ownerOnly (acts as Read and report)");
     expect(worksInLabel(["personal", "org-1"], [{ id: "org-1", name: "Acme Corp" }])).toBe("Personal, Acme Corp");
     expect(worksInLabel(["personal", "org-unknown"], [{ id: "org-1", name: "Acme Corp" }])).toBe("Personal, org-unknown");

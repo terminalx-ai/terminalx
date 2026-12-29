@@ -32,6 +32,7 @@ function attributes({ testID, style, accessibilityRole, accessibilityLabel, acce
 
 export const View = (props: Props) => <div {...attributes(props)}>{props.children}</div>;
 export const ScrollView = View;
+export const ActivityIndicator = () => <div data-spinner />;
 export const FlatList = ({ data = [], renderItem, keyExtractor, ListHeaderComponent, ListFooterComponent, ListEmptyComponent, ...props }: Props) => (
   <div {...attributes(props)}>
     {typeof ListHeaderComponent === "function" ? <ListHeaderComponent /> : ListHeaderComponent}

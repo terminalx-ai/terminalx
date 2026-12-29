@@ -102,9 +102,8 @@ describe("SkillsSyncBanner", () => {
     render(<SkillsSyncBanner projectPath="/repos/web" onSynced={onSynced} />);
 
     await screen.findByTestId("skills-sync-banner");
-    expect(screen.getByText("1 synced")).toBeTruthy();
-    expect(screen.getByText("1 missing")).toBeTruthy();
-    expect(screen.getByText("1 drifted")).toBeTruthy();
+    expect(screen.getByText("2 of this project’s skills are missing or changed")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Skills this project asks for: 1 in place, 1 missing, 1 changed" })).toBeTruthy();
     expect(screen.getByText("alpha-skill")).toBeTruthy();
     expect(screen.getByText("beta-skill")).toBeTruthy();
     expect(screen.getByText("gamma-skill")).toBeTruthy();
@@ -117,7 +116,7 @@ describe("SkillsSyncBanner", () => {
     await waitFor(() =>
       expect(mocks.sync).toHaveBeenCalledWith("/repos/web", "experimental_install"),
     );
-    await screen.findByText("3 synced");
+    await screen.findByText("This project’s skills are all in place");
     expect(screen.getByText("Ran npx --yes skills experimental_install")).toBeTruthy();
     expect(onSynced).toHaveBeenCalledTimes(1);
   });

@@ -15,7 +15,7 @@ it("renders change counts, dates and missing values, and opens PR links without 
   render(<SessionTable containerRef={createRef()} rows={[row]} hiddenColumns={[]} sort={{ column: "updated", direction: "desc" }} onSort={() => undefined} selectedId={null} onFocus={() => undefined} onOpen={onOpen} loading={false} where />);
   expect(screen.getByText("+10")).toBeTruthy();
   expect(screen.getByText("−2")).toBeTruthy();
-  expect(screen.getAllByText("—")).toHaveLength(2);
+  expect(screen.getAllByRole("cell").filter((cell) => !cell.textContent)).toHaveLength(2);
   expect(screen.getByRole("cell", { name: "Local" })).toBeTruthy();
   expect(document.querySelector("time")?.dateTime).toBe("2026-11-01T12:00:00Z");
   fireEvent.click(screen.getByRole("button", { name: "Open PR #9" }));

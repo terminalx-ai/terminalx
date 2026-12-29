@@ -15,6 +15,7 @@ import {
 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { errorMessage, gh, issues } from "@/lib/api";
+import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { googlePluginAuth, type GooglePluginAccount } from "@/lib/googlePluginAuth";
@@ -614,6 +615,12 @@ function isUrlPatternMatch(item: BotAppCatalogItem, target: string): boolean {
   const suffix = item.mcpUrl.split(`{${item.variable.key}}`)[1] ?? "";
   return suffix ? normUrl(target).endsWith(normUrl(suffix)) : false;
 }
+
+/** This dialog's buttons are its own elements; they take the weights of the shared Button. */
+const SOLID = buttonVariants({ variant: "accent" });
+const QUIET = buttonVariants({ variant: "secondary" });
+const PLAIN = buttonVariants({ variant: "ghost" });
+const DANGER = buttonVariants({ variant: "destructive" });
 
 export function AppGlyphTile({
   item,
@@ -1287,9 +1294,9 @@ export function AddBotAppsModal({
       composioItems: showAllComposio || needle || category === "composio" ? composio : composio.slice(0, 6),
       showDirect: category !== "composio" && category !== "custom" && direct.length > 0,
       showComposio: (category === "all" || category === "composio") && composio.length > 0,
-      showCustom: category === "all" || category === "custom",
+      showCustom: category === "custom" || (category === "all" && state.custom.length > 0),
     };
-  }, [query, category, showAllComposio]);
+  }, [query, category, showAllComposio, state.custom.length]);
 
   if (!open) return null;
 
@@ -1304,7 +1311,7 @@ export function AddBotAppsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-(--scrim) p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`Add apps to ${botName}`}
@@ -1319,7 +1326,7 @@ export function AddBotAppsModal({
     >
       <div
         className={cn(
-          "flex w-full flex-col overflow-hidden rounded-2xl border border-hairline-strong bg-background shadow-2xl transition-[max-width] duration-150",
+          "flex w-full flex-col overflow-hidden rounded-dialog bg-popover shadow-elevated hairline animate-dialog-in",
           isCompactStep
             ? "max-w-[460px] max-h-[86vh]"
             : "h-[min(700px,calc(100vh-4rem))] max-w-[920px]",
@@ -1366,7 +1373,7 @@ export function AddBotAppsModal({
                         >
                           <span className="min-w-0">
                             <span className="block text-xs font-semibold text-foreground">{choice.name}</span>
-                            <span className="block truncate text-2xs text-muted-foreground">{choice.place}</span>
+                            <span className="block truncate text-xs text-muted-foreground">{choice.place}</span>
                           </span>
                           {picked && <Check className="size-3.5 shrink-0 text-foreground" />}
                         </button>
@@ -1381,9 +1388,9 @@ export function AddBotAppsModal({
                       value={variableValue}
                       onChange={(event) => setVariableValue(event.target.value)}
                       placeholder={view.item.variable.placeholder}
-                      className="h-9.5 w-full rounded-lg border border-hairline-strong bg-well px-3 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring/60"
+                      className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
                     />
-                    <p className="text-2xs text-muted-foreground">{view.item.variable.hint}</p>
+                    <p className="text-xs text-muted-foreground">{view.item.variable.hint}</p>
                   </>
                 )}
               </div>
@@ -1392,13 +1399,13 @@ export function AddBotAppsModal({
                 <button
                   type="button"
                   onClick={backToCatalog}
-                  className="inline-flex h-8.5 items-center rounded-lg px-3 text-xs font-medium text-muted-foreground hover:bg-veil hover:text-foreground"
+                  className={PLAIN}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-foreground px-4 text-xs font-medium text-background transition-colors hover:bg-foreground/90"
+                  className={SOLID}
                 >
                   Continue
                 </button>
@@ -1441,7 +1448,7 @@ export function AddBotAppsModal({
                       attemptRef.current += 1;
                       onClose();
                     }}
-                    className="inline-flex h-8.5 items-center rounded-lg px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-veil hover:text-foreground"
+                    className={PLAIN}
                   >
                     Close
                   </button>
@@ -1454,7 +1461,7 @@ export function AddBotAppsModal({
                         void startMcpBrowserSignIn(view.item, view.mcpKey, view.url);
                       }
                     }}
-                    className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-hairline-strong bg-card px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-veil-strong"
+                    className={QUIET}
                     data-testid="bot-app-open-page-again"
                   >
                     <ExternalLink className="size-3.5" />
@@ -1470,7 +1477,7 @@ export function AddBotAppsModal({
                       attemptRef.current += 1;
                       setView({ kind: "manageApp", item: view.item });
                     }}
-                    className="text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                   >
                     Use a Bearer token instead
                   </button>
@@ -1493,14 +1500,14 @@ export function AddBotAppsModal({
                   <button
                     type="button"
                     onClick={backToCatalog}
-                    className="inline-flex h-8.5 items-center rounded-lg px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-veil hover:text-foreground"
+                    className={PLAIN}
                   >
                     Add another
                   </button>
                   <button
                     type="button"
                     onClick={onClose}
-                    className="inline-flex h-8.5 items-center rounded-lg bg-foreground px-4 text-xs font-medium text-background transition-colors hover:bg-foreground/90"
+                    className={SOLID}
                     data-testid="bot-app-done-button"
                   >
                     Done
@@ -1524,7 +1531,7 @@ export function AddBotAppsModal({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="inline-flex h-8.5 items-center rounded-lg px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-veil hover:text-foreground"
+                    className={PLAIN}
                   >
                     Close
                   </button>
@@ -1533,7 +1540,7 @@ export function AddBotAppsModal({
                       type="button"
                       disabled={busyId === `remove:${view.item.id}`}
                       onClick={() => void handleRemoveApp(view.item, view.mcpKey)}
-                      className="inline-flex h-8.5 items-center rounded-lg border border-hairline-strong px-3 text-xs font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive"
+                      className={DANGER}
                     >
                       Remove {view.item.name}
                     </button>
@@ -1551,7 +1558,7 @@ export function AddBotAppsModal({
                         void handleAddApp(view.item);
                       }
                     }}
-                    className="inline-flex h-8.5 items-center rounded-lg bg-foreground px-4 text-xs font-medium text-background transition-colors hover:bg-foreground/90"
+                    className={SOLID}
                     data-testid="bot-app-retry-button"
                   >
                     Try again
@@ -1566,15 +1573,15 @@ export function AddBotAppsModal({
                       onClose();
                       openSettingRow("general.settingsFile");
                     }}
-                    className="text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                   >
-                    Configure Google OAuth client in Settings › Bots
+                    Configure Google OAuth client in Settings → Bots
                   </button>
                 ) : view.item.mcpUrl ? (
                   <button
                     type="button"
                     onClick={() => setView({ kind: "manageApp", item: view.item })}
-                    className="text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                   >
                     Configure with Bearer token instead
                   </button>
@@ -1609,7 +1616,7 @@ export function AddBotAppsModal({
                   <button
                     type="button"
                     onClick={() => void openExternalWebUrl("https://app.composio.dev/settings")}
-                    className="inline-flex items-center gap-1 text-2xs font-medium text-muted-foreground hover:text-foreground"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground"
                   >
                     Get a key <ExternalLink className="size-3" />
                   </button>
@@ -1623,9 +1630,9 @@ export function AddBotAppsModal({
                   value={composioKeyInput}
                   onChange={(event) => setComposioKeyInput(event.target.value)}
                   placeholder="Paste your key"
-                  className="h-9.5 w-full rounded-lg border border-hairline-strong bg-well px-3 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring/60"
+                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
                 />
-                <p className="text-2xs text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   Stored on this computer; bots never see it. Composio holds your app sign-ins.
                 </p>
               </div>
@@ -1634,7 +1641,7 @@ export function AddBotAppsModal({
                 <button
                   type="submit"
                   disabled={!composioKeyInput.trim()}
-                  className="inline-flex h-8.5 items-center rounded-lg bg-foreground px-4 text-xs font-medium text-background transition-colors hover:bg-foreground/90 disabled:opacity-40"
+                  className={SOLID}
                 >
                   Add key and continue
                 </button>
@@ -1661,7 +1668,7 @@ export function AddBotAppsModal({
               />
 
               {actionError && (
-                <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                <p role="alert" className="text-xs text-destructive">
                   {actionError}
                 </p>
               )}
@@ -1674,7 +1681,7 @@ export function AddBotAppsModal({
                   onChange={(event) => setCustomName(event.target.value)}
                   placeholder="App name (e.g. Internal Docs)"
                   aria-label="Custom MCP app name"
-                  className="h-9.5 w-full rounded-lg border border-hairline-strong bg-well px-3 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring/60"
+                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
                 />
                 <input
                   type="url"
@@ -1683,20 +1690,18 @@ export function AddBotAppsModal({
                   onChange={(event) => setCustomUrl(event.target.value)}
                   placeholder="https://mcp.example.com/mcp"
                   aria-label="Custom MCP server URL"
-                  className="h-9.5 w-full rounded-lg border border-hairline-strong bg-well px-3 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring/60"
+                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
                 />
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <span className="text-2xs font-medium text-muted-foreground">Authentication:</span>
+                  <span className="text-xs font-medium text-muted-foreground">Authentication:</span>
                   {(["oauth", "none", "bearer"] as const).map((mode) => (
                     <button
                       key={mode}
                       type="button"
                       onClick={() => setCustomAuth(mode)}
                       className={cn(
-                        "rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors",
-                        customAuth === mode
-                          ? "border-foreground/50 bg-foreground text-background"
-                          : "border-hairline bg-well text-muted-foreground hover:text-foreground",
+                        "rounded-[8px] px-2.5 py-1 text-xs font-medium",
+                        customAuth === mode ? "bg-(--control-hover) text-foreground" : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
                       )}
                     >
                       {mode === "oauth" ? "OAuth (Browser)" : mode === "none" ? "None" : "Bearer token"}
@@ -1710,7 +1715,7 @@ export function AddBotAppsModal({
                     onChange={(event) => setCustomToken(event.target.value)}
                     placeholder="Bearer token (stored in OS Keychain)"
                     aria-label="Custom MCP Bearer token"
-                    className="h-9.5 w-full rounded-lg border border-hairline-strong bg-well px-3 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring/60"
+                    className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
                   />
                 )}
               </div>
@@ -1719,14 +1724,14 @@ export function AddBotAppsModal({
                 <button
                   type="button"
                   onClick={backToCatalog}
-                  className="inline-flex h-8.5 items-center rounded-lg px-3 text-xs font-medium text-muted-foreground hover:bg-veil hover:text-foreground"
+                  className={PLAIN}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={!customUrl.trim() || busyId === "custom"}
-                  className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-foreground px-4 text-xs font-medium text-background transition-colors hover:bg-foreground/90 disabled:opacity-40"
+                  className={SOLID}
                 >
                   {busyId === "custom" && <ProcessingMark size={14} tone="current" decorative />}
                   {customAuth === "oauth" ? "Add & sign in" : "Add server"}
@@ -1757,7 +1762,7 @@ export function AddBotAppsModal({
                       attemptRef.current += 1;
                       onClose();
                     }}
-                    className="inline-flex h-8.5 items-center rounded-lg px-3 text-xs font-medium text-muted-foreground hover:bg-veil hover:text-foreground"
+                    className={PLAIN}
                   >
                     Close
                   </button>
@@ -1781,7 +1786,7 @@ export function AddBotAppsModal({
                         });
                       }
                     }}
-                    className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-hairline-strong bg-card px-3.5 text-xs font-medium text-foreground hover:bg-veil-strong"
+                    className={QUIET}
                   >
                     <ExternalLink className="size-3.5" />
                     <span>Open page again</span>
@@ -1803,7 +1808,7 @@ export function AddBotAppsModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="inline-flex h-8.5 items-center rounded-lg bg-foreground px-4 text-xs font-medium text-background hover:bg-foreground/90"
+                  className={SOLID}
                 >
                   Done
                 </button>
@@ -1824,7 +1829,7 @@ export function AddBotAppsModal({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="inline-flex h-8.5 items-center rounded-lg px-3 text-xs font-medium text-muted-foreground hover:bg-veil hover:text-foreground"
+                    className={PLAIN}
                   >
                     Close
                   </button>
@@ -1832,7 +1837,7 @@ export function AddBotAppsModal({
                     <button
                       type="button"
                       onClick={() => void handleRemoveCustom(view.server, view.mcpKey)}
-                      className="inline-flex h-8.5 items-center rounded-lg border border-hairline-strong px-3 text-xs font-medium text-muted-foreground hover:border-destructive/40 hover:text-destructive"
+                      className={DANGER}
                     >
                       Remove
                     </button>
@@ -1862,7 +1867,7 @@ export function AddBotAppsModal({
                         });
                       }
                     }}
-                    className="inline-flex h-8.5 items-center rounded-lg bg-foreground px-4 text-xs font-medium text-background hover:bg-foreground/90"
+                    className={SOLID}
                   >
                     Try again
                   </button>
@@ -1889,35 +1894,35 @@ export function AddBotAppsModal({
                 />
 
                 {actionError && (
-                  <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  <p role="alert" className="text-xs text-destructive">
                     {actionError}
                   </p>
                 )}
                 {actionNotice && !actionError && (
-                  <p role="status" className="rounded-lg bg-add/10 px-3 py-2 text-xs text-add">
+                  <p role="status" className="text-xs text-success">
                     {actionNotice}
                   </p>
                 )}
 
                 {item.mcpUrl && (
-                  <div className="rounded-xl border border-hairline bg-card/55 p-3.5">
+                  <div className="rounded-xl p-3.5 hairline">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-2xs font-medium text-muted-foreground">MCP Server</span>
+                      <span className="text-xs font-medium text-muted-foreground">MCP server</span>
                       {row && (
-                        <span className="inline-flex items-center gap-1.5 text-2xs font-medium text-foreground">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
                           {status === "checking" ? (
                             <>
                               <ProcessingMark size={12} tone="current" decorative /> Checking…
                             </>
                           ) : status && status.state === "connected" ? (
                             <>
-                              <CheckCircle2 className="size-3 text-[#22C55E]" /> Connected
+                              <CheckCircle2 className="size-3 text-success" /> Connected
                             </>
                           ) : status && status.state === "needsSignIn" ? (
                             <span className="text-warning">Needs sign-in</span>
                           ) : row.hasSecret ? (
                             <>
-                              <CheckCircle2 className="size-3 text-[#22C55E]" /> Signed in
+                              <CheckCircle2 className="size-3 text-success" /> Signed in
                             </>
                           ) : (
                             <span className="text-muted-foreground">
@@ -1927,7 +1932,7 @@ export function AddBotAppsModal({
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 truncate font-mono text-2xs text-foreground/85">
+                    <p className="mt-1 truncate font-mono text-xs text-foreground/85">
                       {row?.target ?? resolveAppUrl(item)}
                     </p>
 
@@ -1942,7 +1947,7 @@ export function AddBotAppsModal({
                               void executeAddMcpApp(item, resolveAppUrl(item));
                             }
                           }}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-colors hover:bg-foreground/90"
+                          className={SOLID}
                           data-testid={`bot-app-oauth-signin-${item.id}`}
                         >
                           <ExternalLink className="size-3" />
@@ -1954,7 +1959,7 @@ export function AddBotAppsModal({
                           type="button"
                           onClick={() => void checkServer(row.key)}
                           disabled={status === "checking"}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline-strong px-3 text-xs font-medium text-foreground transition-colors hover:bg-veil-strong disabled:opacity-50"
+                          className={QUIET}
                         >
                           <RefreshCw className="size-3" />
                           <span>Test</span>
@@ -1965,7 +1970,7 @@ export function AddBotAppsModal({
                     {/* Optional Bearer token override */}
                     {item.mcpAuth !== "none" && (
                       <div className="mt-3 flex flex-col gap-1.5 border-t border-hairline pt-3">
-                        <label className="text-2xs font-medium text-muted-foreground">
+                        <label className="text-xs font-medium text-muted-foreground">
                           Or connect with API key / Bearer token
                         </label>
                         <div className="flex items-center gap-2">
@@ -1974,13 +1979,13 @@ export function AddBotAppsModal({
                             value={tokenInput}
                             onChange={(event) => setTokenInput(event.target.value)}
                             placeholder="Paste API key or Bearer token"
-                            className="h-8.5 min-w-0 flex-1 rounded-lg border border-hairline-strong bg-well px-2.5 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring/60"
+                            className="tx-field h-9 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
                           />
                           <button
                             type="button"
                             disabled={!tokenInput.trim() || busyId === `token:${item.id}`}
                             onClick={() => void handleSaveBearerToken(item, row)}
-                            className="inline-flex h-8.5 shrink-0 items-center rounded-lg border border-hairline-strong bg-card px-3 text-xs font-medium text-foreground hover:bg-veil-strong disabled:opacity-40"
+                            className={QUIET}
                           >
                             Save
                           </button>
@@ -1991,9 +1996,9 @@ export function AddBotAppsModal({
                 )}
 
                 {item.id === "google" && (
-                  <div className="rounded-xl border border-hairline bg-card/55 p-3.5">
+                  <div className="rounded-xl p-3.5 hairline">
                     <p className="text-xs font-medium text-foreground">Google account</p>
-                    <p className="mt-0.5 text-2xs text-muted-foreground">
+                    <p className="mt-0.5 text-xs text-muted-foreground">
                       {googleAccounts.length > 0
                         ? `Connected: ${googleAccounts.map((a) => a.email).join(", ")}`
                         : "Connect Gmail, Calendar and Drive locally via Google OAuth."}
@@ -2002,7 +2007,7 @@ export function AddBotAppsModal({
                       <button
                         type="button"
                         onClick={() => void handleAddApp(item)}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background hover:bg-foreground/90"
+                        className={SOLID}
                       >
                         <ExternalLink className="size-3" />
                         <span>{googleAccounts.length > 0 ? "Add another account" : "Sign in with Google"}</span>
@@ -2012,10 +2017,10 @@ export function AddBotAppsModal({
                 )}
 
                 {item.settingsRow && (
-                  <div className="flex items-center justify-between gap-3 rounded-xl border border-hairline bg-card/55 p-3.5">
+                  <div className="flex items-center justify-between gap-3 rounded-xl p-3.5 hairline">
                     <div className="min-w-0">
                       <p className="text-xs font-medium text-foreground">{item.name} integration</p>
-                      <p className="mt-0.5 text-2xs text-muted-foreground">
+                      <p className="mt-0.5 text-xs text-muted-foreground">
                         Manage your {item.name} account and permissions in TerminalX Settings.
                       </p>
                     </div>
@@ -2025,7 +2030,7 @@ export function AddBotAppsModal({
                         onClose();
                         openSettingRow(item.settingsRow!);
                       }}
-                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-hairline-strong px-3 text-xs font-medium text-foreground hover:bg-veil-strong"
+                      className={QUIET}
                     >
                       Open settings <ChevronRight className="size-3" />
                     </button>
@@ -2033,10 +2038,10 @@ export function AddBotAppsModal({
                 )}
 
                 {!item.mcpUrl && !item.settingsRow && item.id !== "google" && item.section !== "composio" && (
-                  <div className="rounded-xl border border-hairline bg-card/55 p-3.5">
+                  <div className="rounded-xl p-3.5 hairline">
                     <p className="text-xs font-medium text-foreground">{item.name} channel</p>
-                    <p className="mt-0.5 text-2xs text-muted-foreground">
-                      Connect {item.name} from the bot&apos;s Connectors sidebar or Settings › Bots.
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      Connect {item.name} from the bot&apos;s Apps tab or Settings → Bots.
                     </p>
                   </div>
                 )}
@@ -2047,7 +2052,7 @@ export function AddBotAppsModal({
                       type="button"
                       disabled={busyId === `remove:${item.id}`}
                       onClick={() => void handleRemoveApp(item, row?.key)}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
+                      className={DANGER}
                       data-testid={`bot-app-remove-${item.id}`}
                     >
                       <Trash2 className="size-3.5" />
@@ -2056,7 +2061,7 @@ export function AddBotAppsModal({
                     <button
                       type="button"
                       onClick={backToCatalog}
-                      className="inline-flex h-8 items-center rounded-lg bg-foreground px-3.5 text-xs font-medium text-background hover:bg-foreground/90"
+                      className={SOLID}
                     >
                       Done
                     </button>
@@ -2105,7 +2110,7 @@ export function AddBotAppsModal({
                             });
                           }
                         }}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background hover:bg-foreground/90"
+                        className={SOLID}
                       >
                         <ExternalLink className="size-3" />
                         <span>{row.hasSecret ? "Re-authenticate" : "Sign in in browser"}</span>
@@ -2115,7 +2120,7 @@ export function AddBotAppsModal({
                       type="button"
                       onClick={() => void checkServer(row.key)}
                       disabled={status === "checking"}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline-strong px-3 text-xs font-medium text-foreground hover:bg-veil-strong disabled:opacity-50"
+                      className={QUIET}
                     >
                       <RefreshCw className="size-3" />
                       <span>{status === "checking" ? "Checking…" : "Test connection"}</span>
@@ -2128,7 +2133,7 @@ export function AddBotAppsModal({
                     type="button"
                     disabled={busyId === `remove-custom:${server.id}`}
                     onClick={() => void handleRemoveCustom(server, row?.key)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-destructive hover:bg-destructive/10"
+                    className={DANGER}
                   >
                     <Trash2 className="size-3.5" />
                     <span>Remove</span>
@@ -2136,7 +2141,7 @@ export function AddBotAppsModal({
                   <button
                     type="button"
                     onClick={backToCatalog}
-                    className="inline-flex h-8 items-center rounded-lg bg-foreground px-3.5 text-xs font-medium text-background hover:bg-foreground/90"
+                    className={SOLID}
                   >
                     Done
                   </button>
@@ -2172,7 +2177,7 @@ export function AddBotAppsModal({
                   <button
                     type="button"
                     onClick={() => setView({ kind: "added" })}
-                    className="inline-flex h-8 items-center gap-2 rounded-lg px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-veil"
+                    className={PLAIN}
                     data-testid="bot-apps-added-pill"
                   >
                     <span className="flex items-center -space-x-1">
@@ -2208,7 +2213,7 @@ export function AddBotAppsModal({
                     </p>
                   </div>
                 ) : (
-                  <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/45">
+                  <div className="flex flex-col">
                     {addedDirectItems.map((item) => (
                       <div key={item.id} className="flex items-center justify-between gap-3 px-4 py-3">
                         <div className="flex min-w-0 items-center gap-3">
@@ -2221,7 +2226,7 @@ export function AddBotAppsModal({
                         <button
                           type="button"
                           onClick={() => setView({ kind: "manageApp", item })}
-                          className="inline-flex h-8 shrink-0 items-center rounded-full border border-hairline-strong bg-veil-strong px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-veil"
+                          className={QUIET}
                         >
                           Manage
                         </button>
@@ -2239,7 +2244,7 @@ export function AddBotAppsModal({
                         <button
                           type="button"
                           onClick={() => setView({ kind: "manageCustom", server })}
-                          className="inline-flex h-8 shrink-0 items-center rounded-full border border-hairline-strong bg-veil-strong px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-veil"
+                          className={QUIET}
                         >
                           Manage
                         </button>
@@ -2260,7 +2265,7 @@ export function AddBotAppsModal({
                       onChange={(event) => setQuery(event.target.value)}
                       placeholder="Search apps"
                       aria-label="Search apps"
-                      className="h-10 w-full rounded-xl border border-hairline-strong bg-card/70 pr-3 pl-9.5 text-sm text-foreground outline-none placeholder:text-faint focus:border-ring/60"
+                      className="tx-field h-8 w-full rounded-[10px] bg-transparent pr-3 pl-9.5 text-sm text-foreground outline-none placeholder:text-faint"
                       data-testid="add-bot-apps-search"
                     />
                   </div>
@@ -2274,7 +2279,7 @@ export function AddBotAppsModal({
                       setCustomToken("");
                       setView({ kind: "customForm" });
                     }}
-                    className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-hairline-strong bg-card/65 px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-veil-strong"
+                    className={QUIET}
                     data-testid="add-bot-apps-by-url"
                   >
                     <Plus className="size-3.5" /> Add by URL
@@ -2291,10 +2296,10 @@ export function AddBotAppsModal({
                         type="button"
                         onClick={() => setCategory(chip.id)}
                         className={cn(
-                          "inline-flex h-8 items-center gap-1 rounded-full px-3.5 text-xs font-medium transition-colors",
+                          "inline-flex h-7 items-center gap-1 rounded-[9px] px-2.5 text-xs font-medium",
                           active
-                            ? "bg-foreground text-background"
-                            : "bg-card/80 text-muted-foreground hover:bg-veil-strong hover:text-foreground",
+                            ? "bg-(--control-hover) text-foreground"
+                            : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
                         )}
                         data-testid={`bot-apps-chip-${chip.id}`}
                       >
@@ -2342,7 +2347,7 @@ export function AddBotAppsModal({
                       <div className="mb-3 flex items-baseline justify-between gap-2">
                         <div>
                           <p className="text-xs font-semibold text-foreground">With Composio</p>
-                          <p className="mt-0.5 text-2xs text-muted-foreground">
+                          <p className="mt-0.5 text-xs text-muted-foreground">
                             Signs in through your Composio account.
                           </p>
                         </div>
@@ -2385,7 +2390,8 @@ export function AddBotAppsModal({
                     <section>
                       <p className="mb-3 text-xs font-semibold text-foreground">Custom</p>
                       <div className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
-                        <div className="flex items-center justify-between gap-3 py-1">
+                        {/* Offered in the list only when that is what was asked for: Add by URL is beside the search already. */}
+                        {category === "custom" && <div className="flex items-center justify-between gap-3 py-1">
                           <div className="flex min-w-0 items-center gap-3">
                             <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-hairline bg-card text-muted-foreground">
                               <Link2 className="size-4" />
@@ -2401,11 +2407,11 @@ export function AddBotAppsModal({
                               setActionError(null);
                               setView({ kind: "customForm" });
                             }}
-                            className="inline-flex h-8 shrink-0 items-center rounded-full border border-hairline-strong bg-card/70 px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-veil-strong"
+                            className={QUIET}
                           >
                             Add
                           </button>
-                        </div>
+                        </div>}
 
                         {state.custom.map((server) => (
                           <div key={server.id} className="flex items-center justify-between gap-3 py-1">
@@ -2419,7 +2425,7 @@ export function AddBotAppsModal({
                             <button
                               type="button"
                               onClick={() => setView({ kind: "manageCustom", server })}
-                              className="inline-flex h-8 shrink-0 items-center rounded-full border border-hairline-strong bg-veil-strong px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-veil"
+                              className={QUIET}
                             >
                               Manage
                             </button>
@@ -2547,12 +2553,7 @@ function AppRow({
         type="button"
         disabled={busy}
         onClick={onAction}
-        className={cn(
-          "inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-3.5 text-xs font-medium transition-colors disabled:opacity-50",
-          added
-            ? "border-hairline-strong bg-veil-strong text-foreground hover:bg-veil"
-            : "border-hairline-strong bg-card/70 text-foreground hover:bg-veil-strong",
-        )}
+        className={cn("shrink-0", added ? PLAIN : QUIET)}
         data-testid={`bot-app-toggle-${item.id}`}
       >
         {busy ? (

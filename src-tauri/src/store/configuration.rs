@@ -533,7 +533,7 @@ impl Store {
         ensure!(layer != Layer::User || !per_repository(key), "Save this repository's own scripts from Settings → Projects → Scripts.");
         // Secret environment writes remain in the existing Keychain editor. File
         // environment is deliberately authored/reviewed explicitly, never migrated.
-        ensure!(key != "environment", "Edit file environment explicitly; use Settings → Environment for private variables.");
+        ensure!(key != "environment", "Edit file environment explicitly; use Settings → Secrets and variables for private variables.");
         let value = if key == "worktreeDir" {
             match value {
                 Some(Value::String(raw)) => Some(Value::String(crate::worktree_dir::validate(&raw, None)?)),
@@ -608,7 +608,7 @@ impl Resolution {
         }
     }
     pub fn require_trust(&self) -> Result<()> {
-        ensure!(!self.trust.as_ref().is_some_and(|trust| trust.required), "Repository configuration needs trust. Open Settings → General → Layered configuration and review this repository before starting work.");
+        ensure!(!self.trust.as_ref().is_some_and(|trust| trust.required), "Repository configuration needs trust. Open Settings → Projects → Scripts and review this repository before starting work.");
         Ok(())
     }
     pub fn redacted(mut self) -> Self {

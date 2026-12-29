@@ -34,9 +34,11 @@ try {
   const asking = page.getByRole("alertdialog", { name: "Hide Demo?" });
   const prefs = () => page.evaluate(() => window.__PW_STUB__.settingsFile.preferences);
   const openOrganizations = async () => {
-    const { settings } = await openSettingsSection(page, "Account", { subTab: "Organizations" });
+    const { settings } = await openSettingsSection(page, /^All organizations/, { group: "Organizations" });
     await settings.getByRole("heading", { name: "Organizations", exact: true }).waitFor();
   };
+  // Every organization or one at a time is folded under "What the sidebar shows".
+  const openSidebarChoice = () => page.getByRole("button", { name: "What the sidebar shows", exact: true }).click();
   const closeSettings = async () => {
     await page.getByRole("button", { name: "Close Settings", exact: true }).click();
     await page.getByRole("main", { name: "Settings", exact: true }).waitFor({ state: "detached" });
@@ -57,6 +59,7 @@ try {
   await asking.getByRole("button", { name: "Hide organization", exact: true }).click();
   await asking.waitFor({ state: "detached" });
   const demoHidden = { switch: await shown("Demo"), prefs: (await prefs()).hiddenOrganizations };
+  await openSidebarChoice();
   await page.getByRole("radio", { name: "One organization", exact: true }).click();
   const defaultPick = await page.getByRole("combobox", { name: "Organization in sidebar" }).inputValue();
   await page.getByRole("combobox", { name: "Organization in sidebar" }).selectOption("o1");
@@ -67,6 +70,7 @@ try {
 
   // Back to All: the choices made in All mode come back as they were.
   await openOrganizations();
+  await openSidebarChoice();
   await page.getByRole("radio", { name: "All organizations", exact: true }).click();
   const restored = { demo: await shown("Demo"), other: await shown("Other 0"), prefs: await prefs() };
   await closeSettings();
@@ -96,7 +100,7 @@ try {
   const sidebarState = { sections, lineText, lineBox, railBox, offersHide };
   failed += report("organization visibility", {
     "hiding an organization with nothing running asks nothing, unchecks its switch and is saved": hidden.switch === "false" && hidden.prefs.includes("o0") && hidden.asked === 0,
-    "running confirmation states the count and continuing cost": /2 running workspaces.*keep running and costing money/.test(confirmation) && demoHidden.switch === "false" && demoHidden.prefs.includes("org-a"),
+    "running confirmation states the count and continuing cost": /2 running VMs.*keep running and costing money/.test(confirmation) && demoHidden.switch === "false" && demoHidden.prefs.includes("org-a"),
     "the confirmation is the app's own dialog, Cancel left and the action right, with no system alert": JSON.stringify(choices) === JSON.stringify(["Cancel", "Hide organization"]) && !made.some(({ command }) => command.startsWith("plugin:dialog|")),
     "One defaults to the default organization": defaultPick === "org-a",
     "One with a chosen organization is saved as such": onePrefs.organizationDisplay === "one" && onePrefs.selectedOrganization === "o1",

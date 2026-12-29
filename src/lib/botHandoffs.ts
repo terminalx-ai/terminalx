@@ -5,7 +5,7 @@ import type { Handoff, HandoffList, TeamBrief } from "@/types/botHandoffs";
 
 /**
  * Hand-offs between bots and the team brief (PRO-475). Read only by the views that show them, which exist only while
- * Settings → Experimental → Bots is on: with it off nothing here listens or asks the app for anything.
+ * Settings → Bots is on: with it off nothing here listens or asks the app for anything.
  */
 export const botHandoffsApi = {
   /** The hand-offs a bot gave or was given, newest first. */

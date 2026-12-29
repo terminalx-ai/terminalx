@@ -442,17 +442,17 @@ mod mac {
     /// Shown when the microphone was open but delivered nothing: no frames at
     /// all, or nothing but zeroes. That is what an unpermitted or muted input
     /// looks like from here, and it must never pass as a successful dictation.
-    const NO_AUDIO: &str = "The microphone delivered no audio. Check the input under Settings → Transcription and that TerminalX is allowed to use the microphone.";
+    const NO_AUDIO: &str = "The microphone delivered no audio. Check the input under Settings → Voice and that TerminalX is allowed to use the microphone.";
     /// Shown when a local model heard real sound and still made no words of it.
-    const NOT_RECOGNISED: &str = "Nothing was recognised. Try again, speak closer to the microphone, or pick another model under Settings → Transcription.";
+    const NOT_RECOGNISED: &str = "Nothing was recognised. Try again, speak closer to the microphone, or pick another model under Settings → Voice.";
     /// Shown when macOS will not let this app near the microphone at all.
     /// The row's title ("Microphone access is off for TerminalX") is the
     /// frontend's, as is the key: it puts the dictation shortcut, which the
     /// reader can rebind, in place of "the dictation shortcut".
-    const MIC_DENIED: &str = "Dictation needs it. Turn TerminalX on in System Settings › Privacy & Security › Microphone, then press the dictation shortcut again.";
+    const MIC_DENIED: &str = "Dictation needs it. Turn TerminalX on in System Settings → Privacy & Security → Microphone, then press the dictation shortcut again.";
     /// Shown when the system recogniser cannot be used, with a route to the
     /// privacy pane that can change the decision.
-    const SPEECH_DENIED: &str = "Speech recognition is not allowed. Enable it for TerminalX under System Settings → Privacy & Security → Speech Recognition, or pick a local model in Settings → Transcription.";
+    const SPEECH_DENIED: &str = "Speech recognition is not allowed. Enable it for TerminalX under System Settings → Privacy & Security → Speech Recognition, or pick a local model in Settings → Voice.";
     /// Timestamp movement smaller than this can be a recogniser correction,
     /// not a new spoken segment.
     const SEGMENT_TIMESTAMP_TOLERANCE: f64 = 0.05;
@@ -857,7 +857,7 @@ mod mac {
         fn user_message(&self) -> String {
             match self {
                 Self::UnbundledBinary { model_is_apple: true } => {
-                    "Apple Speech dictation requires running TerminalX from a .app bundle (macOS blocks speech and microphone permissions for bare debug binaries). Launch the bundled .app or switch Dictation model to Whisper in Settings → Transcription.".into()
+                    "Apple Speech dictation requires running TerminalX from a .app bundle (macOS blocks speech and microphone permissions for bare debug binaries). Launch the bundled .app or switch Dictation model to Whisper in Settings → Voice.".into()
                 }
                 Self::UnbundledBinary { model_is_apple: false } => {
                     "Microphone dictation requires running TerminalX from a .app bundle (macOS blocks microphone permission requests for bare debug binaries). Launch the bundled .app and try again.".into()
@@ -1147,7 +1147,7 @@ mod mac {
             // full O_NOFOLLOW + pinned SHA-256 verification runs on the worker thread (S-34).
             match std::fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_file() && meta.len() == spec.size_bytes => {}
-                Ok(_) => return Err("The speech model file is invalid. Re-download it under Settings → Transcription.".into()),
+                Ok(_) => return Err("The speech model file is invalid. Re-download it under Settings → Voice.".into()),
                 Err(err) => return Err(format!("The speech model could not be read: {err}")),
             }
             // Open first: what is said while the model loads is kept in the
@@ -1465,7 +1465,7 @@ mod mac {
                         .ok_or("Speech recognition does not support this language.")?
                 } else { SFSpeechRecognizer::new() };
                 if !recognizer.supportsOnDeviceRecognition() {
-                    return Err("On-device speech recognition is unavailable for this language. Choose a downloaded model in Settings → Transcription.".into());
+                    return Err("On-device speech recognition is unavailable for this language. Choose a downloaded model in Settings → Voice.".into());
                 }
                 if !recognizer.isAvailable() {
                     return Err("Speech recognition is not available for your language right now.".into());
@@ -1847,7 +1847,7 @@ mod mac {
             // The frontend titles the row and puts the reader's own shortcut in place of this phrase.
             assert_eq!(
                 MIC_DENIED,
-                "Dictation needs it. Turn TerminalX on in System Settings › Privacy & Security › Microphone, then press the dictation shortcut again."
+                "Dictation needs it. Turn TerminalX on in System Settings → Privacy & Security → Microphone, then press the dictation shortcut again."
             );
             assert!(MIC_DENIED.contains("the dictation shortcut"));
 

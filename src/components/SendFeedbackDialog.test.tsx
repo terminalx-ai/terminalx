@@ -42,7 +42,7 @@ describe("SendFeedbackDialog (PRO-142)", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText(/Attach images · up to 5 \(5\/5\)/)).toBeTruthy();
+      expect(screen.getByText("5 of 5")).toBeTruthy();
     });
     expect(screen.getByRole("alert").textContent).toContain("up to 5 images");
 

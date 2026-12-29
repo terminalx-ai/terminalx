@@ -34,6 +34,7 @@ import { Button } from "@mobile/ui/primitives";
 import { Spinner } from "@mobile/ui/Spinner";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { useTheme } from "@mobile/ui/theme";
+import { switchColors } from "@mobile/ui/switch-colors";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
@@ -63,7 +64,7 @@ function stageRank(state: TransferJobState): number {
 }
 
 /**
- * PRO-637 Transfer Workspace Sheet (Superdesign 37.03 Parts A, B, C).
+ * PRO-637 Transfer workspace Sheet (Superdesign 37.03 Parts A, B, C).
  *
  * Strictly Driver-gated (`canMutate = supported && canDrive`).
  * - Part A: Choose source session + destination paired/SSH machine, toggle
@@ -136,10 +137,10 @@ export function TransferWorkspaceSheet({
   const isFailedOrCancelled =
     displayedTransfer?.state === "failed" || displayedTransfer?.state === "cancelled";
 
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.selected;
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
+  const accentSoft = palette.selected;
+  const infoSoft = "transparent";
   const infoBorder = paletteTint(palette.info, "57") ?? palette.border;
-  const successSoft = paletteTint(palette.success, "24") ?? palette.raised;
+  const successSoft = "transparent";
   const successBorder = paletteTint(palette.success, "57") ?? palette.border;
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
   const dangerBorder = paletteTint(palette.danger, "5c") ?? palette.border;
@@ -195,9 +196,9 @@ export function TransferWorkspaceSheet({
                 ? "Transferring workspace…"
                 : isCompletedTransfer
                   ? "Transfer complete"
-                  : "Transfer Workspace"}
+                  : "Transfer workspace"}
             </Text>
-            <Pressable
+            <Pressable hitSlop={6}
               testID="transfer-sheet-close"
               accessibilityRole="button"
               accessibilityLabel="Close transfer picker"
@@ -255,7 +256,7 @@ export function TransferWorkspaceSheet({
                   </View>
                   <View
                     testID="transfer-percent-badge"
-                    style={[styles.percentPill, { backgroundColor: infoSoft }]}
+                    style={[styles.percentPill]}
                   >
                     <Text style={[styles.percentText, { color: palette.info }]}>
                       {`${Math.round(displayedTransfer.percent)}%`}
@@ -521,7 +522,7 @@ export function TransferWorkspaceSheet({
 
                 {sessions.length > 1 ? (
                   <View style={styles.group}>
-                    <Text style={[styles.groupLabel, { color: palette.muted }]}>SOURCE SESSION</Text>
+                    <Text style={[styles.groupLabel, { color: palette.muted }]}>Source session</Text>
                     <ScrollView
                       horizontal
                       showsHorizontalScrollIndicator={false}
@@ -530,7 +531,7 @@ export function TransferWorkspaceSheet({
                       {sessions.map((session) => {
                         const on = session.id === selectedSessionId;
                         return (
-                          <Pressable
+                          <Pressable hitSlop={5}
                             key={session.id}
                             testID={`transfer-source-${session.id}`}
                             accessibilityRole="button"
@@ -580,7 +581,7 @@ export function TransferWorkspaceSheet({
 
                 {/* Target Destination Picker */}
                 <View style={styles.group}>
-                  <Text style={[styles.groupLabel, { color: palette.muted }]}>CHOOSE DESTINATION</Text>
+                  <Text style={[styles.groupLabel, { color: palette.muted }]}>Choose destination</Text>
                   {transfer.loading && transfer.targets.length === 0 ? (
                     <View style={[styles.noticeCard, { backgroundColor: palette.raised, borderColor: palette.border }]}>
                       <Spinner size={15} color={palette.accent} />
@@ -673,7 +674,7 @@ export function TransferWorkspaceSheet({
                       accessibilityLabel="Include uncommitted git changes"
                       value={includeUncommitted}
                       onValueChange={setIncludeUncommitted}
-                      trackColor={{ false: palette.selected, true: palette.success }}
+                      {...switchColors(palette, includeUncommitted)}
                     />
                   </View>
 
@@ -692,7 +693,7 @@ export function TransferWorkspaceSheet({
                       accessibilityLabel="Handoff conversation history and tabs"
                       value={includeConversation}
                       onValueChange={setIncludeConversation}
-                      trackColor={{ false: palette.selected, true: palette.success }}
+                      {...switchColors(palette, includeConversation)}
                     />
                   </View>
 
@@ -711,7 +712,7 @@ export function TransferWorkspaceSheet({
                       accessibilityLabel="Create new worktree on destination"
                       value={createWorktree}
                       onValueChange={setCreateWorktree}
-                      trackColor={{ false: palette.selected, true: palette.success }}
+                      {...switchColors(palette, createWorktree)}
                     />
                   </View>
                 </View>
@@ -760,8 +761,8 @@ const styles = StyleSheet.create({
   },
   sheet: {
     maxHeight: "90%",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderLeftWidth: StyleSheet.hairlineWidth,
     borderRightWidth: StyleSheet.hairlineWidth,
@@ -782,8 +783,8 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   headerTitle: {
-    fontSize: 18,
-    fontWeight: "700",
+    fontSize: 17,
+    fontWeight: "600",
     letterSpacing: -0.3,
     flex: 1,
   },
@@ -833,16 +834,15 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   sourceMeta: {
-    fontSize: 11.5,
+    fontSize: 12,
     marginTop: 2,
   },
   group: {
     gap: 6,
   },
   groupLabel: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
-    letterSpacing: 0.7,
     paddingHorizontal: 2,
   },
   sessionChips: {
@@ -863,7 +863,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   directNotice: {
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
     flexDirection: "row",
@@ -874,7 +874,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   directNoticeTitle: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   directNoticeBody: {
@@ -883,7 +883,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   targetList: {
-    borderRadius: 15,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -899,7 +899,7 @@ const styles = StyleSheet.create({
     opacity: 0.45,
   },
   targetName: {
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: "600",
   },
   targetDetail: {
@@ -933,7 +933,7 @@ const styles = StyleSheet.create({
   },
   optionLabel: {
     flex: 1,
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: "500",
   },
   noticeCard: {
@@ -960,17 +960,13 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   progressMeta: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontVariant: ["tabular-nums"],
   },
-  percentPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 9,
-  },
+  percentPill: {  },
   percentText: {
     fontSize: 13,
-    fontWeight: "700",
+    fontWeight: "600",
     fontFamily: MONO,
     fontVariant: ["tabular-nums"],
   },
@@ -1029,7 +1025,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   stageMeta: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontFamily: MONO,
     fontVariant: ["tabular-nums"],
   },
@@ -1043,7 +1039,7 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   cancelBtnText: {
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: "600",
   },
   completeCard: {
@@ -1060,13 +1056,13 @@ const styles = StyleSheet.create({
   completeIcon: {
     width: 36,
     height: 36,
-    borderRadius: 11,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
   },
   completeTitle: {
     fontSize: 16,
-    fontWeight: "700",
+    fontWeight: "600",
   },
   completeBody: {
     fontSize: 13,

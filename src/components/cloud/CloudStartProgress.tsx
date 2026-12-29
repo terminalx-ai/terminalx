@@ -15,15 +15,15 @@ export function CloudStartProgress({ name, phase, steps, totalDuration, hasPromp
 }) {
   const canceling = cancelBusy || phase === "canceling";
   return (
-    <section data-testid="cloud-start-progress" className="w-full max-w-xl rounded-lg border border-hairline bg-card p-4 text-sm">
+    <section data-testid="cloud-start-progress" className="w-full max-w-xl text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="min-w-0 font-medium wrap-anywhere">
           {phase === "canceled"
-            ? "Workspace start canceled"
+            ? "VM start canceled"
             : canceling
-              ? "Canceling workspace start…"
+              ? "Canceling VM start…"
               : phase === "resuming"
-                ? `Resuming ${name}`
+                ? `Waking ${name}`
                 : `Starting ${name}`}
         </h2>
         <div className="flex shrink-0 items-center gap-2">
@@ -44,7 +44,7 @@ export function CloudStartProgress({ name, phase, steps, totalDuration, hasPromp
           The compute was released.{hasPrompt && " The first message was not sent."}
         </p>
       ) : canceling ? (
-        <p role="status" className="mt-2 text-xs text-muted-foreground">Waiting for the workspace to finish canceling.</p>
+        <p role="status" className="mt-2 text-xs text-muted-foreground">Waiting for the VM to finish canceling.</p>
       ) : (
         <>
           {hasPrompt && <p className="mt-2 text-xs text-muted-foreground">Your first message sends once the agent is ready.</p>}
@@ -64,7 +64,7 @@ export function CloudStartProgress({ name, phase, steps, totalDuration, hasPromp
               );
             })}
           </ol>
-          <p className="mt-3 text-xs text-muted-foreground">Commands run in this cloud workspace.</p>
+          <p className="mt-3 text-xs text-muted-foreground">Commands run in this cloud VM.</p>
         </>
       )}
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}

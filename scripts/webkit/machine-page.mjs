@@ -246,7 +246,7 @@ const viewport = { width: 1440, height: 900 };
 const shot = (page, id) => page.screenshot({ path: join(shots, `${id}-design-dark.png`) });
 
 async function openPage(page, name) {
-  const { settings: main } = await openSettingsSection(page, "Application", { subTab: "Machines & SSH" });
+  const { settings: main } = await openSettingsSection(page, "Updates and devices", { subTab: "Machines and SSH" });
   await main.getByTestId("machines-settings").waitFor();
   const card = main.locator('[data-testid="paired-machine"]', { hasText: name });
   await card.hover();
@@ -380,7 +380,7 @@ await page.waitForTimeout(300);
 m = await measure(page, '[data-testid="add-machine-project"]');
 const labels = await dialog.getByTestId("machine-folder-label").allTextContents();
 failed += report("Add a project, folder on dev-server", {
-  "it names the machine and the server": m.text.includes("Add a project on dev-server") && m.text.includes("Pick a folder that is already on the server, or clone a repository there"),
+  "it names the machine and the server": m.text.includes("Add a project on dev-server") && m.text.includes("New sessions make their worktrees next to it, on the server."),
   "it lists /home/paresh/code": (await dialog.getByTestId("machine-folder-path").textContent()).includes("/home/paresh/code"),
   "the labels read as 21.11": JSON.stringify(labels) === JSON.stringify(["Git · main", "Already a project", "Already a project", "Git · main", "Not a Git repository", "Not a Git repository"]),
   "projects cannot be chosen": (await folderRow("tx-review-lab").getAttribute("aria-disabled")) === "true",
@@ -450,7 +450,7 @@ await confirm.waitFor({ state: "detached" });
 const phones = main.getByTestId("machine-phone-access");
 await phones.scrollIntoViewIfNeeded();
 await shot(page, "phone-section");
-await phones.getByRole("button", { name: "Pair Phone (QR)" }).click();
+await phones.getByRole("button", { name: "Pair a phone with dev-server" }).click();
 const pairing = page.getByTestId("ssh-pair-phone-modal");
 await pairing.getByRole("img", { name: "Phone pairing QR code for dev-server" }).waitFor();
 await shot(page, "phone-qr");
@@ -465,7 +465,7 @@ await page.evaluate(() => window.__PW_PHONE__.answer(true));
 await pairing.getByTestId("ssh-phone-pair-approved").waitFor();
 await shot(page, "phone-paired");
 failed += report("Pairing a phone", {
-  "it shows the phone's fingerprint": m.text.includes("7F3A·91C2·4E08·B6D1"),
+  "it shows the phone's fingerprint": m.text.includes("7F3A·91C2") && m.text.includes("4E08·B6D1"),
   "the page has no Allow of its own": allows === 0,
   "no text is under 12 px": m.small.length === 0 && qrSmall.length === 0,
 }, [...m.small, ...qrSmall]);

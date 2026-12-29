@@ -169,9 +169,9 @@ export interface CloudMergedTarget {
 
 function cloudUnavailable(client: WorkspaceRpcClient | null): string | null {
   // A stopped workspace is never woken to tidy it.
-  if (!client) return "Runs while the workspace is connected.";
-  if (!client.hasCapability("workspace/2")) return "Its runtime is older than this setting. Restart the workspace to update it.";
-  if (!managesOf(client)) return "Needs manager access to the workspace.";
+  if (!client) return "Runs while the VM is connected.";
+  if (!client.hasCapability("workspace/2")) return "Its runtime is older than this setting. Restart the VM to update it.";
+  if (!managesOf(client)) return "Needs manager access to the VM.";
   return null;
 }
 
@@ -204,7 +204,7 @@ function hostOf(hostId: string): MergedHost {
   if (hostId === LOCAL_HOST) return localHost;
   const client = connectedCloudClient(hostId);
   const unavailable = cloudUnavailable(client);
-  if (!client || unavailable) throw new Error(unavailable ?? "The workspace is not connected.");
+  if (!client || unavailable) throw new Error(unavailable ?? "The VM is not connected.");
   return cloudHost(hostId, client);
 }
 

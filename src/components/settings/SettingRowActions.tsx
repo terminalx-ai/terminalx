@@ -22,6 +22,12 @@ export function userKeyDefault(key: string): unknown {
   return key.startsWith("preferences.") ? preferenceDefault(key.slice("preferences.".length)) : undefined;
 }
 
+/** Puts each of a row's keys back to its default; a refusal is said in a toast. */
+export function resetSettingRow(keys: readonly string[], title: string): Promise<void> {
+  return keys.reduce((chain, key) => chain.then(() => resetUserSetting(key)), Promise.resolve())
+    .catch((error: unknown) => { showError(`Couldn’t reset ${title}`, error); });
+}
+
 /**
  * A setting row's one “…” menu, beside its title (PRO-127, PRO-140, PRO-374;
  * design 09.04 and 09.23). Every row has Copy setting link, with the row's id
@@ -56,9 +62,7 @@ export function SettingRowActions({ id, title, label = title, userKeys, reset: o
   const fallback = ownReset ? ownReset.value : userKeys?.length === 1 ? settingValueLabel(userKeyDefault(userKeys[0]), userKeys[0]) : undefined;
   const reset = () => {
     setBusy(true);
-    void set.reduce((chain, key) => chain.then(() => resetUserSetting(key)), Promise.resolve())
-      .catch((error: unknown) => showError(`Couldn’t reset ${title}`, error))
-      .finally(() => setBusy(false));
+    void resetSettingRow(set, title).finally(() => setBusy(false));
   };
   return (
     <DropdownMenu {...menu.root}>

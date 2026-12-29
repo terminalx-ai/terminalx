@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Activity, BookOpen, Check, ChartLine, CircleDot, Bug, CreditCard, Database, DatabaseZap, Download, Drama, EllipsisVertical, Flame, Github, Hash, Info, NotebookText, PenTool, Plus, RefreshCw, Search, SearchX, Server, Triangle, Users, X, type LucideIcon } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -8,32 +8,35 @@ import { organizationName } from "@/lib/organizationName";
 import { errorMessage } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { cn } from "@/lib/cn";
-import { AUTH_LABELS, RECOMMENDED, agentsLabel, checkedOnOpen, isUrlTarget, matchesServer, mcp, mcpSettingsOffered, recommendedAdded, sharingOrganizations, type McpImportScan, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
+import { AUTH_LABELS, RECOMMENDED, agentsLabel, checkedOnOpen, isUrlTarget, matchesServer, mcp, mcpSettingsOffered, onMcpListing, recommendedAdded, sharingOrganizations, type McpImportScan, type McpListing, type McpServerRow, type McpStatus, type RecommendedServer } from "@/lib/mcpServers";
+import { Notice } from "@/components/ui/page";
 import { RegisteredSetting } from "./settingsRegistry";
 import { ExternalMcpSettings } from "./ExternalMcpSettings";
 import { McpGatewaySettings } from "./McpGatewaySettings";
 import { McpServerDialog, type McpDialogRequest } from "./McpServerDialog";
 
 import { thisComputer } from "@/lib/platform";
-/** Faint uppercase column labels, as in Settings › Environment. */
-const kicker = "text-2xs font-medium uppercase tracking-[.08em] text-faint";
+/** Faint uppercase column labels, as in Settings → Secrets and variables. */
+const kicker = "text-xs font-medium text-faint";
 const ICONS: Record<string, LucideIcon> = { Activity, BookOpen, Bug, ChartLine, CircleDot, CreditCard, Database, DatabaseZap, Drama, Flame, Github, Hash, NotebookText, PenTool, Triangle };
 
 type Tab = "installed" | "recommended";
 
-/** Settings › MCP (PRO-239, designs 10.09–10.18 + opt-in Executor MCP Gateway). */
+/** Settings → MCP servers (PRO-239, designs 10.09–10.18 + opt-in Executor MCP Gateway). */
 export function McpSettings() {
   const { status: account } = useAccount();
   const showManagedServers = mcpSettingsOffered(account);
   return (
     <div className="flex flex-col gap-6">
-      <ExternalMcpSettings />
-      <McpGatewaySettings />
-      {showManagedServers && (
-        <RegisteredSetting setting="mcp.servers">
-          <McpPage />
-        </RegisteredSetting>
-      )}
+      <RegisteredSetting setting="mcp.servers">{showManagedServers
+        ? <div><McpPage /></div>
+        : <div><Notice title="Servers are kept in each agent’s own settings">
+            Claude Code and Codex use the servers you gave them. An organization with shared MCP servers can add and share them here.
+          </Notice></div>}</RegisteredSetting>
+      <div className="flex flex-col gap-3">
+        <McpGatewaySettings />
+        <ExternalMcpSettings />
+      </div>
     </div>
   );
 }
@@ -68,6 +71,17 @@ export function McpPage() {
     return () => { live = false; };
   }, [install]);
 
+  // A server added or removed elsewhere on the page this list is part of. What is done here says itself what to check.
+  const own = useRef(false);
+  own.current = busy || dialog !== null;
+  const shown = useRef(listing);
+  shown.current = listing;
+  useEffect(() => onMcpListing((next) => {
+    if (own.current || !shown.current) return;
+    const had = new Set(shown.current.servers.map((server) => server.key));
+    install(next, next.servers.filter((server) => !had.has(server.key)).map((server) => server.key));
+  }), [install]);
+
   const run = async (work: () => Promise<McpListing | void>, failure: string, recheck?: string[]) => {
     setBusy(true); setError(null); setNotice(null);
     try {
@@ -93,10 +107,10 @@ export function McpPage() {
       <TabButton active={tab === "installed"} onClick={() => setTab("installed")}>Installed · {servers.length}</TabButton>
       <TabButton active={tab === "recommended"} onClick={() => setTab("recommended")}>Recommended</TabButton>
     </div>
-    {error && dialog === null && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {error && dialog === null && <p role="alert" className="text-xs text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
-    {listing?.problems.map((problem) => <p key={problem} role="alert" className="text-sm text-destructive">{problem}</p>)}
-    {listing === null ? (error ? null : <p className="text-sm text-muted-foreground">Loading MCP servers…</p>)
+    {listing?.problems.map((problem) => <p key={problem} role="alert" className="text-xs text-destructive">{problem}</p>)}
+    {listing === null ? (error ? null : <p className="tx-late text-xs text-muted-foreground">Loading MCP servers…</p>)
       : tab === "installed"
         ? <Installed servers={servers} statuses={statuses} busy={busy} manages={manages} orgName={orgName}
             onAdd={(recommended) => setDialog({ kind: "add", recommended })} onImport={() => setTab("recommended")} onCheck={check} onSignIn={signIn}
@@ -124,7 +138,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
 }
 
 function SearchField({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) {
-  return <label className="flex h-8 min-w-0 shrink-0 grow items-center gap-2 rounded-md border border-hairline bg-veil-raised px-2.5 text-xs focus-within:ring-2 focus-within:ring-ring/40">
+  return <label className="flex h-8 min-w-0 shrink-0 grow items-center gap-2 tx-field rounded-[10px] px-3 text-xs">
     <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
     <input type="search" aria-label={placeholder} placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:hidden" />
     {value && <button type="button" aria-label="Clear" onClick={() => onChange("")} className="text-faint hover:text-foreground"><X aria-hidden className="size-3.5" /></button>}
@@ -232,7 +246,7 @@ function ServerRow({ row, status, busy, canRemove, orgName, onCheck, onSignIn, o
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate font-medium">{row.name}</span>
-            {shared && <span className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1 text-2xs text-accent" title={`Shared by ${orgName(row.sharedBy!)}`}><Users aria-hidden className="size-2.5" />Shared</span>}
+            {shared && <span className="inline-flex shrink-0 items-center gap-1 rounded border border-accent/30 bg-accent/10 px-1 text-xs text-accent" title={`Shared by ${orgName(row.sharedBy!)}`}><Users aria-hidden className="size-2.5" />Shared</span>}
           </div>
           <p className="truncate font-mono text-xs text-muted-foreground" title={row.target}>{row.target}</p>
         </div>

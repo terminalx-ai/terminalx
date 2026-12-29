@@ -73,9 +73,9 @@ describe("McpGatewayApprovalModal", () => {
       "payments-api / feat/webhook-retries",
     );
     expect(screen.getByTestId("mcp-approval-return-notice").textContent).toContain(
-      "Return disabled to prevent accidental approval",
+      "Return does nothing here",
     );
-    expect(screen.getByText(/Gateway · 127\.0\.0\.1:48210/)).toBeTruthy();
+    expect(screen.getByText(/gateway at 127\.0\.0\.1:48210/)).toBeTruthy();
   });
 
   it("renders stdio transport details cleanly when a local command server is proposed", () => {
@@ -88,11 +88,11 @@ describe("McpGatewayApprovalModal", () => {
     render(<McpGatewayApprovalModal open proposal={proposal} />);
 
     expect(screen.getByTestId("mcp-approval-transport").textContent).toContain("stdio");
-    expect(screen.getByText("Target Command")).toBeTruthy();
+    expect(screen.getByText("Command it runs")).toBeTruthy();
     expect(screen.getByTestId("mcp-approval-target").textContent).toBe(
       "npx -y @example/mcp-postgres --readonly",
     );
-    expect(screen.getByTestId("mcp-approval-scopes").textContent).toContain("no OAuth PKCE scopes");
+    expect(screen.getByTestId("mcp-approval-scopes").textContent).toContain("asks for no permissions of its own");
   });
 
   it("keeps Approve & Add Server disabled during the 400 ms arming window and enables cleanly after 400 ms", async () => {

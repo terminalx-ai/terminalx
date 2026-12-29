@@ -3,21 +3,21 @@ import { cn } from "@/lib/cn";
 
 /** Shared automation form input styles across AutomationEditor, AutomationSourceFields, and PrecheckSection. */
 export const AUTOMATION_INPUT =
-  "h-9 w-full min-w-0 rounded-xl border border-hairline bg-well px-3 text-sm text-foreground placeholder:text-placeholder outline-none ring-offset-background transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20 aria-[invalid=true]:border-destructive/60 aria-[invalid=true]:focus:border-destructive aria-[invalid=true]:focus:ring-destructive/20";
+  "tx-field h-9 w-full min-w-0 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60";
 
 export const AUTOMATION_TEXTAREA =
-  "w-full min-w-0 resize-y rounded-xl border border-hairline bg-well px-3.5 py-2.5 text-sm leading-relaxed text-foreground placeholder:text-placeholder outline-none transition-colors hover:border-hairline-strong focus:border-ring/50 focus:ring-2 focus:ring-ring/20 aria-[invalid=true]:border-destructive/60 aria-[invalid=true]:focus:border-destructive aria-[invalid=true]:focus:ring-destructive/20";
+  "tx-field w-full min-w-0 resize-y rounded-xl bg-transparent px-3.5 py-2.5 text-sm leading-relaxed text-foreground outline-none placeholder:text-faint aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60";
 
 export const AUTOMATION_LABEL = "flex min-w-0 flex-col gap-1.5 text-xs font-medium text-foreground";
 
 export const AUTOMATION_TOGGLE_ROW =
-  "col-span-2 flex items-center justify-between gap-3 rounded-xl border border-hairline bg-well/80 px-3.5 py-2.5 text-xs transition-colors hover:border-hairline-strong";
+  "col-span-2 flex items-center justify-between gap-4 py-1.5 text-xs";
 
 export const AUTOMATION_WARNING_NOTE =
-  "col-span-2 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground";
+  "tx-needs-you col-span-2 rounded-xl px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground";
 
 export const AUTOMATION_SECTION_TITLE =
-  "col-span-2 flex items-center justify-between gap-2 border-t border-hairline pt-3.5 text-2xs font-semibold uppercase tracking-wide text-muted-foreground";
+  "col-span-2 flex items-center justify-between gap-2 border-t border-hairline pt-3.5 text-xs font-semibold text-muted-foreground";
 
 /**
  * Numeric input that allows clearing or editing freely without snapping to the

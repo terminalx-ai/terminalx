@@ -27,7 +27,7 @@ it("says an invitation was kept for later and until when (12.20)", () => {
   state.current = { ...state.current, kept: { id: "inv-1", organizationName: "Orbit Labs", role: "member", expiresAt: Date.UTC(2026, 11, 3, 12) }, joined: null };
   render(<InviteNotices />);
   expect(screen.getByText("Orbit Labs invitation kept for later")).toBeTruthy();
-  expect(screen.getByText("It waits in Settings › Organizations until 3 Dec.")).toBeTruthy();
+  expect(screen.getByText("It waits in Settings → Organizations until 3 Dec.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(store.dismissKept).toHaveBeenCalled();
 });

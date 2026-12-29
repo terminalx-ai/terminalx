@@ -26,9 +26,9 @@ describe("what the start sheet offers (25.10)", () => {
     expect(agents.map((agent) => [agent.name, agent.blocked, agent.detail])).toEqual([
       ["Codex", null, null],
       ["Claude Code", null, START_WORDS.signedIn],
-      ["Gemini", "Not signed in in this workspace", "Not signed in in this workspace"],
+      ["Gemini", "Not signed in in this VM", "Not signed in in this VM"],
     ]);
-    // Bypass permissions is never offered, whoever lists it.
+    // Full access is never offered, whoever lists it.
     expect(agents[1]!.modes).toEqual(["plan", "manual", "auto", "acceptEdits"]);
   });
 
@@ -94,11 +94,11 @@ describe("what the start sheet offers (25.10)", () => {
 
   it("words each failure from the wording table, and asks again with the same request only when no answer came", () => {
     const refused = startFailure(new WorkspaceRpcError("forbidden", "session.create needs a workspace manager", "session.create", { role: "driver" }), true);
-    expect(refused).toEqual({ kind: "refused", text: "Only this workspace's creator or an organization owner or admin can do that." });
+    expect(refused).toEqual({ kind: "refused", text: "Only this VM's creator or an organization owner or admin can do that." });
     expect(startFailure(new WorkspaceRpcError("invalid_params", "x", "session.create", { reason: "mode-required" }), true).text).toBe("That did not work. Try again in a moment.");
     const silent = startFailure(new Error("RPC timed out: session.create"), true);
     expect(silent).toEqual({ kind: "no-answer", text: "No answer came back. Try again: nothing is started twice." });
-    expect(startFailure(new Error("RPC transport unavailable"), false)).toEqual({ kind: "offline", text: "Not connected to this workspace." });
+    expect(startFailure(new Error("RPC transport unavailable"), false)).toEqual({ kind: "offline", text: "Not connected to this VM." });
     expect([refused, silent].map(keepsRequest)).toEqual([false, true]);
   });
 

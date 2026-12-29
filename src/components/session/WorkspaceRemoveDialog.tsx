@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, FileText, FolderInput, GitMerge, GitPullRequest, RotateCcw, Trash2 } from "@/icons";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { TriangleAlert } from "@/icons";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/controls";
+import { Section, StateWord } from "@/components/ui/page";
 import { CONVERSATION_DELETION } from "@/lib/conversationRetention";
 import type { ArchiveFailure } from "@terminalx/portable/workspace";
 import { ArchiveTerminal } from "@/components/terminal/ArchiveTerminal";
@@ -152,17 +152,15 @@ export function WorkspaceRemoveDialog() {
       <Dialog open onOpenChange={(o) => !o && close()}>
         <DialogContent width="max-w-[30rem]">
           <DialogHeader>
-            <DialogTitle className="pr-6">{attachedJob.deleteConversations ? "Deleting conversations and workspace" : "Removing workspace"}</DialogTitle>
-            <DialogDescription>
+            <DialogTitle className="pe-8 text-base font-semibold">{attachedJob.deleteConversations ? "Deleting conversations and workspace" : "Removing workspace"}</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
               <span className="font-mono text-foreground">{request.name}</span> is being removed in the background. You can close this dialog and keep working.
             </DialogDescription>
           </DialogHeader>
-          <div className="mt-3 flex items-center gap-2 rounded-lg bg-well px-3 py-2 text-xs text-muted-foreground">
-            <ProcessingMark tone="current" decorative className="size-3.5" /> {archivePane ? "Running archive script…" : "Removing workspace…"}
-          </div>
+          <StateWord tone="working" live>{archivePane ? "Running archive script…" : "Removing workspace…"}</StateWord>
           {archivePane && <div className="mt-3"><ArchiveTerminal pane={archivePane} /></div>}
-          <DialogFooter className="mt-4">
-            <Button variant="outline" onClick={close}>Hide</Button>
+          <DialogFooter>
+            <Button variant="secondary" onClick={close}>Hide</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -243,20 +241,18 @@ export function WorkspaceRemoveDialog() {
       <Dialog open onOpenChange={(o) => !o && close()}>
         <DialogContent width="max-w-[30rem]">
           <DialogHeader>
-            <DialogTitle className="pr-6">{archiveFailureTitle(failure)}</DialogTitle>
-            <DialogDescription className="wrap-anywhere">{archiveFailureDetail(failure)}</DialogDescription>
+            <DialogTitle className="pe-8 text-base font-semibold">{archiveFailureTitle(failure)}</DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground wrap-anywhere">{archiveFailureDetail(failure)}</DialogDescription>
           </DialogHeader>
-          <Button variant="link" size="xs" className="-ml-2 mt-1 self-start text-muted-foreground" disabled={!removable} onClick={() => void remove(undefined, failure.token)}>
-            <RotateCcw /> Run archive script again
-          </Button>
           {error && <div role="alert" className="mt-3 whitespace-pre-line text-xs text-destructive">{error}</div>}
           {showLog && failure.pane && <div className="mt-3"><ArchiveTerminal pane={failure.pane} output={failure.log} /></div>}
           <DialogFooter className="mt-4">
-            <Button variant="ghost" size="sm" onClick={() => setShowLog(!showLog)}>
-              <FileText /> {showLog ? "Hide log" : "Open log"}
-            </Button>
-            <Button variant="outline" size="sm" onClick={close}>Keep workspace</Button>
-            <Button variant="destructive" size="sm" disabled={!removable} onClick={() => void remove(failure.token)}>
+            <span className="-ms-3.5 me-auto flex">
+              <Button variant="ghost" onClick={() => setShowLog(!showLog)}>{showLog ? "Hide log" : "Open log"}</Button>
+              <Button variant="ghost" disabled={!removable} onClick={() => void remove(undefined, failure.token)}>Run archive script again</Button>
+            </span>
+            <Button variant="secondary" onClick={close}>Keep workspace</Button>
+            <Button variant="danger" disabled={!removable} onClick={() => void remove(failure.token)}>
               Remove anyway
             </Button>
           </DialogFooter>
@@ -265,128 +261,83 @@ export function WorkspaceRemoveDialog() {
     );
   }
 
+  const sessions = disp?.sessions ?? 0;
+  // One line says whether it can go; under it what would be lost, and how it was merged. That it is clean is the line itself.
+  const base = landed?.base ?? "the default branch";
+  const facts = landed?.checked ? [
+    landed.merged ? `Merged: the branch ${MERGED_HOW[landed.merged]} ${base}${landed.notVerified ? ", as far as could be checked" : ""}.` : `Not merged into ${base}.`,
+  ] : [];
+  if (landed?.checked && !landed.clean && losses.length === 0) facts.unshift("Not clean.");
+
   return (
     <Dialog open onOpenChange={(o) => !o && close()}>
       <DialogContent width="max-w-[30rem]">
         <DialogHeader>
-          <DialogTitle className="pr-6">{settle ? "Remove workspace, keep conversations" : "Permanently delete conversations and workspace"}</DialogTitle>
-          <DialogDescription>
+          <DialogTitle className="pe-8 text-base font-semibold">{settle ? "Remove this workspace?" : "Delete this workspace and its conversations?"}</DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">
             <span className="font-mono text-foreground">{request.name}</span>
-            {disp?.branch && (
-              <>
-                {" "}
-                on <span className="font-mono text-foreground">{disp.branch}</span>
-              </>
-            )}
-            .{" "}
-            The directory is deleted; it is not moved to the Trash. Choose separately what happens to its conversations.
+            {disp?.branch && <> on <span className="font-mono text-foreground">{disp.branch}</span></>}. Its folder is deleted, not moved to the Trash.
           </DialogDescription>
         </DialogHeader>
 
-        <fieldset className="mt-3 space-y-2 text-xs" disabled={!!busy}>
-          <legend className="mb-2 font-medium">Conversations</legend>
-          <label className="flex items-center gap-2">
-            <input type="radio" name="conversation-retention" checked={settle} onChange={() => setDeleteConversations(false)} />
-            Remove workspace, keep conversations
-          </label>
-          <label className="flex items-center gap-2">
-            <input type="radio" name="conversation-retention" checked={!settle} onChange={() => setDeleteConversations(true)} />
-            Permanently delete conversations too
-          </label>
-          <p className="wrap-anywhere text-muted-foreground">
-            {settle
-              ? keepUnavailable ?? `Conversations and their original workspace context stay readable. Agents stop and resume in the project folder (${request.projectPath}) when opened again. Keep the workspace instead if you do not want agents to run there. Claude Code and Codex need their provider-native files to resume; missing files cannot be reconstructed from accounting.`
-              : CONVERSATION_DELETION}
-          </p>
-        </fieldset>
-
-        <div className="mt-3 flex flex-col gap-1.5 rounded-lg bg-well px-3 py-2 text-xs">
-          {!known && (
-            <span className="flex items-center gap-2 text-muted-foreground">
-              <ProcessingMark tone="current" decorative className="size-3.5" /> Fetching the default branch and checking the workspace…
-            </span>
-          )}
-          {checkFailed && !pendingPr && <Row ok={false} text="The workspace could not be checked, so it cannot be removed from here. Close this and try again." />}
-          {checkFailed && pendingPr && (
-            <>
-              <Row ok={false} text={`A pull request created from this workspace was never verified: ${pendingPr}. It stays until the pull request is merged or closed.`} />
-              {host.reconcilePrCreation && (
-                <Button size="xs" variant="outline" className="self-start" disabled={!!busy} onClick={() => void verifyPendingPr()}>
-                  {busy === "verify" ? <ProcessingMark size="icon" tone="current" decorative /> : <GitPullRequest />} Verify pull request
-                </Button>
-              )}
-            </>
-          )}
-          {gone && <Row ok={false} text="The workspace folder is not on disk. It may have been removed by hand, or be on a volume that is not mounted." />}
-          {disp && (
-            <>
-              <SessionsRow count={disp.sessions} titles={disp.sessionTitles ?? []} kept={settle} />
-              {landed?.checked && (
-                <>
-                  <Row ok={landed.clean} text={landed.clean ? "Clean: nothing uncommitted, untracked or stashed." : "Not clean."} />
-                  <Row
-                    ok={!!landed.merged && !landed.notVerified}
-                    text={
-                      landed.merged
-                        ? `Merged: the branch ${MERGED_HOW[landed.merged]} ${landed.base ?? "the default branch"}${landed.notVerified ? ", as far as could be checked" : ""}.`
-                        : `Not merged into ${landed.base ?? "the default branch"}.`
-                    }
-                  />
-                </>
-              )}
-              {losses.length > 0 && (
-                <ul aria-label="What would be lost" className="ml-5 list-disc text-warning">
-                  {losses.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-              )}
-              {pr ? (
-                <div className="flex items-start gap-2">
-                  {pr.state === "MERGED" ? <GitMerge className="mt-0.5 size-3.5 shrink-0 text-merged" /> : <GitPullRequest className={`mt-0.5 size-3.5 shrink-0 ${pr.state === "OPEN" ? "text-warning" : "text-faint"}`} />}
-                  <span className="min-w-0">
-                    Pull request{" "}
-                    <button type="button" className="underline-offset-2 hover:underline" onClick={() => void openExternalWebUrl(pr.url)}>
-                      #{pr.number}
-                    </button>{" "}
-                    is {pr.state === "MERGED" ? "merged" : pr.state === "OPEN" ? (pr.isDraft ? "still an open draft" : "still open") : "closed without merging"}.
-                  </span>
-                </div>
-              ) : null}
-              <div className={`mt-1 ${safe ? "text-add" : "text-warning"}`}>
-                {safe ? "Clean and merged: safe to remove." : "Removing it now needs a second confirmation."}
-              </div>
-            </>
-          )}
-          {error && <div className="whitespace-pre-line text-destructive">{error}</div>}
+        <div className="text-xs text-muted-foreground" aria-live="polite">
+          {!known && <StateWord tone="working" live>Looking for work that is only here…</StateWord>}
+          {disp && <StateWord tone={safe ? "done" : "attention"} className="font-medium">{safe ? "Clean and merged: safe to remove." : "Removing it now needs a second confirmation."}</StateWord>}
+          <div className="flex flex-col gap-1 ps-3 not-empty:mt-1">
+            {checkFailed && !pendingPr && <Problem text="The workspace could not be checked, so it cannot be removed from here. Close this and try again." />}
+            {checkFailed && pendingPr && (
+              <>
+                <Problem text={`A pull request created from this workspace was never verified: ${pendingPr}. It stays until the pull request is merged or closed.`} />
+                {host.reconcilePrCreation && <Button size="xs" variant="secondary" className="self-start" busy={busy === "verify"} disabled={!!busy} onClick={() => void verifyPendingPr()}>Verify pull request</Button>}
+              </>
+            )}
+            {gone && <Problem text="The workspace folder is not on disk. It may have been removed by hand, or be on a volume that is not mounted." />}
+            {losses.length > 0 && (
+              <ul aria-label="What would be lost" className="list-disc ps-4 text-foreground">
+                {losses.map((line) => <li key={line}>{line}</li>)}
+              </ul>
+            )}
+            {facts.map((line) => <p key={line}>{line}</p>)}
+            {pr && (
+              <p>
+                Pull request{" "}
+                <button type="button" className="rounded text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45" onClick={() => void openExternalWebUrl(pr.url)}>#{pr.number}</button>{" "}
+                is {pr.state === "MERGED" ? "merged" : pr.state === "OPEN" ? (pr.isDraft ? "still an open draft" : "still open") : "closed without merging"}.
+              </p>
+            )}
+            {error && <p role="alert" className="whitespace-pre-line text-destructive">{error}</p>}
+          </div>
         </div>
 
+        <fieldset className="mt-5 text-xs" disabled={!!busy}>
+          <legend className="mb-2 text-sm font-medium">Its conversations</legend>
+          <Choice checked={settle} onChange={() => setDeleteConversations(false)} name="Remove workspace, keep conversations" title="Keep them"
+            note={keepUnavailable ?? "You can read them any time. Opened again, an agent goes on in the project folder."} />
+          <Choice checked={!settle} onChange={() => setDeleteConversations(true)} name="Permanently delete conversations too" title="Delete them too" note={settle ? "For good. Nothing is kept." : CONVERSATION_DELETION} />
+        </fieldset>
+        {disp && <SessionsRow count={sessions} titles={disp.sessionTitles ?? []} kept={settle} />}
+        {settle && !keepUnavailable && sessions > 0 && (
+          <Section fold title="More about keeping them" className="mt-1">
+            <p className="text-xs text-muted-foreground wrap-anywhere">
+              Conversations and their original workspace context stay readable. Agents stop, and resume in the project folder ({request.projectPath}) when opened again. Keep the workspace if you do not want agents to run there. Claude Code and Codex need their own saved files to resume; a missing one cannot be made again.
+            </p>
+          </Section>
+        )}
+
         {disp?.exists && !disp.isMain && disp.branch && (
-          <label className="mt-3 flex items-center justify-between text-xs">
-            <span>
-              Also delete the branch <span className="font-mono">{disp.branch}</span>
-            </span>
+          <label className="mt-4 flex items-center justify-between gap-4 border-t border-hairline pt-4 text-xs">
+            <span className="min-w-0">Also delete the branch <span className="font-mono break-all">{disp.branch}</span></span>
             <Switch checked={deleteBranch} onCheckedChange={(next) => { userToggledDeleteBranch.current = true; setDeleteBranch(next); }} />
           </label>
         )}
-
         {request.archiveNotice && <p className="mt-3 text-xs text-warning">{request.archiveNotice}</p>}
-        <DialogFooter className="mt-4">
-          <Button variant="ghost" onClick={close}>
-            {settle ? "Keep as is" : "Cancel"}
-          </Button>
-          {settle && keepUnavailable && host.bulkCleanupAvailable && (
-            <Button variant="outline" disabled={!!busy} onClick={() => { close(); openWorktreeCleanup(); }}>
-              Clean up worktrees…
-            </Button>
-          )}
-          {settle && request.sessionId && (
-            <Button variant="outline" onClick={() => void relocate()} disabled={!!busy}>
-              {busy === "relocate" ? <ProcessingMark size="icon" tone="current" decorative /> : <FolderInput />} Move session to project
-            </Button>
-          )}
-          <Button variant={risky || !settle ? "destructive" : "default"} onClick={() => void remove()} disabled={!removable}>
-            <Trash2 /> {risky ? `${verb} anyway…` : settle ? "Remove workspace" : "Delete conversations and workspace"}
+
+        <DialogFooter>
+          {settle && request.sessionId && <Button variant="ghost" className="-ms-3.5 me-auto" busy={busy === "relocate"} onClick={() => void relocate()} disabled={!!busy}>Move session to project</Button>}
+          {settle && keepUnavailable && host.bulkCleanupAvailable && <Button variant="secondary" disabled={!!busy} onClick={() => { close(); openWorktreeCleanup(); }}>Clean up worktrees…</Button>}
+          <Button variant="ghost" onClick={close}>{settle ? "Keep as is" : "Cancel"}</Button>
+          <Button variant={risky || !settle ? "danger" : "default"} onClick={() => void remove()} disabled={!removable}>
+            {risky ? `${verb} anyway…` : settle ? "Remove workspace" : "Delete conversations and workspace"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -394,39 +345,35 @@ export function WorkspaceRemoveDialog() {
   );
 }
 
-/** The sessions in the workspace, by name, and what happens to them. Not a warning: it is what was asked for. */
+function Choice({ checked, onChange, name, title, note }: { checked: boolean; onChange: () => void; name: string; title: string; note: string }) {
+  return (
+    <label className="flex cursor-pointer items-start gap-2.5 py-1.5">
+      <input type="radio" name="conversation-retention" aria-label={name} checked={checked} onChange={onChange} className="mt-0.5 size-3.5 shrink-0 accent-accent" />
+      <span className="min-w-0"><span className="block text-foreground">{title}</span><span className="block text-muted-foreground wrap-anywhere">{note}</span></span>
+    </label>
+  );
+}
+
+/** The sessions in the workspace, by name, and what happens to them. */
 function SessionsRow({ count, titles, kept }: { count: number; titles: string[]; kept: boolean }) {
   const many = count !== 1;
-  const text =
-    count === 0
-      ? "No sessions run here."
-      : kept
-        ? `${count} session${many ? "s are" : " is"} kept and move${many ? "" : "s"} to the project${titles.length ? ":" : "."}`
-        : `${count} session${many ? "s" : ""} and ${many ? "their" : "its"} transcripts will be deleted${titles.length ? ":" : "."}`;
+  const text = count === 0
+    ? "No sessions run here."
+    : kept
+      ? `${count} session${many ? "s are" : " is"} kept and move${many ? "" : "s"} to the project${titles.length ? ":" : "."}`
+      : `${count} session${many ? "s" : ""} and ${many ? "their" : "its"} transcripts will be deleted${titles.length ? ":" : "."}`;
   return (
-    <div className="flex items-start gap-2">
-      <Trash2 className={`mt-0.5 size-3.5 shrink-0 ${count === 0 || kept ? "text-faint" : "text-muted-foreground"}`} />
-      <div className="min-w-0">
-        <div>{text}</div>
-        {titles.length > 0 && (
-          <ul aria-label="Sessions in this workspace" className="mt-0.5 max-h-24 overflow-y-auto scrollbar-thin text-muted-foreground">
-            {titles.map((title, i) => (
-              <li key={`${i}-${title}`} className="truncate">
-                {title}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+    <div className="mt-1 ps-6 text-xs text-muted-foreground">
+      <p>{text}</p>
+      {titles.length > 0 && (
+        <ul aria-label="Sessions in this workspace" className="max-h-24 overflow-y-auto text-foreground scrollbar-thin">
+          {titles.map((title, i) => <li key={`${i}-${title}`} className="truncate">{title}</li>)}
+        </ul>
+      )}
     </div>
   );
 }
 
-function Row({ ok, text }: { ok: boolean; text: string }) {
-  return (
-    <div className="flex items-start gap-2">
-      {ok ? <Check className="mt-0.5 size-3.5 shrink-0 text-add" /> : <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />}
-      <span>{text}</span>
-    </div>
-  );
+function Problem({ text }: { text: string }) {
+  return <p className="-ms-3 flex items-start gap-2 text-foreground"><TriangleAlert aria-hidden className="mt-px size-3.5 shrink-0 text-warning" /><span className="min-w-0 wrap-anywhere">{text}</span></p>;
 }

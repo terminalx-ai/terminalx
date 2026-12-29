@@ -30,11 +30,11 @@ function Timings({ label, timings }: { label: string; timings: DiagnosticsOperat
       <div className="text-xs font-medium">
         {label} · {timings?.samples ?? 0} {timings?.samples === 1 ? "sample" : "samples"}
       </div>
-      <div className="mt-1 text-2xs text-muted-foreground">
+      <div className="mt-1 text-xs text-muted-foreground">
         Total p50 {formatDuration(timings?.totalMs.p50)} · p95 {formatDuration(timings?.totalMs.p95)}
       </div>
       {stages.length > 0 && (
-        <dl className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 text-2xs">
+        <dl className="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 text-xs">
           {stages.map(([stage, timing]) => (
             <div key={stage} className="contents">
               <dt className="truncate text-faint">{stage}</dt>
@@ -158,40 +158,40 @@ export function OrganizationDiagnostics({
           </Button>
         </div>
       </div>
-      <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
+      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
         Recent cloud operations, stage timings and connection health for this organization. The server sends identifiers, states and error codes only — no
-        workspace or repository names, credentials, tokens or logs.
+        VM or repository names, credentials, tokens or logs.
       </p>
 
       {memberOnly ? (
-        <p role="status" className="mt-2 text-2xs text-muted-foreground">
+        <p role="status" className="mt-2 text-xs text-muted-foreground">
           {diagnosticsErrorMessage(error)}
         </p>
       ) : (
         error != null && (
-          <p role="alert" className="mt-2 text-2xs text-destructive">
+          <p role="alert" className="mt-2 text-xs text-destructive">
             {diagnosticsErrorMessage(error)}
           </p>
         )
       )}
       {loading && !diagnostics && (
-        <p role="status" className="mt-2 flex items-center gap-1.5 text-2xs text-muted-foreground">
+        <p role="status" className="tx-late mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3" /> Loading diagnostics…
         </p>
       )}
 
       {diagnostics && (
         <>
-          <p className="mt-2 text-2xs text-faint">
+          <p className="mt-2 text-xs text-faint">
             {formatTime(diagnostics.window.from)} – {formatTime(diagnostics.window.to)}
             {diagnostics.window.truncated ? ` · showing the latest ${diagnostics.window.maxOperations ?? operations.length} operations` : ""}
             {diagnostics.retention?.operationHistoryDays ? ` · history kept ${diagnostics.retention.operationHistoryDays} days` : ""}
           </p>
           {diagnostics.privateWorkspacesNotShown ? (
-            <p role="note" className="mt-1 text-2xs text-muted-foreground" data-testid="diagnostics-private-note">
+            <p role="note" className="mt-1 text-xs text-muted-foreground" data-testid="diagnostics-private-note">
               {diagnostics.privateWorkspacesNotShown === 1
-                ? "1 private workspace is not shown. A private workspace is visible to its creator only."
-                : `${diagnostics.privateWorkspacesNotShown} private workspaces are not shown. A private workspace is visible to its creator only.`}
+                ? "1 private VM is not shown. A private VM is visible to its creator only."
+                : `${diagnostics.privateWorkspacesNotShown} private VMs are not shown. A private VM is visible to its creator only.`}
             </p>
           ) : null}
           <div className="mt-2 grid grid-cols-2 gap-2">
@@ -201,7 +201,7 @@ export function OrganizationDiagnostics({
 
           <div className="mt-3 text-xs font-medium text-muted-foreground">Recent operations</div>
           {operations.length ? (
-            <ul aria-label="Recent operations" className="mt-1 flex flex-col divide-y divide-hairline text-2xs">
+            <ul aria-label="Recent operations" className="mt-1 flex flex-col divide-y divide-hairline text-xs">
               {operations.map((operation) => (
                 <li key={operation.operationId} className={cn("py-1.5", workspaceId && operation.workspaceId === workspaceId && "-mx-1 rounded-sm bg-selected/50 px-1")} data-current={workspaceId && operation.workspaceId === workspaceId ? "" : undefined}>
                   <div className="flex flex-wrap items-baseline gap-x-2">
@@ -232,12 +232,12 @@ export function OrganizationDiagnostics({
               ))}
             </ul>
           ) : (
-            <p className="mt-1 text-2xs text-muted-foreground">No cloud operations in this window.</p>
+            <p className="mt-1 text-xs text-muted-foreground">No cloud operations in this window.</p>
           )}
 
-          <div className="mt-3 text-xs font-medium text-muted-foreground">Workspace connections</div>
+          <div className="mt-3 text-xs font-medium text-muted-foreground">VM connections</div>
           {workspaces.length ? (
-            <ul aria-label="Workspace connections" className="mt-1 flex flex-col gap-0.5 text-2xs">
+            <ul aria-label="VM connections" className="mt-1 flex flex-col gap-0.5 text-xs">
               {workspaces.map((workspace) => (
                 <li key={workspace.workspaceId} className={cn("flex flex-wrap gap-x-2", workspaceId && workspace.workspaceId === workspaceId && "-mx-1 rounded-sm bg-selected/50 px-1")} data-current={workspaceId && workspace.workspaceId === workspaceId ? "" : undefined}>
                   <span className="truncate font-mono">{workspace.workspaceId}</span>
@@ -250,13 +250,13 @@ export function OrganizationDiagnostics({
               ))}
             </ul>
           ) : (
-            <p className="mt-1 text-2xs text-muted-foreground">No cloud workspaces.</p>
+            <p className="mt-1 text-xs text-muted-foreground">No cloud VMs.</p>
           )}
 
           {diagnostics.closeReasons.length > 0 && (
             <>
               <div className="mt-3 text-xs font-medium text-muted-foreground">Relay close reasons</div>
-              <dl aria-label="Relay close reasons" className="mt-1 grid grid-cols-[3rem_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-2xs">
+              <dl aria-label="Relay close reasons" className="mt-1 grid grid-cols-[3rem_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs">
                 {diagnostics.closeReasons.map((reason) => (
                   <div key={reason.code} className="contents">
                     <dt className="font-mono tabular-nums">{reason.code}</dt>
@@ -274,7 +274,7 @@ export function OrganizationDiagnostics({
 
       <div className="mt-3 text-xs font-medium text-muted-foreground">Connection closes on {thisComputer}, in this organization</div>
       {closes.length ? (
-        <ul aria-label={`Connection closes on ${thisComputer}`} className="mt-1 flex flex-col gap-0.5 text-2xs">
+        <ul aria-label={`Connection closes on ${thisComputer}`} className="mt-1 flex flex-col gap-0.5 text-xs">
           {[...closes].reverse().map((close, index) => (
             <li key={`${close.at}:${index}`} className="flex flex-wrap gap-x-2">
               <span className="font-mono tabular-nums">{close.code}</span>
@@ -285,21 +285,21 @@ export function OrganizationDiagnostics({
           ))}
         </ul>
       ) : (
-        <p className="mt-1 text-2xs text-muted-foreground">No relay closes recorded in this organization since TerminalX started. The last 50 across organizations are kept in memory only.</p>
+        <p className="mt-1 text-xs text-muted-foreground">No relay closes recorded in this organization since TerminalX started. The last 50 across organizations are kept in memory only.</p>
       )}
 
       <div className="mt-3 flex flex-col gap-1.5 rounded-md border border-hairline p-2">
-        <p className="text-2xs leading-relaxed text-muted-foreground">
+        <p className="text-xs leading-relaxed text-muted-foreground">
           The export is written only to a file you choose and is never uploaded. It holds the app version, OS and architecture, the diagnostics above and{" "}
           {thisComputer}&apos;s connection closes in this organization, and nothing of any other organization. It leaves out API keys and provider credentials, access and refresh tokens, sign-in, device and pairing codes, relay
-          tickets, runtime credentials, workspace and repository names, file contents, terminal output and prompts.
+          tickets, runtime credentials, VM and repository names, file contents, terminal output and prompts.
         </p>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" className="h-7" disabled={exporting} onClick={() => void exportDiagnostics()}>
             {exporting ? <ProcessingMark size="icon" tone="current" decorative /> : <Download />} Export diagnostics…
           </Button>
           {exportResult && (
-            <span role={exportResult.ok ? "status" : "alert"} className={`truncate text-2xs ${exportResult.ok ? "text-muted-foreground" : "text-destructive"}`}>
+            <span role={exportResult.ok ? "status" : "alert"} className={`truncate text-xs ${exportResult.ok ? "text-muted-foreground" : "text-destructive"}`}>
               {exportResult.text}
             </span>
           )}

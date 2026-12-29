@@ -27,19 +27,19 @@ export interface ResumeFailure {
 
 /** Codes a resume can be refused with, said for a resume (the shared `codeText` says them for any request). */
 const RESUME_TEXT: Record<string, { text: string; retry: boolean }> = {
-  account_signed_out: { text: "This phone is signed out. Sign in again from Settings, then start the workspace.", retry: false },
-  cloud_workspace_operation_in_progress: { text: "Another action on this workspace is still running. Try again when it finishes.", retry: true },
-  cloud_workspace_archived: { text: "This workspace is archived. Unarchive it on the desktop, then start it.", retry: false },
-  cloud_workspace_not_found: { text: "This workspace is no longer available to you, so it cannot be started.", retry: false },
-  cloud_workspace_manager_required: { text: "Only this workspace's creator or an organization owner or admin can start it.", retry: false },
-  cloud_workspace_member_concurrency_exceeded: { text: "You already have as many cloud workspaces running as your organization allows one person. Stop one of yours, then try again.", retry: true },
-  cloud_workspace_concurrency_exceeded: { text: "Your organization is running as many cloud workspaces as its limit allows. Stop one, then try again.", retry: true },
+  account_signed_out: { text: "This phone is signed out. Sign in again from Settings, then wake the VM.", retry: false },
+  cloud_workspace_operation_in_progress: { text: "Another action on this VM is still running. Try again when it finishes.", retry: true },
+  cloud_workspace_archived: { text: "This VM is archived. Unarchive it on the desktop, then wake it.", retry: false },
+  cloud_workspace_not_found: { text: "This VM is no longer available to you, so it cannot be started.", retry: false },
+  cloud_workspace_manager_required: { text: "Only this VM's creator or an organization owner or admin can start it.", retry: false },
+  cloud_workspace_member_concurrency_exceeded: { text: "You already have as many cloud VMs running as your organization allows one person. Stop one of yours, then try again.", retry: true },
+  cloud_workspace_concurrency_exceeded: { text: "Your organization is running as many cloud VMs as its limit allows. Stop one, then try again.", retry: true },
   cloud_workspace_rate_limited: { text: "Too many requests just now. Try again in a moment.", retry: true },
   cloud_provider_unavailable: { text: "The cloud provider is not answering right now. Try again in a moment.", retry: true },
   cloud_provider_rate_limited: { text: "The cloud provider is rate limiting requests. Try again in a moment.", retry: true },
   cloud_provider_credential_invalid: { text: "The provider credential is no longer valid. An owner or admin can repair it in Settings on the desktop, then try again.", retry: true },
   cloud_provider_connection_attention_required: { text: "The organization's provider connection needs attention. An owner or admin can repair it in Settings on the desktop, then try again.", retry: true },
-  cloud_workspace_policy_denied: { text: "Your organization's compute policy does not allow starting this workspace. An owner or admin can check its limits on the desktop.", retry: false },
+  cloud_workspace_policy_denied: { text: "Your organization's compute policy does not allow waking this VM. An owner or admin can check its limits on the desktop.", retry: false },
 };
 
 /**
@@ -58,31 +58,31 @@ export class ResumeUnconfirmed extends CloudApiError {
 export function resumeFailure(error: unknown): ResumeFailure {
   if (!(error instanceof CloudApiError)) {
     // Nothing the service said: something on this phone stopped the request.
-    return { stage: "request", code: "client_error", status: null, text: "This phone could not send the request to start the workspace. Try again.", retry: true };
+    return { stage: "request", code: "client_error", status: null, text: "This phone could not send the request to wake the VM. Try again.", retry: true };
   }
   const { code, status, reason } = error;
   if (code === "cloud_workspace_invalid_response") {
-    return { stage: "answer", code, status, text: "The service answered in a way this version of the app cannot read. The workspace may be starting anyway; update the app to follow it here.", retry: false };
+    return { stage: "answer", code, status, text: "The service answered in a way this version of the app cannot read. The VM may be starting anyway; update the app to follow it here.", retry: false };
   }
   if (reason === "timeout") {
     // Only said to be checked when the list was read again after the timeout (`CloudCatalog.start`).
     const checked = error instanceof ResumeUnconfirmed && error.listChecked;
     return { stage: "request", code: "timeout", status, text: checked
-      ? "The service did not answer in time, and the list does not show the workspace starting. Try again."
-      : "The service did not answer in time, and the list could not be read to check whether the workspace is starting. If it stays stopped, try again.", retry: true };
+      ? "The service did not answer in time, and the list does not show the VM starting. Try again."
+      : "The service did not answer in time, and the list could not be read to check whether the VM is starting. If it stays stopped, try again.", retry: true };
   }
   if (reason === "network") {
     return { stage: "request", code: "network", status, text: "This phone could not reach the service. Check its connection, then try again.", retry: true };
   }
   if (reason === "unreadable") {
-    return { stage: "request", code: `http_${status ?? "none"}`, status, text: "The service had a problem and did not start the workspace. Try again in a moment.", retry: true };
+    return { stage: "request", code: `http_${status ?? "none"}`, status, text: "The service had a problem and did not wake the VM. Try again in a moment.", retry: true };
   }
   const known = RESUME_TEXT[code];
   if (known) return { stage: "request", code, status, ...known };
   // A code the shared words know (said for any request), else one this app does not know: never shown as it is.
   const shared = codeText(code);
-  if (shared && !shared.startsWith("That did not work")) return { stage: "request", code, status, text: `The workspace was not started: ${lowerFirst(shared)}`, retry: error.unreachable };
-  return { stage: "request", code, status, text: "The service would not start this workspace. Try again; if it keeps failing, open it on the desktop to see why.", retry: true };
+  if (shared && !shared.startsWith("That did not work")) return { stage: "request", code, status, text: `The VM was not started: ${lowerFirst(shared)}`, retry: error.unreachable };
+  return { stage: "request", code, status, text: "The service would not wake this VM. Try again; if it keeps failing, open it on the desktop to see why.", retry: true };
 }
 
 /**
@@ -106,9 +106,9 @@ export function listedAsStarting(item: Pick<CloudWorkspaceItem, "workspace" | "l
 }
 
 /** What the phone says once the workspace's machine is gone (#1581), as the desktop says it. */
-export const MACHINE_GONE_TITLE = "This workspace's machine is gone";
+export const MACHINE_GONE_TITLE = "This VM's machine is gone";
 export const MACHINE_GONE_TEXT = MACHINE_GONE_MESSAGE;
-export const MACHINE_GONE_KEPT = "Its files, and anything that was running on it, went with the machine. Conversations saved before it stopped can still be read here until the workspace is deleted.";
+export const MACHINE_GONE_KEPT = "Its files, and anything that was running on it, went with the machine. Conversations saved before it stopped can still be read here until the VM is deleted.";
 export { machineGone };
 
 /** Whether "Retry resume" is offered for a workspace that needs attention: its last resume failed, as the desktop offers it, unless its machine is gone. */

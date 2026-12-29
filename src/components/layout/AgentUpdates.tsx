@@ -1,8 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { ArrowDownToLine, Check, CircleAlert, CircleCheck, Copy, Package, SquareTerminal, X } from "@/icons";
+import { useEffect, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { ArrowDownToLine, Check, CircleAlert, CircleCheck, Copy, Package, SquareTerminal } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
 import { SetupRun } from "@/components/session/AgentSetup";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -53,10 +54,10 @@ function startable(items: readonly Item[]): string[] {
   return items.filter(({ release, run }) => release.offer?.action === "run" && (!run || run.phase === "failed")).map(({ release }) => release.harness);
 }
 
-function UpdateAll({ items, size = "sm" }: { items: readonly Item[]; size?: "sm" | "xs" }) {
+function UpdateAll({ items, size = "sm", variant = "accent" }: { items: readonly Item[]; size?: "sm" | "xs"; variant?: "accent" | "secondary" }) {
   const ready = startable(items);
   if (ready.length < 2) return null;
-  return <Button size={size} variant="accent" onClick={() => updateAgents(ready)}>Update all</Button>;
+  return <Button size={size} variant={variant} onClick={() => updateAgents(ready)}>Update all</Button>;
 }
 
 function Versions({ release }: { release: AgentRelease }) {
@@ -145,21 +146,22 @@ export function AgentUpdateRows({ items, rowClassName }: { items: readonly Item[
 }
 
 /** The card's icon, title and line of text for what it shows. */
-function headline(items: readonly Item[], runs: readonly AgentUpdateRun[]) {
+function headline(items: readonly Item[], runs: readonly AgentUpdateRun[]): Pick<ComponentProps<typeof CornerNotice>, "icon" | "lead" | "tone" | "title"> & { text: string | null } {
   const done = runs.filter((run) => run.phase === "done");
   const failed = runs.filter((run) => run.phase === "failed");
   const left = runs.length - done.length - failed.length;
   const only = runs.length === 1 ? runs[0].release : null;
   if (left > 0) {
     return {
-      icon: <ProcessingMark size="icon" tone="current" decorative className="mt-0.5 shrink-0 text-info" />,
+      lead: <ProcessingMark size="icon" tone="current" decorative className="mt-0.5 shrink-0 text-info" />,
       title: only ? `Updating ${only.name}` : `Updating agents, ${done.length + failed.length} of ${runs.length} done`,
       text: "You can keep working. Updates go on when this card is closed.",
     };
   }
   if (failed.length > 0) {
     return {
-      icon: <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />,
+      icon: CircleAlert,
+      tone: "failed",
       title: only ? `${only.name} wasn’t updated` : done.length ? `${plural(done.length, "agent")} updated, ${failed.length} ${failed.length === 1 ? "wasn’t" : "weren’t"}` : `${plural(failed.length, "agent")} weren’t updated`,
       text: null,
     };
@@ -167,14 +169,15 @@ function headline(items: readonly Item[], runs: readonly AgentUpdateRun[]) {
   if (done.length > 0) {
     const open = done.reduce((sum, run) => sum + (run.phase === "done" ? run.openTabs : 0), 0);
     return {
-      icon: <CircleCheck aria-hidden className="mt-0.5 size-4 shrink-0 text-add" />,
+      icon: CircleCheck,
+      tone: "done",
       title: only ? `${only.name} updated` : `${plural(done.length, "agent")} updated`,
       text: open > 0 ? `${plural(open, "open tab")} still ${open === 1 ? "runs" : "run"} the old version until you restart ${open === 1 ? "it" : "them"}.` : "New tabs start on the new version.",
     };
   }
   const single = items.length === 1 ? items[0].release : null;
   return {
-    icon: <ArrowDownToLine aria-hidden className="mt-0.5 size-4 shrink-0 text-accent" />,
+    icon: ArrowDownToLine,
     title: single ? `${single.name} ${single.latest} is available` : `${items.length} agent updates available`,
     text: single ? `You have ${single.installed}. ${NEW_TABS}` : NEW_TABS,
   };
@@ -189,39 +192,26 @@ export function AgentUpdatesCard() {
   // With updates under way the card is about those, not about what else could be updated.
   const items = itemsOf(snapshot).filter((item) => runs.length === 0 || item.run);
   if (deferred || !snapshot.card || items.length === 0) return null;
-  const { icon, title, text } = headline(items, runs);
+  const { text, ...head } = headline(items, runs);
   const failed = runs.filter((run) => run.phase === "failed" && run.output);
   const simple = runs.length === 0 && items.length === 1 && items[0].release.offer?.action === "run" ? items[0].release : null;
   return (
-    <aside
-      role="status"
-      aria-label="Agent updates"
+    <CornerNotice
+      {...head}
+      label="Agent updates"
       data-testid="agent-updates-card"
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        event.stopPropagation();
-        dismissAgentUpdates();
-      }}
-      className="pointer-events-auto rounded-xl bg-popover p-3 text-sm text-card-foreground shadow-elevated hairline animate-fade-in"
+      onDismiss={dismissAgentUpdates}
+      actions={<>
+        {/* As wide as the card: under its icon and its cross too, since a row holds a name, two versions and a button. */}
+        {!simple && <div className="-ms-6.5 -me-7.5 max-h-[50dvh] shrink-0 basis-[calc(100%+3.5rem)] overflow-y-auto rounded-lg bg-veil-card/40 hairline scrollbar-thin"><AgentUpdateRows items={items} /></div>}
+        {runs.length === 0 ? <>
+          {simple ? <Button size="sm" variant="secondary" onClick={() => updateAgents([simple.harness])}>Update</Button> : <UpdateAll items={items} variant="secondary" />}
+          <Button size="sm" variant="ghost" onClick={dismissAgentUpdates}>Later</Button>
+        </> : failed.length > 0 && <Button size="sm" variant="secondary" onClick={() => openAgentUpdateDialog({ kind: "output", harness: failed[0].release.harness })}><SquareTerminal /> Show output</Button>}
+      </>}
     >
-      <div className="flex items-start gap-2.5">
-        {icon}
-        <div className="min-w-0 flex-1">
-          <p className="font-medium">{title}</p>
-          {text && <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{text}</p>}
-        </div>
-        <Button size="icon-xs" variant="ghost" aria-label="Dismiss" className="-mr-1 -mt-0.5 text-faint" onClick={dismissAgentUpdates}><X /></Button>
-      </div>
-      {!simple && <div className="mt-2.5 max-h-[50dvh] overflow-y-auto rounded-lg bg-veil-card/40 hairline scrollbar-thin"><AgentUpdateRows items={items} /></div>}
-      {(runs.length === 0 || failed.length > 0) && (
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-          {runs.length === 0 ? <>
-            {simple ? <Button size="sm" variant="accent" onClick={() => updateAgents([simple.harness])}>Update</Button> : <UpdateAll items={items} />}
-            <Button size="sm" variant="ghost" onClick={dismissAgentUpdates}>Later</Button>
-          </> : <Button size="sm" variant="outline" onClick={() => openAgentUpdateDialog({ kind: "output", harness: failed[0].release.harness })}><SquareTerminal /> Show output</Button>}
-        </div>
-      )}
-    </aside>
+      {text}
+    </CornerNotice>
   );
 }
 
@@ -279,7 +269,7 @@ function TerminalUpdate({ harness }: { harness: string }) {
   return <>
     <DialogTitle className="pr-8 text-sm font-medium">Update {name}</DialogTitle>
     <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">
-      {running ? "You can close this. The update goes on, and Settings → Agents shows it."
+      {running ? "You can close this. The update goes on, and Settings → Agents and models shows it."
         : checking || !release ? "Checking the installed version…"
         : release.behind ? `Still on ${release.installed}. ${release.offer?.installedWith ?? "The package manager"} may not have ${release.latest} yet. Try again later.`
         : `${name} ${release.installed} is installed. ${NEW_TABS}`}

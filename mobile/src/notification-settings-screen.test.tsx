@@ -53,7 +53,7 @@ function primitives() {
   return {
     Screen: ({ children, title }: { children?: ReactNode; title?: string }) => <main>{title ? <h1>{title}</h1> : null}{children}</main>,
     Card: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => <section role={accessibilityRole}>{children}</section>,
-    SectionTitle: ({ children }: { children: string }) => <h2>{children.toUpperCase()}</h2>,
+    SectionTitle: ({ children }: { children: string }) => <h2>{children}</h2>,
     Button: ({ label, onPress, disabled }: any) => <button disabled={disabled} onClick={onPress}>{label}</button>,
   };
 }
@@ -100,7 +100,7 @@ describe("the Notifications page (22.07 frames 2 and 3)", () => {
     await render(<NotificationsPage />);
     await settle();
     const headings = [...container.querySelectorAll("h2")].map((item) => item.textContent);
-    expect(headings).toEqual(["NOTIFY ME WHEN AN AGENT", "PULL REQUESTS", "WHICH SESSIONS", "MACHINES", "QUIET HOURS", "ON THE LOCK SCREEN"]);
+    expect(headings).toEqual(["Notify me when an agent", "Pull requests", "Which sessions", "Machines", "Quiet hours", "On the lock screen"]);
     expect(toggle("Allow notifications")!.checked).toBe(true);
     expect(text()).toContain(SIGNED_OUT_DELIVERY_NOTE);
     fake.app = { ...fake.app, session: { user: { userId: "u1", email: "dev@terminalx.ai" } } };

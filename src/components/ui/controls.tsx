@@ -79,7 +79,7 @@ export function Segmented<T extends string>({
       tabIndex={disabled ? -1 : 0}
       onKeyDown={onKey}
       className={cn(
-        "relative inline-grid min-w-max shrink-0 h-7 rounded-full bg-well p-0.5 text-xs hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        "relative inline-grid min-w-max shrink-0 h-7.5 rounded-[10px] bg-(--control) p-0.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         disabled && "opacity-50",
         className,
       )}
@@ -89,7 +89,7 @@ export function Segmented<T extends string>({
     >
       {!packed && <div
         aria-hidden
-        className="absolute top-0.5 bottom-0.5 rounded-full bg-(--surface-thumb) shadow-hairline transition-transform duration-150"
+        className="absolute top-0.5 bottom-0.5 rounded-[8px] bg-(--surface-thumb) shadow-button transition-transform duration-200 ease-(--ease-out-strong)"
         style={{
           width: `calc((100% - 4px) / ${options.length})`,
           left: 2,
@@ -108,9 +108,9 @@ export function Segmented<T extends string>({
           disabled={disabled || o.disabled}
           onClick={() => onChange(o.value)}
           className={cn(
-            "relative z-10 inline-flex items-center justify-center whitespace-nowrap rounded-full px-3 font-medium transition-colors",
+            "relative z-10 inline-flex items-center justify-center whitespace-nowrap rounded-[8px] px-3 font-medium transition-colors",
             o.value === value ? "text-foreground" : "text-muted-foreground hover:text-foreground",
-            packed && o.value === value && "bg-(--surface-thumb) shadow-hairline",
+            packed && o.value === value && "bg-(--surface-thumb) shadow-button",
             o.disabled && "cursor-not-allowed opacity-40 hover:text-muted-foreground",
           )}
         >
@@ -166,6 +166,12 @@ export function SettingRow({
     </div>
   );
 }
+
+/** One line to type in: an outline, so it never reads as a button. */
+export const TextField = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(({ className, ...props }, ref) => (
+  <input ref={ref} type="text" className={cn("tx-field h-9 w-full min-w-0 rounded-[11px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint disabled:opacity-60", className)} {...props} />
+));
+TextField.displayName = "TextField";
 
 /** The app's own checkbox: amber when on, as in the menus (never the system's blue). `label` names it for screen readers. */
 export function Checkbox({ checked, disabled, onChange, label, title, tabIndex, className, children }: {

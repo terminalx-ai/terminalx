@@ -159,7 +159,7 @@ fn run_options(id: &str, context: &super::context::RunContext) -> Result<transcr
             .is_some_and(|language| !matches!(language, "en" | "de" | "es" | "fr"))
         {
             return Err(anyhow!(
-                "Canary supports English, German, Spanish and French. Choose one of these languages or Automatic in Settings → Transcription."
+                "Canary supports English, German, Spanish and French. Choose one of these languages or Automatic in Settings → Voice."
             ));
         }
         options.language = context.data.options.language.clone();

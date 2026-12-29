@@ -212,7 +212,7 @@ export function CloudWorkspaceSettingsSheet({
       }
       void catalog.refresh();
       onUpdated?.(result.workspace);
-      setSavedNote("Workspace settings saved.");
+      setSavedNote("VM settings saved.");
     } catch (cause) {
       setError(launchRefusal(cause).text);
     } finally {
@@ -237,10 +237,10 @@ export function CloudWorkspaceSettingsSheet({
       if (!canArchive || archiving) return;
       const isArchive = action === "archive";
       Alert.alert(
-        isArchive ? "Archive this workspace?" : "Unarchive this workspace?",
+        isArchive ? "Archive this VM?" : "Unarchive this VM?",
         isArchive
-          ? "Stops compute and moves this workspace out of the active list. Saved encrypted conversations remain readable, and managers can unarchive anytime."
-          : "Restores this workspace to the active list in a stopped state until you explicitly start it.",
+          ? "Stops compute and moves this VM out of the active list. Saved encrypted conversations remain readable, and managers can unarchive anytime."
+          : "Restores this VM to the active list in a stopped state until you explicitly start it.",
         [
           { text: "Cancel", style: "cancel" },
           {
@@ -256,7 +256,7 @@ export function CloudWorkspaceSettingsSheet({
                 .then((lifecycle) => {
                   catalog.adopt(workspace.orgId, lifecycle);
                   onUpdated?.(lifecycle.workspace);
-                  setSavedNote(isArchive ? "Workspace archived." : "Workspace unarchived.");
+                  setSavedNote(isArchive ? "VM archived." : "VM unarchived.");
                 })
                 .catch((cause: unknown) => {
                   setError(launchRefusal(cause).text);
@@ -297,7 +297,7 @@ export function CloudWorkspaceSettingsSheet({
         <Pressable
           testID="cloud-settings-backdrop"
           accessibilityRole="button"
-          accessibilityLabel="Close workspace settings"
+          accessibilityLabel="Close VM settings"
           onPress={saving || archiving ? undefined : onClose}
           style={styles.scrim}
         />
@@ -323,9 +323,9 @@ export function CloudWorkspaceSettingsSheet({
           <View style={styles.headerCopy}>
             <View style={styles.headerTitleRow}>
               <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>
-                Workspace settings
+                VM settings
               </Text>
-              <View style={[styles.managerBadge, { backgroundColor: `${palette.accent}24`, borderColor: `${palette.accent}52` }]}>
+              <View style={[styles.managerBadge]}>
                 <Text style={[styles.managerBadgeText, { color: palette.accent }]}>Manager</Text>
               </View>
             </View>
@@ -333,10 +333,10 @@ export function CloudWorkspaceSettingsSheet({
               {workspace.name} · {organizationName}
             </Text>
           </View>
-          <Pressable
+          <Pressable hitSlop={4}
             testID="cloud-settings-close"
             accessibilityRole="button"
-            accessibilityLabel="Close workspace settings"
+            accessibilityLabel="Close VM settings"
             disabled={saving || archiving}
             onPress={onClose}
             style={[styles.closeButton, { backgroundColor: palette.raised, borderColor: palette.border }]}
@@ -351,7 +351,7 @@ export function CloudWorkspaceSettingsSheet({
           {loading ? (
             <View style={styles.loadingRow}>
               <Spinner size={14} color={palette.muted} />
-              <Text style={[styles.loadingText, { color: palette.muted }]}>Loading workspace settings…</Text>
+              <Text style={[styles.loadingText, { color: palette.muted }]}>Loading VM settings…</Text>
             </View>
           ) : null}
 
@@ -359,7 +359,7 @@ export function CloudWorkspaceSettingsSheet({
           {canUpdateSettings ? (
             <View testID="settings-idle-section" style={styles.section}>
               <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionLabel, { color: palette.muted }]}>AUTO-STOP IDLE TIMEOUT</Text>
+                <Text style={[styles.sectionLabel, { color: palette.ink }]}>Auto-stop idle timeout</Text>
                 {selectedIdle !== null ? (
                   <Text testID="settings-idle-value" style={[styles.sectionAccentValue, { color: palette.accent }]}>
                     {formatIdleSummary(selectedIdle)}
@@ -370,7 +370,7 @@ export function CloudWorkspaceSettingsSheet({
                 {idleOptions.map((minutes) => {
                   const selected = selectedIdle === minutes;
                   return (
-                    <Pressable
+                    <Pressable hitSlop={4}
                       key={minutes}
                       testID={`settings-idle-${minutes}`}
                       accessibilityRole="button"
@@ -384,7 +384,7 @@ export function CloudWorkspaceSettingsSheet({
                       style={[
                         styles.idleButton,
                         selected
-                          ? { backgroundColor: palette.card, borderColor: palette.border, borderWidth: StyleSheet.hairlineWidth }
+                          ? { backgroundColor: palette.thumb }
                           : null,
                       ]}
                     >
@@ -410,7 +410,7 @@ export function CloudWorkspaceSettingsSheet({
           {canUpdateSettings && machineClasses.length > 0 ? (
             <View testID="settings-machine-section" style={styles.section}>
               <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionLabel, { color: palette.muted }]}>MACHINE SIZE</Text>
+                <Text style={[styles.sectionLabel, { color: palette.ink }]}>Machine size</Text>
                 <Text style={[styles.sectionMetaMono, { color: palette.faint }]}>{workspace.provider}</Text>
               </View>
 
@@ -456,7 +456,7 @@ export function CloudWorkspaceSettingsSheet({
                           <View style={styles.machineNameRow}>
                             <Text style={[styles.machineName, { color: palette.ink }]}>{cls.label}</Text>
                             {isCurrent ? (
-                              <View style={[styles.inlineBadge, { backgroundColor: palette.raised }]}>
+                              <View style={[styles.inlineBadge]}>
                                 <Text style={[styles.inlineBadgeText, { color: palette.muted }]}>Current</Text>
                               </View>
                             ) : null}
@@ -485,7 +485,7 @@ export function CloudWorkspaceSettingsSheet({
                   testID="settings-price-impact"
                   style={[
                     styles.impactCard,
-                    { backgroundColor: `${palette.accent}1f`, borderColor: `${palette.accent}52` },
+                    { backgroundColor: palette.selected, borderColor: `${palette.accent}52` },
                   ]}
                 >
                   <View style={styles.impactHeader}>
@@ -519,7 +519,7 @@ export function CloudWorkspaceSettingsSheet({
                     onPress={() => void saveSettings()}
                     style={({ pressed }) => [
                       styles.saveButton,
-                      { backgroundColor: palette.accent, opacity: saving ? 0.55 : pressed ? 0.8 : 1 },
+                      { backgroundColor: palette.accent, opacity: saving ? 0.55 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
                     ]}
                   >
                     <Check size={16} color={palette.accentInk} />
@@ -537,7 +537,7 @@ export function CloudWorkspaceSettingsSheet({
               onPress={() => void saveSettings()}
               style={({ pressed }) => [
                 styles.saveButton,
-                { backgroundColor: palette.accent, opacity: saving ? 0.55 : pressed ? 0.8 : 1 },
+                { backgroundColor: palette.accent, opacity: saving ? 0.55 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
               ]}
             >
               <Check size={16} color={palette.accentInk} />
@@ -548,8 +548,8 @@ export function CloudWorkspaceSettingsSheet({
           {/* 3. Attached Repositories Summary */}
           <View testID="settings-repos-section" style={styles.section}>
             <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionLabel, { color: palette.muted }]}>
-                {`ATTACHED REPOSITORIES (${repositories.length})`}
+              <Text style={[styles.sectionLabel, { color: palette.ink }]}>
+                {`Attached repositories (${repositories.length})`}
               </Text>
               <Text style={[styles.sectionMeta, { color: palette.faint }]}>GitHub</Text>
             </View>
@@ -578,7 +578,7 @@ export function CloudWorkspaceSettingsSheet({
                               {name}
                             </Text>
                             {repo.primary ? (
-                              <View style={[styles.inlineBadge, { backgroundColor: `${palette.accent}24` }]}>
+                              <View style={[styles.inlineBadge]}>
                                 <Text style={[styles.inlineBadgeText, { color: palette.accent }]}>Primary</Text>
                               </View>
                             ) : null}
@@ -596,7 +596,7 @@ export function CloudWorkspaceSettingsSheet({
                 })
               ) : (
                 <View style={styles.emptyRow}>
-                  <Text style={[styles.helperText, { color: palette.muted }]}>No repositories attached to this workspace.</Text>
+                  <Text style={[styles.helperText, { color: palette.muted }]}>No repositories attached to this VM.</Text>
                 </View>
               )}
             </View>
@@ -606,8 +606,8 @@ export function CloudWorkspaceSettingsSheet({
           {canListSnapshots ? (
             <View testID="settings-snapshots-section" style={styles.section}>
               <View style={styles.sectionHeader}>
-                <Text style={[styles.sectionLabel, { color: palette.muted }]}>
-                  {`SNAPSHOTS (${snapshots?.length ?? 0})`}
+                <Text style={[styles.sectionLabel, { color: palette.ink }]}>
+                  {`Snapshots (${snapshots?.length ?? 0})`}
                 </Text>
                 <Text style={[styles.sectionMeta, { color: palette.faint }]}>Auto-saved on suspend</Text>
               </View>
@@ -644,7 +644,6 @@ export function CloudWorkspaceSettingsSheet({
                         <View
                           style={[
                             styles.stateBadge,
-                            { backgroundColor: ready ? `${palette.success}24` : palette.raised },
                           ]}
                         >
                           <Text
@@ -680,7 +679,7 @@ export function CloudWorkspaceSettingsSheet({
                 <View
                   style={[
                     styles.archiveIcon,
-                    { backgroundColor: isArchived ? `${palette.accent}24` : `${palette.danger}24` },
+                    { backgroundColor: isArchived ? palette.selected : `${palette.danger}24` },
                   ]}
                 >
                   {isArchived ? (
@@ -691,19 +690,19 @@ export function CloudWorkspaceSettingsSheet({
                 </View>
                 <View style={styles.archiveCopy}>
                   <Text style={[styles.archiveTitle, { color: palette.ink }]}>
-                    {isArchived ? "Unarchive workspace" : "Archive workspace"}
+                    {isArchived ? "Unarchive VM" : "Archive VM"}
                   </Text>
                   <Text style={[styles.helperText, { color: palette.muted }]}>
                     {isArchived
-                      ? "Restores this workspace to the active list in a stopped state until you explicitly start it."
-                      : "Stops compute and moves this workspace out of the active list. Saved encrypted conversations remain readable, and managers can unarchive anytime."}
+                      ? "Restores this VM to the active list in a stopped state until you explicitly start it."
+                      : "Stops compute and moves this VM out of the active list. Saved encrypted conversations remain readable, and managers can unarchive anytime."}
                   </Text>
                 </View>
               </View>
               <Pressable
                 testID={isArchived ? "settings-unarchive-button" : "settings-archive-button"}
                 accessibilityRole="button"
-                accessibilityLabel={isArchived ? "Unarchive workspace" : "Archive workspace"}
+                accessibilityLabel={isArchived ? "Unarchive VM" : "Archive VM"}
                 disabled={archiving}
                 onPress={() => runArchiveToggle(isArchived ? "unarchive" : "archive")}
                 style={({ pressed }) => [
@@ -711,7 +710,7 @@ export function CloudWorkspaceSettingsSheet({
                   {
                     backgroundColor: isArchived ? palette.raised : `${palette.danger}24`,
                     borderColor: isArchived ? palette.border : `${palette.danger}55`,
-                    opacity: archiving ? 0.5 : pressed ? 0.8 : 1,
+                    opacity: archiving ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
@@ -726,8 +725,8 @@ export function CloudWorkspaceSettingsSheet({
                       ? "Unarchiving…"
                       : "Archiving…"
                     : isArchived
-                      ? "Unarchive workspace"
-                      : "Archive workspace"}
+                      ? "Unarchive VM"
+                      : "Archive VM"}
                 </Text>
               </Pressable>
             </View>
@@ -744,8 +743,8 @@ const styles = StyleSheet.create({
   scrim: { flex: 1 },
   sheet: {
     maxHeight: "90%",
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -762,15 +761,10 @@ const styles = StyleSheet.create({
   },
   headerCopy: { flex: 1, minWidth: 0 },
   headerTitleRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
-  title: { fontSize: 18, fontWeight: "600", lineHeight: 23 },
-  subtitle: { fontSize: 12.5, lineHeight: 17, marginTop: 2 },
-  managerBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  managerBadgeText: { fontSize: 11, fontWeight: "600" },
+  title: { fontSize: 17, fontWeight: "600", lineHeight: 23 },
+  subtitle: { fontSize: 13, lineHeight: 18, marginTop: 2 },
+  managerBadge: {  },
+  managerBadgeText: { fontSize: 12, fontWeight: "600" },
   closeButton: {
     width: 36,
     height: 36,
@@ -785,23 +779,23 @@ const styles = StyleSheet.create({
   loadingText: { fontSize: 13, lineHeight: 18 },
   section: { gap: 8 },
   sectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  sectionLabel: { fontSize: 11.5, fontWeight: "600", letterSpacing: 0.6 },
+  sectionLabel: { fontSize: 15, fontWeight: "600" },
   sectionAccentValue: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  sectionMeta: { fontSize: 11.5 },
-  sectionMetaMono: { fontSize: 11.5, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) },
+  sectionMeta: { fontSize: 12 },
+  sectionMetaMono: { fontSize: 12, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) },
   idleRow: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 6,
     padding: 4,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
   idleButton: {
     flexGrow: 1,
     minWidth: 52,
     minHeight: 36,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 8,
@@ -830,7 +824,7 @@ const styles = StyleSheet.create({
   },
   machineCopy: { flex: 1, minWidth: 0, gap: 2 },
   machineNameRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
-  machineName: { fontSize: 14, fontWeight: "600", lineHeight: 19 },
+  machineName: { fontSize: 15, fontWeight: "600", lineHeight: 20 },
   machineSpecs: { fontSize: 12, lineHeight: 17, fontVariant: ["tabular-nums"] },
   machineRate: {
     fontSize: 13,
@@ -838,17 +832,17 @@ const styles = StyleSheet.create({
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
     fontVariant: ["tabular-nums"],
   },
-  inlineBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
-  inlineBadgeText: { fontSize: 10.5, fontWeight: "600" },
+  inlineBadge: {  },
+  inlineBadgeText: { fontSize: 12, fontWeight: "600" },
   impactCard: {
-    borderRadius: 15,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
     gap: 10,
   },
   impactHeader: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 10 },
   impactCopy: { flex: 1, minWidth: 0, gap: 2 },
-  impactTitle: { fontSize: 12.5, fontWeight: "600" },
+  impactTitle: { fontSize: 13, fontWeight: "600" },
   impactBody: { fontSize: 12, lineHeight: 17 },
   impactNumbers: { alignItems: "flex-end" },
   impactDelta: {
@@ -858,13 +852,13 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
   impactMonthly: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
     fontVariant: ["tabular-nums"],
   },
   saveButton: {
     minHeight: 44,
-    borderRadius: 11,
+    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 10,
     flexDirection: "row",
@@ -872,9 +866,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  saveButtonText: { fontSize: 14, fontWeight: "600", textAlign: "center", flexShrink: 1 },
+  saveButtonText: { fontSize: 15, fontWeight: "600", textAlign: "center", flexShrink: 1 },
   listCard: {
-    borderRadius: 15,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -895,22 +889,22 @@ const styles = StyleSheet.create({
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
   },
   repoMeta: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
   },
   greenDot: { width: 8, height: 8, borderRadius: 4 },
   snapshotIcon: {
     width: 30,
     height: 30,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
-  snapshotMeta: { fontSize: 11.5, fontVariant: ["tabular-nums"] },
-  stateBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
-  stateBadgeText: { fontSize: 11, fontWeight: "600" },
+  snapshotMeta: { fontSize: 12, fontVariant: ["tabular-nums"] },
+  stateBadge: {  },
+  stateBadgeText: { fontSize: 12, fontWeight: "600" },
   archiveCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     gap: 12,
@@ -924,10 +918,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   archiveCopy: { flex: 1, minWidth: 0, gap: 3 },
-  archiveTitle: { fontSize: 14, fontWeight: "600" },
+  archiveTitle: { fontSize: 15, fontWeight: "600" },
   archiveButton: {
     minHeight: 44,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 14,
     paddingVertical: 10,
@@ -936,5 +930,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 7,
   },
-  archiveButtonText: { fontSize: 13.5, fontWeight: "600" },
+  archiveButtonText: { fontSize: 13, fontWeight: "600" },
 });

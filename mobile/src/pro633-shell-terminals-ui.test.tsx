@@ -204,7 +204,7 @@ function makeApp(overrides: {
 
 function getButton(label: string): HTMLButtonElement {
   const btn = [...container.querySelectorAll("button")].find(
-    (b) => b.textContent === label || b.getAttribute("aria-label") === label,
+    (b) => b.textContent === label || b.getAttribute("aria-label") === label || b.getAttribute("aria-label")?.startsWith(`${label}, `),
   );
   if (!btn) throw new Error(`Button not found: ${label}`);
   return btn;
@@ -255,14 +255,15 @@ describe("PRO-629 Tab Lifecycle & PRO-633 Standalone Shell Terminals UI", () => 
     await waitFor(() => expect(mocks.app.api.renameTab).toHaveBeenCalledWith("s1", "t1", "Phone RPC Refactor"));
 
     // Reopen closed tab
-    await click("Reopen closed tab (1)");
+    await click("Session menu");
+    await click("Reopen closed tab");
     await waitFor(() => expect(container.textContent).toContain("Schema Audit"));
     await click("Reopen Schema Audit");
     await waitFor(() => expect(mocks.app.api.reopenTab).toHaveBeenCalledWith("s1", "closed-1"));
 
     // Add new agent tab
     await click("New chat in this branch");
-    await waitFor(() => expect(container.textContent).toContain("Add New Agent Tab"));
+    await waitFor(() => expect(container.textContent).toContain("Add new agent tab"));
     await click("Codex");
     await click("Add agent tab");
     await waitFor(() => expect(mocks.app.api.addTab).toHaveBeenCalledWith("s1", expect.objectContaining({ harness: "codex" })));
@@ -278,6 +279,7 @@ describe("PRO-629 Tab Lifecycle & PRO-633 Standalone Shell Terminals UI", () => 
     expect(container.textContent).toContain("exit 1");
 
     // Spawn new shell terminal
+    await click("Session menu");
     await click("New shell terminal");
     await waitFor(() => expect(mocks.app.api.spawnShellTerminal).toHaveBeenCalledWith("s1", {}));
     // Standalone shell subscribes directly without calling openTerminal

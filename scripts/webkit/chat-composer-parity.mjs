@@ -442,6 +442,7 @@ try {
     // Open + popover -> toggle Voice Mode bar -> verify voice bar renders with 0 overflow -> close it
     await page.getByTestId("composer-options-menu").click();
     await page.getByTestId("composer-plus-popover").waitFor();
+    await page.getByTestId("composer-plus-more").click();
     await page.getByTestId("composer-option-voice-mode").click();
     await page.getByTestId("voice-mode-bar").waitFor();
     await settle(page, 120);
@@ -454,11 +455,16 @@ try {
 
     // Open the Model picker: Favourites above the agent, model and effort panes (866b66997 replaced the loadouts with one Favourites list)
     await page.getByTestId("model-picker").click();
-    await page.getByTestId("model-picker-three-pane").waitFor();
+    await page.getByTestId("model-picker-panes").waitFor();
+    // Nothing is pinned yet, so the section is not there; the star on a model makes the first one.
+    const favouritesAtFirst = await page.getByTestId("model-picker-favourites").count();
+    await page.getByTestId("model-picker-model").getByRole("menuitemradio").first().hover();
+    await page.locator('[data-testid="model-picker-model"] [data-testid^="favorite-toggle-"]').first().click();
+    await page.getByTestId("model-picker-favourites").waitFor();
     const picker = await page.evaluate(() => {
       const box = (id) => document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
-      const menu = document.querySelector('[data-testid="model-picker-three-pane"]').closest('[role="menu"]');
-      const [favourites, panes] = [box("model-picker-favourites"), box("model-picker-three-pane")];
+      const menu = document.querySelector('[data-testid="model-picker-panes"]').closest('[role="menu"]');
+      const [favourites, panes] = [box("model-picker-favourites"), box("model-picker-panes")];
       return { stacked: !!favourites && !!panes && favourites.height > 0 && panes.height > 0 && favourites.bottom <= panes.top + 1, overflows: menu.scrollWidth > menu.clientWidth + 1 };
     });
     await page.keyboard.press("Escape");
@@ -513,7 +519,7 @@ try {
           !surfaceMetrics.composerOverflowX && !surfaceMetrics.docOverflowX,
         "turn-fold has 0px hover shift and expands cleanly": foldShift <= 0.5 && foldExpanded,
         "VoiceModeBar opens with zero overflow": !voiceOverflow,
-        "the model picker stacks Favourites above its panes, without overflow": picker.stacked && !picker.overflows,
+        "the model picker has no empty Favourites, and stacks a starred model above its panes, without overflow": favouritesAtFirst === 0 && picker.stacked && !picker.overflows,
         "ChatFind checkbox toggles Tool output cleanly":
           findCheckboxCheckedBefore === true && findCheckboxCheckedAfter === false,
         "screen reader announcer mounts when enabled": mode !== "dark" || surfaceMetrics.hasSrAnnouncer,
@@ -594,6 +600,7 @@ try {
     // Open Voice Mode Bar at narrow width to verify wrap & zero overflow
     await page.getByTestId("composer-options-menu").click();
     await page.getByTestId("composer-plus-popover").waitFor();
+    await page.getByTestId("composer-plus-more").click();
     await page.getByTestId("composer-option-voice-mode").click();
     await page.getByTestId("voice-mode-bar").waitFor();
     await settle(page, 150);

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkstreamDetailView } from "./WorkstreamDetailView";
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   refreshLocalSections: vi.fn(async () => undefined),
 }));
 
+vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: ReactNode }) => children }));
 vi.mock("@/lib/api", () => ({
   invoke: (...args: unknown[]) => mocks.invoke(...args),
   errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -172,8 +174,13 @@ afterEach(() => {
   cleanup();
 });
 
+const pick = (label: string, option: string) => {
+  fireEvent.click(screen.getByRole("combobox", { name: label }));
+  fireEvent.click(screen.getByRole("option", { name: option }));
+};
+
 describe("WorkstreamDetailView", () => {
-  it("renders header pills, goal/basis, state switcher, and Jump to manager button", async () => {
+  it("says what waits, why it has its place, and changes its state", async () => {
     const onBack = vi.fn();
     const onRefresh = vi.fn();
     render(
@@ -185,18 +192,17 @@ describe("WorkstreamDetailView", () => {
       />,
     );
 
-    expect(screen.getByText("P1")).toBeTruthy();
-    expect(screen.getByText("2 running")).toBeTruthy();
-    expect(screen.getByTestId("detail-attention-pill").textContent).toContain("1 needs you");
-    expect(screen.getByText(/Priority basis: set by owner · quota target 30% of weekly pool/)).toBeTruthy();
+    expect(screen.getByTestId("detail-attention-pill").textContent).toBe("1 needs you");
+    expect(screen.getByText("1, set by owner")).toBeTruthy();
+    expect(screen.getByText("30% of a week")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Jump to manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open its manager" }));
     expect(mocks.selectSession).toHaveBeenCalledWith("mgr-1");
 
-    fireEvent.click(screen.getByRole("button", { name: "Back to Workstreams" }));
+    fireEvent.click(screen.getByRole("button", { name: /Portfolio/ }));
     expect(onBack).toHaveBeenCalledOnce();
 
-    fireEvent.change(screen.getByLabelText("Workstream state"), { target: { value: "paused" } });
+    pick("Workstream state", "Paused");
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
         edit: { kind: "setState", id: "ws-schema", state: "paused" },
@@ -216,14 +222,15 @@ describe("WorkstreamDetailView", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Assign" }));
-    fireEvent.change(screen.getByLabelText("Choose manager thread"), { target: { value: "w-needs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add a manager" }));
+    pick("Choose manager thread", "ProtocolSpec migration");
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
         edit: { kind: "addManager", id: "ws-schema", sessionId: "w-needs" },
       }),
     );
 
+    await waitFor(() => expect(screen.queryByRole("combobox", { name: "Choose manager thread" })).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Remove Schema v3 Program Manager as manager" }));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("edit_local_section", {
@@ -233,38 +240,38 @@ describe("WorkstreamDetailView", () => {
     expect(onRefresh).toHaveBeenCalledTimes(2);
   });
 
-  it("filters milestones across all statuses and expands collapsible threads strip with Archive finished", async () => {
+  it("puts what is stuck first, narrows many milestones, opens a session and archives the finished ones", async () => {
     const onRefresh = vi.fn();
     render(
       <WorkstreamDetailView
-        workstream={WORKSTREAM}
+        workstream={{ ...WORKSTREAM, milestones: [...WORKSTREAM.milestones, { id: "m-5", title: "Wave 2 wiring", status: "done", estHoursLeft: null, basis: "Merged", updatedAt: NOW }] }}
         allSessions={THREADS}
         onBack={vi.fn()}
         onRefresh={onRefresh}
       />,
     );
 
+    expect(screen.getAllByTestId(/^milestone-row-/).map((row) => row.dataset.testid)).toEqual(["milestone-row-m-3", "milestone-row-m-1", "milestone-row-m-4", "milestone-row-m-2", "milestone-row-m-5"]);
     expect(screen.getByTestId("milestone-row-m-1")).toBeTruthy();
     expect(screen.getByTestId("milestone-row-m-2")).toBeTruthy();
     expect(screen.getByTestId("milestone-row-m-3")).toBeTruthy();
     expect(screen.getByTestId("milestone-row-m-4")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "In progress 1" }));
+    fireEvent.click(screen.getByRole("radio", { name: "In progress 1" }));
     expect(screen.getByTestId("milestone-row-m-1")).toBeTruthy();
     expect(screen.queryByTestId("milestone-row-m-2")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Not started 1" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Not started 1" }));
     expect(screen.getByTestId("milestone-row-m-4")).toBeTruthy();
     expect(screen.queryByTestId("milestone-row-m-1")).toBeNull();
 
-    // Expand threads strip
-    fireEvent.click(screen.getByRole("button", { name: /Inspect threads/ }));
-    expect(screen.getByText("Needs you")).toBeTruthy();
+    // The session that waits stands above the others, and is not listed twice
+    expect(screen.getAllByText("ProtocolSpec migration")).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "GPU parity worker" }));
     expect(mocks.openMachineSession).toHaveBeenCalledWith("machine:gpu-1:p1:r1");
 
     // Archive finished only archives local non-manager done/idle threads without needsAttention
-    fireEvent.click(screen.getByRole("button", { name: /Archive finished \(1\)/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Archive 1 finished" }));
     await waitFor(() => expect(mocks.archiveSessions).toHaveBeenCalledWith(["w-done"], true));
     expect(onRefresh).toHaveBeenCalledOnce();
   });

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// WebKit layout check for a bot's settings drawer (bad3aeae5; PRO-478 before it), with Settings → Experimental → Bots
+// WebKit layout check for a bot's settings drawer (bad3aeae5; PRO-478 before it), with Settings → Bots
 // on, reached from the team table: its sections and the page behind each row. Measured with no organisation and with
 // one, at the designed 1440×900, the scaled 1280×800 and narrower windows, dark and light: nothing spills past the
 // drawer or sideways off the page, no two controls overlap, and a long bot name truncates. The pages behind the rows
@@ -11,7 +11,6 @@
 //   pnpm build && node scripts/webkit/bot-settings.mjs
 //   BOT_SETTINGS_SHOTS=<dir> also saves a screenshot of each case.
 import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, openBotsPage } from "./harness.mjs";
-import { runParked } from "./parked.mjs";
 
 const LONG_NAME = "Kestrel the very thorough reviewer of every pull request and dependency upgrade x".slice(0, 80);
 
@@ -168,6 +167,8 @@ async function popups(page, drawer) {
     await close("[role=dialog]");
   }
   // PRO-480: a person's GitHub login, from their row's menu.
+  await drawer.getByTestId("bot-subpage-back").click();
+  await drawer.getByRole("button", { name: /^Who can ask/ }).click();
   const person = drawer.getByTestId("bot-asker").nth(1);
   await person.scrollIntoViewIfNeeded();
   await person.getByTestId("bot-asker-may").click();
@@ -194,15 +195,18 @@ try {
     await openBotsPage(page);
     const main = page.locator("main");
     await main.locator("[data-testid=bot-card]").nth(1).waitFor();
-    await main.locator("[data-testid=bot-card][data-bot=b1] [data-testid=bot-setup-open]").click();
-    await page.getByTestId("inspector-open-settings").click();
+    const card = main.locator("[data-testid=bot-card][data-bot=b1]");
+    // The row's menu comes in over its end once the pointer is on it.
+    await card.hover();
+    await card.getByTestId("bot-menu").click();
+    await page.getByTestId("bot-setup-open").click();
     const drawer = page.getByTestId("bot-drawer-settings");
     const settings = drawer.getByTestId("bot-detail-settings");
     await settings.waitFor();
     await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
     const sections = await settings.getByRole("heading", { level: 3 }).allTextContents();
     failed += report(name, {
-      "its sections, in order": sections.join("|") === "Agent|Project|Schedule|Items|Soul and memory|Access|Notifications",
+      "its sections, in order": sections.join("|") === "How it works|By itself|What it knows|Who and what it works with|Notifications",
     }, sections);
     const row = (label) => settings.getByRole("button", { name: new RegExp(`^${label}`) });
     for (const viewport of viewports) {
@@ -214,7 +218,7 @@ try {
       if (viewport !== viewports[0] && viewport !== viewports.at(-1)) continue;
       // Each page behind a row.
       const found = {};
-      for (const [label, id] of [["Organizations", "organizations"], ["Permissions", "permissions"], ["Computer", "computer"], ["Soul", "soul"], ["Memory(?! upkeep)", "memory"], ["Connectors", "connectors"], ["Who can ask", "whoCanAsk"], ["Tools", "tools"], ["Skills", "skills"]]) {
+      for (const [label, id] of [["Organizations", "organizations"], ["Permissions", "permissions"], ["Runs on", "computer"], ["Role", "soul"], ["Memory(?! upkeep)", "memory"], ["Apps", "connectors"], ["Who can ask", "whoCanAsk"], ["Tools", "tools"], ["Skills", "skills"]]) {
         await row(label).first().click();
         await drawer.getByTestId(`bot-subpage-${id}`).waitFor();
         found[id] = await measure(page);
@@ -227,7 +231,7 @@ try {
     await page.setViewportSize(viewports[0]);
     await row("Who can ask").click();
     const who = drawer.getByTestId("bot-subpage-whoCanAsk");
-    const removers = who.getByRole("button", { name: /^Remove / });
+    const removers = who.getByTestId("bot-asker");
     const askers = await removers.count();
     // A person is added by email, GitHub handle or name.
     await who.getByRole("textbox").fill("@octo-reviewer");
@@ -275,7 +279,7 @@ try {
     await page.waitForFunction(() => !window.__PW_STUB__.answers.bot_list().bots.find((bot) => bot.id === "b1").worksIn.includes("personal"));
     const kept = await page.evaluate(() => window.__PW_STUB__.answers.bot_list().bots.find((bot) => bot.id === "b1").worksIn);
     await drawer.getByTestId("bot-subpage-back").click();
-    await row("Connectors").click();
+    await row("Apps").click();
     const connectors = drawer.getByTestId("bot-subpage-connectors");
     await connectors.getByTestId("bot-connector-health-linear").getByText("Connected").waitFor();
     const activity = connectors.getByTestId("bot-connector-activity");
@@ -293,10 +297,9 @@ try {
     await drawer.getByTestId("bot-drawer-close").click();
     await drawer.waitFor({ state: "detached" });
     // PRO-482, PRO-480: moving a bot, the GitHub login of someone listed, and adding another bot.
-    failed += await runParked("bot-move-and-github-login", page, async () => {
-      const found = await popups(page, drawer);
-      failed += report(`${name}: move, GitHub login and Add dialogs`, Object.fromEntries(Object.entries(found).map(([what, problems]) => [`${what} fits`, problems.length === 0])), found);
-    });
+    await page.getByTestId("inspector-setup-runs-on").click();
+    const found = await popups(page, drawer);
+    failed += report(`${name}: move, GitHub login and Add dialogs`, Object.fromEntries(Object.entries(found).map(([what, problems]) => [`${what} fits`, problems.length === 0])), found);
     await page.close();
   }
 } finally {

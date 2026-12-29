@@ -20,7 +20,7 @@ import { useAccount, signIn } from "@/lib/account";
 import { copyText } from "@/lib/clipboard";
 
 const field = "h-7 rounded-md border border-hairline bg-background px-2 text-xs";
-const sectionLabel = "text-2xs uppercase tracking-[.08em] text-faint";
+const sectionLabel = "text-2xs text-faint";
 const HOUR = 3_600_000;
 /** A link lasts 24 hours at most from when it was made (local_sharing.rs). */
 const CREDENTIAL_MS = 24 * HOUR;
@@ -524,12 +524,12 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
                     )}
                     {unguarded && (
                       <p role="status" className="rounded-lg bg-warning/10 px-3 py-2 text-xs leading-snug text-warning" data-testid="share-unguarded">
-                        Bypass is on: a guest who can drive could have the agent do anything on this computer, with nothing
+                        Full access is on: a guest who can drive could have the agent do anything on this computer, with nothing
                         asking you first. Share only with people you trust, or choose another mode.
                       </p>
                     )}
                     <Button className={cn("w-full", unguarded && bypassConfirmed && "bg-warning text-black hover:bg-warning/90")} onClick={create}>
-                      {busy ? "Saving…" : unguarded && bypassConfirmed ? "Share in Bypass anyway" : "Create share link"}
+                      {busy ? "Saving…" : unguarded && bypassConfirmed ? "Share with full access anyway" : "Create share link"}
                     </Button>
                   </>
                 )}
@@ -671,7 +671,7 @@ export function LocalShareButton({ sessionId }: { sessionId: string }) {
       size="sm"
       // A 20px icon like the header's others, and a label sized to stand beside it.
       className="gap-1.5 px-3 text-xs [&>svg]:size-5"
-      aria-label="Share session…"
+      aria-label="Share…"
       aria-describedby={waiting.length ? waitingId : undefined}
       disabled={privacy.enabled}
       // Who is in is said on hover; the label stays Share, with whoever waits beside it.

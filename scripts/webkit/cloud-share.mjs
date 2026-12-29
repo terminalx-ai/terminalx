@@ -118,7 +118,8 @@ try {
     } else {
       await dialog.getByText("Group · 3 members").waitFor();
       const save = dialog.getByRole("button", { name: "Save", exact: true });
-      assert.equal(await save.isEnabled(), false);
+      // Save comes with the first change that waits for it.
+      assert.equal(await save.count(), 0);
       await dialog.getByRole("combobox", { name: "Role for Ada Lovelace" }).click();
       await page.getByRole("option", { name: "Driver", exact: true }).click();
       const search = dialog.getByRole("searchbox", { name: "Add people or groups from Analytical Engines" });

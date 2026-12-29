@@ -70,14 +70,14 @@ try {
   console.log("ok  keyboard selection remembers the system browser; subsequent clicks open directly without a browser tab");
 
   await (await sidebar(page)).getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "General", exact: true }).click();
-  const preference = page.getByRole("radiogroup", { name: "Website links" });
+  await page.getByRole("button", { name: "Browser and links", exact: true }).click();
+  const preference = page.getByRole("radiogroup", { name: "Open website links in" });
   assert.equal(await preference.getByRole("radio").count(), 3);
   await preference.focus();
   await page.keyboard.press("ArrowRight"); // System -> TerminalX
-  assert.equal(await preference.getByRole("radio", { name: "TerminalX Browser" }).getAttribute("aria-checked"), "true");
+  assert.equal(await preference.getByRole("radio", { name: "TerminalX", exact: true }).getAttribute("aria-checked"), "true");
   await page.keyboard.press("ArrowRight"); // TerminalX -> Ask
-  assert.equal(await preference.getByRole("radio", { name: "Ask every time" }).getAttribute("aria-checked"), "true");
+  assert.equal(await preference.getByRole("radio", { name: "Ask", exact: true }).getAttribute("aria-checked"), "true");
   await page.getByRole("button", { name: "Close Settings", exact: true }).click();
   await link.click();
   await chooser.waitFor();
@@ -92,7 +92,7 @@ try {
   console.log("ok  all three Settings values are keyboard accessible; Ask every time restores the chooser; outside click dismisses it");
 
   await link.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Open in System Browser", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Open in System browser", exact: true }).click();
   assert.equal((await opened()).system.length, 3);
   assert.equal((await opened()).terminalx.length, 0);
   await link.click();

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PRO-274, PRO-275, PRO-278, PRO-279: a session's Run view and Settings → Orchestrator in WebKit,
+// PRO-274, PRO-275, PRO-278, PRO-279: a session's Run view and Settings → Runs in WebKit,
 // at the window's wide and narrow sizes, light and dark: a plan waiting for
 // approval, a run with workers and results being checked, a piece blocked
 // after three tries with the done-check that failed, a merge stopped on a
@@ -205,7 +205,7 @@ function setup({ mode, scene, enabled }) {
       // PRO-365: approval is off for the project, and the 7d window is far enough in for the plan's warning.
       : scene === "planned" ? { ...base, state: "planned", usage: { dollars: 0, subscription: true, windows: [{ agent: "claude", key: "seven_day", label: "7d", percent: 65, resetsAt: resets, points: 0 }] }, fit: ["The Claude 7d window is at 65%. This run may use up to 25 points, but it stops at 85%, about 20 points from now."], pieces }
       : { ...base, state: "awaitingApproval", pieces },
-    // Every value Settings → Orchestrator shows, as `orchestrator_settings` answers.
+    // Every value Settings → Runs shows, as `orchestrator_settings` answers.
     settings: { requireApproval: true, pieceLimit: 8, workerMode: "bypassPermissions", workersPerRun: 4, workersAtOnce: 8, budgetDollars: 15, budgetPoints: 25, windowCeiling: 85, stallMinutes: 10, reviewDiffLines: 400, projects: {} },
     experimental: { nativeCodex: false, orchestratorRuns: enabled },
   };
@@ -332,15 +332,17 @@ function setup({ mode, scene, enabled }) {
 
 /** What every scene must hold: nothing scrolls sideways, and no two buttons sit on each other. */
 const layoutOf = (view) => view.evaluate((node) => {
-  const buttons = [...node.querySelectorAll("button, select")].filter((element) => element.getBoundingClientRect().width > 0).map((element) => element.getBoundingClientRect());
+  // What is folded away keeps its size but is clipped: it is not on the screen.
+  const buttons = [...node.querySelectorAll("button, select")].filter((element) => element.getBoundingClientRect().width > 0 && !element.closest("[inert]")).map((element) => element.getBoundingClientRect());
   const bounds = node.getBoundingClientRect();
   return {
-    scrolls: [node, ...node.querySelectorAll("*")].some((element) => element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).overflowX !== "hidden" && getComputedStyle(element).overflowX !== "clip" && !element.matches("select, input, textarea, code, .truncate")),
+    // What can really be scrolled sideways: a row's highlight reaches past its column on purpose, and moves nothing.
+    scrolls: [node, ...node.querySelectorAll("*")].some((element) => element.scrollWidth > element.clientWidth + 1 && ["auto", "scroll"].includes(getComputedStyle(element).overflowX) && !element.matches("select, input, textarea, code, .truncate")),
     // Which, when one does: what to look at.
-    scrollers: [node, ...node.querySelectorAll("*")].filter((element) => element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).overflowX !== "hidden" && getComputedStyle(element).overflowX !== "clip" && !element.matches("select, input, textarea, code, .truncate")).map((element) => `${element.tagName.toLowerCase()} "${element.textContent.slice(0, 40)}" ${element.scrollWidth}>${element.clientWidth}`),
-    outside: [...node.querySelectorAll("button, select, h1, [role=row]")].filter((element) => { const box = element.getBoundingClientRect(); return box.width > 0 && (box.left < bounds.left - 1 || box.right > bounds.right + 1); }).length,
+    scrollers: [node, ...node.querySelectorAll("*")].filter((element) => element.scrollWidth > element.clientWidth + 1 && ["auto", "scroll"].includes(getComputedStyle(element).overflowX) && !element.matches("select, input, textarea, code, .truncate")).map((element) => `${element.tagName.toLowerCase()} "${element.textContent.slice(0, 40)}" ${element.scrollWidth}>${element.clientWidth}`),
+    outside: [...node.querySelectorAll("button, select, h1, [data-piece]")].filter((element) => { if (element.closest("[inert], [data-testid=piece-map], [data-testid=piece-board]")) return false; const box = element.getBoundingClientRect(); return box.width > 0 && (box.left < bounds.left - 1 || box.right > bounds.right + 1); }).length,
     overlaps: buttons.some((box, index) => buttons.slice(index + 1).some((other) => box.left < other.right - 0.5 && box.right > other.left + 0.5 && box.top < other.bottom - 0.5 && box.bottom > other.top + 0.5)),
-    rows: [...node.querySelectorAll("[role=row][data-piece]")].map((row) => ({ piece: row.dataset.piece, state: row.dataset.pieceState, height: Math.round(row.getBoundingClientRect().height), text: row.textContent })),
+    rows: [...node.querySelectorAll("li[data-piece]")].map((row) => ({ piece: row.dataset.piece, state: row.dataset.pieceState, height: Math.round(row.getBoundingClientRect().height), text: row.textContent })),
     smallest: Math.min(...[...node.querySelectorAll("*")].filter((element) => element.children.length === 0 && element.textContent.trim() && element.getBoundingClientRect().width > 0).map((element) => parseFloat(getComputedStyle(element).fontSize))),
   };
 });
@@ -368,8 +370,9 @@ const columnOf = (page) => page.evaluate(() => {
   return {
     left: Math.round(box.left), width: Math.round(box.width), top: Math.round(box.top), right: Math.round(window.innerWidth - box.right),
     mainTop: mainBox ? Math.round(mainBox.top) : 0, mainRight: mainBox ? Math.round(window.innerWidth - mainBox.right) : 0,
-    header: Math.round(panel.querySelector("header").getBoundingClientRect().height), bar: bar ? Math.round(bar.getBoundingClientRect().height) : null,
-    inColumn: !!panel.closest('[data-testid="run-piece-column"]'), heading: panel.querySelector("header").textContent,
+    // Under its row the piece has no header of its own: the row above names it.
+    header: Math.round(panel.querySelector("header")?.getBoundingClientRect().height ?? 0), bar: bar ? Math.round(bar.getBoundingClientRect().height) : null,
+    inColumn: !!panel.closest('[data-testid="run-piece-column"]'), heading: panel.querySelector("header")?.textContent ?? "",
   };
 });
 const inColumn = (column) => !!column && column.inColumn && column.width === 420 && Math.abs(column.top - column.mainTop) <= 1 && Math.abs(column.right - column.mainRight) <= 1 && column.header === column.bar;
@@ -429,48 +432,40 @@ try {
         const hint = await page.getByTestId("run-view-hint").textContent();
         await page.keyboard.press("Meta+Shift+O");
         const view = page.getByTestId("run-view");
-        await view.getByRole("table", { name: "Plan" }).waitFor();
+        await view.getByRole("list", { name: "Plan" }).waitFor();
         const opened = (await view.count()) === 1;
         const layout = await layoutOf(view);
         const detail = page.getByTestId("piece-detail");
-        const pick = (id) => view.locator(`[data-piece="${id}"] button`).first().click();
+        const pick = (id) => view.locator(`li[data-piece="${id}"] button`).first().click();
         await pick("session");
         const brief = await detail.textContent();
         await shot(page, "approval");
         await pick("docs");
         const untrusted = await detail.textContent();
-        const warned = await view.locator('[data-piece="docs"]').getByRole("note").getAttribute("aria-label");
+        const warned = await view.locator('[data-piece="docs"]').getByRole("note").first().textContent();
         await pick("session");
+        await detail.waitFor();
         const approvalColumn = await columnOf(page);
-        const card = await view.getByRole("region", { name: "Plan summary" }).evaluate((node) => ({ height: Math.round(node.getBoundingClientRect().height), rows: node.children.length }));
-        const chips = await view.getByTestId("plan-limits").evaluate((node) => {
-          const budget = node.querySelector("button[aria-expanded]").getBoundingClientRect();
-          const workers = node.querySelector("label").getBoundingClientRect();
-          const input = node.querySelector("input");
-          return { same: Math.abs(budget.height - workers.height) < 1, narrow: workers.width < 48, arrows: getComputedStyle(input, "::-webkit-inner-spin-button").appearance !== "none" && getComputedStyle(input).appearance !== "textfield" };
-        });
+        const summary = await view.getByRole("region", { name: "Plan summary" }).textContent();
+        const solid = await view.locator("button.bg-accent, button.bg-primary").allTextContents();
         const commandsWhole = !(await breaksMidWord(detail.getByTestId("done-checks").locator("code")));
         const checks = {
-          // PRO-383 (18.02): two rows, the budget, At once and the mode as boxed values; the panel is the right column.
-          "the plan card is two rows, about 90px tall at 1440": card.rows === 2 && (size.width < 1440 || card.height <= 100),
-          "at 1440 the plan's titles of the design's length fit one line beside the open brief": size.width < 1440 || layout.rows.slice(0, 5).every((row) => row.height <= 56),
-          "At once is a boxed value beside Budget, with no stepper arrows": chips.same && chips.narrow && !chips.arrows,
+          // What someone who approves needs to know, each in a line: cost, limits, files, permissions, checks.
+          "the plan says what it costs, may use, touches, may do and is checked with": ["CostAbout $3.15–5.15 at API prices, not billed on your subscription. 1 of 6 pieces has no estimate.", "LimitsUses at most 25% of a subscription window, and pauses when a window is 85% full. Up to 4 agents at once.", "Changessrc-tauri/src/store/settings/", "No two pieces change the same file.", "agents are not asked before they edit or run a command. None of them can push, merge or deploy.", "Piece 6: reads outside text and is never asked before it acts."].every((said) => summary.includes(said)),
+          "one solid button on the page: Approve and start": solid.join() === "Approve and start",
           "the brief's done-when commands wrap only between words and after a slash": commandsWhole,
-          "the open brief is the window's full-height 420px right column where there is room, labelled brief": (size.width < 1200 ? !approvalColumn.inColumn : inColumn(approvalColumn)) && approvalColumn.heading.endsWith("brief"),
+          "the open piece is the window's full-height 420px right column where there is room, else under its row": size.width < 1200 ? !approvalColumn.inColumn : inColumn(approvalColumn) && approvalColumn.heading === "3Move session code to the store",
           "the session opens on its chat, and the Run tab says a plan waits": chatFirst && flagged === 1,
-          "the title bar shows ⇧⌘O run view, and ⇧⌘O opens the Run view": hint === "⇧⌘Orun view" && opened,
+          "the title bar shows ⇧⌘O run, and ⇧⌘O opens the Run view": hint === "⇧⌘Orun" && opened,
           // Model and effort are one pill (18.02): the tier's dot, the model, the effort.
           "each piece's model and effort is one pill, marked with its tier's dot": (await view.getByTestId("piece-model-pill").count()) === 6 && (await view.locator('[data-piece="store"] [data-testid="piece-model-pill"] .rounded-full').count()) === 1,
-          "the plan is headed as waiting, with its goal and that nothing starts yet": (await view.getByTestId("run-state").textContent()) === "Plan waiting for you" && (await view.getByRole("heading", { level: 1 }).textContent()) === GOAL && (await view.getByText("The lead split this into 6 pieces. Nothing starts until you approve.").count()) === 1,
+          "the plan is headed as waiting, with its goal and that nothing starts yet": (await view.getByTestId("run-state").textContent()) === "Waiting for your approval" && (await view.getByRole("heading", { level: 1 }).textContent()) === GOAL && (await view.getByTestId("run-subtitle").textContent()) === "6 pieces, each done by its own agent on its own branch. Nothing starts until you approve.",
           "Discard, Edit plan and Approve and start are offered": (await view.getByRole("button", { name: "Discard", exact: true }).count()) === 1 && (await view.getByRole("button", { name: "Edit plan", exact: true }).count()) === 1 && (await view.getByRole("button", { name: "Approve and start", exact: true }).count()) === 1,
-          "the estimate sums the pieces that carry one and says how many do": (await view.getByTestId("run-estimate").textContent()) === "$3.15–5.15" && (await view.getByText("API-equivalent, for 5 of 6 pieces").count()) === 1,
-          "the budget, the workers' mode and that no file is shared are stated": (await view.getByTestId("plan-limits").textContent()).startsWith("Budget25 pointsAt once") && (await view.getByTestId("plan-limits").textContent()).endsWith("Workers run inBypass permissionsNo shared files"),
           // A long title wraps rather than being cut short (PRO-361): a row is as tall as its title needs, never more than three lines.
-          "six pieces, each on one row, with what it waits on": layout.rows.length === 6 && layout.rows.every((row) => row.height <= 112) && (size.width < 1200 || layout.rows[5].text.includes("3, 4, 5")),
-          "a piece that reads outside text says it will run in bypass, in its row and in its brief": layout.rows[5].text.includes("outside text · bypass") && warned === "Reads text from outside the repository, and will run in bypass" && untrusted.includes("reads text from outside the repository") && untrusted.includes("It will run in bypass: nothing asks before it acts on what it reads."),
-          "a piece's brief states its goal, scope, done-check, limits and report": ["GoalEvery settings read in the session code goes through the typed store.", "WhyPiece 6 documents the keys", "src-tauri/src/session.rs", "Out of scope: the store itself, pipeline and CLI code.", "The 17 call sites listed by piece 1 for these files.", "docs/SETTINGS.md", "cargo t session", "! rg -q 'settings::get' src-tauri/src/session.rs src-tauri/src/session_ops.rs", "reads no text from outside the repository", "Push, merge and deploy are denied at launch, not left to the brief.", "terminalx-report"].every((said) => brief.includes(said)),
-          "a piece checked by review alone says so, with its reason and its vote": untrusted.includes("Review only, no command: Prose: nothing to run.") && untrusted.includes("No key's meaning changed in the rewrite. · vote, 2 of 3"),
-          "the footnote says what bypass means and what stays blocked": (await view.getByText("In bypass, workers are not asked before edits or commands. Push, merge and deploy stay blocked by deny rules.").count()) === 1,
+          "six pieces, each on one row, with what it waits for in words": layout.rows.length === 6 && layout.rows.every((row) => row.piece === "session" || row.height <= 112) && layout.rows[5].text.includes("After 3, 4 and 5"),
+          "a piece that reads outside text says so, in its row and in its brief": warned === "Reads outside text and is never asked before it acts" && untrusted.includes("It reads text from outside the repository and is asked nothing before it acts."),
+          "a piece's brief states its goal, files, checks and notes": ["GoalEvery settings read in the session code goes through the typed store.", "WhyPiece 6 documents the keys", "src-tauri/src/session.rs", "Leave alonethe store itself, pipeline and CLI code.", "The 17 call sites listed by piece 1 for these files.", "docs/SETTINGS.md", "cargo t session", "! rg -q 'settings::get' src-tauri/src/session.rs src-tauri/src/session_ops.rs"].every((said) => brief.includes(said)),
+          "a piece checked by review alone says so, with its reason and its vote": untrusted.includes("No command can prove it, so a reviewer reads it. Prose: nothing to run.") && untrusted.includes("No key's meaning changed in the rewrite., say 2 of 3 reviewers"),
           "nothing scrolls sideways, leaves the view or overlaps": !layout.scrolls && layout.outside === 0 && !layout.overlaps,
           "no text is smaller than 10.5px": layout.smallest >= 10.5,
         };
@@ -482,29 +477,29 @@ try {
         checks["changing a piece's model saves the whole plan with that one change"] = calls[0].args.id === "01a1cabc-2fa5-7380-8770-af2097ca9149" && calls[0].args.plan.pieces.length === 6 && calls[0].args.plan.pieces[1].model === "sonnet" && calls[0].args.plan.pieces[1].effort === "medium" && calls[0].args.plan.pieces[2].goal === "Every settings read in the session code goes through the typed store.";
         // A refused edit names its piece and changes nothing.
         await pick("cli");
-        await detail.getByRole("button", { name: "Edit brief", exact: true }).click();
-        const form = detail.getByRole("form", { name: "Edit the brief of Move CLI code to the store" });
-        await form.getByLabel("Done when: commands").fill("");
-        await form.getByRole("button", { name: "Save brief", exact: true }).click();
+        await detail.getByRole("button", { name: "Edit piece", exact: true }).click();
+        const form = detail.getByRole("form", { name: "Edit Move CLI code to the store" });
+        await form.getByLabel("Done when these commands pass").fill("");
+        await form.getByRole("button", { name: "Save piece", exact: true }).click();
         await view.getByRole("alert").waitFor();
-        checks["an edit the engine refuses is shown with its reason, and the brief stays open"] = (await view.getByRole("alert").textContent()).includes("Piece cli has no `command` done-check.") && (await form.count()) === 1;
+        checks["an edit the engine refuses is shown with its reason, and the brief stays open"] = (await view.getByRole("alert").textContent()).includes("Piece cli has no command done-check.") && (await form.count()) === 1;
         await shot(page, "approval-edit");
-        await form.getByLabel("Done when: commands").fill("cargo t control\ncargo clippy -- -D warnings");
-        await form.getByLabel("Done when: review points").fill("No public name changed.");
-        await form.getByRole("button", { name: "Save brief", exact: true }).click();
+        await form.getByLabel("Done when these commands pass").fill("cargo t control\ncargo clippy -- -D warnings");
+        await form.getByLabel("Done when a reviewer confirms").fill("No public name changed.");
+        await form.getByRole("button", { name: "Save piece", exact: true }).click();
         await form.waitFor({ state: "detached" });
         checks["a saved brief is the piece's new brief: its commands and its review point, each by its kind"] = JSON.stringify(await detail.getByTestId("done-checks").getByRole("listitem").allTextContents()) === JSON.stringify(["cargo t control", "cargo clippy -- -D warnings", "No public name changed."]) && (await detail.getByTestId("done-checks").getByLabel("Command").count()) === 2 && (await detail.getByTestId("done-checks").getByLabel("Review").count()) === 1;
         // Remove a piece: the others no longer wait on it.
         await detail.getByRole("button", { name: "Remove piece", exact: true }).click();
-        await page.waitForFunction(() => document.querySelectorAll('[data-testid="run-view"] [role=row][data-piece]').length === 5);
+        await page.waitForFunction(() => document.querySelectorAll('[data-testid="run-view"] li[data-piece]').length === 5);
         calls = await page.evaluate(() => window.__RUNS__.calls);
         checks["removing a piece saves the plan without it and without the dependencies on it"] = calls.at(-1).args.plan.pieces.map((piece) => piece.id).join() === "map,store,session,pipeline,docs" && calls.at(-1).args.plan.pieces.at(-1).dependsOn.join() === "session,pipeline";
         // Approve: the first piece's worker starts, and the view becomes the run's.
         await view.getByRole("button", { name: "Approve and start", exact: true }).click();
-        await view.getByRole("table", { name: "Pieces" }).waitFor();
+        await view.getByRole("list", { name: "Pieces" }).waitFor();
         const after = await layoutOf(view);
         calls = await page.evaluate(() => window.__RUNS__.calls);
-        checks["Approve and start approves this run once, and the pieces show their states"] = calls.filter((call) => call.name === "approve").length === 1 && calls.at(-1).args.id === "01a1cabc-2fa5-7380-8770-af2097ca9149" && (await view.getByTestId("run-state").textContent()) === "Run" && after.rows[0].state === "running" && after.rows[1].state === "queued";
+        checks["Approve and start approves this run once, and the pieces show their states"] = calls.filter((call) => call.name === "approve").length === 1 && calls.at(-1).args.id === "01a1cabc-2fa5-7380-8770-af2097ca9149" && (await view.getByTestId("run-state").textContent()) === "Working" && after.rows[0].state === "running" && after.rows[1].state === "queued";
         checks["no browser errors"] = errors.length === 0;
         failed += report(`plan waiting, ${at}`, checks, { layout, errors, calls });
         await page.close();
@@ -515,31 +510,31 @@ try {
         const { page, errors } = await start("planned");
         await page.getByTestId("run-strip").getByRole("tab", { name: /^Run/ }).click();
         const view = page.getByTestId("run-view");
-        await view.getByRole("table", { name: "Plan" }).waitFor();
+        await view.getByRole("list", { name: "Plan" }).waitFor();
         const layout = await layoutOf(view);
         const button = (name) => view.getByRole("button", { name, exact: true });
         const startRun = button("Start run");
         await shot(page, "planned");
         const checks = {
-          "the plan is ready to start, and says the person or the lead starts it": (await view.getByTestId("run-state").textContent()) === "Ready to start" && (await view.getByTestId("run-subtitle").textContent()) === "The lead split this into 6 pieces. This repository starts runs without asking: start it here, or the lead starts it with terminalx runs start.",
-          "Edit plan, Stop run and Start run are offered, and no approval": (await button("Edit plan").count()) === 1 && (await button("Stop run").count()) === 1 && (await startRun.count()) === 1 && (await button("Approve and start").count()) === 0 && (await button("Discard").count()) === 0,
+          "the plan is ready to start, and says the person or the main agent starts it": (await view.getByTestId("run-state").textContent()) === "Ready to start" && (await view.getByTestId("run-subtitle").textContent()) === "6 pieces, each done by its own agent on its own branch. This repository starts runs without asking: start it here, or the main agent does.",
+          "Edit plan, Discard and Start run are offered, and no approval": (await button("Edit plan").count()) === 1 && (await button("Discard").count()) === 1 && (await startRun.count()) === 1 && (await button("Approve and start").count()) === 0 && (await button("Stop run").count()) === 0,
           "Start run is the accent button, as Approve and start is": ((await startRun.getAttribute("class")) ?? "").includes("bg-accent"),
           "the window warning shows, and Start run is still enabled": (await view.getByRole("region", { name: "Plan summary" }).getByRole("alert").textContent()).includes("This run may use up to 25 points, but it stops at 85%") && !(await startRun.isDisabled()),
           "nothing scrolls sideways, leaves the view or overlaps": !layout.scrolls && layout.outside === 0 && !layout.overlaps,
         };
         // Lower the points, then start: the limit is saved before the start, and the start is the person's.
-        // The run's own limits open from the plan card's Budget chip (PRO-383).
-        await view.getByTestId("plan-limits").getByRole("button", { name: /^Budget: / }).click();
-        const points = view.getByRole("spinbutton", { name: "Points of a window this run may use" });
+        // The run's own limits unfold under the line that says them.
+        await view.getByTestId("plan-limits").getByRole("button", { name: "Change limits" }).click();
+        const points = view.getByRole("spinbutton", { name: "Share of a usage window this run may use" });
         await points.fill("10");
         await points.press("Enter");
         await page.waitForFunction(() => window.__RUNS__.calls.some((call) => call.name === "setLimits"));
         await startRun.click();
-        await view.getByRole("table", { name: "Pieces" }).waitFor();
+        await view.getByRole("list", { name: "Pieces" }).waitFor();
         const calls = await page.evaluate(() => window.__RUNS__.calls);
         await shot(page, "planned-started");
         checks["the changed points are saved, then the run is started once"] = JSON.stringify(calls.map((call) => call.name)) === JSON.stringify(["setLimits", "start"]) && calls[0].args.limits.points === 10;
-        checks["the started run says the person started it"] = (await view.getByTestId("run-subtitle").textContent()) === "6 pieces · started by you just now" && (await view.locator('[data-piece="map"]').getAttribute("data-piece-state")) === "running";
+        checks["the started run says the person started it"] = (await view.getByTestId("run-subtitle").textContent()) === "0 of 6 done, 1 under way, 5 waiting. You started it just now." && (await view.locator('[data-piece="map"]').getAttribute("data-piece-state")) === "running";
         checks["no browser errors"] = errors.length === 0;
         failed += report(`planned run, ${at}`, checks, { layout, errors, calls });
         await page.close();
@@ -550,7 +545,7 @@ try {
         const { page, errors } = await start("running");
         await page.getByTestId("run-strip").getByRole("tab", { name: /^Run/ }).click();
         const view = page.getByTestId("run-view");
-        await view.getByRole("table", { name: "Pieces" }).waitFor();
+        await view.getByRole("list", { name: "Pieces" }).waitFor();
         await view.locator('[data-piece="store"] button').first().click();
         const layout = await layoutOf(view);
         const panel = page.getByTestId("piece-detail");
@@ -559,20 +554,12 @@ try {
         const panelLayout = await layoutOf(panel);
         const pathsWhole = !(await breaksMidWord(panel.getByTestId("piece-changed").locator("li > span:first-child")));
         const pathLines = await panel.getByTestId("piece-changed").getByRole("listitem").evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().height)));
-        // How many lines the Lead card's workers row takes, from its own type: one line is the row's line-height
-        // (text-2xs, 11.5px × 1.38 ≈ 15.9px), each further one adds that and the row gap.
-        const workersLines = await view.getByTestId("run-workers").evaluate((node) => {
-          const style = getComputedStyle(node);
-          const line = parseFloat(style.lineHeight);
-          const gap = parseFloat(style.rowGap) || 0;
-          return Math.round((node.getBoundingClientRect().height + gap) / (line + gap));
-        });
         await shot(page, "running");
         const states = layout.rows.map((row) => row.state).join();
         const gatesOf = () => panel.locator("[data-gate]").evaluateAll((items) => items.map((item) => `${item.dataset.gate}:${item.dataset.gateState}`).join());
         const rowReport = (id) => view.locator(`[data-piece="${id}"]`).getByTestId("piece-report").textContent();
         // A done piece: every gate it went through, the done-check as TerminalX ran it, and the verifier that read it.
-        const accepted = { gates: await gatesOf(), check: await panel.getByTestId("done-check").textContent(), review: await panel.getByTestId("piece-review").textContent(), mark: await panel.getByTestId("piece-check-passed").textContent() };
+        const accepted = { gates: await gatesOf(), check: await panel.getByTestId("done-check").textContent(), review: await panel.getByTestId("piece-review").textContent(), mark: await panel.getByRole("button", { name: /^Checks/ }).textContent() };
         // A piece being checked: what it waits on, and the verifier reading it.
         await view.locator('[data-piece="pipeline"] button').first().click();
         await panel.getByTestId("piece-review").waitFor();
@@ -586,27 +573,23 @@ try {
         await view.locator('[data-piece="store"] button').first().click();
         const checks = {
           "the Run tab carries no waiting mark": (await page.getByTestId("run-strip").getByRole("status").count()) === 0,
-          "the run says how many pieces are done and that the plan was approved": (await view.getByTestId("run-done").textContent()) === "2" && (await view.getByRole("region", { name: "Run summary" }).textContent()).includes("of 6 done") && (await view.getByText("6 pieces · started 14m ago · approved by you", { exact: true }).count()) === 1,
+          "the run says how many pieces are done and that the plan was approved": (await view.getByTestId("run-subtitle").textContent()) === "2 of 6 done, 3 under way, 1 waiting. You approved it 14m ago.",
           "each piece shows where it stands: one being checked is verifying, not done": states === "done,done,running,verifying,running,queued",
-          "a row says what a piece being checked waits on, and that a verifier passed one": size.width < 1200 || ((await rowReport("pipeline")) === "Waiting on the verifier" && (await rowReport("store")) === "Store added, 14 tests pass. Unknown keys are kept on save., verifier passed"),
-          "a done piece shows the gates it passed and its done-check as it ran": accepted.gates === "report:passed,scope:passed,branch:passed,commands:passed,review:passed" && accepted.check === "Done-checkpassed · 38scargo t store::settings" && accepted.mark === "· checked and read",
-          "the verifier that read it shows why it was asked, its verdict and what it used": ["Verifierpassed · 6.4k tokens", "The plan asks for a review of this piece.", "Sonnet 5.5 Medium", "Pass"].every((said) => accepted.review.includes(said)),
-          "a piece being checked shows its gates passed and its verifier reading": verifying.gates === "report:passed,scope:passed,branch:passed,commands:passed,review:running" && ["Verifierreading", "The change touches a security area: authorization.", "Reading"].every((said) => verifying.review.includes(said)) && verifying.text.includes("Waiting on the verifier. Nothing that depends on it starts until it has passed."),
-          "a piece on its second try shows the check that sent the first back": retried.title.includes("Checks of try 1") && retried.gates === "report:passed,scope:passed,branch:passed,commands:failed,review:skipped" && retried.check.includes("Done-checkfailed · exit 101cargo t control") && retried.check.includes("test result: FAILED. 10 passed; 2 failed"),
+          "a row says what a piece being checked waits on, and that a reviewer passed one": (await rowReport("pipeline")) === "A reviewer is reading it" && (await rowReport("store")) === "Store added, 14 tests pass. Unknown keys are kept on save. A reviewer passed it.",
+          "a done piece shows the checks it passed and its command as it ran": accepted.gates === "report:passed,scope:passed,branch:passed,commands:passed,review:passed" && accepted.check === "cargo t store::settingsPassed in 38s" && accepted.mark === "ChecksAll passed, read by a reviewer",
+          "the reviewer that read it shows why it was asked, its answer and what it used": ["The plan asks for a review of this piece.", "Passed it", "Sonnet 5.5 Medium", "6.4k tokens"].every((said) => accepted.review.includes(said)),
+          "a piece being checked shows its checks passed and its reviewer reading": verifying.gates === "report:passed,scope:passed,branch:passed,commands:passed,review:running" && ["The change touches a security area: authorization.", "Reading"].every((said) => verifying.review.includes(said)) && verifying.text.includes("A reviewer is reading it. Pieces that depend on it start once it has passed."),
+          "a piece on its second try shows the check that sent the first back": retried.title.includes("Checks of try 1") && retried.gates === "report:passed,scope:passed,branch:passed,commands:failed,review:skipped" && retried.check.includes("cargo t controlFailed, exit code 101") && retried.check.includes("test result: FAILED. 10 passed; 2 failed"),
           "the checks fit their panel at every size": [verifying.layout, retried.layout].every((seen) => !seen.scrolls && seen.outside === 0 && !seen.overlaps && seen.smallest >= 10.5),
-          "a done piece shows its result, its branch and a way to its worker": detail.includes("ResultAdded a typed settings store") && detail.includes("raccoon/store-piece · 4c1e9a7") && (await page.getByTestId("piece-detail").getByRole("button", { name: "Open worker", exact: true }).count()) === 1,
-          "a done piece shows every section of its worker's report, saying so where one is empty (18.01)": ["Evidencecargo t store::settings exit 0 · 14 passed", "Changedsrc-tauri/src/store/settings/mod.rs+212", "src-tauri/src/store/mod.rs+3−1", "Not doneNothing", "Could not readNothing", "UncertainWhether the Windows settings path"].every((said) => detail.includes(said)),
-          "its footer offers the worker and the diff, and says what it cost and used": (await panel.getByRole("button", { name: "View diff", exact: true }).count()) === 1 && (await panel.getByTestId("piece-detail-cost").textContent()) === "$1.82 · 41k out",
-          "only the done pieces' segments are coloured": (await view.getByTestId("run-pieces").locator("[data-segment]").evaluateAll((items) => items.map((item) => item.dataset.segment).join())) === "done,done,open,open,open,open",
-          "Merge is shown and stays disabled until every piece is done": (await view.getByTestId("run-merge").isDisabled()) && (await view.getByTestId("run-merge").getAttribute("title")) === "Merge unlocks when every piece is done.",
+          "a done piece shows its result, its branch and a way to its session": detail.includes("ResultAdded a typed settings store") && detail.includes("raccoon/store-piece") && detail.includes("4c1e9a7") && (await page.getByTestId("piece-detail").getByRole("button", { name: "Open session", exact: true }).count()) === 1,
+          "a done piece shows what it changed and what it is unsure of, and no empty heading": ["Changed 3 filessrc-tauri/src/store/settings/mod.rs+212", "src-tauri/src/store/mod.rs+3−1", "Not sure aboutWhether the Windows settings path"].every((said) => detail.includes(said)) && !detail.includes("Could not read") && !detail.includes("Not done"),
+          "it offers the session and the diff, and says what it cost and used": (await panel.getByRole("button", { name: "View diff", exact: true }).count()) === 1 && (await panel.getByTestId("piece-detail-cost").textContent()) === "$1.82, 41k tokens written",
+          "a segment a piece, by where it stands": (await view.getByTestId("run-progress").locator("[data-segment]").evaluateAll((items) => items.map((item) => item.dataset.segment).join())) === "settled,settled,working,working,working,waiting",
+          "Merge is not there until every piece is done": (await view.getByTestId("run-merge").count()) === 0,
           // PRO-383 (18.01): the subscription's points lead, the window under them, the dollars last.
-          "the budget leads with the subscription's points, then the window, then the dollars, and the lead's model and effort beside it": (await view.getByTestId("run-budget").textContent()).startsWith("Budgetsubscription 9 of 25 points") && (await view.getByTestId("run-window").textContent()).startsWith("5h window at 41% · resets") && (await view.getByTestId("run-spend").textContent()) === "$4.13 API-equivalent, not billed" && (await view.getByTestId("run-lead").textContent()).includes("Fable 5.2 Medium"),
-          "the open piece is the window's full-height 420px right column where there is room, its header the title alone": (size.width < 1200 ? !column.inColumn : inColumn(column)) && column.heading === "2Typed store module and migration",
-          // The sample's sixth title is two lines' worth at any width the design has. The Lead card's workers row
-          // ("2 running · 4 workers at a time · bypass", ~237px in Geist at 11.5px) is wider than the card's
-          // content at 1440 inside the inset sheet, so it wraps once, between its parts (CI 2026-12-05): two
-          // whole lines, never a third.
-          "at 1440 every piece title fits one line and the Lead card's workers row takes at most two lines": size.width < 1440 || (layout.rows.slice(0, 5).every((row) => row.height <= 56) && workersLines <= 2),
+          "what the run used is said in a line: the window first, then the dollars": (await view.getByTestId("run-points").textContent()) === "Used 9% of your Claude 5h window, of 25% allowed." && (await view.getByTestId("run-window").textContent()).startsWith("The window is 41% full and resets at") && (await view.getByTestId("run-spend").textContent()) === "That is $4.13 at API prices, not billed.",
+          "the open piece is the window's full-height 420px right column where there is room, its header the title alone": (size.width < 1200 ? !column.inColumn : inColumn(column)) && (size.width < 1200 || column.heading === "2Typed store module and migration"),
+          "at 1440 every piece title of the design's length fits one line": size.width < 1440 || layout.rows.slice(0, 5).every((row) => row.height <= 60),
           "changed files keep each name whole, each on one line where it fits": pathsWhole && (size.width < 1200 || pathLines.every((height) => height <= 20)),
           "the panel itself does not scroll sideways or overlap": !panelLayout.scrolls && !panelLayout.overlaps,
           "no piece title is cut short": (await view.getByTestId("piece-title").evaluateAll((items) => items.every((item) => item.scrollWidth <= item.clientWidth + 1 && !getComputedStyle(item).textOverflow.includes("ellipsis")))),
@@ -616,9 +599,9 @@ try {
         // A worker's turn ends: the runtime announces the run, and the row follows without a reload.
         await page.evaluate(() => { const { state, announce } = window.__RUNS__; state.run = { ...state.run, pieces: state.run.pieces.map((piece) => (piece.id === "session" ? { ...piece, state: "done", note: "17 call sites moved." } : piece)) }; announce(); });
         await page.waitForFunction(() => document.querySelector('[data-piece="session"]').dataset.pieceState === "done");
-        checks["a piece follows its worker as the runtime announces it"] = (await view.getByTestId("run-done").textContent()) === "3";
+        checks["a piece follows its worker as the runtime announces it"] = (await view.getByTestId("run-subtitle").textContent()).startsWith("3 of 6 done");
         await view.getByRole("button", { name: "Stop run", exact: true }).click();
-        const stopConfirm = page.getByRole("alertdialog", { name: "Stop run?" });
+        const stopConfirm = page.getByRole("alertdialog", { name: "Stop this run?" });
         await stopConfirm.waitFor();
         await stopConfirm.getByRole("button", { name: "Stop run", exact: true }).click();
         await stopConfirm.waitFor({ state: "detached" });
@@ -635,44 +618,41 @@ try {
         const { page, errors } = await start("blocked");
         await page.getByTestId("run-strip").getByRole("tab", { name: /^Run/ }).click();
         const view = page.getByTestId("run-view");
-        await view.getByRole("table", { name: "Pieces" }).waitFor();
+        await view.getByRole("list", { name: "Pieces" }).waitFor();
         await view.locator('[data-piece="cli"] button').first().click();
         const detail = page.getByTestId("piece-detail");
         const tries = detail.getByRole("list", { name: "Tries" }).getByRole("listitem");
+        // The tries are one press away: what stops the piece comes first.
+        await detail.getByRole("button", { name: "Tries 3" }).click();
         await tries.nth(2).waitFor();
         const layout = await layoutOf(view);
         await shot(page, "blocked");
         const said = await tries.allTextContents();
-        const wide = size.width >= 1200;
-        const cells = async (id) => (await view.locator(`[data-piece="${id}"] [role=cell]`).allTextContents());
-        const cli = await cells("cli");
-        const docsRow = view.locator('[data-piece="docs"]');
+        const docsRow = view.locator('li[data-piece="docs"]');
         const blockedColumn = await columnOf(page);
+        const needs = await view.getByTestId("run-needs").getByRole("listitem").allTextContents();
+        const text = await detail.textContent();
+        const cost = (id) => view.locator(`li[data-piece="${id}"]`).getByTestId("piece-cost").textContent();
         const checks = {
-          // PRO-383 (18.03): a piece held by a blocked one waits for that one alone, and says Waiting with the dashed circle.
-          "the piece held by the blocked one is Waiting and waits for it alone, never a done piece": (await docsRow.getAttribute("data-shown-state")) === "waiting" && (await cells("docs"))[2] === "Waiting" && (!wide || (await cells("docs"))[5] === "Waits for 5"),
-          "a queued piece's model has its tier's dot": (await docsRow.getByTestId("model-dot").count()) === 1,
-          "the blocked piece's panel is the right column where there is room": size.width < 1200 ? !blockedColumn.inColumn : inColumn(blockedColumn),
-          "one line says which piece holds the run up, by number, and the run has not failed (18.03)": (await view.getByTestId("run-state").textContent()) === "Run" && (await view.getByTestId("run-subtitle").textContent()) === "Piece 5 is blocked. Piece 6 waits for it; nothing else is running." && (await view.getByTestId("run-needs").count()) === 0 && !(await view.textContent()).includes("cli is blocked"),
-          "Stop run is offered, and Merge waits for every piece": (await view.getByRole("button", { name: "Stop run", exact: true }).count()) === 1 && (await view.getByTestId("run-merge").isDisabled()),
-          "blocked is red": (await view.locator('[data-piece="cli"] [role=cell]').nth(2).locator("span").first().evaluate((node) => node.className)).includes("text-destructive"),
-          "the panel shows its worker's last report and that the fix is outside its files": (await detail.textContent()).includes("Worker's last reportThe default mode now comes from the store") && (await detail.getByTestId("piece-outside").textContent()).startsWith("The fix is outside this piece's files. A worker may not edit another piece's files.src-tauri/src/store/settings/mod.rs · piece 2 owns it"),
-          "the four ways on are offered": (await detail.getByTestId("blocked-actions").getByRole("button").allTextContents()).join("|") === "Take over in lead|Widen scope and retry|Send a note to the worker|Skip piece",
-          "four pieces are done, one is blocked and one waits": layout.rows.map((row) => row.state).join() === "done,done,done,done,blocked,queued" && (await view.getByTestId("run-done").textContent()) === "4",
-          "the blocked piece's row shows the model it ended on, its three tries and what they cost": cli[1] === "Opus 5.5 Medium" && cli[2] === "Blocked" && cli[3] === "3" && cli[4] === "$3.71",
-          "a piece that needed a second try shows two, and what both cost": (await cells("pipeline")).slice(3, 5).join() === "2,$0.97",
-          "the run sums what its workers cost": (await view.getByTestId("run-spend").textContent()).startsWith("$7.42"),
-          "the piece says it used all its tries": (await detail.getByTestId("piece-tries-used").textContent()) === "· 3 of 3 tries used",
+          // PRO-383 (18.03): a piece held by a stuck one waits for that one alone.
+          "the piece held by the stuck one is Waiting and waits for it alone, never a done piece": (await docsRow.getAttribute("data-shown-state")) === "waiting" && (await docsRow.textContent()).includes("After 5") && (await docsRow.textContent()).includes("Waiting"),
+          "the stuck piece's panel is the right column where there is room": size.width < 1200 ? !blockedColumn.inColumn : inColumn(blockedColumn),
+          "what waits on the person comes first: the piece, its cause and the one thing to try": needs.length === 1 && needs[0] === "5. Move CLI code to the storecargo t control failed with exit code 101 after 3 tries. The fix is in mod.rs, which belongs to piece 2. Piece 6 waits for it.Give to main agent",
+          "the run says it needs the person, not that it works or failed (18.03)": (await view.getByTestId("run-state").textContent()) === "Needs you" && (await view.getByTestId("run-subtitle").textContent()).startsWith("4 of 6 done, 1 stuck, 1 waiting."),
+          "Stop run is offered, and Merge is not there yet": (await view.getByRole("button", { name: "Stop run", exact: true }).count()) === 1 && (await view.getByTestId("run-merge").count()) === 0,
+          "the panel opens on what stops it, its agent's last words and the file outside it": text.indexOf("What stops it") < text.indexOf("What its agent saysThe default mode now comes from the store") && text.includes("The fix is in mod.rs, which belongs to piece 2."),
+          "the four ways on are offered": (await detail.getByTestId("blocked-actions").getByRole("button").allTextContents()).join("|") === "Give to main agent|Allow more files and retry|Send it a note|Skip piece",
+          "four pieces are done, one is stuck and one waits": layout.rows.map((row) => row.state).join() === "done,done,done,done,blocked,queued",
+          "a row sums what every try of its piece cost": (await cost("cli")) === "$3.71" && (await cost("pipeline")) === "$0.97",
+          "the run sums what its agents cost": (await view.getByTestId("run-spend").textContent()).includes("$7.42"),
+          "the piece says it used all its tries": (await detail.getByTestId("piece-tries-used").textContent()) === "3 of 3 tries used",
           "each try shows its model, effort, cost and why it was made, in order": said.length === 3
-            && ["Sonnet 5.5 Medium", "$0.61", "First try", "Check failed: cargo t control"].every((text) => said[0].includes(text))
-            && ["Sonnet 5.5 High", "$0.92", "Retried with the failure text, effort raised one level"].every((text) => said[1].includes(text))
-            && ["Opus 5.5 Medium", "$2.18", "Moved up one model at one effort level lower"].every((text) => said[2].includes(text)),
-          "the failed done-check shows its command, its exit code and the end of what it printed": await (async () => { const check = await detail.getByTestId("done-check").textContent(); return check.startsWith("Done-checkfailed · exit 101cargo t control") && check.includes("test control::tests::create_reads_default_mode ... FAILED") && check.includes('left: Some("manual")  right: Some("auto")') && check.includes("control.rs:1184"); })(),
-          "the gates before the command passed, and no model was asked after it failed": (await detail.locator("[data-gate]").evaluateAll((items) => items.map((item) => `${item.dataset.gate}:${item.dataset.gateState}`).join())) === "report:passed,scope:passed,branch:passed,commands:failed,review:skipped" && (await detail.getByTestId("piece-review").count()) === 0,
-          "a piece a verifier passed says so in its row": !wide || (await view.locator('[data-piece="pipeline"]').getByTestId("piece-report").textContent()) === "12 reads moved, verifier passed",
-          "every try can be opened": (await detail.getByRole("button", { name: "Open worker", exact: true }).count()) === 3,
-          // With the piece open as the 420px column, the table has every column at 1440 (PRO-383).
-          "the table's columns are the design's, where there is room": size.width < 1440 || (await view.getByRole("table", { name: "Pieces" }).getByRole("columnheader").allTextContents()).join() === "Piece,Model,State,Tries,Cost,Report,Worker",
+            && ["Sonnet 5.5 Medium", "$0.61", "First try", "Check failed: cargo t control"].every((words) => said[0].includes(words))
+            && ["Sonnet 5.5 High", "$0.92", "Tried again with more effort, told what failed"].every((words) => said[1].includes(words))
+            && ["Opus 5.5 Medium", "$2.18", "Tried again on a stronger model"].every((words) => said[2].includes(words)),
+          "the failed command shows its exit code and the end of what it printed": await (async () => { const check = await detail.getByTestId("done-check").textContent(); return check.startsWith("cargo t controlFailed, exit code 101") && check.includes("test control::tests::create_reads_default_mode ... FAILED") && check.includes('left: Some("manual")  right: Some("auto")') && check.includes("control.rs:1184"); })(),
+          "the checks before the command passed, and no model was asked after it failed": (await detail.locator("[data-gate]").evaluateAll((items) => items.map((item) => `${item.dataset.gate}:${item.dataset.gateState}`).join())) === "report:passed,scope:passed,branch:passed,commands:failed,review:skipped" && (await detail.getByTestId("piece-review").count()) === 0,
+          "every try can be opened": (await detail.getByTestId("piece-tries").getByRole("button", { name: "Open session", exact: true }).count()) === 3,
           "nothing scrolls sideways, leaves the view or overlaps": !layout.scrolls && layout.outside === 0 && !layout.overlaps,
           "no text is smaller than 10.5px": layout.smallest >= 10.5,
           "no browser errors": errors.length === 0,
@@ -683,8 +663,8 @@ try {
         await detail.getByRole("group", { name: "Skip piece" }).getByRole("button", { name: "Skip", exact: true }).click();
         // Every other piece is done: the run goes on to its merge, where both are listed as skipped.
         await page.waitForFunction(() => { const row = document.querySelector('[data-piece="cli"]'); return row?.dataset.pieceState === "skipped" || row?.dataset.mergeState === "skipped"; });
-        checks["Skip piece says what goes with it and leaves both out"] = confirm.includes("Skip piece 5, and piece 6 with it, which depends on it?") && JSON.stringify(await page.evaluate(() => window.__RUNS__.calls.filter((call) => call.name === "skip").map((call) => call.args))) === JSON.stringify([{ id: "01a1cabc-2fa5-7380-8770-af2097ca9149", piece: "cli" }]) && (await view.locator('[data-piece="docs"]').getAttribute("data-merge-state")) === "skipped" && (await view.getByTestId("run-subtitle").textContent()) === "Every result is accepted. 4 branches wait to be merged into the lead's branch.";
-        failed += report(`piece blocked after three tries, ${at}`, checks, { layout, errors, said, cli });
+        checks["Skip piece says what goes with it and leaves both out"] = confirm.includes("Skip piece 5, and piece 6 with it, which depends on it?") && JSON.stringify(await page.evaluate(() => window.__RUNS__.calls.filter((call) => call.name === "skip").map((call) => call.args))) === JSON.stringify([{ id: "01a1cabc-2fa5-7380-8770-af2097ca9149", piece: "cli" }]) && (await view.locator('[data-piece="docs"]').getAttribute("data-piece-state")) === "skipped" && (await view.getByTestId("run-subtitle").textContent()) === "Every piece passed its checks. 4 pieces are ready to merge into this session's branch.";
+        failed += report(`piece blocked after three tries, ${at}`, checks, { layout, errors, said, needs });
         await page.close();
       }
 
@@ -693,7 +673,7 @@ try {
         const { page, errors } = await start("merging");
         await page.getByTestId("run-strip").getByRole("tab", { name: /^Run/ }).click();
         const view = page.getByTestId("run-view");
-        const table = view.getByRole("table", { name: "Merge" });
+        const table = view.getByRole("list", { name: "Merge" });
         await table.waitFor();
         await view.locator('[data-piece="cli"] button').first().click();
         const detail = page.getByTestId("piece-detail");
@@ -702,9 +682,9 @@ try {
         const layout = await layoutOf(view);
         await shot(page, "merge-conflict");
         const wide = size.width >= 1200;
-        const rows = await table.locator("[role=row][data-piece]").evaluateAll((items) => items.map((item) => `${item.dataset.piece}:${item.dataset.mergeState}`).join());
-        const cells = async (id) => (await view.locator(`[data-piece="${id}"] [role=cell]`).allTextContents());
-        const cli = await cells("cli");
+        const rows = await table.locator("li[data-piece]").evaluateAll((items) => items.map((item) => `${item.dataset.piece}:${item.dataset.mergeState}`).join());
+        const row = (id) => view.locator(`li[data-piece="${id}"]`);
+        const cli = await row("cli").textContent();
         const said = await panel.textContent();
         const mergeColumn = await columnOf(page);
         const footer = await detail.locator("footer button").evaluateAll((items) => new Set(items.map((item) => Math.round(item.getBoundingClientRect().top))).size);
@@ -713,20 +693,18 @@ try {
           // PRO-383 (18.04): the full-height column, its three ways out on one row, each excerpt line whole.
           "the conflict's panel is the right column where there is room, its three ways out on one row": size.width < 1200 ? !mergeColumn.inColumn : inColumn(mergeColumn) && footer === 1,
           "each line of the conflict excerpt stays one line": excerptLines,
-          "the run says how far the merge is and what stopped it": (await view.getByTestId("run-state").textContent()) === "Merging" && (await view.getByTestId("run-subtitle").textContent()) === "Merging in dependency order. 3 of 5 branches are in; piece 5 conflicts.",
-          "it says where the pieces go, with what check, and that nothing is pushed": await (async () => { const strip = await view.getByTestId("merge-strip").textContent(); return strip.includes("Intosettings-typed-store") && strip.includes("Integration checkcargo t && pnpm test") && strip.includes("Nothing is pushed. No other branch is touched."); })(),
+          "the run says it needs the person, how far the merge is and what stopped it": (await view.getByTestId("run-state").textContent()) === "Needs you" && (await view.getByTestId("run-subtitle").textContent()) === "3 of 5 pieces are merged, piece 5 conflicts.",
+          "it says where the pieces go, with what check, and that nothing is pushed": (await view.getByTestId("merge-strip").textContent()) === "Merged one after the other into settings-typed-store. After each, cargo t && pnpm test must pass, or that merge is undone. Nothing is pushed.",
           "a row a branch, in merge order: three in, the conflict, and the piece that waits for it": rows === "store:merged,session:merged,pipeline:merged,cli:conflict,docs:waiting",
-          // With the piece open as the 420px column, the table has every column at 1440 (PRO-383).
-          "the table's columns are the design's, where there is room": size.width < 1440 || (await table.getByRole("columnheader").allTextContents()).join() === "Branch,State,Commit,Check after merge,Note",
-          "a merged row shows its branch, its merge commit and how its check went": await (async () => { const store = await cells("store"); return store[0].includes("piece-store → settings-typed-store") && store[1] === "Merged" && (!wide || (store[2] === "4c1e9a7" && store[3] === "passed · 2m 11s")); })(),
-          "the conflict's row shows the piece's commit, that no check ran, and what it conflicts with": cli[1] === "Conflict" && (!wide || (cli[2] === "a31c55e" && cli[3] === "not run" && cli[4] === "2 files conflict with piece 3")),
-          "the piece behind it says what it waits for": !wide || (await cells("docs"))[4] === "Waits for 5",
-          "what had nothing to merge, and where the branch was left, is said under the table": (await view.getByTestId("run-footnote").textContent()) === "Piece 1 was read-only and has nothing to merge. Your branch is back at e77a120, as it was before this merge was tried.",
-          "the conflict names the piece it is with, its files and how much of each": said.includes("Conflict· with piece 3, already merged") && (await panel.getByRole("list", { name: "Conflicting files" }).getByRole("listitem").allTextContents()).join("|") === "Csrc-tauri/src/control.rs2 hunks|Csrc-tauri/src/session_ops.rs1 hunk",
-          "both sides of the first conflicting place are shown": await (async () => { const excerpt = await panel.getByTestId("conflict-excerpt").textContent(); return excerpt.startsWith("control.rs · 1184") && excerpt.includes("let mode = store.session().default_mode();") && excerpt.includes("let mode = store.cli().default_mode(project);"); })(),
+          "a merged row says so and how its check went": (await row("store").textContent()).includes("Merged") && (!wide || (await row("store").getByTestId("merge-check").textContent()) === "Check passed in 2m 11s"),
+          "the conflict's row says what it conflicts with": cli.includes("Conflict") && cli.includes("2 files conflict with piece 3"),
+          "the piece behind it says what it waits for": (await row("docs").getByTestId("merge-note").textContent()) === "After 5",
+          "what had nothing to merge, and where the branch was left, is said under the list": (await view.getByTestId("run-footnote").textContent()) === "Piece 1 only read, so it has nothing to merge. Your branch is at e77a120, as it was before this merge was tried.",
+          "the conflict names the piece it is with, its files and how much of each": said.includes("It changes the same lines as piece 3, which is already merged. Nothing was merged.") && (await panel.getByRole("list", { name: "Conflicting files" }).getByRole("listitem").allTextContents()).join("|") === "src-tauri/src/control.rs2 places|src-tauri/src/session_ops.rs1 place",
+          "both sides of the first conflicting place are shown": await (async () => { const excerpt = await panel.getByTestId("conflict-excerpt").textContent(); return excerpt.startsWith("control.rs, line 1184") && excerpt.includes("let mode = store.session().default_mode();") && excerpt.includes("let mode = store.cli().default_mode(project);"); })(),
           "why it happened comes from the plan and the merges": said.includes("session_ops.rs is listed under piece 3 only, but piece 5 changed it too."),
-          "the three choices are offered, and Continue merge waits for one of them (18.04)": (await detail.getByRole("button", { name: "Send back to worker" }).count()) === 1 && (await detail.getByRole("button", { name: "Resolve in lead" }).count()) === 1 && (await detail.getByRole("button", { name: "Skip", exact: true }).count()) === 1 && (await view.getByRole("button", { name: "Continue merge" }).isDisabled()),
-          "the conflicted piece is not counted done": (await view.getByTestId("run-done").textContent()) === "5" && (await view.getByTestId("run-pieces").textContent()).includes("5 of 6 done"),
+          "the three choices are offered, and there is no Continue merge until one is taken (18.04)": (await detail.getByRole("button", { name: "Send back to fix" }).count()) === 1 && (await detail.getByRole("button", { name: "Give to main agent" }).count()) === 1 && (await detail.getByRole("button", { name: "Skip", exact: true }).count()) === 1 && (await view.getByTestId("run-merge").count()) === 0,
+          "the conflicted piece is not counted done": (await view.getByTestId("run-progress").locator("[data-segment]").evaluateAll((items) => items.map((item) => item.dataset.segment).join())) === "settled,settled,settled,settled,needsYou,settled",
           "nothing scrolls sideways, leaves the view or overlaps": !layout.scrolls && layout.outside === 0 && !layout.overlaps,
           "no text is smaller than 10.5px": layout.smallest >= 10.5,
         };
@@ -753,13 +731,13 @@ try {
         }
         await strip.getByRole("tab", { name: /^Run/, selected: true }).waitFor();
         const view = page.getByTestId("run-view");
-        await view.getByRole("heading", { name: "This session has no run" }).waitFor();
+        await view.getByText("Split this work between agents", { exact: true }).waitFor();
         await page.waitForFunction(() => document.querySelector('[data-testid="run-limits"]').textContent.includes("8"));
         const layout = await layoutOf(view);
         await shot(page, "none");
         const checks = {
-          "it says what a run is and offers both ways to start one": (await view.getByRole("button", { name: "Plan a run", exact: true }).count()) === 1 && (await view.getByRole("button", { name: "Choose file", exact: true }).count()) === 1 && (await view.getByText("terminalx runs create --from plan.json", { exact: true }).count()) === 1,
-          "it shows what this project allows, as the settings have it": (await view.getByTestId("run-limits").textContent()) === "Waits for your approvalOnPieces, at most8Workers at once4Budget, API key$15.00Budget, subscription25 pointsWorkers run inBypass permissions",
+          "it says what a run is and offers both ways to start one": (await view.getByRole("button", { name: "Plan a run", exact: true }).count()) === 1 && (await view.getByRole("button", { name: "Use a plan file", exact: true }).count()) === 1,
+          "it shows what this project allows, as the settings have it": (await view.getByTestId("run-limits").textContent()) === "StartsOnce you approve the planSizeUp to 8 pieces, 4 at onceLimit25% of a subscription window, $15.00 on the APIPermissionsFull access",
           "it says when to split and when not to": (await view.getByRole("list").getByRole("listitem").count()) === 4,
           "before the Run view is opened the session has no Run strip and no run pill": plain,
           "the title bar has no run pill with no run": (await page.getByTestId("run-pill").count()) === 0,
@@ -781,7 +759,7 @@ try {
       // Settings → Models → Orchestrator and a repository's own answers (design 18.05, as far as this ticket goes).
       {
         const { page, errors } = await start("none");
-        const { settings } = await openSettingsSection(page, "Models", { subTab: "Orchestrator" });
+        const { settings } = await openSettingsSection(page, "Agents and models", { subTab: "Agent teams" });
         const tab = settings.getByTestId("orchestrator-settings");
         await page.waitForFunction(() => document.querySelector('[role="switch"][aria-label="Ask before a run starts"]')?.disabled === false);
         // The routing table names each tier by the model it runs on, once that is read.
@@ -798,10 +776,10 @@ try {
         }
         const routingLayout = await layoutOf(tab.getByTestId("routing-table"));
         const checks = {
-          "the page states the three limits with their stored values": (await tab.getByRole("switch", { name: "Ask before a run starts" }).getAttribute("aria-checked")) === "true" && (await tab.getByRole("spinbutton", { name: "Pieces per run, at most" }).inputValue()) === "8" && (await tab.getByRole("combobox", { name: "Workers run in" }).inputValue()) === "bypassPermissions",
+          "the page states the three limits with their stored values": (await tab.getByRole("switch", { name: "Ask before a run starts" }).getAttribute("aria-checked")) === "true" && (await tab.getByRole("spinbutton", { name: "Pieces per run, at most" }).inputValue()) === "8" && (await tab.getByRole("combobox", { name: "Permission mode of agents" }).inputValue()) === "bypassPermissions",
           "the page says how results are checked, and over how many changed lines a verifier reads one": (await tab.getByRole("spinbutton", { name: "Changed lines a result is accepted at without a verifier, at most" }).inputValue()) === "400" && (await tab.textContent()).includes("None of that uses a model."),
           "the mode's row says what stays blocked in every mode": (await tab.getByText("Push, merge and deploy stay blocked by deny rules in every mode.", { exact: false }).count()) === 1,
-          "the routing table has a row for each kind and a column for each agent": (await routing.locator("[role=row][data-kind]").count()) === 8 && (await routing.getByRole("columnheader", { name: "Claude Code workers" }).count()) === 1 && (await routing.getByRole("columnheader", { name: "Codex workers" }).count()) === 1,
+          "the routing table has a row for each kind and a column for each agent": (await routing.locator("[role=row][data-kind]").count()) === 8 && (await routing.getByRole("columnheader", { name: "Claude Code" }).count()) === 1 && (await routing.getByRole("columnheader", { name: "Codex" }).count()) === 1,
           "each kind starts on its tier's model and effort, the same tiers for both agents": table.search === "Haiku 5.5,Default,GPT-6 Luna,Default" && table.logs === table.search
             && table["scoped-code"] === "Sonnet 5.5,Medium,GPT-6.1 Terra,Medium" && table.review === table["scoped-code"] && table.verify === table["scoped-code"]
             && table.code === "Opus 5.5,Medium,GPT-6.1 Sol,Medium" && table.refactor === "Fable 5.2,Medium,GPT-6 Astra,Medium" && table.research === table.refactor,
@@ -812,7 +790,7 @@ try {
         await tab.getByRole("switch", { name: "Ask before a run starts" }).click();
         await tab.getByRole("spinbutton", { name: "Pieces per run, at most" }).fill("12");
         await tab.getByRole("spinbutton", { name: "Pieces per run, at most" }).press("Enter");
-        await tab.getByRole("combobox", { name: "Workers run in" }).selectOption("acceptEdits");
+        await tab.getByRole("combobox", { name: "Permission mode of agents" }).selectOption("acceptEdits");
         await page.waitForFunction(() => window.__RUNS__.calls.filter((call) => call.name === "setSettings").length === 3);
         // A limit that is not one is not saved.
         await tab.getByRole("spinbutton", { name: "Pieces per run, at most" }).fill("900");
@@ -825,7 +803,7 @@ try {
         await own.waitFor();
         const defaults = await own.textContent();
         await own.getByRole("radio", { name: "On", exact: true }).click();
-        await own.getByRole("combobox", { name: "Workers of local-0 run in" }).selectOption("manual");
+        await own.getByRole("combobox", { name: "Permission mode of agents in local-0" }).selectOption("manual");
         await page.waitForFunction(() => window.__RUNS__.calls.filter((call) => call.name === "setSettings").length === 5);
         await own.getByRole("radio", { name: /^Default/ }).click();
         await page.waitForFunction(() => window.__RUNS__.calls.filter((call) => call.name === "setSettings").length === 6);
@@ -850,7 +828,7 @@ try {
         checks["a repository's routing row shows the tier it follows, saves its own by path, and null follows again"] = follows === "Default (Opus 5.5)"
           && JSON.stringify(await page.evaluate(() => window.__RUNS__.calls.filter((call) => call.name === "setSettings").map((call) => call.args).slice(6))) === JSON.stringify([{ project: "/repos/p0", routing: { code: { claude: { tier: "top", effort: "medium" } } } }, { project: "/repos/p0", routing: { code: { claude: null } } }]);
         // Back in the app's own table: one cell saved for one agent, and Reset puts it back.
-        await openSettingsSection(page, "Models", { subTab: "Orchestrator" });
+        await openSettingsSection(page, "Agents and models", { subTab: "Agent teams" });
         await page.waitForFunction(() => document.querySelector('[data-testid="orchestrator-settings"] select[aria-label="Claude Code model for search"]')?.selectedOptions[0]?.textContent === "Haiku 5.5");
         // The table shows what the backend answered, set after the call returns: the stub has the call before the page
         // has its answer. Reset to defaults is drawn from the same answer (it is offered while a row is changed), so the
@@ -879,11 +857,11 @@ try {
       if (shots || configIndex === 0) {
         const { page, errors } = await start("approval", false);
         const checks = { "with the switch off a session has no Run tab": (await page.getByTestId("run-strip").count()) === 0 };
-        const { settings } = await openSettingsSection(page, "Models");
-        checks["and Settings lists no Orchestrator"] = (await settings.getByRole("tab", { name: "Orchestrator", exact: true }).count()) === 0;
+        const { settings } = await openSettingsSection(page, "Agents and models", { subTab: "Agent teams" });
+        checks["and Settings lists no Runs"] = (await settings.locator('[data-search-page="orchestrator"]').count()) === 0;
         await page.keyboard.press("Meta+f");
         await settings.getByRole("combobox", { name: "Search settings" }).fill("orchestrator");
-        checks["nor finds it by search"] = (await settings.getByRole("option", { name: /^Orchestrator/ }).count()) === 0;
+        checks["nor finds it by search"] = (await settings.getByRole("option", { name: /^Runs/ }).count()) === 0;
         checks["nor surfaces a hidden Orchestration runs switch in search"] = (await settings.getByRole("option", { name: /^Orchestration runs/ }).count()) === 0;
         await settings.getByRole("combobox", { name: "Search settings" }).fill("");
         await page.keyboard.press("Escape");
@@ -896,9 +874,9 @@ try {
           window.__RUNS__.state.experimental = { ...window.__RUNS__.state.experimental, orchestratorRuns: true };
           window.__PW_STUB__.emit("experimental_settings_changed", window.__RUNS__.state.experimental);
         });
-        await openSettingsSection(page, "Models");
-        await settings.getByRole("tab", { name: "Orchestrator", exact: true }).waitFor();
-        checks["when enabled via runtime state, Orchestrator is listed at once"] = true;
+        await openSettingsSection(page, "Agents and models", { subTab: "Agent teams" });
+        await settings.locator('[data-search-page="orchestrator"]').waitFor();
+        checks["when enabled via runtime state, Runs is listed at once"] = true;
         await page.keyboard.press("Escape");
         await page.getByTestId("run-strip").waitFor();
         checks["and the session has its Run tab, flagged for the plan that waits"] = (await page.getByTestId("run-strip").getByRole("status", { name: "A plan waits for your approval" }).count()) === 1;

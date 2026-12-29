@@ -3,12 +3,22 @@ import { openExternalWebUrl } from "@/lib/externalUrl";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/controls";
+import { CopySwap } from "@/components/ui/CopySwap";
+import { Facts, Notice } from "@/components/ui/page";
+import { OnyxSelect } from "@/components/ui/select";
+import { TooltipProvider, WithTooltip } from "@/components/ui/tooltip";
+import { copyText } from "@/lib/clipboard";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAccount } from "@/lib/account";
 import {
   canSubmitReport, coverageLabel, features, prepareReport, reportWindows, sourceLabels, supportConsole, supportError, supportReference, symptoms,
   type LocalSource, type PreparedReport, type Problem, type ReportHours, type ServerPreview,
 } from "@terminalx/portable/supportReports";
+
+const LABEL = "grid gap-1.5 text-xs font-medium text-foreground";
+const words = (part: string) => { const text = part.replaceAll("-", " "); return text.charAt(0).toUpperCase() + text.slice(1); };
+const moment = (at: number) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 const openEvent = "terminalx-open-support-report";
 export function openSupportReport() {
@@ -45,6 +55,7 @@ function ReportForm({ revision, close }: { revision?: string; close: (keepAttemp
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [attempted, setAttempted] = useState(false);
+  const [copied, setCopied] = useState(false);
   const active = useRef(false);
 
   async function run(action: () => Promise<void>, context: "preview" | "submit" | "copy" = "submit") {
@@ -90,61 +101,73 @@ function ReportForm({ revision, close }: { revision?: string; close: (keepAttemp
   const coverage = preview && coverageLabel(preview.local, preview);
   const dismiss = () => close(attempted && !receipt);
 
-  return <DialogContent className="max-h-[85vh] overflow-y-auto" onEscapeKeyDown={(event) => { event.preventDefault(); if (!busy) dismiss(); }}
+  return <DialogContent width={preview && !receipt ? "max-w-[41rem]" : undefined} onEscapeKeyDown={(event) => { event.preventDefault(); if (!busy) dismiss(); }}
     onPointerDownOutside={(event) => event.preventDefault()} showClose={false}>
     <DialogHeader>
       <DialogTitle>{receipt ? "Report delivered" : "Send a support report"}</DialogTitle>
-      <DialogDescription>TerminalX Support keeps reports for 30 days. Each report identifies this app’s version and platform.</DialogDescription>
+      <DialogDescription>{receipt
+        ? "Keep this reference: it is how support finds the report."
+        : preview ? "Read what will be sent. Nothing has left this computer yet." : "Connection problems, told to TerminalX Support. You see everything before it is sent."}</DialogDescription>
     </DialogHeader>
-    {receipt ? <div className="space-y-3 text-sm"><p>Support reference <code className="select-all">{receipt}</code></p>
-      <p>To include another device, open Send a support report on that device and enter this reference under Add to a report.</p>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" onClick={() => { void openExternalWebUrl(supportConsole).catch(() => setError("Open Support reports at console.terminalx.ai to manage this report.")); }}>Manage report</Button>
-        <Button onClick={dismiss}>Done</Button>
+    {receipt ? <>
+      <div className="flex items-center gap-2">
+        <code className="min-w-0 select-all break-all font-mono text-sm text-foreground">{receipt}</code>
+        <TooltipProvider><WithTooltip label={copied ? "Copied" : "Copy reference"}>
+          <Button variant="ghost" size="icon-sm" aria-label="Copy reference" onClick={() => { void copyText(receipt).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); }, () => setError("Could not copy the reference. Select it and copy it.")); }}><CopySwap copied={copied} className="size-4" /></Button>
+        </WithTooltip></TooltipProvider>
       </div>
-      {error && <p role="alert">{error}</p>}
-    </div> : <>
-      {!preview && <fieldset disabled={busy} className="grid gap-3 text-xs">
-        <label className="flex items-center gap-2 text-foreground"><input type="checkbox" className="size-3.5 shrink-0 accent-accent" checked={attach} onChange={(event) => setAttach(event.target.checked)} /> Add to a report</label>
-        {attach ? <label className="grid gap-1.5 font-medium text-foreground">Support reference<input className="h-8 rounded-md border border-hairline-strong bg-well px-2.5 text-xs font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40" value={reference} onChange={(event) => setReference(event.target.value)} maxLength={36} /></label> :
-          <>
-            <label className="grid gap-1.5 font-medium text-foreground">Feature<select className="h-8 rounded-md border border-hairline-strong bg-well px-2.5 text-xs font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40" value={problem.feature} onChange={(event) => setProblem({ ...problem, feature: event.target.value as Problem["feature"] })}>{features.map((part) => <option key={part} value={part}>{part.replace("-", " ")}</option>)}</select></label>
-            <label className="grid gap-1.5 font-medium text-foreground">What happened?<select className="h-8 rounded-md border border-hairline-strong bg-well px-2.5 text-xs font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40" value={problem.symptom} onChange={(event) => setProblem({ ...problem, symptom: event.target.value as Problem["symptom"] })}>{symptoms.map((part) => <option key={part}>{part}</option>)}</select></label>
-            <label className="grid gap-1.5 font-medium text-foreground">Time window<select className="h-8 rounded-md border border-hairline-strong bg-well px-2.5 text-xs font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring/40" value={hours} onChange={(event) => setHours(Number(event.target.value) as ReportHours)}>{reportWindows.map((part) => <option key={part} value={part}>{part === 168 ? "Last 7 days" : part === 24 ? "Last 24 hours" : "Last hour"}</option>)}</select></label>
-          </>}
-        <label className="flex items-center gap-2 text-foreground"><input type="checkbox" className="size-3.5 shrink-0 accent-accent" checked={local} onChange={(event) => setLocal(event.target.checked)} /> This desktop’s runtime connections</label>
-        {!attach && <label className="flex items-center gap-2 text-foreground"><input type="checkbox" className="size-3.5 shrink-0 accent-accent" checked={server} onChange={(event) => setServer(event.target.checked)} /> Server events for this account</label>}
-        <p className="leading-relaxed text-muted-foreground">Times, app versions, and event types can reveal when you used TerminalX. Prompts, raw logs, and terminal output are excluded.</p>
+      <p className="mt-3 text-xs text-muted-foreground">To include another device, open Send a support report on that device, turn on Add to a report and enter this reference. The report is deleted after 30 days.</p>
+      {error && <p role="alert" className="mt-3 text-xs text-destructive">{error}</p>}
+      <DialogFooter>
+        <Button variant="secondary" onClick={() => { void openExternalWebUrl(supportConsole).catch(() => setError("Open Support reports at console.terminalx.ai to manage this report.")); }}>Manage report</Button>
+        <Button onClick={dismiss}>Done</Button>
+      </DialogFooter>
+    </> : <>
+      {!preview && <fieldset disabled={busy} className="grid gap-5 text-xs">
+        {attach ? <label className={LABEL}>Support reference<input autoFocus className="tx-field h-9 rounded-[11px] bg-transparent px-3 font-mono text-sm font-normal outline-none" value={reference} onChange={(event) => setReference(event.target.value)} maxLength={36} /></label> :
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className={`${LABEL} sm:col-span-2`}><span id="support-feature">Where is the problem?</span><OnyxSelect aria-labelledby="support-feature" disabled={busy} value={problem.feature} onValueChange={(feature) => setProblem({ ...problem, feature: feature as Problem["feature"] })} options={features.map((part) => ({ value: part, label: words(part) }))} /></div>
+            <div className={LABEL}><span id="support-symptom">What happened?</span><OnyxSelect aria-labelledby="support-symptom" disabled={busy} value={problem.symptom} onValueChange={(symptom) => setProblem({ ...problem, symptom: symptom as Problem["symptom"] })} options={symptoms.map((part) => ({ value: part, label: words(part) }))} /></div>
+            <div className={LABEL}><span id="support-window">When?</span><OnyxSelect aria-labelledby="support-window" disabled={busy} value={String(hours)} onValueChange={(value) => setHours(Number(value) as ReportHours)} options={reportWindows.map((part) => ({ value: String(part), label: part === 168 ? "Last 7 days" : part === 24 ? "Last 24 hours" : "Last hour" }))} /></div>
+          </div>}
+        <div className="grid gap-2.5">
+          <span className="font-medium text-foreground">What to include</span>
+          <Checkbox checked={local} disabled={busy} onChange={setLocal} label="This desktop’s runtime connections" className="gap-2 text-foreground">This desktop’s runtime connections</Checkbox>
+          {!attach && <Checkbox checked={server} disabled={busy} onChange={setServer} label="Server events for this account" className="gap-2 text-foreground">Server events for this account</Checkbox>}
+          <p className="text-muted-foreground">Times, app versions and event types can show when you used TerminalX. Prompts, raw logs and terminal output are never in it.</p>
+        </div>
+        <Checkbox checked={attach} disabled={busy} onChange={setAttach} label="Add to a report" className="gap-2">Add to a report I already sent</Checkbox>
       </fieldset>}
-      {preview && <div className="space-y-2 text-sm">
-        <p>{new Date(preview.from).toISOString()} to {new Date(preview.to).toISOString()}</p>
-        {!attach && <p>Problem: {problem.feature} · {problem.symptom}</p>}
-        <p>Desktop connections: {sourceLabels[preview.local.status]}{preview.local.truncated ? " (limited to newest events)" : ""}</p>
-        {coverage && <p>{coverage}</p>}
-        {attach && !canSubmitReport(preview, attach) && <p>This attachment needs device events. Edit the draft to select this desktop’s runtime connections.</p>}
-        <p>Desktop connection events cover this app run. Desktop startup history is unavailable.</p>
-        {!attach && <p>Mobile: Add from the other device after sending</p>}
-        <p>Account server events: {attach ? "Unchanged from the original report" : sourceLabels[preview.server.status]}{preview.server.truncated ? " (limited to newest events)" : ""}</p>
-        <p>Organization and relay service events: Unavailable</p>
-        <details><summary>Review diagnostic fields</summary><pre className="max-h-60 overflow-auto whitespace-pre-wrap text-xs">{JSON.stringify({ desktop: preview.local, ...(!attach && { server: preview.server }) }, null, 2)}</pre></details>
+      {preview && <div className="space-y-4">
+        <Facts className="text-xs" facts={[
+          !attach && { label: "Problem", value: `${words(problem.feature)}, ${problem.symptom}` },
+          { label: "Time", value: <><time dateTime={new Date(preview.from).toISOString()}>{moment(preview.from)}</time> to <time dateTime={new Date(preview.to).toISOString()}>{moment(preview.to)}</time></> },
+          { label: "Desktop connections", value: <>{sourceLabels[preview.local.status]}{preview.local.truncated ? " (limited to newest events)" : ""}{coverage && <span className="block text-muted-foreground">{coverage}</span>}</> },
+          { label: "Account server events", value: <>{attach ? "Unchanged from the original report" : sourceLabels[preview.server.status]}{preview.server.truncated ? " (limited to newest events)" : ""}</> },
+          { label: "Not in it", value: "Earlier runs of this app, and organization and relay service events" },
+        ]} />
+        {attach && !canSubmitReport(preview, attach) && <Notice tone="attention">This attachment needs device events. Edit the draft and include this desktop’s runtime connections.</Notice>}
+        {!attach && <p className="text-xs text-muted-foreground">The problem was on your phone? Send this, then add the phone to it from the phone.</p>}
+        <details className="text-xs text-muted-foreground"><summary className="cursor-pointer rounded outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">Review diagnostic fields</summary><pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-well p-3 font-mono text-xs scrollbar-thin">{JSON.stringify({ desktop: preview.local, ...(!attach && { server: preview.server }) }, null, 2)}</pre></details>
       </div>}
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <div className="mt-5 flex flex-wrap justify-end gap-2">
-        <Button variant="outline" disabled={busy} onClick={dismiss}>{attempted ? "Close" : "Cancel"}</Button>
+      {error && <p role="alert" className="mt-4 text-xs text-destructive">{error}</p>}
+      <DialogFooter>
+        <Button variant="ghost" disabled={busy} onClick={dismiss}>{attempted ? "Close" : "Cancel"}</Button>
         {preview ? <>
-          {!attempted && <Button variant="outline" disabled={busy} onClick={() => { setPreview(undefined); setError(undefined); }}>Edit draft</Button>}
-          <Button variant="outline" disabled={busy} onClick={() => void run(async () => {
+          {!attempted && <Button variant="secondary" disabled={busy} onClick={() => { setPreview(undefined); setError(undefined); }}>Edit draft</Button>}
+          <Button variant="secondary" disabled={busy} title="Share it only with the person who should have it." onClick={() => void run(async () => {
             const { from, to, local, proof } = preview;
             await invoke("support_report_copy", {
               revision,
               proof,
               draft: { from, to, local, problem: attach ? undefined : problem },
             });
-            setError("Reviewed local report copied. Share it only with the intended recipient.");
-          }, "copy")}>Copy local report</Button>
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          }, "copy")}><CopySwap copied={copied} />Copy local report</Button>
           <Button disabled={busy || !canSubmitReport(preview, attach)} onClick={() => void submit()}>{attempted ? "Retry same report" : "Send to TerminalX Support"}</Button>
         </> : <Button disabled={busy || (attach && !supportReference.test(reference.trim().toLowerCase()))} onClick={() => void prepare()}>Prepare preview</Button>}
-      </div>
+      </DialogFooter>
     </>}
   </DialogContent>;
 }

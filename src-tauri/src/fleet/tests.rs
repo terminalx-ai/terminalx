@@ -490,6 +490,7 @@ fn heterogeneous_multi_agent_cross_device_swarm_end_to_end() {
     assert_eq!(sonnet_tab.effort.as_deref(), Some("high"));
     assert_eq!(sonnet_tab.workspace_mode, SwarmWorkspaceMode::Branch);
     assert!(sonnet_tab.prompts[0].contains("[Remote Swarm Context]"));
+    assert!(sonnet_tab.prompts[0].contains("led from another computer") && sonnet_tab.prompts[0].contains("do not use the swarm tools"));
     assert!(sonnet_tab.prompts[0].contains("coordinator=@coordinator"));
     assert!(sonnet_tab.prompts[0].contains("Board Head Seq: 3"));
     assert!(sonnet_tab.prompts[0].contains("[done]"));
@@ -586,6 +587,7 @@ fn heterogeneous_multi_agent_cross_device_swarm_end_to_end() {
             &astra_binding.session_id,
             &astra_binding.tab_id,
             "Swarm wake: require matching expectedTargetFingerprint even with forceOverwrite.".to_string(),
+            None,
         )
         .expect("forward wake prompt to cloud worker");
     assert!(bed.relay.is_remote_busy(
@@ -1083,4 +1085,82 @@ fn live_cross_device_handoff_auto_target_selects_best_host_for_target_agent() {
     assert_eq!(result.resolved_target_token, "cloud:acme:ws-gpu");
     assert_eq!(result.resolved_host_id.as_deref(), Some("acme:ws-gpu"));
     assert!(result.source_fenced);
+}
+
+#[test]
+fn a_lock_whose_change_could_not_be_saved_is_saved_with_the_next_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("handoff-fences.json");
+    let aside = dir.path().join("aside.json");
+    let fences = SessionFenceRegistry::open_at(path.clone());
+    fences.try_fence("s", "freed", "handoff-1", "machine:box", 1).unwrap();
+    fences.try_fence("s", "unsure", "handoff-2", "machine:box", 1).unwrap();
+    // A folder in its place: the file cannot be written.
+    fs::rename(&path, &aside).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(fences.unfence("s", "freed", "handoff-1"));
+    fences.mark_indeterminate("s", "unsure", "handoff-2");
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&aside, &path).unwrap();
+
+    fences.ensure_writable("s", "freed").unwrap();
+    let restarted = SessionFenceRegistry::open_at(path);
+    restarted.ensure_writable("s", "freed").expect("free after a restart too");
+    assert_eq!(restarted.get_fence("s", "unsure").unwrap().state, crate::fleet::FenceState::Indeterminate);
+}
+
+#[test]
+fn a_locked_chat_says_why_and_names_its_lock_last() {
+    let fences = SessionFenceRegistry::new();
+    fences.try_fence("s", "t", "handoff-7", "machine:box", 1).unwrap();
+    assert!(fences.ensure_writable("s", "t").unwrap_err().to_string().contains("stopped half way"));
+    fences.mark_handed_off("s", "t", "handoff-7").unwrap();
+    let said = fences.ensure_writable("s", "t").unwrap_err().to_string();
+    assert!(said.starts_with("This chat was continued on another device.") && said.ends_with("[handoff-7]"), "{said}");
+}
+
+#[test]
+fn this_computer_can_be_chosen_when_the_other_devices_cannot_be_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let transport = crate::fleet::ProductionHostRpcTransport::new(dir.path().to_path_buf(), "This computer", vec!["codex".into()]);
+    transport.set_remote_candidates_provider(|| anyhow::bail!("no window is open"));
+    let hosts = crate::fleet::RemoteHostRpcTransport::list_host_candidates(&transport).unwrap();
+    assert_eq!(hosts.iter().map(|host| host.host_id.as_str()).collect::<Vec<_>>(), ["local"]);
+}
+
+#[test]
+fn when_no_device_can_take_a_worker_each_one_says_why() {
+    let host = |label: &str, online: bool, agents: &[&str]| crate::fleet::FleetHostCandidate {
+        host_id: label.into(),
+        target_token: format!("machine:{label}"),
+        kind: crate::fleet::FleetHostKind::Machine,
+        label: label.into(),
+        online,
+        route: crate::fleet::FleetRouteKind::Lan,
+        cores: 8,
+        cpu_usage: 0.1,
+        mem_total_bytes: 8 << 30,
+        mem_available_bytes: 4 << 30,
+        active_turns: 0,
+        available_agents: agents.iter().map(|agent| agent.to_string()).collect(),
+        observed_at_ms: Some(1_000),
+        weight: 1.0,
+    };
+    let preview = crate::fleet::choose_best_fleet_host(&[host("Laptop", false, &["codex"]), host("Build box", true, &["claude"])], 1_000, Some("codex"));
+    assert!(preview.recommended_target.is_none());
+    assert!(preview.explanation.contains("Laptop: It is offline") && preview.explanation.contains("Build box: codex is not available there"), "{}", preview.explanation);
+}
+
+#[test]
+fn a_resent_message_has_the_id_it_had_and_another_one_has_its_own() {
+    let bed = ThreeHostTestbed::new();
+    let target = SwarmMachineTarget { kind: SwarmMachineKind::Machine, host_id: "machine:linux-box".into(), label: None };
+    let send = |delivery: &str| {
+        let _ = bed.relay.send_remote_prompt(&target, "s", "t", "go on".into(), Some(delivery));
+        bed.transport.recorded_rpcs().last().unwrap().params["requestId"].as_str().unwrap().to_string()
+    };
+    let first = send("swarm m1 3-4");
+    assert_eq!(first, send("swarm m1 3-4"));
+    assert_ne!(first, send("swarm m1 4-6"), "the same words, posted again");
+    assert!(first.len() >= 8 && first.len() <= 128 && first.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
 }

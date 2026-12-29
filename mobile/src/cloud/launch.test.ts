@@ -76,11 +76,11 @@ describe("the form's choices", () => {
     expect(SPEND_NOTICE).toBe("Your cloud provider bills this machine directly, not TerminalX.");
     expect(spendConfirmation(boat as CloudProvider)).toEqual({ title: "Launch and start spending?", message: SPEND_NOTICE });
     expect(spendConfirmation(terminalxManaged as CloudProvider)).toEqual({
-      title: "Launch this workspace?",
-      message: "Included in your TerminalX plan Hour Pool. TerminalX manages this workspace under your TerminalX account.",
+      title: "Launch this VM?",
+      message: "Included in your TerminalX plan Hour Pool. TerminalX manages this VM under your TerminalX account.",
     });
     expect(spendConfirmation({ ...terminalxManaged, descriptor: { ...terminalxManaged.descriptor, billing: "" } } as CloudProvider)).toEqual({
-      title: "Launch this workspace?",
+      title: "Launch this VM?",
       message: PLATFORM_SPEND_NOTICE,
     });
   });
@@ -210,13 +210,13 @@ describe("refusals", () => {
   });
 
   it("closes the form while new workspaces are paused or the runtime is not ready", () => {
-    expect(refusal("cloud_provisioning_paused", 409)).toMatchObject({ text: "New cloud workspaces are paused for this organization.", closed: true });
+    expect(refusal("cloud_provisioning_paused", 409)).toMatchObject({ text: "New cloud VMs are paused for this organization.", closed: true });
     expect(refusal("cloud_provider_creation_disabled", 409).closed).toBe(true);
     expect(refusal("cloud_workspace_runtime_not_ready", 503)).toMatchObject({ closed: true, text: expect.stringContaining("not available yet") });
   });
 
   it("says each limit in its own words", () => {
-    expect(refusal("cloud_workspace_quota_exceeded", 409).text).toBe("This organization has reached its limit on cloud workspaces, stopped ones included. Delete one, then try again.");
+    expect(refusal("cloud_workspace_quota_exceeded", 409).text).toBe("This organization has reached its limit on cloud VMs, stopped ones included. Delete one, then try again.");
     expect(refusal("COMPUTE_QUOTA_EXCEEDED", 402)).toEqual({
       text: "Your organization has reached its included TerminalX compute quota for this billing period. Upgrade your plan or connect your own cloud provider.",
       fix: "compute",
@@ -374,7 +374,7 @@ describe("stop and delete", () => {
   });
 
   it("asks before stopping with the provider's own billing line and nothing more about cost", () => {
-    expect(stopQuestion(boat as CloudProvider, false)).toEqual({ title: "Stop this workspace?", message: "Its agents stop until it is started again. Boat: per second, billed by Boat." });
+    expect(stopQuestion(boat as CloudProvider, false)).toEqual({ title: "Stop this VM?", message: "Its agents stop until it is started again. Boat: per second, billed by Boat." });
     expect(stopQuestion(agent37 as CloudProvider, true)).toEqual({ title: "Stop while an agent is working?", message: "An agent is in the middle of a turn. Stopping interrupts it; what it has not saved may be lost. Agent37: per minute from your Agent37 wallet; only disk bills while asleep." });
     expect(stopQuestion(null, false).message).toBe("Its agents stop until it is started again.");
   });
@@ -390,8 +390,8 @@ describe("stop and delete", () => {
 
   it("says why a delete was refused, and that nothing was deleted when no answer came", () => {
     expect(deleteRefusal(new CloudApiError("cloud_workspace_active_work", 409))).toBe("An agent is working here, or is waiting for an answer. Stop it or answer it, then delete.");
-    expect(deleteRefusal(new CloudApiError("cloud_workspace_operation_in_progress", 409))).toBe("Something else is still under way on this workspace. Try again when it has finished.");
-    expect(deleteRefusal(new CloudApiError("cloud_workspace_unavailable", null, "network"))).toBe("No answer came back, so the delete may or may not have started. Check the workspace in the Cloud tab before trying again.");
+    expect(deleteRefusal(new CloudApiError("cloud_workspace_operation_in_progress", 409))).toBe("Something else is still under way on this VM. Try again when it has finished.");
+    expect(deleteRefusal(new CloudApiError("cloud_workspace_unavailable", null, "network"))).toBe("No answer came back, so the delete may or may not have started. Check the VM in the Cloud tab before trying again.");
     expect(deleteRefusal(new CloudApiError("cloud_workspace_unavailable", null, "timeout"))).not.toContain("Nothing was deleted");
     // The server itself said it could not be reached past the gateway: that is an answer, and nothing was deleted.
     expect(deleteRefusal(new CloudApiError("cloud_workspace_unavailable", 503))).toBe("The service could not be reached. Nothing was deleted. Try again in a moment.");

@@ -262,17 +262,6 @@ export function formatVerifyRuntimeLabel(runtime: VerifyTargetRuntime): string {
   }
 }
 
-export function formatVerifyIsolationBadge(runtime: VerifyTargetRuntime): string {
-  switch (runtime) {
-    case "cloudVm":
-      return "Cloud Workspace Guest";
-    case "localVm":
-      return "Local VM Guest";
-    case "localHost":
-      return "Local Detached Clone";
-  }
-}
-
 export function supportsWalkthroughRecording(runtime: VerifyTargetRuntime): boolean {
   return runtime === "localHost";
 }

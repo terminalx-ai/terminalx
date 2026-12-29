@@ -333,6 +333,26 @@ describe("fetchFleetPlacementPreview", () => {
     expect(preview.candidates.find((c) => c.hostId === "m-off")?.eligible).toBe(false);
     expect(preview.candidates.find((c) => c.targetToken === "cloud:org1:ws-1")?.kind).toBe("cloud-vm");
   });
+
+  it.each([["slow", -10 * 60_000], ["fast", 10 * 60_000]])("does not take a machine whose clock is %s for one that was not heard from", async (_clock, off) => {
+    mocks.invoke.mockRejectedValueOnce(new Error("unknown command fleet_placement_preview"));
+    const client = mockRpcClient(["codex"]);
+    mocks.getMachineConnections.mockReturnValue({
+      ready: true,
+      machines: [{ machineId: "m-1", name: "Build box", ssh: null, lastRoute: { kind: "lan" } }],
+      states: { "m-1": { state: "direct", route: { kind: "lan", endpoint: "192.168.0.2:6768" } } },
+      connections: { "m-1": { client } },
+      attachErrors: {},
+      error: null,
+    });
+    mocks.getCloudCatalog.mockReturnValue({ owner: null, revision: null, loaded: true, orgs: {}, createMemory: {}, notices: [] });
+    mocks.runtimeResources.mockResolvedValue({ v: 1, cpu: { cores: 8, usage: 0.1 }, memory: { totalBytes: 32 * GIB, availableBytes: 20 * GIB }, storage: null, observedAt: Date.now() + off });
+
+    const preview = await fetchFleetPlacementPreview({ requiredAgent: "codex", excludeTargets: ["local"] });
+    expect(preview.recommendedTarget).toBe("machine:m-1");
+    // Its own clock says nothing about when this computer heard from it.
+    expect(Math.abs(preview.candidates[0]!.observedAtMs! - Date.now())).toBeLessThan(5_000);
+  });
 });
 
 describe("formatting helpers", () => {

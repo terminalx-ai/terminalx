@@ -178,7 +178,7 @@ export function StartOnMachineMenu({ wantedProject, disabled, onPick, label = "S
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-96 max-w-[calc(100vw-2rem)] p-1.5">
-        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-2xs font-normal uppercase tracking-[.08em] text-faint">Start on</DropdownMenuLabel>
+        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-2xs font-normal text-faint">Start on</DropdownMenuLabel>
         {machines.map((machine) => (
           <MachineWhereItem key={machine.machineId} machine={machine} chosen={false} wantedProject={wantedProject} onSelect={() => onPick(machine.machineId)} />
         ))}
@@ -259,7 +259,7 @@ export function WhereMenu({
             chip,
             showCloudPlacementNote && "max-w-full shrink",
             current.kind === "machine" && "max-w-[11rem] shrink",
-            lead ? "bg-veil-raised text-foreground" : "ml-auto text-xs text-muted-foreground hover:text-foreground",
+            "text-muted-foreground hover:text-foreground", !lead && "ml-auto",
           )}
         >
           {icon}
@@ -268,7 +268,7 @@ export function WhereMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align={lead ? "start" : "end"} className="w-96 max-w-[calc(100vw-2rem)] p-1.5" data-testid="where-menu">
-        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-2xs font-normal uppercase tracking-[.08em] text-faint">Where it runs</DropdownMenuLabel>
+        <DropdownMenuLabel className="px-2.5 pb-1 pt-2 text-2xs font-normal text-faint">Where it runs</DropdownMenuLabel>
         <WhereItem
           testId="where-this-mac"
           icon={<Laptop />}
@@ -323,7 +323,7 @@ export function WhereMenu({
             className={cn("h-8 gap-2.5 px-2.5 text-xs", current.kind === "machine" && "bg-sel")}
           >
             <Server className="!size-3.5" />
-            <span className="min-w-0 flex-1 truncate">SSH Host</span>
+            <span className="min-w-0 flex-1 truncate">SSH host</span>
             {current.kind === "machine" && <span className="min-w-0 max-w-[10rem] truncate text-faint">{current.name}</span>}
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="w-80 max-w-[calc(100vw-2rem)] p-1.5" data-testid="where-ssh-menu">
@@ -504,7 +504,7 @@ export function MachineFormLine({ draft, agentId, agentName }: { draft: MachineD
         <div
           role="status"
           data-testid="machine-no-agents"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-well/60 px-3 py-2 text-xs text-muted-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 px-1 py-1 text-xs text-muted-foreground"
         >
           <span className="min-w-0 flex-1">
             No coding agents are installed on <span className="font-medium text-foreground">{draft.name}</span> yet. Install Claude Code, Codex, or Antigravity to start a chat.
@@ -524,7 +524,7 @@ export function MachineFormLine({ draft, agentId, agentName }: { draft: MachineD
         <div
           role="status"
           data-testid="machine-agent-signed-out"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-well/60 px-3 py-2 text-xs text-warning"
+          className="flex flex-wrap items-center justify-between gap-2 px-1 py-1 text-xs text-warning"
         >
           <span className="min-w-0 flex-1">
             {agentName} is not signed in on {draft.name}.

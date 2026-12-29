@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Check, Link, Lock, UserPlus, X } from "@/icons";
+import { Check, Link, Lock, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { OnyxSelect } from "@/components/ui/select";
@@ -278,11 +278,11 @@ function LegacyCloudShareDialog({
       if (now === null) {
         // Private and unlisted look the same to someone who is not its creator; say only what is known.
         setAccess("unknown");
-        setError("The server did not answer, and the workspace could not be read back, so it is unknown whether its visibility changed. Check again before sharing.");
+        setError("The server did not answer, and the VM could not be read back, so it is unknown whether its visibility changed. Check again before sharing.");
         return false;
       }
       setAccess(now);
-      if (now !== mode) setError(`The server did not answer, and the workspace is still ${now === "private" ? "private" : "visible to the organization"}. Try again.`);
+      if (now !== mode) setError(`The server did not answer, and the VM is still ${now === "private" ? "private" : "visible to the organization"}. Try again.`);
       return now === mode;
     }
   };
@@ -334,7 +334,7 @@ function LegacyCloudShareDialog({
       if (!isCurrentAccount()) return;
       const code = codeOf(e);
       setError(code === REVISION_CONFLICT
-        ? "Workspace access changed. Review the current General access before saving again."
+        ? "VM access changed. Review the current General access before saving again."
         : code === GENERAL_ACCESS_UNAVAILABLE
           ? "General access is unavailable for this organization."
           : code === "account_context_changed"
@@ -418,7 +418,7 @@ function LegacyCloudShareDialog({
     setError(null);
     try {
       const now = await readAccess();
-      if (now === null) setError("The workspace still could not be read. It may be private to its creator now, or the server is not answering.");
+      if (now === null) setError("The VM still could not be read. It may be private to its creator now, or the server is not answering.");
       else setAccess(now);
       await reload();
     } finally {
@@ -431,7 +431,7 @@ function LegacyCloudShareDialog({
   // A private workspace cannot be shared by someone who may not make it visible.
   const addBlocked = isPrivate && !mayChangeVisibility;
 
-  const selectClass = "h-7 rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring/50";
+  const selectClass = "h-8 rounded-[10px] px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring/50";
   const candidateOptions = useMemo(
     () => [
       { value: "", label: "Add person…" },
@@ -456,49 +456,49 @@ function LegacyCloudShareDialog({
       <DialogContent layout="pinned" width="max-w-[36rem]" data-testid="cloud-share-dialog">
         <DialogHeader>
           <div className="flex items-start justify-between gap-2 pr-6">
-            <DialogTitle className="min-w-0 break-words text-base font-semibold">{manages ? `Share ${name}` : "Who has access"}</DialogTitle>
+            <DialogTitle className="min-w-0 break-words text-base font-semibold tracking-tight">{manages ? `Share ${name}` : "Who has access"}</DialogTitle>
             {webUrl && <CopyShareLinkButton url={webUrl} />}
           </div>
-          <DialogDescription className="text-xs text-muted-foreground">
+          <DialogDescription className="text-sm text-muted-foreground">
             {manages
               ? "People with access see agent tabs, terminals, files and Git. Drivers can also send to agents."
               : `People with access to ${name} see its agent tabs, terminals, files and Git. Drivers can also send to agents.`}
             {offerAdmin && " Admins also manage who has access."}
           </DialogDescription>
         </DialogHeader>
-        <DialogScrollArea aria-label="Workspace access" className="flex min-w-0 flex-col gap-3 text-xs">
+        <DialogScrollArea aria-label="VM access" className="flex min-w-0 flex-col gap-3 text-xs">
         {!listed && !loadError && <div role="status" aria-label="Loading access"><SkeletonRows rows={3} avatar /></div>}
         {loadError && (
           <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
-            <p className="flex-1">Could not load who this workspace is shared with ({loadError}).</p>
-            <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void reload()}>Try again</Button>
+            <p className="flex-1">Could not load who this VM is shared with ({loadError}).</p>
+            <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void reload()}>Try again</Button>
           </div>
         )}
         {listed && (
-          <div className="flex flex-col gap-3 text-xs">
+          <div className="flex flex-col gap-4 text-xs">
             <p className="text-muted-foreground" data-testid="cloud-share-you" title={yourAccessText(listed.you, orgRole, creator)}>
               {yourAccessShort(listed.you, orgRole, creator)}
             </p>
             {manage && isPrivate && (
-              <p className="flex items-start gap-2 rounded-md border border-hairline bg-well px-3 py-2 text-muted-foreground" data-testid="cloud-share-private">
+              <p className="flex items-start gap-2 text-muted-foreground" data-testid="cloud-share-private">
                 <Lock className="mt-0.5 size-3.5 shrink-0" />
                 <span>
-                  This workspace is private: only you can see it. Sharing it makes it visible in the organization's sidebar. The people you add here and
+                  This VM is private: only you can see it. Sharing it makes it visible in the organization's sidebar. The people you add here and
                   organization admins can open it; other members see only that it exists.
                   {!mayChangeVisibility && ` ${VISIBILITY_ADMIN_REASON}: ask one to make it visible, then share it from here.`}
                 </span>
               </p>
             )}
             {access === "unknown" && (
-              <div className="flex items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2" role="alert" data-testid="cloud-share-access-unknown">
-                <span className="min-w-0 flex-1">It is not known whether this workspace is private or visible to the organization right now.</span>
-                <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void recheckAccess()}>
+              <div className="flex items-center gap-2 tx-notice rounded-xl px-4 py-3" data-tone="attention" role="alert" data-testid="cloud-share-access-unknown">
+                <span className="min-w-0 flex-1">It is not known whether this VM is private or visible to the organization right now.</span>
+                <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void recheckAccess()}>
                   Check again
                 </Button>
               </div>
             )}
             {unshared && (
-              <div className="flex flex-col gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2" role="alert" data-testid="cloud-share-unshared">
+              <div className="flex flex-col gap-2 tx-notice rounded-xl px-4 py-3" data-tone="attention" role="alert" data-testid="cloud-share-unshared">
                 <p>
                   {name} is now visible to the organization, but it is not shared with {nameOf(unshared.person.userId)} yet. {unshared.why}
                 </p>
@@ -512,6 +512,78 @@ function LegacyCloudShareDialog({
                 </div>
               </div>
             )}
+            {manage && rosterError && (
+              <p className="flex items-center gap-2 text-muted-foreground" data-testid="cloud-share-roster-error">
+                <span className="min-w-0 flex-1">
+                  {rosterError === "cloud_organization_unavailable"
+                    ? "This organization's members can only be read while it is your default organization (Settings). You can still change or revoke the shares above."
+                    : `Could not load this organization's members (${rosterError}), so nobody can be added right now. You can still change or revoke the shares above.`}
+                </span>
+                <Button size="sm" variant="secondary" onClick={() => loadMembers()}>
+                  Retry
+                </Button>
+              </p>
+            )}
+            {manage && !rosterError && access !== "unknown" && !unshared && (
+              <div className="flex flex-wrap items-center gap-2" data-testid="cloud-share-add">
+                <OnyxSelect
+                  variant="pill"
+                  aria-label="Add person"
+                  placeholder="Add person…"
+                  className={`${selectClass} min-w-0 flex-1`}
+                  value={adding.userId}
+                  onValueChange={(userId) => setAdding((current) => ({ ...current, userId }))}
+                  options={candidateOptions}
+                />
+                <OnyxSelect
+                  variant="pill"
+                  aria-label="New person's role"
+                  className={selectClass}
+                  value={adding.role}
+                  onValueChange={(next) => {
+                    const role = next as CloudShareRole;
+                    setAdding((current) => ({ ...current, role, canApprove: role === "manager" || current.canApprove }));
+                  }}
+                  options={newRoleOptions}
+                />
+                <label className="flex items-center gap-1.5 text-muted-foreground" title="Approves permission requests and types in terminals">
+                  <Switch
+                    size="sm"
+                    aria-label="New person can approve permissions"
+                    checked={adding.canApprove}
+                    disabled={adding.role === "manager"}
+                    title={adding.role === "manager" ? MANAGER_APPROVAL_REASON : undefined}
+                    onCheckedChange={(checked) => setAdding((current) => ({ ...current, canApprove: checked }))}
+                  />
+                  Can approve
+                </label>
+                <Button
+                  size="sm"
+                  disabled={!adding.userId || busy !== null || confirming !== null || addBlocked || (adding.role === "manager" && !offerAdmin)}
+                  title={addBlocked ? VISIBILITY_ADMIN_REASON : undefined}
+                  aria-description={addBlocked ? VISIBILITY_ADMIN_REASON : undefined}
+                  onClick={() => void add()}
+                >
+                  Share
+                </Button>
+              </div>
+            )}
+            {confirming?.kind === "share" && (
+              <div className="flex flex-col gap-2 tx-notice rounded-xl px-4 py-3" data-tone="attention" role="alertdialog" aria-label="Make this VM visible to the organization" data-testid="cloud-share-confirm">
+                <p>
+                  Share with {nameOf(adding.userId)} and make {name} visible to the organization? It will appear in every member's sidebar. Only{" "}
+                  {nameOf(adding.userId)} and organization admins will be able to open it.
+                </p>
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>
+                    Cancel
+                  </Button>
+                  <Button size="sm" disabled={busy !== null} onClick={() => void add()}>
+                    Make visible and share
+                  </Button>
+                </div>
+              </div>
+            )}
             {listed.shares.length === 0 ? (
               <p className="text-muted-foreground">
                 {isPrivate ? "Not shared with anyone." : generalAccess?.mode === "organisation"
@@ -519,9 +591,9 @@ function LegacyCloudShareDialog({
                   : "Not shared with anyone yet. Organization admins and the creator always have access."}
               </p>
             ) : (
-              <ul className="flex flex-col divide-y divide-hairline rounded-md border border-hairline" aria-label="People with access">
+              <ul className="flex flex-col" aria-label="People with access">
                 {listed.shares.map((share) => (
-                  <li key={share.userId} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2" data-testid="cloud-share-row">
+                  <li key={share.userId} className="flex min-w-0 flex-wrap items-center gap-2 py-2" data-testid="cloud-share-row">
                     {profiles && <MemberProfile className="size-7" member={members.find((member) => member.userId === share.userId) ?? { userId: share.userId, email: share.email, displayName: share.name ?? undefined, role: "" }} />}
                     <div className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate text-sm">{share.name || share.email}</span>
@@ -581,78 +653,6 @@ function LegacyCloudShareDialog({
                 ))}
               </ul>
             )}
-            {manage && rosterError && (
-              <p className="flex items-center gap-2 text-muted-foreground" data-testid="cloud-share-roster-error">
-                <span className="min-w-0 flex-1">
-                  {rosterError === "cloud_organization_unavailable"
-                    ? "This organization's members can only be read while it is your default organization (Settings). You can still change or revoke the shares above."
-                    : `Could not load this organization's members (${rosterError}), so nobody can be added right now. You can still change or revoke the shares above.`}
-                </span>
-                <Button size="sm" variant="outline" onClick={() => loadMembers()}>
-                  Retry
-                </Button>
-              </p>
-            )}
-            {manage && !rosterError && access !== "unknown" && !unshared && (
-              <div className="flex flex-wrap items-center gap-2" data-testid="cloud-share-add">
-                <OnyxSelect
-                  variant="pill"
-                  aria-label="Add person"
-                  placeholder="Add person…"
-                  className={`${selectClass} min-w-0 flex-1`}
-                  value={adding.userId}
-                  onValueChange={(userId) => setAdding((current) => ({ ...current, userId }))}
-                  options={candidateOptions}
-                />
-                <OnyxSelect
-                  variant="pill"
-                  aria-label="New person's role"
-                  className={selectClass}
-                  value={adding.role}
-                  onValueChange={(next) => {
-                    const role = next as CloudShareRole;
-                    setAdding((current) => ({ ...current, role, canApprove: role === "manager" || current.canApprove }));
-                  }}
-                  options={newRoleOptions}
-                />
-                <label className="flex items-center gap-1.5 text-muted-foreground" title="Approves permission requests and types in terminals">
-                  <Switch
-                    size="sm"
-                    aria-label="New person can approve permissions"
-                    checked={adding.canApprove}
-                    disabled={adding.role === "manager"}
-                    title={adding.role === "manager" ? MANAGER_APPROVAL_REASON : undefined}
-                    onCheckedChange={(checked) => setAdding((current) => ({ ...current, canApprove: checked }))}
-                  />
-                  Can approve
-                </label>
-                <Button
-                  size="sm"
-                  disabled={!adding.userId || busy !== null || confirming !== null || addBlocked || (adding.role === "manager" && !offerAdmin)}
-                  title={addBlocked ? VISIBILITY_ADMIN_REASON : undefined}
-                  aria-description={addBlocked ? VISIBILITY_ADMIN_REASON : undefined}
-                  onClick={() => void add()}
-                >
-                  <UserPlus className="size-3.5" /> Share
-                </Button>
-              </div>
-            )}
-            {confirming?.kind === "share" && (
-              <div className="flex flex-col gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2" role="alertdialog" aria-label="Make this workspace visible to the organization" data-testid="cloud-share-confirm">
-                <p>
-                  Share with {nameOf(adding.userId)} and make {name} visible to the organization? It will appear in every member's sidebar. Only{" "}
-                  {nameOf(adding.userId)} and organization admins will be able to open it.
-                </p>
-                <div className="flex justify-end gap-2">
-                  <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>
-                    Cancel
-                  </Button>
-                  <Button size="sm" disabled={busy !== null} onClick={() => void add()}>
-                    Make visible and share
-                  </Button>
-                </div>
-              </div>
-            )}
             {generalAccess && (
               <CloudGeneralAccessControls mode={generalAccess.mode} pending={pendingGeneralMode}
                 everyone={everyoneLabel} editable={!!generalRevision} disabled={busy !== null || confirming !== null}
@@ -660,24 +660,24 @@ function LegacyCloudShareDialog({
                 onSave={() => void saveGeneralAccess()} />
             )}
             {manage && access === "organization" && confirming?.kind !== "private" && !unshared && (
-              <div className="flex items-center gap-2 border-t border-hairline pt-3 text-muted-foreground">
+              <div className="flex items-center gap-2 text-muted-foreground">
                 <span className="min-w-0 flex-1" data-testid="cloud-share-visibility">
                   Visible in the organization's sidebar.{!mayChangeVisibility && ` ${VISIBILITY_ADMIN_REASON}.`}
                 </span>
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="ghost"
                   disabled={busy !== null || !mayChangeVisibility}
                   title={mayChangeVisibility ? undefined : VISIBILITY_ADMIN_REASON}
                   aria-description={mayChangeVisibility ? undefined : VISIBILITY_ADMIN_REASON}
                   onClick={() => (setError(null), setConfirming({ kind: "private" }))}
                 >
-                  <Lock className="size-3.5" /> Make private again
+                  Make private again
                 </Button>
               </div>
             )}
             {confirming?.kind === "private" && (
-              <div className="flex flex-col gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2" role="alertdialog" aria-label="Make this workspace private again" data-testid="cloud-private-confirm">
+              <div className="flex flex-col gap-2 tx-notice rounded-xl px-4 py-3" data-tone="attention" role="alertdialog" aria-label="Make this VM private again" data-testid="cloud-private-confirm">
                 <p>
                   Make {name} private again?{" "}
                   {sharedCount > 0

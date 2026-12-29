@@ -88,7 +88,7 @@ describe("CloudWorkspaceLinkHost (PRO-163)", () => {
   it("retains a link through sign-in without resolving it while signed out", async () => {
     mocks.account.state = "signed-out";
     const view = render(<CloudWorkspaceLinkHost />);
-    await screen.findByText("Sign in to open this workspace.");
+    await screen.findByText("Sign in to open this VM.");
     expect(mocks.invoke).not.toHaveBeenCalledWith("cloud_workspace_link_resolve", expect.anything());
     mocks.account.state = "signed-in";
     view.rerender(<CloudWorkspaceLinkHost />);
@@ -101,7 +101,7 @@ describe("CloudWorkspaceLinkHost (PRO-163)", () => {
       throw { code: "cloud_workspace_access_denied", message: "forbidden" };
     });
     render(<CloudWorkspaceLinkHost />);
-    await screen.findByText("This workspace hasn't been shared with you");
+    await screen.findByText("This VM hasn't been shared with you");
     expect(mocks.select).not.toHaveBeenCalled();
     expect(mocks.refresh).not.toHaveBeenCalled();
   });
@@ -112,7 +112,7 @@ describe("CloudWorkspaceLinkHost (PRO-163)", () => {
       throw { code: "cloud_workspace_wrong_organization" };
     });
     const view = render(<CloudWorkspaceLinkHost />);
-    await screen.findByText("You can't open this workspace");
+    await screen.findByText("You can't open this VM");
     view.unmount();
 
     mocks.invoke.mockImplementation(async (command: string) => {
@@ -120,7 +120,7 @@ describe("CloudWorkspaceLinkHost (PRO-163)", () => {
       throw { code: "cloud_workspace_not_found" };
     });
     render(<CloudWorkspaceLinkHost />);
-    await screen.findByText("Workspace not found");
+    await screen.findByText("VM not found");
   });
 
   it("ignores a resolve response after the host is unmounted", async () => {

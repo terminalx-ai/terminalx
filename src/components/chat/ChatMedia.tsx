@@ -131,7 +131,7 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
               <button
                 type="button"
                 onClick={openInSidePanel}
-                aria-label={`Open ${name} in Right Sidebar`}
+                aria-label={`Open ${name} in right panel`}
                 className="max-w-full truncate text-left transition-colors hover:text-foreground hover:underline"
               >
                 {name}
@@ -141,7 +141,7 @@ function MediaItem({ path, context }: { path: string; context: ChatLinkContext }
         </figure>
       </ContextMenuTrigger>
       <ContextMenuContent>
-        <ContextMenuItem onSelect={openInSidePanel}>Open in Right Sidebar</ContextMenuItem>
+        <ContextMenuItem onSelect={openInSidePanel}>Open in right panel</ContextMenuItem>
         {localPath && (
           <>
             {!isBlockedExternalPath(localPath) && (

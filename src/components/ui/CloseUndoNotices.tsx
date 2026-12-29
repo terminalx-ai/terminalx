@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { Undo2, X } from "@/icons";
+import { Undo2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { errorMessage } from "@/lib/api";
 import { dismissCloseUndo, holdCloseUndo, useCloseUndos, type CloseUndo } from "@/lib/closeUndo";
 import { conversationTitle, useSessionStore } from "@/lib/sessions";
@@ -37,34 +38,23 @@ function UndoCard({ offer }: { offer: CloseUndo }) {
       .finally(() => setBusy(false));
   };
   return (
-    <aside role="status" aria-busy={busy} data-testid="close-undo" className="pointer-events-auto rounded-xl bg-popover p-3 text-sm text-popover-foreground shadow-surface hairline animate-fade-in">
-      <div className="flex items-start gap-2.5">
-        <AgentMark id={named[0].harness} className="mt-0.5 size-4 shrink-0" />
-        <div className="min-w-0 flex-1">
-          <div className="truncate font-medium">{one ? `Closed “${tabLabel(named[0], agentName)}”` : `Closed ${named.length} tabs`}</div>
-          <div className="text-xs leading-relaxed text-muted-foreground">
-            {one
-              ? `The last tab running in ${conversationTitle(session)}: closing it stopped its agent. Undo reopens it on the same conversation.`
-              : `The last tabs running in ${conversationTitle(session)}: closing them stopped their agents. Undo reopens them on the same conversations.`}
-          </div>
-          {error ? (
-            <div role="alert" className="mt-1 text-xs text-destructive">
-              {error}
-            </div>
-          ) : null}
-          {tabs.length || busy ? (
-            <div className="mt-2 flex items-center gap-2">
-              <Button size="sm" variant="secondary" disabled={busy} onClick={undo}>
-                {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Undo2 aria-hidden />} Undo
-              </Button>
-            </div>
-          ) : null}
-        </div>
-        <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => dismissCloseUndo(offer.id)}>
-          <X />
+    <CornerNotice
+      data-testid="close-undo"
+      lead={<AgentMark id={named[0].harness} className="mt-0.5 size-4 shrink-0" />}
+      title={one ? `Closed “${tabLabel(named[0], agentName)}”` : `Closed ${named.length} tabs`}
+      error={error}
+      busy={busy}
+      onDismiss={() => dismissCloseUndo(offer.id)}
+      actions={(tabs.length || busy) && (
+        <Button size="sm" variant="secondary" disabled={busy} onClick={undo}>
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Undo2 aria-hidden />} Undo
         </Button>
-      </div>
-    </aside>
+      )}
+    >
+      {one
+        ? `The last tab running in ${conversationTitle(session)}: closing it stopped its agent. Undo reopens it on the same conversation.`
+        : `The last tabs running in ${conversationTitle(session)}: closing them stopped their agents. Undo reopens them on the same conversations.`}
+    </CornerNotice>
   );
 }
 

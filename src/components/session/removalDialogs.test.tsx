@@ -194,9 +194,9 @@ describe("WorkspaceRemoveDialog", () => {
     openDelete();
     await screen.findByText("Clean and merged: safe to remove.");
     fireEvent.click(screen.getByLabelText("Permanently delete conversations too"));
-    expect(screen.getByText(/owned Claude Code transcripts and managed Codex rollout files/)).toBeTruthy();
-    expect(screen.getByText(/no Trash, undo, or automatic export/)).toBeTruthy();
-    expect(screen.getByText(/does not refund tokens/)).toBeTruthy();
+    expect(screen.getByText(/copies Claude Code and Codex keep of it go too/)).toBeTruthy();
+    expect(screen.getByText(/cannot be undone: there is no Trash and no copy is saved/)).toBeTruthy();
+    expect(screen.getByText(/usage already spent on your plan does not come back/)).toBeTruthy();
     fireEvent.click(removeButton());
     await waitFor(() => expect(mocks.removeWorkspace).toHaveBeenCalledWith("/p", path, {
       keepSessions: false, deleteBranch: true, confirmedDigest: null, expectedSessions: ["s1", "s9"],

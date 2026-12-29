@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
-import { Check, Copy } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { CopySwap } from "@/components/ui/CopySwap";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
 import { FileChip } from "./FileChip";
 import { AttachmentPreview } from "./AttachmentPreview";
@@ -46,7 +46,7 @@ export function AttachmentChips({ attach, className }: { attach: Attachments; cl
   const parts = summaryParts({ attached: attachments.length - refused, refused, notAdded });
   return (
     <div className={cn("mb-1.5 min-w-0 px-1", className)} data-testid="composer-attachments">
-      <div className="mb-1.5 text-2xs text-faint" data-testid="attachment-summary">
+      <div className="mb-1.5 text-xs text-muted-foreground" data-testid="attachment-summary">
         {parts.map((part, index) => (
           <Fragment key={part.kind}>
             {index > 0 && <span aria-hidden className="mx-[3px] whitespace-pre"> · </span>}
@@ -152,13 +152,13 @@ function PastedTextPreviewDialog({
           {subtitle && <DialogDescription className="text-xs text-muted-foreground">{subtitle}</DialogDescription>}
         </DialogHeader>
         <DialogScrollArea aria-label={`${title} contents`}>
-          <div className="rounded-lg border border-hairline bg-raised p-3 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere select-text text-foreground">
+          <div className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere select-text text-foreground">
             {loading ? (
-              <span className="text-muted-foreground">Loading pasted text…</span>
+              <span className="text-muted-foreground">Reading the pasted text…</span>
             ) : content ? (
               content
             ) : (
-              <span className="text-muted-foreground">Unable to preview pasted text.</span>
+              <span className="text-muted-foreground">This text can’t be shown here. It is still attached to your message.</span>
             )}
           </div>
         </DialogScrollArea>
@@ -170,20 +170,17 @@ function PastedTextPreviewDialog({
             disabled={!content}
             onClick={() => { if (content) void copyText(content).then(() => setCopied(true)); }}
           >
-            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            <CopySwap copied={copied} />
             {copied ? "Copied" : "Copy"}
           </Button>
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant="secondary"
             disabled={!content}
             onClick={() => { if (content) onInsertAsText(content); }}
           >
             Insert as text
-          </Button>
-          <Button type="button" size="sm" variant="accent" onClick={onClose}>
-            Close
           </Button>
         </DialogFooter>
       </DialogContent>

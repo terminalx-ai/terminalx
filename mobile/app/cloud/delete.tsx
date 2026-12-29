@@ -55,22 +55,22 @@ export default function DeleteWorkspaceScreen() {
 
   const back = () => router.back();
   const frame = (body: ReactNode) => <View style={[styles.page, { backgroundColor: palette.page }]}>
-    <Stack.Screen options={{ title: "Delete workspace", headerShown: false }} />
-    <ScreenHeader title="Delete workspace" onBack={back} />
+    <Stack.Screen options={{ title: "Delete VM", headerShown: false }} />
+    <ScreenHeader title="Delete VM" onBack={back} />
     {body}
   </View>;
 
-  if (!catalog) return frame(<EmptyState title="Sign in to manage workspaces" detail="Cloud workspaces belong to your TerminalX account." />);
+  if (!catalog) return frame(<EmptyState title="Sign in to manage VMs" detail="Cloud VMs belong to your TerminalX account." />);
   if (!item || sent) {
     const gone = accessText("deleted");
     // Sent, or already gone from the list: there is nothing left here to confirm.
     return frame(sent ? <EmptyState busy title="Deleting…" detail="Returning to the Cloud tab." /> : <EmptyState icon={(color) => <Trash2 size={34} color={color} strokeWidth={1.6} />} title={gone.title} detail={gone.detail} />);
   }
   if (!refusal && deleteState(item.workspace, item.latestOperation) === "deleting") {
-    return frame(<EmptyState busy title="Deleting…" detail="Removing this workspace and its machine." />);
+    return frame(<EmptyState busy title="Deleting…" detail="Removing this VM and its machine." />);
   }
   const { workspace } = item;
-  if (!mayManage(workspace)) return frame(<EmptyState title="You cannot delete this workspace" detail="Only this workspace's creator or an organization owner or admin can do that." />);
+  if (!mayManage(workspace)) return frame(<EmptyState title="You cannot delete this VM" detail="Only this VM's creator or an organization owner or admin can do that." />);
 
   const title = workspaceTitle(snapshot, workspace);
   const provider = workspace.providerDescriptor?.label ?? workspace.provider;

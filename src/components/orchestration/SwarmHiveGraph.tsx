@@ -12,7 +12,7 @@
  *
  * Built with the semantic tokens so light and dark themes remain balanced.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Maximize2, Minus, Plus } from "@/icons";
 import { StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { cn } from "@/lib/cn";
@@ -38,6 +38,8 @@ export interface SwarmMentionEdge {
 }
 
 export interface SwarmHiveGraphProps {
+  /** Where a worker runs, when that is not this computer: "Machine · Build box". */
+  placeOf?: (worker: SwarmWorker) => string | null;
   workers: readonly SwarmWorker[];
   messages: readonly SwarmMessage[];
   selectedWorker?: string | null;
@@ -48,6 +50,8 @@ export interface SwarmHiveGraphProps {
 }
 
 export interface SwarmHoneycombGraphProps {
+  /** Where a worker runs, when that is not this computer: "Machine · Build box". */
+  placeOf?: (worker: SwarmWorker) => string | null;
   workers: readonly SwarmWorker[];
   messages?: readonly SwarmMessage[];
   threads?: readonly SwarmGoalThread[];
@@ -349,6 +353,9 @@ function shortHandle(handle: string, maxLen = 14): string {
   return handle.length > maxLen ? `${handle.slice(0, maxLen - 1)}…` : handle;
 }
 
+/** A place's name alone, cut to stand under a worker in a drawing; the whole of it is in the title. */
+const shortPlace = (place: string) => shortHandle(place.split(" · ")[1] ?? place, 16);
+
 /** Compute vertices for a flat-top hexagon centered at `(cx, cy)` with circumradius `r`,
  * starting at the top-left vertex (-120°) so perimeter progress sweeps clockwise across the top edge first. */
 function flatHexVertices(cx: number, cy: number, r: number): Array<[number, number]> {
@@ -366,7 +373,7 @@ function pointsToString(pts: ReadonlyArray<[number, number]>): string {
 
 function wrapHexTitle(title: string, maxChars = 18): string[] {
   const cleaned = title.trim().replace(/\s+/g, " ");
-  if (!cleaned) return ["Swarm"];
+  if (!cleaned) return ["Team"];
   if (cleaned.length <= maxChars) return [cleaned];
 
   const words = cleaned.split(" ");
@@ -408,6 +415,30 @@ interface HiveClusterCell {
   r: number;
 }
 
+/** The smallest type in the drawing, in the reader's pixels: the same 12 as everywhere else. */
+const LABEL_PX = 12;
+/**
+ * The label size in the drawing's own units. The drawing is fitted to its panel, so a size written into it shrinks with
+ * it: this gives back what the fit takes. Past 15 units a label would leave its hexagon; the drawing then stops shrinking.
+ */
+export function labelUnits(scale: number): number {
+  return scale > 0 ? Math.min(15, Math.max(LABEL_PX, LABEL_PX / scale)) : LABEL_PX;
+}
+
+/** How far a drawing is shrunk to fit its box; 0 until the box has been measured. */
+function useFit<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  const [box, setBox] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setBox({ width: Math.round(entry.contentRect.width) || 0, height: Math.round(entry.contentRect.height) || 0 }));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  return [ref, box] as const;
+}
+
 function buildHiveClusterCells(
   workers: readonly SwarmWorker[],
   threads: readonly SwarmGoalThread[] | undefined,
@@ -416,8 +447,8 @@ function buildHiveClusterCells(
   messages: readonly SwarmMessage[] = [],
   isReplaying = false,
   questionPending = false,
-): { cells: HiveClusterCell[]; viewBox: string } {
-  const hexR = 84;
+): { cells: HiveClusterCell[]; viewBox: string; viewWidth: number; viewHeight: number } {
+  const hexR = 98;
   const workerByHandle = new Map(workers.map((w) => [normalizeHandle(w.name), w]));
   const coordinator =
     workers.find((w) => normalizeHandle(w.name) === "coordinator") ?? workers[0] ?? null;
@@ -631,7 +662,7 @@ function buildHiveClusterCells(
 
     rawCells.push({
       id: "coordinator-hub",
-      title: coordinator ? "Coordinator" : "Swarm",
+      title: coordinator ? "Main agent" : "Team",
       subtitle: hubSubtitle,
       progressRatio: totalTasksCount > 0 ? doneTasksCount / totalTasksCount : 0,
       isHub: true,
@@ -662,7 +693,7 @@ function buildHiveClusterCells(
       ];
       rawCells.push({
         id: `worker-${handle}`,
-        title: handle === "coordinator" ? "Coordinator" : `@${shortHandle(handle, 12)}`,
+        title: handle === "coordinator" ? "Main agent" : `@${shortHandle(handle, 12)}`,
         subtitle: w.state,
         progressRatio: w.state === "done" ? 1 : w.state === "working" ? 0.5 : 0,
         isHub: handle === "coordinator",
@@ -692,6 +723,8 @@ function buildHiveClusterCells(
   return {
     cells: rawCells.map((c) => ({ ...c, x: c.x + offsetX, y: c.y + offsetY })),
     viewBox: `0 0 ${width.toFixed(0)} ${height.toFixed(0)}`,
+    viewWidth: width,
+    viewHeight: height,
   };
 }
 
@@ -700,6 +733,7 @@ function buildHiveClusterCells(
  * strokes and live pixel-bee worker icons inside each cell.
  */
 export function SwarmHoneycombGraph({
+  placeOf,
   workers,
   messages = [],
   threads,
@@ -726,7 +760,8 @@ export function SwarmHoneycombGraph({
     return failed;
   }, [overview?.tasks]);
 
-  const { cells, viewBox } = useMemo(
+  const [stage, stageBox] = useFit<HTMLDivElement>();
+  const { cells, viewBox, viewWidth, viewHeight } = useMemo(
     () =>
       buildHiveClusterCells(workers, threads, tasks, overview, messages, isReplaying, questionPending),
     [workers, threads, tasks, overview, messages, isReplaying, questionPending],
@@ -812,9 +847,10 @@ export function SwarmHoneycombGraph({
       const count = visibleWorkers.length;
       const totalSlots = count + (overflow > 0 ? 1 : 0);
       const cols = cell.isHub ? 1 : totalSlots <= 2 ? Math.max(1, totalSlots) : 3;
-      const beeSize = cell.isHub ? 32 : totalSlots > 2 ? 15 : 20;
-      const gapX = totalSlots > 2 ? 25 : 28;
-      const gapY = totalSlots > 2 ? 15 : 14;
+      const beeSize = cell.isHub ? 32 : totalSlots > 2 ? 18 : 22;
+      // Two bees leave room for their names; more stand closer, and the one pointed at is named under them.
+      const gapX = totalSlots > 2 ? 16 : 46;
+      const gapY = 8;
 
       const slotOrigin = (idx: number) => {
         const row = Math.floor(idx / cols);
@@ -824,8 +860,8 @@ export function SwarmHoneycombGraph({
           ? cell.x - beeSize / 2
           : cell.x + (col - (rowCount - 1) / 2) * (beeSize + gapX) - beeSize / 2;
         const by = cell.isHub
-          ? cell.y - 24
-          : cell.y - 4 + row * (beeSize + gapY);
+          ? cell.y - 34
+          : cell.y + 4 + row * (beeSize + gapY);
         return { bx, by };
       };
 
@@ -871,11 +907,15 @@ export function SwarmHoneycombGraph({
           className,
         )}
       >
-        No swarm members yet.
+        No agents yet.
       </div>
     );
   }
 
+  // Never drawn smaller than this, so that its labels stay readable; the stage scrolls instead.
+  const smallest = 0.8 * Math.min(1, zoom);
+  const unit = labelUnits(stageBox.width && Math.max(smallest, Math.min((stageBox.width * zoom) / viewWidth, (Math.min(stageBox.height, 416) * zoom) / viewHeight)));
+  const lineHeight = unit * 1.2;
   return (
     <div
       data-testid="swarm-hive-honeycomb"
@@ -916,12 +956,12 @@ export function SwarmHoneycombGraph({
       {/* Zoom sizes the graph rather than scaling it: a scaled box keeps its layout size, so a centred scale spills
           past the left and top edges where no scrollbar reaches. A box that really grows overflows right and down,
           and auto margins (not justify-center) keep it centred while it fits and scrollable once it does not. */}
-      <div className="relative flex min-h-56 flex-1 overflow-auto scrollbar-thin" data-testid="swarm-honeycomb-stage">
+      <div className="relative flex min-h-56 flex-1 overflow-auto scrollbar-thin" data-testid="swarm-honeycomb-stage" ref={stage}>
         <svg
           role="img"
-          aria-label="Swarm hive honeycomb grid"
+          aria-label="Agents of the team"
           viewBox={viewBox}
-          style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%`, maxHeight: `${zoom * 20}rem` }}
+          style={{ width: `${zoom * 100}%`, height: `${zoom * 100}%`, minWidth: Math.round(viewWidth * smallest), minHeight: Math.round(viewHeight * smallest), maxHeight: `${Math.round(zoom * 260) / 10}rem` }}
           className="m-auto shrink-0 select-none"
         >
           <defs>
@@ -942,7 +982,7 @@ export function SwarmHoneycombGraph({
               const pts = flatHexVertices(cell.x, cell.y, cell.r);
               const perimeter = cell.r * 6;
               const progressLen = Math.max(0, Math.min(1, cell.progressRatio)) * perimeter;
-              const titleLines = wrapHexTitle(cell.title, 18);
+              const titleLines = wrapHexTitle(cell.title, unit > 13 ? 15 : 17);
               const hasSelectedWorker = cell.workers.some(
                 (w) => normalizeHandle(w.name) === activeHandle,
               );
@@ -1006,18 +1046,18 @@ export function SwarmHoneycombGraph({
                     <>
                       <text
                         x={cell.x}
-                        y={cell.y + 24}
+                        y={cell.y + 14}
                         textAnchor="middle"
-                        fontSize={11}
-                        className="fill-foreground font-semibold"
+                        fontSize={unit}
+                        className="fill-foreground font-medium"
                       >
                         {cell.title}
                       </text>
                       <text
                         x={cell.x}
-                        y={cell.y + 38}
+                        y={cell.y + 14 + lineHeight}
                         textAnchor="middle"
-                        fontSize={9.5}
+                        fontSize={unit}
                         className="fill-muted-foreground"
                       >
                         {cell.subtitle}
@@ -1028,7 +1068,7 @@ export function SwarmHoneycombGraph({
                       {cell.status && (
                         <g
                           data-testid={`swarm-honeycomb-status-${cell.id}`}
-                          transform={`translate(${cell.x - 6} ${cell.y - cell.r * 0.45 - 24})`}
+                          transform={`translate(${cell.x - 6} ${cell.y - cell.r * 0.78})`}
                         >
                           <StatusPinwheel state={cell.status} decorative svgSize={12} />
                         </g>
@@ -1037,19 +1077,19 @@ export function SwarmHoneycombGraph({
                         <text
                           key={line + i}
                           x={cell.x}
-                          y={cell.y - cell.r * 0.5 + i * 12}
+                          y={cell.y - cell.r * 0.5 + i * lineHeight}
                           textAnchor="middle"
-                          fontSize={10.5}
-                          className="fill-foreground font-semibold"
+                          fontSize={unit}
+                          className="fill-foreground font-medium"
                         >
                           {line}
                         </text>
                       ))}
                       <text
                         x={cell.x}
-                        y={cell.y - cell.r * 0.5 + titleLines.length * 12 + 1}
+                        y={cell.y - cell.r * 0.5 + titleLines.length * lineHeight}
                         textAnchor="middle"
-                        fontSize={9.5}
+                        fontSize={unit}
                         className="fill-muted-foreground"
                       >
                         {cell.subtitle}
@@ -1087,7 +1127,7 @@ export function SwarmHoneycombGraph({
                           >
                             <title>
                               @{w.name} ({renderState}
-                              {model ? ` · ${model}` : ""})
+                              {model ? ` · ${model}` : ""}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""})
                             </title>
                             {(isSelected || isBeamSource) && (
                               <circle
@@ -1125,15 +1165,21 @@ export function SwarmHoneycombGraph({
                                 />
                               </g>
                             ) : null}
-                            {!cell.isHub && (
+                            {!cell.isHub && (slotInfo.cols < 3 || isSelected) && (
                               <text
-                                x={bx + beeSize / 2}
-                                y={by + beeSize + 8}
+                                x={slotInfo.cols < 3 ? bx + beeSize / 2 : cell.x}
+                                y={slotInfo.cols < 3 ? by + beeSize + unit : cell.y + cell.r * 0.8}
                                 textAnchor="middle"
-                                fontSize={slotInfo.cols >= 3 ? 6.5 : 7.5}
-                                className="fill-muted-foreground"
+                                fontSize={unit}
+                                className={isSelected ? "fill-foreground" : "fill-muted-foreground"}
                               >
-                                {shortHandle(w.name, slotInfo.cols >= 3 ? 8 : 10)}
+                                {shortHandle(w.name, slotInfo.visible.length === 2 ? 9 : 14)}
+                              </text>
+                            )}
+                            {/* Only where a worker stands alone is there room for a second line. */}
+                            {!cell.isHub && slotInfo.visible.length === 1 && placeOf?.(w) && (
+                              <text x={bx + beeSize / 2} y={by + beeSize + unit * 2.1} textAnchor="middle" fontSize={unit} className="fill-muted-foreground">
+                                {shortPlace(placeOf(w)!)}
                               </text>
                             )}
                           </g>
@@ -1145,8 +1191,8 @@ export function SwarmHoneycombGraph({
                           x={slotInfo.overflowPos.x}
                           y={slotInfo.overflowPos.y}
                           textAnchor="middle"
-                          fontSize={9}
-                          className="fill-muted-foreground font-semibold"
+                          fontSize={unit}
+                          className="fill-muted-foreground"
                         >
                           +{slotInfo.overflow}
                         </text>
@@ -1154,24 +1200,15 @@ export function SwarmHoneycombGraph({
                     </>
                   ) : (
                     !cell.isHub && !isReplaying && (
-                      <g data-testid="swarm-honeycomb-cell-empty-badge" opacity={0.7}>
-                        <rect
-                          x={cell.x - 28}
-                          y={cell.y + 8}
-                          width={56}
-                          height={18}
-                          rx={9}
-                          className="fill-well stroke-hairline"
-                          strokeWidth={0.8}
-                        />
+                      <g data-testid="swarm-honeycomb-cell-empty-badge">
                         <text
                           x={cell.x}
                           y={cell.y + 20}
                           textAnchor="middle"
-                          fontSize={8}
-                          className="fill-muted-foreground font-medium"
+                          fontSize={unit}
+                          className="fill-muted-foreground"
                         >
-                          Coordinator
+                          Main agent
                         </text>
                       </g>
                     )
@@ -1262,12 +1299,12 @@ export function SwarmHoneycombGraph({
         return (
           <section
             data-testid="swarm-honeycomb-detail"
-            className="rounded-xl border border-accent/40 bg-card/85 px-3 py-2.5 text-xs"
+            className="border-t border-hairline px-1 pt-2.5 text-xs"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate font-semibold text-foreground">{selectedCell.title}</span>
-                <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                   {selectedCell.subtitle}
                 </span>
               </div>
@@ -1275,7 +1312,7 @@ export function SwarmHoneycombGraph({
                 type="button"
                 aria-label="Close thread details"
                 onClick={() => setSelectedCellId(null)}
-                className="inline-flex h-5 shrink-0 items-center rounded px-1.5 text-2xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
+                className="inline-flex h-5 shrink-0 items-center rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-well hover:text-foreground"
               >
                 Close
               </button>
@@ -1288,10 +1325,10 @@ export function SwarmHoneycombGraph({
                     key={`detail-w-${w.id}`}
                     type="button"
                     onClick={() => onSelectWorker?.(w)}
-                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-well/70 px-1.5 py-0.5 text-2xs text-foreground transition-colors hover:border-accent/60 hover:bg-well"
+                    className="inline-flex items-center gap-1 rounded-md border border-hairline bg-well/70 px-1.5 py-0.5 text-xs text-foreground transition-colors hover:border-accent/60 hover:bg-well"
                   >
                     <span className="font-mono">@{w.name}</span>
-                    <span className="text-muted-foreground">· {w.state}</span>
+                    <span className="text-muted-foreground">· {w.state}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""}</span>
                   </button>
                 ))}
               </div>
@@ -1300,7 +1337,7 @@ export function SwarmHoneycombGraph({
             {cellTasks.length > 0 && (
               <ul className="mt-2 space-y-1 border-t border-hairline/70 pt-2">
                 {cellTasks.map((t) => (
-                  <li key={t.id} className="flex items-center justify-between gap-2 text-2xs">
+                  <li key={t.id} className="flex items-center justify-between gap-2 text-xs">
                     <span className="min-w-0 truncate text-foreground">{t.title}</span>
                     <span
                       className={cn(
@@ -1322,7 +1359,7 @@ export function SwarmHoneycombGraph({
             {recentEvents.length > 0 && (
               <div className="mt-2 space-y-1 border-t border-hairline/70 pt-2">
                 {recentEvents.map((m) => (
-                  <p key={m.seq} className="truncate text-2xs text-muted-foreground">
+                  <p key={m.seq} className="truncate text-xs text-muted-foreground">
                     <span className="font-mono text-foreground">@{m.sender}</span>{" "}
                     <span>{m.text}</span>
                   </p>
@@ -1334,13 +1371,13 @@ export function SwarmHoneycombGraph({
       })()}
 
       {/* Quiet bottom legend matching reference */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-2xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-full bg-add" />
+          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-[6px] bg-add" />
           Tasks done
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-full bg-accent" />
+          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-[6px] bg-accent" />
           Message just sent
         </span>
         <span className="inline-flex items-center gap-1.5">
@@ -1385,7 +1422,7 @@ function layoutMentionPillNodes(
   return ordered.map((worker, i) => {
     const handle = normalizeHandle(worker.name);
     const labelLen = Math.min(14, handle.length);
-    const width = Math.max(82, 38 + labelLen * 7.2);
+    const width = Math.max(86, 40 + labelLen * 7.8);
     const height = 28;
     if (ordered.length === 1) {
       return {
@@ -1419,6 +1456,7 @@ function layoutMentionPillNodes(
  * edges, `@all` broadcast expansion, and quiet bottom legend.
  */
 export function SwarmHiveGraph({
+  placeOf,
   workers,
   messages,
   selectedWorker = null,
@@ -1468,6 +1506,9 @@ export function SwarmHiveGraph({
   const edgeKeys = useMemo(() => new Set(edges.map((e) => e.id)), [edges]);
   const maxWeight = useMemo(() => edges.reduce((m, e) => Math.max(m, e.weight), 1), [edges]);
 
+  const [box, mentionBox] = useFit<HTMLDivElement>();
+  const unit = Math.min(13.5, labelUnits(mentionBox.width && Math.max(0.85, Math.min(mentionBox.width / MENTION_VIEW_W, mentionBox.height / MENTION_VIEW_H))));
+
   if (workers.length === 0) {
     return (
       <div
@@ -1477,7 +1518,7 @@ export function SwarmHiveGraph({
           className,
         )}
       >
-        No swarm members yet.
+        No agents yet.
       </div>
     );
   }
@@ -1487,12 +1528,13 @@ export function SwarmHiveGraph({
       data-testid="swarm-hive-graph"
       className={cn("flex min-h-0 flex-1 flex-col gap-2", className)}
     >
-      <div className="relative flex min-h-56 flex-1 items-center justify-center overflow-hidden">
+      <div ref={box} className="relative flex min-h-56 flex-1 items-center overflow-x-auto scrollbar-thin">
         <svg
           role="img"
-          aria-label="Swarm hive mention graph"
+          aria-label="Who wrote to whom"
           viewBox={`0 0 ${MENTION_VIEW_W} ${MENTION_VIEW_H}`}
-          className="h-full max-h-72 w-full select-none"
+          className="m-auto h-full max-h-80 w-full shrink-0 select-none"
+          style={{ minWidth: MENTION_VIEW_W * 0.85, minHeight: MENTION_VIEW_H * 0.85 }}
         >
           <defs>
             <marker
@@ -1584,8 +1626,8 @@ export function SwarmHiveGraph({
                     x={labelX}
                     y={labelY - 3}
                     textAnchor="middle"
-                    fontSize={9.5}
-                    className="fill-muted-foreground font-mono font-medium"
+                    fontSize={unit}
+                    className="fill-muted-foreground tabular-nums"
                   >
                     {edge.weight}
                   </text>
@@ -1615,7 +1657,7 @@ export function SwarmHiveGraph({
                 >
                   <title>
                     @{node.worker.name} ({node.worker.state}
-                    {effectiveModel ? ` · ${effectiveModel}` : ""})
+                    {effectiveModel ? ` · ${effectiveModel}` : ""}{placeOf?.(node.worker) ? ` · ${placeOf(node.worker)}` : ""})
                   </title>
 
                   {/* Outer dashed ring if member posted without mentioning anyone */}
@@ -1663,7 +1705,7 @@ export function SwarmHiveGraph({
                   <text
                     x={-node.width / 2 + 27}
                     y={4}
-                    fontSize={11}
+                    fontSize={unit}
                     className={cn(
                       "fill-foreground font-medium",
                       node.worker.state === "killed" && "fill-faint line-through",
@@ -1671,6 +1713,11 @@ export function SwarmHiveGraph({
                   >
                     {shortHandle(node.handle, 12)}
                   </text>
+                  {placeOf?.(node.worker) && (
+                    <text data-testid={`swarm-hive-place-${node.handle}`} y={node.height / 2 + unit + 3} textAnchor="middle" fontSize={unit} className="fill-muted-foreground">
+                      {shortPlace(placeOf(node.worker)!)}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -1679,7 +1726,7 @@ export function SwarmHiveGraph({
       </div>
 
       {/* Quiet bottom legend matching 09_swarm_graph_mentions.png */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-2xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <span aria-hidden className="font-mono text-xs leading-none">
             →
@@ -1699,7 +1746,7 @@ export function SwarmHiveGraph({
         </span>
         {broadcastCount > 0 && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="rounded-full bg-well px-1.5 py-0.5 font-mono text-3xs font-medium text-foreground">
+            <span className="rounded-[6px] bg-well px-1.5 py-0.5 font-mono text-xs font-medium text-foreground">
               @all {broadcastCount}
             </span>
             <span>@all posts{expandAll ? "" : ", drawn by Expand @all"}</span>

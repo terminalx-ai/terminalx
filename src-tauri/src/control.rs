@@ -27,11 +27,11 @@ pub(crate) mod workstreams_control;
 const APP_UNAVAILABLE_RECOVERY: &str =
     "Open TerminalX with the same TERMINALX_HOME, then retry status once.";
 const LINEAR_INTEGRATION_RECOVERY: &str =
-    "Add an API key in TerminalX Settings → Integrations.";
+    "Add an API key in TerminalX Settings → Connections.";
 /// Why a session started from a Jira issue has no pipeline.
 const JIRA_NO_PIPELINE: &str = "A session started from a Jira issue has no Autopilot run: TerminalX reads Jira issues only.";
 const JIRA_INTEGRATION_RECOVERY: &str =
-    "Connect your Jira site in TerminalX Settings → Integrations.";
+    "Connect your Jira site in TerminalX Settings → Connections.";
 
 /// The Jira credentials to read with, or why there are none.
 fn jira_connection() -> Result<crate::issues::jira::JiraCredentials, ControlError> {
@@ -1868,7 +1868,7 @@ impl ControlService {
     }
 
     /// Bots (`bots`, PRO-466): hire, list, rename, pause and delete them. With
-    /// Settings → Experimental → Bots off every one answers `bots_off`.
+    /// Settings → Bots off every one answers `bots_off`.
     ///
     /// PRO-468: anyone may pause. A resume, or every bot's, is never applied
     /// from here: it is recorded on the bot and the owner answers it in the
@@ -8605,7 +8605,7 @@ mod tests {
         // Off: every command says so, and nothing is stored.
         for command in ["bots.list", "bots.show", "bots.create", "bots.rename", "bots.pause", "bots.resume", "bots.delete", "bots.pauseAll", "bots.resumeAll", "bots.memory.list", "bots.memory.add", "bots.memory.forget"] {
             let off = ask(command, json!({"bot": "atlas", "role": "cto", "name": "Atlas"})).unwrap_err();
-            assert_eq!((off.code.as_str(), off.message.as_str()), ("bots_off", "Bots are off. Turn them on in Settings → Experimental → Bots."), "{command}");
+            assert_eq!((off.code.as_str(), off.message.as_str()), ("bots_off", "Bots are off. Turn them on in Settings → Bots."), "{command}");
         }
         assert!(!crate::store::root().unwrap().join("bots.json").exists());
         assert_eq!(changes(&mut heard), 0);
@@ -9126,7 +9126,8 @@ mod tests {
         let ring = ["a", "b", "c"];
         let mut refused = None;
         for i in 0..PROMPT_RATE_LIMIT * 3 + 3 {
-            if let Err(error) = loops.admit(ring[i % 3], ring[(i + 1) % 3], at(i as u64)) {
+            // Two a second: one a second would take longer than the window that is counted.
+            if let Err(error) = loops.admit(ring[i % 3], ring[(i + 1) % 3], at(i as u64 / 2)) {
                 refused = Some((i, error));
                 break;
             }
@@ -10200,7 +10201,7 @@ mod tests {
         );
         assert_eq!(
             LINEAR_INTEGRATION_RECOVERY,
-            "Add an API key in TerminalX Settings → Integrations."
+            "Add an API key in TerminalX Settings → Connections."
         );
     }
 

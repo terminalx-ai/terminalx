@@ -122,7 +122,7 @@ async function fillForm() {
   fireEvent.change(screen.getByLabelText("Prompt"), { target: { value: "Summarise what changed." } });
   // The listed task states its cost too: wait for the form's own.
   await rest();
-  await waitFor(() => expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("Each run wakes this workspace"), { timeout: 3000 });
+  await waitFor(() => expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("Each run wakes this VM"), { timeout: 3000 });
 }
 
 function pickOption(label: string, optionName: string | RegExp) {
@@ -254,7 +254,7 @@ describe("a workspace's scheduled tasks", () => {
     expect(await row()).toBeTruthy();
     fireEvent.click(within(await row()).getByRole("button", { name: "Delete Nightly triage" }));
     fireEvent.click(within(screen.getByTestId("cloud-schedule-delete-confirm")).getByRole("button", { name: "Delete" }));
-    await screen.findByText("This workspace has no scheduled tasks.");
+    await screen.findByText("This VM has no scheduled tasks.");
     expect(mocks.remove).toHaveBeenLastCalledWith(ID, "org-1");
   });
 
@@ -263,7 +263,7 @@ describe("a workspace's scheduled tasks", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Pause all in the organization/ }));
     expect(mocks.pauseAll).not.toHaveBeenCalled();
     const confirm = screen.getByTestId("cloud-schedules-pause-all-confirm");
-    expect(confirm.textContent).toContain("including ones on other workspaces");
+    expect(confirm.textContent).toContain("including ones on other VMs");
     fireEvent.click(within(confirm).getByRole("button", { name: "Pause all" }));
     await screen.findByText(/Paused 3 scheduled tasks in the organization/);
     expect(mocks.pauseAll).toHaveBeenCalledWith("org-1");
@@ -332,7 +332,7 @@ describe("a workspace's scheduled tasks", () => {
     open();
     fireEvent.click(within(await row()).getByRole("button", { name: /Resume…/ }));
     fireEvent.click(within(screen.getByTestId("cloud-schedule-resume-confirm")).getByRole("button", { name: "Resume" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("Resume the workspace once");
+    expect((await screen.findByRole("alert")).textContent).toContain("Wake the VM once");
     expect(mocks.estimate).not.toHaveBeenCalled();
     expect(mocks.detail).not.toHaveBeenCalled();
     expect(mocks.setActive).toHaveBeenCalledWith(ID, true, "org-1");
@@ -355,7 +355,7 @@ describe("a new scheduled task", () => {
     const create = screen.getByRole("button", { name: /Create scheduled task/ }) as HTMLButtonElement;
     expect(create.disabled).toBe(true);
     expect(mocks.create).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("checkbox", { name: /starts the workspace and billed compute by itself/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /starts the VM and billed compute by itself/ }));
     expect(create.disabled).toBe(false);
     fireEvent.click(create);
     await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
@@ -413,7 +413,7 @@ describe("a new scheduled task", () => {
     expect(container.querySelector("select")).toBeNull();
     fireEvent.click(screen.getByRole("combobox", { name: "Permission mode" }));
     const modes = screen.getAllByRole("option").map((option) => option.textContent);
-    expect(modes).toEqual(["Plan", "Ask every time", "Auto", "Accept edits", "Bypass permissions"]);
+    expect(modes).toEqual(["Plan", "Ask every time", "Auto", "Accept edits", "Full access"]);
   });
 
   it("asks for the cost again when what it depends on changes, and takes the agreement back", async () => {
@@ -508,7 +508,7 @@ describe("a new scheduled task", () => {
     mocks.estimate.mockResolvedValue(quote({ supported: false }));
     open();
     await fillForm();
-    expect(screen.getByTestId("cloud-schedule-unsupported").textContent).toContain("Resume the workspace once");
+    expect(screen.getByTestId("cloud-schedule-unsupported").textContent).toContain("Wake the VM once");
     expect((screen.getByRole("checkbox", { name: /billed compute by itself/ }) as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: /Create scheduled task/ }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -547,7 +547,7 @@ describe("the scheduled tasks dialog host", () => {
 
 describe("batched hosted automation target transitions", () => {
   const a = { orgId: "org-1", workspaceId: "ws-1", name: "Docs site" };
-  const b = { orgId: "org-1", workspaceId: "ws-2", name: "Other workspace" };
+  const b = { orgId: "org-1", workspaceId: "ws-2", name: "Other VM" };
   const openHost = async () => {
     render(<CloudSchedulesDialogHost />);
     act(() => openSchedulesDialog(a));
@@ -559,7 +559,7 @@ describe("batched hosted automation target transitions", () => {
     act(() => { openSchedulesDialog(b); openSchedulesDialog(a); });
     expect(screen.queryByTestId("cloud-schedule-form")).toBeNull();
     await fillForm();
-    expect((screen.getByRole("checkbox", { name: /starts the workspace and billed compute/ }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("checkbox", { name: /starts the VM and billed compute/ }) as HTMLInputElement).checked).toBe(false);
     expect(createButton().disabled).toBe(true);
     expect(mocks.create).not.toHaveBeenCalled();
   });
@@ -621,7 +621,7 @@ function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-const agreeToCost = () => fireEvent.click(screen.getByRole("checkbox", { name: /starts the workspace and billed compute/ }));
+const agreeToCost = () => fireEvent.click(screen.getByRole("checkbox", { name: /starts the VM and billed compute/ }));
 const createButton = () => screen.getByRole("button", { name: /Create scheduled task/ }) as HTMLButtonElement;
 function publishAccount(patch: Partial<AccountStatus>) {
   scope.status = { ...scope.status, ...patch };
@@ -680,7 +680,7 @@ describe("accepted raw cloud automations", () => {
     fireEvent.click(await screen.findByRole("button", { name: /New scheduled task/ }));
     expect(screen.queryByRole("radio", { name: "GitHub event" })).toBeNull();
     expect(mocks.repositories).not.toHaveBeenCalled();
-    pickOption("Workspace mode", "New workspace per run");
+    pickOption("VM mode", "New VM per run");
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(screen.getByTestId("cloud-schedule-cost").textContent).toContain("not enabled yet");
     expect(createButton().disabled).toBe(true);
@@ -718,7 +718,7 @@ describe("accepted raw cloud automations", () => {
     mocks.estimate.mockResolvedValue(quote({ estimate: { ...quote().estimate, createPerRunMinutes: 20, perRunMaxMinutes: 105, perRunMaxMicros: 210_000 } }));
     open(); await fillForm();
     pickTimezone("Europe/Berlin");
-    pickOption("Workspace mode", "New workspace per run");
+    pickOption("VM mode", "New VM per run");
     fireEvent.change(screen.getByLabelText("Archive after days"), { target: { value: "365" } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Archive when the PR merges" }));
     await rest();
@@ -761,48 +761,48 @@ describe("accepted raw cloud automations", () => {
     const view = open();
     fireEvent.click(within(await row()).getByRole("button", { name: "Show runs" }));
     const unallocated = await screen.findByTestId("automation-run-unallocated");
-    expect(unallocated.textContent).toContain("Creating workspace");
-    expect(within(unallocated).getByText("Run workspace not allocated.")).toBeTruthy();
+    expect(unallocated.textContent).toContain("Creating VM");
+    expect(within(unallocated).getByText("Run VM not allocated.")).toBeTruthy();
     expect(within(unallocated).queryByRole("button")).toBeNull();
     const placeholder = within(screen.getByTestId("automation-run-placeholder"));
-    expect(placeholder.getByText("Run workspace not allocated.")).toBeTruthy();
+    expect(placeholder.getByText("Run VM not allocated.")).toBeTruthy();
     expect(placeholder.queryByRole("button")).toBeNull();
     expect(screen.queryByText(/Template name|Previous run name/)).toBeNull();
     const allocated = screen.getByTestId("automation-run-allocated");
-    expect(within(allocated).getByText("Workspace ID fresh-ws-9")).toBeTruthy();
+    expect(within(allocated).getByText("VM ID fresh-ws-9")).toBeTruthy();
     expect(mocks.relistCatalog).toHaveBeenCalledWith("org-1");
     const refreshCatalog = (fields: Partial<OrgCatalog>) => {
       scope.catalog.orgs = { "org-1": { ...scope.catalog.orgs["org-1"], ...fields } };
       view.rerender(<CloudSchedulesDialog orgId="org-1" workspaceId="ws-1" name="Docs site" onClose={() => undefined} />);
     };
     refreshCatalog({ source: "cache", workspaces: [catalogRow("fresh-ws-9", "Cached run name")] });
-    expect(within(allocated).getByText("Workspace ID fresh-ws-9")).toBeTruthy();
+    expect(within(allocated).getByText("VM ID fresh-ws-9")).toBeTruthy();
     expect(screen.queryByText(/Cached run name/)).toBeNull();
     // Both lists were requested in the panel's opening millisecond.
     refreshCatalog({ source: "live", requestedAt, workspaces: [
-      catalogRow("fresh-ws-9", "PR review workspace"),
+      catalogRow("fresh-ws-9", "PR review VM"),
       catalogRow("fresh-ws-7", "Private run name", { you: { role: "none", canApprove: false } }),
-      catalogRow("fresh-ws-6", "Other organization workspace", { orgId: "org-2" }),
+      catalogRow("fresh-ws-6", "Other organization VM", { orgId: "org-2" }),
     ] });
-    expect(within(allocated).getByText("Workspace PR review workspace")).toBeTruthy();
-    expect(screen.queryByText(/Private run name|Other organization workspace/)).toBeNull();
-    expect(within(screen.getByTestId("automation-run-denied")).getByText("Workspace ID fresh-ws-7")).toBeTruthy();
-    expect(within(screen.getByTestId("automation-run-other-org")).getByText("Workspace ID fresh-ws-6")).toBeTruthy();
+    expect(within(allocated).getByText("VM PR review VM")).toBeTruthy();
+    expect(screen.queryByText(/Private run name|Other organization VM/)).toBeNull();
+    expect(within(screen.getByTestId("automation-run-denied")).getByText("VM ID fresh-ws-7")).toBeTruthy();
+    expect(within(screen.getByTestId("automation-run-other-org")).getByText("VM ID fresh-ws-6")).toBeTruthy();
     expect(allocated.textContent).toContain("Archive due");
     expect(allocated.textContent).toContain("archival not observed");
     expect(allocated.textContent).not.toContain("Archived ");
     expect(screen.getByTestId("automation-run-archived").textContent).toContain("Archived ");
-    expect(within(screen.getByTestId("automation-run-archived")).getByText("Workspace ID fresh-ws-8")).toBeTruthy();
-    fireEvent.click(within(allocated).getByRole("button", { name: "Open run workspace" }));
+    expect(within(screen.getByTestId("automation-run-archived")).getByText("VM ID fresh-ws-8")).toBeTruthy();
+    fireEvent.click(within(allocated).getByRole("button", { name: "Open run VM" }));
     expect(mocks.openRun).toHaveBeenCalledWith("cloud:org-1:fresh-ws-9", "tab-9");
-    fireEvent.click(within(screen.getByTestId("automation-run-archived")).getByRole("button", { name: "Open run workspace" }));
+    fireEvent.click(within(screen.getByTestId("automation-run-archived")).getByRole("button", { name: "Open run VM" }));
     expect(mocks.openRun).toHaveBeenLastCalledWith("cloud:org-1:fresh-ws-8:session-8", "tab-8");
     expect(mocks.detail).toHaveBeenCalledWith(ID, "org-1");
     expect(mocks.setActive).not.toHaveBeenCalled();
     expect(mocks.estimate).not.toHaveBeenCalled();
     refreshCatalog({ error: "cloud_workspace_not_found" });
-    expect(within(allocated).getByText("Workspace ID fresh-ws-9")).toBeTruthy();
-    expect(screen.queryByText(/PR review workspace/)).toBeNull();
+    expect(within(allocated).getByText("VM ID fresh-ws-9")).toBeTruthy();
+    expect(screen.queryByText(/PR review VM/)).toBeNull();
   });
 
   it("invalidates an agreed quote across a mode A-B-A change immediately and excludes hidden cleanup on existing mode", async () => {
@@ -810,9 +810,9 @@ describe("accepted raw cloud automations", () => {
     open(); await fillForm(); agreeToCost();
     const old = deferred<CloudScheduleQuote>();
     mocks.estimate.mockReturnValue(old.promise);
-    pickOption("Workspace mode", "New workspace per run");
+    pickOption("VM mode", "New VM per run");
     fireEvent.change(screen.getByLabelText("Archive after days"), { target: { value: "4" } });
-    pickOption("Workspace mode", "Existing workspace");
+    pickOption("VM mode", "Existing VM");
     expect(createButton().disabled).toBe(true);
     expect(screen.getByTestId("cloud-schedule-cost").textContent).not.toContain("$");
     await rest();
@@ -843,7 +843,7 @@ describe("automation React scope fences", () => {
     await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
     await act(async () => old.resolve({ schedules: [schedule({ name: "Stale secret" })] }));
     expect(screen.queryByText("Stale secret")).toBeNull();
-    expect(screen.getByText("This workspace has no scheduled tasks.")).toBeTruthy();
+    expect(screen.getByText("This VM has no scheduled tasks.")).toBeTruthy();
   });
 
   it("clears visible data synchronously on privacy changes and never revives a pending list", async () => {
@@ -1052,7 +1052,7 @@ describe("webhook automations", () => {
     fireEvent.click(disclosure.getByRole("button", { name: "Done" }));
     expect(details.getByText(url, { exact: true })).toBeTruthy();
     expect(mocks.rotate).toHaveBeenCalledExactlyOnceWith(ID, "org-1");
-    expect(mocks.toast).toHaveBeenCalledWith(expect.any(String), undefined, { title: "Webhook secret rotated", tone: "success" });
+    expect(mocks.toast).toHaveBeenCalledWith(expect.any(String), undefined, { title: "Webhook secret rotated", tone: "success", stays: true });
     expect(JSON.stringify(mocks.toast.mock.calls)).not.toContain("rotation-only-secret");
     fireEvent.click(screen.getByRole("button", { name: "Hide webhook details" }));
     fireEvent.click(screen.getByRole("button", { name: "Show webhook details" }));

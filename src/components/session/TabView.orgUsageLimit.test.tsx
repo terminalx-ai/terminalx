@@ -119,7 +119,7 @@ describe("the organization's usage-limit card in a cloud tab (PRO-200)", () => {
     render(<Harness backend={cloudBackend("organization")} />);
     hitLimit();
     expect(screen.getByText("Codex usage limit reached")).toBeTruthy();
-    expect(screen.getByTestId("org-usage-limit").textContent).toContain("The Codex login Acme Robotics set for cloud workspaces is out of usage until");
+    expect(screen.getByTestId("org-usage-limit").textContent).toContain("The Codex login Acme Robotics set for cloud VMs is out of usage until");
     expect(screen.getByTestId("usage-limit-copy")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Stop session" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: "Choose another model" })).toBeTruthy();

@@ -55,7 +55,9 @@ export const LinkedCode = memo(function LinkedCode({ code, language, mode, plugi
   );
   if (inline) return <>{renderedLines}</>;
   return <CodeBlockContainer language={language}>
-    <div className="flex items-center justify-between"><CodeBlockHeader language={language} /><div className="flex gap-1 pr-2"><CodeBlockCopyButton code={code} /></div></div>
+    {/* Laid out as Streamdown lays out its own blocks, so app.css dresses this one the same. */}
+    <CodeBlockHeader language={language} />
+    <div className="flex items-center justify-end"><div data-streamdown="code-block-actions" className="flex"><CodeBlockCopyButton code={code} /></div></div>
     <pre className="max-h-96 overflow-auto px-4 py-3 font-mono text-xs leading-relaxed select-text"><code>{renderedLines}</code></pre>
   </CodeBlockContainer>;
 });

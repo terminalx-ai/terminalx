@@ -155,7 +155,7 @@ describe("CloudCollab polish", () => {
 });
 
 describe("CloudResourceNotice semantic contrast", () => {
-  it("styles low notices with warning surface/foreground and full notices with destructive surface", () => {
+  it("carries the level in the icon and leaves the words plain", () => {
     mocks.resources = {
       resources: {
         storage: { availableBytes: 400 * 1024 * 1024, totalBytes: 10 * 1024 * 1024 * 1024, availableInodes: 1000, totalInodes: 10_000 },
@@ -166,9 +166,8 @@ describe("CloudResourceNotice semantic contrast", () => {
     const { rerender } = render(<CloudResourceNotice workspaceKey="cloud:org-a:ws-1" turn manage />);
     const lowStorage = screen.getByTestId("cloud-storage-notice");
     expect(lowStorage.getAttribute("data-level")).toBe("low");
-    expect(lowStorage.className).toContain("border-warning/30");
-    expect(lowStorage.className).toContain("bg-warning/10");
-    expect(lowStorage.className).toContain("text-foreground");
+    expect(lowStorage.className).not.toContain("bg-warning");
+    expect(lowStorage.querySelector("svg")?.getAttribute("class")).toContain("text-warning");
     expect(lowStorage.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
 
     mocks.resources = {
@@ -181,9 +180,8 @@ describe("CloudResourceNotice semantic contrast", () => {
     rerender(<CloudResourceNotice workspaceKey="cloud:org-a:ws-1" turn manage />);
     const fullStorage = screen.getByTestId("cloud-storage-notice");
     expect(fullStorage.getAttribute("data-level")).toBe("full");
-    expect(fullStorage.className).toContain("border-destructive/30");
-    expect(fullStorage.className).toContain("bg-destructive/10");
-    expect(fullStorage.className).toContain("text-destructive");
+    expect(fullStorage.getAttribute("role")).toBe("alert");
+    expect(fullStorage.querySelector("svg")?.getAttribute("class")).toContain("text-destructive");
     expect(fullStorage.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
   });
 });

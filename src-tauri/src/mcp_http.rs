@@ -1,5 +1,5 @@
 //! Streamable HTTP + OAuth 2.1 MCP server (`terminalx mcp http` and Desktop
-//! Settings › MCP › External MCP Server).
+//! Settings → MCP servers → Let other apps use TerminalX).
 //!
 //! Supports:
 //! - Streamable HTTP MCP (`POST /mcp` JSON-RPC 2.0 single & batch, `GET /mcp`
@@ -1163,7 +1163,7 @@ pub fn serve_http_blocking(executor: Arc<dyn ToolExecutor>, config: HttpMcpConfi
             config.policy.allow_paired_machines,
             config.policy.allow_cloud
         );
-        eprintln!("OAuth 2.1 Consent PIN (valid 5 min, single-use): {}", pin.pin);
+        eprintln!("One-time code for the sign-in page (valid 5 min, single-use): {}", pin.pin);
         if let Some(path) = &config.token_file {
             eprintln!("Static Bearer token file: {}", path.display());
         } else {
@@ -1405,7 +1405,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, 400);
-        assert!(err_html.contains("Invalid or expired 6-digit TerminalX Consent PIN"));
+        assert!(err_html.contains("That one-time code is wrong or has expired"));
 
         // Submitting the valid PIN (even formatted with a space) succeeds with 302 redirect.
         let spaced_pin = format!("{}%20{}", &pin[..3], &pin[3..]);

@@ -14,7 +14,7 @@ describe("RunStrip", () => {
 
   it("marks a run paused at its budget with the needs-you pinwheel", () => {
     render(<RunStrip runShown waiting={false} paused onChange={vi.fn()} />);
-    const mark = screen.getByRole("status", { name: "The run reached its budget and waits for you" });
+    const mark = screen.getByRole("status", { name: "The run reached its limit and waits for you" });
     expect(mark.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("needs-you");
   });
 });

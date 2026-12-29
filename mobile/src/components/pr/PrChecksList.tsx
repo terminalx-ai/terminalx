@@ -83,7 +83,7 @@ export function PrChecksList({
   if (checks.length === 0) {
     return (
       <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
-        <Text style={[styles.eyebrow, { color: palette.muted }]}>CI CHECKS</Text>
+        <Text style={[styles.eyebrow, { color: palette.muted }]}>CI checks</Text>
         <Text style={[styles.emptyText, { color: palette.muted }]}>No CI checks reported yet.</Text>
       </View>
     );
@@ -95,20 +95,20 @@ export function PrChecksList({
       style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
     >
       <View style={[styles.headerRow, { borderBottomColor: palette.border }]}>
-        <Text style={[styles.eyebrow, { color: palette.muted }]}>CI CHECKS</Text>
+        <Text style={[styles.eyebrow, { color: palette.muted }]}>CI checks</Text>
         <View style={styles.summaryPills}>
           {summary.failed > 0 ? (
-            <View style={[styles.pill, { backgroundColor: tint(palette.danger, "24") }]}>
+            <View style={[styles.pill]}>
               <Text style={[styles.pillText, { color: palette.danger }]}>{summary.failed} failed</Text>
             </View>
           ) : null}
           {summary.pending > 0 ? (
-            <View style={[styles.pill, { backgroundColor: tint(palette.warning, "24") }]}>
+            <View style={[styles.pill]}>
               <Text style={[styles.pillText, { color: palette.warning }]}>{summary.pending} pending</Text>
             </View>
           ) : null}
           {summary.passed > 0 ? (
-            <View style={[styles.pill, { backgroundColor: tint(palette.success, "24") }]}>
+            <View style={[styles.pill]}>
               <Text style={[styles.pillText, { color: palette.success }]}>{summary.passed} passed</Text>
             </View>
           ) : null}
@@ -156,7 +156,7 @@ export function PrChecksList({
                   {check.name}
                 </Text>
                 {isRequired ? (
-                  <View style={[styles.reqPill, { backgroundColor: palette.raised }]}>
+                  <View style={[styles.reqPill]}>
                     <Text style={[styles.reqText, { color: palette.muted }]}>Required</Text>
                   </View>
                 ) : null}
@@ -175,7 +175,7 @@ export function PrChecksList({
 
       {summary.failed > 0 && canDrive && onAskAgentToFixAll ? (
         <View style={[styles.footerRow, { borderTopColor: palette.border }]}>
-          <Pressable
+          <Pressable hitSlop={2}
             accessibilityRole="button"
             accessibilityLabel="Ask agent to fix failing checks"
             onPress={onAskAgentToFixAll}
@@ -194,7 +194,7 @@ export function PrChecksList({
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -208,22 +208,17 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   eyebrow: {
-    fontSize: 11.5,
-    fontWeight: "700",
-    letterSpacing: 0.6,
+    fontSize: 12,
+    fontWeight: "600",
   },
   summaryPills: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 5,
   },
-  pill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+  pill: {  },
   pillText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
@@ -250,22 +245,17 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     flexShrink: 1,
   },
-  reqPill: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 5,
-  },
+  reqPill: {  },
   reqText: {
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: "600",
   },
   checkSummary: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
   stateLabel: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
-    textTransform: "uppercase",
   },
   footerRow: {
     padding: 12,
@@ -273,7 +263,7 @@ const styles = StyleSheet.create({
   },
   fixBtn: {
     minHeight: 40,
-    borderRadius: 11,
+    borderRadius: 12,
     paddingHorizontal: 14,
     flexDirection: "row",
     alignItems: "center",
@@ -281,11 +271,11 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   fixBtnText: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   emptyText: {
-    fontSize: 12.5,
+    fontSize: 13,
     paddingHorizontal: 14,
     paddingBottom: 14,
   },

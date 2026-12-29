@@ -2,7 +2,7 @@
 // PRO-375: Settings → Account and General in the desktop's WebKit, light and
 // dark, 1440 wide. Account has an identity header with no box, flat rows with
 // hairline dividers (the Mac's name an inline field), a Sign out row with an
-// outlined button and no organization setup. Data privacy mode is on Account,
+// filled button and no organization setup. Data privacy mode is on Account,
 // not General; once an organisation manages it, it is a card whose switch
 // reads as on and locked, not greyed out.
 //
@@ -94,7 +94,7 @@ try {
           firstRow: firstRow?.getAttribute("data-setting-id") ?? null,
           privacySwitch: privacySwitch ? { checked: privacySwitch.getAttribute("aria-checked"), disabled: privacySwitch.disabled, opacity: opacity(privacySwitch) } : null,
           identity: identity ? { background: getComputedStyle(identity).backgroundColor, avatar: avatar?.getBoundingClientRect().width, initials: avatar?.textContent } : null,
-          signOut: signOut ? { background: getComputedStyle(signOut).backgroundColor, border: getComputedStyle(signOut).borderTopWidth, icon: !!signOut.querySelector("svg") } : null,
+          signOut: signOut ? { background: getComputedStyle(signOut).backgroundColor, solid: signOut.classList.contains("tx-control-solid"), icon: !!signOut.querySelector("svg") } : null,
           bordered: [...column.querySelectorAll("[data-testid=machine-name-settings], [data-testid=work-status-settings]")].map((element) => getComputedStyle(element).borderTopWidth),
           transparentIdentity: identity ? transparent(getComputedStyle(identity).backgroundColor) : null,
           transparentSignOut: signOut ? transparent(getComputedStyle(signOut).backgroundColor) : null,
@@ -114,7 +114,8 @@ try {
       } else {
         checks["identity header: 48px initials, no box"] = layout.identity?.avatar === 48 && layout.identity.initials === "AK" && layout.transparentIdentity;
         checks["Mac name and work status are rows, not bordered cards"] = layout.bordered.length === 2 && layout.bordered.every((width) => width === "0px");
-        checks["Sign out is an outlined button with an icon"] = !!layout.signOut && layout.transparentSignOut && layout.signOut.border !== "0px" && layout.signOut.icon;
+        // A fill means that it can be pressed (docs/DESIGN.md); solid would make it the one thing to do on this page.
+        checks["Sign out is a quiet filled button with an icon"] = !!layout.signOut && !layout.transparentSignOut && !layout.signOut.solid && layout.signOut.icon;
         checks["no organization setup on Account"] = !layout.text.includes("Organization setup") && !layout.text.includes("Create or switch organization");
         checks["data privacy mode is an Account row"] = layout.privacySwitch?.checked === "false" && !layout.privacySwitch.disabled;
       }

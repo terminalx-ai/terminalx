@@ -165,11 +165,11 @@ describe("Phase 3 notification event kinds (PRO-639 & PRO-640)", () => {
 
   it("formats generic text, thread IDs, deep-link routes, and strict lock-screen redaction", () => {
     expect(genericText(SWARM_NEEDS_YOU)).toEqual({
-      title: "A swarm needs your input",
-      body: "Open TerminalX to see the swarm board.",
+      title: "A team needs your input",
+      body: "Open TerminalX to see the team.",
     });
     expect(genericText(RUN_APPROVAL_GATE)).toEqual({
-      title: "An orchestrator run needs approval",
+      title: "A run needs approval",
       body: "Open TerminalX to review the plan.",
     });
     expect(genericText(AUTOMATION_FAILED)).toEqual({
@@ -201,8 +201,8 @@ describe("Phase 3 notification event kinds (PRO-639 & PRO-640)", () => {
 
     const redacted = on({ lockScreen: { show: "nothing", sound: true } });
     const shownSwarm = present(redacted, "mac", "Studio", swarmEvt);
-    expect(shownSwarm.title).toBe("A swarm needs your input");
-    expect(shownSwarm.body).toBe("Open TerminalX to see the swarm board.");
+    expect(shownSwarm.title).toBe("A team needs your input");
+    expect(shownSwarm.body).toBe("Open TerminalX to see the team.");
     expect(shownSwarm.thread).toBe("mac:swarm:sw-1");
     expect(shownSwarm.data).toMatchObject({
       kind: SWARM_NEEDS_YOU,
@@ -212,7 +212,7 @@ describe("Phase 3 notification event kinds (PRO-639 & PRO-640)", () => {
     });
 
     const shownRun = present(redacted, "mac", "Studio", runEvt);
-    expect(shownRun.title).toBe("An orchestrator run needs approval");
+    expect(shownRun.title).toBe("A run needs approval");
     expect(shownRun.thread).toBe("mac:run:run-42");
     expect(shownRun.data).toMatchObject({
       kind: RUN_APPROVAL_GATE,

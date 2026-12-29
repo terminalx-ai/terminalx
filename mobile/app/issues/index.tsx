@@ -18,15 +18,12 @@ import {
   ChevronLeft,
   Circle,
   CircleDot,
+  Ellipsis,
   FolderGit2,
   Layers,
   Lock,
   Plus,
-  RefreshCw,
   Search,
-  ShieldOff,
-  User,
-  UserCheck,
   Users,
   X,
 } from "lucide-react-native";
@@ -43,6 +40,7 @@ import { hostDisplayName } from "@mobile/store/host-name";
 import { GlassIconButton } from "@mobile/ui/glass";
 import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { Button, EmptyState } from "@mobile/ui/primitives";
+import { MenuSheet, type MenuGroup } from "@mobile/ui/page";
 import { AdaptiveSplitLayout } from "@mobile/components/stats-previews/AdaptiveSplitLayout";
 import { FOLDABLE_SPLIT_MIN_WIDTH, MIN_SPLIT_HEIGHT } from "@mobile/ui/layout-breakpoints";
 import { SplitDetailPlaceholder, useAppViewportLayout } from "@mobile/ui/split-pane-context";
@@ -69,15 +67,15 @@ const PROVIDERS: readonly IssueProvider[] = ["github", "linear", "jira"];
 type StateFilterKey = "open" | "all" | "closed";
 
 const STATE_FILTERS: readonly { key: StateFilterKey; label: string }[] = [
-  { key: "open", label: "Active" },
-  { key: "all", label: "All" },
+  { key: "open", label: "Open" },
+  { key: "all", label: "Open and closed" },
   { key: "closed", label: "Closed" },
 ];
 
 const CLAIM_FILTERS: readonly { key: IssueClaimFilter; label: string }[] = [
-  { key: "all", label: "All claims" },
-  { key: "hide_claimed", label: "Hide claimed" },
-  { key: "only_mine", label: "Only mine" },
+  { key: "all", label: "Anyone or no one" },
+  { key: "hide_claimed", label: "No one yet" },
+  { key: "only_mine", label: "My sessions" },
 ];
 
 interface IssueSetupState {
@@ -98,7 +96,7 @@ function classifyIssueSetupError(
   ) {
     return {
       title: "Linear isn’t connected",
-      detail: `Connect Linear in TerminalX Settings → Integrations on ${hostLabel}, then tap Retry.`,
+      detail: `Connect Linear in TerminalX Settings → Connections on ${hostLabel}, then tap Retry.`,
     };
   }
   if (
@@ -119,7 +117,7 @@ function classifyIssueSetupError(
   ) {
     return {
       title: "GitHub isn’t connected",
-      detail: `Sign in to GitHub (gh auth login) or Settings → Integrations on ${hostLabel}, then tap Retry.`,
+      detail: `Sign in to GitHub (gh auth login) or Settings → Connections on ${hostLabel}, then tap Retry.`,
     };
   }
   if (
@@ -128,7 +126,7 @@ function classifyIssueSetupError(
   ) {
     return {
       title: "Jira isn’t configured",
-      detail: `Connect Jira and choose a Jira project key in TerminalX Settings → Integrations on ${hostLabel}.`,
+      detail: `Connect Jira and choose a Jira project key in TerminalX Settings → Connections on ${hostLabel}.`,
     };
   }
   return null;
@@ -334,9 +332,8 @@ export default function IssuesBrowserScreen() {
     [effectiveError, hostLabel, provider],
   );
 
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
-  const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
-  const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
+  const accentSoft = palette.selected;
+  const accentBorder = palette.border;
   const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
 
   const [selectedIssue, setSelectedIssue] = useState<{
@@ -346,6 +343,7 @@ export default function IssuesBrowserScreen() {
     sessionId?: string;
     projectName?: string;
   } | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const layout = useAppViewportLayout({ sidebarCollapsed });
   const toggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
@@ -393,6 +391,81 @@ export default function IssuesBrowserScreen() {
         }
       : null;
 
+  const narrowed = browser.supported ? [
+    stateFilter !== "open" && {
+      id: "status",
+      label: stateFilter === "all" ? "Open and closed" : "Closed",
+      clear: () => setStateFilter("open"),
+    },
+    assignedToMe && { id: "assigned", label: "Assigned to me", clear: () => setAssignedToMe(false) },
+    claimFilter !== "all" && {
+      id: "claim",
+      label: CLAIM_FILTERS.find((entry) => entry.key === claimFilter)!.label,
+      clear: () => setClaimFilter("all"),
+    },
+    selectedLabel !== null && { id: "label", label: selectedLabel, clear: () => setSelectedLabel(null) },
+  ].filter((chip) => chip !== false) : [];
+
+  const menuGroups: MenuGroup[] = [
+    {
+      id: "status",
+      title: "Show",
+      items: STATE_FILTERS.map((entry) => ({
+        id: entry.key,
+        label: entry.label,
+        selected: stateFilter === entry.key,
+        testID: `status-filter-${entry.key}`,
+        onPress: () => setStateFilter(entry.key),
+      })),
+    },
+    {
+      id: "people",
+      title: "Who is on it",
+      items: [
+        ...CLAIM_FILTERS.map((entry) => ({
+          id: entry.key,
+          label: entry.label,
+          selected: claimFilter === entry.key,
+          testID: `claim-filter-${entry.key}`,
+          onPress: () => setClaimFilter(entry.key),
+        })),
+        {
+          id: "assigned",
+          label: "Assigned to me",
+          selected: assignedToMe,
+          testID: "filter-assigned-to-me",
+          onPress: () => setAssignedToMe((prev) => !prev),
+        },
+      ],
+    },
+    {
+      id: "labels",
+      title: "Label",
+      items: availableLabels.map((entry) => ({
+        id: `label-${entry.name}`,
+        label: entry.name,
+        icon: () => (
+          <View style={[styles.labelDot, { backgroundColor: sanitizeHexColor(entry.color) ?? palette.faint }]} />
+        ),
+        selected: selectedLabel === entry.name,
+        testID: `label-filter-${entry.name}`,
+        onPress: () => setSelectedLabel((prev) => (prev === entry.name ? null : entry.name)),
+      })),
+    },
+    {
+      id: "more",
+      items: [
+        {
+          id: "refresh",
+          label: "Refresh issues",
+          disabled: browser.loading,
+          testID: "refresh-issues-button",
+          onPress: () => void browser.refresh(),
+        },
+      ],
+    },
+  ];
+
   const masterList = (
     <View style={[styles.page, { backgroundColor: palette.page }]}>
       {layout.isSplit ? null : <Stack.Screen options={{ title: "Issues", headerShown: false }} />}
@@ -417,7 +490,7 @@ export default function IssuesBrowserScreen() {
                 Issues
               </Text>
               {browser.supported ? (
-                <View style={[styles.countPill, { backgroundColor: palette.raised }]}>
+                <View style={[styles.countPill]}>
                   <Text style={[styles.countText, { color: palette.muted }]}>
                     {browser.filteredIssues.length}
                   </Text>
@@ -430,12 +503,12 @@ export default function IssuesBrowserScreen() {
           </View>
 
           <GlassIconButton
-            label="Refresh issues"
-            testID="refresh-issues-button"
+            label="Filter and more"
+            testID="issues-menu"
             size={40}
-            disabled={!linked || !browser.supported || browser.loading}
-            icon={<RefreshCw size={17} color={palette.ink} strokeWidth={2} />}
-            onPress={() => void browser.refresh()}
+            disabled={!linked || !browser.supported}
+            icon={<Ellipsis size={19} color={palette.ink} strokeWidth={2} />}
+            onPress={() => setMenuOpen(true)}
           />
 
           {browser.canWrite ? (
@@ -459,7 +532,7 @@ export default function IssuesBrowserScreen() {
           {PROVIDERS.map((entry) => {
             const active = provider === entry;
             return (
-              <Pressable
+              <Pressable hitSlop={4}
                 key={entry}
                 accessibilityRole="tab"
                 accessibilityLabel={providerLabel(entry)}
@@ -469,9 +542,7 @@ export default function IssuesBrowserScreen() {
                 style={[
                   styles.providerTab,
                   active && {
-                    backgroundColor: palette.card,
-                    borderColor: palette.border,
-                    borderWidth: StyleSheet.hairlineWidth,
+                    backgroundColor: palette.thumb,
                   },
                 ]}
               >
@@ -517,7 +588,7 @@ export default function IssuesBrowserScreen() {
                 const key = proj.key || proj.id;
                 const selected = effectiveJiraKey === key.toUpperCase();
                 return (
-                  <Pressable
+                  <Pressable hitSlop={6}
                     key={proj.id}
                     accessibilityRole="button"
                     accessibilityLabel={`Jira project ${proj.name}`}
@@ -581,7 +652,7 @@ export default function IssuesBrowserScreen() {
             {projects.map((proj) => {
               const selected = proj.id === effectiveProjectId;
               return (
-                <Pressable
+                <Pressable hitSlop={6}
                   key={proj.id}
                   accessibilityRole="button"
                   accessibilityLabel={`Project ${proj.name}`}
@@ -652,167 +723,37 @@ export default function IssuesBrowserScreen() {
           </View>
         ) : null}
 
-        {/* Filter Chips */}
-        {browser.supported ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterChips}
-          >
-            {/* State Filter */}
-            {STATE_FILTERS.map((entry) => {
-              const selected = stateFilter === entry.key;
-              return (
-                <Pressable
-                  key={entry.key}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Filter status ${entry.label}`}
-                  accessibilityState={{ selected }}
-                  testID={`status-filter-${entry.key}`}
-                  onPress={() => setStateFilter(entry.key)}
-                  style={[
-                    styles.filterChip,
-                    {
-                      backgroundColor: selected ? palette.ink : palette.raised,
-                      borderColor: selected ? palette.ink : palette.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.filterChipText,
-                      {
-                        color: selected ? palette.page : palette.ink,
-                        fontWeight: selected ? "600" : "500",
-                      },
-                    ]}
-                  >
-                    {entry.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-
-            {/* Assigned to me */}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Assigned to me"
-              accessibilityState={{ selected: assignedToMe }}
-              testID="filter-assigned-to-me"
-              onPress={() => setAssignedToMe((prev) => !prev)}
-              style={[
-                styles.filterChip,
-                {
-                  backgroundColor: assignedToMe ? accentSoft : palette.raised,
-                  borderColor: assignedToMe ? accentBorder : palette.border,
-                },
-              ]}
-            >
-              <UserCheck
-                size={13}
-                color={assignedToMe ? palette.accent : palette.muted}
-                strokeWidth={2}
-              />
-              <Text
-                style={[
-                  styles.filterChipText,
-                  {
-                    color: assignedToMe ? palette.accent : palette.ink,
-                    fontWeight: assignedToMe ? "600" : "500",
-                  },
+        {/* What the list is narrowed to, each taken off with a tap. */}
+        {narrowed.length ? (
+          <View style={styles.narrowed}>
+            {narrowed.map((chip) => (
+              <Pressable
+                key={chip.id}
+                testID={`narrowed-${chip.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove filter: ${chip.label}`}
+                hitSlop={6}
+                onPress={chip.clear}
+                style={({ pressed }) => [
+                  styles.filterChip,
+                  { backgroundColor: palette.raised, borderWidth: 0, transform: [{ scale: pressed ? 0.97 : 1 }] },
                 ]}
               >
-                Assigned to me
-              </Text>
-            </Pressable>
-
-            {/* Work-Claim Filters: All / Hide claimed / Only mine */}
-            {CLAIM_FILTERS.map((entry) => {
-              const selected = claimFilter === entry.key;
-              return (
-                <Pressable
-                  key={entry.key}
-                  accessibilityRole="button"
-                  accessibilityLabel={entry.label}
-                  accessibilityState={{ selected }}
-                  testID={`claim-filter-${entry.key}`}
-                  onPress={() => setClaimFilter(entry.key)}
-                  style={[
-                    styles.filterChip,
-                    {
-                      backgroundColor: selected ? accentSoft : palette.raised,
-                      borderColor: selected ? accentBorder : palette.border,
-                    },
-                  ]}
-                >
-                  {entry.key === "hide_claimed" ? (
-                    <ShieldOff
-                      size={13}
-                      color={selected ? palette.accent : palette.muted}
-                      strokeWidth={2}
-                    />
-                  ) : entry.key === "only_mine" ? (
-                    <User
-                      size={13}
-                      color={selected ? palette.accent : palette.muted}
-                      strokeWidth={2}
-                    />
-                  ) : null}
-                  <Text
-                    style={[
-                      styles.filterChipText,
-                      {
-                        color: selected ? palette.accent : palette.ink,
-                        fontWeight: selected ? "600" : "500",
-                      },
-                    ]}
-                  >
-                    {entry.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-
-            {/* Label Filter Chips */}
-            {availableLabels.map((lbl) => {
-              const selected = selectedLabel === lbl.name;
-              const dotColor = sanitizeHexColor(lbl.color) ?? palette.info;
-              return (
-                <Pressable
-                  key={lbl.name}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Filter by label ${lbl.name}`}
-                  accessibilityState={{ selected }}
-                  testID={`label-filter-${lbl.name}`}
-                  onPress={() =>
-                    setSelectedLabel((prev) => (prev === lbl.name ? null : lbl.name))
-                  }
-                  style={[
-                    styles.filterChip,
-                    {
-                      backgroundColor: selected ? accentSoft : palette.raised,
-                      borderColor: selected ? accentBorder : palette.border,
-                    },
-                  ]}
-                >
-                  <View style={[styles.labelDot, { backgroundColor: dotColor }]} />
-                  <Text
-                    style={[
-                      styles.filterChipText,
-                      {
-                        color: selected ? palette.accent : palette.ink,
-                        fontWeight: selected ? "600" : "500",
-                      },
-                    ]}
-                  >
-                    {lbl.name}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
+                <Text style={[styles.filterChipText, { color: palette.ink }]}>{chip.label}</Text>
+                <X size={14} color={palette.muted} strokeWidth={2.2} />
+              </Pressable>
+            ))}
+          </View>
         ) : null}
       </View>
+
+      <MenuSheet
+        visible={menuOpen}
+        title="Issues"
+        groups={menuGroups}
+        onClose={() => setMenuOpen(false)}
+        testID="issues-menu-sheet"
+      />
 
       {/* Main Content */}
       {!linked ? (
@@ -874,7 +815,7 @@ export default function IssuesBrowserScreen() {
                   testID="issues-error-banner"
                   style={[
                     styles.errorBanner,
-                    { backgroundColor: dangerSoft, borderColor: dangerBorder },
+                    { borderColor: dangerBorder },
                   ]}
                 >
                   <Text style={[styles.errorBannerText, { color: palette.danger }]}>
@@ -891,8 +832,8 @@ export default function IssuesBrowserScreen() {
 
               {browser.filteredIssues.length > 0 ? (
                 <View style={styles.sectionHeader}>
-                  <Text style={[styles.sectionLabel, { color: palette.muted }]}>
-                    {providerLabel(provider).toUpperCase()}
+                  <Text style={[styles.sectionLabel, { color: palette.ink }]}>
+                    {providerLabel(provider)}
                   </Text>
                   <Text style={[styles.sectionMeta, { color: palette.faint }]}>
                     {activeClaimsCount > 0
@@ -1012,11 +953,6 @@ function IssueRow({
           ? palette.warning
           : palette.faint;
 
-  const statusSoft = paletteTint(toneColor, "24") ?? palette.raised;
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
-  const accentBorder = paletteTint(palette.accent, "58") ?? palette.border;
-  const warningSoft = paletteTint(palette.warning, "24") ?? palette.raised;
-  const warningBorder = paletteTint(palette.warning, "58") ?? palette.border;
 
   const priority = priorityMeta(issue.priorityName);
   const priorityColor =
@@ -1027,7 +963,6 @@ function IssueRow({
         : priority?.tone === "info"
           ? palette.info
           : palette.muted;
-  const prioritySoft = paletteTint(priorityColor, "24") ?? palette.raised;
 
   const otherClaim = collision.byOthers[0] ?? null;
   const ownClaim = collision.byYou[0] ?? null;
@@ -1052,7 +987,7 @@ function IssueRow({
           borderBottomWidth: StyleSheet.hairlineWidth,
           borderLeftWidth: StyleSheet.hairlineWidth,
           borderRightWidth: StyleSheet.hairlineWidth,
-          opacity: pressed ? 0.78 : 1,
+          transform: [{ scale: pressed ? 0.97 : 1 }],
         },
       ]}
     >
@@ -1073,14 +1008,14 @@ function IssueRow({
           <View style={styles.rowTopLeft}>
             <Text style={[styles.identifier, { color: palette.muted }]}>{issue.identifier}</Text>
             {issue.state ? (
-              <View style={[styles.stateChip, { backgroundColor: statusSoft }]}>
+              <View style={[styles.stateChip]}>
                 <Text style={[styles.stateChipText, { color: toneColor }]} numberOfLines={1}>
                   {issue.state}
                 </Text>
               </View>
             ) : null}
             {priority ? (
-              <View style={[styles.stateChip, { backgroundColor: prioritySoft }]}>
+              <View style={[styles.stateChip]}>
                 <Text style={[styles.stateChipText, { color: priorityColor }]} numberOfLines={1}>
                   {priority.label}
                 </Text>
@@ -1104,7 +1039,6 @@ function IssueRow({
                 testID={`claim-badge-you-${issue.identifier}`}
                 style={[
                   styles.claimPill,
-                  { backgroundColor: accentSoft, borderColor: accentBorder },
                 ]}
               >
                 <View style={[styles.claimDot, { backgroundColor: palette.accent }]} />
@@ -1118,7 +1052,6 @@ function IssueRow({
                 testID={`claim-badge-other-${issue.identifier}`}
                 style={[
                   styles.claimPill,
-                  { backgroundColor: warningSoft, borderColor: warningBorder },
                 ]}
               >
                 <Users size={11} color={palette.warning} strokeWidth={2.2} />
@@ -1141,7 +1074,6 @@ function IssueRow({
                   key={lbl.id ?? lbl.name}
                   style={[
                     styles.labelTag,
-                    { backgroundColor: palette.raised, borderColor: palette.border },
                   ]}
                 >
                   <Text style={[styles.labelTagText, { color: palette.muted }]} numberOfLines={1}>
@@ -1192,22 +1124,18 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   title: {
-    fontSize: 18,
-    fontWeight: "700",
+    fontSize: 17,
+    fontWeight: "600",
     letterSpacing: -0.4,
   },
-  countPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
+  countPill: {  },
   countText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
   subtitle: {
-    fontSize: 12.5,
+    fontSize: 13,
     marginTop: 1,
   },
   providerBar: {
@@ -1219,7 +1147,7 @@ const styles = StyleSheet.create({
   providerTab: {
     flex: 1,
     minHeight: 36,
-    borderRadius: 9,
+    borderRadius: 10,
     paddingHorizontal: 6,
     flexDirection: "row",
     alignItems: "center",
@@ -1235,13 +1163,12 @@ const styles = StyleSheet.create({
     gap: 2,
     paddingHorizontal: 5,
     paddingVertical: 1,
-    borderRadius: 5,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
   roBadgeText: {
-    fontSize: 9.5,
-    fontWeight: "700",
-    letterSpacing: 0.3,
+    fontSize: 12,
+    fontWeight: "600",
   },
   searchRow: {
     minHeight: 40,
@@ -1254,7 +1181,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    fontSize: 14.5,
+    fontSize: 15,
     paddingVertical: 8,
   },
   filterChips: {
@@ -1274,8 +1201,9 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   filterChipText: {
-    fontSize: 12.5,
+    fontSize: 13,
   },
+  narrowed: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   labelDot: {
     width: 7,
     height: 7,
@@ -1300,8 +1228,8 @@ const styles = StyleSheet.create({
   },
   infoBannerText: {
     flex: 1,
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   errorBanner: {
     borderRadius: 12,
@@ -1324,12 +1252,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   sectionLabel: {
-    fontSize: 11.5,
+    fontSize: 15,
     fontWeight: "600",
-    letterSpacing: 0.7,
   },
   sectionMeta: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "500",
     fontVariant: ["tabular-nums"],
   },
@@ -1368,13 +1295,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
   },
-  stateChip: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 5,
-  },
+  stateChip: {  },
   stateChipText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   timeText: {
@@ -1383,7 +1306,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   issueTitle: {
-    fontSize: 15.5,
+    fontSize: 15,
     fontWeight: "600",
     lineHeight: 20,
     letterSpacing: -0.2,
@@ -1394,23 +1317,17 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingTop: 2,
   },
-  claimPill: {
-    flexDirection: "row",
+  claimPill: { flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: "100%",
-  },
+    maxWidth: "100%" },
   claimDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
   },
   claimText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
     flexShrink: 1,
   },
@@ -1427,14 +1344,9 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 5,
   },
-  labelTag: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+  labelTag: {  },
   labelTagText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "500",
   },
   avatar: {
@@ -1446,7 +1358,7 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   avatarText: {
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: "600",
   },
   stateWrap: {

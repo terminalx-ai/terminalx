@@ -422,7 +422,7 @@ export function failureSummary(version: Pick<EnvironmentVersion, "state" | "stag
 export function failureOutcome(version: Pick<EnvironmentVersion, "state" | "stage" | "failurePhase" | "exitCode" | "failureLine" | "logs">, active: Pick<EnvironmentVersion, "number"> | null): string {
   const { script, exitCode } = buildFailure(version);
   const what = exitCode !== null ? `${(script ?? stageLabel(version.failurePhase ?? version.stage).toLowerCase()).replace(/^the /, "")} exited with ${exitCode}` : versionStateLabel(version).toLowerCase();
-  return `${what} · ${active ? `environment v${active.number} stays active` : "workspaces keep the provider's base image"}`;
+  return `${what} · ${active ? `environment v${active.number} stays active` : "VMs keep the provider's base image"}`;
 }
 
 /**

@@ -162,7 +162,7 @@ export function LinearManageDialog({
             {isOAuth && status.scopes && status.scopes.length > 0 && (
               <>
                 <dt className="text-faint">Scopes</dt>
-                <dd className="font-mono text-2xs text-muted-foreground">{status.scopes.join(", ")}</dd>
+                <dd className="font-mono text-xs text-muted-foreground">{status.scopes.join(", ")}</dd>
               </>
             )}
           </dl>
@@ -187,7 +187,7 @@ export function LinearManageDialog({
                 value={pasteLink}
                 onChange={(event) => setPasteLink(event.target.value)}
                 placeholder="Paste terminalx://linear/callback… if the browser did not return"
-                className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-2xs outline-none placeholder:text-faint"
+                className="h-7 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 font-mono text-xs outline-none placeholder:text-faint"
               />
               <Button size="xs" type="submit" variant="outline" disabled={busy !== null || !pasteLink.trim()}>
                 Apply
@@ -239,7 +239,7 @@ export function LinearManageDialog({
               </div>
               <button
                 type="button"
-                className="inline-flex items-center gap-1 self-start text-2xs text-muted-foreground hover:text-foreground hover:underline"
+                className="inline-flex items-center gap-1 self-start text-xs text-muted-foreground hover:text-foreground hover:underline"
                 onClick={() => void openExternalWebUrl(LINEAR_KEYS_URL)}
               >
                 Create a personal API key in Linear <ExternalLink className="size-3" />
@@ -276,8 +276,8 @@ export function LinearManageDialog({
 }
 
 /**
- * Shared Linear connection row rendered in both Settings › Account (09.06, 09.41)
- * and Settings › Connections › Accounts (09.24).
+ * Shared Linear connection row rendered in both Settings → Account (09.06, 09.41)
+ * and Settings → Connections → Accounts (09.24).
  */
 export function LinearAccountRow({
   variant,
@@ -355,11 +355,11 @@ export function LinearAccountRow({
           <div className={variant === "account" ? "flex items-center gap-2 text-sm font-medium text-foreground" : "flex items-center gap-2 text-xs font-medium"}>
             <span>Linear</span>
             {linear.connected ? (
-              <span className="inline-flex items-center gap-1 text-2xs font-normal text-add">
+              <span className="inline-flex items-center gap-1 text-xs font-normal text-add">
                 <Check className="size-3" /> {isOAuth ? "OAuth" : "API key"}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-2xs font-normal text-faint">
+              <span className="inline-flex items-center gap-1 text-xs font-normal text-faint">
                 <CircleAlert className="size-3" /> Not connected
               </span>
             )}

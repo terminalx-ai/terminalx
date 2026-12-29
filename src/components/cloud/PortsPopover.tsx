@@ -36,7 +36,7 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
         <span className="text-xs text-faint">to {thisComputer}</span>
         {switches && (
           <span className="ml-auto flex items-center gap-2">
-            {props.shortcut && <kbd className="rounded border border-hairline px-1 font-mono text-2xs text-muted-foreground" aria-hidden>{bindingText("mod+y")}</kbd>}
+            {props.shortcut && <kbd className="rounded border border-hairline px-1 font-mono text-xs text-muted-foreground" aria-hidden>{bindingText("mod+y")}</kbd>}
             <Switch aria-label="Forwarding" aria-keyshortcuts={props.shortcut ? ariaKeyShortcut("mod+y") : undefined} checked={model.settings.enabled} onCheckedChange={setForwarding} />
           </span>
         )}
@@ -83,7 +83,7 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
           </div>
           {model.usable && !rows.length && (empty
             ? <div data-testid="cloud-ports-empty">
-                <SurfaceState status="empty" icon={Plug} className="py-4" title="" description={`Nothing is listening in the workspace yet.${forwardingOff ? "" : " Start your app there, or enter its port."}`} />
+                <SurfaceState status="empty" icon={Plug} className="py-4" title="" description={`Nothing is listening in the VM yet.${forwardingOff ? "" : " Start your app there, or enter its port."}`} />
               </div>
             : <PortsEmpty model={model} />)}
           {props.phase2 && model.usable && (adding || empty) && (
@@ -108,7 +108,7 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
             className="self-start text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
             onClick={() => openSettingRow("integrations.portForwardingStrategy")}
           >
-            Manage in Settings › Connections
+            Manage in Settings → Connections
           </button>
         )}
       </div>
@@ -145,8 +145,8 @@ function WorkspacePortInput({ model, expanded, disabled, close }: { model: Ports
     >
       {expanded && <span className="font-medium text-foreground">Forward a port</span>}
       <label className="grid min-w-0 gap-1">
-        {expanded && <span className="text-muted-foreground">Workspace port</span>}
-        <input aria-label="Workspace port" aria-invalid={!!workspaceError} aria-describedby={workspaceError ? workspaceErrorId : undefined} className={inputStyle} placeholder="Workspace port" inputMode="numeric" autoFocus={expanded} disabled={disabled} value={workspacePort} onChange={(event) => setWorkspacePort(event.target.value.trim())} />
+        {expanded && <span className="text-muted-foreground">VM port</span>}
+        <input aria-label="VM port" aria-invalid={!!workspaceError} aria-describedby={workspaceError ? workspaceErrorId : undefined} className={inputStyle} placeholder="VM port" inputMode="numeric" autoFocus={expanded} disabled={disabled} value={workspacePort} onChange={(event) => setWorkspacePort(event.target.value.trim())} />
         {workspaceError && <span id={workspaceErrorId} className="text-destructive" role="alert">{workspaceError}</span>}
       </label>
       {expanded && (

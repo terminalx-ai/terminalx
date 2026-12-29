@@ -33,27 +33,27 @@ try {
     const groups = await nav.getByRole("group").evaluateAll((elements) =>
       elements.map((element) => document.getElementById(element.getAttribute("aria-labelledby"))?.textContent),
     );
-    const settingsButtons = await nav.getByRole("group", { name: "Settings", exact: true }).getByRole("button").evaluateAll((buttons) =>
-      buttons.map((button) => button.textContent),
-    );
+    const pagesOf = (group) => nav.getByRole("group", { name: group, exact: true }).getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.textContent));
+    const settingsButtons = { you: await pagesOf("For you"), agents: await pagesOf("Agents"), app: await pagesOf("App") };
     const repositories = nav.getByRole("group", { name: "Projects", exact: true });
     const projectsToggle = repositories.getByRole("button", { name: "Projects", exact: true });
-    const notInProject = nav.getByRole("group", { name: "Not in Project", exact: true });
     const collapsedByDefault = (await projectsToggle.getAttribute("aria-expanded")) === "false"
       && (await repositories.locator("button[title]").count()) === 0;
-    const conversationsVisibleWhenCollapsed = await notInProject.getByRole("button", { name: "Conversations", exact: true }).isVisible();
 
     await projectsToggle.click();
     const expandedOnClick = (await projectsToggle.getAttribute("aria-expanded")) === "true";
     const repoCount = await repositories.locator("button[title]").count();
 
     const checks = {
-      "four grouped nav sections in order": JSON.stringify(groups) === JSON.stringify(["Settings", "Projects", "Organizations", "Not in Project"]),
-      "Settings lists all ten primary items": JSON.stringify(settingsButtons) === JSON.stringify(["General", "Application", "Appearance", "Shortcuts", "Notifications", "Models", "Environment", "Security & Sandbox", "Browser", "Bots"]),
+      "five grouped nav sections in order": JSON.stringify(groups) === JSON.stringify(["For you", "Agents", "App", "Projects", "Organizations"]),
+      "each group lists its pages": JSON.stringify(settingsButtons) === JSON.stringify({
+        you: ["Appearance", "Notifications", "Shortcuts", "Voice"],
+        agents: ["Agents and models", "Chats", "MCP servers", "Limits and safety", "Secrets and variables", "Bots", "Usage"],
+        app: ["General", "Browser and links", "Updates and devices"],
+      }),
       "Projects starts collapsed by default": collapsedByDefault,
       "Projects expands on click to reveal all repositories": expandedOnClick && repoCount === projectCount,
-      "Not in Project lists Conversations": conversationsVisibleWhenCollapsed,
-      "Give Feedback and Account are pinned at bottom": (await nav.getByRole("button", { name: "Give Feedback", exact: true }).isVisible())
+      "Give feedback and Account are pinned at bottom": (await nav.getByRole("button", { name: "Give feedback", exact: true }).isVisible())
         && (await nav.getByRole("button", { name: "Account", exact: true }).isVisible()),
     };
 
@@ -92,7 +92,7 @@ try {
     if (projectCount > 2) checks["long project lists scroll inside navigation"] = layout.navScrolls;
     // The menu may be longer than its window (Settings is at most 740 px high): its last entry is in view once scrolled
     // to, and moving the keyboard focus there scrolls it in too.
-    const last = notInProject.getByRole("button", { name: "Conversations", exact: true });
+    const last = repositories.locator("button[title]").last();
     const inMenu = () => last.evaluate((button) => {
       const nav = button.closest('nav[aria-label="Settings sections"]');
       const scroller = [...nav.children].find((el) => /auto|scroll/.test(getComputedStyle(el).overflowY)) ?? nav;
@@ -115,12 +115,12 @@ try {
     checks["Projects collapses on second click"] = (await projectsToggle.getAttribute("aria-expanded")) === "false"
       && (await repositories.locator("button[title]").count()) === 0;
 
-    // Appearance renders grouped pill-row cards with collapsed Advanced Settings fold.
+    // Appearance opens with what most people change; the rest is in named folds, closed.
     await nav.getByRole("button", { name: "Appearance", exact: true }).click();
-    checks["Appearance shows grouped pill controls and collapsed Advanced Settings"] =
-      (await settings.getByRole("radiogroup", { name: "Conversation steps" }).isVisible())
-      && (await settings.getByRole("radiogroup", { name: "Theme mode" }).isVisible())
-      && (await settings.getByTestId("appearance-advanced-settings").evaluate((el) => el.open === false));
+    checks["Appearance shows mode and text size first, with its folds closed"] =
+      (await settings.getByRole("radiogroup", { name: "Mode", exact: true }).isVisible())
+      && (await settings.getByRole("radiogroup", { name: "Text size", exact: true }).isVisible())
+      && (await settings.locator('[data-settings-fold="closed"]').count()) === 3;
 
     if (shots) await settings.screenshot({ path: join(shots, `settings-${mode}-${width}.png`) });
 

@@ -115,7 +115,7 @@ export interface SessionUnavailable {
  * second opinion, Retry in a new tab and the agent handoff too (#1327): see `HANDOFF_*`.
  */
 export const REMOTE_UNAVAILABLE: Readonly<SessionUnavailable> = Object.freeze({
-  runMenu: "Saved actions and previews run on this computer. A cloud workspace's ports and previews are in its workspace menu.",
+  runMenu: "Saved actions and previews run on this computer. A cloud VM's ports and previews are in its menu.",
   moveHeld: "Held messages here go in the order they were sent. Send one now to put it first.",
   pauseHeld: "This session's runtime sends held messages one after each turn and cannot pause them. Delete one to keep it from going.",
 });
@@ -232,7 +232,7 @@ export interface TurnActions {
  * `browser.*` with `unsupported`. A workspace's port opens in this computer's
  * browser from Ports and previews.
  */
-export const REMOTE_LOCAL_ONLY = "Browser tabs and orchestration runs stay on this computer. A workspace's port opens in this computer's browser from Ports and previews.";
+export const REMOTE_LOCAL_ONLY = "Browser tabs and runs stay on this computer. A workspace's port opens in this computer's browser from Ports and previews.";
 
 /** Why a message cannot be sent again from its place in the chat. */
 export const RESEND_ATTACHMENTS = "This message had attachments, which are not kept to send again. Attach them again in the composer and send it from there.";
@@ -330,6 +330,8 @@ export interface SessionBackend {
    * is typed and sends nothing until it is null. Absent where sends never wait.
    */
   sendHeldReason?: string | null;
+  /** The project's name where `projectPath` is a key and not a folder (a session on a paired machine). */
+  projectName?: string;
   /** The session id the agent event logs are keyed by (the runtime's own id for a cloud session). */
   logSessionId: string;
   /** Cloud only: the remote workspace checkout path for relative paths and file links. */

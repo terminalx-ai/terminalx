@@ -24,7 +24,7 @@ describe("the Cloud list's order (#988)", () => {
   });
 
   it("counts the folded row in words", () => {
-    expect(emptyOrganizationsLabel(5)).toBe("5 organizations with no workspaces");
-    expect(emptyOrganizationsLabel(1)).toBe("1 organization with no workspaces");
+    expect(emptyOrganizationsLabel(5)).toBe("5 organizations with no VMs");
+    expect(emptyOrganizationsLabel(1)).toBe("1 organization with no VMs");
   });
 });

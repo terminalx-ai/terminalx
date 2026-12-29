@@ -411,6 +411,6 @@ describe("the Machines section", () => {
 
     const connectBtn = screen.getByTestId("machines-connect-ssh");
     fireEvent.click(connectBtn);
-    expect(await screen.findByRole("dialog", { name: "Open SSH Host" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: "Open SSH host" })).toBeTruthy();
   });
 });

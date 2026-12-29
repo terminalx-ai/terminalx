@@ -175,3 +175,55 @@ describe("shared menu and popover viewport clamping & scrolling", () => {
     expect(chevron.getAttribute("class") ?? "").not.toContain("ml-auto");
   });
 });
+
+describe("the release of the press that opened a menu", () => {
+  const openMenu = (onSelect: () => void) => {
+    render(
+      <DropdownMenu>
+        <DropdownMenuTrigger>Source</DropdownMenuTrigger>
+        <DropdownMenuContent><DropdownMenuItem onSelect={onSelect}>Reset</DropdownMenuItem></DropdownMenuContent>
+      </DropdownMenu>,
+    );
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Source" }), { button: 0, clientX: 100, clientY: 200 });
+    return screen.findByRole("menuitem", { name: "Reset" });
+  };
+
+  it("chooses nothing when an item came to lie under a pointer that stayed where it was", async () => {
+    const onSelect = vi.fn();
+    const item = await openMenu(onSelect);
+    fireEvent.pointerUp(item, { button: 0, clientX: 101, clientY: 200 });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole("menuitem", { name: "Reset" })).toBeTruthy();
+  });
+
+  it("chooses the item that the pointer was dragged to", async () => {
+    const onSelect = vi.fn();
+    const item = await openMenu(onSelect);
+    fireEvent.pointerUp(item, { button: 0, clientX: 100, clientY: 240 });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it("still takes a click of its own on an item at that same place", async () => {
+    const onSelect = vi.fn();
+    const item = await openMenu(onSelect);
+    fireEvent.pointerUp(document.body, { button: 0, clientX: 100, clientY: 200 });
+    fireEvent.pointerDown(item, { button: 0, clientX: 100, clientY: 200 });
+    fireEvent.pointerUp(item, { button: 0, clientX: 100, clientY: 200 });
+    fireEvent.click(item, { button: 0, clientX: 100, clientY: 200 });
+    expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it("chooses nothing from a context menu opened under the pointer", async () => {
+    const onSelect = vi.fn();
+    render(
+      <ContextMenu>
+        <ContextMenuTrigger>Row</ContextMenuTrigger>
+        <ContextMenuContent><ContextMenuItem onSelect={onSelect}>Delete</ContextMenuItem></ContextMenuContent>
+      </ContextMenu>,
+    );
+    fireEvent.pointerDown(screen.getByText("Row"), { button: 2, clientX: 100, clientY: 200 });
+    fireEvent.contextMenu(screen.getByText("Row"), { button: 2, clientX: 100, clientY: 200 });
+    fireEvent.pointerUp(await screen.findByRole("menuitem", { name: "Delete" }), { button: 2, clientX: 100, clientY: 200 });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+});

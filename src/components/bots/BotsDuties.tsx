@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft } from "@/icons";
+import { CalendarClock, Plus } from "@/icons";
+import { Blank } from "@/components/ui/page";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { useAutomationStore } from "@/lib/automations";
@@ -7,7 +8,6 @@ import { relativeNext } from "@/lib/automationSchedule";
 import { WEEKDAYS, clock, dutyAt } from "@/lib/botCalendar";
 import { clockOf, dutiesOf, runAt, runOutcome, wakeOf, wakesOn } from "@/lib/botDuties";
 import { useBotStore } from "@/lib/bots";
-import { showBotsTeam } from "@/lib/botsPage";
 import { sessionSpend } from "@/lib/runFamily";
 import * as sessionsLib from "@/lib/sessions";
 import type { Automation } from "@/types/automations";
@@ -28,7 +28,7 @@ type Screen =
   | { kind: "edit"; bot: Bot; duty: Automation | null; initial: DutyInput | null };
 
 /**
- * The Bots page's duties (PRO-473, design 23.13), reached from its Calendar button: every bot's duties as a week, or
+ * The Bots page's duties (PRO-473, design 23.13), its Calendar view: every bot's duties as a week, or
  * as a list. Clicking a duty opens its `BotDuty` detail view (with run logs opening their sessions), and Edit opens
  * `BotDutyEditor`; adding one at a clicked hour opens the editor there.
  */
@@ -67,15 +67,7 @@ export function BotsDuties({ onOpenSession }: { onOpenSession?: (sessionId: stri
     if (duty) setScreen({ kind: "duty", bot, dutyId: duty.id, made });
   };
 
-  const lead = (
-    <>
-      <Button variant="ghost" size="sm" className="-ml-2 shrink-0 text-muted-foreground" onClick={() => showBotsTeam(true)} data-testid="bots-duties-back">
-        <ArrowLeft /> Bots
-      </Button>
-      <h1 className="text-sm font-semibold text-foreground">Duties this week</h1>
-      <DutiesViewSwitch value={view} onChange={choose} />
-    </>
-  );
+  const lead = <DutiesViewSwitch value={view} onChange={choose} />;
 
   if (screen.kind === "edit") {
     return (
@@ -117,7 +109,7 @@ export function BotsDuties({ onOpenSession }: { onOpenSession?: (sessionId: stri
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="bots-duties">
       {choosing && (
-        <div role="dialog" aria-label="Which bot" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-veil px-6 py-2 text-xs" data-testid="bots-duties-choose">
+        <div role="dialog" aria-label="Which bot" className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-3 text-xs @min-[640px]/page:px-8" data-testid="bots-duties-choose">
           <span className="text-muted-foreground">
             {choosing.slot ? `Add a duty on ${WEEKDAYS[choosing.slot.day]} at ${clock(choosing.slot.minute)} for` : "Add a duty for"}
           </span>
@@ -133,9 +125,9 @@ export function BotsDuties({ onOpenSession }: { onOpenSession?: (sessionId: stri
         <DutiesCalendar bots={bots} lead={lead} onAdd={add} onOpenDuty={open} onOpenSession={openSession} />
       ) : (
         <>
-          <div className="flex min-h-[52px] shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-hairline px-6 py-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 pb-3 @min-[640px]/page:px-8">
             {lead}
-            <Button className="ml-auto" variant="accent" size="sm" onClick={() => add(bots.length === 1 ? bots[0] : null, null)} disabled={!bots.length}>Add a duty</Button>
+            <Button className="ml-auto" variant="secondary" size="sm" onClick={() => add(bots.length === 1 ? bots[0] : null, null)} disabled={!bots.length}><Plus /> Add a duty</Button>
           </div>
           <AllDuties bots={bots} onOpen={open} />
         </>
@@ -234,12 +226,12 @@ function AllDuties({ bots, onOpen }: { bots: readonly Bot[]; onOpen: (bot: Bot, 
   const runs = useDutyRuns(rows.map(({ duty }) => duty));
   const lead = (id: string) => bots.find((bot) => bot.id === id)?.name ?? null;
   if (!automations.loaded) return <p className="flex items-center gap-2 px-6 py-6 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Reading the duties…</p>;
-  if (!rows.length) return <p className="mx-6 mt-6 rounded-lg border border-dashed border-hairline px-4 py-8 text-center text-xs text-muted-foreground">No bot has a duty yet.</p>;
+  if (!rows.length) return <Blank icon={CalendarClock} title="No bot has a duty yet">A duty is work a bot does by itself, on a schedule or when something happens. Add one, or ask a bot in chat.</Blank>;
   return (
-    <div className="min-h-0 flex-1 overflow-auto px-6 py-4 scrollbar-thin">
+    <div className="min-h-0 flex-1 overflow-auto px-4 pb-6 scrollbar-thin @min-[640px]/page:px-8">
       <table className="w-full min-w-[640px] table-fixed border-collapse text-xs" aria-label="Every bot's duties" data-testid="bots-duties-list">
         <thead>
-          <tr className="border-b border-hairline text-left text-2xs uppercase tracking-[.06em] text-faint">
+          <tr className="border-b border-hairline text-left text-xs text-faint">
             <th scope="col" className="w-[20%] px-2 py-2 font-medium">Bot</th>
             <th scope="col" className="w-[34%] px-2 py-2 font-medium">Duty</th>
             <th scope="col" className="w-[20%] px-2 py-2 font-medium">Wakes on</th>
@@ -252,7 +244,7 @@ function AllDuties({ bots, onOpen }: { bots: readonly Bot[]; onOpen: (bot: Bot, 
             const WakeIcon = wakeIcon(duty);
             const wakes = wakesOn(duty, lead);
             return (
-              <tr key={duty.id} className="group cursor-pointer border-b border-hairline hover:bg-veil" onClick={() => onOpen(bot, duty.id)} data-testid="bots-duties-row">
+              <tr key={duty.id} className="group cursor-pointer border-b border-hairline hover:bg-(--control)" onClick={() => onOpen(bot, duty.id)} data-testid="bots-duties-row">
                 <td className="px-2 py-2.5"><span className="flex min-w-0 items-center gap-2"><BotAvatar roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} /><span className="truncate">{bot.name}</span></span></td>
                 <td className="px-2 py-2.5">
                   <button

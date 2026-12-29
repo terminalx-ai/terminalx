@@ -638,7 +638,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     // Open + menu and toggle Swarm mode on -> inserts `/swarm ` prefix into composer
     fireEvent.click(screen.getByTestId("composer-options-menu"));
     const option = await screen.findByTestId("composer-option-swarm");
-    expect(option.getAttribute("aria-checked")).toBe("false");
+    expect(option.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(option);
 
     const box = screen.getByRole("textbox") as HTMLTextAreaElement;
@@ -650,7 +650,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     // Reopening + shows Swarm mode active for this draft; clicking it again strips `/swarm `
     fireEvent.click(screen.getByTestId("composer-options-menu"));
     const activeOpt = await screen.findByTestId("composer-option-swarm");
-    expect(activeOpt.getAttribute("aria-checked")).toBe("true");
+    expect(activeOpt.getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(activeOpt);
     expect(box.value).toBe("");
 

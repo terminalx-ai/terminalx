@@ -26,7 +26,7 @@ describe("the way on from a page whose workspace is not there", () => {
   it("starts a stopped one, and says why when the start is refused", async () => {
     mocks.resume.mockRejectedValue({ code: "cloud_workspace_concurrency_exceeded" });
     const hook = mount({ asleep: true });
-    expect(hook.result.current.action?.label).toBe("Start workspace");
+    expect(hook.result.current.action?.label).toBe("Wake VM");
     await press(hook);
     expect(hook.result.current.note).toContain("Stop one to start another.");
     // Not left dead: it can be pressed again, and the old reason goes.

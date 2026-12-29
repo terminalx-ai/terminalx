@@ -1,26 +1,10 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Download, RefreshCw } from "@/icons";
 import { Button } from "@/components/ui/button";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
-import { cn } from "@/lib/cn";
+import { Fold } from "@/components/ui/Fold";
+import { Notice, StateWord, type Tone } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
 import { skillsSync } from "@/lib/skillsSync";
 import type { SkillLockEntryStatus, SkillsLockStatus, SkillSyncState } from "@/types/skills";
-
-const STATUS_BADGE: Record<SkillSyncState, { label: string; className: string }> = {
-  synced: {
-    label: "Synced",
-    className: "text-add ring-add/30 bg-add/10",
-  },
-  missing: {
-    label: "Missing",
-    className: "text-warning ring-warning/30 bg-warning/10",
-  },
-  drifted: {
-    label: "Drifted",
-    className: "text-destructive ring-destructive/30 bg-destructive/10",
-  },
-};
 
 export interface SkillsSyncBannerProps {
   projectPath: string | null;
@@ -28,13 +12,9 @@ export interface SkillsSyncBannerProps {
   onSynced?: () => void;
 }
 
-/**
- * Surfaces detected `skills-lock.json` skills (synced / missing / drifted) for
- * the active project and provides an explicit opt-in `npx skills` sync trigger.
- */
+/** Whether the skills a project's `skills-lock.json` names are in place. `npx skills` runs only on a person's press. */
 export function SkillsSyncBanner({ projectPath, refreshKey = 0, onSynced }: SkillsSyncBannerProps) {
   const [status, setStatus] = useState<SkillsLockStatus | null>(null);
-  const [expanded, setExpanded] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncNote, setSyncNote] = useState<string | null>(null);
@@ -54,9 +34,6 @@ export function SkillsSyncBanner({ projectPath, refreshKey = 0, onSynced }: Skil
           return;
         }
         setStatus(next);
-        if (next.missingCount > 0 || next.driftedCount > 0 || !!next.parseError) {
-          setExpanded(true);
-        }
       })
       .catch(() => {
         if (live) setStatus(null);
@@ -97,158 +74,52 @@ export function SkillsSyncBanner({ projectPath, refreshKey = 0, onSynced }: Skil
     }
   };
 
+  const waiting = status.missingCount + status.driftedCount;
+  const counts = [
+    status.syncedCount > 0 && `${status.syncedCount} in place`,
+    status.missingCount > 0 && `${status.missingCount} missing`,
+    status.driftedCount > 0 && `${status.driftedCount} changed`,
+  ].filter(Boolean).join(", ");
+  const list = status.skills.length > 0 && (
+    <Fold className="mt-1" label={counts ? `Skills this project asks for: ${counts}` : "Skills this project asks for"}>
+      <ul className="flex flex-col gap-2 py-2">{status.skills.map((entry) => <LockedSkillRow key={entry.name} entry={entry} />)}</ul>
+    </Fold>
+  );
+
   return (
-    <section
-      aria-label="Repository skills lockfile"
-      data-testid="skills-sync-banner"
-      className="flex flex-col gap-3 rounded-2xl border border-hairline bg-veil-card/60 p-4"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              aria-expanded={expanded}
-              onClick={() => setExpanded((open) => !open)}
-              className="-ml-1 inline-flex items-center gap-1.5 rounded-lg px-1 py-0.5 text-left text-xs font-semibold text-foreground outline-none transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/40"
-            >
-              {expanded ? (
-                <ChevronDown aria-hidden className="size-3.5 text-faint" />
-              ) : (
-                <ChevronRight aria-hidden className="size-3.5 text-faint" />
-              )}
-              <span className="font-mono">skills-lock.json</span>
-            </button>
-            {!status.parseError && (
-              <div className="flex flex-wrap items-center gap-1.5 text-2xs tabular-nums">
-                {status.syncedCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-add/10 px-2 py-0.5 font-medium text-add ring-1 ring-inset ring-add/30">
-                    <Check aria-hidden className="size-3" />
-                    {status.syncedCount} synced
-                  </span>
-                )}
-                {status.missingCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-warning/10 px-2 py-0.5 font-medium text-warning ring-1 ring-inset ring-warning/30">
-                    <AlertTriangle aria-hidden className="size-3" />
-                    {status.missingCount} missing
-                  </span>
-                )}
-                {status.driftedCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 font-medium text-destructive ring-1 ring-inset ring-destructive/30">
-                    <AlertTriangle aria-hidden className="size-3" />
-                    {status.driftedCount} drifted
-                  </span>
-                )}
-                {status.total === 0 && (
-                  <span className="text-faint">No skills declared</span>
-                )}
-              </div>
-            )}
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {status.parseError
-              ? "Could not parse repository skills lockfile."
-              : needsSync
-                ? "Some declared repository skills are missing or out of date. Sync is opt-in and runs npx skills in this repository."
-                : "All declared repository skills are installed and match skills-lock.json."}
-            {status.trustRequired && (
-              <span className="ml-1 text-warning">
-                Trust repository configuration to allow automatic worktree sync.
-              </span>
-            )}
-            {status.autoSyncEnabled && !status.trustRequired && (
-              <span className="ml-1 text-faint">Auto-sync on new worktrees enabled.</span>
-            )}
-          </p>
-        </div>
-
-        {canSync && (
-          <Button
-            size="xs"
-            variant={needsSync ? "secondary" : "outline"}
-            disabled={syncing}
-            onClick={() => void handleSync()}
-            className="shrink-0 rounded-full"
-          >
-            {syncing ? (
-              <>
-                <ProcessingMark tone="current" decorative className="size-3" />
-                <span>Syncing…</span>
-              </>
-            ) : needsSync ? (
-              <>
-                <Download aria-hidden className="size-3" />
-                <span>Sync skills</span>
-              </>
-            ) : (
-              <>
-                <RefreshCw aria-hidden className="size-3" />
-                <span>Re-sync</span>
-              </>
-            )}
-          </Button>
-        )}
-      </div>
-
-      {status.parseError && (
-        <div role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {status.parseError}
-        </div>
+    <div data-testid="skills-sync-banner" className="mb-6">
+      {status.parseError ? (
+        <Notice tone="failed" title="Couldn’t read skills-lock.json">{status.parseError}</Notice>
+      ) : (
+        <Notice
+          tone={needsSync ? "attention" : "neutral"}
+          title={needsSync ? `${waiting} of this project’s skills ${waiting === 1 ? "is" : "are"} missing or changed` : status.total > 0 ? "This project’s skills are all in place" : "This project asks for no skills"}
+          action={canSync && <Button size="sm" variant={needsSync ? "secondary" : "ghost"} busy={syncing} onClick={() => void handleSync()}>{needsSync ? "Sync skills" : "Sync again"}</Button>}
+        >
+          {needsSync && <p>Its skills-lock.json names them. Syncing runs npx skills in this project, and only when you press it.</p>}
+          {status.trustRequired && <p className="text-warning">Trust this project’s configuration to have new worktrees synced by themselves.</p>}
+          {status.autoSyncEnabled && !status.trustRequired && <p>New worktrees are synced by themselves.</p>}
+          {syncError && <p role="alert" className="mt-1 break-words text-destructive">{syncError}</p>}
+          {syncNote && !syncError && <p role="status">{syncNote}</p>}
+          {list}
+        </Notice>
       )}
-
-      {syncError && (
-        <div role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {syncError}
-        </div>
-      )}
-
-      {syncNote && !syncError && (
-        <div role="status" className="rounded-xl bg-add/10 px-3 py-2 text-xs text-add">
-          {syncNote}
-        </div>
-      )}
-
-      {expanded && !status.parseError && status.skills.length > 0 && (
-        <ul className="flex flex-col divide-y divide-hairline rounded-xl border border-hairline bg-card/60">
-          {status.skills.map((entry) => (
-            <LockedSkillRow key={entry.name} entry={entry} />
-          ))}
-        </ul>
-      )}
-    </section>
+    </div>
   );
 }
 
+const STATE: Record<SkillSyncState, { label: string; tone: Tone }> = {
+  synced: { label: "In place", tone: "done" },
+  missing: { label: "Missing", tone: "attention" },
+  drifted: { label: "Changed", tone: "attention" },
+};
+
 function LockedSkillRow({ entry }: { entry: SkillLockEntryStatus }) {
-  const badge = STATUS_BADGE[entry.status];
+  const facts = [entry.installedScope && (entry.installedScope === "repo" ? "in the project" : "yours"), entry.version && `v${entry.version}`, entry.reason ?? entry.source].filter(Boolean).join(" · ");
   return (
-    <li className="flex items-center justify-between gap-3 px-3 py-2">
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="truncate font-mono text-xs font-medium text-foreground">{entry.name}</span>
-          {entry.installedScope && (
-            <span className="rounded-full bg-well px-1.5 py-0.5 text-2xs text-muted-foreground">
-              {entry.installedScope === "repo" ? "Repo" : "Personal"}
-            </span>
-          )}
-          {entry.version && (
-            <span className="font-mono text-2xs text-faint">v{entry.version}</span>
-          )}
-        </div>
-        {(entry.source || entry.reason) && (
-          <p className="mt-0.5 truncate text-2xs text-faint" title={entry.reason ?? entry.source}>
-            {entry.reason ? entry.reason : entry.source}
-          </p>
-        )}
-      </div>
-      <span
-        className={cn(
-          "shrink-0 rounded-full px-2 py-0.5 text-2xs font-medium ring-1 ring-inset",
-          badge.className,
-        )}
-      >
-        {badge.label}
-      </span>
+    <li className="flex items-baseline justify-between gap-3">
+      <span className="min-w-0"><span className="font-mono text-foreground">{entry.name}</span>{facts && <span className="block truncate text-faint" title={facts}>{facts}</span>}</span>
+      <StateWord tone={STATE[entry.status].tone}>{STATE[entry.status].label}</StateWord>
     </li>
   );
 }

@@ -1,11 +1,15 @@
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { CalendarClock, ChevronDown, ChevronRight, CircleAlert, ExternalLink, Pause, Play, Plus, Trash2, X } from "@/icons";
+import { Plus, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Segmented } from "@/components/ui/controls";
 import { OnyxSelect, OnyxTimePicker, OnyxTimezonePicker } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogDescription, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
+import { FoldBody } from "@/components/ui/Fold";
+import { Blank, Notice, Row, Rows, Section, StateWord, type Tone } from "@/components/ui/page";
+import { SkeletonRows } from "@/components/ui/SurfaceState";
+import { WithTooltip } from "@/components/ui/tooltip";
 import {
   AUTOMATION_INPUT,
   AUTOMATION_LABEL,
@@ -89,6 +93,8 @@ export const ESTIMATE_DELAY_MS = 400;
 const NO_AGENTS: string[] = [];
 
 export interface SchedulesTarget {
+  /** Told once the dialog is closed, and only if something was changed in it, so that a list behind it can read again. */
+  onChanged?: () => void;
   orgId: string;
   workspaceId: string;
   name: string;
@@ -96,12 +102,11 @@ export interface SchedulesTarget {
 
 type Confirming = { kind: "resume" | "delete"; id: string } | { kind: "pause-all" } | null;
 
-function cloudRunPillTone(state: CloudScheduleRun["state"]): string {
-  if (state === "completed") return "tx-pill-success";
-  if (state === "failed" || state === "timed-out") return "tx-pill-error";
-  if (state === "queued" || state === "creating-workspace" || state === "starting" || state === "working") return "tx-pill-working";
-  if (state === "skipped" || state === "cancelled") return "tx-pill-waiting";
-  return "tx-pill-neutral";
+function runTone(state: CloudScheduleRun["state"]): Tone {
+  if (state === "completed") return "done";
+  if (state === "failed" || state === "timed-out") return "failed";
+  if (state === "queued" || state === "creating-workspace" || state === "starting" || state === "working") return "working";
+  return "neutral";
 }
 
 export function CloudSchedulesDialog(props: SchedulesTarget & { onClose: () => void }) {
@@ -109,9 +114,9 @@ export function CloudSchedulesDialog(props: SchedulesTarget & { onClose: () => v
   if (!allowed) {
     return (
       <Dialog open onOpenChange={(open) => !open && props.onClose()}>
-        <DialogContent className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
-          <DialogTitle>Cloud automations unavailable</DialogTitle>
-          <DialogDescription>Sign in and turn off data privacy mode to view cloud automations.</DialogDescription>
+        <DialogContent>
+          <DialogTitle className="text-base font-semibold">Cloud automations unavailable</DialogTitle>
+          <DialogDescription className="mt-1 text-xs text-muted-foreground">Sign in and turn off data privacy mode to view cloud automations.</DialogDescription>
         </DialogContent>
       </Dialog>
     );
@@ -119,7 +124,7 @@ export function CloudSchedulesDialog(props: SchedulesTarget & { onClose: () => v
   return <ScopedSchedulesDialog key={JSON.stringify([stamp, props.orgId, props.workspaceId])} {...props} />;
 }
 
-function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesTarget & { onClose: () => void }) {
+function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose, onChanged }: SchedulesTarget & { onClose: () => void }) {
   const capture = useAutomationFence();
   const listRequest = useRef(0);
   const status = useSyncExternalStore(subscribeAccount, () => getAccount().status);
@@ -169,6 +174,18 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
   // Not while a change is on its way: its own answer reads the list again.
   useTicketRefresh(busy === null && (schedules?.some(ticketsMayChange) ?? false), lookAgain);
 
+  const outcome = useRef({ changed: false, closed: false });
+  const noteChange = () => {
+    outcome.current.changed = true;
+    // A change that was still on its way when the dialog closed.
+    if (outcome.current.closed) onChanged?.();
+  };
+  const close = () => {
+    outcome.current.closed = true;
+    onClose();
+    if (outcome.current.changed) onChanged?.();
+  };
+
   /** One change at a time; the list is read again after it, whatever became of it. */
   const act = async (key: string, work: () => Promise<string | null>) => {
     const current = capture();
@@ -178,6 +195,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
     setNotice(null);
     try {
       const message = await work();
+      noteChange();
       if (!current()) return;
       setNotice(message);
       setConfirming(null);
@@ -202,114 +220,44 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
 
   const [confirmClose, setConfirmClose] = useState(false);
   const [formDirty, setFormDirty] = useState(false);
-  const active = schedules?.filter((schedule) => schedule.state === "active").length ?? 0;
 
   const requestClose = () => {
     if (creating && formDirty) setConfirmClose(true);
-    else onClose();
+    else close();
   };
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) requestClose(); }}>
-      <DialogContent
-        showClose={false}
-        layout="pinned"
-        width="max-w-[44rem]"
-        overlayClassName="bg-black/50 backdrop-blur-[2px]"
-        className="@container max-h-[min(48rem,calc(100dvh-2rem))] gap-0 overflow-hidden rounded-[24px] border border-hairline-strong bg-popover p-0 text-popover-foreground shadow-elevated"
-        data-testid="cloud-schedules-dialog"
-      >
-        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-hairline px-5 py-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <DialogTitle className="truncate text-base font-semibold tracking-tight text-foreground">
-                Scheduled tasks for {name}
-              </DialogTitle>
-              {active > 0 && (
-                <span className="tx-status-pill tx-pill-success shrink-0 text-2xs tabular-nums">
-                  {active} active here
-                </span>
-              )}
-            </div>
-            <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              An automation sends one prompt to an agent on {webhookAvailable ? `a timer, ${ticketsAvailable ? "ticket, " : ""}GitHub event or webhook` : ticketsAvailable ? "a timer, ticket or GitHub event" : "a timer or GitHub event"}, using this workspace or a fresh workspace, with nobody watching. Each run starts billed compute by itself. Only
-              owners and admins of the organization can make, pause, resume or delete one.
-            </DialogDescription>
+      <DialogContent layout="pinned" width="max-w-[44rem]" className="@container/page max-h-[min(48rem,calc(100dvh-2rem))]" data-testid="cloud-schedules-dialog">
+        <DialogHeader>
+          <DialogTitle className="pe-8 text-base font-semibold">Scheduled tasks for {name}</DialogTitle>
+          <DialogDescription className="max-w-[64ch] text-xs text-muted-foreground">
+            Each sends one prompt to an agent on {webhookAvailable ? `a timer, ${ticketsAvailable ? "ticket, " : ""}GitHub event or webhook` : ticketsAvailable ? "a timer, ticket or GitHub event" : "a timer or GitHub event"}, and starts billed compute by itself. Only owners and admins can change them.
+          </DialogDescription>
+          {/* First, above a list of any length: "Pause all" is the emergency stop. */}
+          <div className="-ms-2.5 mt-2 flex flex-wrap items-center gap-2 empty:hidden">
+            {confirming?.kind !== "pause-all" && <Button size="sm" variant="ghost" className="order-last" disabled={busy !== null} onClick={() => setConfirming({ kind: "pause-all" })}>Pause all in the organization…</Button>}
+            {schedules && !creating && <Button size="sm" variant={schedules.length ? "secondary" : "default"} className="ms-2.5" onClick={() => setCreating(true)} disabled={busy !== null}><Plus />New scheduled task</Button>}
           </div>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="shrink-0 rounded-full"
-            aria-label="Close"
-            onClick={requestClose}
-          >
-            <X />
-          </Button>
-        </header>
-
-        <DialogScrollArea
-          aria-label="Workspace scheduled tasks"
-          className="mr-0 min-h-0 flex-1 rounded-none px-5 py-4 pr-5"
-        >
-          <div className="flex min-w-0 flex-col gap-3 text-xs">
-            {/* First, above a list of any length: "Pause all" is the emergency stop. */}
-            <div className="flex flex-wrap items-center gap-2">
-              {schedules && !creating && (
-                <Button variant="accent" size="sm" className="rounded-full px-3.5" onClick={() => setCreating(true)} disabled={busy !== null}>
-                  <Plus /> New scheduled task
-                </Button>
-              )}
-              {confirming?.kind === "pause-all" ? (
-                <span
-                  className="flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-foreground"
-                  data-testid="cloud-schedules-pause-all-confirm"
-                >
-                  <span className="min-w-0 flex-1">Pause every scheduled task in the organization, including ones on other workspaces? Nothing new starts; each is resumed by hand.</span>
-                  <Button size="xs" variant="destructive" disabled={busy !== null} onClick={() => void pauseAll()}>
-                    Pause all
-                  </Button>
-                  <Button size="xs" variant="ghost" onClick={() => setConfirming(null)}>
-                    Cancel
-                  </Button>
-                </span>
-              ) : (
-                <Button size="sm" variant="outline" className="rounded-full" disabled={busy !== null} onClick={() => setConfirming({ kind: "pause-all" })}>
-                  <Pause /> Pause all in the organization…
-                </Button>
-              )}
-            </div>
-
+        </DialogHeader>
+        <DialogScrollArea aria-label="VM scheduled tasks" className="flex-1">
+          <div className="flex min-w-0 flex-col gap-4 pb-1 text-xs">
+            {confirming?.kind === "pause-all" && (
+              <div data-testid="cloud-schedules-pause-all-confirm">
+                <Notice tone="attention" title="Pause every scheduled task in the organization?" action={<span className="flex gap-2">
+                  <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>Cancel</Button>
+                  <Button size="sm" variant="danger" busy={busy === "pause-all"} disabled={busy !== null} onClick={() => void pauseAll()}>Pause all</Button>
+                </span>}>This pauses all of them, including ones on other VMs. Nothing new starts, and each is resumed by hand.</Notice>
+              </div>
+            )}
             {(!readiness.fresh || !readiness.github) && (
               <p role="note" className={`${AUTOMATION_WARNING_NOTE} col-span-1`}>
                 {AUTOMATION_HOLD}
               </p>
             )}
-            {error && (
-              <p className="flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">
-                <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-                <span className="min-w-0 flex-1 break-words">{error}</span>
-              </p>
-            )}
-            {notice && (
-              <p className="rounded-xl border border-hairline bg-well/80 px-3 py-2 text-xs text-muted-foreground">
-                {notice}
-              </p>
-            )}
-            {confirmClose && (
-              <div
-                className="flex flex-wrap items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs"
-                role="alert"
-                data-testid="cloud-schedules-discard-confirm"
-              >
-                <span className="min-w-0 flex-1 font-medium text-foreground">You have an unsaved scheduled task. Discard it and close?</span>
-                <Button size="xs" variant="destructive" onClick={() => { setConfirmClose(false); onClose(); }}>
-                  Discard &amp; close
-                </Button>
-                <Button size="xs" variant="ghost" onClick={() => setConfirmClose(false)}>
-                  Keep editing
-                </Button>
-              </div>
-            )}
+            {error && <Notice tone="failed"><span className="break-words">{error}</span></Notice>}
+            {notice && <p role="status" className="text-muted-foreground">{notice}</p>}
+            {confirmClose && <DiscardNotice text="You have an unsaved scheduled task. Discard it and close?" onDiscard={() => { setConfirmClose(false); close(); }} onKeep={() => setConfirmClose(false)} />}
 
             {/* The form opens where its button was, not under the list. */}
             {creating && (
@@ -327,6 +275,7 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
                   setFormDirty(false);
                 }}
                 onCreated={(secret) => {
+                  noteChange();
                   if (webhookAvailable && secret) setCreatedSecret(secret);
                   setCreating(false);
                   setFormDirty(false);
@@ -335,29 +284,15 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
               />
             )}
             {webhookAvailable && createdSecret && <WebhookSecretDialog secret={createdSecret} onClose={() => setCreatedSecret(null)} />}
-            {!schedules && !loadError && (
-              <div className="flex items-center gap-2 py-4 text-muted-foreground">
-                <ProcessingMark tone="current" decorative className="size-4" /> Reading scheduled tasks…
-              </div>
-            )}
+            {!schedules && !loadError && <div role="status"><span className="text-muted-foreground">Reading scheduled tasks…</span><SkeletonRows /></div>}
             {loadError && (
-              <p
-                role="alert"
-                className="flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-destructive"
-                data-testid="cloud-schedules-load-error"
-              >
-                <span className="min-w-0 flex-1">Could not load the scheduled tasks. {loadError}</span>
-                <Button size="xs" variant="outline" onClick={() => void reload()}>Try again</Button>
-              </p>
-            )}
-            {schedules && schedules.length === 0 && !creating && (
-              <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-hairline bg-card/40 px-4 py-8 text-center">
-                <CalendarClock className="size-5 text-faint" />
-                <p className="text-muted-foreground">This workspace has no scheduled tasks.</p>
+              <div data-testid="cloud-schedules-load-error">
+                <Notice tone="failed" title="Could not load the scheduled tasks." action={<Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}>{loadError}</Notice>
               </div>
             )}
+            {schedules && schedules.length === 0 && !creating && <Blank className="py-8" title="This VM has no scheduled tasks.">A nightly check, a report every Monday, an answer to a GitHub event: work that should not wait for you.</Blank>}
             {schedules && schedules.length > 0 && (
-              <ul className="flex flex-col gap-2.5" data-testid="cloud-schedules-list">
+              <Rows label="Scheduled tasks" className="mx-0" data-testid="cloud-schedules-list">
                 {schedules.map((schedule) => (
                   <ScheduleRow
                     key={schedule.id}
@@ -373,20 +308,32 @@ function ScopedSchedulesDialog({ orgId, workspaceId, name, onClose }: SchedulesT
                     onAskDelete={() => setConfirming({ kind: "delete", id: schedule.id })}
                     onDelete={() => void remove(schedule)}
                     onCancel={() => setConfirming(null)}
-                    onChanged={() => void reload()}
+                    onChanged={() => { noteChange(); void reload(); }}
                     onLeave={requestClose}
                   />
                 ))}
-              </ul>
+              </Rows>
             )}
             {/* Once for all the figures of the page; the form has it beside its own. */}
             {!creating && schedules?.some((schedule) => ticketSpend(schedule.spend)) && (
-              <p data-testid="ticket-cost-note" className="px-1 text-2xs text-muted-foreground">What tickets cost here: {COMPUTE_ONLY.charAt(0).toLowerCase()}{COMPUTE_ONLY.slice(1)}</p>
+              <p data-testid="ticket-cost-note" className="text-xs text-muted-foreground">What tickets cost here: {COMPUTE_ONLY.charAt(0).toLowerCase()}{COMPUTE_ONLY.slice(1)}</p>
             )}
           </div>
         </DialogScrollArea>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Closing with something unsaved asks here, in the dialog itself, where the work is still in sight. */
+function DiscardNotice({ text, onDiscard, onKeep }: { text: string; onDiscard: () => void; onKeep: () => void }) {
+  return (
+    <div role="alert" data-testid="cloud-schedules-discard-confirm">
+      <Notice tone="attention" action={<span className="flex gap-2">
+        <Button size="sm" variant="ghost" onClick={onKeep}>Keep editing</Button>
+        <Button size="sm" variant="danger" onClick={onDiscard}>Discard &amp; close</Button>
+      </span>}><span className="text-foreground">{text}</span></Notice>
+    </div>
   );
 }
 
@@ -425,6 +372,7 @@ function ScheduleRow({
   onLeave: () => void;
 }) {
   const [showRuns, setShowRuns] = useState(false);
+  const [open, setOpen] = useState(false);
   const paused = pausedText(schedule);
   const outside = schedule.state === "paused" && schedule.pausedReason === "merged-outside" ? outsideMerge(schedule.pausedDetail) : null;
   const [showWebhook, setShowWebhook] = useState(false);
@@ -435,150 +383,94 @@ function ScheduleRow({
   const triggerKind = webhook ? "webhook" : tickets ? "ticket" : schedule.githubTrigger ? "github" : "timer";
   const next = schedule.githubTrigger || webhook ? null : whenText(schedule.nextRunAt);
   const last = schedule.lastRun;
+  const when = tickets ? "When a ticket is ready" : schedule.githubTrigger ? `GitHub · ${schedule.githubTrigger.event} · ${schedule.githubTrigger.repositoryId}` : webhook ? "Webhook" : schedule.schedule ? describeTiming(schedule.schedule) : "Trigger unavailable";
+  const mode = schedule.mode ? SCHEDULE_MODES.find((entry) => entry.id === schedule.mode)?.label ?? schedule.mode : null;
   return (
-    <li
-      className={cn(
-        "flex min-w-0 flex-col gap-2 rounded-xl border border-hairline px-4 py-3 transition-colors hover:border-hairline-strong",
-        paused ? "bg-well/40" : "bg-card/80",
-      )}
+    <Row
       data-testid={`cloud-schedule-${schedule.id}`}
+      title={schedule.name}
+      note={<>{when} · {schedule.agent}</>}
+      onOpen={() => setOpen(!open)}
+      expanded={open}
+      selected={open}
+      state={<StateWord tone={paused ? "neutral" : "done"}>{paused ? "Paused" : "Active"}</StateWord>}
+      keepActions
+      actions={<>
+        {paused
+          ? <Button size="xs" variant="secondary" disabled={busy || blocked !== null} title={blocked ?? undefined} onClick={onAskResume}>Resume…</Button>
+          : <Button size="xs" variant="ghost" disabled={busy} onClick={onPause}>Pause</Button>}
+        <WithTooltip label="Delete"><Button size="icon-xs" variant="ghost" disabled={busy} onClick={onAskDelete} aria-label={`Delete ${schedule.name}`}><Trash2 /></Button></WithTooltip>
+      </>}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <div className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-well/80">
-            <CalendarClock className="size-3.5 text-muted-foreground" />
+      <div className="flex min-w-0 flex-col gap-2 text-xs text-muted-foreground">
+        <p className="empty:hidden">
+          {next && !paused && <span className="me-2">Next run {next}.</span>}
+          {/* A ticket automation has many runs at once: their counts say more than the newest one. */}
+          {!(tickets && schedule.tickets) && <span>{last ? `Last run ${whenText(last.scheduledFor)}: ${runText(last, webhookAvailable)}.` : "It has not run yet."}</span>}
+        </p>
+        {paused && (
+          <p className={outside ? "text-warning" : undefined}>
+            {paused}
+            {outside?.at ? ` It was seen ${whenText(outside.at)}.` : ""}
+            {outside?.url && <> <WebLink url={outside.url} label={`Open commit ${outside.commit ?? ""} on GitHub`.replace("  ", " ")}>Open the commit</WebLink></>}
+          </p>
+        )}
+        {blocked && <p className="text-warning" data-testid="cloud-schedule-resume-blocked">It cannot be resumed: {blocked}</p>}
+        <TicketAutomationSummary automation={schedule} />
+
+        <FoldBody open={open}>
+          <div className="flex flex-col gap-2">
+            <p>{tickets ? "A VM per ticket" : schedule.workspaceMode === "fresh" ? "New VM per run" : "Existing VM"}{mode ? ` · ${mode}` : ""}{tickets ? "" : ` · stops after ${schedule.maxRunMinutes} minutes`}</p>
+            {schedule.githubTrigger && (
+              <p>{schedule.githubTrigger.filters.map((filter) => `${filter.field} ${filter.operator} ${filter.value}`).join(" AND ") || "No filters"}.{tickets ? "" : ` Allow pull requests from forks: ${schedule.githubTrigger.allowForkPullRequests ? "Yes" : "No"}.`}</p>
+            )}
+            {schedule.workspaceMode === "fresh" && (schedule.archiveAfterDays || schedule.archiveOnPrMerge) && (
+              <p>{schedule.archiveAfterDays ? `Archive after ${schedule.archiveAfterDays} days. ` : ""}{schedule.archiveOnPrMerge ? "Archive when the PR merges." : ""}</p>
+            )}
+            <CostLines folded={tickets}>
+              {automationCostLines(schedule.estimate, schedule.maxRunMinutes, schedule.workspaceMode === "fresh", triggerKind, { limits: schedule.ticketLimits, spendCap: capText(schedule.ticketLimits?.maxDailySpendMicros), archiveOnPrMerge: schedule.archiveOnPrMerge })
+                .filter((line) => line !== COMPUTE_ONLY || !tickets)
+                .map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+            </CostLines>
           </div>
-          <span className="min-w-0 truncate text-sm font-medium text-foreground" title={schedule.name}>
-            {schedule.name}
-          </span>
-          <span className={cn("tx-status-pill shrink-0 text-2xs", paused ? "tx-pill-neutral" : "tx-pill-success")}>
-            {paused ? "Paused" : "Active"}
-          </span>
+        </FoldBody>
+
+        <div className="-ms-2 flex flex-wrap items-center gap-1">
+          <Button size="xs" variant="ghost" aria-expanded={showRuns} onClick={() => setShowRuns((value) => !value)}>{tickets ? (showRuns ? "Hide tickets" : "Show tickets") : showRuns ? "Hide runs" : "Show runs"}</Button>
+          {webhook && <Button size="xs" variant="ghost" aria-expanded={showWebhook} onClick={() => setShowWebhook((value) => !value)}>{showWebhook ? "Hide webhook details" : "Show webhook details"}</Button>}
         </div>
-        <span className="ml-auto flex shrink-0 items-center gap-1">
-          {paused ? (
-            <Button size="xs" variant="secondary" disabled={busy || blocked !== null} title={blocked ?? undefined} onClick={onAskResume}>
-              <Play /> Resume…
-            </Button>
-          ) : (
-            <Button size="xs" variant="ghost" disabled={busy} onClick={onPause}>
-              <Pause /> Pause
-            </Button>
-          )}
-          <Button size="icon-xs" variant="ghost" className="hover:text-destructive" disabled={busy} onClick={onAskDelete} aria-label={`Delete ${schedule.name}`}>
-            <Trash2 />
-          </Button>
-        </span>
-      </div>
+        {webhook && showWebhook && latestWebhook && (
+          <WebhookDetails trigger={latestWebhook} orgId={orgId} scheduleId={schedule.id} disabled={busy} onRotated={setRotatedTrigger} />
+        )}
+        {showRuns && <CloudAutomationRuns schedule={schedule} orgId={orgId} webhookAvailable={webhookAvailable} onChanged={onChanged} onLeave={onLeave} />}
 
-      <p className="text-xs text-muted-foreground">
-        {tickets ? "A ticket is ready" : schedule.githubTrigger ? `GitHub · ${schedule.githubTrigger.event} · ${schedule.githubTrigger.repositoryId}` : webhook ? "Webhook" : schedule.schedule ? describeTiming(schedule.schedule) : "Trigger unavailable"} · {tickets ? "A VM per ticket" : schedule.workspaceMode === "fresh" ? "New workspace per run" : "Existing workspace"} · {schedule.agent}
-        {schedule.mode ? ` · ${SCHEDULE_MODES.find((mode) => mode.id === schedule.mode)?.label ?? schedule.mode}` : ""}{tickets ? "" : ` · stops after ${schedule.maxRunMinutes} minutes`}
-      </p>
-
-      {schedule.githubTrigger && (
-        <p className="text-2xs text-muted-foreground">
-          {schedule.githubTrigger.filters.map((filter) => `${filter.field} ${filter.operator} ${filter.value}`).join(" AND ") || "No filters"}.{tickets ? "" : ` Allow pull requests from forks: ${schedule.githubTrigger.allowForkPullRequests ? "Yes" : "No"}.`}
-        </p>
-      )}
-      {schedule.workspaceMode === "fresh" && (schedule.archiveAfterDays || schedule.archiveOnPrMerge) && (
-        <p className="text-2xs text-muted-foreground">
-          {schedule.archiveAfterDays ? `Archive after ${schedule.archiveAfterDays} days. ` : ""}
-          {schedule.archiveOnPrMerge ? "Archive when the PR merges." : ""}
-        </p>
-      )}
-      {paused && (
-        <p className={cn("text-2xs font-medium", outside ? "rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-2 text-foreground" : "text-muted-foreground")}>
-          {paused}
-          {outside?.at ? ` It was seen ${whenText(outside.at)}.` : ""}
-          {outside?.url && <> <WebLink url={outside.url} label={`Open commit ${outside.commit ?? ""} on GitHub`.replace("  ", " ")}>Open the commit</WebLink></>}
-        </p>
-      )}
-      {blocked && (
-        <p className="rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-2xs text-muted-foreground" data-testid="cloud-schedule-resume-blocked">
-          It cannot be resumed: {blocked}
-        </p>
-      )}
-
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
-        {next && !paused && <span>Next run {next}.</span>}
-        {/* A ticket automation has many runs at once: their counts say more than the newest one. */}
-        {!(tickets && schedule.tickets) && (
-          <span>
-            {last ? `Last run ${whenText(last.scheduledFor)}: ${runText(last, webhookAvailable)}.` : "It has not run yet."}
-          </span>
+        {confirming === "resume" && !blocked && (
+          <div data-testid="cloud-schedule-resume-confirm">
+            <Notice tone="attention" action={<span className="flex gap-2"><Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button><Button size="sm" disabled={busy} onClick={onResume}>Resume</Button></span>}>
+              Resuming starts billed compute by itself again on matching triggers, and the task then runs under your account.
+            </Notice>
+          </div>
+        )}
+        {confirming === "delete" && (
+          <div data-testid="cloud-schedule-delete-confirm">
+            <Notice tone="attention" action={<span className="flex gap-2"><Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button><Button size="sm" variant="danger" disabled={busy} onClick={onDelete}>Delete</Button></span>}>
+              {tickets
+                ? `Delete this automation, its prompt and its tickets' history? ${deleteTicketsWarning(ticketCounts(schedule.tickets)) ?? ""}`.trim()
+                : "Delete this task, its prompt and its run history? Pending VM cleanup may prevent deletion."}
+            </Notice>
+          </div>
         )}
       </div>
-      <TicketAutomationSummary automation={schedule} />
-
-      <CostLines folded={tickets}>
-        {automationCostLines(schedule.estimate, schedule.maxRunMinutes, schedule.workspaceMode === "fresh", triggerKind, { limits: schedule.ticketLimits, spendCap: capText(schedule.ticketLimits?.maxDailySpendMicros), archiveOnPrMerge: schedule.archiveOnPrMerge })
-          .filter((line) => line !== COMPUTE_ONLY || !tickets)
-          .map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-      </CostLines>
-
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-hairline pt-2">
-        <Button size="xs" variant="ghost" aria-expanded={showRuns} onClick={() => setShowRuns((value) => !value)}>
-          {showRuns ? <ChevronDown /> : <ChevronRight />}
-          {tickets ? (showRuns ? "Hide tickets" : "Show tickets") : showRuns ? "Hide runs" : "Show runs"}
-        </Button>
-        {webhook && (
-          <Button size="xs" variant="ghost" aria-expanded={showWebhook} onClick={() => setShowWebhook((value) => !value)}>
-            {showWebhook ? <ChevronDown /> : <ChevronRight />}
-            {showWebhook ? "Hide webhook details" : "Show webhook details"}
-          </Button>
-        )}
-      </div>
-
-      {webhook && showWebhook && latestWebhook && (
-        <WebhookDetails trigger={latestWebhook} orgId={orgId} scheduleId={schedule.id} disabled={busy} onRotated={setRotatedTrigger} />
-      )}
-      {showRuns && <CloudAutomationRuns schedule={schedule} orgId={orgId} webhookAvailable={webhookAvailable} onChanged={onChanged} onLeave={onLeave} />}
-
-      {confirming === "resume" && !blocked && (
-        <p className="flex flex-wrap items-center gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground" data-testid="cloud-schedule-resume-confirm">
-          <span className="min-w-0 flex-1">Resuming starts billed compute by itself again on matching triggers, and the task then runs under your account.</span>
-          <Button size="xs" variant="accent" disabled={busy} onClick={onResume}>
-            Resume
-          </Button>
-          <Button size="xs" variant="ghost" onClick={onCancel}>
-            Cancel
-          </Button>
-        </p>
-      )}
-      {confirming === "delete" && (
-        <p className="flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-foreground" data-testid="cloud-schedule-delete-confirm">
-          <span className="min-w-0 flex-1">
-            {tickets
-              ? `Delete this automation, its prompt and its tickets' history? ${deleteTicketsWarning(ticketCounts(schedule.tickets)) ?? ""}`.trim()
-              : "Delete this task, its prompt and its run history? Pending workspace cleanup may prevent deletion."}
-          </span>
-          <Button size="xs" variant="destructive" disabled={busy} onClick={onDelete}>
-            Delete
-          </Button>
-          <Button size="xs" variant="ghost" onClick={onCancel}>
-            Cancel
-          </Button>
-        </p>
-      )}
-    </li>
+    </Row>
   );
 }
 
-/** What a task may cost, as the lines of a box. A ticket automation's row has its real spend, so there they are its folded limits. */
+/** What a task may cost. A ticket automation's row has its real spend, so there these are its folded limits. */
 function CostLines({ folded, children }: { folded: boolean; children: React.ReactNode }) {
-  const lines = <ul className="space-y-0.5 rounded-lg border border-hairline bg-well/60 px-3 py-2 text-2xs leading-relaxed text-faint">{children}</ul>;
-  if (!folded) return lines;
-  return (
-    <details data-testid="ticket-limits" className="group">
-      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded text-2xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden className="size-3 transition-transform group-open:rotate-90" /> Limits
-      </summary>
-      <div className="mt-1.5">{lines}</div>
-    </details>
-  );
+  const lines = <ul className="flex flex-col gap-0.5">{children}</ul>;
+  return folded ? <Section fold title="Limits" data-testid="ticket-limits">{lines}</Section> : lines;
 }
 
 function allocatedRunWorkspaceId(schedule: CloudAutomationDto, run: CloudScheduleRun): string | null {
@@ -657,14 +549,12 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onL
 
   if (error) {
     return (
-      <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-2xs text-destructive">
-        Could not read runs. {error}
-      </p>
+      <p role="alert" className="text-xs text-destructive">Could not read runs. {error}</p>
     );
   }
   if (!detail) {
     return (
-      <p className="flex items-center gap-1.5 px-1 py-1 text-2xs text-muted-foreground">
+      <p className="flex items-center gap-1.5 px-1 py-1 text-xs text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-3" /> Reading runs…
       </p>
     );
@@ -675,12 +565,12 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onL
   const withheld = ofTickets ? withheldText(detail.schedule.withheld) : null;
   return (
     <>
-    {actionError && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-2xs text-destructive">{actionError}</p>}
-    {branchNote && <p data-testid="branch-protection-note" className="rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-2 text-2xs text-foreground">{branchNote}</p>}
-    {withheld && <p className="px-1 text-2xs leading-relaxed text-muted-foreground wrap-anywhere">{withheld}</p>}
+    {actionError && <p role="alert" className="text-xs text-destructive">{actionError}</p>}
+    {branchNote && <p data-testid="branch-protection-note" className="rounded-lg border border-warning/30 px-2.5 py-2 text-xs text-foreground">{branchNote}</p>}
+    {withheld && <p className="px-1 text-xs leading-relaxed text-muted-foreground wrap-anywhere">{withheld}</p>}
     <ul aria-label={ofTickets ? "Tickets" : "Runs"} className="flex flex-col gap-1.5">
       {detail.runs.length === 0 && (
-        <li className="rounded-lg border border-dashed border-hairline px-3 py-2 text-2xs text-muted-foreground">{ofTickets ? "No ticket has started yet." : "No runs yet."}</li>
+        <li className="rounded-lg border border-dashed border-hairline px-3 py-2 text-xs text-muted-foreground">{ofTickets ? "No ticket has started yet." : "No runs yet."}</li>
       )}
       {(ofTickets ? waitingFirst(detail.runs, ticketRun) : detail.runs).map((run) => {
         const workspaceId = allocatedRunWorkspaceId(detail.schedule, run);
@@ -726,27 +616,23 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onL
           <li
             key={run.id}
             data-testid={`automation-run-${run.id}`}
-            className="flex min-w-0 flex-col gap-1 rounded-lg border border-hairline bg-well/50 px-3 py-2 text-2xs"
+            className="flex min-w-0 flex-col gap-0.5 border-t border-hairline py-2 text-xs"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="min-w-0 font-medium text-foreground">
-                {whenText(run.scheduledFor)} ·{" "}
-                <span className={cn("tx-status-pill align-middle text-2xs", cloudRunPillTone(run.state))}>
-                  {runText(run, webhookAvailable)}
-                </span>{" "}
-                · {trigger}
+              <p className="flex min-w-0 flex-wrap items-center gap-x-3 text-foreground">
+                <span>{whenText(run.scheduledFor)}</span>
+                <StateWord tone={runTone(run.state)} live={runTone(run.state) === "working"}>{runText(run, webhookAvailable)}</StateWord>
+                <span className="text-faint">{trigger}</span>
               </p>
               {open ? (
-                <Button size="xs" variant="secondary" onClick={open}>
-                  Open run workspace <ExternalLink />
-                </Button>
+                <Button size="xs" variant="ghost" onClick={open}>Open run VM</Button>
               ) : (
-                <p className="text-faint">Run workspace not allocated.</p>
+                <p className="text-faint">Run VM not allocated.</p>
               )}
             </div>
             {freshWorkspaceId && (
               <p className="wrap-anywhere text-muted-foreground">
-                {workspaceName ? `Workspace ${workspaceName}` : `Workspace ID ${freshWorkspaceId}`}
+                {workspaceName ? `VM ${workspaceName}` : `VM ID ${freshWorkspaceId}`}
               </p>
             )}
             {place}
@@ -785,10 +671,8 @@ export function OrganizationAutomationEditor({ orgId, draft, onClose, onSaved }:
   return (
     <Dialog open onOpenChange={(open) => { if (!open) requestClose(); }}>
       <DialogContent
-        showClose={false}
         layout="pinned"
         width="max-w-[44rem]"
-        overlayClassName="bg-black/50 backdrop-blur-[2px]"
         data-testid="organization-automation-editor"
         onEscapeKeyDown={(event) => {
           if (formDirty) {
@@ -802,42 +686,17 @@ export function OrganizationAutomationEditor({ orgId, draft, onClose, onSaved }:
             setConfirmClose(true);
           }
         }}
-        className="@container max-h-[min(48rem,calc(100dvh-2rem))] gap-0 overflow-hidden rounded-[24px] border border-hairline-strong bg-popover p-0 text-popover-foreground shadow-elevated"
+        className="max-h-[min(48rem,calc(100dvh-2rem))]"
       >
-        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-hairline px-5 py-4">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <DialogTitle className="truncate text-base font-semibold tracking-tight text-foreground">{title}</DialogTitle>
-              {formDirty && <span className="tx-status-pill tx-pill-waiting shrink-0 text-2xs">Unsaved</span>}
-            </div>
-            <DialogDescription className="mt-0.5 text-xs text-muted-foreground">
-              Review the settings and confirm provider spend before saving.
-            </DialogDescription>
+        <DialogHeader>
+          <div className="flex items-center gap-3 pe-8">
+            <DialogTitle className="truncate text-base font-semibold">{title}</DialogTitle>
+            {formDirty && <StateWord tone="attention">Not saved</StateWord>}
           </div>
-          <Button variant="ghost" size="icon-sm" className="shrink-0 rounded-full" aria-label="Close" onClick={requestClose}>
-            <X />
-          </Button>
-        </header>
-
-        <DialogScrollArea
-          aria-label={title}
-          className="mr-0 min-h-0 flex-1 rounded-none px-5 py-4 pr-5"
-        >
-          {confirmClose && (
-            <div
-              className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs"
-              role="alert"
-              data-testid="cloud-schedules-discard-confirm"
-            >
-              <span className="min-w-0 flex-1 font-medium text-foreground">Discard your unsaved changes and close?</span>
-              <Button size="xs" variant="destructive" onClick={() => { setConfirmClose(false); onClose(); }}>
-                Discard &amp; close
-              </Button>
-              <Button size="xs" variant="ghost" onClick={() => setConfirmClose(false)}>
-                Keep editing
-              </Button>
-            </div>
-          )}
+          <DialogDescription className="text-xs text-muted-foreground">Look over the settings, then agree to what it costs.</DialogDescription>
+        </DialogHeader>
+        <DialogScrollArea aria-label={title} className="flex-1">
+          {confirmClose && <div className="mb-4"><DiscardNotice text="Discard your unsaved changes and close?" onDiscard={() => { setConfirmClose(false); onClose(); }} onKeep={() => setConfirmClose(false)} /></div>}
           <NewScheduleForm
             orgId={orgId}
             workspaceId={draft.configuration.workspaceId}
@@ -1009,7 +868,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
   const agreeable = !held && !bound && !agentHeld && !(tickets && errors.mode) && !errors.cleanup && !errors.spendCap && quote !== null && !unsupported && !refusal;
   const consent = tickets
     ? "I understand every matching ticket starts a VM and billed compute by itself, with nobody watching, within the limits and at the cost shown above."
-    : "I understand this task starts the workspace and billed compute by itself, with nobody watching, at the cost shown above.";
+    : "I understand this task starts the VM and billed compute by itself, with nobody watching, at the cost shown above.";
   // A changed cost has not been agreed to.
   const confirmed = agreeable && agreedKey !== null && agreedKey === quoteKey;
   const save = async () => {
@@ -1039,14 +898,14 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
 
   return (
     <form
-      className="flex min-w-0 flex-col gap-3.5 rounded-xl border border-hairline bg-card/60 p-4 text-xs"
+      className="@container flex min-w-0 flex-col gap-5 p-1 text-xs"
       data-testid="cloud-schedule-form"
       onSubmit={(event) => {
         event.preventDefault();
         void save();
       }}
     >
-      {!initialDraft && <p className="text-sm font-semibold tracking-tight text-foreground">New scheduled task</p>}
+      {!initialDraft && <p className="text-sm font-medium text-foreground">New scheduled task</p>}
 
       <div className="flex min-w-0 flex-col gap-1">
         <label className={AUTOMATION_LABEL}>
@@ -1060,7 +919,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             onChange={(event) => update("name", event.target.value)}
           />
         </label>
-        {shown.name && <span className="text-2xs text-destructive">{shown.name}</span>}
+        {shown.name && <span className="text-xs text-destructive">{shown.name}</span>}
       </div>
 
       <div className="flex min-w-0 flex-col gap-1">
@@ -1076,7 +935,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             onChange={(event) => update("prompt", event.target.value)}
           />
         </label>
-        {shown.prompt && <span className="text-2xs text-destructive">{shown.prompt}</span>}
+        {shown.prompt && <span className="text-xs text-destructive">{shown.prompt}</span>}
       </div>
 
       <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2">
@@ -1094,7 +953,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           />
         </div>
         {agentLimits && (
-          <p data-testid="ticket-agent-limit" className={cn("col-span-full text-2xs leading-relaxed", agentHeld ? "text-destructive" : "text-muted-foreground")}>
+          <p data-testid="ticket-agent-limit" className={cn("col-span-full text-xs leading-relaxed", agentHeld ? "text-destructive" : "text-muted-foreground")}>
             {agentLimits}
           </p>
         )}
@@ -1107,33 +966,33 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             options={modes.map((mode) => ({ value: mode.id, label: mode.label, title: mode.hint }))}
           />
         </div>
-        <p className="col-span-full text-2xs leading-relaxed text-faint" data-testid="cloud-schedule-mode-note">
+        <p className="col-span-full text-xs leading-relaxed text-faint" data-testid="cloud-schedule-mode-note">
           {modeNote(form.mode, tickets)}
         </p>
         {tickets && form.mode === "acceptEdits" && <p role="note" className={`${AUTOMATION_WARNING_NOTE} col-span-full`}>{ACCEPT_EDITS_WARNING}</p>}
-        {tickets && errors.mode && <p role="alert" className="col-span-full text-2xs text-destructive">{errors.mode}</p>}
+        {tickets && errors.mode && <p role="alert" className="col-span-full text-xs text-destructive">{errors.mode}</p>}
       </div>
 
       <div className={AUTOMATION_LABEL}>
-        <span>Workspace</span>
+        <span>VM</span>
         {tickets ? (
-          <p className="text-xs font-normal text-muted-foreground">Every ticket gets a VM of its own, made from this workspace. It sleeps while the ticket waits.{billsAsleep && <span role="alert" data-testid="ticket-provider-hold" className="mt-1.5 block rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-foreground">{billsAsleep}</span>}{billingUnknown && <span className="block">{billingUnknown}</span>}</p>
+          <p className="text-xs font-normal text-muted-foreground">Every ticket gets a VM of its own, made from this VM. It sleeps while the ticket waits.{billsAsleep && <span role="alert" data-testid="ticket-provider-hold" className="mt-1 block text-warning">{billsAsleep}</span>}{billingUnknown && <span className="block">{billingUnknown}</span>}</p>
         ) : (
           <OnyxSelect
-            aria-label="Workspace mode"
+            aria-label="VM mode"
             value={form.workspaceMode}
             onValueChange={(workspaceMode) => update("workspaceMode", workspaceMode as AutomationForm["workspaceMode"])}
             options={[
-              { value: "existing", label: "Existing workspace" },
-              { value: "fresh", label: "New workspace per run" },
+              { value: "existing", label: "Existing VM" },
+              { value: "fresh", label: "New VM per run" },
             ]}
           />
         )}
       </div>
 
       {form.workspaceMode === "fresh" && (
-        <fieldset className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-well/60 p-3">
-          <legend className="px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground">Cleanup</legend>
+        <fieldset className="flex flex-col gap-2.5">
+          <legend className="mb-2 text-xs font-medium text-foreground">Cleanup</legend>
           <label className={AUTOMATION_LABEL}>
             Archive after days (optional)
             <input
@@ -1157,11 +1016,11 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             <span>{tickets ? "Archive when the pull request is merged or closed" : "Archive when the PR merges"}</span>
           </Checkbox>
           {tickets && (
-            <ul data-testid="ticket-cleanup" className="space-y-0.5 text-2xs leading-relaxed text-muted-foreground">
+            <ul data-testid="ticket-cleanup" className="space-y-0.5 text-xs leading-relaxed text-muted-foreground">
               {ticketCleanupLines(form.archiveOnPrMerge, form.archiveAfterDays).map((line) => <li key={line}>{line}</li>)}
             </ul>
           )}
-          {errors.cleanup && <p role="status" className="text-2xs text-destructive">{errors.cleanup}</p>}
+          {errors.cleanup && <p role="status" className="text-xs text-destructive">{errors.cleanup}</p>}
         </fieldset>
       )}
 
@@ -1174,7 +1033,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       />
 
       {readsRepositories && githubAvailable && repositoryError && (
-        <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <p role="alert" className="text-xs text-destructive">
           Could not read repositories. {repositoryError}
         </p>
       )}
@@ -1200,7 +1059,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       {webhookAvailable && form.triggerKind === "webhook" && <WebhookPayloadHint />}
 
       {form.triggerKind === "timer" && (
-        <div className="flex flex-col gap-2.5 rounded-xl border border-hairline bg-well/60 p-3">
+        <div className="flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-foreground">Runs</span>
             <Segmented aria-label="How often" value={form.preset} onChange={(value) => update("preset", value)} options={PRESETS} />
@@ -1256,7 +1115,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
               ))}
             </div>
           )}
-          {(shown.time || shown.weekdays) && <span className="text-2xs text-destructive">{shown.time ?? shown.weekdays}</span>}
+          {(shown.time || shown.weekdays) && <span className="text-xs text-destructive">{shown.time ?? shown.weekdays}</span>}
         </div>
       )}
 
@@ -1285,8 +1144,8 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
               }}
             />
           </label>
-          {tickets && !errors.maxRunMinutes && <span className="text-2xs text-muted-foreground">Until Autopilot takes over. Then the awake minutes above count.</span>}
-          {errors.maxRunMinutes && <span className="text-2xs text-destructive">{errors.maxRunMinutes}</span>}
+          {tickets && !errors.maxRunMinutes && <span className="text-xs text-muted-foreground">Until Autopilot takes over. Then the awake minutes above count.</span>}
+          {errors.maxRunMinutes && <span className="text-xs text-destructive">{errors.maxRunMinutes}</span>}
         </div>
         {!tickets && <div className={AUTOMATION_LABEL}>
           <span>After a run</span>
@@ -1295,7 +1154,7 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
             value={form.completionPolicy}
             onValueChange={(completionPolicy) => update("completionPolicy", completionPolicy as AutomationForm["completionPolicy"])}
             options={[
-              { value: "suspend", label: "Stop the workspace again" },
+              { value: "suspend", label: "Stop the VM again" },
               { value: "keep", label: "Leave it running" },
             ]}
           />
@@ -1316,12 +1175,12 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
         )}
       </div>
 
-      <div className="rounded-xl border border-hairline bg-well/60 px-3.5 py-2.5" data-testid="cloud-schedule-cost">
+      <div className="border-t border-hairline pt-4" data-testid="cloud-schedule-cost">
         <p className="font-medium text-foreground">What it costs</p>
         {held ? (
-          <p className="mt-1 text-2xs text-muted-foreground">{holdText}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{holdText}</p>
         ) : quote ? (
-          <ul className="mt-1 space-y-0.5 text-2xs leading-relaxed text-muted-foreground">
+          <ul className="mt-1 space-y-0.5 text-xs leading-relaxed text-muted-foreground">
             {automationCostLines(quote.estimate, form.maxRunMinutes, form.workspaceMode === "fresh", form.triggerKind, { limits: ticketLimitsShown(form.ticketLimits), spendCap: form.ticketSpendCap, archiveOnPrMerge: form.archiveOnPrMerge }).map((line) => (
               <li key={line}>{line}</li>
             ))}
@@ -1329,36 +1188,36 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
           </ul>
         ) : failed ? (
           <div className="mt-1 flex flex-wrap items-center gap-2">
-            <p className="text-2xs text-destructive" role="alert">The cost could not be read, so the task cannot be saved yet. {failed}</p>
+            <p className="text-xs text-destructive" role="alert">The cost could not be read, so the task cannot be saved yet. {failed}</p>
             <Button type="button" size="xs" variant="outline" onClick={() => { setQuoteError(null); setEstimateAttempt((n) => n + 1); }}>
               Try again
             </Button>
           </div>
         ) : estimateInput ? (
-          <p className="mt-1 flex items-center gap-1.5 text-2xs text-muted-foreground">
+          <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3" /> Reading the cost…
           </p>
         ) : (
-          <p className="mt-1 text-2xs text-muted-foreground">{tickets ? "Choose a repository and name the label to see the cost." : "Set when it runs and its time limit to see the cost."}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{tickets ? "Choose a repository and name the label to see the cost." : "Set when it runs and its time limit to see the cost."}</p>
         )}
         {refusal && (
-          <p className="mt-1.5 text-2xs text-destructive" data-testid="cloud-schedule-refusal">
+          <p className="mt-1.5 text-xs text-destructive" data-testid="cloud-schedule-refusal">
             It cannot be saved now: {scheduleErrorMessage(refusal)}
           </p>
         )}
         {unsupported && (
-          <p className="mt-1.5 text-2xs text-destructive" data-testid="cloud-schedule-unsupported">
+          <p className="mt-1.5 text-xs text-destructive" data-testid="cloud-schedule-unsupported">
             {scheduleErrorMessage("cloud_schedule_runtime_unsupported")}
           </p>
         )}
       </div>
 
       {bound && (
-        <p role="alert" data-testid="ticket-bound" className="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground">{bound}</p>
+        <p role="alert" data-testid="ticket-bound" className="text-xs text-warning">{bound}</p>
       )}
 
       {touched && Object.entries(errors).filter(([field]) => (field === "githubTrigger" && !tickets) || field === "cleanup").map(([field, message]) => (
-        <p key={field} role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        <p key={field} role="alert" className="text-xs text-destructive">
           {message}
         </p>
       ))}
@@ -1374,18 +1233,14 @@ function NewScheduleForm({ orgId, workspaceId, freshAvailable, githubAvailable, 
       </Checkbox>
 
       {error && (
-        <p className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">
+        <p className="text-xs text-destructive" role="alert">
           {error}
         </p>
       )}
 
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-hairline pt-3">
-        <Button type="button" size="sm" variant="ghost" className="rounded-full px-4" onClick={onCancel} disabled={saving}>
-          Cancel
-        </Button>
-        <Button type="submit" variant="accent" size="sm" className="rounded-full px-4" disabled={saving || !confirmed || !agreeable}>
-          {saving ? <ProcessingMark size="icon" tone="current" decorative /> : <CalendarClock />} {initialDraft?.kind === "edit" ? "Save changes" : tickets ? "Create automation" : "Create scheduled task"}
-        </Button>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button type="button" variant="ghost" onClick={onCancel} disabled={saving}>Cancel</Button>
+        <Button type="submit" busy={saving} disabled={!confirmed || !agreeable}>{initialDraft?.kind === "edit" ? "Save changes" : tickets ? "Create automation" : "Create scheduled task"}</Button>
       </div>
     </form>
   );

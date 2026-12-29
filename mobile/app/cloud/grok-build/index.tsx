@@ -5,6 +5,7 @@ import { CloudApiError } from "@mobile/cloud/api";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
 import { TitleWithOrganization } from "@mobile/ui/compute";
+import { GrokBuildStatusWord } from "@mobile/ui/GrokBuildStatusWord";
 import { Notice } from "@mobile/ui/Notice";
 import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
@@ -12,16 +13,14 @@ import {
   grokBuildErrorMessage,
   grokBuildPlatformLabel,
   grokBuildRepoShortName,
-  grokBuildStatusLabel,
   isGrokBuildActiveStatus,
   type GrokBuildAgent,
   type GrokBuildProviderSummary,
 } from "@terminalx/portable/grokBuild";
 
 /**
- * Lists Grok Build Cloud Agents for the selected organization (desktop- and
- * mobile-launched), lets multi-org users switch organizations, and provides
- * direct access to launch new agents or manage the organization's API key.
+ * The Grok Build agents of the selected organization, started on the desktop or
+ * the phone, with the way to a new one and to the organization's API key.
  */
 export default function GrokBuildAgentsListScreen() {
   const { orgId } = useLocalSearchParams<{ orgId?: string }>();
@@ -40,9 +39,9 @@ export default function GrokBuildAgentsListScreen() {
     <>
       <Stack.Screen
         options={{
-          title: "Grok Build VMs",
+          title: "Grok Build agents",
           headerLargeTitle: false,
-          headerTitle: () => <TitleWithOrganization title="Grok Build VMs" organization={resolvedOrg?.name ?? null} />,
+          headerTitle: () => <TitleWithOrganization title="Grok Build agents" organization={resolvedOrg?.name ?? null} />,
         }}
       />
       {catalog && resolvedOrg ? (
@@ -53,7 +52,7 @@ export default function GrokBuildAgentsListScreen() {
           onSelectOrg={setSelectedOrgId}
         />
       ) : (
-        <EmptyState title="Sign in required" detail="Sign in to TerminalX to view and launch Grok Build cloud agents." />
+        <EmptyState title="Sign in required" detail="Sign in to TerminalX to see and start Grok Build agents." />
       )}
     </>
   );
@@ -145,6 +144,7 @@ function AgentsListBody({
 
   const connected = provider?.availability === "available";
   const needsAttention = provider?.availability === "attention-required";
+  const openProvider = () => router.push({ pathname: "/cloud/grok-build-provider", params: { orgId } });
 
   return (
     <Screen
@@ -161,15 +161,13 @@ function AgentsListBody({
                 accessibilityRole="button"
                 accessibilityState={{ selected }}
                 onPress={() => onSelectOrg(org.orgId)}
-                style={[
+                hitSlop={4}
+                style={({ pressed }) => [
                   styles.orgChip,
-                  {
-                    borderColor: selected ? palette.accent : palette.border,
-                    backgroundColor: selected ? palette.raised : palette.card,
-                  },
+                  { backgroundColor: selected ? palette.selected : palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] },
                 ]}
               >
-                <Text style={[styles.orgText, { color: palette.ink }]} numberOfLines={1}>
+                <Text style={[styles.orgText, { color: selected ? palette.ink : palette.muted }]} numberOfLines={1}>
                   {org.name}
                 </Text>
               </Pressable>
@@ -178,80 +176,80 @@ function AgentsListBody({
         </View>
       ) : null}
 
-      {error ? <Notice tone="danger" text={error} /> : null}
-
-      <View style={styles.actions}>
-        {connected ? (
-          <Button
-            label="Launch Grok Build agent"
-            onPress={() => router.push({ pathname: "/cloud/grok-build-new", params: { orgId } })}
-            testID="grok-build-list-launch-btn"
-          />
-        ) : null}
-        <Button
-          label={connected ? "Manage API key" : needsAttention ? "Fix API key" : "Connect Grok Build"}
-          kind={connected ? "secondary" : "primary"}
-          onPress={() => router.push({ pathname: "/cloud/grok-build-provider", params: { orgId } })}
-          testID="grok-build-list-provider-btn"
+      {error ? (
+        <Notice
+          tone="danger"
+          title="Grok Build agents could not be updated"
+          text={error}
+          action={{ label: "Try again", disabled: loading || refreshing, onPress: () => void load() }}
         />
-      </View>
+      ) : null}
 
-      {loading && !provider ? (
-        <EmptyState busy title="Loading Grok Build" detail="Checking organization agents." />
+      {!provider ? (
+        // Not read is not "not connected": nothing is said of a key until the answer is here.
+        loading ? <EmptyState busy title="Loading agents" detail="Reading this organization's Grok Build agents." /> : null
       ) : !connected ? (
-        <Card>
-          <View style={styles.section}>
-            <Text style={[styles.meta, { color: palette.muted }]}>
-              {needsAttention
-                ? "This organization's Grok Build API key needs attention. Revalidate or replace it to launch tasks."
-                : "Connect a Grok Build Cloud Agents API key for this organization to launch Ubuntu, Windows, and macOS cloud VMs."}
-            </Text>
-          </View>
-        </Card>
-      ) : agents.length === 0 ? (
-        <Card>
-          <View style={styles.section}>
-            <Text style={[styles.meta, { color: palette.muted }]}>
-              No Grok Build cloud agents yet. Launch one on Ubuntu, Windows, or macOS to get started.
-            </Text>
-          </View>
-        </Card>
+        <EmptyState
+          title={needsAttention ? "The key no longer works" : "Grok Build is not connected"}
+          detail={
+            needsAttention
+              ? "Replace the organization's Grok Build key to start agents here."
+              : "Each agent works on one task on its own Ubuntu, Windows or macOS VM. Connect a Grok Build key to start one."
+          }
+          action={
+            <Button
+              label={needsAttention ? "Fix the key" : "Connect Grok Build"}
+              onPress={openProvider}
+              testID="grok-build-list-provider-btn"
+            />
+          }
+        />
       ) : (
-        <Card>
-          {agents.map((agent, index) => (
-            <Pressable
-              key={agent.id}
-              accessibilityRole="button"
-              onPress={() =>
-                router.push({
-                  pathname: "/cloud/grok-build/[agentId]",
-                  params: { orgId, agentId: agent.id },
-                })
-              }
-              testID={`grok-build-mobile-agent-${agent.id}`}
-              style={({ pressed }) => [
-                styles.agentRow,
-                index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
-                pressed ? { backgroundColor: palette.raised } : null,
-              ]}
-            >
-              <View style={styles.agentHead}>
-                <Text style={[styles.agentTitle, { color: palette.ink }]} numberOfLines={1}>
-                  {agent.name || grokBuildRepoShortName(agent.repository)}
-                </Text>
-                <View style={[styles.badgeWrap, { borderColor: palette.border }]}>
-                  <Text style={[styles.badge, { color: palette.accent }]}>
-                    {grokBuildPlatformLabel(agent.platform)}
-                  </Text>
-                </View>
-              </View>
-              <Text style={[styles.meta, { color: palette.muted }]} numberOfLines={1}>
-                {grokBuildStatusLabel(agent.status)} · {grokBuildRepoShortName(agent.repository)}
-                {agent.pushedBranch || agent.branch ? ` · ${agent.pushedBranch || agent.branch}` : ""}
-              </Text>
-            </Pressable>
-          ))}
-        </Card>
+        <>
+          <View style={styles.actions}>
+            <Button
+              label="New agent"
+              onPress={() => router.push({ pathname: "/cloud/grok-build-new", params: { orgId } })}
+              testID="grok-build-list-launch-btn"
+            />
+            <Button label="API key" kind="secondary" onPress={openProvider} testID="grok-build-list-provider-btn" />
+          </View>
+          {agents.length === 0 ? (
+            error ? null : <EmptyState title="No agents yet" detail="Each works on one task on its own Ubuntu, Windows or macOS VM, billed by Grok Build." />
+          ) : (
+            <Card>
+              {agents.map((agent, index) => {
+                const branch = agent.pushedBranch || agent.branch;
+                return (
+                  <Pressable
+                    key={agent.id}
+                    accessibilityRole="button"
+                    onPress={() =>
+                      router.push({
+                        pathname: "/cloud/grok-build/[agentId]",
+                        params: { orgId, agentId: agent.id },
+                      })
+                    }
+                    testID={`grok-build-mobile-agent-${agent.id}`}
+                    style={({ pressed }) => [
+                      styles.agentRow,
+                      index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null,
+                      pressed ? { backgroundColor: palette.raised } : null,
+                    ]}
+                  >
+                    <Text style={[styles.agentTitle, { color: palette.ink }]} numberOfLines={2}>
+                      {agent.name || grokBuildRepoShortName(agent.repository)}
+                    </Text>
+                    <GrokBuildStatusWord status={agent.status} />
+                    <Text style={[styles.meta, { color: palette.muted }]} numberOfLines={2}>
+                      {[grokBuildPlatformLabel(agent.platform), grokBuildRepoShortName(agent.repository), branch].filter(Boolean).join(" · ")}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </Card>
+          )}
+        </>
       )}
     </Screen>
   );
@@ -259,14 +257,10 @@ function AgentsListBody({
 
 const styles = StyleSheet.create({
   orgRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  orgChip: { minHeight: 38, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, maxWidth: "48%", justifyContent: "center" },
-  orgText: { fontSize: 13, fontWeight: "600" },
+  orgChip: { minHeight: 38, justifyContent: "center", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, maxWidth: "100%" },
+  orgText: { fontSize: 15, fontWeight: "500" },
   actions: { gap: 8 },
-  section: { padding: 14 },
-  agentRow: { padding: 14, gap: 4 },
-  agentHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  agentTitle: { flex: 1, fontSize: 15, fontWeight: "600" },
-  badgeWrap: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, overflow: "hidden" },
-  badge: { fontSize: 11, fontWeight: "600" },
+  agentRow: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, gap: 3 },
+  agentTitle: { fontSize: 16, lineHeight: 21, fontWeight: "600" },
   meta: { fontSize: 13, lineHeight: 18 },
 });

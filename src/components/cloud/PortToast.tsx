@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { PlugZap, X } from "@/icons";
+import { PlugZap } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { CopySwap } from "@/components/ui/CopySwap";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { copyForwardUrl, dismissPortToast, forwardAddress, openForwardInBrowser, portForwardsOf, processLabel, usePortForwards, usePortToasts, type PortToast } from "@/lib/portForwards";
 
 /**
@@ -26,46 +28,43 @@ export function PortToasts({ connectionId, where }: { connectionId: string | nul
 function PortToastCard({ toast, where }: { toast: PortToast; where: string }) {
   const { port, localPort } = toast.forward;
   const [note, setNote] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const label = processLabel(portForwardsOf(toast.connectionId).processes.get(port));
   return (
-    <div role="status" className="pointer-events-auto flex gap-2.5 rounded-lg bg-popover px-3.5 py-3 shadow-surface hairline animate-fade-in" data-testid="port-toast">
-      <PlugZap className="mt-px size-4 shrink-0 text-add" aria-hidden />
-      <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium text-foreground">
-          Port {port} forwarded to <span className="font-mono">{forwardAddress(localPort)}</span>
-        </div>
-        <div className="mt-0.5 truncate text-xs text-muted-foreground">{note ?? (label ? `${label} ${where}` : `Listening ${where}`)}</div>
-        <div className="mt-2.5 flex gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              void openForwardInBrowser(localPort).then(
-                () => dismissPortToast(toast.id),
-                () => setNote(`TerminalX's browser could not open ${forwardAddress(localPort)}.`),
-              );
-            }}
-          >
-            Open
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="text-muted-foreground"
-            onClick={() => {
-              void copyForwardUrl(localPort).then(
-                () => setNote(`Copied http://${forwardAddress(localPort)}`),
-                () => undefined,
-              );
-            }}
-          >
-            Copy
-          </Button>
-        </div>
-      </div>
-      <button type="button" aria-label="Dismiss" onClick={() => dismissPortToast(toast.id)} className="self-start rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground">
-        <X className="size-3.5" />
-      </button>
-    </div>
+    <CornerNotice
+      data-testid="port-toast"
+      icon={PlugZap}
+      tone="done"
+      title={<>Port {port} forwarded to <span className="font-mono">{forwardAddress(localPort)}</span></>}
+      onDismiss={() => dismissPortToast(toast.id)}
+      actions={<>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            void openForwardInBrowser(localPort).then(
+              () => dismissPortToast(toast.id),
+              () => setNote(`TerminalX's browser could not open ${forwardAddress(localPort)}.`),
+            );
+          }}
+        >
+          Open
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            void copyForwardUrl(localPort).then(
+              () => { setCopied(true); setNote(null); window.setTimeout(() => setCopied(false), 1500); },
+              () => setNote("The address could not be copied."),
+            );
+          }}
+        >
+          <CopySwap copied={copied} />{copied ? "Copied" : "Copy"}
+        </Button>
+      </>}
+    >
+      <span className="block truncate">{note ?? (label ? `${label} ${where}` : `Listening ${where}`)}</span>
+    </CornerNotice>
   );
 }

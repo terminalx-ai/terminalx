@@ -55,7 +55,7 @@ const RESEND_FORM: CreateForm = { name: "", provider: null, repositories: [], pr
 
 /** An earlier request is too old to resend and the workspace list could not be read to see what it did. */
 const UNSETTLED =
-  "An earlier request for the setup workspace was never answered, and the workspace list could not be read to see whether it made one. Check again when the list loads; a new setup workspace is offered only once that is known.";
+  "An earlier request for the setup VM was never answered, and the VM list could not be read to see whether it made one. Check again when the list loads; a new setup VM is offered only once that is known.";
 
 function failureText(failure: unknown): string {
   // The setup is an owner's or admin's, and the logins are on this same page.
@@ -189,7 +189,7 @@ export function OrganizationSetupSteps({
       const found = await check();
       // Allowed for the organization, and still not offered: the server is not taking new machines there.
       if (mounted.current && found?.paused?.some((other) => other.id === provider.id))
-        setError(`New machines are allowed for ${organizationName}, but ${provider.displayName} isn't offered for new workspaces right now. Check again later.`);
+        setError(`New machines are allowed for ${organizationName}, but ${provider.displayName} isn't offered for new VMs right now. Check again later.`);
     } catch (failure) {
       if (mounted.current) setError(providerActionMessage(failure));
     } finally {
@@ -287,7 +287,7 @@ export function OrganizationSetupSteps({
   const missingLogins = missing.length > 0 && record.logins === "later" && (step === "done" || reached("logins")) && (
     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-testid="organization-setup-missing-logins">
       <span>
-        No agent login yet for {listedNames(missing)} in {organizationName}: {missing.length === 1 ? "its agent" : "their agents"} can't run in its cloud workspaces until one
+        No agent login yet for {listedNames(missing)} in {organizationName}: {missing.length === 1 ? "its agent" : "their agents"} can't run in its cloud VMs until one
         is connected.
       </span>
       <Button size="xs" variant="outline" onClick={() => openAgentLogins(organizationId)}>
@@ -378,7 +378,7 @@ export function OrganizationSetupSteps({
       {step === "logins" && (
         <div className="mt-2 text-xs text-muted-foreground" data-testid="organization-setup-logins">
           <p>
-            Connect what the agents in {organizationName}'s cloud workspaces sign in with: Claude Code (Log in with Claude or an API key), Codex (Log in
+            Connect what the agents in {organizationName}'s cloud VMs sign in with: Claude Code (Log in with Claude or an API key), Codex (Log in
             with ChatGPT or an API key) or Cursor (an API key), or lend {thisComputer}'s sign-in. The logins belong to {organizationName} only. You can also set
             them up later on its page in Settings → Organizations.
           </p>
@@ -415,9 +415,9 @@ export function OrganizationSetupSteps({
 
       {step === "workspace" && unsent && (
         <div className="mt-2 text-xs text-muted-foreground">
-          <p>The setup workspace was requested but not confirmed. Resuming sends the same request again: it cannot create a second workspace.</p>
+          <p>The setup VM was requested but not confirmed. Resuming sends the same request again: it cannot create a second VM.</p>
           <Button className="mt-2" size="sm" disabled={busy} onClick={() => void send(RESEND_FORM, unsent)}>
-            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Resume creating the setup workspace"}
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Resume creating the setup VM"}
           </Button>
         </div>
       )}
@@ -428,8 +428,8 @@ export function OrganizationSetupSteps({
       )}
       {step === "workspace" && !unsent && !unsettled && !prepared && (
         <div className="mt-2 text-xs text-muted-foreground">
-          {record.workspace?.id && <p className="mb-1">The setup workspace is no longer in this organization's list. Check again, or create a new one.</p>}
-          <p>One small workspace proves the setup works: it clones your first repository and an agent checks the environment. It runs on your provider and costs money while it runs; the price is shown before anything is created.</p>
+          {record.workspace?.id && <p className="mb-1">The setup VM is no longer in this organization's list. Check again, or create a new one.</p>}
+          <p>One small VM proves the setup works: it clones your first repository and an agent checks the environment. It runs on your provider and costs money while it runs; the price is shown before anything is created.</p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-1">
               Agent
@@ -442,7 +442,7 @@ export function OrganizationSetupSteps({
               </select>
             </label>
             <Button size="sm" disabled={busy} onClick={() => void prepare(false)}>
-              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Prepare setup workspace"}
+              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Prepare setup VM"}
             </Button>
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => void prepare(true)}>
               Terminal only, no agent
@@ -456,10 +456,10 @@ export function OrganizationSetupSteps({
             Create “{prepared.form.name}” from {prepared.form.repositories[0]?.fullName}: {formatMicros(prepared.quote.activeHourlyMicros, prepared.quote.currency)} per hour while it runs.
             {prepared.form.prompt ? ` ${AGENTS.find((option) => option.id === prepared.form.agent)?.label ?? prepared.form.agent} starts with this prompt:` : " No agent is started: you get a terminal."}
           </p>
-          {prepared.form.prompt && <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-hairline p-2 text-2xs">{prepared.form.prompt}</pre>}
+          {prepared.form.prompt && <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-md border border-hairline p-2 text-xs">{prepared.form.prompt}</pre>}
           <div className="mt-2 flex gap-2">
             <Button size="sm" disabled={busy} onClick={() => void send(prepared.form, prepared.pending)}>
-              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Create setup workspace"}
+              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : "Create setup VM"}
             </Button>
             <Button variant="ghost" size="sm" disabled={busy} onClick={() => setPrepared(null)}>
               Cancel
@@ -470,12 +470,12 @@ export function OrganizationSetupSteps({
 
       {step === "runtime" && (
         <p className="mt-2 text-xs text-muted-foreground">
-          {item?.workspace.launch?.category ? failureMessage(item) : "The setup workspace is starting and cloning the repository. This takes a few minutes; check again."}
+          {item?.workspace.launch?.category ? failureMessage(item) : "The setup VM is starting and cloning the repository. This takes a few minutes; check again."}
         </p>
       )}
       {step === "agent" && (
         <div className="mt-2 text-xs text-muted-foreground">
-          <p>{item?.workspace.launch?.category ? failureMessage(item) : "The workspace is running. Waiting for the agent to take the environment-check prompt; check again."}</p>
+          <p>{item?.workspace.launch?.category ? failureMessage(item) : "The VM is running. Waiting for the agent to take the environment-check prompt; check again."}</p>
           <Button className="mt-2" variant="ghost" size="sm" disabled={busy} onClick={() => store(reconcileSetup({ ...current.current, agent: "terminal-only" }, facts))}>
             Finish without an agent (terminal only)
           </Button>

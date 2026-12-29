@@ -108,8 +108,8 @@ for (const [width, colorScheme] of sectionCases) {
     const keyboardCollapsed = await fold.getAttribute("aria-expanded") === "false";
     await page.keyboard.press("Space");
     failed += report(`cloud quota keyboard (${name})`, {
-      "Tab reaches the organization fold and reveals usage": keyboardFocused && quotaTooltip === "1 of 2 cloud workspaces running",
-      "usage remains described after Escape": quotaDescription === "1 of 2 cloud workspaces running",
+      "Tab reaches the organization fold and reveals usage": keyboardFocused && quotaTooltip === "1 of 2 cloud VMs running",
+      "usage remains described after Escape": quotaDescription === "1 of 2 cloud VMs running",
       "Enter and Space still toggle the fold": keyboardCollapsed && await fold.getAttribute("aria-expanded") === "true",
     });
 
@@ -190,7 +190,7 @@ for (const [width, colorScheme] of sectionCases) {
     const stoppedRowBox = rect(await stopped.boundingBox());
     await stopped.locator("div").first().hover();
     await stopped.getByRole("button", { name: "Actions for api-perf-investigation", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Resume", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "Wake", exact: true }).waitFor();
     const workspaceMenu = await settledBox(page.getByRole("menu"));
     failed += report(`workspace menu (${name})`, {
       "the stopped workspace says so, inside its row": stoppedLabel === "Stopped" && inside(stoppedStateBox, stoppedRowBox),

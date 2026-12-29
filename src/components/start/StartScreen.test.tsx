@@ -84,6 +84,8 @@ vi.mock("@/lib/sessions", async (importOriginal) => {
 });
 
 const { StartScreen } = await import("./StartScreen");
+const { setPrefs } = await import("@/lib/prefs");
+const { resetQuickSetupForTests, setupGuideUp } = await import("@/lib/quickSetup");
 const { invoke } = await import("@tauri-apps/api/core");
 
 const caps = { images: true, steer: true, permissionModes: true, effort: true, slashCommands: true, atMentions: true, fork: true, resume: true };
@@ -102,6 +104,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   resumeHandlers.clear();
   dropTarget.current = null;
+  resetQuickSetupForTests();
+  // The guide has had its turn: these are about Home itself.
+  setPrefs({ onboardingStatus: "dismissed" });
   projectStartDialogOpen.mockReturnValue(false);
   vi.mocked(invoke).mockImplementation(async () => null);
   store.harnesses = [harness("claude", "Claude Code", true)];
@@ -120,7 +125,7 @@ describe("the unified Home / Start screen", () => {
   it("renders the calm emblem, heading, top radial glow, and bottom-pinned 2-layer composer with Add project when 0 projects exist", () => {
     renderStart();
     expect(screen.getByTestId("start-screen")).toBeTruthy();
-    expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
+    expect(screen.queryByTestId("home-radial-glow")).toBeNull();
     expect(screen.getByTestId("home-emblem")).toBeTruthy();
     expect(screen.getByRole("heading", { level: 1, name: "What should we build today?" })).toBeTruthy();
     expect(screen.getByTestId("project-chip").textContent).toContain("Add project");
@@ -240,17 +245,25 @@ describe("the unified Home / Start screen", () => {
     await waitFor(() => expect(sessions.refreshHarnesses).toHaveBeenCalledTimes(1));
   });
 
-  it("opens the Setup guide dialog and routes Configure to agent settings", async () => {
-    const onOpenSettings = vi.fn();
-    renderStart(onOpenSettings);
-
+  it("shows the setup guide on a first run, and the composer with a way back once it is skipped", () => {
+    setPrefs({ onboardingStatus: "pending" });
+    renderStart();
+    expect(screen.getByRole("heading", { level: 1, name: "Set up TerminalX" })).toBeTruthy();
+    expect(screen.queryByTestId("home-emblem")).toBeNull();
+    fireEvent.click(screen.getByTestId("setup-skip"));
+    expect(screen.getByTestId("home-emblem")).toBeTruthy();
     fireEvent.click(screen.getByTestId("start-setup-guide-btn"));
-    const dialog = await screen.findByTestId("start-setup-guide-dialog");
-    expect(dialog.className).toContain("rounded-[24px]");
-    expect(screen.getByTestId("onboarding-checklist")).toBeTruthy();
+    expect(setupGuideUp()).toBe(true);
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
-    expect(onOpenSettings).toHaveBeenCalledWith("agents");
-    await waitFor(() => expect(screen.queryByTestId("start-setup-guide-dialog")).toBeNull());
+  it("leaves the guide out where an organization's cloud is there to work in, and once it was finished", () => {
+    setPrefs({ onboardingStatus: "pending" });
+    const { unmount } = render(<TooltipProvider><StartScreen onOpenSettings={vi.fn()} hasCloud /></TooltipProvider>);
+    expect(screen.queryByTestId("setup-guide")).toBeNull();
+    unmount();
+    setPrefs({ onboardingStatus: "completed" });
+    renderStart();
+    expect(screen.queryByTestId("setup-guide")).toBeNull();
+    expect(screen.queryByTestId("start-setup-guide-btn")).toBeNull();
   });
 });

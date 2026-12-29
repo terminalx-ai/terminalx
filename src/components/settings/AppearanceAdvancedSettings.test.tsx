@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { openFolds } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPrefs, setPrefs } from "@/lib/prefs";
+import { ConversationsSettingsTab } from "./ConversationsSettingsTab";
 import { AppearanceTab } from "./SettingsSections";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }));
@@ -23,75 +25,55 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-describe("Appearance font size and Advanced Settings controls", () => {
-  it("applies data-font-scale and --fs-base when Font size changes in Appearance", () => {
+describe("Text size, chat width and the screen reader mode", () => {
+  it("applies data-font-scale and --fs-base when the text size changes", () => {
     render(<AppearanceTab />);
-    const fontSizeSelect = screen.getByLabelText("Font size") as HTMLSelectElement;
-
-    fireEvent.change(fontSizeSelect, { target: { value: "lg" } });
-    expect(getPrefs().fontScale).toBe("lg");
-    expect(document.documentElement.dataset.fontScale).toBe("lg");
-    expect(document.documentElement.style.getPropertyValue("--fs-base")).toBe("16px");
-
-    fireEvent.change(fontSizeSelect, { target: { value: "sm" } });
-    expect(getPrefs().fontScale).toBe("sm");
-    expect(document.documentElement.dataset.fontScale).toBe("sm");
-    expect(document.documentElement.style.getPropertyValue("--fs-base")).toBe("12px");
-
-    fireEvent.change(fontSizeSelect, { target: { value: "md" } });
-    expect(getPrefs().fontScale).toBe("md");
-    expect(document.documentElement.dataset.fontScale).toBe("md");
-    expect(document.documentElement.style.getPropertyValue("--fs-base")).toBe("14px");
+    const sizes = within(screen.getByRole("radiogroup", { name: "Text size" }));
+    for (const [name, scale, px] of [["Large", "lg", "16px"], ["Small", "sm", "12px"], ["Default", "md", "14px"]] as const) {
+      fireEvent.click(sizes.getByRole("radio", { name }));
+      expect(getPrefs().fontScale).toBe(scale);
+      expect(document.documentElement.dataset.fontScale).toBe(scale);
+      expect(document.documentElement.style.getPropertyValue("--fs-base")).toBe(px);
+    }
   });
 
-  it("renders Chat layout, Conversation width, Context and quota indicator, and Accessibility Screen reader mode under Advanced Settings", () => {
-    render(<AppearanceTab />);
-    const details = screen.getByTestId("appearance-advanced-settings") as HTMLDetailsElement;
-    expect(details.open).toBe(false);
-    fireEvent.click(details.querySelector("summary")!);
+  it("keeps how chats are laid out on the Chats page, and nowhere on Appearance", () => {
+    const appearance = render(<AppearanceTab />);
+    for (const name of ["Chat layout", "Chat width", "How full the chat is"]) expect(screen.queryByRole("radiogroup", { name })).toBeNull();
+    appearance.unmount();
+    render(<ConversationsSettingsTab />);
 
-    // 1. Chat layout section
-    const chatLayoutSection = screen.getByTestId("appearance-chat-layout-section");
-    expect(within(chatLayoutSection).getByRole("heading", { name: "Chat layout" })).toBeTruthy();
-
-    const chatLayoutGroup = within(chatLayoutSection).getByRole("radiogroup", { name: "Chat layout" });
-    fireEvent.click(within(chatLayoutGroup).getByRole("radio", { name: "Wide" }));
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Chat layout" })).getByRole("radio", { name: "Wide" }));
     expect(getPrefs().transcriptLayout).toBe("wide");
 
-    const widthGroup = within(chatLayoutSection).getByRole("radiogroup", { name: "Conversation width" });
-    fireEvent.click(within(widthGroup).getByRole("radio", { name: "Wide" }));
+    const width = within(screen.getByRole("radiogroup", { name: "Chat width" }));
+    fireEvent.click(width.getByRole("radio", { name: "Wide" }));
     expect(getPrefs().conversationWidth).toBe("wide");
     expect(document.documentElement.dataset.conversationWidth).toBe("wide");
     expect(document.documentElement.style.getPropertyValue("--conversation-max-width")).toBe("960px");
     expect(document.documentElement.style.getPropertyValue("--prose-measure")).toBe("90ch");
-
-    fireEvent.click(within(widthGroup).getByRole("radio", { name: "Full" }));
+    fireEvent.click(width.getByRole("radio", { name: "Full" }));
     expect(getPrefs().conversationWidth).toBe("full");
     expect(document.documentElement.style.getPropertyValue("--conversation-max-width")).toBe("100%");
     expect(document.documentElement.style.getPropertyValue("--prose-measure")).toBe("none");
 
-    // 2. Context and quota indicator section
-    const contextQuotaSection = screen.getByTestId("appearance-context-quota-section");
-    expect(within(contextQuotaSection).getByRole("heading", { name: "Context and quota indicator" })).toBeTruthy();
-
-    const indicatorGroup = within(contextQuotaSection).getByRole("radiogroup", { name: "Context and quota indicator" });
-    fireEvent.click(within(indicatorGroup).getByRole("radio", { name: "Inline" }));
-    expect(getPrefs().contextQuotaIndicator).toBe("inline");
-
-    fireEvent.click(within(indicatorGroup).getByRole("radio", { name: "Off" }));
+    openFolds();
+    const indicator = within(screen.getByRole("radiogroup", { name: "How full the chat is" }));
+    fireEvent.click(indicator.getAllByRole("radio")[1]);
+    fireEvent.click(indicator.getByRole("radio", { name: "Off" }));
     expect(getPrefs().contextQuotaIndicator).toBe("off");
+  });
 
-    // 3. Accessibility section with Screen reader mode
-    const a11ySection = screen.getByTestId("appearance-accessibility-section");
-    expect(within(a11ySection).getByRole("heading", { name: "Accessibility" })).toBeTruthy();
-
-    const srSwitch = within(a11ySection).getByRole("switch", { name: "Screen reader mode" });
-    expect(srSwitch.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(srSwitch);
+  it("turns the screen reader mode on and off from its fold", () => {
+    render(<AppearanceTab />);
+    fireEvent.click(screen.getByRole("button", { name: "Easier to see and hear" }));
+    const mode = screen.getByRole("switch", { name: "Screen reader mode" });
+    expect(mode.closest("[inert]")).toBeNull();
+    expect(mode.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(mode);
     expect(getPrefs().screenReaderMode).toBe(true);
     expect(document.documentElement.dataset.screenReaderMode).toBe("true");
-
-    fireEvent.click(srSwitch);
+    fireEvent.click(mode);
     expect(getPrefs().screenReaderMode).toBe(false);
     expect(document.documentElement.dataset.screenReaderMode).toBeUndefined();
   });

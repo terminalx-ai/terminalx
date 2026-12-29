@@ -138,8 +138,15 @@ afterEach(() => {
   cleanup();
 });
 
+/** Opens a menu by the keyboard, presses one of its choices and waits until it has closed. */
+const choose = async (trigger: HTMLElement, option: string) => {
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: option }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+};
+
 describe("PortfolioOverview", () => {
-  it("renders ranked workstreams with priority deltas, needsPerson attention badges, progress, sparkline, and provider mix", () => {
+  it("lists the workstreams in order, with what waits, how far each is and who leads it", () => {
     const onSelectWorkstream = vi.fn();
     const onOpenQuotaPace = vi.fn();
     const rows = [
@@ -166,23 +173,21 @@ describe("PortfolioOverview", () => {
         hostFilter="all"
         onHostFilterChange={vi.fn()}
         quotaSnapshot={OVER_BUDGET_QUOTA}
-        updatedAt={new Date().toISOString()}
         onSelectWorkstream={onSelectWorkstream}
         onOpenQuotaPace={onOpenQuotaPace}
-        onAskManager={vi.fn()}
         onRefresh={vi.fn()}
       />,
     );
 
-    expect(screen.getByLabelText("Promoted in priority")).toBeTruthy();
-    expect(screen.getByLabelText("Demoted in priority")).toBeTruthy();
-    expect(screen.getByTestId("workstream-attention-ws-schema").textContent).toContain("2 needs you");
-    expect(screen.queryByTestId("workstream-attention-ws-ingestion")).toBeNull();
-    expect(screen.getByText("8/12 done · ~2 h left")).toBeTruthy();
-    expect(screen.getByText("(+1 unsized)")).toBeTruthy();
-    expect(screen.getByText("Held until schema settles")).toBeTruthy();
+    expect(screen.getByLabelText("Moved up")).toBeTruthy();
+    expect(screen.getByLabelText("Moved down")).toBeTruthy();
+    expect(screen.getByTestId("workstream-attention-ws-schema").textContent).toBe("2 need you");
+    expect(within(screen.getByTestId("workstream-row-ws-ingestion")).getByText("Paused")).toBeTruthy();
+    expect(screen.getByText(/Held until schema settles/)).toBeTruthy();
     const schemaRow = screen.getByTestId("workstream-row-ws-schema");
-    expect(within(schemaRow).getByText("Sonnet, Neon")).toBeTruthy();
+    expect(schemaRow.textContent).toMatch(/8 of 12 milestones, .*2 h left and 1 not sized/);
+    expect(schemaRow.textContent).toContain("Sonnet, Neon");
+    expect(screen.getByText(/^Claude Code runs out in/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Schema v3" }));
     expect(onSelectWorkstream).toHaveBeenCalledWith("ws-schema");
@@ -209,15 +214,13 @@ describe("PortfolioOverview", () => {
         hostFilter="all"
         onHostFilterChange={onHostFilterChange}
         quotaSnapshot={null}
-        updatedAt={null}
         onSelectWorkstream={vi.fn()}
         onOpenQuotaPace={vi.fn()}
-        onAskManager={vi.fn()}
         onRefresh={onRefresh}
       />,
     );
 
-    fireEvent.change(screen.getByTestId("portfolio-host-filter"), { target: { value: "machine:gpu-1" } });
+    await choose(screen.getByTestId("portfolio-host-filter"), "Linux GPU");
     expect(onHostFilterChange).toHaveBeenCalledWith("machine:gpu-1");
 
     expect((screen.getByRole("button", { name: "Move First up" }) as HTMLButtonElement).disabled).toBe(true);
@@ -232,8 +235,7 @@ describe("PortfolioOverview", () => {
     expect(onRefresh).toHaveBeenCalledOnce();
   });
 
-  it("renders empty state with create workstream form and Portfolio Manager CTA", async () => {
-    const onAskManager = vi.fn();
+  it("says what a workstream is when there is none, and makes the first one in place", async () => {
     const onRefresh = vi.fn();
 
     render(
@@ -243,19 +245,14 @@ describe("PortfolioOverview", () => {
         hostFilter="all"
         onHostFilterChange={vi.fn()}
         quotaSnapshot={null}
-        updatedAt={null}
         onSelectWorkstream={vi.fn()}
         onOpenQuotaPace={vi.fn()}
-        onAskManager={onAskManager}
         onRefresh={onRefresh}
       />,
     );
 
     expect(screen.getByTestId("portfolio-empty-state")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Ask the Portfolio Manager/ }));
-    expect(onAskManager).toHaveBeenCalledOnce();
-
-    fireEvent.click(screen.getByRole("button", { name: "Create workstream" }));
+    fireEvent.click(screen.getByRole("button", { name: "New workstream" }));
     const input = screen.getByLabelText("New workstream name");
     fireEvent.change(input, { target: { value: "Release hardening" } });
     fireEvent.submit(input.closest("form")!);
@@ -268,7 +265,7 @@ describe("PortfolioOverview", () => {
     expect(onRefresh).toHaveBeenCalledOnce();
   });
 
-  it("renders exhausted and over-reserve (xBudget: null) accounts as error pills, never as green on pace", () => {
+  it("says that a used-up account is used up, and never that it lasts", () => {
     render(
       <PortfolioOverview
         rows={[]}
@@ -299,16 +296,12 @@ describe("PortfolioOverview", () => {
           ],
           attribution: [],
         }}
-        updatedAt={null}
         onSelectWorkstream={vi.fn()}
         onOpenQuotaPace={vi.fn()}
-        onAskManager={vi.fn()}
         onRefresh={vi.fn()}
       />,
     );
-    const pill = screen.getByTestId("overview-quota-pill");
-    expect(pill.textContent).toContain("exhausted");
-    expect(pill.textContent).not.toContain("on pace");
-    expect(pill.className).toContain("bg-pill-error-bg");
+    expect(screen.getByText("Claude Code is used up").closest("[data-tone]")!.getAttribute("data-tone")).toBe("failed");
+    expect(screen.getByTestId("overview-quota-pill")).toBeTruthy();
   });
 });

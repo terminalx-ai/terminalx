@@ -243,7 +243,7 @@ export function updateCloudSection(orgId: string, id: string, patch: Pick<CloudS
   const sections = read(orgId);
   const existing = sections.find((section) => section.id === id);
   if (!existing && !isBuiltInSection(id)) return;
-  const next = { ...(existing ?? { id, name: id === MY_WORKSPACES ? "My workspaces" : "Shared with me", projects: [], workspaces: [] }), ...patch };
+  const next = { ...(existing ?? { id, name: id === MY_WORKSPACES ? "My VMs" : "Shared with me", projects: [], workspaces: [] }), ...patch };
   write(orgId, existing ? sections.map((section) => section.id === id ? next : section) : [...sections, next]);
 }
 

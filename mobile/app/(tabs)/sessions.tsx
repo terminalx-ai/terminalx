@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, AppState, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Archive, ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, MoreHorizontal, Pin, Plus, Search, X } from "lucide-react-native";
+import { ArrowRightLeft, CalendarClock, ChevronDown, ChevronRight, CircleDot, Layers, ListChecks, MoreHorizontal, Pin, Plus, Search, X } from "lucide-react-native";
 import type { SessionDeletePreflight, SessionSummary } from "@mobile/data/host-api";
 import {
   chatRows,
@@ -11,15 +11,16 @@ import {
   LIVE_STATUS_FILTERS,
   liveStatusCounts,
   liveStatusFromSectionKey,
+  LIVE_STATUS_LABELS,
   PINNED_SECTION,
   sessionFilterCounts,
   withPinnedCloud,
   type ChatRow,
   type CloudPinRow,
   type LiveStatusFilter,
-  type LiveStatusGroup,
   type SessionListFilter,
 } from "@mobile/data/session-list";
+import { useWaitingAsks } from "@mobile/data/use-waiting-asks";
 import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
 import { useSessionLifecycleSelection } from "@mobile/data/use-session-lifecycle-selection";
 import { useCatalogSnapshot, useCloudCatalog } from "@mobile/cloud/CloudProvider";
@@ -53,6 +54,8 @@ import { takeSplitSession } from "@mobile/state/split-session-handoff";
 import type { PairedMachine } from "@mobile/state/machines";
 import { GlassIconButton } from "@mobile/ui/glass";
 import { SessionListRow } from "@mobile/ui/SessionListRow";
+import { MenuSheet, type MenuGroup, type MenuItem } from "@mobile/ui/page";
+import { WaitingRow } from "@mobile/ui/WaitingRow";
 import { SessionBulkActions } from "@mobile/ui/SessionBulkActions";
 import { CloudWorkspaceRow } from "@mobile/ui/CloudWorkspaceRow";
 import { EdgeFade } from "@mobile/ui/EdgeFade";
@@ -345,9 +348,11 @@ function SessionsScreen() {
   const activeFilter: SessionListFilter = lifecycle.supported ? filter : filter === "archived" ? "all" : filter;
   const activeLiveStatus: LiveStatusFilter = activeFilter === "archived" ? "all" : liveStatusFilter;
 
+  const [menuOpen, setMenuOpen] = useState(false);
   // Words typed in the search: results stay by project, pinned ones among them with their pin.
   const querying = query.trim().length > 0;
   const rows = useMemo(() => chatRows(allSessions, query), [allSessions, query]);
+  const asks = useWaitingAsks({ api: app.api, hostId: activeHostId, connected: connected && !isUnified, rows, onAnswered: () => { void app.refreshSessions?.()?.catch?.(() => undefined); } });
   const cloudRows = useMemo(() => pinnedCloudRows(snapshot, pins.cloud), [pins.cloud, snapshot]);
   const counts = useMemo(() => sessionFilterCounts(rows), [rows]);
   const liveCounts = useMemo(
@@ -508,7 +513,7 @@ function SessionsScreen() {
   const openUnifiedCloudWorkspace = useCallback(
     (item: UnifiedDashboardItem) => {
       if (!item.cloudItem) return;
-      // CRITICAL INVARIANT: Opening a stopped Cloud Workspace navigates to its
+      // CRITICAL INVARIANT: Opening a stopped Cloud workspace navigates to its
       // screen where the user explicitly controls waking — NEVER auto-wakes.
       router.push({
         pathname: "/cloud/[workspaceId]",
@@ -590,12 +595,15 @@ function SessionsScreen() {
 
   if (!isUnified && !app.activeHost) {
     return (
-      <View style={[styles.page, { backgroundColor: palette.page }]}>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: palette.page }}
+        contentContainerStyle={[styles.page, { flexGrow: 1, paddingTop: insets.top + 16, paddingBottom: bar + 24 }]}
+      >
         <CenteredReadingColumn maxWidth={440} style={{ gap: 12 }}>
           <EmptyState title="Choose a computer" detail="Connect to a paired computer before opening its sessions." />
           <Button label="Open Machines" onPress={() => router.navigate("/(tabs)")} />
         </CenteredReadingColumn>
-      </View>
+      </ScrollView>
     );
   }
 
@@ -610,7 +618,7 @@ function SessionsScreen() {
   };
   const openCloud = (row: CloudPinRow) => router.push({ pathname: "/cloud/[workspaceId]", params: { workspaceId: row.item.workspace.id, orgId: row.orgId, title: row.title } });
   const closeSearch = () => { setQuery(""); setSearching(false); };
-  const hostName = host ? menu.nameOf(host) : "All machines & Cloud";
+  const hostName = host ? menu.nameOf(host) : "All machines and cloud";
   const current = host ? menu.machines.paired.find((machine) => machine.id === host.id) : undefined;
 
   // Another machine: connect to it, and this list shows its sessions (PRO-465).
@@ -776,6 +784,8 @@ function SessionsScreen() {
     return pins.sessionActions(row);
   };
 
+  // With nothing to list, the first step is in the page rather than floating over it.
+  const offersNew = connected && !isUnified && !layout.isSplit && !app.loadingSessions && !allSessions.length;
   const empty = connected && app.loadingSessions && !allSessions.length
     ? <EmptyState title="Loading sessions" detail={`Reading summaries from ${words.your}.`} />
     : query.trim() && !rows.length
@@ -791,12 +801,9 @@ function SessionsScreen() {
               : activeLiveStatus === "idle" && rows.length
                 ? <EmptyState title="No idle sessions" detail="Idle sessions without active turns or unread replies appear here." />
                 : connected
-                  ? <EmptyState title="No sessions" detail={`Sessions running on ${words.this} will appear here.`} />
+                  ? <EmptyState title="No sessions yet" detail={`Start one here, or on ${words.your}. Each runs an agent on a project, and says here when it needs you.`} action={offersNew ? <Button testID="new-session" label="New session" onPress={() => router.push("/session/new")} /> : null} />
                   : <EmptyState title="No saved sessions" detail={`${words.This}'s sessions appear here once the phone connects.`} />;
 
-  const waiting = activeLiveStatus === "needs_attention" && liveCounts.needs_attention
-    ? <Text style={[styles.footnote, { color: palette.muted }]}>{liveCounts.needs_attention === 1 ? "1 session needs your attention." : `${liveCounts.needs_attention} sessions need your attention.`}</Text>
-    : undefined;
 
   const showMergedBanner =
     lifecycle.canMutate &&
@@ -805,52 +812,80 @@ function SessionsScreen() {
     !bannerDismissed &&
     mergedCandidates.length >= MERGED_CLEANUP_THRESHOLD;
 
-  const compactTopBar = !layout.isSplit && layout.width < 460;
-  const splitIconSize = layout.isSplit ? 32 : 40;
-  const issuesShortcut = hasIssuesPipeline ? (
-    <Pressable
-      testID="sessions-issues-button"
-      accessibilityRole="button"
-      accessibilityLabel="Issues"
-      onPress={openIssues}
-      style={({ pressed }) => [
-        styles.issuesPill,
-        layout.isSplit && styles.issuesPillCompact,
-        { backgroundColor: palette.raised, borderColor: palette.border, opacity: pressed ? 0.72 : 1 },
-      ]}
-    >
-      <CircleDot size={layout.isSplit ? 13 : 14} color={palette.accent} strokeWidth={2} />
-      <Text style={[styles.issuesPillText, layout.isSplit && styles.issuesPillTextCompact, { color: palette.ink }]}>Issues</Text>
-    </Pressable>
-  ) : null;
-
   const hasOrgAutomations = Boolean(
     catalog?.api &&
       typeof catalog.api.managesOrgSchedules === "function" &&
       catalog.api.managesOrgSchedules(),
   );
   const showAutomationsShortcut = hasLocalAutomations || hasOrgAutomations;
+  const canTransferNow = canTransfer && !!host && app.sessions.length > 0;
 
-  const automationsShortcut = showAutomationsShortcut ? (
-    <GlassIconButton
-      testID="sessions-automations-button"
-      label="Automations"
-      size={layout.isSplit ? splitIconSize : compactTopBar ? 36 : 40}
-      icon={<CalendarClock size={layout.isSplit ? 15 : compactTopBar ? 17 : 19} color={palette.ink} strokeWidth={1.7} />}
-      onPress={() => router.push("/automations")}
-    />
-  ) : null;
+  // What narrows the list, said in the header and taken off there; choosing it is in the menu.
+  const narrowed = isUnified ? null
+    : activeFilter === "archived" ? "Archived"
+      : activeLiveStatus !== "all" ? LIVE_STATUS_LABELS[activeLiveStatus] : null;
+  const showAll = () => { setFilter("all"); setLiveStatusFilter("all"); };
 
-  const transferShortcut = canTransfer && host && app.sessions.length > 0 ? (
-    <GlassIconButton
-      label="Transfer workspace"
-      size={layout.isSplit ? splitIconSize : compactTopBar ? 36 : 40}
-      icon={<ArrowRightLeft size={layout.isSplit ? 15 : compactTopBar ? 16 : 18} color={palette.ink} strokeWidth={1.7} />}
-      onPress={() => openTransferForSession(app.sessions[0]?.id ?? null)}
-    />
-  ) : null;
-
-  const hasSecondaryShortcuts = Boolean(issuesShortcut || automationsShortcut || transferShortcut);
+  const menuGroups: MenuGroup[] = [
+    {
+      id: "show",
+      title: isUnified ? undefined : "Show",
+      items: isUnified ? [] : [
+        ...LIVE_STATUS_FILTERS.map((item): MenuItem | null => {
+          const count = item.id === "all" ? counts.all : liveCounts[item.id];
+          const selected = activeFilter !== "archived" && activeLiveStatus === item.id;
+          // Nothing to show is not offered, unless it is what the list shows now.
+          if (item.id !== "all" && !count && !selected) return null;
+          return {
+            id: `show-${item.id}`,
+            testID: item.id === "all" ? "filter-all" : `live-status-filter-${item.id}`,
+            label: item.id === "all" ? "All sessions" : item.label,
+            value: count ? String(count) : undefined,
+            selected,
+            onPress: () => { setFilter("all"); setLiveStatusFilter(item.id); },
+          };
+        }),
+        lifecycle.supported && (counts.archived > 0 || activeFilter === "archived") && {
+          id: "show-archived",
+          testID: "filter-archived",
+          label: "Archived",
+          value: counts.archived ? String(counts.archived) : undefined,
+          selected: activeFilter === "archived",
+          onPress: () => { setFilter("archived"); void refreshArchived(); },
+        },
+      ],
+    },
+    {
+      id: "group",
+      title: "Group by",
+      items: isUnified ? [
+        { id: "group-status", testID: "group-by-status", label: "Status", selected: unifiedGroupBy === "status", onPress: () => setUnifiedGroupBy("status") },
+        { id: "group-machine", testID: "group-by-machine", label: "Machine and project", selected: unifiedGroupBy === "machine", onPress: () => setUnifiedGroupBy("machine") },
+      ] : [
+        { id: "group-project", testID: "sessions-group-by-project", label: "Project", selected: groupBy === "project", onPress: () => setGroupBy("project") },
+        { id: "group-status", testID: "sessions-group-by-status", label: "Status", selected: groupBy === "status", onPress: () => setGroupBy("status") },
+      ],
+    },
+    {
+      id: "go",
+      title: "Open",
+      items: [
+        hasIssuesPipeline && { id: "issues", testID: "sessions-issues-button", label: "Issues", icon: (color) => <CircleDot size={19} color={color} strokeWidth={1.8} />, onPress: openIssues },
+        showAutomationsShortcut && { id: "automations", testID: "sessions-automations-button", label: "Automations", icon: (color) => <CalendarClock size={19} color={color} strokeWidth={1.8} />, onPress: () => router.push("/automations") },
+        canTransferNow && { id: "transfer", testID: "sessions-transfer-button", label: "Transfer workspace", icon: (color) => <ArrowRightLeft size={19} color={color} strokeWidth={1.8} />, onPress: () => openTransferForSession(app.sessions[0]?.id ?? null) },
+      ],
+    },
+    {
+      id: "manage",
+      title: "Manage",
+      items: [
+        bulkEnabled && !selection.selecting && { id: "select", testID: "select-sessions", label: "Select sessions", disabled: !selectableRows.length, icon: (color) => <ListChecks size={19} color={color} strokeWidth={1.8} />, onPress: selection.begin },
+        isUnified && menu.machines.paired.length > 0 && { id: "choose", testID: "bulk-choose-machine", label: "Choose a computer to select sessions", icon: (color) => <ListChecks size={19} color={color} strokeWidth={1.8} />, onPress: () => setSwitching(true) },
+        !isUnified && !!host && { id: "machine", label: "Machine options", detail: hostName, icon: (color) => <MachineGlyph icon={current?.icon ?? "laptop"} color={color} size={19} />, onPress: () => { if (host) menu.open(host); } },
+      ],
+    },
+  ];
+  const hasMenu = menuGroups.some((group) => group.items.some(Boolean));
 
   const offlineBannerCount = unifiedModel?.hostBanners.filter(
     (b) => b.stage !== "connecting" && b.stage !== "reconnecting",
@@ -859,7 +894,7 @@ function SessionsScreen() {
   // The Mac (or All machines & Cloud), search and the filters stay at the top as the list scrolls under them, fading away there.
   const header = (
     <View onLayout={({ nativeEvent }) => setHeaderHeight(nativeEvent.layout.height)} style={[styles.sticky, { paddingTop: insets.top }]}>
-      <EdgeFade edge="top" height={headerHeight + 28} />
+      <EdgeFade edge="top" height={headerHeight + 18} />
       {/* Solid behind the status area: the list fades under the header but is never drawn over the clock (#984). */}
       <View testID="top-bar-status" style={[styles.status, { height: insets.top, backgroundColor: palette.page }]} />
       <View style={styles.header}>
@@ -869,7 +904,7 @@ function SessionsScreen() {
             <Pressable
               testID="unified-switcher-trigger"
               accessibilityRole="button"
-              accessibilityLabel="Switch machine, All machines & Cloud"
+              accessibilityLabel="Switch machine, all machines and cloud"
               accessibilityHint="Lists your paired machines and unified view"
               onPress={() => setSwitching(true)}
               style={styles.hostName}
@@ -879,13 +914,13 @@ function SessionsScreen() {
               </View>
               <View style={styles.hostTitles}>
                 <View style={styles.nameLine}>
-                  <Text numberOfLines={1} style={[styles.hostText, { color: palette.ink }]}>All machines &amp; Cloud</Text>
+                  <Text numberOfLines={1} style={[styles.hostText, { color: palette.ink }]}>All machines and cloud</Text>
                   <ChevronDown size={16} color={palette.muted} strokeWidth={2} />
                 </View>
                 <View style={styles.unifiedSubtitle}>
                   <View style={[styles.unifiedDot, { backgroundColor: poolSummary.onlineCount > 0 ? palette.success : palette.muted }]} />
                   <Text numberOfLines={1} style={[styles.unifiedSubtitleText, { color: palette.muted }]}>
-                    <Text style={{ color: poolSummary.onlineCount > 0 ? palette.success : palette.muted }}>
+                    <Text style={{ color: palette.muted }}>
                       {`${poolSummary.onlineCount} online`}
                     </Text>
                     {cloudStats.total > 0 ? ` · ${cloudStats.total} cloud` : ""}
@@ -922,44 +957,21 @@ function SessionsScreen() {
           )}
           <View style={styles.flex} />
           {/* Only once the phone has really failed to reach the Mac: it keeps trying by itself meanwhile. */}
-          {!isUnified && state === "waiting" ? <Button label="Try again" kind="secondary" onPress={app.retryConnection} style={styles.retry} /> : null}
-          {!isUnified && state === "held" ? <Button label="Reconnect" kind="secondary" onPress={() => app.connection.restart("reconnect was chosen", true)} style={styles.retry} /> : null}
-          {!layout.isSplit && !compactTopBar ? issuesShortcut : null}
-          {!layout.isSplit && !compactTopBar ? automationsShortcut : null}
-          {!layout.isSplit && !compactTopBar ? transferShortcut : null}
-          {!layout.isSplit ? <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={compactTopBar ? 36 : 40} icon={searching ? <X size={compactTopBar ? 18 : 20} color={palette.ink} strokeWidth={1.6} /> : <Search size={compactTopBar ? 18 : 20} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} /> : null}
-          {!layout.isSplit ? <GlassIconButton testID="new-session" label="New session" size={compactTopBar ? 36 : 40} icon={<Plus size={compactTopBar ? 18 : 20} color={palette.ink} strokeWidth={1.8} />} onPress={() => router.push("/session/new")} /> : null}
-          {!isUnified && host ? <GlassIconButton label="Machine options" size={layout.isSplit || compactTopBar ? 36 : 40} icon={<MoreHorizontal size={layout.isSplit || compactTopBar ? 18 : 20} color={palette.ink} strokeWidth={1.8} />} onPress={() => menu.open(host)} /> : null}
+          {!isUnified && state === "waiting" ? <Button label="Try again" kind="secondary" size="small" onPress={app.retryConnection} /> : null}
+          {!isUnified && state === "held" ? <Button label="Reconnect" kind="secondary" size="small" onPress={() => app.connection.restart("reconnect was chosen", true)} /> : null}
+          <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={40} icon={searching ? <X size={19} color={palette.ink} strokeWidth={1.8} /> : <Search size={19} color={palette.ink} strokeWidth={1.8} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
+          {hasMenu ? <GlassIconButton testID="sessions-menu" label="View and more" size={40} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => setMenuOpen(true)} /> : null}
+          {layout.isSplit ? <GlassIconButton testID="new-session" label="New session" size={40} prominent icon={<Plus size={19} color={palette.accentInk} strokeWidth={2.1} />} onPress={() => router.push("/session/new")} /> : null}
         </View>
-        {compactTopBar && hasSecondaryShortcuts ? (
-          <View testID="sessions-compact-shortcuts-row" style={styles.splitShortcutsRow}>
-            {issuesShortcut}
-            {automationsShortcut}
-            {transferShortcut}
-          </View>
-        ) : null}
-        {layout.isSplit ? (
-          <View testID="sessions-split-actions-row" style={styles.splitShortcutsRow}>
-            <GlassIconButton label={searching ? "Close search" : "Search sessions"} size={splitIconSize} icon={searching ? <X size={16} color={palette.ink} strokeWidth={1.6} /> : <Search size={16} color={palette.ink} strokeWidth={1.6} />} onPress={() => (searching ? closeSearch() : setSearching(true))} />
-            <GlassIconButton testID="new-session" label="New session" size={splitIconSize} prominent icon={<Plus size={16} color={palette.accentInk} strokeWidth={2.1} />} onPress={() => router.push("/session/new")} />
-            {issuesShortcut}
-            {automationsShortcut}
-            {transferShortcut}
-          </View>
-        ) : null}
-        {bulkEnabled ? <SessionBulkActions selection={selection} count={selectableRows.length} hostName={hostName} />
-          : isUnified && menu.machines.paired.length > 0 ? (
-            <Button testID="bulk-choose-machine" label="Choose a computer to select sessions" size="small"
-              kind="secondary" onPress={() => setSwitching(true)} />
-          ) : null}
+        {bulkEnabled ? <SessionBulkActions selection={selection} count={selectableRows.length} hostName={hostName} /> : null}
         {searching ? (
-          <View style={[styles.search, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+          <View style={[styles.search, { backgroundColor: palette.raised }]}>
             <Search size={16} color={palette.muted} />
             <TextInput
               autoFocus
               value={query}
               onChangeText={setQuery}
-              placeholder={isUnified ? "Search across all machines & Cloud" : "Search titles, branches, projects"}
+              placeholder={isUnified ? "Search across all machines and cloud" : "Search titles, branches, projects"}
               placeholderTextColor={palette.faint}
               accessibilityLabel="Search sessions"
               autoCorrect={false}
@@ -970,140 +982,18 @@ function SessionsScreen() {
             />
           </View>
         ) : null}
-        {/* Single-host live runtime status chips + By project / By status grouping toggle (desktop parity). */}
-        {!isUnified ? (
-          <>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.statusFilters}
-              accessibilityRole="tablist"
-              accessibilityLabel="Live status filter"
-            >
-              {LIVE_STATUS_FILTERS.map((item) => {
-                const statusId: LiveStatusGroup | null = item.id === "all" ? null : item.id;
-                const on = activeFilter !== "archived" && activeLiveStatus === item.id;
-                const count = statusId !== null ? liveCounts[statusId] : counts.all;
-                const tone = statusId !== null ? liveStatusColor(statusId, palette) : palette.ink;
-                return (
-                  <Pressable
-                    key={item.id}
-                    testID={item.id === "all" ? "filter-all" : `live-status-filter-${item.id}`}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: on }}
-                    accessibilityLabel={`${item.label}, ${count}`}
-                    hitSlop={{ top: 5, bottom: 5 }}
-                    onPress={() => {
-                      setFilter("all");
-                      setLiveStatusFilter(item.id);
-                    }}
-                    style={[
-                      styles.statusChip,
-                      on
-                        ? {
-                            backgroundColor:
-                              statusId !== null
-                                ? (paletteTint(tone, "28") ?? palette.selected)
-                                : palette.ink,
-                          }
-                        : { backgroundColor: palette.raised },
-                    ]}
-                  >
-                    {statusId !== null ? (
-                      <LiveStatusGroupIcon
-                        status={statusId}
-                        palette={palette}
-                        size={13}
-                        color={tone}
-                        active={statusId === "running" && count > 0}
-                      />
-                    ) : null}
-                    <Text
-                      style={[
-                        styles.statusChipText,
-                        { color: on ? (statusId !== null ? tone : palette.page) : palette.ink },
-                      ]}
-                    >
-                      {item.label}
-                      <Text style={styles.filterCount}>{` ${count}`}</Text>
-                    </Text>
-                  </Pressable>
-                );
-              })}
-              {lifecycle.supported ? (
-                <Pressable
-                  testID="filter-archived"
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: activeFilter === "archived" }}
-                  accessibilityLabel={`Archived, ${counts.archived}`}
-                  hitSlop={{ top: 5, bottom: 5 }}
-                  onPress={() => {
-                    setFilter("archived");
-                    void refreshArchived();
-                  }}
-                  style={[
-                    styles.statusChip,
-                    activeFilter === "archived"
-                      ? { backgroundColor: palette.ink }
-                      : { backgroundColor: palette.raised },
-                  ]}
-                >
-                  <Archive
-                    size={13}
-                    color={activeFilter === "archived" ? palette.page : palette.muted}
-                    strokeWidth={2}
-                  />
-                  <Text
-                    style={[
-                      styles.statusChipText,
-                      { color: activeFilter === "archived" ? palette.page : palette.ink },
-                    ]}
-                  >
-                    Archived
-                    <Text style={styles.filterCount}>{` ${counts.archived}`}</Text>
-                  </Text>
-                </Pressable>
-              ) : null}
-            </ScrollView>
-            <View
-              testID="sessions-group-toggle"
-              accessibilityRole="tablist"
-              accessibilityLabel="Group sessions"
-              style={[styles.groupToggle, { backgroundColor: palette.raised }]}
-            >
-              {(
-                [
-                  { id: "project", label: "By project", testID: "sessions-group-by-project" },
-                  { id: "status", label: "By status", testID: "sessions-group-by-status" },
-                ] as const
-              ).map((option) => {
-                const selected = groupBy === option.id;
-                return (
-                  <Pressable
-                    key={option.id}
-                    testID={option.testID}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected }}
-                    accessibilityLabel={option.label}
-                    onPress={() => setGroupBy(option.id)}
-                    style={[
-                      styles.groupSegment,
-                      selected ? { backgroundColor: palette.card } : null,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.groupSegmentText,
-                        { color: selected ? palette.ink : palette.muted },
-                      ]}
-                    >
-                      {option.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </>
+        {narrowed ? (
+          <Pressable
+            testID="sessions-narrowed"
+            accessibilityRole="button"
+            accessibilityLabel={`Showing ${narrowed}. Show all sessions`}
+            hitSlop={6}
+            onPress={showAll}
+            style={({ pressed }) => [styles.chip, { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] }]}
+          >
+            <Text style={[styles.chipText, { color: palette.ink }]}>{narrowed}</Text>
+            <X size={14} color={palette.muted} strokeWidth={2.2} />
+          </Pressable>
         ) : null}
       </View>
     </View>
@@ -1139,7 +1029,6 @@ function SessionsScreen() {
         <UnifiedDashboardView
           model={unifiedModel}
           groupBy={unifiedGroupBy}
-          onChangeGroupBy={setUnifiedGroupBy}
           onOpenHostSession={(item) => { void openUnifiedHostSession(item); }}
           onOpenCloudWorkspace={openUnifiedCloudWorkspace}
           onRetryHost={(hostId) => { void app.reconnectHost(hostId); }}
@@ -1153,7 +1042,7 @@ function SessionsScreen() {
           canTransfer={canTransfer}
           query={query}
           contentPaddingTop={headerHeight + 4}
-          contentPaddingBottom={bar + 24}
+          contentPaddingBottom={bar + 84}
           scrollIndicatorTop={headerHeight}
           scrollIndicatorBottom={bar}
           refreshControl={
@@ -1174,8 +1063,8 @@ function SessionsScreen() {
           keyboardDismissMode="on-drag"
           stickySectionHeadersEnabled={false}
           style={{ backgroundColor: palette.page }}
-          // The last row scrolls clear of the floating tab bar.
-          contentContainerStyle={{ paddingTop: headerHeight + 4, paddingBottom: bar + 24 }}
+          // The last row scrolls clear of the floating tab bar and of the button over it.
+          contentContainerStyle={{ paddingTop: headerHeight + 4, paddingBottom: bar + 84 }}
           scrollIndicatorInsets={{ top: headerHeight, bottom: bar }}
           refreshControl={<RefreshControl refreshing={pull.refreshing} onRefresh={pull.onRefresh} tintColor={palette.accent} progressViewOffset={headerHeight} />}
           ListHeaderComponent={listHeader}
@@ -1202,7 +1091,7 @@ function SessionsScreen() {
                     color={tone}
                     active={liveGroup === "running"}
                   />
-                  <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: liveGroup === "idle" ? palette.muted : tone }]}>
+                  <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: palette.ink }]}>
                     {section.title}
                   </Text>
                   <Text style={[styles.sectionCount, { color: palette.faint }]}>{section.totalCount}</Text>
@@ -1223,7 +1112,7 @@ function SessionsScreen() {
                 >
                   <Chevron size={14} color={palette.muted} strokeWidth={2} />
                   <Pin size={12} color={palette.muted} strokeWidth={2} />
-                  <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: palette.muted }]}>{section.title}</Text>
+                  <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: palette.ink }]}>{section.title}</Text>
                   <Text style={[styles.sectionCount, { color: palette.faint }]}>{section.totalCount}</Text>
                 </Pressable>
               );
@@ -1240,7 +1129,7 @@ function SessionsScreen() {
                   style={({ pressed }) => [styles.sectionLine, pressed && styles.sectionPressed]}
                 >
                   <Chevron size={14} color={palette.muted} strokeWidth={2} />
-                  <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: palette.muted }]}>{section.title}</Text>
+                  <Text numberOfLines={1} style={[styles.section, styles.sectionText, { color: palette.ink }]}>{section.title}</Text>
                   <Text style={[styles.sectionCount, { color: palette.faint }]}>{section.totalCount}</Text>
                 </Pressable>
               )
@@ -1261,6 +1150,24 @@ function SessionsScreen() {
                   style={styles.cloudRow}
                 />
               )
+              : !selection.selecting && (section.key === "needs" || liveStatusFromSectionKey(section.key) === "needs_attention") && item.needsYou
+              ? (
+                <WaitingRow
+                  row={item}
+                  active={layout.isSplit && selectedSession?.sessionId === item.session.id}
+                  waiting={asks.askOf(item)}
+                  busy={asks.answering === item.key}
+                  disabled={!connected || asks.answering !== null}
+                  error={asks.errors[item.key]}
+                  first={index === 0}
+                  last={index === section.data.length - 1}
+                  actions={rowActionsFor(item)}
+                  onLongPressSheet={lifecycle.canMutate ? () => setSheetRow(item) : undefined}
+                  onOpen={() => open(item)}
+                  onRespond={(optionId) => asks.respond(item, optionId)}
+                  onAnswer={(answers) => asks.answer(item, answers)}
+                />
+              )
               : (
                 <SessionListRow
                   row={item}
@@ -1279,10 +1186,15 @@ function SessionsScreen() {
                 />
               )
           }
-          ListFooterComponent={waiting}
           ListEmptyComponent={empty}
         />
       )}
+
+      {!layout.isSplit && !selection.selecting && !offersNew ? (
+        <View pointerEvents="box-none" style={[styles.newWrap, { bottom: bar + (undoToast ? 76 : 14) }]}>
+          <GlassIconButton testID="new-session" label="New session" size={56} prominent icon={<Plus size={26} color={palette.accentInk} strokeWidth={2} />} onPress={() => router.push("/session/new")} />
+        </View>
+      ) : null}
 
       {/* Undo Toast for Archive / Restore */}
       {undoToast ? (
@@ -1342,6 +1254,7 @@ function SessionsScreen() {
     <View style={[styles.screen, { backgroundColor: palette.page }]}>
       {menu.element}
       {switcher}
+      <MenuSheet testID="sessions-menu-sheet" visible={menuOpen} title="Sessions" groups={menuGroups} onClose={() => setMenuOpen(false)} />
       {layout.isSplit ? (
         <AdaptiveSplitLayout
           testID="sessions-split-layout"
@@ -1408,7 +1321,7 @@ function SessionsScreen() {
         onClose={() => setDeleteFlow(null)}
       />
 
-      {/* PRO-637 Transfer Workspace Sheet */}
+      {/* PRO-637 Transfer workspace Sheet */}
       <TransferWorkspaceSheet
         visible={transferState.visible}
         api={app.api}
@@ -1437,65 +1350,29 @@ const styles = StyleSheet.create({
   header: { gap: 10, paddingHorizontal: 16, paddingTop: 2, paddingBottom: 8 },
   topBar: { flexDirection: "row", alignItems: "center", gap: 10 },
   topBarWrap: { flexWrap: "wrap" },
-  splitShortcutsRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 },
   hostName: { flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9, minHeight: 44 },
-  hostTitles: { flexShrink: 1, gap: 1 },
-  nameLine: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1 },
+  hostTitles: { flexShrink: 1, minWidth: 0, gap: 1 },
+  nameLine: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1, minWidth: 0 },
   hostText: { flexShrink: 1, fontSize: 17, fontWeight: "600", letterSpacing: -0.4 },
   unifiedIconBox: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   unifiedSubtitle: { flexDirection: "row", alignItems: "center", gap: 5 },
   unifiedDot: { width: 7, height: 7, borderRadius: 3.5 },
-  unifiedSubtitleText: { flexShrink: 1, fontSize: 12.5, fontVariant: ["tabular-nums"] },
-  issuesPill: { minHeight: 36, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 11, paddingVertical: 6, flexDirection: "row", alignItems: "center", gap: 5 },
-  issuesPillCompact: { minHeight: 32, borderRadius: 16, paddingHorizontal: 8, paddingVertical: 5, gap: 4 },
-  issuesPillText: { fontSize: 13, fontWeight: "600" },
-  issuesPillTextCompact: { fontSize: 12 },
-  search: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 40, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12 },
+  unifiedSubtitleText: { flexShrink: 1, fontSize: 13, fontVariant: ["tabular-nums"] },
+  chip: { alignSelf: "flex-start", minHeight: 32, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: 10, paddingLeft: 12, paddingRight: 9 },
+  chipText: { fontSize: 15, fontWeight: "500" },
+  newWrap: { position: "absolute", right: 16, zIndex: 15 },
+  search: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, borderRadius: 12, paddingHorizontal: 12 },
   searchInput: { flex: 1, fontSize: 16, paddingVertical: 8 },
-  filters: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  filter: { minHeight: 34, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 6, justifyContent: "center" },
-  filterInner: { flexDirection: "row", alignItems: "center", gap: 5 },
-  filterText: { fontSize: 14, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  filterCount: { opacity: 0.6 },
-  statusFilters: { flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 1 },
-  statusChip: {
-    minHeight: 32,
-    borderRadius: 10,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  statusChipText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
-  groupToggle: {
-    flexDirection: "row",
-    alignSelf: "flex-start",
-    borderRadius: 10,
-    padding: 2,
-    gap: 2,
-  },
-  groupSegment: {
-    minHeight: 28,
-    borderRadius: 8,
-    paddingHorizontal: 11,
-    paddingVertical: 4,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  groupSegmentText: { fontSize: 12.5, fontWeight: "600" },
-  retry: { minHeight: 34, paddingHorizontal: 14 },
-  // A section's name over its card, as 22.04: small capitals, quiet.
-  section: { fontSize: 12, fontWeight: "600", letterSpacing: 0.8, textTransform: "uppercase", marginTop: 8, marginBottom: 8, marginHorizontal: 20 },
+  // A section's name over its card, in sentence case.
+  section: { fontSize: 15, fontWeight: "600", marginTop: 8, marginBottom: 8, marginHorizontal: 20 },
   sectionLine: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 32, marginTop: 6, marginBottom: 6, marginHorizontal: 20 },
   sectionPressed: { opacity: 0.65 },
   sectionText: { marginTop: 0, marginBottom: 0, marginHorizontal: 0, flexShrink: 1 },
-  sectionCount: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  sectionCount: { fontSize: 13, fontWeight: "400", fontVariant: ["tabular-nums"] },
   // A cloud row sits in the card its section's other rows do.
   cloudRow: { marginHorizontal: 16 },
   sectionGap: { height: 10 },
   sectionGapCollapsed: { height: 2 },
-  footnote: { fontSize: 14, textAlign: "center", marginTop: 8 },
   toast: {
     position: "absolute",
     left: 16,
@@ -1510,7 +1387,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  toastText: { flex: 1, fontSize: 13.5, fontWeight: "500" },
+  toastText: { flex: 1, fontSize: 13, fontWeight: "500" },
   toastAction: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8 },
   toastActionText: { fontSize: 13, fontWeight: "600" },
 });

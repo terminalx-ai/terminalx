@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { Check, CheckCircle2, Copy, ExternalLink, Globe, RefreshCw, ShieldCheck, Smartphone, X } from "@/icons";
+import { CheckCircle2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { CopySwap } from "@/components/ui/CopySwap";
+import { Notice, StateWord } from "@/components/ui/page";
+import { FingerprintBox } from "./machineText";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -290,30 +293,21 @@ export function PairPhoneModal({
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent
         width="max-w-[440px]"
-        showClose={false}
-        className="gap-0 rounded-2xl p-6"
+        className="p-6"
         data-testid="ssh-pair-phone-modal"
       >
-        <header className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2">
-            <Smartphone className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <DialogTitle className="truncate text-base font-semibold text-foreground">
-              Pair phone with {name}
-            </DialogTitle>
-          </div>
-          <DialogClose asChild>
-            <Button variant="ghost" size="icon-xs" aria-label="Close" className="text-muted-foreground hover:text-foreground">
-              <X />
-            </Button>
-          </DialogClose>
-        </header>
-        <DialogDescription className="mt-1.5 text-xs text-muted-foreground">
-          Scan with TerminalX on your phone. Verify the fingerprint below before allowing access.
+        <DialogTitle className="truncate pr-7 text-base font-semibold tracking-tight">
+          {state.phase === "pending" ? "Is this your phone?" : `Pair a phone with ${name}`}
+        </DialogTitle>
+        <DialogDescription className="mt-1 text-sm text-muted-foreground">
+          {state.phase === "pending"
+            ? `Once allowed it can read and drive the sessions on ${name}.`
+            : "Open TerminalX on the phone, tap Add a machine (+), and scan the code."}
         </DialogDescription>
 
-        <div className="mt-4 grid min-w-0 gap-3">
+        <div className="mt-5 flex min-w-0 flex-col gap-3">
           {state.phase === "loading" && (
-            <div className="flex h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-hairline bg-well text-xs text-muted-foreground">
+            <div className="flex h-[248px] flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
               <ProcessingMark tone="current" decorative className="size-5" />
               <span>Starting phone pairing on {name}…</span>
             </div>
@@ -326,99 +320,39 @@ export function PairPhoneModal({
               return (
                 <div
                   data-testid="ssh-phone-loopback-callout"
-                  className="grid gap-3 rounded-xl border border-hairline-strong bg-well px-4 py-4 text-xs"
+                  className="flex flex-col gap-3"
                 >
-                  <div className="flex items-start gap-2.5">
-                    <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-md bg-background text-muted-foreground">
-                      <Globe className="size-4" aria-hidden />
-                    </span>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="font-medium text-foreground">Enable Relay to pair your phone</div>
-                      <p className="text-muted-foreground">
-                        This machine is locked to loopback-only SSH mode. Enable Relay &amp; Anywhere Access so your phone can connect securely from anywhere.
-                      </p>
-                    </div>
+                  <div>
+                    <p className="text-sm font-medium text-foreground">Phones cannot reach {name} yet</p>
+                    <p className="mt-0.5 text-sm text-muted-foreground">It answers only over SSH. Sign it in to your TerminalX account, and your phone reaches it from anywhere through the encrypted relay.</p>
                   </div>
 
                   {loginState.phase === "waiting" ? (
-                    <div
-                      role="status"
-                      data-testid="ssh-phone-relay-login-code"
-                      className="grid gap-2 rounded-lg border border-hairline bg-background px-3 py-2.5 text-xs"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-muted-foreground">
-                          Approve sign-in in your browser using this code:
-                        </span>
-                        {(loginState.result.verificationUriComplete ?? loginState.result.verificationUri) && (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            onClick={() => {
-                              const uri = loginState.result.verificationUriComplete ?? loginState.result.verificationUri;
-                              if (uri) void openExternalWebUrl(uri).catch(() => undefined);
-                            }}
-                            className="h-6 shrink-0 gap-1 px-2 text-xs"
-                          >
-                            <ExternalLink className="size-3" /> Open browser
-                          </Button>
-                        )}
-                      </div>
-                      {loginState.result.userCode && (
-                        <div className="flex items-center gap-2">
-                          <code
-                            data-testid="ssh-phone-relay-user-code"
-                            className="rounded-md border border-hairline bg-well px-2.5 py-1 font-mono text-sm font-semibold tracking-wider text-foreground"
-                          >
-                            {loginState.result.userCode}
-                          </code>
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => void relay?.onCopyUserCode(loginState.result.userCode!)}
-                            aria-label={copiedCode ? "Code copied" : "Copy verification code"}
-                            className="h-6 gap-1 px-2 text-xs"
-                          >
-                            {copiedCode ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
-                            {copiedCode ? "Copied" : "Copy"}
-                          </Button>
-                          <span className="ml-auto inline-flex items-center gap-1.5 text-muted-foreground">
-                            <ProcessingMark tone="current" decorative className="size-3" /> Waiting…
-                          </span>
-                        </div>
-                      )}
-                    </div>
+                    <RemoteLoginCode testId="ssh-phone-relay-login-code" codeTestId="ssh-phone-relay-user-code" result={loginState.result} copied={copiedCode} onCopy={(code) => void relay?.onCopyUserCode(code)} />
                   ) : (
                     <Button
-                      type="button"
-                      size="sm"
                       variant="accent"
-                      disabled={loginState.phase === "starting"}
+                      busy={loginState.phase === "starting"}
                       onClick={() => void relay?.onEnable()}
                       data-testid="ssh-phone-enable-relay-button"
-                      className="w-full"
+                      className="self-start"
                     >
-                      {loginState.phase === "starting" ? <ProcessingMark size="icon" tone="current" decorative /> : <Globe />}
-                      Enable Relay &amp; Anywhere Access
+                      Sign in {name}
                     </Button>
                   )}
 
                   {loginState.phase === "error" && (
-                    <p role="alert" className="text-xs text-destructive">
-                      {loginState.message}
-                    </p>
+                    <Notice tone="failed">{loginState.message}</Notice>
                   )}
 
-                  {state.phase === "offer" && <div className="flex justify-center pt-0.5">
+                  {state.phase === "offer" && <div>
                     <button
                       type="button"
                       onClick={() => setShowLoopbackAnyway(true)}
                       data-testid="ssh-phone-show-loopback-toggle"
                       className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                     >
-                      Show loopback QR anyway
+                      Show a code that works only on that machine
                     </button>
                   </div>}
                 </div>
@@ -428,7 +362,7 @@ export function PairPhoneModal({
               <div className="grid w-full min-w-0 justify-items-center gap-3">
                 <div
                   data-testid="ssh-phone-qr-box"
-                  className="flex size-[216px] items-center justify-center overflow-hidden rounded-xl bg-white p-1.5"
+                  className="flex size-[248px] items-center justify-center overflow-hidden rounded-2xl bg-white p-1 hairline"
                 >
                   {qrDataUrl ? (
                     <img
@@ -440,32 +374,19 @@ export function PairPhoneModal({
                     <ProcessingMark decorative className="size-5 text-black/50" />
                   )}
                 </div>
-                <div className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
-                  <code className="min-w-0 flex-1 truncate" title={state.session.link}>
-                    {state.session.link}
-                  </code>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => void copyPairingLink(state.session.link)}
-                    aria-label={copiedLink ? "Pairing link copied" : "Copy pairing link"}
-                    className="h-6 shrink-0 gap-1 px-2 text-xs"
-                  >
-                    {copiedLink ? <Check className="size-3 text-add" /> : <Copy className="size-3" />}
-                    {copiedLink ? "Copied" : "Copy"}
+                <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <StateWord tone="working" live>Waiting for a phone to scan it</StateWord>
+                  <Button size="xs" variant="ghost" title={state.session.link} onClick={() => void copyPairingLink(state.session.link)} aria-label={copiedLink ? "Pairing link copied" : "Copy pairing link"}>
+                    <CopySwap copied={copiedLink} /> {copiedLink ? "Copied" : "Copy link"}
                   </Button>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  Waiting for your phone to scan this QR code…
-                </p>
                 {loopbackOnly && (
                   <button
                     type="button"
                     onClick={() => setShowLoopbackAnyway(false)}
                     className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                   >
-                    Back to Relay setup
+                    Back to signing it in
                   </button>
                 )}
               </div>
@@ -475,47 +396,31 @@ export function PairPhoneModal({
           {state.phase === "pending" && (
             <div
               data-testid="ssh-phone-pair-pending"
-              className="grid gap-3 rounded-xl border border-hairline-strong bg-raised/70 p-4 text-xs"
+              className="flex flex-col gap-4"
             >
-              <div className="flex items-start gap-2.5">
-                <ShieldCheck className="mt-0.5 size-4 shrink-0 text-info" aria-hidden />
-                <div className="min-w-0 flex-1">
-                  <div className="font-semibold text-foreground">{state.phone.deviceName ?? "TerminalX Mobile"} wants to pair</div>
-                  <p className="mt-0.5 text-muted-foreground">
-                    Confirm this fingerprint matches the one shown on your phone:
-                  </p>
-                </div>
-              </div>
-              <div
-                data-testid="ssh-phone-pair-fingerprint"
-                className="rounded-lg border border-hairline bg-well px-3 py-2 text-center font-mono text-sm font-semibold tracking-wider text-foreground"
-              >
-                {state.phone.fingerprint}
+              <div data-testid="ssh-phone-pair-fingerprint">
+                <FingerprintBox fingerprint={state.phone.fingerprint} caption={`Does ${state.phone.deviceName ?? "the phone"} show these same characters?`} />
               </div>
               {road.asksItself ? (
-                <p role="status" className="flex items-center gap-1.5 text-muted-foreground" data-testid="machine-phone-asked">
+                <p role="status" className="flex items-center gap-1.5 text-sm text-muted-foreground" data-testid="machine-phone-asked">
                   <ProcessingMark tone="current" decorative className="size-3" /> Answer the question TerminalX asks about it.
                 </p>
               ) : (
               <div className="flex items-center justify-end gap-2">
                 <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
+                  variant="secondary"
                   disabled={state.approving}
                   onClick={() => void decide(false)}
                 >
                   Decline
                 </Button>
                 <Button
-                  type="button"
-                  size="sm"
                   variant="accent"
-                  disabled={state.approving}
+                  busy={state.approving}
                   onClick={() => void decide(true)}
                   data-testid="ssh-phone-pair-allow"
                 >
-                  {state.approving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Allow
+                  Allow
                 </Button>
               </div>
               )}
@@ -526,34 +431,52 @@ export function PairPhoneModal({
             <div
               role="status"
               data-testid="ssh-phone-pair-approved"
-              className="grid justify-items-center gap-2.5 rounded-xl border border-hairline bg-well px-4 py-6 text-center text-xs"
+              className="flex flex-col items-center gap-1 py-4 text-center"
             >
-              <CheckCircle2 className="size-7 text-add" aria-hidden />
-              <div className="text-sm font-semibold text-foreground">Phone paired</div>
-              <p className="text-muted-foreground">
+              <CheckCircle2 className="mb-2 size-7 text-success" aria-hidden />
+              <div className="text-base font-medium text-foreground">Phone paired</div>
+              <p className="text-sm text-muted-foreground">
                 {state.message || `Your phone can now operate ${name}${relay ? " over end-to-end encrypted Relay" : ""}.`}
               </p>
-              <Button type="button" size="sm" variant="outline" onClick={onClose} className="mt-1">
+              <Button variant="accent" onClick={onClose} className="mt-4">
                 Done
               </Button>
             </div>
           )}
 
           {state.phase === "error" && (
-            <div role="alert" className="grid gap-3 rounded-xl border border-pill-error-border bg-pill-error-bg p-3.5 text-xs text-destructive">
-              <p className="break-words">{state.message}</p>
+            <>
+              <Notice tone="failed"><span className="break-words">{state.message}</span></Notice>
               <div className="flex justify-end gap-2">
-                <Button type="button" size="xs" variant="outline" onClick={onClose}>
-                  Close
-                </Button>
-                <Button type="button" size="xs" variant="outline" onClick={() => void startSession()}>
-                  <RefreshCw className="size-3" /> Try again
-                </Button>
+                <Button variant="ghost" onClick={onClose}>Cancel</Button>
+                <Button variant="accent" onClick={() => void startSession()}>Try again</Button>
               </div>
-            </div>
+            </>
           )}
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The code to type in the browser to sign a server in, shown on its page and in the phone dialog. */
+export function RemoteLoginCode({ testId, codeTestId, result, copied, onCopy }: { testId: string; codeTestId: string; result: Extract<RemoteLoginUiState, { phase: "waiting" }>["result"]; copied: boolean; onCopy: (code: string) => void }) {
+  const uri = result.verificationUriComplete ?? result.verificationUri;
+  return (
+    <div role="status" data-testid={testId} className="flex flex-col gap-2 rounded-2xl bg-(--control) px-4 py-4">
+      <p className="text-sm text-muted-foreground">Approve the sign-in in your browser. It shows this code:</p>
+      {result.userCode && (
+        <div className="flex items-center gap-2">
+          <code data-testid={codeTestId} className="font-mono text-xl tracking-wider text-foreground">{result.userCode}</code>
+          <Button size="xs" variant="ghost" onClick={() => onCopy(result.userCode!)} aria-label={copied ? "Code copied" : "Copy verification code"}>
+            <CopySwap copied={copied} /> {copied ? "Copied" : "Copy"}
+          </Button>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <StateWord tone="working" live>Waiting for approval</StateWord>
+        {uri && <Button size="xs" variant="ghost" onClick={() => void openExternalWebUrl(uri).catch(() => undefined)}>Open browser</Button>}
+      </div>
+    </div>
   );
 }

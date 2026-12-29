@@ -281,10 +281,10 @@ export function CloudSyncConflictView({
                   )}
                   data-testid={`conflict-file-${conflict.path}`}
                 >
-                  <span className="w-full truncate font-mono text-2xs text-foreground">{conflict.path}</span>
-                  <span className="text-2xs text-muted-foreground">{conflictKindLabel(conflict.kind)}</span>
+                  <span className="w-full truncate font-mono text-xs text-foreground">{conflict.path}</span>
+                  <span className="text-xs text-muted-foreground">{conflictKindLabel(conflict.kind)}</span>
                   {chosen && (
-                    <span className="rounded bg-well px-1.5 py-0.5 text-2xs text-foreground hairline">
+                    <span className="rounded bg-well px-1.5 py-0.5 text-xs text-foreground hairline">
                       {choiceLabel(conflict.kind, chosen)}
                     </span>
                   )}
@@ -299,7 +299,7 @@ export function CloudSyncConflictView({
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline pb-2">
                   <div className="min-w-0">
                     <div className="truncate font-mono text-xs text-foreground">{active.path}</div>
-                    <div className="text-2xs text-muted-foreground">{conflictKindLabel(active.kind)}</div>
+                    <div className="text-xs text-muted-foreground">{conflictKindLabel(active.kind)}</div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={`Resolution for ${active.path}`}>
                     {resolutionOptions(active.kind).map((option) => (
@@ -319,7 +319,7 @@ export function CloudSyncConflictView({
                 </div>
 
                 {activeChoices[active.path] === "keep-both" && !isDeletionConflict(active.kind) && (
-                  <p className="text-2xs text-muted-foreground" data-testid="conflict-keep-both-note">
+                  <p className="text-xs text-muted-foreground" data-testid="conflict-keep-both-note">
                     Keeps your local file at <span className="font-mono">{active.path}</span> and saves the cloud copy beside it as{" "}
                     <span className="font-mono">{active.path}.cloud</span>.
                   </p>
@@ -327,7 +327,7 @@ export function CloudSyncConflictView({
 
                 <div className="flex min-h-0 flex-1 flex-col overflow-auto rounded-md border border-hairline bg-well/30" data-testid="conflict-diff-pane">
                   {loading && !activePreview ? (
-                    <div className="flex h-32 items-center justify-center gap-2 text-xs text-muted-foreground">
+                    <div className="tx-late flex h-32 items-center justify-center gap-2 text-xs text-muted-foreground">
                       <ProcessingMark tone="current" decorative className="size-3.5" /> Loading diff…
                     </div>
                   ) : activePreview?.local.binary || activePreview?.cloud.binary ? (
@@ -337,16 +337,16 @@ export function CloudSyncConflictView({
                   ) : active.kind === "deleted-in-cloud-edited-here" ? (
                     <div className="space-y-2 p-3">
                       <p className="text-xs text-warning">Deleted in the cloud, edited here. Local content:</p>
-                      <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">{activePreview?.local.text ?? ""}</pre>
+                      <pre className="whitespace-pre-wrap break-all font-mono text-xs text-foreground">{activePreview?.local.text ?? ""}</pre>
                     </div>
                   ) : active.kind === "edited-in-cloud-deleted-here" ? (
                     <div className="space-y-2 p-3">
                       <p className="text-xs text-warning">Edited in the cloud, deleted here. Cloud content:</p>
-                      <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">{activePreview?.cloud.text ?? ""}</pre>
+                      <pre className="whitespace-pre-wrap break-all font-mono text-xs text-foreground">{activePreview?.cloud.text ?? ""}</pre>
                     </div>
                   ) : (
                     <div className="flex min-h-0 flex-1 flex-col">
-                      <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-1 font-sans text-2xs text-muted-foreground">
+                      <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-1 font-sans text-xs text-muted-foreground">
                         <div className="flex items-center gap-3">
                           <span>- Cloud version</span>
                           <span>+ Local version</span>

@@ -395,6 +395,19 @@ describe("chat scroll follow", () => {
     expect(latestShown()).toBe(false);
   });
 
+  it("offers no way down when a jump leaves the end of the chat on screen", () => {
+    // One short turn: the whole chat fits, so nothing the reader does can scroll back to its end.
+    const { output } = setup(1);
+    expect(maxTop()).toBe(0);
+    act(() => { scroller.dispatchEvent(new Event(READER_SCROLL_EVENT)); });
+    frame();
+    expect(latestShown()).toBe(false);
+    // Once the answer outgrows the view there is something below, and the view still stays where the reader went.
+    output(900);
+    expect(top).toBe(0);
+    expect(latestShown()).toBe(true);
+  });
+
   it("jump to latest restores following", () => {
     const { output } = setup(4);
     wheel(-500);
@@ -1222,7 +1235,7 @@ describe("an empty chat", () => {
       act(() => { vi.advanceTimersByTime(8_100); });
       const slowStatus = screen.getByTestId("chat-load-slow");
       expect(slowStatus.textContent).toContain("Still loading the conversation…");
-      expect(slowStatus.textContent).toContain("Reconnecting to the cloud workspace and loading history…");
+      expect(slowStatus.textContent).toContain("Reconnecting to the cloud VM and loading history…");
       fireEvent.click(within(slowStatus).getByRole("button", { name: "Retry" }));
       expect(onRetryLoad).toHaveBeenCalledTimes(1);
 

@@ -77,7 +77,7 @@ function tone(id: string): string {
 }
 
 function Mark({ provider }: { provider: { id: string; name: string } }) {
-  return <span aria-hidden className={cn("grid size-6 shrink-0 place-items-center rounded-md border border-hairline bg-muted text-2xs font-semibold", tone(provider.id))}>
+  return <span aria-hidden className={cn("grid size-6 shrink-0 place-items-center rounded-md border border-hairline bg-muted text-xs font-semibold", tone(provider.id))}>
     {provider.name.slice(0, 1)}
   </span>;
 }
@@ -133,7 +133,7 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
       <span role="status" className="min-w-0">
         {checking && !readiness ? "Checking…" : installed ? <>Installed{version ? ` · ${version}` : ""}</> : "Not installed"}
       </span>
-      {update && <span data-testid="opencode-update" className="inline-flex h-[18px] items-center gap-1 whitespace-nowrap rounded bg-info/12 px-1.5 text-2xs font-medium text-info">
+      {update && <span data-testid="opencode-update" className="inline-flex h-[18px] items-center gap-1 whitespace-nowrap rounded bg-info/12 px-1.5 text-xs font-medium text-info">
         Update available · {update}
       </span>}
       <span className="ml-auto flex shrink-0 gap-1">
@@ -305,12 +305,12 @@ function ConfigureProviders({ overview, take, initial, onClose }: {
               ? connected.map((provider) => {
                 const count = countLabel(provider);
                 return <ProviderItem key={provider.id} provider={provider} selected={selected === provider.id} onSelect={() => setSelected(provider.id)}
-                  trailing={<><CircleCheck aria-label="Connected" className="size-3.5 text-add" /><span className={cn("whitespace-nowrap text-2xs", count.warn ? "text-warning" : "text-faint")}>{count.text}</span></>} />;
+                  trailing={<><CircleCheck aria-label="Connected" className="size-3.5 text-add" /><span className={cn("whitespace-nowrap text-xs", count.warn ? "text-warning" : "text-faint")}>{count.text}</span></>} />;
               })
               : <div className="px-2.5 py-1 text-xs text-faint">None yet</div>}
             <ListHead>{searching ? "Matching providers" : all ? `All providers · ${others.length}` : "Add a provider"}</ListHead>
             {addable.map((provider) => <ProviderItem key={provider.id} provider={provider} selected={selected === provider.id} onSelect={() => setSelected(provider.id)}
-              trailing={provider.local ? <span className="text-2xs text-faint">local</span> : null} />)}
+              trailing={provider.local ? <span className="text-xs text-faint">local</span> : null} />)}
             {searching && addable.length === 0 && <div className="px-2.5 py-1 text-xs text-faint">No provider matches “{search}”.</div>}
             {!searching && !all && <button type="button" onClick={() => setAll(true)} className="flex h-9 items-center gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground">
               View all providers ({overview.catalog.length})<ChevronRight aria-hidden className="size-3.5" />
@@ -345,7 +345,7 @@ function ConfigureProviders({ overview, take, initial, onClose }: {
 }
 
 function ListHead({ children }: { children: ReactNode }) {
-  return <div className="px-2.5 pb-1 pt-3 text-2xs font-medium uppercase tracking-[.08em] text-faint">{children}</div>;
+  return <div className="px-2.5 pb-1 pt-3 text-xs font-medium text-faint">{children}</div>;
 }
 
 function ProviderItem({ provider, selected, onSelect, trailing }: { provider: { id: string; name: string }; selected: boolean; onSelect: () => void; trailing?: ReactNode }) {
@@ -489,7 +489,7 @@ function CustomProviderForm({ take, onCancel, onConnected }: {
       <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
       <Button size="sm" disabled={!ready || busy} onClick={() => void submit()}>
         {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save custom provider
-        <kbd aria-hidden className="ml-1 text-2xs opacity-70">{bindingText("mod+enter")}</kbd>
+        <kbd aria-hidden className="ml-1 text-xs opacity-70">{bindingText("mod+enter")}</kbd>
       </Button>
     </div>
   </div>;
@@ -545,7 +545,7 @@ function ConnectForm({ provider, take, onCancel, onConnected, replacing }: {
     {!replacing && <div className="flex items-center gap-2.5">
       <Mark provider={provider} />
       <div className="text-sm font-semibold">{provider.name}</div>
-      <span className="inline-flex h-[18px] items-center rounded bg-veil-strong px-1.5 text-2xs font-medium text-muted-foreground">Not connected</span>
+      <span className="inline-flex h-[18px] items-center rounded bg-veil-strong px-1.5 text-xs font-medium text-muted-foreground">Not connected</span>
       {keyPage && <button type="button" onClick={() => void openExternalWebUrl(keyPage)} className="ml-auto text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">Get a key</button>}
     </div>}
     {!replacing && <p className="mt-1 text-xs text-muted-foreground">{blurb(provider)}</p>}
@@ -572,7 +572,7 @@ function ConnectForm({ provider, take, onCancel, onConnected, replacing }: {
       <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
       <Button size="sm" disabled={!ready || busy} onClick={() => void connect()}>
         {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} {replacing ? "Save key" : `Connect ${provider.name}`}
-        <kbd aria-hidden className="ml-1 text-2xs opacity-70">{bindingText("mod+enter")}</kbd>
+        <kbd aria-hidden className="ml-1 text-xs opacity-70">{bindingText("mod+enter")}</kbd>
       </Button>
     </div>
   </div>;
@@ -605,7 +605,7 @@ function ConnectedDetail({ provider, entry, authPath, take, onGone, note, onNote
     <div className="flex items-center gap-2.5">
       <Mark provider={provider} />
       <div className="text-sm font-semibold">{provider.name}</div>
-      <span className="inline-flex h-[18px] items-center gap-1 whitespace-nowrap rounded bg-add/12 px-1.5 text-2xs font-medium text-add"><Check className="size-3" />Connected</span>
+      <span className="inline-flex h-[18px] items-center gap-1 whitespace-nowrap rounded bg-add/12 px-1.5 text-xs font-medium text-add"><Check className="size-3" />Connected</span>
     </div>
     <p className="mt-1 text-xs text-muted-foreground">{blurb(provider)}</p>
     <div className="mt-4 flex items-center gap-3 rounded-lg border border-hairline px-3.5 py-2.5 text-xs">

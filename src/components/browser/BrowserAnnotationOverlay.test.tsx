@@ -60,7 +60,7 @@ describe("BrowserAnnotationOverlay (PRO-250)", () => {
     );
     render(<Harness onSend={onSend} resolveSelector={resolveSelector} />);
 
-    expect(screen.getByTestId("annotation-send-button")).toHaveProperty("disabled", true);
+    expect(screen.queryByTestId("annotation-send-button")).toBeNull();
     const stage = mockStageRect();
 
     // 1. Draw a Box annotation on the left half.
@@ -112,10 +112,10 @@ describe("BrowserAnnotationOverlay (PRO-250)", () => {
     expect(screen.getByTestId("annotation-note-item-1").textContent).toContain("Tighten header height");
     expect(screen.queryByTestId("annotation-note-item-2")).toBeNull();
 
-    // 7. Clear all empties the list and disables Send.
+    // 7. Clear all empties the list, with nothing left to send.
     fireEvent.click(screen.getByTestId("annotation-clear-all"));
     expect(screen.queryByTestId("annotation-note-item-1")).toBeNull();
-    expect(screen.getByTestId("annotation-send-button")).toHaveProperty("disabled", true);
+    expect(screen.queryByTestId("annotation-send-button")).toBeNull();
   });
 
   it("closes the open note editor on first Escape and exits without sending on second Escape", () => {

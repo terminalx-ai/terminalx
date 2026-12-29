@@ -44,7 +44,7 @@ export const MODEL_EFFORT_LABELS: Record<string, string> = {
   low: "Low",
   medium: "Medium",
   high: "High",
-  xhigh: "Extra High",
+  xhigh: "Extra high",
   max: "Max",
 };
 
@@ -409,7 +409,7 @@ export function ModelSelectionDialog({
             {/* (a) Provider / Agent selector */}
             <section aria-label="Provider">
               <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-2xs font-medium uppercase tracking-wider text-faint">
+                <span className="text-2xs font-medium text-faint">
                   Provider
                 </span>
                 <button
@@ -480,7 +480,7 @@ export function ModelSelectionDialog({
             {/* (b) Searchable Model list */}
             <section aria-label="Model" className="flex min-h-0 flex-1 flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-2xs font-medium uppercase tracking-wider text-faint">
+                <span className="text-2xs font-medium text-faint">
                   Model
                 </span>
                 {draftAgent && (
@@ -601,8 +601,8 @@ export function ModelSelectionDialog({
             {/* (c) Reasoning Effort segmented pill selector */}
             <section aria-label="Reasoning effort">
               <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-2xs font-medium uppercase tracking-wider text-faint">
-                  Reasoning Effort
+                <span className="text-2xs font-medium text-faint">
+                  Reasoning effort
                 </span>
                 {selectedCatalogModel && selectedCatalogModel.efforts.length === 0 && (
                   <span className="text-2xs text-muted-foreground">

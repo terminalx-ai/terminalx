@@ -45,6 +45,7 @@ import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { EFFORT_LABEL, prettyModelId, useModels } from "@/lib/models";
 import { useReviewModel } from "@/lib/onDemandReview";
 import { joinKeycaps } from "@/lib/shortcuts";
+import { SettingsCardGroup } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
 function saveFavourite(choice: FavouriteModel, index?: number) {
@@ -103,7 +104,7 @@ function FavouriteEditorRow({
       )}
     >
       <Gripper aria-hidden className="size-3.5 shrink-0 cursor-grab text-faint" />
-      <span className="inline-flex min-w-12 shrink-0 items-center justify-center rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+      <span className="inline-flex min-w-12 shrink-0 items-center justify-center rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
         {shortcutText || `#${index + 1}`}
       </span>
       <div className="min-w-0 flex-1">
@@ -112,19 +113,19 @@ function FavouriteEditorRow({
           <span className="truncate text-xs font-medium text-foreground">{modelLabel}</span>
           {effortLabel && <span className="text-xs text-muted-foreground">{effortLabel}</span>}
           {entry.provider === "claude" && entry.fast && (
-            <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning">
+            <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-xs font-medium text-warning">
               <Zap aria-hidden className="size-2.5" />
               Fast
             </span>
           )}
           {index === 0 && (
-            <span className="rounded bg-accent/15 px-1.5 py-0.5 text-2xs font-medium uppercase tracking-wide text-accent" data-testid="slot-default-badge">
+            <span className="rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent" data-testid="slot-default-badge">
               DEFAULT
             </span>
           )}
         </div>
         {index === 0 && (
-          <div className="text-2xs text-faint">First favourite starts new sessions</div>
+          <div className="text-xs text-muted-foreground">First favourite starts new sessions</div>
         )}
       </div>
 
@@ -164,7 +165,7 @@ function FavouriteEditorRow({
 }
 
 /**
- * Settings › Default models (PRO-219 + PRO-154 + P7):
+ * Settings → Default models (PRO-219 + PRO-154 + P7):
  * manages the unified Favourites list (first 5 carry shortcuts, index 0 starts new sessions),
  * organization sharing / link export, Claude's default output style, and Codex's default personality.
  */
@@ -267,14 +268,14 @@ export function DefaultModelsSettings() {
   return (
     <div className="flex flex-col gap-6">
       <RegisteredSetting setting="defaultModels.slots">
-        <section aria-label="Default & Favourite Models">
-          <h3 className="mb-2 text-xs font-medium text-foreground">Default &amp; Favourite Models</h3>
+        <section aria-label="Favourites">
+          <h3 className="mb-2 text-xs font-medium text-foreground">Favourites</h3>
           <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
             <div className="flex items-start justify-between gap-3 px-4 py-3.5">
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium text-foreground">Favourites</div>
+                <div className="text-sm font-medium text-foreground">Models one key away</div>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Pin your favourite agent, model, effort and Fast combinations. The first five get keyboard shortcuts; drag to reorder.
+                  The first one starts new sessions. The first five have a key each; drag to reorder.
                 </p>
               </div>
               {favourites.length < FAVOURITES_MAX && (
@@ -294,7 +295,7 @@ export function DefaultModelsSettings() {
             </div>
             {favourites.length === 0 ? (
               <div className="px-4 py-4 text-xs text-muted-foreground" data-testid="favourites-empty">
-                Star a model to pin it here
+                None yet. Add one, or press the star beside a model wherever you pick one.
               </div>
             ) : (
               favourites.map((entry, index) => (
@@ -341,24 +342,21 @@ export function DefaultModelsSettings() {
                   Share with {org.name}
                 </label>
               ) : (
-                <span className="text-xs text-muted-foreground">Share pinned favourites with a link</span>
+                <span className="text-xs text-muted-foreground">A link that gives someone else the same list</span>
               )}
-              <Button className="ml-auto rounded-full" size="xs" variant="outline" disabled={!hasShareableSlots} onClick={() => void copyLink()}><Copy />Copy link</Button>
+              <Button className="ml-auto" size="xs" variant="outline" disabled={!hasShareableSlots} onClick={() => void copyLink()}><Copy />Copy link</Button>
             </div>
           </div>
         </section>
       </RegisteredSetting>
 
-      <section aria-label="Review Model">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Review Model</h3>
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
-          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
-            <RegisteredSetting
+      <SettingsCardGroup title="Reviews and answers">
+                      <RegisteredSetting
               setting="defaultModels.reviewModel"
               control={
                 <AsyncDropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="outline" size="sm" className="min-w-[12rem] justify-between gap-2 rounded-full border-hairline-strong bg-well hover:bg-surface-hover" data-testid="review-model-trigger">
+                    <Button variant="outline" size="sm" className="min-w-[12rem] justify-between gap-2 " data-testid="review-model-trigger">
                       <span className="flex min-w-0 items-center gap-1.5 truncate">
                         {reviewModel && <AgentMark id={reviewModel.agent} decorative brand className="size-3.5 shrink-0" />}
                         <span className="truncate">{activeReviewLabel}</span>
@@ -373,26 +371,18 @@ export function DefaultModelsSettings() {
                 </AsyncDropdownMenu>
               }
             />
-          </div>
-        </div>
-      </section>
-
-      <section aria-label="Agent Defaults">
-        <h3 className="mb-2 text-xs font-medium text-foreground">Agent Defaults</h3>
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
-          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
-            <RegisteredSetting
+                      <RegisteredSetting
               setting="defaultModels.claudeOutputStyle"
               control={
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="outline" size="sm" className="min-w-[10rem] justify-between gap-2 rounded-full border-hairline-strong bg-well hover:bg-surface-hover" data-testid="claude-output-style-trigger">
+                    <Button variant="outline" size="sm" className="min-w-[10rem] justify-between gap-2 " data-testid="claude-output-style-trigger">
                       <span>{activeClaudeStyle.label}</span>
                       <ChevronDown className="size-3.5 text-faint" />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="min-w-[16rem]">
-                    <DropdownMenuLabel>Claude output style</DropdownMenuLabel>
+                    <DropdownMenuLabel>How Claude answers</DropdownMenuLabel>
                     {CLAUDE_OUTPUT_STYLE_OPTIONS.map((opt) => (
                       <DropdownMenuItem
                         key={opt.id}
@@ -405,7 +395,7 @@ export function DefaultModelsSettings() {
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block text-xs text-foreground">{opt.label}</span>
-                          <span className="block text-2xs text-faint">{opt.hint}</span>
+                          <span className="block text-xs text-muted-foreground">{opt.hint}</span>
                         </span>
                       </DropdownMenuItem>
                     ))}
@@ -413,21 +403,19 @@ export function DefaultModelsSettings() {
                 </DropdownMenu>
               }
             />
-          </div>
 
-          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
-            <RegisteredSetting
+                      <RegisteredSetting
               setting="defaultModels.codexPersonality"
               control={
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="outline" size="sm" className="min-w-[10rem] justify-between gap-2 rounded-full border-hairline-strong bg-well hover:bg-surface-hover" data-testid="codex-personality-trigger">
+                    <Button variant="outline" size="sm" className="min-w-[10rem] justify-between gap-2 " data-testid="codex-personality-trigger">
                       <span>{activeCodexPersonality.label}</span>
                       <ChevronDown className="size-3.5 text-faint" />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="min-w-[16rem]">
-                    <DropdownMenuLabel>Codex personality</DropdownMenuLabel>
+                    <DropdownMenuLabel>How Codex answers</DropdownMenuLabel>
                     {CODEX_PERSONALITY_OPTIONS.map((opt) => (
                       <DropdownMenuItem
                         key={opt.id}
@@ -440,7 +428,7 @@ export function DefaultModelsSettings() {
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block text-xs text-foreground">{opt.label}</span>
-                          <span className="block text-2xs text-faint">{opt.hint}</span>
+                          <span className="block text-xs text-muted-foreground">{opt.hint}</span>
                         </span>
                       </DropdownMenuItem>
                     ))}
@@ -448,9 +436,7 @@ export function DefaultModelsSettings() {
                 </DropdownMenu>
               }
             />
-          </div>
-        </div>
-      </section>
+      </SettingsCardGroup>
     </div>
   );
 }

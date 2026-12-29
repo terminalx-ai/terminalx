@@ -8,7 +8,7 @@ import { forgetIssueViewers } from "@/lib/issueViewer";
 import { secretStoreThe } from "@/lib/platform";
 
 /**
- * Settings → Integrations → Jira, while Settings → Experimental → Jira is on:
+ * Settings → Connections, while Settings → Experimental → Jira is on:
  * the site, e-mail and API token Jira issues are read with. The token is
  * kept in the system's secret store and never shown again.
  */
@@ -57,11 +57,11 @@ export function JiraAccountRow({ revision }: { revision?: number }) {
           <div className="flex items-center gap-2 text-xs font-medium">
             <span>Jira</span>
             {jira.connected ? (
-              <span className="inline-flex items-center gap-1 text-2xs font-normal text-add">
+              <span className="inline-flex items-center gap-1 text-xs font-normal text-add">
                 <Check className="size-3" /> {jira.email}
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-2xs font-normal text-faint">
+              <span className="inline-flex items-center gap-1 text-xs font-normal text-faint">
                 <CircleAlert className="size-3" /> {notConnectedLabel}
               </span>
             )}

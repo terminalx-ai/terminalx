@@ -17,7 +17,7 @@ vi.mock("react-native", () => vi.importActual("react-native-web"));
 vi.mock("expo-clipboard", () => clipboardMock);
 vi.mock("expo-haptics", () => hapticsMock);
 vi.mock("./theme", () => ({ useTheme: () => ({ palette: {
-  ink: "#222222", muted: "#777777", accent: "#a96f27", raised: "#eeeeee", border: "#cccccc", card: "#ffffff", page: "#fafafa",
+  ink: "#222222", muted: "#777777", accent: "#0a0a0a", raised: "#eeeeee", border: "#cccccc", card: "#ffffff", page: "#fafafa",
   info: "#1e40af", success: "#14532d", warning: "#78350f", danger: "#991b1b",
 } }) }));
 
@@ -34,7 +34,7 @@ it("draws bold and inline code, headings, nested lists, and selectable code bloc
   await render("# Heading\n\n**Important** and `value`\n\n3. First\n4. Second\n   - Nested\n\n```ts\nconst answer = 42;\n```\n\n> A quote");
   expect(container.querySelector('[role="heading"]')?.textContent).toBe("Heading");
   const bold = [...container.querySelectorAll("span")].find((node) => node.textContent === "Important");
-  expect(bold && getComputedStyle(bold).fontWeight).toBe("700");
+  expect(bold && getComputedStyle(bold).fontWeight).toBe("600");
   const code = [...container.querySelectorAll("span")].find((node) => node.textContent === "value");
   expect(code && getComputedStyle(code).fontFamily).toContain("monospace");
   expect(container.textContent).toContain("3.First");

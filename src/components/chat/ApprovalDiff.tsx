@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight } from "@/icons";
+import { ChevronRight } from "@/icons";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { cn } from "@/lib/cn";
 import { fileName, shortPath } from "@/lib/paths";
@@ -20,7 +20,7 @@ const FOLD_SLACK = 4;
 export function ApprovalDiff({ files, cwd }: { files: ApprovalFile[]; cwd?: string }) {
   return (
     <div
-      className="max-h-[min(22rem,32vh)] overflow-y-auto scrollbar-thin bg-well outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+      className="max-h-[min(22rem,32vh)] overflow-y-auto scrollbar-thin outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       data-testid="permission-diff"
       // Scrollable by keyboard too: it is a stop on the way back from the buttons, never the first one.
       tabIndex={0}
@@ -45,7 +45,6 @@ function FileDiff({ file, cwd, first }: { file: ApprovalFile; cwd?: string; firs
   const numbered = file.kind === "create" || file.kind === "write";
   const name = shortPath(file.path, cwd);
   const to = file.movePath ? shortPath(file.movePath, cwd) : null;
-  const Chevron = open ? ChevronDown : ChevronRight;
   const header = (
     <>
       <FileTypeIcon name={fileName(file.movePath ?? file.path)} isDir={false} size={14} />
@@ -57,7 +56,7 @@ function FileDiff({ file, cwd, first }: { file: ApprovalFile; cwd?: string; firs
       <Counts added={file.added} removed={file.removed} />
       <Badge kind={file.kind} />
       {opens && !open && rows > 0 && <span className="shrink-0 font-sans text-xs text-faint" data-testid="permission-diff-folded">Show {rows} {rows === 1 ? "line" : "lines"}</span>}
-      {opens && <Chevron aria-hidden className="ml-auto size-3.5 shrink-0 text-faint" />}
+      {opens && <ChevronRight aria-hidden className={cn("ml-auto size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />}
     </>
   );
   const headerClass = "flex w-full min-w-0 items-center gap-2 px-4 py-2 font-mono text-xs text-muted-foreground";

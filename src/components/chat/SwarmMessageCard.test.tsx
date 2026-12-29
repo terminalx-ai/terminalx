@@ -62,10 +62,10 @@ describe("SwarmMessageCard clean chat rendering", () => {
     expect(screen.queryByTestId("swarm-message-details-toggle")).toBeNull();
     expect(bubble.querySelector("[data-testid='message-time']")).toBeNull();
     expect(bubble.textContent).not.toContain("Coordinator policy:");
-    expect(bubble.textContent).not.toContain("Open Swarm");
+    expect(bubble.textContent).not.toContain("Open the team");
 
-    // Quiet inline Open Swarm link sits in the assistant region, outside the user bubble.
-    const openLink = screen.getByRole("link", { name: "Open Swarm" });
+    // Quiet inline link to the team sits in the assistant region, outside the user bubble.
+    const openLink = screen.getByRole("link", { name: "Open the team" });
     expect(openLink.getAttribute("href")).toBe("terminalx://swarm/swarm-42");
     expect(screen.getByTestId("turn-open-swarm").contains(openLink)).toBe(true);
 
@@ -76,7 +76,7 @@ describe("SwarmMessageCard clean chat rendering", () => {
     } as unknown as Turn;
     rerender(<TurnBlock turn={answeredTurn} sessionId="s1" cwd="/repo" stream={[]} working={false} />);
     expect(screen.getByTestId("turn-open-swarm")).toBeTruthy();
-    expect(originalChatHref(screen.getByRole("link", { name: "Open Swarm" }).getAttribute("href") ?? "")).toBe(
+    expect(originalChatHref(screen.getByRole("link", { name: "Open the team" }).getAttribute("href") ?? "")).toBe(
       "terminalx://swarm/swarm-42",
     );
   });
@@ -190,12 +190,12 @@ describe("Swarm MCP tool cards", () => {
 
     render(<ToolCallRow call={addCall} />);
     const card = screen.getByTestId("swarm-manage-tool-card");
-    expect(card.textContent).toContain("Spawned worker");
+    expect(card.textContent).toContain("Started an agent");
     expect(card.textContent).toContain("@verifier");
     expect(card.textContent).toContain("share");
     expect(card.textContent).not.toContain("raw call");
 
-    fireEvent.click(screen.getByRole("button", { name: /Expand Spawned worker @verifier/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Expand Started an agent @verifier/ }));
     expect(card.textContent).toContain("Run all verification suites on Step 3.");
   });
 
@@ -248,14 +248,14 @@ describe("Swarm MCP tool cards", () => {
     expect(post.textContent).toContain("Step 3 committed and verified.");
 
     const read = screen.getByTestId("swarm-read-tool-card");
-    expect(read.textContent).toContain("Read swarm board");
+    expect(read.textContent).toContain("Read the team’s messages");
     expect(read.textContent).toContain("2 messages");
-    fireEvent.click(screen.getByRole("button", { name: /Expand swarm board read/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Expand team message read/ }));
     expect(read.textContent).toContain("@coordinator");
     expect(read.textContent).toContain("Proceed with Step 3");
 
     const wait = screen.getByTestId("swarm-wait-tool-card");
-    expect(wait.textContent).toContain("Waited on swarm board");
+    expect(wait.textContent).toContain("Waited for the team");
     expect(wait.textContent).toContain("mentions · since #12");
   });
 
@@ -273,10 +273,10 @@ describe("Swarm MCP tool cards", () => {
 
     render(<ToolCallRow call={searchCall} />);
     const card = screen.getByTestId("tool-search-card");
-    expect(card.textContent).toContain("Loaded swarm tools");
+    expect(card.textContent).toContain("Loaded team tools");
     expect(card.textContent).not.toContain("select:mcp__terminalx__");
 
-    fireEvent.click(screen.getByRole("button", { name: /Expand Loaded swarm tools/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Expand Loaded team tools/ }));
     expect(card.textContent).toContain("select:mcp__terminalx__manage_swarm");
     expect(card.textContent).toContain("Loaded 4 tools");
   });

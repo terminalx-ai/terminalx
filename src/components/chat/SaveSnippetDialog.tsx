@@ -78,16 +78,16 @@ export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string
       <form className="my-4 space-y-3 text-sm" onSubmit={(event) => { event.preventDefault(); save(); }}>
         <label className="block space-y-1">
           <span className="text-xs text-muted-foreground">Name</span>
-          <div className="flex items-center rounded-md border border-border-control bg-background px-3 focus-within:border-ring focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/30">
+          <div className="tx-field flex h-9 items-center rounded-[10px] px-3">
             <span className="font-mono text-muted-foreground">/</span>
-            <input autoFocus className="w-full bg-transparent py-2 font-mono outline-none" value={name} maxLength={40} autoComplete="off" spellCheck={false}
+            <input autoFocus className="w-full bg-transparent font-mono outline-none" value={name} maxLength={40} autoComplete="off" spellCheck={false}
               onChange={(event) => setName(event.target.value)} aria-describedby="snippet-name-hint" />
           </div>
           <span id="snippet-name-hint" className="block text-xs text-muted-foreground">{!key ? "Give it a name." : everyone ? (takenThere ? `/${key} is taken in ${org!.name}.` : `Saved to ${org!.name} as /${key}.`) : taken ? `Replaces the snippet /${key}.` : `Saved as /${key}.`}</span>
         </label>
         <label className="block space-y-1">
           <span className="text-xs text-muted-foreground">Text</span>
-          <textarea {...textProps} className="max-h-60 min-h-24 w-full resize-y rounded-md border border-border-control bg-background px-3 py-2 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/30" value={text} onChange={(event) => setText(event.target.value)} />
+          <textarea {...textProps} className="tx-field max-h-60 min-h-24 w-full resize-y rounded-[10px] bg-transparent px-3 py-2 outline-none" value={text} onChange={(event) => setText(event.target.value)} />
         </label>
         {org && !editing && (
           <div ref={setScopeHost} className="flex flex-wrap items-center gap-3">
@@ -110,7 +110,7 @@ export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string
       </form>
       <DialogFooter>
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button disabled={!key || !text.trim() || saving || takenThere} onClick={save}>{everyone ? "Save for everyone" : taken ? "Replace snippet" : "Save snippet"}</Button>
+        <Button busy={saving} disabled={!key || !text.trim() || takenThere} onClick={save}>{everyone ? "Save for everyone" : taken ? "Replace snippet" : "Save snippet"}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

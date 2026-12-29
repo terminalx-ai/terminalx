@@ -1,12 +1,10 @@
 import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
 import { Platform, Pressable, SectionList, StyleSheet, Text, View } from "react-native";
 import {
-  ArrowRightLeft,
   ChevronDown,
   ChevronRight,
   Cloud,
   CloudOff,
-  Columns3,
   GitPullRequest,
   Laptop,
   Monitor,
@@ -27,7 +25,7 @@ import { EmptyState } from "@mobile/ui/primitives";
 import { markColor, LiveStatusGroupIcon, RowStatusMark } from "@mobile/ui/RowStatusMark";
 import type { LiveStatusGroup } from "@mobile/data/session-list";
 import { Spinner } from "@mobile/ui/Spinner";
-import { paletteTint } from "@mobile/ui/lifecycle/tint";
+import { rowActionProps, type RowAction } from "@mobile/ui/row-actions";
 import { useTheme, type Palette } from "@mobile/ui/theme";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
@@ -35,7 +33,6 @@ const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 export interface UnifiedDashboardViewProps {
   model: UnifiedDashboardModel;
   groupBy: UnifiedGroupBy;
-  onChangeGroupBy(next: UnifiedGroupBy): void;
   onOpenHostSession(item: UnifiedDashboardItem): void;
   onOpenCloudWorkspace(item: UnifiedDashboardItem): void;
   onRetryHost?(hostId: string): void;
@@ -50,10 +47,10 @@ export interface UnifiedDashboardViewProps {
 }
 
 const LANE_HEADER_TITLE: Record<UnifiedDashboardLane, string> = {
-  needs_you: "Needs attention",
+  needs_you: "Needs you",
   working: "Running",
-  in_review: "In review / Ready to merge",
-  done: "Done / Idle",
+  in_review: "In review",
+  done: "Done and idle",
 };
 
 const LANE_LIVE_STATUS: Record<UnifiedDashboardLane, LiveStatusGroup> = {
@@ -79,14 +76,13 @@ function laneAccentColor(lane: UnifiedDashboardLane, palette: Palette): string {
 /**
  * PRO-637 Unified All Machines & Cloud Agent Dashboard (Superdesign 37.01).
  *
- * Renders the By Status (4 priority lanes) vs By Machine / Project segmented
- * toggle, offline/connecting host banners, and unified session + cloud workspace
- * rows with origin pills. Strictly NEVER passively wakes stopped Cloud Workspaces.
+ * Renders sessions and workspaces of every machine by status or by machine (chosen in the Sessions menu),
+ * with a quiet line for a machine that cannot be reached.
+ * Strictly NEVER passively wakes stopped Cloud Workspaces.
  */
 export function UnifiedDashboardView({
   model,
   groupBy,
-  onChangeGroupBy,
   onOpenHostSession,
   onOpenCloudWorkspace,
   onRetryHost,
@@ -126,75 +122,7 @@ export function UnifiedDashboardView({
 
   const listHeader = (
     <View style={styles.listHeader}>
-      {/* Segmented Grouping Toggle: By Status vs By Machine / Project */}
-      <View
-        testID="unified-group-toggle"
-        accessibilityRole="tablist"
-        accessibilityLabel="Dashboard grouping"
-        style={[styles.segmented, { backgroundColor: palette.raised }]}
-      >
-        <Pressable
-          testID="group-by-status"
-          accessibilityRole="tab"
-          accessibilityState={{ selected: groupBy === "status" }}
-          accessibilityLabel="By Status"
-          onPress={() => onChangeGroupBy("status")}
-          style={[
-            styles.segmentButton,
-            groupBy === "status" && [
-              styles.segmentActive,
-              { backgroundColor: palette.card },
-            ],
-          ]}
-        >
-          <Columns3
-            size={14}
-            color={groupBy === "status" ? palette.accent : palette.muted}
-            strokeWidth={2}
-          />
-          <Text
-            numberOfLines={1}
-            style={[
-              styles.segmentText,
-              { color: groupBy === "status" ? palette.ink : palette.muted },
-            ]}
-          >
-            By Status
-          </Text>
-        </Pressable>
-
-        <Pressable
-          testID="group-by-machine"
-          accessibilityRole="tab"
-          accessibilityState={{ selected: groupBy === "machine" }}
-          accessibilityLabel="By Machine / Project"
-          onPress={() => onChangeGroupBy("machine")}
-          style={[
-            styles.segmentButton,
-            groupBy === "machine" && [
-              styles.segmentActive,
-              { backgroundColor: palette.card },
-            ],
-          ]}
-        >
-          <Server
-            size={14}
-            color={groupBy === "machine" ? palette.accent : palette.muted}
-            strokeWidth={2}
-          />
-          <Text
-            numberOfLines={1}
-            style={[
-              styles.segmentText,
-              { color: groupBy === "machine" ? palette.ink : palette.muted },
-            ]}
-          >
-            By Machine / Project
-          </Text>
-        </Pressable>
-      </View>
-
-      {/* Offline & Connecting Host Status Banners */}
+      {/* Which machines this list is missing, or still waiting for */}
       {model.hostBanners.length > 0 ? (
         <View testID="unified-host-banners" style={styles.banners}>
           {model.hostBanners.map((banner) => (
@@ -208,12 +136,12 @@ export function UnifiedDashboardView({
   const empty = query.trim().length > 0 ? (
     <EmptyState
       title="No matches"
-      detail="No session or cloud workspace across your machines matches those words."
+      detail="No session or cloud VM across your machines matches those words."
     />
   ) : (
     <EmptyState
       title="All quiet across your machines"
-      detail="Active sessions from your paired machines and Cloud Workspaces will appear here."
+      detail="Active sessions from your paired machines and cloud VMs will appear here."
     />
   );
 
@@ -287,22 +215,17 @@ function HostBannerRow({
       <View
         testID={`host-banner-${banner.hostId}`}
         accessibilityLiveRegion="polite"
-        style={[
-          styles.connectingBanner,
-          { backgroundColor: palette.raised, borderColor: palette.border },
-        ]}
+        style={styles.connectingBanner}
       >
         <Spinner size={13} color={palette.info} />
         <Text numberOfLines={1} style={[styles.bannerText, { color: palette.muted }]}>
           <Text style={[styles.bannerStrong, { color: palette.ink }]}>{banner.hostName}</Text>
-          {" connecting summary stream…"}
+          {" is connecting…"}
         </Text>
       </View>
     );
   }
 
-  const warningSoft = paletteTint(palette.warning, "24") ?? palette.raised;
-  const warningBorder = paletteTint(palette.warning, "57") ?? palette.border;
   const cachedNote =
     banner.sessionCount > 0
       ? ` · ${banner.sessionCount} cached`
@@ -314,16 +237,13 @@ function HostBannerRow({
     <View
       testID={`host-banner-${banner.hostId}`}
       accessibilityLiveRegion="polite"
-      style={[
-        styles.offlineBanner,
-        { backgroundColor: warningSoft, borderColor: warningBorder },
-      ]}
+      style={styles.offlineBanner}
     >
       <View style={styles.bannerLeft}>
-        <WifiOff size={14} color={palette.warning} strokeWidth={2} />
-        <Text numberOfLines={2} style={[styles.bannerText, { color: palette.ink }]}>
+        <WifiOff size={14} color={palette.muted} strokeWidth={2} />
+        <Text numberOfLines={2} style={[styles.bannerText, { color: palette.muted }]}>
           <Text style={styles.bannerStrong}>{banner.hostName}</Text>
-          {` offline${cachedNote}`}
+          {` is offline${cachedNote}`}
         </Text>
       </View>
       {onRetry ? (
@@ -335,10 +255,10 @@ function HostBannerRow({
           onPress={() => onRetry(banner.hostId)}
           style={({ pressed }) => [
             styles.retryBtn,
-            { backgroundColor: palette.card, opacity: pressed ? 0.72 : 1 },
+            { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] },
           ]}
         >
-          <Text style={[styles.retryBtnText, { color: palette.warning }]}>Retry</Text>
+          <Text style={[styles.retryBtnText, { color: palette.ink }]}>Retry</Text>
         </Pressable>
       ) : null}
     </View>
@@ -363,11 +283,7 @@ function UnifiedSectionHeader({
 
   if (groupBy === "status" && section.lane) {
     const tone = laneAccentColor(section.lane, palette);
-    const pillBg =
-      section.lane === "done"
-        ? palette.raised
-        : (paletteTint(tone, "24") ?? palette.raised);
-    const titleColor = section.lane === "done" ? palette.muted : tone;
+    const titleColor = palette.ink;
     return (
       <Pressable
         testID={`lane-header-${section.lane}`}
@@ -391,8 +307,8 @@ function UnifiedSectionHeader({
             {LANE_HEADER_TITLE[section.lane]}
           </Text>
         </View>
-        <View style={[styles.countPill, { backgroundColor: pillBg }]}>
-          <Text style={[styles.countPillText, { color: titleColor }]}>
+        <View style={[styles.countPill]}>
+          <Text style={[styles.countPillText, { color: palette.muted }]}>
             {totalCount}
           </Text>
         </View>
@@ -430,7 +346,7 @@ function UnifiedSectionHeader({
           </Text>
         ) : null}
       </View>
-      <View style={[styles.countPill, { backgroundColor: palette.raised }]}>
+      <View style={[styles.countPill]}>
         <Text style={[styles.countPillText, { color: palette.muted }]}>
           {totalCount}
         </Text>
@@ -455,6 +371,8 @@ const UnifiedDashboardRow = memo(function UnifiedDashboardRow({
   onTransfer?: () => void;
 }) {
   const { palette } = useTheme();
+  // Moving a session is needed now and then: a long press offers it, as it offers a session's other actions.
+  const actions: RowAction[] = canTransfer && onTransfer && item.hostRow ? [{ name: "transfer", label: "Transfer to another machine", run: onTransfer }] : [];
   const isCloud = item.origin.kind === "cloud";
   const isStoppedCloud = item.origin.kind === "cloud" && item.origin.isStopped;
   const isOfflineHost =
@@ -462,11 +380,9 @@ const UnifiedDashboardRow = memo(function UnifiedDashboardRow({
 
   const statusTone = isStoppedCloud || isOfflineHost
     ? palette.muted
-    : item.lane === "in_review"
-      ? palette.success
-      : item.mark === "idle"
-        ? palette.muted
-        : markColor(item.mark, palette);
+    : item.mark === "idle" && !item.hostRow
+      ? palette.muted
+      : markColor(item.mark, palette, item.hostRow?.status.status);
 
   const tabCount = item.hostRow?.row.tabs.length ?? 0;
   const statusDetail = isStoppedCloud
@@ -498,47 +414,9 @@ const UnifiedDashboardRow = memo(function UnifiedDashboardRow({
     .filter(Boolean)
     .join(", ");
 
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
-  const infoBorder = paletteTint(palette.info, "57") ?? palette.border;
-  const successSoft = paletteTint(palette.success, "24") ?? palette.raised;
-  const successBorder = paletteTint(palette.success, "57") ?? palette.border;
 
-  const isServerHost =
-    item.origin.kind === "host" &&
-    !isOfflineHost &&
-    (item.origin.headless || item.origin.machineIcon === "server");
 
-  const pillBg = isCloud
-    ? isStoppedCloud
-      ? palette.raised
-      : item.lane === "working"
-        ? infoSoft
-        : successSoft
-    : isServerHost
-      ? infoSoft
-      : palette.raised;
-
-  const pillBorder = isCloud
-    ? isStoppedCloud
-      ? palette.border
-      : item.lane === "working"
-        ? infoBorder
-        : successBorder
-    : isServerHost
-      ? infoBorder
-      : palette.border;
-
-  const pillInk = isCloud
-    ? isStoppedCloud
-      ? palette.muted
-      : item.lane === "working"
-        ? palette.info
-        : palette.success
-    : isOfflineHost
-      ? palette.muted
-      : isServerHost
-        ? palette.info
-        : palette.ink;
+  const pillInk = palette.muted;
 
   return (
     <View
@@ -557,11 +435,12 @@ const UnifiedDashboardRow = memo(function UnifiedDashboardRow({
           accessibilityLabel={accessibilityLabel}
           accessibilityHint={
             isStoppedCloud
-              ? "Opens Cloud Workspace details without waking it"
+              ? "Opens cloud VM details without waking it"
               : isCloud
-                ? "Opens Cloud Workspace"
+                ? "Opens cloud VM"
                 : `Opens session on ${item.origin.kind === "host" ? item.origin.hostName : "machine"}`
           }
+          {...rowActionProps(item.title, actions)}
           onPress={onPress}
           style={({ pressed }) => [styles.row, pressed && { backgroundColor: palette.raised }]}
         >
@@ -598,9 +477,9 @@ const UnifiedDashboardRow = memo(function UnifiedDashboardRow({
             <View style={styles.metaRow}>
               <View
                 testID={`origin-pill-${item.key}`}
-                style={[styles.originPill, { backgroundColor: pillBg, borderColor: pillBorder }]}
+                style={[styles.originPill]}
               >
-                <OriginIcon item={item} color={isServerHost || isCloud || isOfflineHost ? pillInk : palette.muted} />
+                <OriginIcon item={item} color={pillInk} />
                 <Text numberOfLines={1} style={[styles.originPillText, { color: pillInk }]}>
                   {originText}
                 </Text>
@@ -619,21 +498,6 @@ const UnifiedDashboardRow = memo(function UnifiedDashboardRow({
           </View>
         </Pressable>
 
-        {canTransfer && onTransfer && item.hostRow ? (
-          <Pressable
-            testID={`transfer-session-${item.hostRow.sessionId}`}
-            accessibilityRole="button"
-            accessibilityLabel={`Transfer ${item.title}`}
-            hitSlop={6}
-            onPress={onTransfer}
-            style={({ pressed }) => [
-              styles.transferBtn,
-              { backgroundColor: palette.raised, borderColor: palette.border, opacity: pressed ? 0.7 : 1 },
-            ]}
-          >
-            <ArrowRightLeft size={14} color={palette.accent} strokeWidth={2} />
-          </Pressable>
-        ) : null}
       </View>
     </View>
   );
@@ -659,7 +523,7 @@ function OriginIcon({ item, color }: { item: UnifiedDashboardItem; color: string
   return <Monitor size={11} color={color} strokeWidth={2} />;
 }
 
-const RADIUS = 16;
+const RADIUS = 14;
 
 const styles = StyleSheet.create({
   listHeader: {
@@ -667,49 +531,18 @@ const styles = StyleSheet.create({
     paddingBottom: 6,
     gap: 10,
   },
-  segmented: {
-    flexDirection: "row",
-    padding: 3,
-    borderRadius: 11,
-    gap: 4,
-  },
-  segmentButton: {
-    flex: 1,
-    minHeight: 36,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-  },
-  segmentActive: {
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  segmentText: {
-    fontSize: 13,
-    fontWeight: "600",
-    flexShrink: 1,
-  },
   banners: {
     gap: 6,
   },
   offlineBanner: {
-    borderRadius: 12,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 4,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 10,
   },
   connectingBanner: {
-    borderRadius: 11,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 4,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
@@ -733,7 +566,7 @@ const styles = StyleSheet.create({
     minHeight: 28,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 7,
+    borderRadius: 8,
     justifyContent: "center",
     alignItems: "center",
   },
@@ -768,27 +601,21 @@ const styles = StyleSheet.create({
   },
   laneTitle: {
     flexShrink: 1,
-    fontSize: 12,
-    fontWeight: "700",
-    letterSpacing: 0.7,
-    textTransform: "uppercase",
+    fontSize: 15,
+    fontWeight: "600",
   },
   machineHeaderTitle: {
     flexShrink: 1,
-    fontSize: 13,
+    fontSize: 15,
     fontWeight: "600",
   },
   machineHeaderSub: {
     fontSize: 12,
     flexShrink: 1,
   },
-  countPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
+  countPill: { flexShrink: 0 },
   countPillText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
@@ -858,7 +685,7 @@ const styles = StyleSheet.create({
   },
   title: {
     flex: 1,
-    fontSize: 15.5,
+    fontSize: 15,
     lineHeight: 21,
     fontWeight: "600",
     letterSpacing: -0.25,
@@ -879,37 +706,22 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingTop: 2,
   },
-  originPill: {
-    flexDirection: "row",
+  originPill: { flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 2.5,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: "100%",
-  },
+    maxWidth: "100%" },
   originPillText: {
-    fontSize: 11,
-    fontWeight: "600",
+    fontSize: 12,
+    fontWeight: "400",
     flexShrink: 1,
   },
   noAutoWake: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "500",
   },
   projectMono: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontFamily: MONO,
     flexShrink: 1,
-  },
-  transferBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 12,
   },
 });

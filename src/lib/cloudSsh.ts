@@ -44,7 +44,7 @@ export function cancelWorkspaceEditorOpen(workspaceId: string): void {
 
 function requireSsh(orgId: string) {
   if (isWindows || !phase2Ready(getAccount().status, orgId, "workspaceSsh")) {
-    throw new Error("Workspace SSH is unavailable");
+    throw new Error("VM SSH is unavailable");
   }
 }
 
@@ -63,7 +63,7 @@ async function connectSsh({ orgId, workspaceId }: Target, signal?: AbortSignal) 
           if (connectionId && connection.client.hasCapability("ssh/1")) return { connection, connectionId };
           break;
         }
-        if (state === "stopped" || state === "suspended" || state === "unavailable") throw new Error("Start the workspace before using SSH");
+        if (state === "stopped" || state === "suspended" || state === "unavailable") throw new Error("Wake the VM before using SSH");
         await pause(250, signal);
       }
     } catch (error) {
@@ -73,7 +73,7 @@ async function connectSsh({ orgId, workspaceId }: Target, signal?: AbortSignal) 
     connection.close();
     await pause(1_000, signal);
   } while (Date.now() < deadline);
-  throw new Error("The runtime did not offer workspace SSH");
+  throw new Error("The runtime did not offer VM SSH");
 }
 
 /**
@@ -110,7 +110,7 @@ export async function startWorkspaceSshProxy(params: Record<string, unknown>): P
   const { orgId, workspaceId, scope, socket, nonce } = params;
   if (typeof orgId !== "string" || typeof workspaceId !== "string" || typeof scope !== "string"
     || typeof socket !== "string" || typeof nonce !== "string") {
-    throw new Error("Invalid workspace SSH proxy request");
+    throw new Error("Invalid VM SSH proxy request");
   }
   const input: ProxyInput = { orgId, workspaceId, scope, socket, nonce };
   const { connection, connectionId } = await connectSsh(input);
@@ -130,7 +130,7 @@ export async function startWorkspaceSshProxy(params: Record<string, unknown>): P
  */
 export function workspaceSshAlias(command: string, workspaceId: string): string {
   const alias = /^ssh ([A-Za-z0-9_-]+\.terminalx)$/.exec(command.trim())?.[1];
-  if (!alias || alias !== `${workspaceId}.terminalx`) throw new Error("Workspace SSH returned an unexpected host");
+  if (!alias || alias !== `${workspaceId}.terminalx`) throw new Error("VM SSH returned an unexpected host");
   return alias;
 }
 
@@ -181,7 +181,7 @@ export async function workspaceCheckout(connection: CloudWorkspaceConnection, pr
   const listed = await connection.client.call<{ repositories: { repo: string }[] }>("git.repositories", wanted ? { preferredRepo: wanted } : undefined);
   const repos = listed.repositories.map((repository) => normalRepo(repository.repo));
   const repo = repos.find((name) => name === wanted) ?? repos[0];
-  if (!repo) throw new Error("This workspace has no repository checkout yet");
+  if (!repo) throw new Error("This VM has no repository checkout yet");
   if (repo.startsWith("/") || (repo !== "." && repo.split("/").some((part) => part === "" || part === "." || part === ".."))) {
     throw new Error("The runtime named an unexpected checkout");
   }

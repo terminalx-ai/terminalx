@@ -133,13 +133,13 @@ export function PrThreadsSheet({
         <View style={[styles.header, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
           <View style={styles.headerMeta}>
             <Text style={[styles.title, { color: palette.ink }]}>
-              PR #{pr.number} · Conversation &amp; Threads
+              PR #{pr.number} · Conversation and threads
             </Text>
             <Text style={[styles.subtitle, { color: palette.muted }]}>
               {unresolvedThreads.length} unresolved · {allThreads.length} total threads
             </Text>
           </View>
-          <Pressable
+          <Pressable hitSlop={5}
             accessibilityRole="button"
             accessibilityLabel="Close PR threads"
             onPress={onClose}
@@ -230,7 +230,7 @@ export function PrThreadsSheet({
                     </View>
                     <View style={styles.threadBadges}>
                       {thread.isOutdated ? (
-                        <View style={[styles.badge, { backgroundColor: palette.selected }]}>
+                        <View style={[styles.badge]}>
                           <Text style={[styles.badgeText, { color: palette.muted }]}>Outdated</Text>
                         </View>
                       ) : null}
@@ -318,7 +318,7 @@ export function PrThreadsSheet({
                                     },
                                   ]}
                                 >
-                                  {resolveOnReply ? <Check size={11} color="#ffffff" /> : null}
+                                  {resolveOnReply ? <Check size={11} color={palette.page} /> : null}
                                 </View>
                                 <Text style={[styles.resolveLabel, { color: palette.muted }]}>Resolve thread</Text>
                               </Pressable>
@@ -380,7 +380,7 @@ export function PrThreadsSheet({
 
           {activity.length > 0 ? (
             <View style={styles.activitySection}>
-              <Text style={[styles.sectionEyebrow, { color: palette.muted }]}>PR CONVERSATION</Text>
+              <Text style={[styles.sectionEyebrow, { color: palette.ink }]}>PR conversation</Text>
               {activity.map((item) => (
                 <View
                   key={item.id}
@@ -388,7 +388,7 @@ export function PrThreadsSheet({
                 >
                   <View style={styles.commentHead}>
                     <View style={styles.activityAuthorRow}>
-                      <View style={[styles.kindPill, { backgroundColor: tint(palette.info, "22") }]}>
+                      <View style={[styles.kindPill]}>
                         <Text style={[styles.kindPillText, { color: palette.info }]}>{item.kind}</Text>
                       </View>
                       <Text style={[styles.commentAuthor, { color: palette.ink }]}>@{item.author}</Text>
@@ -407,7 +407,7 @@ export function PrThreadsSheet({
 
           {canDrive ? (
             <View style={[styles.generalComposer, { backgroundColor: palette.card, borderColor: palette.border }]}>
-              <Text style={[styles.sectionEyebrow, { color: palette.muted }]}>ADD PR COMMENT</Text>
+              <Text style={[styles.sectionEyebrow, { color: palette.ink }]}>Add PR comment</Text>
               <TextInput
                 accessibilityLabel="PR conversation comment"
                 value={generalComment}
@@ -474,8 +474,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerMeta: { flex: 1, minWidth: 0 },
-  title: { fontSize: 15.5, fontWeight: "600" },
-  subtitle: { fontSize: 11.5, marginTop: 1, fontVariant: ["tabular-nums"] },
+  title: { fontSize: 15, fontWeight: "600" },
+  subtitle: { fontSize: 12, marginTop: 1, fontVariant: ["tabular-nums"] },
   iconBtn: {
     width: 34,
     height: 34,
@@ -494,19 +494,19 @@ const styles = StyleSheet.create({
   filterTab: {
     paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "transparent",
   },
-  filterTabText: { fontSize: 12.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  filterTabText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
   body: { flex: 1 },
   scrollContent: { padding: 14, gap: 12, paddingBottom: 32 },
-  noticeBanner: { padding: 10, borderRadius: 11, borderWidth: 1 },
-  noticeText: { fontSize: 12.5, fontWeight: "500" },
+  noticeBanner: { padding: 10, borderRadius: 12, borderWidth: 1 },
+  noticeText: { fontSize: 13, fontWeight: "500" },
   stateBox: { padding: 24, alignItems: "center" },
-  stateText: { fontSize: 13.5, textAlign: "center" },
+  stateText: { fontSize: 13, textAlign: "center" },
   threadCard: {
-    borderRadius: 15,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -522,20 +522,20 @@ const styles = StyleSheet.create({
   threadPathRow: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1, minWidth: 0 },
   threadPath: { fontSize: 12, fontWeight: "600", fontFamily: MONO_FONT, flexShrink: 1 },
   threadBadges: { flexDirection: "row", alignItems: "center", gap: 5 },
-  badge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
-  badgeText: { fontSize: 10.5, fontWeight: "600" },
+  badge: {  },
+  badgeText: { fontSize: 12, fontWeight: "600" },
   hunkBox: {
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  hunkText: { fontFamily: MONO_FONT, fontSize: 11, lineHeight: 16 },
+  hunkText: { fontFamily: MONO_FONT, fontSize: 12, lineHeight: 16 },
   commentsWrap: { padding: 12, gap: 10 },
   commentItem: { gap: 4 },
   commentHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  commentAuthor: { fontSize: 12.5, fontWeight: "600" },
-  commentTime: { fontSize: 11 },
-  commentBody: { fontSize: 12.5, lineHeight: 18 },
+  commentAuthor: { fontSize: 13, fontWeight: "600" },
+  commentTime: { fontSize: 12 },
+  commentBody: { fontSize: 13, lineHeight: 18 },
   threadActionRow: { flexDirection: "row", gap: 8, paddingTop: 2 },
   replyComposer: { gap: 8, paddingTop: 4 },
   replyInput: {
@@ -580,11 +580,11 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 9,
+    borderRadius: 10,
   },
-  sendBtnText: { fontSize: 12.5, fontWeight: "600" },
+  sendBtnText: { fontSize: 13, fontWeight: "600" },
   activitySection: { gap: 8, marginTop: 4 },
-  sectionEyebrow: { fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  sectionEyebrow: { fontSize: 15, fontWeight: "600" },
   activityCard: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -592,10 +592,10 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   activityAuthorRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  kindPill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
-  kindPillText: { fontSize: 10, fontWeight: "600", textTransform: "uppercase" },
+  kindPill: {  },
+  kindPillText: { fontSize: 12, fontWeight: "600" },
   generalComposer: {
-    borderRadius: 15,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 12,
     gap: 8,
@@ -614,5 +614,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  agentBtnText: { fontSize: 14, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  agentBtnText: { fontSize: 15, fontWeight: "600", fontVariant: ["tabular-nums"] },
 });

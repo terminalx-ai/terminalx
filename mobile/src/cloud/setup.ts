@@ -90,9 +90,9 @@ export function managesOrganization(organization: Pick<CloudOrganization, "role"
 }
 
 export const SETUP_TEXT = {
-  intro: "A cloud workspace is a machine where your agents keep working while your phone is in your pocket. Four steps set one up.",
-  organization: (name: string | null) => (name ? `Workspaces belong to an organization. Yours is ${name}.` : "Workspaces belong to an organization."),
-  compute: "The provider account your workspaces run on.",
+  intro: "A cloud VM is a machine where your agents keep working while your phone is in your pocket. Four steps set one up.",
+  organization: (name: string | null) => (name ? `VMs belong to an organization. Yours is ${name}.` : "VMs belong to an organization."),
+  compute: "The provider account your VMs run on.",
   agents: "What Codex, Claude Code, Antigravity and Cursor sign in with there.",
   launch: "Pick a size, see the price, start working.",
   launchWaits: "Waits for compute.",
@@ -101,11 +101,11 @@ export const SETUP_TEXT = {
   keyRejected: (provider: string) => `${provider} rejected the stored key on its last check.`,
   offline: "Setup carries on when the phone is back online. Nothing you finished is lost.",
   noCompute: (name: string) => `${name} has no compute yet`,
-  noComputeDetail: "An organization owner or admin must connect compute. You can launch a workspace once they have.",
-  folded: "Set up cloud workspaces",
+  noComputeDetail: "An organization owner or admin must connect compute. You can launch a VM once they have.",
+  folded: "Set up cloud VMs",
 } as const;
 
-export const SETUP_TITLES: Record<SetupStepKey, string> = { organization: "Organization", compute: "Connect compute", agents: "Sign your agents in", launch: "Launch a workspace" };
+export const SETUP_TITLES: Record<SetupStepKey, string> = { organization: "Organization", compute: "Connect compute", agents: "Sign your agents in", launch: "Launch a VM" };
 
 /** The agents a login is stored for, in the order the steps name them. GitHub's is a repository login, not an agent's. */
 const AGENTS: readonly (readonly [string, string])[] = [["codex", "Codex"], ["claude", "Claude Code"], ["antigravity", "Antigravity"], ["cursor", "Cursor"]];
@@ -190,7 +190,7 @@ export interface SetupView {
   noCompute: boolean;
 }
 
-const ACTIONS: Record<SetupStepKey, string> = { organization: "Start setup", compute: "Continue: connect compute", agents: "Continue: sign your agents in", launch: "Launch a workspace" };
+const ACTIONS: Record<SetupStepKey, string> = { organization: "Start setup", compute: "Continue: connect compute", agents: "Continue: sign your agents in", launch: "Launch a VM" };
 export const FIX_KEY = "Fix the provider key";
 
 /**

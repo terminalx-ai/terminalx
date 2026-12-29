@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { BadgeCheck, Plus, Search, Shield, Sparkles, X } from "@/icons";
+import { Search, Shield, Sparkles, X } from "@/icons";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import type { BotRoleTemplate } from "@/types/bots";
 import { BotMascotAvatar, defaultAvatarForRole } from "./BotMascotAvatar";
 import { accessLabel, roleDuties, wakeLabel } from "./botLabels";
 import { wakeIcon } from "./FirstBot";
-import { groupRoles } from "./HireBot";
+import { groupRoles } from "./botRoles";
 
 export function BotTemplatesModal({
   open,
@@ -126,7 +127,7 @@ export function BotTemplatesModal({
 
   return createPortal(
     <div
-      className="pointer-events-auto fixed inset-0 z-(--z-menu) flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+      className="pointer-events-auto fixed inset-0 z-(--z-menu) flex items-center justify-center bg-(--scrim) p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -137,27 +138,19 @@ export function BotTemplatesModal({
         aria-modal="true"
         aria-labelledby="bot-templates-modal-title"
         data-testid="bot-templates-modal"
-        className="flex h-[min(680px,calc(100dvh-2rem))] w-[min(920px,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-hairline-strong bg-background shadow-elevated"
+        className="flex h-[min(680px,calc(100dvh-2rem))] w-[min(920px,calc(100vw-2rem))] flex-col overflow-hidden rounded-dialog bg-popover shadow-elevated hairline animate-dialog-in"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-5 py-3.5">
           <h2 id="bot-templates-modal-title" className="text-sm font-semibold text-foreground">
-            Bot templates
+            Roles
           </h2>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onBlankBot()}
-              data-testid="bot-templates-blank"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline-strong bg-well/60 px-3 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover"
-            >
-              <Plus className="size-3.5" />
-              <span>Blank bot</span>
-            </button>
+            <Button variant="ghost" onClick={() => onBlankBot()} data-testid="bot-templates-blank">No role</Button>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close templates"
+              aria-label="Close roles"
               data-testid="bot-templates-close"
               className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
             >
@@ -171,17 +164,17 @@ export function BotTemplatesModal({
           {/* Left column: search, category pills, grouped list */}
           <div className="flex min-h-0 flex-1 flex-col border-b border-hairline md:border-r md:border-b-0">
             <div className="shrink-0 space-y-2.5 border-b border-hairline px-4 py-3">
-              <label className="flex h-9 items-center gap-2 rounded-lg border border-hairline bg-well px-2.5 text-xs focus-within:border-ring/50">
+              <label className="tx-field flex h-9 items-center gap-2 rounded-[10px] px-3 text-sm">
                 <Search className="size-3.5 shrink-0 text-faint" />
                 <input
                   ref={searchRef}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  placeholder="Search templates…"
-                  aria-label="Search templates"
+                  placeholder="Search roles"
+                  aria-label="Search roles"
                   spellCheck={false}
                   data-testid="bot-templates-search"
-                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint"
+                  className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-faint"
                 />
                 {query && (
                   <button
@@ -199,17 +192,17 @@ export function BotTemplatesModal({
               </label>
 
               {categories.length > 1 && (
-                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Template categories">
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Kinds of role">
                   <button
                     type="button"
                     onClick={() => setCategory(null)}
                     aria-pressed={category === null}
                     data-testid="bot-templates-cat-all"
                     className={cn(
-                      "rounded-full px-2.5 py-1 text-2xs font-medium transition-colors",
+                      "rounded-[10px] px-2.5 py-1 text-xs font-medium transition-colors",
                       category === null
-                        ? "bg-foreground text-background"
-                        : "bg-well text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                        ? "bg-(--control-hover) text-foreground"
+                        : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
                     )}
                   >
                     All
@@ -224,10 +217,10 @@ export function BotTemplatesModal({
                         aria-pressed={active}
                         data-testid={`bot-templates-cat-${cat.toLowerCase()}`}
                         className={cn(
-                          "rounded-full px-2.5 py-1 text-2xs font-medium transition-colors",
+                          "rounded-[8px] px-2.5 py-1 text-xs font-medium transition-colors",
                           active
-                            ? "bg-foreground text-background"
-                            : "bg-well text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+                            ? "bg-(--control-hover) text-foreground"
+                            : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
                         )}
                       >
                         {cat}
@@ -238,12 +231,12 @@ export function BotTemplatesModal({
               )}
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2 scrollbar-thin" role="listbox" aria-label="Bot templates">
+            <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2 scrollbar-thin" role="listbox" aria-label="Roles">
               {flatVisible.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2.5 px-4 py-10 text-center">
-                  <p className="text-xs font-medium text-foreground">No templates match “{query}”</p>
-                  <p className="text-2xs text-muted-foreground">
-                    Clear your search or start a custom bot from scratch.
+                  <p className="text-xs font-medium text-foreground">No role matches “{query}”</p>
+                  <p className="text-xs text-muted-foreground">
+                    Clear the search, or start without a role.
                   </p>
                   <div className="mt-1 flex items-center gap-2">
                     <button
@@ -261,14 +254,14 @@ export function BotTemplatesModal({
                       onClick={() => onBlankBot(query.trim())}
                       className="rounded-lg bg-foreground px-2.5 py-1 text-xs font-medium text-background hover:bg-foreground/90"
                     >
-                      Start blank bot
+                      Start without a role
                     </button>
                   </div>
                 </div>
               ) : (
                 filteredGroups.map((group) => (
                   <section key={group.label} className="mb-3 last:mb-0">
-                    <h3 className="px-2 py-1.5 text-2xs font-medium uppercase tracking-[.06em] text-faint">
+                    <h3 className="px-2 py-1.5 text-xs font-medium text-faint">
                       {group.label}
                     </h3>
                     <div className="flex flex-col gap-0.5">
@@ -283,6 +276,8 @@ export function BotTemplatesModal({
                             key={tpl.id}
                             type="button"
                             role="option"
+                            // The one picked is in sight when the list opens, and as the arrow keys reach it.
+                            ref={active ? (node) => node?.scrollIntoView?.({ block: "nearest" }) : undefined}
                             aria-selected={active}
                             onClick={() => setPickedId(tpl.id)}
                             onDoubleClick={() => onSelectTemplate(tpl)}
@@ -303,8 +298,8 @@ export function BotTemplatesModal({
                                   {tpl.title}
                                 </span>
                                 {restricted && (
-                                  <span className="shrink-0 rounded-full border border-hairline bg-well px-1.5 py-px text-2xs text-muted-foreground">
-                                    {restricted === "readReport" ? "Read & report" : accessLabel(restricted)}
+                                  <span className="shrink-0 rounded-[6px] border border-hairline bg-well px-1.5 py-px text-xs text-muted-foreground">
+                                    {accessLabel(restricted)}
                                   </span>
                                 )}
                               </span>
@@ -341,11 +336,6 @@ export function BotTemplatesModal({
                     </h3>
                     <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                       <span>{selectedCategory}</span>
-                      <span aria-hidden>·</span>
-                      <span className="inline-flex items-center gap-1">
-                        <span>by TerminalX</span>
-                        <BadgeCheck className="size-3.5 shrink-0 text-info" aria-label="Official TerminalX template" />
-                      </span>
                     </p>
                   </div>
                 </div>
@@ -353,7 +343,7 @@ export function BotTemplatesModal({
                 <p className="text-sm leading-relaxed text-foreground/90">{selected.description}</p>
 
                 {restrictedAccess && (
-                  <div className="flex items-start gap-2 rounded-xl border border-hairline bg-well/60 px-3 py-2.5 text-xs text-muted-foreground">
+                  <div className="flex items-start gap-2 text-xs text-muted-foreground">
                     <Shield className="mt-0.5 size-3.5 shrink-0 text-info" />
                     <span>
                       Starts with <strong className="font-medium text-foreground">{accessLabel(restrictedAccess)}</strong> access by default.
@@ -363,7 +353,7 @@ export function BotTemplatesModal({
 
                 {selectedDuties.length > 0 && (
                   <section>
-                    <h4 className="mb-1.5 text-2xs font-medium uppercase tracking-[.06em] text-faint">
+                    <h4 className="mb-1.5 text-xs font-medium text-faint">
                       What it does
                     </h4>
                     <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-muted-foreground marker:text-faint">
@@ -376,18 +366,18 @@ export function BotTemplatesModal({
 
                 {selected.duties.length > 0 && (
                   <section>
-                    <h4 className="mb-1.5 text-2xs font-medium uppercase tracking-[.06em] text-faint">
+                    <h4 className="mb-1.5 text-xs font-medium text-faint">
                       Duties it comes with
                     </h4>
-                    <ul className="divide-y divide-hairline rounded-xl border border-hairline bg-card/40">
+                    <ul className="flex flex-col gap-1">
                       {selected.duties.map((duty) => {
                         const Icon = wakeIcon(duty.wake);
                         return (
-                          <li key={duty.id} className="flex items-start gap-2.5 px-3 py-2">
+                          <li key={duty.id} className="flex items-start gap-2.5 py-1">
                             <Icon className="mt-0.5 size-3.5 shrink-0 text-faint" />
                             <div className="min-w-0 flex-1">
                               <p className="truncate text-xs font-medium text-foreground">{duty.title}</p>
-                              <p className="text-2xs text-muted-foreground">{wakeLabel(duty.wake)}</p>
+                              <p className="text-xs text-muted-foreground">{wakeLabel(duty.wake)}</p>
                             </div>
                           </li>
                         );
@@ -398,14 +388,14 @@ export function BotTemplatesModal({
 
                 {selected.skills.length > 0 && (
                   <section>
-                    <h4 className="mb-1.5 text-2xs font-medium uppercase tracking-[.06em] text-faint">
+                    <h4 className="mb-1.5 text-xs font-medium text-faint">
                       Skills
                     </h4>
                     <div className="flex flex-wrap gap-1.5">
                       {selected.skills.map((skill) => (
                         <span
                           key={skill}
-                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-well/60 px-2 py-0.5 text-2xs text-muted-foreground"
+                          className="inline-flex items-center gap-1 rounded-md border border-hairline bg-well/60 px-2 py-0.5 text-xs text-muted-foreground"
                         >
                           <Sparkles className="size-3 text-faint" />
                           <span>{skill}</span>
@@ -417,14 +407,9 @@ export function BotTemplatesModal({
               </div>
 
               <div className="shrink-0 border-t border-hairline p-4">
-                <button
-                  type="button"
-                  onClick={() => onSelectTemplate(selected)}
-                  data-testid="bot-template-use"
-                  className="inline-flex h-9 w-full items-center justify-center rounded-lg bg-foreground px-4 text-sm font-medium text-background transition-colors hover:bg-foreground/90"
-                >
-                  Use template…
-                </button>
+                <Button className="w-full min-w-0" onClick={() => onSelectTemplate(selected)} data-testid="bot-template-use">
+                  <span className="truncate">Use {selected.title}</span>
+                </Button>
               </div>
             </aside>
           )}

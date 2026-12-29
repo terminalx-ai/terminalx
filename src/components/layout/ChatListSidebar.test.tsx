@@ -98,7 +98,7 @@ describe("one list of sessions (View → Group by Sections)", () => {
     expect(screen.queryByTestId("chat-preview")).toBeNull();
     expect(screen.queryByTestId("chat-mark")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group by/ }), { key: "ArrowRight" });
     expect((await screen.findByRole("menuitemradio", { name: "None" })).getAttribute("aria-checked")).toBe("true");
   });
 
@@ -142,11 +142,11 @@ describe("one list of sessions (View → Group by Sections)", () => {
     fireEvent.click(within(rows()[0]!).getByRole("button", { name: "Talk one" }));
     expect(store.getSessionStore().selectedSessionId).toBe("one");
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group by/ }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Project" }));
     expect(prefs.getPrefs().sidebarLayout).toBe("simple");
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group by/ }), { key: "ArrowRight" });
     expect((await screen.findByRole("menuitemradio", { name: "Project" })).getAttribute("aria-checked")).toBe("true");
   });
 });
@@ -166,8 +166,7 @@ it("offers conversation-preserving cleanup in the list view and marks kept histo
   expect(within(kept).getByText("removed")).toBeTruthy();
   expect(kept.closest("[data-row-place]")?.getAttribute("data-row-place")).toContain("/repos/web/.raccoon/worktrees/old · workspace removed · resumes in /repos/web");
   fireEvent.click(screen.getByRole("button", { name: "Menu for Talk live" }));
-  expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeTruthy();
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: "More" }), { key: "ArrowRight" });
+  expect(await screen.findByRole("menuitem", { name: "Delete…" })).toBeTruthy();
   expect(await screen.findByRole("menuitem", { name: /^Remove workspace…/ })).toBeTruthy();
 });
 
@@ -191,15 +190,16 @@ describe("renaming a chat in the list", () => {
     const menu = await screen.findByRole("menu");
     expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent?.trim())).toEqual([
       "Rename",
-      expect.stringMatching(/^Pin This Conversation/),
-      "Pin Entire Project",
-      "Mark Unread",
+      expect.stringMatching(/^Pin$/),
+      "Mark as unread",
+      "Fork into a new session",
+      "Share…",
+      "Move to section",
+      "Open",
       "Copy",
-      "Fork",
-      "Split",
-      "More",
+      "Issue and pull request",
       expect.stringMatching(/^Archive/),
-      "Delete",
+      "Delete…",
     ]);
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename" }));
     expect(opened).toBe("a");
@@ -229,7 +229,7 @@ describe("the archive in the chat list (#718)", () => {
     expect(within(screen.getByTestId("sidebar-archived-entry")).getByTestId("sidebar-archived-count").textContent).toBe("2");
 
     fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Archived Only" }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Archived only" }));
     const archivedView = screen.getByTestId("sidebar-archived-view");
     expect(within(archivedView).getByText("Archived (2)")).toBeTruthy();
     expect(rowTitles()).toEqual(["Talk older", "Talk old"]);
@@ -533,7 +533,7 @@ describe("status grouping and view controls (PRO-164)", () => {
     mount();
     expect(screen.getByRole("button", { name: "Talk one" })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole("button", { name: "View" }), { key: "ArrowDown" });
-    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group By/ }), { key: "ArrowRight" });
+    fireEvent.keyDown(await screen.findByRole("menuitem", { name: /^Group by/ }), { key: "ArrowRight" });
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Status" }));
     const header = screen.getByRole("button", { name: "Running 2" });
     expect(screen.getByRole("button", { name: "Idle 1" })).toBeTruthy();
@@ -735,7 +735,7 @@ describe("status grouping shortcuts and last-response descending order", () => {
     expect(steps(-1, 3)).toEqual(["run-new", "idle-oldest-reply", "idle-mid-reply"]);
     act(() => store.selectSession("run-old"));
 
-    // Group By None numbers them as that list draws them: active sessions, then idle ones, each by last response.
+    // Group by None numbers them as that list draws them: active sessions, then idle ones, each by last response.
     act(() => prefs.setPrefs({ sidebarLayout: "list", sidebarGroupBy: "none" }));
     expect(rowBadges()).toEqual([
       ["run-new", `${mod}1`],

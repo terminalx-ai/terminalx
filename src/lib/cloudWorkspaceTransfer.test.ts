@@ -76,7 +76,7 @@ it("drops bytes returned after the account fence changes", async () => {
       return { offset: 0, data: btoa("[]") } as T;
     },
   };
-  await expect(readCloudTransfer(client, scope, () => current)).rejects.toThrow("account or workspace connection changed");
+  await expect(readCloudTransfer(client, scope, () => current)).rejects.toThrow("account or VM connection changed");
 });
 
 it("reports transfer byte progress across transcript and bundle parts", async () => {

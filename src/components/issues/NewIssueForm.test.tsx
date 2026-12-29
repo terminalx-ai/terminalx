@@ -126,10 +126,10 @@ const menu = async (name: string | RegExp) => {
 };
 
 describe("NewIssueForm", () => {
-  it("opens creation from the compact empty detail pane", async () => {
+  it("opens from the list's own button, the only one there is", async () => {
     render(<IssuesView />);
-    expect(screen.getByRole("heading", { name: "Issues" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Create an issue" }));
+    expect(await screen.findByText("Pick an issue")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /new issue|create/i }));
     expect(await screen.findByTestId("new-issue")).toBeTruthy();
   });
 
@@ -195,8 +195,10 @@ describe("NewIssueForm", () => {
   it("creates a Linear issue in the team the list is narrowed to, with state, priority, label and assignee", async () => {
     setPrefs({ issueProvider: "linear" });
     render(<IssuesView />);
-    await menu("All teams");
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Operations/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Filter" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Team: All teams" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Operations" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     fireEvent.click(screen.getByRole("button", { name: /New issue/ }));
     const form = await screen.findByTestId("new-issue");
     expect(within(form).getByRole("button", { name: "Team: Operations" })).toBeTruthy();
@@ -351,8 +353,10 @@ describe("NewIssueForm", () => {
     setIssueDraft("/repo", "linear", { ...emptyIssueDraft(), title: "From before" });
     setPrefs({ issueProvider: "linear" });
     render(<IssuesView />);
-    await menu("All teams");
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Operations/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Filter" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Team: All teams" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Operations" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     fireEvent.click(screen.getByRole("button", { name: /New issue/ }));
     const form = await screen.findByTestId("new-issue");
     expect(within(form).getByRole("button", { name: "Team: Operations" })).toBeTruthy();
@@ -514,8 +518,10 @@ describe("NewIssueForm", () => {
     render(<IssuesView />);
     await waitFor(() => expect(listed("#41")).toBeTruthy());
     // Nobody here works on anything, so Only mine leaves nothing listed.
-    await menu(/^Working: /);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Only mine" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Working on it: / }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Me" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitFor(() => expect(listed("#41")).toBeUndefined());
 
     fireEvent.click(screen.getByRole("button", { name: /New issue/ }));

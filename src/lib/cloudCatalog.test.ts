@@ -2063,7 +2063,7 @@ describe("resuming a stopped workspace", () => {
     mocks.api.cloudWorkspaceResume.mockReturnValue(new Promise((resolve) => void (answer = resolve)));
     expect(label()).toBe("Stopped");
     const asked = resumeCloudWorkspace(stopped());
-    expect(label()).toBe("Resuming");
+    expect(label()).toBe("Waking");
     answer(null);
     await asked;
     expect(label()).toBe("Stopped");

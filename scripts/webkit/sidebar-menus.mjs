@@ -98,21 +98,18 @@ try {
     });
     checks["the session menu is the designed 3-group list"] =
       items[0] === "Rename" &&
-      items[1]?.startsWith("Pin This Conversation") &&
-      items[2] === "Pin Entire Project" &&
-      items[3] === "Mark Unread" &&
-      items[4] === "Copy" &&
-      items[5] === "Fork" &&
-      items[6] === "Split" &&
-      items[7] === "More" &&
+      items[1] === "Pin" &&
+      items[2] === "Mark as unread" &&
+      ["Fork into a new session", "Move to section", "Open", "Copy"].every((label) => items.includes(label)) &&
+      !items.includes("More") &&
       items.some((label) => label.startsWith("Archive")) &&
-      items.at(-1) === "Delete";
+      items.at(-1) === "Delete…";
     checks["the session menu fits the window and clips no item"] = fit.inWindow && fit.clipped.length === 0 && fit.height < 460;
     if (!checks["the session menu is the designed 3-group list"] || !checks["the session menu fits the window and clips no item"]) console.log(JSON.stringify({ items, fit }));
 
-    // Copy > submenu lists Conversation Name, Conversation ID, Project Name, Copy link, opening to the right of the menu.
+    // The Copy submenu lists what names the session, opening to the right of the menu.
     await menu.getByRole("menuitem", { name: "Copy" }).hover();
-    await page.getByRole("menuitem", { name: "Conversation Name" }).waitFor();
+    await page.getByRole("menuitem", { name: "Session ID" }).waitFor();
     const copySub = page.getByRole("menu").last();
     const subPlacement = await page.evaluate(() => {
       const menus = [...document.querySelectorAll('[role="menu"]')];
@@ -124,21 +121,19 @@ try {
     checks["Copy submenu opens to the right of the session menu"] =
       subPlacement.subSide === "right" && subPlacement.parentRight !== null && subPlacement.subLeft !== null && subPlacement.subLeft >= subPlacement.parentRight - 16;
     const copyItems = await copySub.locator(':scope > [role^="menuitem"]').evaluateAll((nodes) => nodes.map((node) => node.textContent.trim()));
-    checks["Copy submenu has Conversation Name, ID, Project Name, and Copy link"] =
-      JSON.stringify(copyItems) === JSON.stringify(["Conversation Name", "Conversation ID", "Project Name", "Copy link"]);
+    checks["Copy submenu lists what names the session"] =
+      !copyItems.includes("Link") && copyItems.at(-1) === "Session ID" && copyItems.includes("Project name"); // Link needs an account, and this window is signed out.
 
-    // Move off Copy before opening More > so Radix's submenu safe-triangle doesn't hold Copy open.
+    // Move off Copy first, so Radix's submenu safe-triangle doesn't hold Copy open.
     await menu.getByRole("menuitem", { name: "Rename" }).hover();
-    await menu.getByRole("menuitem", { name: "More" }).hover();
     const moveItem = page.getByRole("menuitem", { name: "Move to section" });
     await moveItem.waitFor();
-    checks["More submenu omits removed manual Set status"] = (await page.getByRole("menuitem", { name: "Set status" }).count()) === 0;
-    // Move to section under More >: a heading, the sections with counts, a check on the current one, Remove from section.
+    checks["the menu omits removed manual Set status"] = (await page.getByRole("menuitem", { name: "Set status" }).count()) === 0;
+    // Move to section: the sections with counts, a check on the current one, Remove from section.
     await moveItem.hover();
     const move = page.getByRole("menu").last();
     await move.getByRole("menuitemradio", { name: /Bugs/ }).waitFor();
-    checks["Move to section has its heading, counts and a check, and no Main list"] = (await move.getByText("Move to section", { exact: true }).count()) === 1
-      && (await move.getByRole("menuitemradio", { name: /Bugs/ }).getAttribute("aria-checked")) === "true"
+    checks["Move to section has a check on the current one, and no Main list"] = (await move.getByRole("menuitemradio", { name: /Bugs/ }).getAttribute("aria-checked")) === "true"
       && (await move.getByRole("menuitem", { name: "Main list" }).count()) === 0
       && (await move.getByText("Back under local-0").count()) === 1;
     await shot("move-to-section");
@@ -146,7 +141,7 @@ try {
 
     // An error toast with the panel closed: anchored in the bottom-right notice column inside the window.
     await openMenu();
-    await menu.getByRole("menuitem", { name: /^Pin This Conversation/ }).click();
+    await menu.getByRole("menuitem", { name: /^Pin$/ }).click();
     const toast = page.locator('[role="alert"][data-error-toast]').first();
     await toast.waitFor();
     await page.waitForTimeout(400);
@@ -198,13 +193,12 @@ try {
     // Removed workspaces is hidden under Projects; switch to the flat list view to exercise Restore workspace….
     checks["Removed workspaces is hidden from the project sidebar"] = (await list.getByText(/Removed workspaces/).count()) === 0;
     await page.getByRole("button", { name: /^View/ }).click();
-    await page.getByRole("menuitem", { name: /Group By/i }).hover();
+    await page.getByRole("menuitem", { name: /Group by/i }).hover();
     await page.getByRole("menuitemradio", { name: "None" }).click();
     await list.getByText(/Removed workspaces/).click();
     const removedRow = list.locator('[data-row-sessions="removed-s2"]').first();
     await removedRow.hover();
     await removedRow.getByRole("button", { name: /^Menu for / }).click();
-    await menu.getByRole("menuitem", { name: "More" }).hover();
     const restoreItem = page.getByRole("menuitem", { name: "Restore workspace…" });
     await restoreItem.waitFor();
     await restoreItem.click();

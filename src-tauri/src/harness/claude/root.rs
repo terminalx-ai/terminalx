@@ -24,7 +24,7 @@ use crate::harness::settings::BYPASS_MODE;
 /// The nearest mode Claude Code starts in as root.
 pub const MODE_INSTEAD: &str = "auto";
 
-pub const NOTICE: &str = "TerminalX runs as root on this computer, and Claude Code refuses to bypass permissions as root. This chat is in Auto mode instead. To use Bypass permissions here, run TerminalX as another user.";
+pub const NOTICE: &str = "TerminalX runs as root on this computer, and Claude Code refuses to bypass permissions as root. This chat is in Auto mode instead. To use Full access here, run TerminalX as another user.";
 
 /// How a chat's agent is started, which decides what it finds in its environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

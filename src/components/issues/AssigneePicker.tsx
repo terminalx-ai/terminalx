@@ -152,7 +152,7 @@ export function AssigneePicker({
           <button
             type="button"
             aria-label={assignees.length ? `Assignees: ${names}` : "Assign"}
-            className="-mx-1 flex h-5 min-w-0 max-w-full items-center gap-1 rounded px-1 hover:bg-veil-raised hover:text-foreground data-[state=open]:bg-veil-raised data-[state=open]:text-foreground"
+            className="flex h-5 min-w-0 max-w-full items-center gap-1 rounded px-1 hover:bg-veil-raised hover:text-foreground data-[state=open]:bg-veil-raised data-[state=open]:text-foreground"
           >
             <AvatarStack people={assignees} avatarClassName="size-4" />
             <span className="min-w-0 truncate">{assignees.length ? names : "Unassigned"}</span>
@@ -171,7 +171,7 @@ export function AssigneePicker({
             {optionsError ? (
               <div role="alert" className="px-3 py-2 text-xs text-destructive">{optionsError}</div>
             ) : !options ? (
-              <div className="flex items-center gap-1.5 px-3 py-2 text-xs text-faint">
+              <div className="tx-late flex items-center gap-1.5 px-3 py-2 text-xs text-faint">
                 <ProcessingMark tone="current" decorative className="size-3.5" /> Loading people…
               </div>
             ) : (

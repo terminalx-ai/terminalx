@@ -4,10 +4,9 @@ import { FileText, FolderOpen, Palette, Sparkles } from "@/icons";
 import { Markdown } from "@/components/chat/Markdown";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Row, Rows, Section } from "@/components/ui/page";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { errorMessage, fs, invoke } from "@/lib/api";
-import { bytesText } from "@/lib/cloudResources";
-import { cn } from "@/lib/cn";
 import { openFile } from "@/lib/editors";
 import { revealInFileManager } from "@/lib/platform";
 
@@ -26,26 +25,22 @@ export interface ProjectContextFile {
 
 const KIND_META: Record<
   ContextFileKind,
-  { label: string; badgeClass: string; icon: typeof FileText }
+  { label: string; icon: typeof FileText }
 > = {
   design: {
     label: "Design system",
-    badgeClass: "bg-accent/10 text-accent ring-accent/30",
     icon: Palette,
   },
   claude: {
     label: "Claude",
-    badgeClass: "bg-well text-muted-foreground ring-hairline-strong",
     icon: Sparkles,
   },
   agents: {
     label: "Agents",
-    badgeClass: "bg-well text-muted-foreground ring-hairline-strong",
     icon: FileText,
   },
   gemini: {
     label: "Gemini",
-    badgeClass: "bg-well text-muted-foreground ring-hairline-strong",
     icon: Sparkles,
   },
 };
@@ -132,58 +127,17 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
   }
 
   return (
-    <section aria-label="Context files" data-testid="project-context-files">
-      <div className="mb-3 flex items-baseline gap-2 border-b border-hairline pb-2.5">
-        <h2 className="text-sm font-medium text-foreground">Context files</h2>
-        <span className="text-xs text-faint">Recognized design &amp; agent docs</span>
-      </div>
-      <ul className="flex flex-col gap-1">
+    <Section title="Context files" count={files.length} note="What agents read before they start" fold data-testid="project-context-files">
+      <Rows label="Context files">
         {files.map((file) => {
           const meta = KIND_META[file.kind] ?? KIND_META.agents;
           const Icon = meta.icon;
-          const subtitle = file.title && file.preview
-            ? `${file.title} — ${file.preview}`
-            : file.title ?? file.preview ?? null;
           return (
-            <li key={file.path}>
-              <button
-                type="button"
-                onClick={() => handleOpen(file)}
-                className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-xl px-3 py-2 text-left outline-none transition-colors hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40"
-              >
-                <Icon
-                  aria-hidden
-                  className={cn(
-                    "size-4 shrink-0",
-                    file.kind === "design" ? "text-accent" : "text-faint",
-                  )}
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-2">
-                    <span className="truncate font-mono text-sm font-medium text-foreground">
-                      {file.relativePath}
-                    </span>
-                    <span
-                      className={cn(
-                        "shrink-0 rounded-full px-2 py-0.5 text-2xs font-medium ring-1 ring-inset",
-                        meta.badgeClass,
-                      )}
-                    >
-                      {meta.label}
-                    </span>
-                  </span>
-                  {subtitle && (
-                    <span className="mt-0.5 block truncate text-xs text-faint">{subtitle}</span>
-                  )}
-                </span>
-                <span className="shrink-0 font-mono text-2xs tabular-nums text-faint">
-                  {bytesText(file.byteSize)}
-                </span>
-              </button>
-            </li>
+            <Row key={file.path} lead={<Icon aria-hidden />} title={<span className="font-mono">{file.relativePath}</span>} state={<span className="text-xs text-muted-foreground">{meta.label}</span>}
+              note={file.title && file.preview ? `${file.title}: ${file.preview}` : file.title ?? file.preview} onOpen={() => handleOpen(file)} />
           );
         })}
-      </ul>
+      </Rows>
 
       <Dialog open={viewerFile !== null} onOpenChange={(open) => !open && handleCloseViewer()}>
         <DialogContent className="flex max-h-[80vh] max-w-2xl flex-col gap-4 overflow-hidden">
@@ -195,7 +149,7 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
                     {viewerFile.relativePath}
                   </DialogTitle>
                   <DialogDescription className="mt-0.5 text-xs text-faint">
-                    {KIND_META[viewerFile.kind].label} · {bytesText(viewerFile.byteSize)}
+                    {KIND_META[viewerFile.kind].label} · {Math.max(1, Math.round(viewerFile.byteSize / 1024))} KB
                   </DialogDescription>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -224,7 +178,7 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
                 </div>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-hairline bg-well/60 p-4 scrollbar-thin">
+              <div className="min-h-0 flex-1 overflow-y-auto border-y border-hairline py-4 scrollbar-thin">
                 {viewerLoading ? (
                   <div className="flex items-center gap-2 py-6 text-xs text-faint">
                     <ProcessingMark tone="current" decorative className="size-3.5" />
@@ -246,6 +200,6 @@ export function ProjectContextFiles({ path, reloadKey = 0 }: ProjectContextFiles
           )}
         </DialogContent>
       </Dialog>
-    </section>
+    </Section>
   );
 }

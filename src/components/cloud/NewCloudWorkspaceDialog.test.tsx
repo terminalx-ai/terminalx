@@ -90,7 +90,7 @@ describe("the new cloud workspace dialog", () => {
     expect(screen.queryByTestId("cloud-new-workspace-dialog")).toBeNull();
     act(() => openNewCloudWorkspace());
     const dialog = screen.getByTestId("cloud-new-workspace-dialog");
-    expect(dialog.textContent).toContain("A new machine in Acme");
+    expect(dialog.textContent).toContain("A machine in Acme");
     expect(dialog.className).toContain("flex-col");
     expect(dialog.className).not.toContain("overflow-hidden");
     expect(screen.getByTestId("cloud-create-stub")).toBeTruthy();
@@ -138,7 +138,7 @@ describe("the new cloud workspace dialog", () => {
     mouseClick(within(await question()).getByRole("button", { name: "Cancel" }));
     await answered();
     expect(mocks.applied).not.toHaveBeenCalled();
-    mouseClick(within(await question()).getByRole("button", { name: "Bypass permissions" }));
+    mouseClick(within(await question()).getByRole("button", { name: "Full access" }));
     await answered();
     expect(mocks.applied).toHaveBeenCalledWith("bypassPermissions");
   });
@@ -171,7 +171,7 @@ describe("the new cloud workspace dialog", () => {
     act(() => openNewCloudWorkspace());
 
     const dialog = screen.getByTestId("cloud-new-workspace-dialog");
-    expect(dialog.textContent).toContain("A new machine in Cloud Co");
+    expect(dialog.textContent).toContain("A machine in Cloud Co");
     expect(screen.queryByTestId("cloud-create-stub")).toBeNull();
     expect(screen.getByTestId("cloud-new-workspace-org-activation").textContent).toContain("Preparing Cloud Co");
     expect(mocks.organizationSelect).toHaveBeenCalledWith("org-cloud", "s-none:1");

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { GitPullRequest } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Band } from "@/components/ui/Band";
 import { errorMessage } from "@/lib/api";
 import { rerunSetup, useWorkspaceSetup, type WorkspaceSetup } from "@/lib/workspaceSetup";
 import type { SessionEntry } from "@/types/session";
@@ -29,14 +30,16 @@ export function OutsideCodeNotice({ session }: { session: Pick<SessionEntry, "id
     finally { setStarting(false); }
   };
   return (
-    <div role="note" aria-label="Code from another repository" data-testid="outside-code" className="flex shrink-0 items-start gap-2 border-b border-hairline bg-surface-subtle px-3.5 py-2 text-xs">
-      <GitPullRequest className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-      <div className="min-w-0 flex-1">
-        <p className="text-foreground">This is code from {session.outsideCode}. Setup has not run, Git hooks and the project's Claude and Codex settings are off here, and no private files were copied.</p>
-        <p className="break-words text-muted-foreground">{setupWaitsText(run)}</p>
-        {error && <p role="alert" className="text-destructive">{error}</p>}
-      </div>
-      <Button size="xs" variant="outline" disabled={starting} onClick={() => void start()}>{starting ? "Starting…" : "Run setup"}</Button>
-    </div>
+    <Band
+      role="note"
+      label="Code from another repository"
+      data-testid="outside-code"
+      icon={GitPullRequest}
+      title={<>This is code from {session.outsideCode}. Setup has not run, Git hooks and the project's Claude and Codex settings are off here, and no private files were copied.</>}
+      error={error}
+      action={<Button size="xs" variant="secondary" disabled={starting} onClick={() => void start()}>{starting ? "Starting…" : "Run setup"}</Button>}
+    >
+      {setupWaitsText(run)}
+    </Band>
   );
 }

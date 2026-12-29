@@ -27,10 +27,10 @@ const drag = async (page, from, to, over) => {
   // Let it detach before the next interaction so a fast CI click is not swallowed.
   await page.waitForTimeout(100);
 };
-// View → Sort By → Manual Order / Last Response toggles custom order on and off.
+// View → Sort by → Manual Order / Last response toggles custom order on and off.
 const setSort = async (page, label) => {
   await page.getByTestId("sidebar-filter").click();
-  await page.getByRole("menuitem", { name: /^Sort By/ }).hover();
+  await page.getByRole("menuitem", { name: /^Sort by/ }).hover();
   await page.getByRole("menuitemradio", { name: label, exact: true }).click();
 };
 // Space on a handle picks it up, and the arrows and Space that follow go to dnd-kit's KeyboardSensor, which adds its
@@ -47,7 +47,7 @@ const rows = (page, name) => page.getByRole("group", { name, exact: true }).loca
 try {
   const page = await open(browser, server.url, fixture, { width: 1100, height: 900 }, { extra });
   await sidebar(page);
-  await setSort(page, "Manual Order");
+  await setSort(page, "Manual order");
   const first = page.getByRole("group", { name: "local-0", exact: true });
   await drag(page, first.getByRole("button", { name: "Reorder topic/4", exact: true }), first.getByRole("button", { name: "Reorder topic/0", exact: true }), "Moved topic/4. Position 1 of 3.");
   await page.waitForFunction(() => window.__PW_STUB__.answers.sidebar_order.sessions[0] === "many-s4");
@@ -56,9 +56,9 @@ try {
   await drag(page, page.getByRole("button", { name: "Reorder local-1", exact: true }), page.getByRole("button", { name: "Reorder local-0", exact: true }), "Moved local-1. Position 1 of 2.");
   await page.waitForFunction(() => window.__PW_STUB__.answers.sidebar_order.projects[0] === "/repos/p1");
   assert.deepEqual(await projectNames(page), ["local-1", "local-0"]);
-  await setSort(page, "Last Response");
+  await setSort(page, "Last response");
   assert.deepEqual(await rows(page, "local-0"), ["many-s0", "many-s2", "many-s4"]);
-  await setSort(page, "Manual Order");
+  await setSort(page, "Manual order");
   assert.deepEqual(await rows(page, "local-0"), sessionOrder);
 
   // Another window's event, followed by a fresh page reading the persisted snapshot.
@@ -113,7 +113,7 @@ try {
   await flat.getByTestId("sidebar-archived-entry").waitFor();
   assert.equal((await flat.getByTestId("sidebar-archived-count").textContent())?.trim(), "2");
   await flat.getByTestId("sidebar-filter").click();
-  await flat.getByRole("menuitemcheckbox", { name: "Archived Only" }).click();
+  await flat.getByRole("menuitemcheckbox", { name: "Archived only" }).click();
   const archive = flat.getByTestId("sidebar-archived-view");
   await archive.waitFor();
   await drag(flat, archive.getByRole("button", { name: "Reorder Chat 3", exact: true }), archive.getByRole("button", { name: "Reorder Chat 5", exact: true }), "Moved Chat 3. Position 1 of 2.");
@@ -175,8 +175,9 @@ try {
   assert.equal(await group.getByRole("button", { name: "View all", exact: true }).count(), 0);
   await folded.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = folded.getByRole("main", { name: "Settings", exact: true });
-  await settings.getByRole("button", { name: "General", exact: true }).click();
-  const custom = settings.getByRole("switch", { name: "Custom order" });
+  await settings.getByRole("button", { name: "Appearance", exact: true }).click();
+  await settings.getByTestId("appearance-sidebar").getByRole("button", { name: /^Sidebar/ }).click();
+  const custom = settings.getByRole("switch", { name: "Arrange the sidebar by hand" });
   assert.equal(await custom.getAttribute("aria-checked"), "true");
   assert.equal(await settings.locator('[data-setting-id="general.customOrder"]').count(), 1);
   await custom.click();

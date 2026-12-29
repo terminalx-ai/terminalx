@@ -25,7 +25,7 @@ vi.mock("@/lib/models", async (original) => ({
   DEFAULT_PERMISSION_MODE: "bypassPermissions",
   PERMISSION_MODES: [
     { id: "manual", label: "Ask every time", hint: "" },
-    { id: "bypassPermissions", label: "Bypass permissions", hint: "" },
+    { id: "bypassPermissions", label: "Full access", hint: "" },
   ],
   useModels: () => [],
 }));
@@ -356,7 +356,7 @@ describe("a workspace's agent sessions (#1289)", () => {
     render(view(connected()));
     fireEvent.click(await screen.findByRole("button", { name: "New agent session" }));
     const form = await screen.findByTestId("cloud-agent-new");
-    expect(within(form).getByTitle("Permissions").textContent).toBe("Bypass permissions");
+    expect(within(form).getByTitle("Permissions").textContent).toBe("Full access");
     fireEvent.submit(form);
     await waitFor(() => expect(client.createAgentTab).toHaveBeenCalledTimes(1));
     expect(client.createAgentTab.mock.calls[0][0]).toMatchObject({ agent: "claude", mode: "bypassPermissions" });
@@ -414,10 +414,10 @@ describe("a workspace's agent sessions (#1289)", () => {
     // PRO-310: the organization route its sessions ran on went, with no other login: "Sign in to continue".
     const removed = { provider: "codex", state: "not-connected", reason: "organization-route-removed" };
     expect(signInMessage(info(removed), true, "Acme")).toBe(
-      "Sign in to continue: Acme’s Codex route no longer applies to this workspace, and there is no other Codex login here. Connect a Codex login in Settings → Organizations → Agent logins, then send again.",
+      "Sign in to continue: Acme’s Codex route no longer applies to this VM, and there is no other Codex login here. Connect a Codex login in Settings → Organizations → Agent logins, then send again.",
     );
     expect(signInMessage(info(removed), false)).toBe(
-      "Sign in to continue: the organization’s Codex route no longer applies to this workspace, and there is no other Codex login here. Ask an owner or admin to connect a Codex login, then send again.",
+      "Sign in to continue: the organization’s Codex route no longer applies to this VM, and there is no other Codex login here. Ask an owner or admin to connect a Codex login, then send again.",
     );
     expect(signInAgain(info(removed), true)).toBeNull();
     // A state word this app does not know is not printed.
@@ -430,7 +430,7 @@ describe("a workspace's agent sessions (#1289)", () => {
     const info = (reason: string) => ({ harness: "claude", signIn: { provider: "claude", state: "unavailable", reason } });
     const shared = signInMessage(info("route-shared-workspace"), true)!;
     expect(shared).toBe(
-      "Needs sign-in: Claude Code uses its own route in this workspace, and its route's stored credential is personal and is never sent to a workspace others can drive. The workspace's creator can switch it to a credential helper or back to the organization login (Settings → Organizations → Your model access).",
+      "Needs sign-in: Claude Code uses its own route in this VM, and its route's stored credential is personal and is never sent to a VM others can drive. The VM's creator can switch it to a credential helper or back to the organization login (Settings → Organizations → Your model access).",
     );
     expect(shared).not.toContain("Agent logins");
     expect(signInMessage(info("route-runtime-unsupported"), false)).toContain("too old for its route");
@@ -562,16 +562,16 @@ describe("a new agent tab's launch settings (#554)", () => {
     await openForm();
     expect(pill("Permissions")).toBe("Ask every time");
 
-    await choose("Permissions", /^Bypass permissions/);
+    await choose("Permissions", /^Full access/);
     const dialog = await screen.findByRole("dialog", { name: "Let Claude Code run without asking?" });
     expect(pill("Permissions")).toBe("Ask every time");
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(pill("Permissions")).toBe("Ask every time");
 
-    await choose("Permissions", /^Bypass permissions/);
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Bypass permissions" }));
-    await waitFor(() => expect(pill("Permissions")).toBe("Bypass permissions"));
+    await choose("Permissions", /^Full access/);
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Full access" }));
+    await waitFor(() => expect(pill("Permissions")).toBe("Full access"));
     expect((await started()).mode).toBe("bypassPermissions");
     expect(getPrefs().lastMode).toBe("manual");
   });
@@ -692,16 +692,16 @@ describe("a machine's new agent tab is created in one of its projects (PRO-346)"
 });
 
 describe("a tab list that fails to read (3.7)", () => {
-  it("says the workspace's agent tabs could not be read, and reads them again on Retry", async () => {
+  it("says the VM's agent tabs could not be read, and reads them again on Retry", async () => {
     liveTabs = [tabInfo({ title: "Fix the login" })];
     client.listAgentTabs.mockRejectedValueOnce(new Error("runtime busy"));
     render(view(connected()));
-    const alert = (await screen.findByText(/Couldn’t read this workspace’s agent tabs/)).closest("[role=alert]") as HTMLElement;
+    const alert = (await screen.findByText(/Couldn’t read this VM’s agent tabs/)).closest("[role=alert]") as HTMLElement;
     expect(alert.textContent).toContain("runtime busy");
     const before = client.listAgentTabs.mock.calls.length;
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(client.listAgentTabs.mock.calls.length).toBeGreaterThan(before));
-    await waitFor(() => expect(screen.queryByText(/Couldn’t read this workspace’s agent tabs/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/Couldn’t read this VM’s agent tabs/)).toBeNull());
   });
 });
 

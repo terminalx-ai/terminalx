@@ -12,7 +12,7 @@ import type {
 } from "@/types/agentConfigs";
 import { RegisteredSetting } from "./settingsRegistry";
 
-/** Settings › General › Copy agent configs (design 09.03): opens the dialog. */
+/** Settings → General → Copy agent configs (design 09.03): opens the dialog. */
 export function CopyAgentConfigsRow() {
   const [open, setOpen] = useState(false);
   return (
@@ -78,7 +78,7 @@ const STATUS: Record<AgentConfigItem["status"], { label: string; className: stri
 };
 
 function Mark({ className, children }: { className: string; children: ReactNode }) {
-  return <span className={cn("inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-2xs font-medium", className)}>{children}</span>;
+  return <span className={cn("inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-xs font-medium", className)}>{children}</span>;
 }
 
 function countText(counts: AgentConfigCounts) {

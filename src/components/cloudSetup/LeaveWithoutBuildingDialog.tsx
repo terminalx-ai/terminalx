@@ -30,7 +30,7 @@ export function LeaveWithoutBuildingDialog({
       <DialogContent width="max-w-[440px]" showClose={false} data-testid="cloud-setup-leave-without-building">
         <DialogTitle className="text-sm font-semibold">Leave without building?</DialogTitle>
         <DialogDescription className="mt-2 text-xs leading-5 text-muted-foreground">
-          {changes} If you leave now, {unsaved ? "your draft is lost and " : ""}workspaces keep starting from {from}.
+          {changes} If you leave now, {unsaved ? "your draft is lost and " : ""}VMs keep starting from {from}.
         </DialogDescription>
         <DialogFooter>
           <Button variant="outline" className="border-destructive/60 text-destructive hover:bg-destructive/10" onClick={onLeave}>

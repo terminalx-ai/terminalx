@@ -291,7 +291,7 @@ export function BotPicturePopover({
                     </span>
                   ) : (
                     <span className="pointer-events-none absolute inset-0 hidden items-center justify-center rounded-xl bg-black/10 group-hover/face:flex">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-black/60 px-2.5 py-0.5 text-xs font-medium text-white">
+                      <span className="inline-flex items-center gap-1 rounded-[6px] bg-black/60 px-2.5 py-0.5 text-xs font-medium text-white">
                         <Check className="size-3.5" />
                         Use
                       </span>
@@ -322,7 +322,7 @@ export function BotPicturePopover({
               </button>
             </div>
 
-            <p className="mt-0.5 text-center text-2xs text-faint">
+            <p className="mt-0.5 text-center text-xs text-faint">
               {customImage
                 ? "Custom photo"
                 : `${currentSpec.label} · ${currentIndex + 1} of ${BOT_AVATARS.length}`}
@@ -492,11 +492,11 @@ export function BotPicturePopover({
           className="transition-[filter] group-hover:brightness-95"
         />
         {dropping && (
-          <span className="absolute inset-0 flex items-center justify-center rounded-2xl bg-black/55 text-2xs font-medium text-white">
+          <span className="absolute inset-0 flex items-center justify-center rounded-2xl bg-black/55 text-xs font-medium text-white">
             Drop
           </span>
         )}
-        <span className="absolute -bottom-1.5 -right-1.5 grid size-7 place-items-center rounded-full border border-hairline-strong bg-background text-muted-foreground shadow-sm transition-colors group-hover:bg-card group-hover:text-foreground">
+        <span className="absolute -bottom-1.5 -right-1.5 grid size-7 place-items-center rounded-[9px] border border-hairline-strong bg-background text-muted-foreground shadow-sm transition-colors group-hover:bg-card group-hover:text-foreground">
           <Pencil className="size-3.5" />
         </span>
       </button>

@@ -80,8 +80,8 @@ export function TranscriptionNoiseGuard() {
       }
     }
   }
-  return <RegisteredSetting setting="transcription.detector"><div className="space-y-2 text-xs text-muted-foreground">
-    <p>The local-model noise guard uses a separate 1.24 MB speech detector. Recording never downloads it. Apple keeps its own speech detection. Quiet speech and environmental sounds can still be misclassified; use Test dictation to check results.</p>
+  return <RegisteredSetting setting="transcription.detector"><div className="space-y-2 px-4 py-3.5 text-xs text-muted-foreground">
+    <p>Ignoring noise needs a speech detector of 1.24 MB. It is downloaded only when you press the button. The built-in model has its own.</p>
     {error && <p role="alert" className="text-destructive">{error}</p>}
     {model && <div className="flex flex-wrap items-center gap-2">
       <span>{model.name} · <button type="button" className="underline" onClick={() => void openExternalWebUrl(model.licenseUrl)}>{model.license}</button></span>
@@ -91,6 +91,6 @@ export function TranscriptionNoiseGuard() {
           : model.readiness === "error" ? <Button size="xs" variant="outline" disabled={busy} onClick={() => void action("transcription_detector")}>Retry file verification</Button>
             : <Button size="xs" variant="outline" disabled={busy} onClick={() => void action("transcription_download")}>{model.readiness === "invalid" ? "Reinstall speech detector" : "Download speech detector"}</Button>}
     </div>}
-    <p>File verification checks size and checksum only; it does not confirm native loading or speech detection. Missing, damaged or failed detection keeps the recognized text. The test result reports the detector status.</p>
+    <p>Without it, or if it fails, everything you say is written as it was heard.</p>
   </div></RegisteredSetting>;
 }

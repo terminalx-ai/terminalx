@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Search } from "@/icons";
 import { cn } from "@/lib/cn";
 
 const MAX_SHOWN = 50;
@@ -41,6 +42,8 @@ export function ComposerHistorySearch({ history, onPick, onClose }: { history: r
     <DialogContent>
       <DialogTitle>Search this chat's messages</DialogTitle>
       <DialogDescription className="sr-only">Type to filter, use the arrows to choose, and Enter to put a message in the composer.</DialogDescription>
+      <label className="tx-field mt-3 flex h-9 items-center gap-2 rounded-[10px] px-3">
+      <Search aria-hidden className="size-4 shrink-0 text-faint" />
       <input
         autoFocus
         role="combobox"
@@ -50,18 +53,19 @@ export function ComposerHistorySearch({ history, onPick, onClose }: { history: r
         aria-label="Search messages"
         placeholder="Search messages"
         spellCheck={false}
-        className="mt-3 w-full rounded-md border border-hairline bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint"
         value={query}
         onChange={(event) => { setQuery(event.target.value); setRow(0); }}
         onKeyDown={onKeyDown}
       />
+      </label>
       <ul id="composer-history-results" role="listbox" aria-label="Messages" className="mt-2 max-h-72 overflow-y-auto scrollbar-thin">
         {results.map((text, index) => (
           <li key={text} id={`composer-history-${index}`} role="option" aria-selected={index === active}>
             <button
               type="button"
               tabIndex={-1}
-              className={cn("w-full truncate rounded-md px-2 py-1.5 text-left text-xs", index === active ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:bg-veil-raised")}
+              className={cn("line-clamp-2 w-full rounded-lg px-3 py-2 text-left text-sm wrap-anywhere", index === active ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:bg-veil-raised")}
               onMouseEnter={() => setRow(index)}
               onClick={() => onPick(text)}
             >
@@ -70,7 +74,7 @@ export function ComposerHistorySearch({ history, onPick, onClose }: { history: r
           </li>
         ))}
       </ul>
-      {!results.length && <p role="status" className="px-2 py-3 text-xs text-muted-foreground">{history.length ? "No message matches." : "No messages in this chat yet."}</p>}
+      {!results.length && <p role="status" className="px-3 py-3 text-sm text-muted-foreground">{history.length ? "No message matches." : "No messages in this chat yet."}</p>}
     </DialogContent>
   </Dialog>;
 }

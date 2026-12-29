@@ -350,8 +350,6 @@ describe("SemanticReviewGuide", () => {
     render(
       <SemanticReviewGuide
         report={report}
-        viewMode="guide"
-        onViewModeChange={vi.fn()}
         onJumpToFile={onJumpToFile}
       />,
     );
@@ -359,15 +357,15 @@ describe("SemanticReviewGuide", () => {
     // Groups are ordered High Risk first, then remaining groups.
     const renderedGroups = screen.getAllByTestId(/^semantic-group-/);
     expect(renderedGroups[0].getAttribute("data-testid")).toBe("semantic-group-grp-policy");
-    expect(screen.getByTestId("group-risk-badge-grp-policy").textContent).toBe("High Risk");
-    expect(screen.getByTestId("group-risk-badge-grp-tests").textContent).toBe("Low Risk");
-    expect(screen.getByTestId("group-pure-move-badge-grp-move").textContent).toContain("Pure Move · 142 lines");
+    expect(screen.getByTestId("group-risk-badge-grp-policy").textContent).toBe("High risk");
+    expect(screen.getByTestId("group-risk-badge-grp-tests").textContent).toBe("Low risk");
+    expect(screen.getByTestId("group-pure-move-badge-grp-move").textContent).toContain("142 lines only moved");
 
     // Edited move badge appears on mixed move+edit hunk.
-    expect(screen.getByText("Edited Move")).toBeTruthy();
+    expect(screen.getByText("Moved and edited")).toBeTruthy();
 
     // Pure Move is collapsed by default.
-    expect(screen.getByTestId("toggle-pure-moves").textContent).toContain("Pure Moves (142 lines hidden)");
+    expect(screen.getByTestId("toggle-pure-moves").textContent).toContain("Show 142 lines only moved");
     expect(screen.queryByTestId("pure-move-body-grp-move")).toBeNull();
     expect(screen.getByTestId("pure-move-summary-grp-move").textContent).toContain(
       "packages/portable/src/diffTokenizer.ts",
@@ -376,12 +374,12 @@ describe("SemanticReviewGuide", () => {
     // Individual Expand/Collapse toggle works on the pure move card.
     fireEvent.click(screen.getByTestId("toggle-pure-move-group-grp-move"));
     expect(screen.getByTestId("pure-move-body-grp-move")).toBeTruthy();
-    expect(screen.getByTestId("toggle-pure-moves").textContent).toContain("Pure Moves (142 lines shown)");
+    expect(screen.getByTestId("toggle-pure-moves").textContent).toContain("Fold 142 lines only moved");
 
     // Top Pure Moves chip collapses it again.
     fireEvent.click(screen.getByTestId("toggle-pure-moves"));
     expect(screen.queryByTestId("pure-move-body-grp-move")).toBeNull();
-    expect(screen.getByTestId("toggle-pure-moves").textContent).toContain("Pure Moves (142 lines hidden)");
+    expect(screen.getByTestId("toggle-pure-moves").textContent).toContain("Show 142 lines only moved");
 
     // Logic Edits Only filter hides pure refactor move groups.
     fireEvent.click(screen.getByTestId("filter-logic-edits-only"));
@@ -395,24 +393,27 @@ describe("SemanticReviewGuide", () => {
 
     // Clicking a file chip triggers onJumpToFile.
     fireEvent.click(screen.getByTestId("group-file-chip-grp-policy-src/policy/sessionScope.ts"));
-    expect(onJumpToFile).toHaveBeenCalledWith("src/policy/sessionScope.ts");
+    expect(onJumpToFile).toHaveBeenCalledWith("src/policy/sessionScope.ts", 44);
 
     // Group reviewed toggle updates progress counter.
-    expect(screen.getByTestId("semantic-guide-reviewed-progress").textContent).toBe("0 / 3 groups reviewed");
+    expect(screen.getByTestId("semantic-guide-reviewed-progress").textContent).toBe("0 of 2 read");
     fireEvent.click(screen.getByTestId("group-review-toggle-grp-policy"));
-    expect(screen.getByTestId("semantic-guide-reviewed-progress").textContent).toBe("1 / 3 groups reviewed");
+    expect(screen.getByTestId("semantic-guide-reviewed-progress").textContent).toBe("1 of 2 read");
   });
 
-  it("defaults its standalone segmented switcher to Flat Files and switches into Guide View", () => {
-    const report = makeSampleReport();
-    render(<SemanticReviewGuide report={report} />);
-
-    // Default mode on mount is Flat Files so flat diff flows are never disrupted unexpectedly.
-    expect(screen.getByRole("radio", { name: "Flat Files" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByTestId("semantic-flat-handoff")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
-    expect(screen.getByTestId("semantic-group-grp-policy")).toBeTruthy();
+  it("folds a group away once it is read, and opens it again when that is taken back", () => {
+    render(<SemanticReviewGuide report={makeSampleReport()} />);
+    const title = () => screen.getByTestId("group-toggle-grp-policy");
+    expect(title().getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(screen.getByTestId("group-review-toggle-grp-policy"));
+    expect(title().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("group-file-chip-grp-policy-src/policy/sessionScope.ts")).toBeNull();
+    // It can be looked at again without losing the mark.
+    fireEvent.click(title());
+    expect(screen.getByTestId("group-file-chip-grp-policy-src/policy/sessionScope.ts")).toBeTruthy();
+    expect(screen.getByTestId("semantic-guide-reviewed-progress").textContent).toBe("1 of 2 read");
+    fireEvent.click(screen.getByTestId("group-review-toggle-grp-policy"));
+    expect(title().getAttribute("aria-expanded")).toBe("true");
   });
 });
 
@@ -438,8 +439,7 @@ describe("BugCatcherPanel", () => {
     expect(screen.getByTestId("bug-catcher-finding-fnd-crit-1")).toBeTruthy();
     expect(screen.getByTestId("bug-catcher-finding-fnd-warn-1")).toBeTruthy();
     expect(screen.getByTestId("bug-catcher-finding-fnd-info-1")).toBeTruthy();
-    expect(screen.getByTestId("bug-catcher-harnesses").textContent).toContain("claude · Claude Opus");
-    expect(screen.getByTestId("bug-catcher-harnesses").textContent).toContain("codex · Codex Astra");
+    expect(screen.getAllByTestId(/^bug-catcher-harness-/).map((node) => node.textContent)).toEqual(expect.arrayContaining(["claude · Claude Opus", "codex · Codex Astra"]));
     expect(screen.getByText("Security")).toBeTruthy();
     expect(screen.getByText("Concurrency")).toBeTruthy();
 
@@ -474,7 +474,7 @@ describe("BugCatcherPanel", () => {
 
     // Inline dispatched state appears cleanly.
     expect(screen.getByTestId("bug-catcher-dispatched-fnd-crit-1")).toBeTruthy();
-    expect(screen.getByTestId("bug-catcher-remaining-badge").textContent).toBe("2 findings");
+    expect(screen.getByTestId("bug-catcher-remaining-badge").textContent).toBe("2 to look at");
 
     // Inspect hunk triggers file anchor callback.
     fireEvent.click(screen.getByTestId("bug-catcher-inspect-fnd-warn-1"));
@@ -498,7 +498,7 @@ describe("CombinedDiffView semantic review integration", () => {
     },
   ];
 
-  it("keeps Flat Files default with zero IPC on mount, lazily analyzes on Guide View / Bug Catcher, and injects autofix into session draft", async () => {
+  it("keeps Flat files default with zero IPC on mount, lazily analyzes on Guide View / Bug Catcher, and injects autofix into session draft", async () => {
     const report = makeSampleReport();
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "semantic_review_analyze_diff") return report;
@@ -516,12 +516,12 @@ describe("CombinedDiffView semantic review integration", () => {
       />,
     );
 
-    // Default on mount: Flat Files rendered and ZERO semantic_review_analyze_diff calls!
+    // Default on mount: Flat files rendered and ZERO semantic_review_analyze_diff calls!
     expect(screen.getByTestId("unified-diff-src/policy/sessionScope.ts")).toBeTruthy();
     expect(invokeMock).not.toHaveBeenCalled();
 
     // Switch to Guide View -> lazily invokes analyzeSemanticDiff once.
-    fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Guide view" }));
     await waitFor(() => {
       expect(screen.getByTestId("semantic-group-grp-policy")).toBeTruthy();
     });
@@ -542,13 +542,13 @@ describe("CombinedDiffView semantic review integration", () => {
     expect(screen.getByTestId("bug-catcher-dispatched-fnd-crit-1")).toBeTruthy();
     expect(screen.getByTestId("inline-dispatched-fnd-crit-1")).toBeTruthy();
 
-    // Clicking a file chip in Guide View jumps back into Flat Files diff for that file.
+    // Clicking a file chip in Guide View jumps back into Flat files diff for that file.
     fireEvent.click(screen.getByTestId("group-file-chip-grp-policy-src/runtime/mcpRouter.ts"));
     expect(screen.getByTestId("unified-diff-src/runtime/mcpRouter.ts")).toBeTruthy();
     expect(screen.getByTestId("combined-file-src/runtime/mcpRouter.ts").getAttribute("data-active")).toBe("true");
   });
 
-  it("disables Autofix in Session when no session dispatch target is available", async () => {
+  it("offers no fix when no session dispatch target is available", async () => {
     const report = makeSampleReport();
     render(
       <CombinedDiffView
@@ -561,18 +561,14 @@ describe("CombinedDiffView semantic review integration", () => {
     );
 
     // Switch to Guide View and open Bug Catcher without reviewTabId or onAutofixFinding.
-    fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Guide view" }));
     fireEvent.click(screen.getByTestId("combined-bug-catcher-toggle"));
 
-    const inlineBtn = screen.getByTestId("inline-autofix-fnd-crit-1") as HTMLButtonElement;
-    const panelBtn = screen.getByTestId("bug-catcher-autofix-fnd-crit-1") as HTMLButtonElement;
-    const batchBtn = screen.getByTestId("bug-catcher-autofix-all") as HTMLButtonElement;
-
-    expect(inlineBtn.disabled).toBe(true);
-    expect(panelBtn.disabled).toBe(true);
-    expect(batchBtn.disabled).toBe(true);
-
-    fireEvent.click(panelBtn);
+    // Nothing dead on the screen: no fix is offered without an agent, and the panel says what to do about it.
+    expect(screen.queryByTestId("inline-autofix-fnd-crit-1")).toBeNull();
+    expect(screen.queryByTestId("bug-catcher-autofix-fnd-crit-1")).toBeNull();
+    expect(screen.queryByTestId("bug-catcher-autofix-all")).toBeNull();
+    expect(screen.getByText(/Open an agent tab in this session/)).toBeTruthy();
     expect(screen.queryByTestId("bug-catcher-dispatched-fnd-crit-1")).toBeNull();
     expect(screen.queryByTestId("inline-dispatched-fnd-crit-1")).toBeNull();
   });
@@ -618,21 +614,18 @@ describe("CombinedDiffView semantic review integration", () => {
     expect(screen.getByTestId("bug-catcher-dispatched-fnd-crit-1")).toBeTruthy();
     expect(screen.queryByTestId("bug-catcher-dispatched-fnd-warn-1")).toBeNull();
     expect(screen.queryByTestId("bug-catcher-dispatched-fnd-info-1")).toBeNull();
-    expect(screen.getByTestId("bug-catcher-remaining-badge").textContent).toBe("2 findings");
+    expect(screen.getByTestId("bug-catcher-remaining-badge").textContent).toBe("2 to look at");
   });
 
   it("disables Comment on PR without active PR context and drafts + posts inline comments explicitly when PR context is ready", async () => {
     const findings = makeSampleFindings();
     const fullSha = "0123456789abcdef0123456789abcdef01234567";
 
-    // 1. Without PR context: disabled with exact tooltip.
+    // 1. Without PR context: not offered.
     const { rerender } = render(
       <BugCatcherPanel findings={findings} workspaceDir="/workspace/acme" />,
     );
-    const disabledBtn = screen.getByTestId("bug-catcher-comment-pr-fnd-crit-1") as HTMLButtonElement;
-    expect(disabledBtn.disabled).toBe(true);
-    expect(disabledBtn.title).toBe("Open an active PR to post inline review comments");
-    fireEvent.click(disabledBtn);
+    expect(screen.queryByTestId("bug-catcher-comment-pr-fnd-crit-1")).toBeNull();
     expect(screen.queryByTestId("bug-catcher-pr-composer-fnd-crit-1")).toBeNull();
 
     // 2. With active PR context: opens prefilled composer without auto-posting.
@@ -701,16 +694,12 @@ describe("CombinedDiffView semantic review integration", () => {
     const report = makeSampleReport();
     const fullSha = "abcdef0123456789abcdef0123456789abcdef01";
 
-    // Without PR context in SemanticReviewGuide, both hunk & inline finding buttons are disabled.
+    // Without PR context in SemanticReviewGuide, both hunk & inline finding comments are not offered.
     const { unmount } = render(
-      <SemanticReviewGuide report={report} viewMode="guide" onViewModeChange={vi.fn()} />,
+      <SemanticReviewGuide report={report} />,
     );
-    const disabledHunkBtn = screen.getByTestId("hunk-comment-pr-hunk-policy-1") as HTMLButtonElement;
-    const disabledInlineBtn = screen.getByTestId("inline-comment-pr-fnd-crit-1") as HTMLButtonElement;
-    expect(disabledHunkBtn.disabled).toBe(true);
-    expect(disabledHunkBtn.title).toBe("Open an active PR to post inline review comments");
-    expect(disabledInlineBtn.disabled).toBe(true);
-    expect(disabledInlineBtn.title).toBe("Open an active PR to post inline review comments");
+    expect(screen.queryByTestId("hunk-comment-pr-hunk-policy-1")).toBeNull();
+    expect(screen.queryByTestId("inline-comment-pr-fnd-crit-1")).toBeNull();
     unmount();
 
     // In CombinedDiffView with PR context, posting on a hunk and on a finding works and syncs!
@@ -738,7 +727,7 @@ describe("CombinedDiffView semantic review integration", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Guide view" }));
     fireEvent.click(screen.getByTestId("combined-bug-catcher-toggle"));
 
     // 1. Draft and post a hunk-level PR comment in SemanticReviewGuide.
@@ -819,7 +808,7 @@ describe("CombinedDiffView semantic review integration", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Guide view" }));
     fireEvent.click(screen.getByTestId("combined-bug-catcher-toggle"));
 
     // Open composer for the same finding in BOTH SemanticReviewGuide and BugCatcherPanel.
@@ -928,8 +917,6 @@ describe("CombinedDiffView semantic review integration", () => {
     render(
       <SemanticReviewGuide
         report={multiHunkReport}
-        viewMode="guide"
-        onViewModeChange={vi.fn()}
         workspacePath="/workspace/acme"
         prNumber={42}
         prCommitSha="0123456789abcdef0123456789abcdef01234567"
@@ -954,10 +941,7 @@ describe("CombinedDiffView semantic review integration", () => {
     const { rerender } = render(
       <BugCatcherPanel findings={findings} prNumber={42} prCommitSha={fullSha} />,
     );
-    const disabledWithoutWorkspace = screen.getByTestId(
-      "bug-catcher-comment-pr-fnd-crit-1",
-    ) as HTMLButtonElement;
-    expect(disabledWithoutWorkspace.disabled).toBe(true);
+    expect(screen.queryByTestId("bug-catcher-comment-pr-fnd-crit-1")).toBeNull();
 
     // With workspacePath, composer shows live UTF-8 byte counter and blocks multi-byte > 16 KiB drafts.
     rerender(
@@ -981,7 +965,7 @@ describe("CombinedDiffView semantic review integration", () => {
     expect(bytesBadge.textContent).toContain("16,388 / 16,384 bytes");
     expect(submitBtn.disabled).toBe(true);
     expect(screen.getByTestId("bug-catcher-pr-error-fnd-crit-1").textContent).toContain(
-      "exceeds maximum size",
+      "too long to post",
     );
   });
 
@@ -1016,10 +1000,10 @@ describe("CombinedDiffView semantic review integration", () => {
           commentStore={createInlineDiffCommentStore()}
         />,
       );
-      fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+      fireEvent.click(screen.getByRole("radio", { name: "Guide view" }));
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       expect(analyses()).toHaveLength(0);
-      expect(screen.getByText(/Analyzing semantic diff groups/)).toBeTruthy();
+      expect(screen.getByText(/Reading what these changes do/)).toBeTruthy();
 
       await act(async () => { await vi.advanceTimersByTimeAsync(CONTENTS_STALL_MS); });
       expect(await screen.findByTestId("inline-finding-fnd-crit-1")).toBeTruthy();
@@ -1057,13 +1041,14 @@ describe("CombinedDiffView semantic review integration", () => {
       );
       const stuck = source(true);
       const { rerender } = render(view("ws-stuck-cloud", stuck));
-      fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
-      fireEvent.click(screen.getByTestId("combined-bug-catcher-toggle"));
+      fireEvent.click(screen.getByRole("radio", { name: "Guide view" }));
+      fireEvent.pointerDown(screen.getByTestId("combined-view-options"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+      fireEvent.click(screen.getByTestId("combined-bug-catcher-menu"));
       await act(async () => { await vi.advanceTimersByTimeAsync(CONTENTS_STALL_MS + 1_000); });
       const nothing = (await screen.findByTestId("bug-catcher-empty")).textContent;
-      expect(nothing).toContain("No findings in the files analyzed");
+      expect(nothing).toContain("Nothing found in the files checked");
       expect(nothing).toContain("2 changed files were not checked.");
-      expect(nothing).not.toContain("No findings detected");
+      expect(nothing).not.toContain("The checks found no problem");
       const notices = screen.getAllByTestId("analysis-gaps");
       expect(notices).toHaveLength(2);
       for (const notice of notices) {
@@ -1078,7 +1063,7 @@ describe("CombinedDiffView semantic review integration", () => {
 
       // With every file read there is nothing to say.
       rerender(view("ws-whole-cloud", source(false)));
-      fireEvent.click(screen.getByRole("radio", { name: "Guide View" }));
+      fireEvent.click(screen.getByRole("radio", { name: "Guide view" }));
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       await waitFor(() => expect(analyses()).toHaveLength(2));
       expect(screen.queryByTestId("analysis-gaps")).toBeNull();
@@ -1154,9 +1139,10 @@ describe("CombinedDiffView semantic review integration", () => {
     );
 
     // Wait for ChangesPanel to load PR threads snapshot and files, then switch to Combined -> Guide View.
-    await screen.findByTestId("changes-review-threads");
-    fireEvent.click(await screen.findByRole("radio", { name: "Combined" }));
-    fireEvent.click(await screen.findByRole("radio", { name: "Guide View" }));
+    await waitFor(() => expect(access.read).toHaveBeenCalled());
+    fireEvent.pointerDown(await screen.findByRole("button", { name: "Changes view" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Every diff, one after another" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Guide view" }));
 
     const commentBtn = (await screen.findByTestId(
       "inline-comment-pr-fnd-crit-1",

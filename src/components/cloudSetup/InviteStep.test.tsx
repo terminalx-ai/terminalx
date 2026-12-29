@@ -48,10 +48,11 @@ async function send() {
 }
 const copy = () => screen.queryByRole("button", { name: `Copy invitation link for ${email}` });
 
-it("shows unsupported shared links without offering a domain token, including on older servers", async () => {
+it("offers no shared link and no domain token, including on older servers", async () => {
   vi.mocked(organizationMembers.list).mockResolvedValue(roster({ canInvite: undefined }));
   render(<InviteStep {...props} />);
-  expect(await screen.findByText("Shared invite link unavailable. Invite each person by email.")).toBeTruthy();
+  await screen.findByLabelText("Invite by email");
+  expect(screen.queryByText(/invite link/i)).toBeNull();
   expect(screen.queryByRole("button", { name: /Copy/ })).toBeNull();
   expect(screen.queryByText(/anyone with/)).toBeNull();
   expect(writeText).not.toHaveBeenCalled();

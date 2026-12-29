@@ -68,8 +68,8 @@ export function ProviderRow({ name, description, billing, icon, letter, badge, b
 }
 
 const styles = StyleSheet.create({
-  mark: { width: 32, height: 32, borderRadius: 9, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  letter: { fontSize: 14, fontWeight: "600" },
+  mark: { width: 32, height: 32, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
+  letter: { fontSize: 15, fontWeight: "600" },
   row: { minHeight: 56, flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 14, paddingVertical: 12 },
   level: { alignItems: "center" },
   body: { flex: 1, minWidth: 0 },

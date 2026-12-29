@@ -108,7 +108,7 @@ try {
         // The provider is named by the descriptor the server's registry publishes (PRO-415): the app names no provider.
         answers.cloud_providers = { providers: [{ id: "local-docker", displayName: "Local Docker", availability: "available", canManage: true, connection: { state: "connected", connectedAt: 1, lastValidatedAt: 1, credentialFingerprint: null }, capabilities: {},
           descriptor: {
-            id: "local-docker", label: "Local Docker", icon: "container", order: 90, description: "Containers on a machine you run. Good for trying cloud workspaces out.", billing: "Your own hardware", billedByProvider: false, listed: true,
+            id: "local-docker", label: "Local Docker", icon: "container", order: 90, description: "Containers on a machine you run. Good for trying cloud VMs out.", billing: "Your own hardware", billedByProvider: false, listed: true,
             credentialFields: [{ name: "credential", kind: "text", label: "Connection marker", helpUrl: null }],
             offering: { locations: "required", sources: "none", machineClasses: "catalog", pricingSource: "provider-rate", suspendedBilling: "none" },
             capabilities: { pauseResumeWithMemory: false, stopStart: true, snapshots: false, exec: false, computeRunsUntilStopped: false },
@@ -234,9 +234,9 @@ async function localEnvironment() {
       answers.environment_save = log("environment_save", () => true);
       answers.environment_reveal = log("environment_reveal", () => "hidden");
     }, rows);
-    await openSettingsSection(page, "Environment");
+    await openSettingsSection(page, "Secrets and variables");
     await page.getByRole("button", { name: "Reveal ANTHROPIC_API_KEY" }).first().waitFor();
-    await page.getByRole("combobox", { name: "Scope" }).selectOption("/repos/p0");
+    await page.getByRole("combobox", { name: "Open the variables of a project" }).selectOption("/repos/p0");
     const repository = page.getByRole("region", { name: "Environment of local-0" });
     await repository.getByRole("button", { name: "Reveal STRIPE_SECRET_KEY_FOR_THE_STAGING_ACCOUNT" }).waitFor();
     await repository.getByText(/^Documented variables/).click();
@@ -288,7 +288,7 @@ async function localEnvironment() {
       answers.environment_list = ({ projectPath }) => structuredClone(rows[projectPath ?? "user"] ?? []);
       answers.environment_save = () => true;
     }, { ...rows, user: [...rows.user, { name: "PNPM_HOME", scope: "user", overridden: false, secret: false, value: "/Users/alex/Library/pnpm/a/rather/long/path/that/must/not/wrap/anywhere" }] });
-    await openSettingsSection(page, "Environment");
+    await openSettingsSection(page, "Secrets and variables");
     const table = page.getByRole("table", { name: "Environment variables" }).first();
     await table.getByRole("button", { name: "Reveal ANTHROPIC_API_KEY" }).waitFor();
     const personal = await table.evaluate((root) => {
@@ -302,7 +302,7 @@ async function localEnvironment() {
         oneLineActions: rows.every((row) => new Set([...row.querySelectorAll("td:last-child button")].map((b) => Math.round(b.getBoundingClientRect().top))).size <= 1),
         oneLineValues: rows.every((row) => { const cell = row.children[1]; return cell.scrollHeight <= cell.clientHeight + 1 && getComputedStyle(cell).whiteSpace === "nowrap"; }),
         valueSize: getComputedStyle(rows[0].children[1]).fontSize,
-        kicker: header.textTransform === "uppercase" && parseFloat(header.fontSize) <= 11.5,
+        kicker: header.textTransform === "none" && parseFloat(header.fontSize) >= 12,
         besideTitle: Math.abs((add.top + add.bottom) / 2 - (title.top + title.bottom) / 2) < 12 && add.left > title.left + 200,
       };
     });
@@ -317,8 +317,8 @@ async function localEnvironment() {
       "every row is 40 px": personal.heights.every((height) => height === 40),
       "every row's actions are on one line": personal.oneLineActions,
       "no value wraps": personal.oneLineValues,
-      "values are 12 px": personal.valueSize === "12px",
-      "column headers are uppercase kickers": personal.kicker,
+      "values are 13 px": personal.valueSize === "13px",
+      "column headers are sentence case and readable": personal.kicker,
       "Add variable sits beside the page title": personal.besideTitle,
       "Add variables is a full-height sheet at the right edge": Math.round(box.x + box.width) === 1440 && box.y === 0 && Math.round(box.height) === 900 && box.width <= 460,
       "the sheet's footer counts the skipped line and the chosen variables": (await sheet.getByText("1 line skipped").count()) === 1 && (await sheet.getByRole("button", { name: "Add 3 variables" }).count()) === 1,

@@ -48,6 +48,7 @@ vi.mock("@/lib/settingsLinks", async (importOriginal) => ({ ...(await importOrig
 const { bootBots, resetBotsForTests } = await import("@/lib/bots");
 const { resetBotsPageForTests, showBotSettings, showBotsTeam, getBotsPage } = await import("@/lib/botsPage");
 const { BotsView } = await import("./BotsView");
+const { accessLabel } = await import("./botLabels");
 const { getSessionStore, openAgents } = await import("@/lib/sessions");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 const { resetChatAppsForTests } = await import("@/lib/botChatApps");
@@ -117,7 +118,7 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
     }
     // Choosing one asks where; with no workspace yet it says how to get one, and nothing moves.
     fireEvent.click(page.getByTestId("bot-runs-on-cloud"));
-    expect((await screen.findByTestId("bot-move-none")).textContent).toContain("no cloud workspace yet");
+    expect((await screen.findByTestId("bot-move-none")).textContent).toContain("no cloud VM yet");
     expect((screen.getByTestId("bot-move-confirm") as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
@@ -185,6 +186,8 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
   it("access: each level is saved as picked; a level a newer app wrote is said plainly", async () => {
     const page = await open([bot("b1", "Sentry")], "b1");
     for (const level of ["askOutward", "readReport", "full"] as const) {
+      expect(page.getByTestId(`bot-access-${level}`).textContent).toContain(accessLabel(level));
+      if (level === "askOutward") expect(page.getByTestId(`bot-access-${level}`).textContent).toContain("Asks before anything else: an edit, a push, a message or opening a web page.");
       fireEvent.click(page.getByTestId(`bot-access-${level}`));
       await waitFor(() => expect(lastPatch()).toEqual({ access: level }));
       await waitFor(() => expect(page.getByTestId(`bot-access-${level}`).getAttribute("aria-checked")).toBe("true"));
@@ -350,7 +353,7 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
     });
     render(<TooltipProvider><main><BotsView /></main></TooltipProvider>);
     act(() => showBotsTeam());
-    expect(await screen.findByTestId("bot-setup-open")).toBeTruthy();
+    expect(await screen.findByTestId("bot-card")).toBeTruthy();
     act(() => showBotSettings("b1"));
     expect(getBotsPage()).toEqual({ page: "settings", botId: "b1" });
     expect(await screen.findByTestId("bot-settings")).toBeTruthy();
@@ -462,7 +465,7 @@ describe("Bot settings (PRO-478, design 23.07)", () => {
 
   it("a bot that is not in the list says why", async () => {
     const page = await open([bot("b1", "Sentry")], "gone");
-    expect(page.getByTestId("bot-settings-missing").textContent).toBe("This bot is no longer here.");
+    expect(page.getByTestId("bot-settings-missing").textContent).toContain("This bot is no longer here.");
     fireEvent.click(page.getByTestId("bot-settings-back"));
     expect(getBotsPage().page).toBe("team");
   });

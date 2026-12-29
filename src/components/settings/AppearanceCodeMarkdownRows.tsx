@@ -1,9 +1,9 @@
-import { ChevronsUpDown } from "@/icons";
 import { cn } from "@/lib/cn";
 import { CODE_THEMES, codeThemeTokens, type CodeThemeId, type MarkdownStyle } from "@/lib/codeThemes";
 import { resolveCodeFont } from "@/lib/fonts";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
+import { SettingsSelect } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
 const DARK_CODE_THEMES = CODE_THEMES.filter((theme) => theme.group === "dark");
@@ -30,12 +30,10 @@ export function AppearanceCodeMarkdownRows() {
         stacked
         control={
           <div className="flex flex-col gap-2">
-            <span className="relative inline-flex h-7 w-56 items-center rounded-md bg-well text-xs hairline focus-within:ring-2 focus-within:ring-ring/40">
-              <select
+            <SettingsSelect
                 aria-label="Code theme"
                 value={prefs.codeTheme}
                 onChange={(event) => setPrefs({ codeTheme: event.target.value as CodeThemeId })}
-                className="h-full w-full cursor-default appearance-none bg-transparent pl-2.5 pr-7 text-xs text-foreground outline-none"
               >
                 <optgroup label="Dark">
                   {DARK_CODE_THEMES.map((theme) => (
@@ -51,9 +49,7 @@ export function AppearanceCodeMarkdownRows() {
                     </option>
                   ))}
                 </optgroup>
-              </select>
-              <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2 size-3 text-faint" />
-            </span>
+              </SettingsSelect>
 
             <pre
               data-code-preview=""
@@ -105,7 +101,7 @@ export function AppearanceCodeMarkdownRows() {
         stacked
         control={
           <div className="flex flex-col gap-2">
-            <div role="radiogroup" aria-label="Markdown style" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div role="radiogroup" aria-label="Markdown files" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {MARKDOWN_STYLES.map((style) => {
                 const selected = prefs.markdownStyle === style.id;
                 return (
@@ -122,7 +118,7 @@ export function AppearanceCodeMarkdownRows() {
                     )}
                   >
                     <span className="text-xs font-medium text-foreground">{style.label}</span>
-                    <span className="text-2xs text-muted-foreground">{style.hint}</span>
+                    <span className="text-xs text-muted-foreground">{style.hint}</span>
                   </button>
                 );
               })}
@@ -142,7 +138,7 @@ export function AppearanceCodeMarkdownRows() {
                 </div>
                 <p className={cn("mt-1.5", prefs.markdownStyle === "tufte" ? "max-w-[55ch] text-sm leading-relaxed" : "text-xs leading-normal text-muted-foreground")}>
                   Long specifications read more calmly with generous rhythm and notes kept beside the text
-                  <sup className="ml-0.5 text-2xs text-muted-foreground">1</sup> rather than buried at the bottom.
+                  <sup className="ml-0.5 text-xs text-muted-foreground">1</sup> rather than buried at the bottom.
                 </p>
                 {prefs.markdownStyle === "tufte" ? (
                   <aside className="tufte-sidenote mt-2" data-testid="markdown-preview-sidenote">
@@ -150,7 +146,7 @@ export function AppearanceCodeMarkdownRows() {
                     Side notes appear in the margin on wide previews.
                   </aside>
                 ) : (
-                  <div className="mt-2 border-t border-hairline pt-1.5 text-2xs text-faint">
+                  <div className="mt-2 border-t border-hairline pt-1.5 text-xs text-faint">
                     1. Footnotes sit below the document in the default style.
                   </div>
                 )}

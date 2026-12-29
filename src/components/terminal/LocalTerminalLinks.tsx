@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Globe } from "@/icons";
 import { errorMessage, pty } from "@/lib/api";
 import { openBrowserTab } from "@/lib/browser";
 
@@ -42,12 +44,11 @@ export function LocalTerminalLinks({ id, active }: { id: string; active: boolean
     catch (error) { if (generation.current === request) setError(errorMessage(error)); }
     finally { if (generation.current === request) setOpening(false); }
   };
-  return <div className="shrink-0 border-b border-hairline px-3 py-1 text-xs">
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Local server URLs">
-      {links.urls.map((url) => <button key={url} type="button" disabled={opening} onClick={() => void open(url)}
-        className="max-w-full truncate rounded px-1 py-1 text-muted-foreground hover:text-foreground focus-visible:outline-ring disabled:opacity-50"
-        title={url} aria-label={`Open ${url}`}>Open <span className="font-mono">{url}</span></button>)}
+  return <div className="shrink-0 border-b border-hairline px-2 py-1 text-xs">
+    <div className="flex flex-wrap items-center gap-1" aria-label="Local server URLs">
+      {links.urls.map((url) => <Button key={url} variant="ghost" size="xs" className="max-w-full" disabled={opening} onClick={() => void open(url)}
+        title={`Open ${url} beside the chat`} aria-label={`Open ${url}`}><Globe aria-hidden /><span className="truncate">{url.replace(/^https?:\/\//, "").replace(/\/$/, "")}</span></Button>)}
     </div>
-    {error && <p role="alert" className="py-1 text-destructive">{error}</p>}
+    {error && <p role="alert" className="px-2 py-1 text-destructive">{error}</p>}
   </div>;
 }

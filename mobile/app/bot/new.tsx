@@ -40,14 +40,14 @@ const HARNESS_OPTIONS = [
 
 const ACCESS_OPTIONS = [
   { key: "full", label: "Full access", detail: "Acts without asking first" },
-  { key: "askOutward", label: "Ask outward", detail: "Asks before outward messages or PRs" },
+  { key: "askOutward", label: "Ask outward", detail: "Asks before anything but a read, an edit too" },
   { key: "readReport", label: "Read & report", detail: "Inspects and reports findings only" },
 ] as const;
 
 const FALLBACK_TEMPLATES: BotRoleTemplate[] = [
   {
     id: "custom",
-    title: "Custom Bot",
+    title: "Custom bot",
     description: "Start from a blank role and write standing instructions yourself.",
     role: "",
     skills: [],
@@ -155,7 +155,7 @@ export default function HireBotScreen() {
       style={[styles.page, { backgroundColor: palette.page, paddingTop: insets.top }]}
       behavior={keyboardAvoidingBehavior()}
     >
-      <Stack.Screen options={{ title: "Hire a bot", headerShown: false }} />
+      <Stack.Screen options={{ title: "New bot", headerShown: false }} />
       <View style={styles.header}>
         <GlassIconButton
           label="Back"
@@ -164,7 +164,7 @@ export default function HireBotScreen() {
         />
         <View style={styles.headerTitles}>
           <Text accessibilityRole="header" style={[styles.headerTitle, { color: palette.ink }]}>
-            Hire a bot
+            New bot
           </Text>
           <Text style={[styles.headerSub, { color: palette.muted }]}>
             {`Step ${step} of 3 · ${words.This}`}
@@ -200,7 +200,7 @@ export default function HireBotScreen() {
               const active = step === item.num;
               const done = step > item.num;
               return (
-                <Pressable
+                <Pressable hitSlop={5}
                   key={item.num}
                   testID={`wizard-step-${item.num}`}
                   accessibilityRole="tab"
@@ -210,9 +210,9 @@ export default function HireBotScreen() {
                     styles.stepPill,
                     {
                       backgroundColor: active
-                        ? `${palette.accent}24`
+                        ? palette.selected
                         : done
-                          ? `${palette.success}22`
+                          ? "transparent"
                           : palette.raised,
                       borderColor: active ? `${palette.accent}66` : palette.border,
                     },
@@ -246,7 +246,7 @@ export default function HireBotScreen() {
               accessibilityRole="alert"
               style={[
                 styles.errorBanner,
-                { backgroundColor: `${palette.danger}20`, borderColor: `${palette.danger}55` },
+                { borderColor: `${palette.danger}55` },
               ]}
             >
               <Text style={[styles.errorText, { color: palette.danger }]}>{formError}</Text>
@@ -256,8 +256,8 @@ export default function HireBotScreen() {
           {/* Step 1: Role Templates */}
           {step === 1 ? (
             <View testID="wizard-panel-template" style={styles.section}>
-              <Text accessibilityRole="header" style={[styles.sectionLabel, { color: palette.muted }]}>
-                ROLE TEMPLATES
+              <Text accessibilityRole="header" style={[styles.sectionLabel, { color: palette.ink }]}>
+                Role templates
               </Text>
               <View style={styles.templateGrid}>
                 {templates.map((tpl) => {
@@ -272,7 +272,7 @@ export default function HireBotScreen() {
                       style={[
                         styles.templateCard,
                         {
-                          backgroundColor: selected ? `${palette.accent}1f` : palette.card,
+                          backgroundColor: selected ? palette.selected : palette.card,
                           borderColor: selected ? palette.accent : palette.border,
                           borderWidth: selected ? 1.5 : StyleSheet.hairlineWidth,
                         },
@@ -296,7 +296,7 @@ export default function HireBotScreen() {
               </View>
               <Button
                 testID="wizard-next-identity"
-                label="Continue to Identity"
+                label="Continue to identity"
                 onPress={() => setStep(2)}
               />
             </View>
@@ -391,7 +391,7 @@ export default function HireBotScreen() {
                 <Button label="Back" kind="secondary" onPress={() => setStep(1)} />
                 <Button
                   testID="wizard-next-runtime"
-                  label="Continue to Runtime"
+                  label="Continue to runtime"
                   onPress={() => {
                     if (!name.trim()) {
                       setFormError("Enter a name for the bot.");
@@ -512,7 +512,7 @@ export default function HireBotScreen() {
                         style={[
                           styles.accessCard,
                           {
-                            backgroundColor: selected ? `${palette.accent}1f` : palette.raised,
+                            backgroundColor: selected ? palette.selected : palette.raised,
                             borderColor: selected ? palette.accent : palette.border,
                           },
                         ]}
@@ -630,7 +630,7 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
   },
   headerTitles: { flex: 1, gap: 1 },
-  headerTitle: { fontSize: 20, fontWeight: "700" },
+  headerTitle: { fontSize: 20, fontWeight: "600" },
   headerSub: { fontSize: 13 },
   fallbackWrap: { padding: 16, gap: 12 },
   content: { paddingHorizontal: 16, paddingTop: 6, gap: 14 },
@@ -654,7 +654,7 @@ const styles = StyleSheet.create({
   },
   errorText: { fontSize: 13, fontWeight: "500" },
   section: { gap: 10 },
-  sectionLabel: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7, marginLeft: 4 },
+  sectionLabel: { fontSize: 15, fontWeight: "600", marginLeft: 4 },
   templateGrid: { gap: 10 },
   templateCard: {
     flexDirection: "row",
@@ -668,8 +668,8 @@ const styles = StyleSheet.create({
   templateDesc: { fontSize: 12, lineHeight: 17 },
   formCard: { padding: 14, gap: 14 },
   previewHead: { flexDirection: "row", alignItems: "center", gap: 10 },
-  previewTitle: { fontSize: 16, fontWeight: "700" },
-  previewSub: { fontSize: 12, fontFamily: MONO_FONT },
+  previewTitle: { fontSize: 16, fontWeight: "600" },
+  previewSub: { fontSize: 12 },
   field: { gap: 6 },
   fieldLabel: { fontSize: 12, fontWeight: "500" },
   iconLabel: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1 },
@@ -682,10 +682,10 @@ const styles = StyleSheet.create({
   },
   monoInput: {
     minHeight: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
-    fontSize: 14,
+    fontSize: 15,
     fontFamily: MONO_FONT,
   },
   multiline: {
@@ -694,7 +694,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
   },
   chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
@@ -708,11 +708,11 @@ const styles = StyleSheet.create({
   accessList: { gap: 8 },
   accessCard: {
     padding: 10,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     gap: 2,
   },
-  accessTitle: { fontSize: 14, fontWeight: "600" },
+  accessTitle: { fontSize: 15, fontWeight: "600" },
   accessDetail: { fontSize: 12 },
   quietBox: {
     padding: 12,

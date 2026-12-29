@@ -14,7 +14,6 @@ import { INTRO_LAST_STEP, finishIntro, holdIntro, setIntroStep } from "@/lib/int
 import { yourComputer } from "@/lib/platform";
 import { usePrefs } from "@/lib/prefs";
 import { repoFile } from "@/lib/repo";
-import { OnboardingChecklist } from "./OnboardingChecklist";
 
 const SITE = "https://terminalx.ai";
 
@@ -44,7 +43,7 @@ const SLIDES: Slide[] = [
 
 const READY_ACCOUNT: { icon: LucideIcon; title: string; detail: string }[] = [
   { icon: Smartphone, title: "Pair your phone", detail: `Answer approvals and questions away from ${yourComputer}. Needs an account.` },
-  { icon: Users, title: "Join your team", detail: "Accept an invitation and use the organization's cloud workspaces. Needs an account." },
+  { icon: Users, title: "Join your team", detail: "Accept an invitation and use the organization's cloud VMs. Needs an account." },
 ];
 
 /** Keys typed into a field, or in a dialog over the screen, are theirs; so is ↵ on a focused button or link. */
@@ -122,7 +121,7 @@ function Stepper({ step, onGo }: { step: number; onGo: (step: number) => void })
     <div className="mt-10 flex max-w-[600px] flex-wrap items-center gap-4 sm:gap-6">
       <div aria-hidden className="flex w-12 shrink-0 items-center gap-1">
         {SLIDES.map((_, index) => (
-          <span key={index} className={cn("h-1 rounded-full transition-all", index === step ? "w-6 bg-accent" : "w-1 bg-muted-foreground/60")} />
+          <span key={index} className={cn("h-1 rounded-[6px] transition-all", index === step ? "w-6 bg-accent" : "w-1 bg-muted-foreground/60")} />
         ))}
       </div>
       <ol aria-label="Slides" className="grid min-w-0 flex-1 gap-1.5">
@@ -178,7 +177,7 @@ function SignInPanel({ ready }: { ready: boolean }) {
           ) : (
             <>
               <p className="mt-1 text-muted-foreground">
-                Optional. An account pairs your phone, lets you join your team's organization and runs cloud workspaces. Local projects and agents work without one.
+                Optional. An account pairs your phone, lets you join your team's organization and runs cloud VMs. Local projects and agents work without one.
               </p>
               <Button size="lg" className="mt-6 w-full" disabled={waiting} onClick={() => void signIn()}>
                 {waiting ? <><ProcessingMark size="icon" tone="current" decorative /> Waiting for your browser…</> : "Sign in"}
@@ -214,7 +213,7 @@ function Keycap({ children }: { children: ReactNode }) {
 function ReadyStep() {
   return (
     <div className="space-y-4">
-      <OnboardingChecklist onProjectChosen={finishIntro} />
+      <p className="text-sm text-foreground">Next comes a short setup: an agent, a project, and how much the agent may do without asking. It takes about a minute.</p>
       <ul className="grid gap-2 sm:grid-cols-2">
         {READY_ACCOUNT.map(({ icon: Icon, title, detail }) => (
           <li key={title} className="flex gap-3 rounded-xl border border-hairline bg-well px-3.5 py-2.5">
@@ -304,7 +303,7 @@ function NeedsYouPicture() {
       <div className="m-3.5 rounded-lg border border-destructive/50">
         <div className="flex items-center gap-2 border-b border-hairline px-3 py-2">
           <ShieldAlert className="size-3.5 text-destructive" />
-          <span className="text-2xs font-semibold tracking-wide text-destructive">APPROVAL</span>
+          <span className="text-2xs font-semibold tracking-wide text-destructive">Approval</span>
           <span className="text-foreground">Edit AskCards.tsx?</span>
         </div>
         <pre className="px-3 py-2 font-mono text-2xs leading-[17px]">

@@ -119,7 +119,7 @@ describe("search on a cloud workspace", () => {
         <CloudSearch source={source} sessionId={KEY} root={ROOT} active />
       </TooltipProvider>,
     );
-    const input = screen.getByLabelText("Search the workspace");
+    const input = screen.getByLabelText("Search the VM");
     fireEvent.change(input, { target: { value: "old" } });
     await waitFor(() => expect(signals).toHaveLength(1));
     fireEvent.change(input, { target: { value: "new" } });
@@ -150,7 +150,7 @@ describe("search on a cloud workspace", () => {
       </TooltipProvider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "Match whole word" }));
-    fireEvent.change(screen.getByLabelText("Search the workspace"), { target: { value: "foo" } });
+    fireEvent.change(screen.getByLabelText("Search the VM"), { target: { value: "foo" } });
     await waitFor(() => expect(search).toHaveBeenCalledWith(expect.objectContaining({ query: "foo", wholeWord: true }), expect.any(AbortSignal)));
     const mark = await screen.findByText("foo", { selector: "mark" });
     expect(mark.textContent).toBe("foo");

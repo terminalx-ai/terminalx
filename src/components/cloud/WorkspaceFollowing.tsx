@@ -23,8 +23,8 @@ export function mayReassign(item: CloudWorkspaceListItem, userId: string | undef
 function reassignBlock(item: CloudWorkspaceListItem): string | null {
   const workspace = item.workspace;
   if (workspace.accessMode === "private") return "Private cross-owner handover is unavailable. Confirmation cannot grant a teammate access.";
-  if (workspace.runtime) return "This workspace has an installed runtime. Runtime handover is unavailable.";
-  if (workspace.preparation || workspace.archivedAt || workspace.deletedAt || (workspace.state !== "ready" && workspace.state !== "suspended")) return "This workspace is in a state that cannot be reassigned.";
+  if (workspace.runtime) return "This VM has an installed runtime. Runtime handover is unavailable.";
+  if (workspace.preparation || workspace.archivedAt || workspace.deletedAt || (workspace.state !== "ready" && workspace.state !== "suspended")) return "This VM is in a state that cannot be reassigned.";
   return null;
 }
 
@@ -33,7 +33,7 @@ export class WorkspacePreferencesController {
   constructor(private transport: Pick<typeof api, "cloudWorkspaceFollow" | "cloudWorkspaceUnfollow" | "cloudWorkspaceReassign"> = api, private scope = preferenceScope, private refresh = relistCloudCatalog) {}
   async follow(item: CloudWorkspaceListItem, following: boolean) {
     const captured = this.scope();
-    if (!captured) throw new Error("Workspace preferences are unavailable.");
+    if (!captured) throw new Error("VM preferences are unavailable.");
     const w = item.workspace;
     await (following ? this.transport.cloudWorkspaceFollow(w.orgId, w.id) : this.transport.cloudWorkspaceUnfollow(w.orgId, w.id));
     if (captured !== this.scope()) return false;
@@ -42,7 +42,7 @@ export class WorkspacePreferencesController {
   }
   async reassign(item: CloudWorkspaceListItem, input: WorkspaceReassignInput) {
     const captured = this.scope();
-    if (!captured || item.workspace.createdBy !== input.expectedOwnerId) throw new Error("Workspace ownership changed. Refresh and try again.");
+    if (!captured || item.workspace.createdBy !== input.expectedOwnerId) throw new Error("VM ownership changed. Refresh and try again.");
     const receipt = await this.transport.cloudWorkspaceReassign(item.workspace.orgId, item.workspace.id, input);
     if (captured !== this.scope()) return null;
     // A receipt confirms the request. Current ownership and Following come from a separate authorized list.
@@ -59,20 +59,20 @@ export function preferenceError(error: unknown): string {
   const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
   const messages: Record<string, string> = {
     workspace_owner_changed: "The owner changed. Refresh and choose again.",
-    workspace_reassign_target_not_visible: "This teammate cannot see the workspace. Ownership was not transferred.",
-    cloud_workspace_not_found: "This workspace is no longer available to you.",
-    cloud_workspace_manager_required: "You no longer have permission to reassign this workspace.",
+    workspace_reassign_target_not_visible: "This teammate cannot see the VM. Ownership was not transferred.",
+    cloud_workspace_not_found: "This VM is no longer available to you.",
+    cloud_workspace_manager_required: "You no longer have permission to reassign this VM.",
     cloud_workspace_member_concurrency_exceeded: "This teammate has reached their running limit.",
     workspace_reassign_private_confirmation_required: "Private cross-owner handover is unavailable.",
     workspace_reassign_runtime_unsupported: "This runtime has credentials that cannot be transferred. Ownership was not transferred.",
     workspace_reassign_personal_route_held: "A personal agent route prevents this handover.",
     workspace_reassign_credential_restricted: "Credential restrictions prevent this handover.",
-    workspace_reassign_busy: "The workspace is busy or a schedule restriction prevents reassignment.",
+    workspace_reassign_busy: "The VM is busy or a schedule restriction prevents reassignment.",
     workspace_reassign_idempotency_conflict: "This attempt has different details. Close and start a new attempt.",
-    workspace_following_unavailable: "Workspace preferences are currently unavailable.",
+    workspace_following_unavailable: "VM preferences are currently unavailable.",
     cloud_workspace_request_outcome_unknown: "The result is uncertain. Refresh before retrying this same attempt.",
   };
-  return messages[code] ?? (code ? `The server refused this request (${code}).` : "Could not update the workspace. Refresh and check your access.");
+  return messages[code] ?? (code ? `The server refused this request (${code}).` : "Could not update the VM. Refresh and check your access.");
 }
 /**
  * Following a workspace: null where it is not offered (the feature is off, the list is not live, or the account changed
@@ -119,7 +119,7 @@ export function WorkspaceFollowItem({ item }: { item: CloudWorkspaceListItem }) 
   const follow = useWorkspaceFollow(item);
   if (!follow) return null;
   return <DropdownMenuItem title={follow.title} data-testid="cloud-follow"
-    onSelect={() => follow.toggle((message) => showError(message, undefined, { title: follow.following ? "Couldn't unfollow the workspace" : "Couldn't follow the workspace", key: `follow:${item.workspace.id}` }))}>
+    onSelect={() => follow.toggle((message) => showError(message, undefined, { title: follow.following ? "Couldn't unfollow the VM" : "Couldn't follow the VM", key: `follow:${item.workspace.id}` }))}>
     <Eye /> {follow.following ? "Following" : "Follow"}
   </DropdownMenuItem>;
 }
@@ -203,7 +203,7 @@ export function WorkspaceReassignDialog({ item, onClose }: { item: CloudWorkspac
         </label>)}</div>
         <label className="text-xs">Note to the new owner (optional)<textarea aria-label="Note to the new owner" value={note} disabled={pending || !!attempt} maxLength={500} onChange={(e) => setNote(e.target.value)} className="mt-1 w-full rounded bg-well p-2" /></label>
         {invalidNote && <p role="status">Use plain text without angle brackets or control characters.</p>}
-        <p className="text-xs text-muted-foreground">Reassignment transfers workspace ownership. The previous owner follows the workspace, and your personal agent login stays with you.</p>
+        <p className="text-xs text-muted-foreground">Reassignment transfers VM ownership. The previous owner follows the VM, and your personal agent login stays with you.</p>
       </>}
       {visible && error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       <DialogFooter><Button variant="outline" disabled={pending && visible} onClick={onClose}>Close</Button>{visible && <Button disabled={!canSubmit} onClick={() => void submit()}><Users />{pending ? "Reassigning…" : attempt ? "Retry same attempt" : "Reassign"}</Button>}</DialogFooter>

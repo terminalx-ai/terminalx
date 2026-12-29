@@ -579,11 +579,6 @@ fn windows_can_start(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|ext| ["exe", "com", "cmd", "bat"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
 }
 
-#[cfg(windows)]
-fn scan(name: &str) -> Option<PathBuf> {
-    resolve_uncached(name)
-}
-
 /// The POSIX shell a setup, archive or action script runs in on Windows:
 /// Git for Windows' `sh.exe`, which every Git install has. Found from the
 /// `git` on the login PATH (`<git>/cmd/git.exe` or `<git>/bin/git.exe` has

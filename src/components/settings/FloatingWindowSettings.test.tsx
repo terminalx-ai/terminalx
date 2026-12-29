@@ -121,7 +121,7 @@ describe("quick chat settings", () => {
   it("sets how long idle quick chats are kept, including for ever", async () => {
     await mount("general");
     fireEvent.click(await screen.findByRole("radio", { name: "7 days" }));
-    fireEvent.click(screen.getByRole("radio", { name: "For ever" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Never" }));
     await waitFor(() => expect(patches()).toEqual([{ retentionDays: 7 }, { retentionDays: 0 }]));
   });
 

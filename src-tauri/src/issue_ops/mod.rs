@@ -362,9 +362,9 @@ pub fn message(kind: IssueOpErrorKind, provider: Provider) -> &'static str {
     use IssueOpErrorKind::*;
     match (kind, provider) {
         (NotSignedIn, Provider::Github) => "The GitHub CLI (gh) is not signed in. Run gh auth login, then try again.",
-        (NotSignedIn, Provider::Linear) => "Linear is not connected, or its API key was revoked. Add a key in Settings → Integrations.",
+        (NotSignedIn, Provider::Linear) => "Linear is not connected, or its API key was revoked. Add a key in Settings → Connections.",
         (MissingScope, Provider::Github) => "Your gh login can't change issues here. Run gh auth refresh -s repo, then try again.",
-        (MissingScope, Provider::Linear) => "Your Linear API key is read-only. Create one that can write in Linear's settings and add it in Settings → Integrations.",
+        (MissingScope, Provider::Linear) => "Your Linear API key is read-only. Create one that can write in Linear's settings and add it in Settings → Connections.",
         (Forbidden, Provider::Github) => "Your GitHub account doesn't have permission to do that in this repository.",
         (Forbidden, Provider::Linear) => "Your Linear account doesn't have permission to do that in this team.",
         (NotFound, Provider::Github) => "GitHub couldn't find that issue, or your account can't see it.",

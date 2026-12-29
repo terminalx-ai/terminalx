@@ -72,7 +72,7 @@ export class CloudDesktopStream {
   ) {
     this.initialConnection = client.connection;
     if (this.initialConnection.state !== "connected") {
-      queueMicrotask(() => this.fail(new Error("Cloud workspace is not connected")));
+      queueMicrotask(() => this.fail(new Error("Cloud VM is not connected")));
       return;
     }
     this.stops.push(client.onNotification((event) => this.receive(event)));

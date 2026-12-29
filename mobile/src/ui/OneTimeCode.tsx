@@ -67,7 +67,7 @@ const styles = StyleSheet.create({
   labelRow: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 8, marginHorizontal: 4, marginBottom: -4 },
   label: { fontSize: 13, lineHeight: 18 },
   clock: { fontVariant: ["tabular-nums"] },
-  code: { fontSize: 30, fontWeight: "500", letterSpacing: 4.2, textAlign: "center", paddingHorizontal: 8, paddingVertical: 18, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  code: { fontSize: 28, fontWeight: "500", letterSpacing: 4.2, textAlign: "center", paddingHorizontal: 8, paddingVertical: 18, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   struck: { textDecorationLine: "line-through" },
   problem: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
 });

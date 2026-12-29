@@ -271,12 +271,12 @@ const styles = StyleSheet.create({
   },
   composerHeadline: {
     fontSize: 13,
-    lineHeight: 17,
+    lineHeight: 18,
     fontWeight: "600",
   },
   composerCounts: {
-    fontSize: 11,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     fontVariant: ["tabular-nums"],
   },
   composerList: {

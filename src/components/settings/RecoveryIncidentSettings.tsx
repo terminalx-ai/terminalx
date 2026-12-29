@@ -17,7 +17,7 @@ export function summaryText(summary: RecoveryIncidentSummary): string {
   return `${incidents}${review}.${lost}`;
 }
 
-/** Settings → Storage: the recovery incident log (#815), on this Mac only. */
+/** Settings → Updates and about: the recovery incident log (#815), on this Mac only. */
 export function RecoveryIncidentSettings() {
   const { revision } = useSettingsFile();
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -88,16 +88,16 @@ export function RecoveryIncidentSettings() {
   };
 
   return (
-    <div className="mt-6 rounded-lg border border-hairline px-3 py-2" data-testid="recovery-incident-settings">
+    <div data-testid="recovery-incident-settings">
       <RegisteredSetting setting="storage.recoveryIncidents"
-        control={<Switch aria-label="Record recovery incidents" checked={enabled ?? false} disabled={enabled === null || busy} onCheckedChange={(next) => void change(next)} />}
+        control={<Switch aria-label="Keep a log of false warnings" checked={enabled ?? false} disabled={enabled === null || busy} onCheckedChange={(next) => void change(next)} />}
       />
-      <div className="flex flex-wrap items-center gap-2 pb-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-2 px-4 pb-3.5 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1" role="status">{summary ? summaryText(summary) : "Reading what is recorded…"}</span>
         <Button size="xs" variant="outline" disabled={busy || !summary?.lines} onClick={() => void exportLog()}><Download /> Export…</Button>
         <Button size="xs" variant="ghost" disabled={busy || !summary?.lines} onClick={() => void clear()}><Trash2 /> Clear</Button>
       </div>
-      {result && <p role={result.ok ? "status" : "alert"} className={result.ok ? "pb-2 text-xs text-muted-foreground" : "pb-2 text-xs text-destructive"}>{result.text}</p>}
+      {result && <p role={result.ok ? "status" : "alert"} className={result.ok ? "px-4 pb-3.5 text-xs text-muted-foreground" : "px-4 pb-3.5 text-xs text-destructive"}>{result.text}</p>}
     </div>
   );
 }

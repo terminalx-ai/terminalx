@@ -4,6 +4,7 @@ import { organizationDeletionError, organizationDeletionOffered, organizationDel
 import type { CloudOrganization } from "@mobile/cloud/api";
 import type { CatalogSnapshot, CloudCatalog } from "@mobile/cloud/catalog";
 import { Button, Card } from "./primitives";
+import { Tick } from "./RepositoryRow";
 import { TextField } from "./TextField";
 import { useTheme } from "./theme";
 
@@ -85,28 +86,29 @@ export function OrganizationDeleteBulk({ catalog, snapshot }: { catalog: CloudCa
   if (!eligible.length && !selecting && !notice) return null;
   return <Card style={styles.card}>
     {!selecting ? eligible.length ? <Button label="Select organizations" kind="secondary" onPress={() => { reset(); setSelecting(true); }} /> : null : <>
-      <Text style={{ color: palette.muted }}>Select organizations you own or administer to delete. Personal organizations are protected.</Text>
       {!targets ? <>
-        {eligible.map((org) => <Pressable key={org.orgId} accessibilityRole="checkbox" accessibilityLabel={`Select ${org.name}`} accessibilityState={{ checked: selected.includes(org.orgId), disabled: busy }} disabled={busy}
-          onPress={() => setSelected((ids) => ids.includes(org.orgId) ? ids.filter((id) => id !== org.orgId) : [...ids, org.orgId])} style={styles.row}>
-          <Text style={{ color: palette.ink }}>{selected.includes(org.orgId) ? "☑" : "☐"} {org.name}</Text>
-        </Pressable>)}
+        <Text style={[styles.lead, { color: palette.muted }]}>Pick the ones to delete. Only organizations you own or administer are here; your personal one stays.</Text>
+        <View>{eligible.map((org) => <Pressable key={org.orgId} accessibilityRole="checkbox" accessibilityLabel={`Select ${org.name}`} accessibilityState={{ checked: selected.includes(org.orgId), disabled: busy }} disabled={busy}
+          onPress={() => setSelected((ids) => ids.includes(org.orgId) ? ids.filter((id) => id !== org.orgId) : [...ids, org.orgId])} style={({ pressed }) => [styles.row, { borderTopColor: palette.border }, pressed ? { opacity: 0.6 } : null]}>
+          <Tick on={selected.includes(org.orgId)} />
+          <Text numberOfLines={1} style={[styles.name, { color: palette.ink }]}>{org.name}</Text>
+        </Pressable>)}</View>
         <Button label={`Review deletion (${chosen.length})`} kind="danger" disabled={busy || chosen.length === 0} onPress={() => { setTargets(chosen); setTyped({}); setErrors([]); setNotice(null); }} />
       </> : <>
-        <Text accessibilityRole="header" style={{ color: palette.ink }}>Confirm each organization</Text>
+        <Text accessibilityRole="header" style={[styles.heading, { color: palette.ink }]}>Confirm each organization</Text>
         {targets.map((org) => <View key={org.orgId} style={styles.confirmation}>
-          <Text selectable style={{ color: palette.muted }}>{organizationDeletionText.warning(org.name)}</Text>
+          <Text selectable style={[styles.lead, { color: palette.muted }]}>{organizationDeletionText.warning(org.name)}</Text>
           <TextField label={`Type ${org.name} to confirm`} accessibilityLabel={`Organization name to delete: ${org.name}`} value={typed[org.orgId] ?? ""} onChangeText={(value) => setTyped((previous) => ({ ...previous, [org.orgId]: value }))}
             disabled={busy} autoCapitalize="none" autoCorrect={false} autoComplete="off" spellCheck={false} steady />
         </View>)}
-        {!valid && !busy ? <Text accessibilityRole="alert" style={{ color: palette.danger }}>Organizations changed. Cancel and review the current list again.</Text> : null}
+        {!valid && !busy ? <Text accessibilityRole="alert" style={[styles.lead, { color: palette.danger }]}>Organizations changed. Cancel and review the current list again.</Text> : null}
         <Button label={busy ? "Deleting organizations…" : `Delete ${targets.length} ${targets.length === 1 ? "organization" : "organizations"} permanently`} kind="danger" disabled={busy || !confirmed} accessibilityState={{ busy, disabled: busy || !confirmed }} onPress={() => void submit()} />
       </>}
       <Button label="Cancel selection" kind="secondary" disabled={busy} onPress={reset} />
     </>}
-    {notice ? <Text accessibilityLiveRegion="polite" style={{ color: palette.ink }}>{notice}</Text> : null}
-    {errors.map((error, index) => <Text key={index} accessibilityRole="alert" style={{ color: palette.danger }}>{error}</Text>)}
+    {notice ? <Text accessibilityLiveRegion="polite" style={[styles.lead, { color: palette.ink }]}>{notice}</Text> : null}
+    {errors.map((error, index) => <Text key={index} accessibilityRole="alert" style={[styles.lead, { color: palette.danger }]}>{error}</Text>)}
   </Card>;
 }
 
-const styles = StyleSheet.create({ card: { padding: 16, gap: 12 }, row: { minHeight: 44, justifyContent: "center" }, confirmation: { gap: 8 } });
+const styles = StyleSheet.create({ card: { padding: 16, gap: 12 }, lead: { fontSize: 14, lineHeight: 20 }, heading: { fontSize: 17, lineHeight: 22, fontWeight: "600" }, name: { flex: 1, minWidth: 0, fontSize: 16, lineHeight: 21 }, row: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, confirmation: { gap: 8 } });

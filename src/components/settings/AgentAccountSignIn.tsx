@@ -76,18 +76,18 @@ export function SignInProgress({ started, agentName, onCancel }: {
     setError(null);
     try { await agentAccounts.openPage(started.attemptId); } catch (e) { setError(errorMessage(e)); }
   };
-  return <div role="status" aria-label={`Signing in to ${agentName}`} className="mt-2 rounded-md bg-muted/60 px-3 py-2.5 text-xs">
+  return <div role="status" aria-label={`Signing in to ${agentName}`} className="mt-3 text-xs">
     <div className="flex items-center gap-2">
-      <ProcessingMark decorative className="size-3.5 shrink-0 text-faint" />
+      <ProcessingMark tone="info" decorative className="size-4 shrink-0" />
       <span className="min-w-0">
         {!started ? `Starting ${agentName}'s sign-in…`
           : started.flow === "deviceCode" ? <>Enter this code at {started.verificationUrl ? hostOf(started.verificationUrl) : "the sign-in page"}, then come back.</>
           : `Finish signing in to ${agentName} in your browser.`}
       </span>
     </div>
-    {started?.flow === "deviceCode" && started.userCode && <div aria-label="Sign-in code" className="mt-2 select-all font-mono text-sm tracking-[0.2em]">{started.userCode}</div>}
+    {started?.flow === "deviceCode" && started.userCode && <div aria-label="Sign-in code" className="mt-2 select-all font-mono text-lg tracking-[0.2em] text-foreground">{started.userCode}</div>}
     <div className="mt-2 flex flex-wrap gap-1.5">
-      {started?.verificationUrl && <Button size="sm" variant="outline" className="whitespace-nowrap" onClick={() => void open()}>
+      {started?.verificationUrl && <Button size="sm" variant="secondary" onClick={() => void open()}>
         <ExternalLink /> {started.flow === "deviceCode" ? "Open the page" : "Open the page again"}
       </Button>}
       <Button size="sm" variant="ghost" className="whitespace-nowrap" onClick={onCancel}>Cancel sign-in</Button>

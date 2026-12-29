@@ -23,12 +23,21 @@ vi.mock("@/components/people/MemberProfile", () => ({
   ),
 }));
 import { ownerStorageKey, useTeamOverview, PresenceFaces, OwnerProfile, type TeamRow } from "./TeamOverview";
+import { OwnerItems, TeamViewItems } from "./OverviewToolbar";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
 import { OrganizationPresenceCount, WorkspaceFollowingSection } from "@/components/layout/WorkspaceFollowingSection";
 vi.mock("@/lib/sessions", () => ({ selectCloudWorkspace: vi.fn(), useSessionStore: () => ({ selectedCloudWorkspace: null }) }));
 function Overview({ org = "org", rows = [{ id: "local", ownerId: "me" }] }: { org?: string; rows?: TeamRow[] }) {
   const team = useTeamOverview(rows, org, new Map([["me", "You"]]));
-  return <>{team.controls}{team.views}<output aria-label="Visible rows">{team.rows.map((row) => row.id).join(",")}</output></>;
+  return <>
+    <DropdownMenu modal={false}><DropdownMenuTrigger>People</DropdownMenuTrigger><DropdownMenuContent>
+      <TeamViewItems view={team.view} views={team.views} onChoose={team.chooseView} />
+      {team.ownerFilter && <OwnerItems filter={team.ownerFilter} title="Whose session" />}
+    </DropdownMenuContent></DropdownMenu>
+    {team.viewUnknown && <p>Some sessions may be missing</p>}<output aria-label="Visible rows">{team.rows.map((row) => row.id).join(",")}</output></>;
 }
+const open = () => fireEvent.pointerDown(screen.getByRole("button", { name: "People", hidden: true }), { button: 0, ctrlKey: false });
+const viewItem = (name: string) => screen.queryByRole("menuitemradio", { name: new RegExp(`^${name}`) });
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear();
   f.presence = { state: "unavailable", activeMembers: [], workspaces: [] };
@@ -105,30 +114,25 @@ function catalogWorkspace(createdBy?: string): CloudWorkspaceListItem {
   return { workspace: { id: "one", orgId: "org", name: "One", provider: "machine0", state: "ready", accessMode: "organization", createdAt: 1, updatedAt: 1,
     createdBy }, latestOperation: null } as CloudWorkspaceListItem;
 }
-it("keeps Mine unavailable until current authorized ownership is known, then distinguishes own from other", () => {
+it("offers Mine only once current authorized ownership is known, then distinguishes own from other", () => {
   f.catalog.orgs.org.workspaces = [catalogWorkspace()];
   const view = render(<Overview rows={cloudRows} />);
-  const mine = () => screen.getByRole("button", { name: /^Mine/ }) as HTMLButtonElement;
-  expect(mine().disabled).toBe(true);
-  expect(mine().textContent).toBe("Mine—");
+  open();
+  expect(viewItem("Everyone")!.textContent).toBe("Everyone1");
+  expect(viewItem("Mine")).toBeNull();
   f.catalog.orgs.org.workspaces = [catalogWorkspace("me")];
   view.rerender(<Overview rows={cloudRows} />);
-  expect(mine().disabled).toBe(false);
-  expect(mine().textContent).toBe("Mine1");
+  expect(viewItem("Mine")!.textContent).toBe("Mine1");
   f.catalog.orgs.org.workspaces = [catalogWorkspace("other")];
   view.rerender(<Overview rows={cloudRows} />);
-  expect(mine().disabled).toBe(false);
-  expect(mine().textContent).toBe("Mine0");
+  expect(viewItem("Mine")!.textContent).toBe("Mine0");
 });
 it("does not count cached, errored or omitted ownership as known Mine data", () => {
   f.catalog.orgs.org.workspaces = [catalogWorkspace("me")];
   f.catalog.orgs.org.source = "cache";
   const view = render(<Overview rows={cloudRows} />);
-  const unknown = () => {
-    const button = screen.getByRole("button", { name: /^Mine/ }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    expect(button.textContent).toBe("Mine—");
-  };
+  open();
+  const unknown = () => expect(viewItem("Mine")).toBeNull();
   unknown();
   f.catalog.orgs.org.source = "live"; f.catalog.orgs.org.error = "refresh failed";
   view.rerender(<Overview rows={cloudRows} />); unknown();
@@ -140,31 +144,34 @@ it("requires workspace presence coverage before Active now can report authoritat
   const bob = { userId: "bob", displayName: "Bob", photoUrl: null };
   f.presence = { state: "live", activeMembers: [bob], workspaces: [] };
   const view = render(<Overview rows={cloudRows} />);
-  const active = () => screen.getByRole("button", { name: /^Active now/ }) as HTMLButtonElement;
-  expect(active().disabled).toBe(true);
-  expect(active().textContent).toBe("Active now—");
+  open();
+  expect(viewItem("Active now")).toBeNull();
   f.presence.workspaces = [{ workspaceId: "one", owner: { userId: "me", displayName: "Me", photoUrl: null }, activeMembers: [] }];
   view.rerender(<Overview rows={cloudRows} />);
-  expect(active().disabled).toBe(false);
-  expect(active().textContent).toBe("Active now0");
-  fireEvent.click(active());
+  expect(viewItem("Active now")!.textContent).toBe("Active now0");
+  fireEvent.click(viewItem("Active now")!);
   expect(screen.getByLabelText("Visible rows").textContent).toBe("");
   f.presence.workspaces[0].activeMembers = [bob];
   view.rerender(<Overview rows={cloudRows} />);
-  expect(active().textContent).toBe("Active now1");
   expect(screen.getByLabelText("Visible rows").textContent).toBe("cloud-one");
+  // Chosen, and then no longer known: said, not shown as nobody being active.
+  f.presence = { state: "unavailable", activeMembers: [], workspaces: [] };
+  view.rerender(<Overview rows={cloudRows} />);
+  expect(screen.getByText("Some sessions may be missing")).toBeTruthy();
 });
 
 
 it("stops displaying followed workspaces when follow readiness is killed", () => {
   f.catalog.orgs.org!.workspaces = [{ ...catalogWorkspace("me"), following: true }];
   const view = render(<><Overview rows={cloudRows} /><WorkspaceFollowingSection orgId="org" /></>);
-  fireEvent.click(screen.getByRole("button", { name: /^Following/ }));
+  open();
+  fireEvent.click(viewItem("Following")!);
   expect(screen.getByRole("region", { name: "Following" })).toBeTruthy();
   f.status.phase2Readiness = { org: ["team.presence.v1"] };
   view.rerender(<><Overview rows={cloudRows} /><WorkspaceFollowingSection orgId="org" /></>);
   expect(screen.queryByRole("region", { name: "Following" })).toBeNull();
-  expect((screen.getByRole("button", { name: /Following/ }) as HTMLButtonElement).disabled).toBe(true);
+  open();
+  expect(viewItem("Following")).toBeNull();
   expect(screen.getByLabelText("Visible rows").textContent).toBe("cloud-one");
 });
 
@@ -174,7 +181,6 @@ it("uses only authorized live presence for the By menu and profiles, and drops i
   f.presence = { state: "live", activeMembers: [bob], workspaces: [] };
   const demo = () => <><Overview /><PresenceFaces orgId="org" /><OwnerProfile orgId="org" userId="bob" name="Bob" photoUrl={null} /></>;
   const view = render(demo());
-  const open = () => fireEvent.pointerDown(screen.getByRole("button", { name: "By Anyone" }), { button: 0, ctrlKey: false });
   open();
   expect(screen.getByRole("menuitemcheckbox", { name: "Bob" }).getAttribute("aria-description")).toBe("Active now");
   expect(screen.getAllByRole("button", { name: "View profile: Bob", hidden: true }).map((button) => button.dataset.online)).toEqual(["true", "true"]);

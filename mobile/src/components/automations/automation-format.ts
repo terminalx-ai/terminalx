@@ -46,25 +46,25 @@ export function toneColors(palette: Palette, tone: BadgeTone): ToneColors {
     case "accent":
       return {
         fg: palette.accent,
-        bg: paletteTint(palette.accent, "24") ?? palette.raised,
-        border: paletteTint(palette.accent, "57") ?? palette.border,
+        bg: palette.selected,
+        border: "transparent",
       };
     case "info":
       return {
         fg: palette.info,
-        bg: paletteTint(palette.info, "24") ?? palette.raised,
+        bg: "transparent",
         border: paletteTint(palette.info, "57") ?? palette.border,
       };
     case "success":
       return {
         fg: palette.success,
-        bg: paletteTint(palette.success, "24") ?? palette.raised,
+        bg: "transparent",
         border: paletteTint(palette.success, "57") ?? palette.border,
       };
     case "warning":
       return {
         fg: palette.warning,
-        bg: paletteTint(palette.warning, "24") ?? palette.raised,
+        bg: "transparent",
         border: paletteTint(palette.warning, "57") ?? palette.border,
       };
     case "danger":
@@ -162,7 +162,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
     if (auto.issueTrigger) {
       const detail = auto.issueTrigger.query?.trim() || auto.issueTrigger.repo || null;
       return {
-        label: "GitHub Issue",
+        label: "GitHub issue",
         detail,
         icon: "githubIssue",
         tone: "success",
@@ -175,7 +175,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
         src.repo || null,
       ].filter(Boolean);
       return {
-        label: "GitHub Issue",
+        label: "GitHub issue",
         detail: parts.length > 0 ? parts.join(" · ") : null,
         icon: "githubIssue",
         tone: "success",
@@ -199,7 +199,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
         ...src.labels,
       ].filter(Boolean);
       return {
-        label: "Linear Issue",
+        label: "Linear issue",
         detail: parts.length > 0 ? parts.join(" · ") : null,
         icon: "linearIssue",
         tone: "accent",
@@ -213,7 +213,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
         ...src.labels,
       ].filter(Boolean);
       return {
-        label: "Jira Issue",
+        label: "Jira issue",
         detail: parts.length > 0 ? parts.join(" · ") : null,
         icon: "jiraIssue",
         tone: "info",
@@ -276,7 +276,7 @@ export function triggerBadgeMeta(item: UnifiedAutomation): TriggerBadgeMeta {
     return { label: "Cron", detail: item.triggerLabel, icon: "cron", tone: "neutral" };
   }
   if (item.triggerKind === "linear") {
-    return { label: "Linear Issue", detail: item.triggerLabel, icon: "linearIssue", tone: "accent" };
+    return { label: "Linear issue", detail: item.triggerLabel, icon: "linearIssue", tone: "accent" };
   }
   if (item.triggerKind === "github") {
     return { label: "GitHub PR", detail: item.triggerLabel, icon: "githubPr", tone: "info" };
@@ -302,7 +302,7 @@ export function runStatusMeta(status?: string | null): RunStatusMeta {
     return { label: "Completed", bucket: "ok", tone: "success" };
   }
   if (lower === "timedout" || lower === "timed_out" || lower === "timeout") {
-    return { label: "Timed Out", bucket: "failed", tone: "warning" };
+    return { label: "Timed out", bucket: "failed", tone: "warning" };
   }
   if (lower === "failed" || lower === "error") {
     return { label: "Failed", bucket: "failed", tone: "danger" };
@@ -398,7 +398,7 @@ export function formatTriggerName(trigger: string): string {
     case "schedule":
       return "Scheduled";
     case "issue":
-      return "GitHub Issue";
+      return "GitHub issue";
     case "linearIssue":
       return "Linear";
     case "pullRequest":

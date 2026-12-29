@@ -66,10 +66,10 @@ export interface RunPieceSteeringViewProps {
 }
 
 /**
- * Orchestrator Run Live Piece Steering (Superdesign 39.03b):
+ * Orchestrator run Live Piece Steering (Superdesign 39.03b):
  * - Multi-segment progress bar + status legend
  * - Interactive DAG piece list with status badges (queued, active, blocked, needs_you, review, done, failed)
- * - Tap to open worker transcript + Driver Widen Scope, Take Over, Send Back, Retry, and Merge Pieces controls
+ * - Tap to open worker transcript + Driver Widen scope, Take over, Send back, Retry, and Merge Pieces controls
  */
 export function RunPieceSteeringView({
   run,
@@ -215,7 +215,7 @@ export function RunPieceSteeringView({
       return `Waiting on ${blockedBy.join(", ")}`;
     }
     if (piece.queuedFor) {
-      return `Held by ${piece.queuedFor === "runLimit" ? "max workers" : piece.queuedFor}`;
+      return `Held by ${piece.queuedFor === "runLimit" ? "max agents" : piece.queuedFor}`;
     }
     if (piece.state === "done") {
       const lastTry = piece.tries?.[piece.tries.length - 1];
@@ -234,7 +234,7 @@ export function RunPieceSteeringView({
     if (!canDrive) return null;
     return (
       <View style={styles.steeringGrid}>
-        <Pressable
+        <Pressable hitSlop={3}
           testID={`run-piece-widen-${piece.id}`}
           accessibilityRole="button"
           accessibilityLabel={`Widen scope for ${piece.id}`}
@@ -245,7 +245,7 @@ export function RunPieceSteeringView({
             emphasizeWiden
               ? { backgroundColor: palette.accent, borderColor: palette.accent }
               : { backgroundColor: palette.raised, borderColor: palette.border },
-            { opacity: mutating ? 0.45 : pressed ? 0.78 : 1 },
+            { opacity: mutating ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
           ]}
         >
           <Maximize2 size={14} color={emphasizeWiden ? palette.accentInk : palette.ink} strokeWidth={2.2} />
@@ -255,11 +255,11 @@ export function RunPieceSteeringView({
               { color: emphasizeWiden ? palette.accentInk : palette.ink },
             ]}
           >
-            Widen Scope
+            Widen scope
           </Text>
         </Pressable>
 
-        <Pressable
+        <Pressable hitSlop={3}
           testID={`run-piece-takeover-${piece.id}`}
           accessibilityRole="button"
           accessibilityLabel={`Take over ${piece.id}`}
@@ -270,15 +270,15 @@ export function RunPieceSteeringView({
             {
               backgroundColor: palette.raised,
               borderColor: palette.border,
-              opacity: mutating ? 0.45 : pressed ? 0.78 : 1,
+              opacity: mutating ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
             },
           ]}
         >
           <Hand size={14} color={palette.ink} strokeWidth={2} />
-          <Text style={[styles.steeringBtnText, { color: palette.ink }]}>Take Over</Text>
+          <Text style={[styles.steeringBtnText, { color: palette.ink }]}>Take over</Text>
         </Pressable>
 
-        <Pressable
+        <Pressable hitSlop={3}
           testID={`run-piece-sendback-${piece.id}`}
           accessibilityRole="button"
           accessibilityLabel={`Send back ${piece.id}`}
@@ -289,15 +289,15 @@ export function RunPieceSteeringView({
             {
               backgroundColor: palette.raised,
               borderColor: palette.border,
-              opacity: mutating ? 0.45 : pressed ? 0.78 : 1,
+              opacity: mutating ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
             },
           ]}
         >
           <Undo2 size={14} color={palette.ink} strokeWidth={2} />
-          <Text style={[styles.steeringBtnText, { color: palette.ink }]}>Send Back</Text>
+          <Text style={[styles.steeringBtnText, { color: palette.ink }]}>Send back</Text>
         </Pressable>
 
-        <Pressable
+        <Pressable hitSlop={3}
           testID={`run-piece-retry-${piece.id}`}
           accessibilityRole="button"
           accessibilityLabel={`Retry ${piece.id}`}
@@ -308,7 +308,7 @@ export function RunPieceSteeringView({
             {
               backgroundColor: palette.raised,
               borderColor: palette.border,
-              opacity: mutating ? 0.45 : pressed ? 0.78 : 1,
+              opacity: mutating ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
             },
           ]}
         >
@@ -415,7 +415,7 @@ export function RunPieceSteeringView({
         {total === 0 ? (
           <EmptyState
             title="No pieces in this run"
-            detail="Pieces will appear here once the orchestrator publishes its DAG."
+            detail="Pieces will appear here once the main agent has a plan."
           />
         ) : null}
 
@@ -436,7 +436,7 @@ export function RunPieceSteeringView({
               <View style={styles.spotlightTop}>
                 <View style={styles.spotlightTitleCol}>
                   <View style={styles.pieceIdRow}>
-                    <View style={[styles.pieceIdPill, { backgroundColor: warningTone.bg }]}>
+                    <View style={[styles.pieceIdPill]}>
                       <Text style={[styles.pieceIdText, { color: warningTone.fg }]}>{piece.id}</Text>
                     </View>
                     <Text style={[styles.spotlightTitle, { color: palette.ink }]} numberOfLines={2}>
@@ -451,7 +451,6 @@ export function RunPieceSteeringView({
                 <View
                   style={[
                     styles.statusBadge,
-                    { backgroundColor: badgeTone.bg, borderColor: badgeTone.border },
                   ]}
                 >
                   <Text style={[styles.statusBadgeText, { color: badgeTone.fg }]}>{meta.label}</Text>
@@ -459,31 +458,31 @@ export function RunPieceSteeringView({
               </View>
 
               {workerRef?.sessionId ? (
-                <Pressable
+                <Pressable hitSlop={3}
                   testID={`run-piece-transcript-${piece.id}`}
                   accessibilityRole="button"
-                  accessibilityLabel={`Open worker transcript for ${piece.id}`}
+                  accessibilityLabel={`Open agent transcript for ${piece.id}`}
                   onPress={() => onOpenWorkerSession(workerRef.sessionId, workerRef.tabId)}
                   style={({ pressed }) => [
                     styles.transcriptBtn,
                     {
                       backgroundColor: palette.raised,
                       borderColor: palette.border,
-                      opacity: pressed ? 0.76 : 1,
+                      transform: [{ scale: pressed ? 0.97 : 1 }],
                     },
                   ]}
                 >
                   <View style={styles.transcriptLeft}>
                     <Terminal size={14} color={palette.accent} strokeWidth={2.1} />
                     <Text style={[styles.transcriptText, { color: palette.ink }]} numberOfLines={1}>
-                      Open worker transcript · {shortModelName(piece.model)} · Try {piece.attempts || 1}
+                      Open agent transcript · {shortModelName(piece.model)} · Try {piece.attempts || 1}
                     </Text>
                   </View>
                   <ChevronRight size={15} color={palette.faint} strokeWidth={2} />
                 </Pressable>
               ) : null}
 
-              {renderSteeringGrid(piece, true)}
+              {renderSteeringGrid(piece, !(canDrive && donePieces.length > 0 && run.state !== "done"))}
             </View>
           );
         })}
@@ -532,7 +531,7 @@ export function RunPieceSteeringView({
                         >
                           {piece.id} · {piece.title}
                         </Text>
-                        <View style={[styles.statusBadge, { backgroundColor: badgeTone.bg, borderColor: badgeTone.border }]}>
+                        <View style={[styles.statusBadge]}>
                           <Text style={[styles.statusBadgeText, { color: badgeTone.fg }]}>
                             {meta.label}
                           </Text>
@@ -551,10 +550,10 @@ export function RunPieceSteeringView({
                     <ChevronRight size={16} color={palette.faint} strokeWidth={2} />
                   </Pressable>
 
-                  {/* Quick inline Retry / Take Over for failed pieces */}
+                  {/* Quick inline Retry / Take over for failed pieces */}
                   {isFailed && !isExpanded && canDrive ? (
                     <View style={styles.quickActionRow}>
-                      <Pressable
+                      <Pressable hitSlop={6}
                         testID={`run-piece-quick-retry-${piece.id}`}
                         accessibilityRole="button"
                         accessibilityLabel={`Retry ${piece.id}`}
@@ -565,14 +564,14 @@ export function RunPieceSteeringView({
                           {
                             backgroundColor: palette.raised,
                             borderColor: palette.border,
-                            opacity: mutating ? 0.45 : pressed ? 0.75 : 1,
+                            opacity: mutating ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                           },
                         ]}
                       >
                         <RotateCw size={12} color={palette.ink} strokeWidth={2} />
                         <Text style={[styles.quickBtnText, { color: palette.ink }]}>Retry</Text>
                       </Pressable>
-                      <Pressable
+                      <Pressable hitSlop={6}
                         testID={`run-piece-quick-takeover-${piece.id}`}
                         accessibilityRole="button"
                         accessibilityLabel={`Take over ${piece.id}`}
@@ -583,12 +582,12 @@ export function RunPieceSteeringView({
                           {
                             backgroundColor: palette.raised,
                             borderColor: palette.border,
-                            opacity: mutating ? 0.45 : pressed ? 0.75 : 1,
+                            opacity: mutating ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                           },
                         ]}
                       >
                         <Hand size={12} color={palette.ink} strokeWidth={2} />
-                        <Text style={[styles.quickBtnText, { color: palette.ink }]}>Take Over</Text>
+                        <Text style={[styles.quickBtnText, { color: palette.ink }]}>Take over</Text>
                       </Pressable>
                     </View>
                   ) : null}
@@ -597,24 +596,24 @@ export function RunPieceSteeringView({
                   {isExpanded ? (
                     <View style={styles.expandedBlock}>
                       {workerRef?.sessionId ? (
-                        <Pressable
+                        <Pressable hitSlop={3}
                           testID={`run-piece-transcript-${piece.id}`}
                           accessibilityRole="button"
-                          accessibilityLabel={`Open worker transcript for ${piece.id}`}
+                          accessibilityLabel={`Open agent transcript for ${piece.id}`}
                           onPress={() => onOpenWorkerSession(workerRef.sessionId, workerRef.tabId)}
                           style={({ pressed }) => [
                             styles.transcriptBtn,
                             {
                               backgroundColor: palette.raised,
                               borderColor: palette.border,
-                              opacity: pressed ? 0.76 : 1,
+                              transform: [{ scale: pressed ? 0.97 : 1 }],
                             },
                           ]}
                         >
                           <View style={styles.transcriptLeft}>
                             <Terminal size={14} color={palette.accent} strokeWidth={2.1} />
                             <Text style={[styles.transcriptText, { color: palette.ink }]} numberOfLines={1}>
-                              Open worker transcript · {shortModelName(piece.model)}
+                              Open agent transcript · {shortModelName(piece.model)}
                             </Text>
                           </View>
                           <ChevronRight size={15} color={palette.faint} strokeWidth={2} />
@@ -675,8 +674,8 @@ export function RunPieceSteeringView({
             testID="run-merge-pieces-btn"
             label={
               mutating || run.mergeUnderWay
-                ? "Merging Pieces…"
-                : `Merge ${donePieces.length} Verified Piece${donePieces.length === 1 ? "" : "s"}`
+                ? "Merging pieces…"
+                : `Merge ${donePieces.length} verified piece${donePieces.length === 1 ? "" : "s"}`
             }
             icon={(color) => <GitMerge size={17} color={color} strokeWidth={2.2} />}
             disabled={mutating || Boolean(run.mergeUnderWay)}
@@ -685,10 +684,11 @@ export function RunPieceSteeringView({
         </View>
       ) : null}
 
-      {/* Send Back Feedback Sheet */}
+      {/* Send back Feedback Sheet */}
       <Modal
         visible={sendBackTarget !== null}
-        transparent statusBarTranslucent
+        transparent
+        statusBarTranslucent
         animationType="slide"
         onRequestClose={() => setSendBackTarget(null)}
       >
@@ -708,9 +708,9 @@ export function RunPieceSteeringView({
             <View style={[styles.grabber, { backgroundColor: palette.border }]} />
             <View style={styles.sheetHeader}>
               <Text style={[styles.sheetTitle, { color: palette.ink }]}>
-                Send Back {sendBackTarget?.id}
+                Send back {sendBackTarget?.id}
               </Text>
-              <Pressable
+              <Pressable hitSlop={7}
                 accessibilityRole="button"
                 accessibilityLabel="Close"
                 onPress={() => setSendBackTarget(null)}
@@ -720,7 +720,7 @@ export function RunPieceSteeringView({
               </Pressable>
             </View>
             <Text style={[styles.sheetSubtitle, { color: palette.muted }]}>
-              Give the worker concrete feedback on what to fix before re-verifying.
+              Give the agent concrete feedback on what to fix before re-verifying.
             </Text>
             <TextInput
               testID="run-sendback-input"
@@ -737,7 +737,7 @@ export function RunPieceSteeringView({
             />
             <Button
               testID="run-sendback-submit"
-              label={mutating ? "Sending…" : "Send Back to Worker"}
+              label={mutating ? "Sending…" : "Send back to the agent"}
               disabled={mutating}
               onPress={() => { void handleConfirmSendBack(); }}
             />
@@ -745,10 +745,11 @@ export function RunPieceSteeringView({
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* Widen Scope Sheet */}
+      {/* Widen scope Sheet */}
       <Modal
         visible={widenTarget !== null}
-        transparent statusBarTranslucent
+        transparent
+        statusBarTranslucent
         animationType="slide"
         onRequestClose={() => setWidenTarget(null)}
       >
@@ -768,9 +769,9 @@ export function RunPieceSteeringView({
             <View style={[styles.grabber, { backgroundColor: palette.border }]} />
             <View style={styles.sheetHeader}>
               <Text style={[styles.sheetTitle, { color: palette.ink }]}>
-                Widen Scope · {widenTarget?.id}
+                Widen scope · {widenTarget?.id}
               </Text>
-              <Pressable
+              <Pressable hitSlop={7}
                 accessibilityRole="button"
                 accessibilityLabel="Close"
                 onPress={() => setWidenTarget(null)}
@@ -801,7 +802,7 @@ export function RunPieceSteeringView({
             />
             <Button
               testID="run-widen-scope-submit"
-              label={mutating ? "Updating Scope…" : "Allow Paths & Resume"}
+              label={mutating ? "Updating scope…" : "Allow paths & resume"}
               disabled={!widenInput.trim() || mutating}
               onPress={() => { void handleConfirmWiden(); }}
             />
@@ -826,8 +827,8 @@ const styles = StyleSheet.create({
   },
   errorBannerText: {
     flex: 1,
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   pauseBanner: {
     borderRadius: 12,
@@ -874,11 +875,11 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   legendText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontVariant: ["tabular-nums"],
   },
   spotlightCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1.5,
     padding: 14,
     gap: 10,
@@ -899,15 +900,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  pieceIdPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 5,
-  },
+  pieceIdPill: {  },
   pieceIdText: {
     fontFamily: MONO,
-    fontSize: 11.5,
-    fontWeight: "700",
+    fontSize: 12,
+    fontWeight: "600",
   },
   spotlightTitle: {
     fontSize: 15,
@@ -915,18 +912,12 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   spotlightDetail: {
-    fontSize: 12.5,
+    fontSize: 13,
     lineHeight: 18,
   },
-  statusBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexShrink: 0,
-  },
+  statusBadge: { flexShrink: 0 },
   statusBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   transcriptBtn: {
@@ -947,7 +938,7 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   transcriptText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "500",
     flexShrink: 1,
   },
@@ -973,7 +964,7 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   listCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -1004,7 +995,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   rowTitle: {
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: "600",
     flexShrink: 1,
   },
@@ -1047,12 +1038,12 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   mergeMetaLabel: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   mergeBranch: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
     flexShrink: 1,
   },
   readOnlyRow: {
@@ -1063,16 +1054,16 @@ const styles = StyleSheet.create({
   },
   readOnlyText: {
     flex: 1,
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   backdrop: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.48)",
   },
   sheet: {
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     paddingHorizontal: 18,
     paddingTop: 10,
     gap: 12,
@@ -1089,8 +1080,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   sheetTitle: {
-    fontSize: 16.5,
-    fontWeight: "700",
+    fontSize: 17,
+    fontWeight: "600",
   },
   sheetSubtitle: {
     fontSize: 13,
@@ -1110,7 +1101,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
+    fontSize: 15,
     textAlignVertical: "top",
   },
   monoInput: {

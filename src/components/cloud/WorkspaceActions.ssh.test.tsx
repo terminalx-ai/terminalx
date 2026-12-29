@@ -50,6 +50,9 @@ vi.mock("@/lib/platform", async (original) => ({ ...(await original<typeof impor
 vi.mock("@/components/ui/menu", () => ({
   DropdownMenuItem: ({ children, onSelect, disabled }: { children: React.ReactNode; onSelect?: () => void; disabled?: boolean }) =>
     <button disabled={disabled} onClick={onSelect}>{children}</button>,
+  DropdownMenuSub: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DropdownMenuSubTrigger: ({ children }: { children: React.ReactNode }) => <button>{children}</button>,
+  DropdownMenuSubContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <hr />,
 }));
 

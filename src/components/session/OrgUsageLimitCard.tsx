@@ -53,9 +53,9 @@ export function usageLimitCardText({ agent, organization, resetsAt, who }: { age
 } {
   const until = resetsAt ? ` until ${clock(resetsAt)}` : "";
   const body = who
-    ? `${who}’s login is out of ${agent} usage${until}. It is the ${agent} login ${organization} set for cloud workspaces. Ask an organization admin to raise it or switch logins.`
-    : `The ${agent} login ${organization} set for cloud workspaces is out of usage${until}. Ask an organization admin to raise it or switch logins.`;
-  const request = `${agent} in ${organization}’s cloud workspaces has reached its usage limit${until}. Could you raise the limit or switch the ${agent} login in Settings → Organizations → ${organization} → Agent logins?`;
+    ? `${who}’s login is out of ${agent} usage${until}. It is the ${agent} login ${organization} set for cloud VMs. Ask an organization admin to raise it or switch logins.`
+    : `The ${agent} login ${organization} set for cloud VMs is out of usage${until}. Ask an organization admin to raise it or switch logins.`;
+  const request = `${agent} in ${organization}’s cloud VMs has reached its usage limit${until}. Could you raise the limit or switch the ${agent} login in Settings → Organizations → ${organization} → Agent logins?`;
   return { title: `${agent} usage limit reached`, body, request };
 }
 

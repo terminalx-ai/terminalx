@@ -55,25 +55,25 @@ export function IssueListItem({
       aria-current={selected || undefined}
       data-issue-row={`${issue.provider}:${issue.id}`}
       className={cn(
-        "flex w-full items-start gap-2.5 rounded-md px-2 py-2 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/30",
-        selected ? "bg-selected" : onSelect ? "hover:bg-selected/50" : "cursor-default",
+        "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+        selected ? "bg-(--control-hover)" : onSelect ? "hover:bg-(--control)" : "cursor-default",
         outOfFilter && "opacity-60",
       )}
     >
       {/* A row that claims no state, for an issue its tracker no longer lists, gets no open-issue green. */}
       <CircleDot
         className={cn(
-          "mt-0.5 size-3.5 shrink-0",
+          "mt-[3px] size-3.5 shrink-0",
           !issue.state ? "text-faint" : issue.stateType === "started" ? "text-warning" : issue.stateType === "completed" ? "text-merged" : issue.stateType === "canceled" ? "text-faint" : "text-add",
         )}
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className="shrink-0 font-mono text-2xs text-faint">{issue.identifier}</span>
-          <span className={cn("min-w-0 flex-1 truncate text-xs", outOfFilter ? "text-muted-foreground" : "text-foreground")}>{issue.title}</span>
+          <span className="shrink-0 font-mono text-xs text-faint">{issue.identifier}</span>
+          <span className={cn("min-w-0 flex-1 truncate text-sm", outOfFilter ? "text-muted-foreground" : "text-foreground")}>{issue.title}</span>
           <AvatarStack people={assignees} avatarClassName="size-4" className="self-center" />
         </div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-faint">
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-faint">
           {issue.state && <span>{issue.state}</span>}
           {issue.labels.slice(0, 4).map((label) => (
             <span key={label.name} className="flex items-center gap-1">

@@ -167,9 +167,9 @@ describe("checking a result (PRO-278)", () => {
     const tried = (verification: object | undefined) => piece("a", { state: "verifying", tries: [{ step: "first", model: "sonnet", outcome: "done", verification: verification as never }] });
     expect(verifyingText(piece("a", { state: "verifying" }))).toBe("Running its checks");
     expect(verifyingText(tried({ gates: [{ gate: "report", passed: true }] }))).toBe("Running its checks");
-    expect(verifyingText(tried({ gates: [], review: review([verifier()]) }))).toBe("Waiting on the verifier");
-    expect(verifyingText(tried({ gates: [], review: review([verifier({ waiting: "Permission needed." })]) }))).toBe("Verifier needs you: open its conversation");
-    expect(verifyingText(tried({ gates: [], review: review([verifier({ verdict: "pass" }), verifier({ problem: "No block." }), verifier()]) }))).toBe("Waiting on verifiers, 2 of 3 answered");
+    expect(verifyingText(tried({ gates: [], review: review([verifier()]) }))).toBe("A reviewer is reading it");
+    expect(verifyingText(tried({ gates: [], review: review([verifier({ waiting: "Permission needed." })]) }))).toBe("The reviewer asks you something");
+    expect(verifyingText(tried({ gates: [], review: review([verifier({ verdict: "pass" }), verifier({ problem: "No block." }), verifier()]) }))).toBe("Reviewers are reading it, 2 of 3 answered");
     // The check is the current try's: an earlier try's is that try's.
     const retried = piece("a", { tries: [{ step: "first", model: "sonnet", outcome: "checkFailed", verification: { gates: [], outcome: "failed" } }, { step: "effort", model: "sonnet" }] });
     expect(pieceCheck(retried)).toBeUndefined();
@@ -191,7 +191,7 @@ describe("a merge not yet begun (PRO-361)", () => {
   it("says every result waits to be merged, though a lead's take-over recorded its cost under merge", () => {
     const done = (id: string) => piece(id, { state: "done", tries: [{ step: "first", model: "sonnet", outcome: "done", verification: { gates: [], outcome: "passed", facts: { files: ["a"], changedLines: 1, commit: `${id}000` } } }] });
     const taken = run([done("a"), done("b")], { state: "merging", merge: { into: "", resolvedUsd: 0.4 } });
-    expect(mergeSubtitle(taken)).toBe("Every result is accepted. 2 branches wait to be merged into the lead's branch.");
-    expect(mergeSubtitle({ ...taken, merge: { into: "main" } })).toBe("Merging in dependency order. 0 of 2 branches are in.");
+    expect(mergeSubtitle(taken)).toBe("Every piece passed its checks. 2 pieces are ready to merge into this session's branch.");
+    expect(mergeSubtitle({ ...taken, merge: { into: "main" } })).toBe("0 of 2 pieces are merged.");
   });
 });

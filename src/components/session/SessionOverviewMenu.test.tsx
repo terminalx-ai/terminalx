@@ -127,11 +127,11 @@ const SAMPLE_PRS = [
 ];
 
 const SAMPLE_SUBAGENTS = [
-  { id: "w1", name: "wave7-verifier", label: "Swarm Worker (wave7-verifier)", state: "working" as const, tabId: "tab-w1" },
-  { id: "w2", name: "polish-sidebar", label: "Swarm Worker (polish-sidebar)", state: "working" as const },
-  { id: "w3", name: "monitor", label: "Swarm Worker (monitor)", state: "done" as const },
-  { id: "w4", name: "fix-bugs", label: "Swarm Worker (fix-bugs)", state: "stopped" as const },
-  { id: "w5", name: "tokens-ui", label: "Swarm Worker (tokens-ui)", state: "killed" as const },
+  { id: "w1", name: "wave7-verifier", label: "Team agent (wave7-verifier)", state: "working" as const, tabId: "tab-w1" },
+  { id: "w2", name: "polish-sidebar", label: "Team agent (polish-sidebar)", state: "working" as const },
+  { id: "w3", name: "monitor", label: "Team agent (monitor)", state: "done" as const },
+  { id: "w4", name: "fix-bugs", label: "Team agent (fix-bugs)", state: "stopped" as const },
+  { id: "w5", name: "tokens-ui", label: "Team agent (tokens-ui)", state: "killed" as const },
 ];
 
 const SAMPLE_TASKS = [
@@ -640,7 +640,7 @@ describe("SessionOverviewMenu data extractors", () => {
 
     const subagents = extractOverviewSubagents(workers, null, events);
     expect(subagents.map((s) => [s.label, s.state])).toEqual([
-      ["Swarm Worker (author-1)", "working"],
+      ["Team agent (author-1)", "working"],
       ["Audit verifier", "working"],
     ]);
 
@@ -950,7 +950,7 @@ describe("SessionOverviewMenu data extractors", () => {
       expect(getSwarmSnapshotMock).toHaveBeenCalledWith("swarm-cloud-1");
     });
     const menu = await screen.findByTestId("session-overview-menu");
-    expect(await within(menu).findByText("Swarm Worker (worker-alpha)")).toBeTruthy();
-    expect(within(menu).getByText("Swarm Worker (worker-beta)")).toBeTruthy();
+    expect(await within(menu).findByText("Team agent (worker-alpha)")).toBeTruthy();
+    expect(within(menu).getByText("Team agent (worker-beta)")).toBeTruthy();
   });
 });

@@ -14,7 +14,6 @@ import {
   type WidgetSnapshot,
 } from "@mobile/widgets/snapshot";
 import { Card, StatusDot } from "@mobile/ui/primitives";
-import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { useTheme } from "@mobile/ui/theme";
 
 /** Shared storage key where the latest privacy-redacted widget snapshot is synced. */
@@ -79,9 +78,6 @@ export function WidgetPreviewCard({
     void syncWidgetSnapshotToStorage(snapshot).catch(() => undefined);
   }, [autoSync, snapshot]);
 
-  const warningSoft = paletteTint(palette.warning, "24") ?? palette.raised;
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
 
   const dotColorForLane = (lane: WidgetSnapshot["entries"][number]["lane"]) => {
     if (lane === "needs_you") return palette.warning;
@@ -93,10 +89,10 @@ export function WidgetPreviewCard({
   return (
     <View testID={testID} style={styles.wrap}>
       <View style={styles.sectionHeader}>
-        <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-          HOME & LOCK SCREEN WIDGETS
+        <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+          Home & lock screen widgets
         </Text>
-        <View style={[styles.pill, { backgroundColor: palette.raised }]}>
+        <View style={[styles.pill]}>
           <Text style={[styles.pillText, { color: palette.muted }]}>WidgetKit · Glance</Text>
         </View>
       </View>
@@ -106,7 +102,7 @@ export function WidgetPreviewCard({
           {PRIVACY_OPTIONS.map((opt) => {
             const selected = privacyMode === opt.id;
             return (
-              <Pressable
+              <Pressable hitSlop={5}
                 key={opt.id}
                 testID={`widget-privacy-${opt.id}`}
                 accessibilityRole="button"
@@ -114,7 +110,7 @@ export function WidgetPreviewCard({
                 onPress={() => onPrivacyModeChange(opt.id)}
                 style={[
                   styles.privacyItem,
-                  selected && { backgroundColor: palette.card },
+                  selected && { backgroundColor: palette.thumb },
                 ]}
               >
                 <Text
@@ -141,10 +137,6 @@ export function WidgetPreviewCard({
           <View
             style={[
               styles.pill,
-              {
-                backgroundColor:
-                  snapshot.counts.needsYou > 0 ? warningSoft : accentSoft,
-              },
             ]}
           >
             <Text
@@ -231,7 +223,7 @@ export function WidgetPreviewCard({
                   : "Lock · Full"}
             </Text>
           </View>
-          <View style={[styles.pill, { backgroundColor: infoSoft }]}>
+          <View style={[styles.pill]}>
             <Text style={[styles.pillText, { color: palette.info }]}>
               {snapshot.redacted ? "Redacted" : "Detailed"}
             </Text>
@@ -256,12 +248,12 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 4,
   },
-  sectionTitle: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7 },
+  sectionTitle: { fontSize: 15, fontWeight: "600" },
   privacyBar: { flexDirection: "row", padding: 3, borderRadius: 10 },
   privacyItem: {
     flex: 1,
     minHeight: 34,
-    borderRadius: 7,
+    borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 6,
@@ -275,9 +267,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   brandRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  brandLabel: { fontSize: 14, fontWeight: "700" },
-  pill: { borderRadius: 7, paddingHorizontal: 8, paddingVertical: 2 },
-  pillText: { fontSize: 11, fontWeight: "600" },
+  brandLabel: { fontSize: 15, fontWeight: "600" },
+  pill: {  },
+  pillText: { fontSize: 12, fontWeight: "600" },
   entryList: { gap: 6 },
   entryRow: {
     flexDirection: "row",
@@ -298,7 +290,7 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
-  footerText: { fontSize: 11, fontWeight: "500" },
+  footerText: { fontSize: 12, fontWeight: "500" },
   lockCard: { padding: 12, gap: 4 },
   lockTop: {
     flexDirection: "row",
@@ -307,7 +299,7 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   lockLabel: { fontSize: 12, fontWeight: "600" },
-  lockHeadline: { fontSize: 15, fontWeight: "700" },
+  lockHeadline: { fontSize: 15, fontWeight: "600" },
   lockSubheadline: { fontSize: 13 },
   tabular: { fontVariant: ["tabular-nums"] },
 });

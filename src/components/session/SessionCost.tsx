@@ -165,7 +165,7 @@ function UsagePopover({ session, models, total, onClose, machine }: { session: S
       </span>
     </div>
     <div className="mx-3 rounded-lg border border-hairline bg-(--surface-raised)" role="table" aria-label="Tokens by model">
-      <div role="row" className="grid h-7 items-center gap-x-3 border-b border-hairline px-3 text-2xs font-medium uppercase tracking-[.08em] text-faint" style={COLUMNS}>
+      <div role="row" className="grid h-7 items-center gap-x-3 border-b border-hairline px-3 text-2xs font-medium text-faint" style={COLUMNS}>
         <span role="columnheader">Model</span><span role="columnheader" className="text-right">In</span><span role="columnheader" className="text-right">Out</span><span role="columnheader" className="text-right">Cache</span><span role="columnheader" className="text-right">Cost</span>
       </div>
       {models.map((row) => <div key={row.model} role="row" className="grid h-8 items-center gap-x-3 border-b border-hairline px-3 font-mono text-xs last:border-b-0" style={COLUMNS} data-testid="session-usage-model">
@@ -187,7 +187,7 @@ function UsagePopover({ session, models, total, onClose, machine }: { session: S
       {total.unpricedModels.length > 0 && <p className="text-2xs text-faint">No price for {total.unpricedModels.join(", ")}: its tokens are counted, its cost is not.</p>}
     </div>}
     {windows.length > 0 && <div className="grid gap-2 border-t border-hairline px-3.5 py-2.5 text-xs">
-      <div className="text-2xs font-medium uppercase tracking-[.08em] text-faint">Usage windows</div>
+      <div className="text-2xs font-medium text-faint">Usage windows</div>
       {windows.map((window) => <WindowRow key={`${window.agent}:${window.key}`} window={window} now={now} />)}
     </div>}
     <div className="flex h-10 items-center gap-2 border-t border-hairline px-3.5 text-xs text-muted-foreground">
@@ -200,7 +200,7 @@ function UsagePopover({ session, models, total, onClose, machine }: { session: S
       </button>
       {/* Stats counts this computer's sessions; a machine's are counted on the machine. */}
       {!machine && <button type="button" className="ml-auto flex shrink-0 items-center gap-1.5 hover:text-foreground" onClick={() => { onClose(); openStatsSettings(); }}>
-        <BarChart3 className="size-[13px]" />Open Stats
+        <BarChart3 className="size-[13px]" />Open usage
       </button>}
     </div>
   </>;

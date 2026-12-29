@@ -172,9 +172,9 @@ it("keeps the normal prompt border while dictating a new session", () => {
 });
 
 it.each([
-  ["/review check the login redirect", "check the login redirect"],
+  ["/review check the login redirect", "Check the login redirect"],
   ["/plugin:review-pr\nAudit the release build\nInclude docs", "Audit the release build"],
-  ["/compact", "compact"],
+  ["/compact", "Compact"],
   ["/tmp/file.rs needs changes", "/tmp/file.rs needs changes"],
   ["Discuss /review here", "Discuss /review here"],
 ])("names the session from the task and sends %s unchanged", async (prompt, title) => {
@@ -493,10 +493,10 @@ it("launches a non-issue branch with project automation defaults and the handoff
   });
   const onCreated = vi.fn();
   render(<NewSessionView onCreated={onCreated} />);
-  await openPlus();
-  expect(screen.getByRole("switch", { name: "Merge when green" }).getAttribute("aria-checked")).toBe("true");
-  expect(screen.getByRole("switch", { name: "Resolve conflicts automatically" }).getAttribute("aria-checked")).toBe("true");
-  fireEvent.keyDown(screen.getByRole("switch", { name: "Merge when green" }), { key: "Escape" });
+  fireEvent.click(screen.getByTestId("auto-pr"));
+  expect((await screen.findByTestId("auto-pr-merge")).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByTestId("auto-pr-resolve").getAttribute("aria-checked")).toBe("true");
+  fireEvent.keyDown(screen.getByTestId("auto-pr-menu"), { key: "Escape" });
   fireEvent.change(screen.getByRole("textbox"), { target: { value: "Improve the parser" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
@@ -521,10 +521,10 @@ it("starts a branch with both switches on, and one started from an issue picked 
   });
   render(<NewSessionView onCreated={vi.fn()} />);
   const switches = async () => {
-    await openPlus();
-    return [screen.getByRole("switch", { name: "Resolve conflicts automatically" }), screen.getByRole("switch", { name: "Merge when green" })].map((toggle) => toggle.getAttribute("aria-checked"));
+    fireEvent.click(screen.getByTestId("auto-pr"));
+    return [await screen.findByTestId("auto-pr-resolve"), screen.getByTestId("auto-pr-merge")].map((toggle) => toggle.getAttribute("aria-checked"));
   };
-  const closeOptions = () => fireEvent.keyDown(screen.getByRole("switch", { name: "Merge when green" }), { key: "Escape" });
+  const closeOptions = () => fireEvent.keyDown(screen.getByTestId("auto-pr-menu"), { key: "Escape" });
   expect(await switches()).toEqual(["true", "true"]);
   closeOptions();
 
@@ -861,12 +861,32 @@ describe("the new-session box as designed (PRO-396)", () => {
   });
 
   it("turns the worktree off and on from the + popover menu", async () => {
+    const { startSessionIn } = await import("@/lib/sessions");
+    vi.mocked(startSessionIn).mockClear();
     withStartFrom();
     const view = render(<NewSessionView />);
     await openPlus();
     fireEvent.click(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }));
     view.rerender(<NewSessionView />);
     expect(screen.queryByTestId("base-branch-chip")).toBeNull();
+    // Switched where it was pressed: opening the project afresh would leave Home for a form where it is still on.
+    expect(startSessionIn).not.toHaveBeenCalled();
+    await openPlus();
+    const copy = screen.getByRole("switch", { name: "Start on a new branch in a worktree" });
+    expect(copy.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(copy);
+    expect(copy.getAttribute("aria-checked")).toBe("true");
+    expect(startSessionIn).not.toHaveBeenCalled();
+  });
+
+  it("takes back a base branch the form was opened with when the worktree is turned off", async () => {
+    const { startSessionIn } = await import("@/lib/sessions");
+    withStartFrom();
+    store.newSessionPreset = { projectPath: project.path, cwd: null, fromBranch: "release/0.9" } as typeof store.newSessionPreset;
+    render(<NewSessionView />);
+    await openPlus();
+    fireEvent.click(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }));
+    expect(startSessionIn).toHaveBeenCalledWith(project.path, null, undefined);
   });
 
   it("starts a file mention from the + popover menu and writes the picked path", async () => {
@@ -885,12 +905,12 @@ describe("the new-session box as designed (PRO-396)", () => {
     expect(invoke.mock.calls.some(([command]) => command === "create_session")).toBe(false);
   });
 
-  it("keeps the model trigger quiet and tucks permissions inside the + popover", async () => {
+  it("keeps permissions on their own button, and in no second place", async () => {
     render(<NewSessionView />);
     expect(screen.getByTestId("agent-menu").textContent).not.toContain("Bypass");
-    expect(screen.queryByTestId("agent-mode")).toBeNull();
+    expect(screen.getByTestId("new-session-permission-mode").textContent).toContain("Full access");
     await openPlus();
-    expect(screen.getByTestId("agent-mode").textContent).toContain("Permissions · Bypass");
+    expect(within(screen.getByTestId("new-session-plus-popover")).queryByRole("radiogroup")).toBeNull();
     expect(screen.getByTestId("new-session-create").getAttribute("aria-label")).toBe("Create");
   });
 
@@ -918,7 +938,7 @@ describe("the new-session box as designed (PRO-396)", () => {
     render(<NewSessionView />);
     const bypassChip = screen.getByTestId("new-session-permission-mode");
     expect(bypassChip.getAttribute("data-bypass-active")).toBe("true");
-    expect(within(bypassChip).getByTestId("new-session-permission-mode-label").textContent).toBe("Bypass permissions");
+    expect(within(bypassChip).getByTestId("new-session-permission-mode-label").textContent).toBe("Full access");
   });
 
   it("says what stands in the way inside the box, not under it, with no legacy footer", async () => {
@@ -1182,18 +1202,18 @@ describe("Orchestrate (PRO-337)", () => {
   it("starts the session Create would, marked to ask first, with the plan-a-run request last, on its Run tab", async () => {
     runsOn(true);
     const starts: { req: Record<string, unknown>; prompt: string }[] = [];
-    for (const button of ["Create", "Orchestrate"]) {
+    for (const button of ["Create", "Plan a run"]) {
       invoke.mockClear();
       const onCreated = vi.fn();
       const view = render(<><NewSessionView onCreated={onCreated} useWorktree={false} onUseWorktreeChange={vi.fn()} /><RunShown /></>);
       fireEvent.change(screen.getByRole("textbox"), { target: { value: "Improve the parser" } });
       await waitFor(() => expect(screen.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(false));
-      if (button === "Orchestrate") await orchestrate();
+      if (button === "Plan a run") await orchestrate();
       else fireEvent.click(screen.getByRole("button", { name: "Create" }));
       await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
       const [, args] = invoke.mock.calls.find(([command]) => command === "create_session") as [string, { req: Record<string, unknown> }];
       starts.push({ req: args.req, prompt: onCreated.mock.calls[0][2] });
-      expect(screen.getByTestId("run-shown").textContent).toBe(String(button === "Orchestrate"));
+      expect(screen.getByTestId("run-shown").textContent).toBe(String(button === "Plan a run"));
       view.unmount();
     }
     const [plain, orchestrated] = starts;
@@ -1312,7 +1332,7 @@ describe("repository default base branch (PRO-181)", () => {
     expect(within(header).getByTestId("base-branch-chip").getAttribute("aria-label")).toBe("Base branch: origin/develop");
 
     await openPlus();
-    await waitFor(() => expect(screen.getByText("New worktree (origin/develop)")).toBeTruthy());
+    expect(screen.getByRole("switch", { name: "Start on a new branch in a worktree" }).getAttribute("aria-checked")).toBe("true");
 
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Fix login" } });
     const start = screen.getByRole("button", { name: "Create" });
@@ -1325,44 +1345,38 @@ describe("repository default base branch (PRO-181)", () => {
 });
 
 describe("full-screen Home / New Session layout", () => {
-  it("renders the subtle top radial glow, monochrome emblem, calm heading, bottom-pinned 2-layer composer, and + popover triggers", async () => {
+  it("renders the emblem, the heading, one composer, suggestions that fit the project, and the + popover triggers", async () => {
     const { container } = render(<NewSessionView onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
 
-    expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
-    expect(screen.getByTestId("home-starfield")).toBeTruthy();
+    expect(screen.queryByTestId("home-radial-glow")).toBeNull();
+    expect(screen.queryByTestId("home-starfield")).toBeNull();
     expect(screen.getByTestId("home-emblem")).toBeTruthy();
     expect(screen.getByRole("heading", { level: 1, name: "What should we build today?" })).toBeTruthy();
     const starters = screen.getByTestId("home-starter-prompts");
-    expect(within(starters).getByRole("button", { name: "Build me a web app" })).toBeTruthy();
-    expect(within(starters).getByRole("button", { name: "Explore and explain this codebase" })).toBeTruthy();
-    expect(within(starters).getByRole("button", { name: "Review my recent changes" })).toBeTruthy();
+    // A clean Git project nobody has worked in here yet: get to know it, rather than review changes it does not have.
+    expect(within(starters).getAllByRole("button").map((button) => button.textContent)).toEqual(["Explain this codebase", "Find a bug and fix it", "Plan an idea"]);
 
-    fireEvent.click(within(starters).getByRole("button", { name: "Build me a web app" }));
-    expect(screen.queryByTestId("home-starter-badge")).toBeNull();
+    fireEvent.click(within(starters).getByRole("button", { name: "Plan an idea" }));
     const promptInput = screen.getByRole("textbox") as HTMLTextAreaElement;
-    expect(promptInput.value).toBe("Build me a web app that does <describe your app>");
+    expect(promptInput.value).toContain("Help me plan <your idea>.");
     await waitFor(() => {
-      expect(promptInput.value.slice(promptInput.selectionStart, promptInput.selectionEnd)).toBe("<describe your app>");
+      expect(promptInput.value.slice(promptInput.selectionStart, promptInput.selectionEnd)).toBe("<your idea>");
     });
-
-    fireEvent.click(within(starters).getByRole("button", { name: "Explore and explain this codebase" }));
-    expect(promptInput.value).toBe("Walk me through this repository's architecture, key entry points, and how to run tests");
-
-    fireEvent.click(within(starters).getByRole("button", { name: "Review my recent changes" }));
-    expect(promptInput.value).toBe("Review my current branch changes for bugs, regressions, and missing tests");
+    // It edits what is written, so it comes with the first words.
+    expect(screen.getByTestId("ai-editor")).toBeTruthy();
 
     fireEvent.change(promptInput, { target: { value: "" } });
     const card = container.querySelector("[data-composer-box]");
-    expect(card?.className).toContain("rounded-[20px]");
+    // One frame, the same as an open chat's composer.
+    expect(card?.className).toContain("rounded-composer");
+    expect(card?.querySelector("[class*='border-hairline'][class*='rounded-']")).toBeNull();
     expect(screen.queryByTestId("new-session-footer")).toBeNull();
 
     expect(screen.getByTestId("project-chip")).toBeTruthy();
     expect(screen.getByTestId("agent-menu")).toBeTruthy();
     expect(screen.getByTestId("new-session-add-context")).toBeTruthy();
     expect(screen.getByTestId("new-session-create")).toBeTruthy();
-    const aiEditorBtn = screen.getByTestId("ai-editor");
-    expect(aiEditorBtn.getAttribute("aria-disabled")).toBe("true");
-    expect(aiEditorBtn.getAttribute("data-tooltip")).toBe("Type something to edit");
+    expect(screen.queryByTestId("ai-editor")).toBeNull();
     // Secondary triggers stay tucked inside the + popover by default.
     expect(screen.queryByTestId("new-session-slash-trigger")).toBeNull();
     expect(screen.queryByTestId("new-session-mention-trigger")).toBeNull();

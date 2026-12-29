@@ -21,11 +21,11 @@ describe("PRO-301 Appearance accent, coloured sidebar diffs and light/dark toggl
     render(<AppearanceTab />);
     const group = screen.getByRole("radiogroup", { name: "Accent" });
     const radios = within(group).getAllByRole("radio");
-    expect(radios).toHaveLength(ACCENTS.length);
+    expect(radios).toHaveLength(ACCENTS.length + 1);
 
-    // Den's default is amber and starts selected without a data-accent override attribute.
-    const amber = within(group).getByRole("radio", { name: "Amber (Theme default)" });
-    expect(amber.getAttribute("aria-checked")).toBe("true");
+    // Den has no colour of its own: its default is ink, and it starts selected without a data-accent override attribute.
+    const ink = within(group).getByRole("radio", { name: "Black and white (Theme default)" });
+    expect(ink.getAttribute("aria-checked")).toBe("true");
     expect(document.documentElement.getAttribute("data-accent")).toBeNull();
 
     // Selecting Violet sets data-accent="violet" and persists it.

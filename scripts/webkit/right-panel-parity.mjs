@@ -17,7 +17,7 @@
 // Usage:
 //   pnpm build && node scripts/webkit/right-panel-parity.mjs
 
-import { launch, open, openRightPanelTab, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, openRightPanelTab, pressSplit, report, serve, sidebar } from "./harness.mjs";
 
 function setup({ mode, panelWidth }) {
   // Playwright initScript runs inside sandboxed artifact:// iframes too; skip non-top frames so opaque-origin localStorage never throws.
@@ -89,7 +89,7 @@ function setup({ mode, panelWidth }) {
       harness: "claude",
       seq: 1,
       ts: at(5),
-      payload: { type: "user_message", text: "Stabilize right panel hover geometry and wire Side Question.", queued: false },
+      payload: { type: "user_message", text: "Stabilize right panel hover geometry and wire Side question.", queued: false },
     },
     {
       id: "ev-1a",
@@ -132,7 +132,7 @@ function setup({ mode, panelWidth }) {
       harness: "claude",
       seq: 5,
       ts: at(4),
-      payload: { type: "assistant_text", text: "Renamed Changes tab, collapsed CombinedDiffView header, and wired Side Question snapshot." },
+      payload: { type: "assistant_text", text: "Renamed Changes tab, collapsed CombinedDiffView header, and wired Side question snapshot." },
     },
     {
       id: "ev-3",
@@ -327,8 +327,9 @@ try {
     page.setDefaultTimeout(30_000);
     const errors = [];
     page.on("pageerror", (err) => {
-      // Playwright injects tauri-stub.js into opaque-origin sandboxed artifact:// iframes where localStorage throws SecurityError.
-      if (err.message === "The operation is insecure.") return;
+      // Playwright injects tauri-stub.js into opaque-origin sandboxed artifact:// iframes where storage throws SecurityError
+      // (in WebKit's words, or Chromium's).
+      if (err.message === "The operation is insecure." || /The document is sandboxed and lacks the 'allow-same-origin' flag/.test(err.message)) return;
       errors.push(err.message);
     });
 
@@ -345,6 +346,7 @@ try {
     if ((await page.getByTestId("hub-open-changes").count()) === 0) {
       await page.getByTestId("right-panel-new-tab").click();
     }
+    await page.getByTestId("hub-section-modified-files").waitFor();
     const hubStripMetrics = await page.evaluate(() => {
       const list = document.querySelector('[data-testid="hub-action-list"]');
       const hub = document.querySelector('[data-testid="right-panel-new-tab-hub"]');
@@ -353,19 +355,14 @@ try {
       const dockHide = dock?.querySelector('[data-testid="terminal-dock-hide"]');
       const listRect = list?.getBoundingClientRect();
       const dockRect = dock?.getBoundingClientRect();
-      const hasAllSections = [
-        "hub-section-prs",
-        "hub-section-subagents",
-        "hub-section-tasks",
-        "hub-section-goals",
-        "hub-section-artifacts",
-        "hub-section-uploads",
-      ].every((id) => !!hub?.querySelector(`[data-testid="${id}"]`));
+      // What this session has is listed under its own heading, with its rows; a heading over nothing is not drawn.
+      const sections = Object.fromEntries([...(hub?.querySelectorAll('[data-testid^="hub-section-"]') ?? [])]
+        .map((section) => [section.dataset.testid.replace("hub-section-", ""), [...section.children].slice(1).some((rows) => rows.textContent.trim())]));
       return {
         listH: Math.round(listRect?.height ?? 0),
         listOverflow: list ? list.scrollWidth > list.clientWidth + 1 : true,
         hubOverflow: hub ? hub.scrollWidth > hub.clientWidth + 1 : true,
-        hasAllSections,
+        sections,
         nativeControls: hub ? hub.querySelectorAll('select, input[type="checkbox"]').length : 1,
         dockVisible: !!dock && (dockRect?.height ?? 0) > 0,
         dockCollapsed: dockToggle?.getAttribute("aria-expanded") === "false" && (dockRect?.height ?? 999) <= 44,
@@ -464,12 +461,12 @@ try {
     });
 
     // 4. CombinedDiffView single collapsed sticky header + on-demand Jump strip.
-    await page.getByRole("radio", { name: "Combined" }).click();
+    await page.getByRole("button", { name: "Changes view", exact: true }).click(); await page.getByRole("menuitemradio", { name: "Every diff, one after another" }).click();
     await page.getByTestId("combined-sticky-header").waitFor();
     const jumpHiddenAtRest = (await page.getByTestId("combined-diff-file-list").count()) === 0;
-    await page.getByTestId("combined-jump-toggle").click();
+    await page.getByTestId("combined-view-options").click(); await page.getByTestId("combined-jump-toggle").click();
     const jumpVisibleOnDemand = (await page.getByTestId("combined-diff-file-list").count()) === 1;
-    await page.getByRole("radio", { name: "Single" }).click();
+    await page.getByRole("button", { name: "Back to the file list", exact: true }).click();
 
     // 5. Narrow 300px RightPanel: zero content overflow & pinned + button.
     await page.evaluate(() => {
@@ -504,13 +501,11 @@ try {
     const hasInsertBtn = (await page.getByRole("button", { name: "Insert into chat" }).count()) === 1;
 
     // 7. The two-way workbench draws two panes; the slim strip above them went with the centre strip (3a43c2eda).
-    await page.getByTestId("split-pane-trigger").click();
-    await page.getByTestId("split-preset-2way").click();
+    await pressSplit(page, "split-preset-2way");
     const splitPanes = page.locator('main [data-testid^="split-pane-header-"]');
     await splitPanes.nth(1).waitFor();
     const splitPaneCount = await splitPanes.count();
-    await page.getByTestId("split-pane-trigger").click();
-    await page.getByText("Exit split layout").click();
+    await pressSplit(page, "split-exit-layout");
 
     // 8. Artifacts tab Session | Team toggle when local session + org coexist.
     await page.getByTestId("right-panel-new-tab").click();
@@ -664,7 +659,8 @@ try {
         hubStripMetrics.listH > 0 &&
         !hubStripMetrics.listOverflow &&
         !hubStripMetrics.hubOverflow &&
-        hubStripMetrics.hasAllSections &&
+        JSON.stringify(Object.keys(hubStripMetrics.sections)) === JSON.stringify(["subagents", "goals", "artifacts", "modified-files"]) &&
+        Object.values(hubStripMetrics.sections).every(Boolean) &&
         hubStripMetrics.nativeControls === 0 &&
         hubStripMetrics.dockVisible &&
         hubStripMetrics.dockCollapsed &&
@@ -672,7 +668,7 @@ try {
         !narrowOverview300.hubOverflow &&
         narrowOverview300.dockFits &&
         dockHiddenAfterClick,
-      "Turn-scoped Review has single Agent Edits toggle, readable 300px prompt & 1-click dismissible overlay rail":
+      "Turn-scoped Review has single Agent edits toggle, readable 300px prompt & 1-click dismissible overlay rail":
         turnReviewMetrics.sidebarToggleCount === 1 &&
         turnReviewMetrics.toggleStateBeforeOpen === "closed" &&
         turnReviewMetrics.railHiddenBeforeOpen &&
@@ -699,7 +695,7 @@ try {
         jumpHiddenAtRest && jumpVisibleOnDemand,
       "Narrow 300px RightPanel has zero overflow & pinned + button":
         !narrow300.panelOverflow && !narrow300.sheetOverflow && narrow300.plusInside,
-      "Side Question tab captures snapshot, answers, and offers Insert into chat":
+      "Side question tab captures snapshot, answers, and offers Insert into chat":
         snapText.includes("Stabilize right panel hover geometry") && hasInsertBtn,
       "SplitPaneTree draws the two-way workbench as two panes, each with its header":
         splitPaneCount === 2,

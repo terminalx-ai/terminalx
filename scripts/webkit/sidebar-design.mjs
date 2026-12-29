@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // PRO-384: the sidebar as 02.01, 02.04, 02.13, 02.14, 02.18 and 02.19 draw it, at 1440 wide in dark and light.
-// Grouped by project and by status: rows named by their session's title in the UI font at 12px (PRO-176 --type-xs), one line on a
-// 30px pitch, every session of a project listed, pinned ones in a Pinned group, sections headed by their icon,
-// name and count under SECTIONS with PROJECTS below, the designed destinations with their shortcuts, an inset
-// rounded selection, uppercase list headings, 12px row meta, status headers chevron first with a +, a "View" text
-// button with GROUP BY and SORT BY, and the cloud organization as one row of its own with no "no repo" folders.
+// Grouped by project and by status: rows named by their session's title in the UI font at 14px, 32px for a title of one
+// line and whole over two when it is longer, with no gap between rows, every session of a project listed, pinned ones in a Pinned group, sections headed by their icon,
+// name and count under Sections with Projects below, the designed destinations with their shortcuts, an inset
+// rounded selection, 13px list headings, row meta of 12px or more, status headers chevron first with a +, a "View" text
+// button with Group by and Sort by, and the cloud organization as one row of its own with no "no repo" folders.
 // Synthetic sessions; nothing is contacted.
 // pnpm build && node scripts/webkit/sidebar-design.mjs
 // Set SCREENSHOTS to a directory to also save the captures.
@@ -73,8 +73,13 @@ try {
       const px = (value) => Number.parseFloat(value);
       const group = nav.querySelector('[role="group"][aria-label="terminalx"]');
       const groupRows = group ? [...group.querySelectorAll("[data-row-sessions]")] : [];
-      const tops = groupRows.map((row) => box(row).top);
-      const pitches = tops.slice(1).map((top, i) => Math.round(top - tops[i]));
+      // A title is whole: on one line in a 32px row, or on two when it is longer. Rows stand edge to edge.
+      const whole = (row) => {
+        const title = row.querySelector("[data-row-title]");
+        const lines = Math.round(box(title).height / Number.parseFloat(getComputedStyle(title).lineHeight));
+        return title.scrollHeight <= title.clientHeight + 1 && (lines === 1 ? Math.round(box(row).height) === 32 : lines === 2 && box(row).height <= 54);
+      };
+      const gaps = groupRows.slice(1).map((row, i) => Math.round(box(row).top - box(groupRows[i]).bottom));
       const section = nav.querySelector('[data-local-section="release"]');
       const sectionHeader = section?.querySelector('button[aria-expanded]');
       const sectionTitles = section ? [...section.querySelectorAll("[data-row-title]")] : [];
@@ -91,12 +96,13 @@ try {
         // A row that wants attention has its project and branch on a second line; its name is still its title.
         branchText: titles.some((title) => /raccoon\/|approval diff/.test(title?.textContent ?? "")),
         monoInRows: local.some((row) => [...row.querySelectorAll("span")].some((span) => span.textContent && !span.closest("[data-row-meta]") && /mono/i.test(style(span).fontFamily))),
-        oneLine: local.every((row) => box(row).height <= 34),
+        titlesWhole: local.every((row) => whole(row) && !row.querySelector('[data-testid="row-subline"]')),
         // By status: two lines of one fixed height for a session that wants attention, one line for an idle one.
         shaped: local.every((row) => row.dataset.rowLines === "2" ? Math.round(box(row).height) === 46 && !!row.querySelector('[data-testid="row-subline"]') : box(row).height <= 34 && !row.querySelector('[data-testid="row-subline"]')),
         faces: document.querySelectorAll('[data-testid="bot-face"], [data-testid="chat-mark"], [data-testid="chat-preview"]').length,
         groupCount: groupRows.length,
-        pitches,
+        gaps,
+        rowHeights: groupRows.map((row) => Math.round(box(row).height)),
         viewAll: [...nav.querySelectorAll("button")].some((button) => /View all|Show less/.test(button.textContent)),
         sectionIcon: sectionHeader ? sectionHeader.firstElementChild?.textContent : null,
         sectionChevronFirst: !!sectionHeader?.firstElementChild?.querySelector("svg.lucide-chevron-down, [data-icon='ChevronDown']"),
@@ -111,7 +117,7 @@ try {
         }),
         sectionLocation: section ? /terminalx ·|raccoon\//.test(section.textContent) : null,
         headings: headings.map((heading) => heading.textContent),
-        headingsStyled: headings.length > 0 && headings.every((heading) => style(heading).fontSize === "12px" && Number(style(heading).fontWeight) >= 500),
+        headingsStyled: headings.length > 0 && headings.every((heading) => style(heading).fontSize === "13px" && Number(style(heading).fontWeight) >= 500),
         sectionsBeforeProjects: (() => {
           const sections = headings.find((heading) => heading.textContent === "Sections");
           // Beside a cloud organization, Local is a row like the organization's and heads the projects (02.04).
@@ -134,7 +140,7 @@ try {
       };
     }, layout === "simple");
 
-    // Compact top chrome: primary New session pill in destination-list, Home + Search in titlebar, utility icon strip in footer.
+    // Compact top chrome: New session and the pages in destination-list, Home + Search in titlebar, utility row in footer.
     const destinations = rail.getByTestId("destination-list");
     const names = await destinations.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.querySelector("[data-destination-label]")?.textContent ?? [...button.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent).join("")));
     const chips = await destinations.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.querySelector("kbd")?.textContent ?? null));
@@ -142,8 +148,8 @@ try {
     const titlebarButtons = await titlebar.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
     const footer = rail.getByTestId("sidebar-footer");
     const footerButtons = await footer.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
-    // The icon row: Settings, Pull requests and Issues lead; Update and Account sit at the far end.
-    // Usage is not in the footer at all; the status bar keeps it.
+    // The row: Settings leads, then Pull requests while a session with a repository is open; Update and Account sit at the
+    // far end. Issues is a page of the list above. Usage is here when it is on (the last part of this check).
     // Hovering or focusing an icon moves nothing, and at the narrowest sidebar (200px) the row stays on one line.
     const footerRow = async () => footer.evaluate((node) => {
       const rect = node.getBoundingClientRect();
@@ -157,7 +163,8 @@ try {
     });
     const footerAtRest = await footerRow();
     let footerShift = false;
-    for (const label of ["Settings", "Pull requests", "Issues"]) {
+    const prsWithoutSession = await footer.getByRole("button", { name: "Pull requests", exact: true }).count();
+    for (const label of ["Settings", footerButtons.at(-1)]) {
       await footer.getByRole("button", { name: label, exact: true }).hover();
       footerShift ||= JSON.stringify((await footerRow()).buttons) !== JSON.stringify(footerAtRest.buttons);
     }
@@ -166,10 +173,16 @@ try {
     await page.keyboard.press(FOCUS_NEXT);
     const focusedInFooter = await footer.evaluate((node) => node.contains(document.activeElement) && document.activeElement.getAttribute("aria-label"));
     footerShift ||= JSON.stringify((await footerRow()).buttons) !== JSON.stringify(footerAtRest.buttons);
-    const footerPrs = await footer.getByRole("button", { name: "Pull requests", exact: true }).evaluate((button) => ({
-      disabled: button.getAttribute("aria-disabled"),
-      reason: button.getAttribute("aria-describedby") ? document.getElementById(button.getAttribute("aria-describedby"))?.textContent ?? null : null,
-    }));
+    // With a session open, its repository's pull requests are one press away; the row is measured at its fullest.
+    await list.locator('[data-row-sessions~="s24"] button[data-row-trigger]').first().click();
+    const prs = footer.getByRole("button", { name: "Pull requests", exact: true });
+    await prs.waitFor();
+    await page.mouse.move(0, 0);
+    const footerWithSession = await footerRow();
+    await prs.hover();
+    footerShift ||= JSON.stringify((await footerRow()).buttons) !== JSON.stringify(footerWithSession.buttons);
+    const prsLive = (await prs.getAttribute("aria-disabled")) === null && footerWithSession.buttons[1]?.label === "Pull requests";
+    await page.mouse.move(0, 0);
     const footerNarrow = await footer.evaluate((node) => {
       const sidebar = node.closest("[data-sidebar-footer-frame]").parentElement;
       const before = sidebar.style.width;
@@ -212,19 +225,19 @@ try {
       await page.screenshot({ path: join(shots, `sidebar-design-${layout}-${colorScheme}.png`), clip: { x: box.x, y: box.y, width: box.width, height: box.height } });
     }
 
-    // The View popover: compact 4-row default (Group By >, Sort By >, Archived Only, Advanced), expanding to Filters, Subtitle, Decorations, Auto Pin, Mark All as Read.
+    // The View popover: compact 5-row default (Group by >, Sort by >, Archived only, Select sessions, Advanced), expanding to Filters, Subtitle, Decorations, Auto Pin, Mark All as Read.
     const view = rail.getByTestId("sidebar-filter");
     const viewLabel = ((await view.getAttribute("aria-label")) ?? "").trim();
     await view.click();
     const menu = page.getByTestId("sidebar-view-popover");
     await menu.waitFor();
     const collapsedRows = await menu.locator(':scope > [role^="menuitem"]').evaluateAll((items) => items.map((item) => item.textContent.trim()));
-    await menu.getByRole("menuitem", { name: /^Group By/ }).hover();
+    await menu.getByRole("menuitem", { name: /^Group by/ }).hover();
     await page.getByRole("menuitemradio", { name: "Repo" }).waitFor();
     const groupChoices = await page.getByRole("menu").last().getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.textContent.trim()));
-    await menu.getByRole("menuitemcheckbox", { name: "Archived Only" }).hover();
-    await menu.getByRole("menuitem", { name: /^Sort By/ }).hover();
-    await page.getByRole("menuitemradio", { name: "Manual Order" }).waitFor();
+    await menu.getByRole("menuitemcheckbox", { name: "Archived only" }).hover();
+    await menu.getByRole("menuitem", { name: /^Sort by/ }).hover();
+    await page.getByRole("menuitemradio", { name: "Manual order" }).waitFor();
     const sortChoices = await page.getByRole("menu").last().getByRole("menuitemradio").evaluateAll((items) => items.map((item) => item.textContent.trim()));
     await menu.getByTestId("view-advanced-toggle").click();
     const expandedRows = await menu.locator(':scope > [role^="menuitem"]').evaluateAll((items) => items.map((item) => item.textContent.trim()));
@@ -250,11 +263,11 @@ try {
     failed += report(name, {
       "rows are named by their session's title, not a branch": titles.every((title) => facts.titles.includes(title)) && !facts.branchText,
       "titles are in the UI font at 14px, with no mono label in the row": facts.fonts.every((font) => !/mono/i.test(font)) && facts.sizes.every((size) => size === "14px") && !facts.monoInRows,
-      [layout === "simple" ? "rows are one line, with no bot faces or second lines" : "rows are two lines when they want attention and one when idle, with no bot faces"]: (layout === "simple" ? facts.oneLine : facts.shaped) && facts.faces === 0,
+      [layout === "simple" ? "rows are their title, whole on one line or two, with no bot faces or location lines" : "rows are two lines when they want attention and one when idle, with no bot faces"]: (layout === "simple" ? facts.titlesWhole : facts.shaped) && facts.faces === 0,
       ...(layout === "simple" ? {
         "a section's titles take their row, with no project · branch label": facts.sectionTitlesWhole && facts.sectionLocation === false,
         "a project lists all its sessions, with no View all": facts.groupCount === 4 && !facts.viewAll,
-        "rows sit on a 32px pitch": facts.pitches.length > 0 && facts.pitches.every((pitch) => pitch === 32),
+        "rows stand edge to edge, 32px for a title of one line": facts.gaps.length > 0 && facts.gaps.every((gap) => gap <= 1 && gap === facts.gaps[0]) && facts.rowHeights.includes(32),
         "pinned sessions are in the Pinned group, not their project": facts.pinned,
         "a section's header is its icon, name and count, with no leading chevron": facts.sectionIcon === "🚀" && !facts.sectionChevronFirst && facts.sectionLabel === "Release 0.9 2",
         "Sections heads the sections, and Projects (or Local, beside an organization) follows them": facts.headings[0] === "Sections" && facts.sectionsBeforeProjects,
@@ -263,48 +276,49 @@ try {
         "status headers lead with their chevron": facts.statusChevronFirst && facts.statusCount >= 3,
         "a status header's + shows on hover": statusAdd,
       }),
-      "top destination list keeps New session, Overview, Cloud VMs, Automations, and Plugins without boxed keycaps":
-        JSON.stringify(names) === JSON.stringify(["New session", "Overview", "Cloud VMs", "Automations", "Plugins"]) && chips.length === 5 && chips.every((chip) => chip === null),
+      "top destination list keeps New session, Overview, Cloud VMs, Automations, Plugins and Issues without boxed keycaps":
+        JSON.stringify(names) === JSON.stringify(["New session", "Overview", "Cloud VMs", "Automations", "Plugins", "Issues"]) && chips.length === 6 && chips.every((chip) => chip === null),
       "titlebar exposes compact Home and Search icon buttons with active rounded state":
         titlebarButtons.includes("Home") && titlebarButtons.includes("Search") && selected.label === "Home" && px(selected.radius) > 0,
-      "top chrome height is compacted (<= 230px before conversation list, five destinations)": topChromeHeight <= 230,
-      "footer is a row led by Settings, Pull requests and Issues, with Account last":
-        JSON.stringify(footerButtons.slice(0, 3)) === JSON.stringify(["Settings", "Pull requests", "Issues"]) &&
+      "top chrome height is compacted (<= 264px before conversation list: 230 for five destinations, and Issues' row of 34)": topChromeHeight <= 264,
+      "footer is a row led by Settings, with Account last":
+        footerButtons.length === 2 && footerButtons[0] === "Settings" &&
         /^(Account|Sign in|Finish signing in)$/.test(footerButtons.at(-1) ?? ""),
+      // Without a picture, the account's stands for it with its first letter.
       "footer icons carry no text (including Settings)":
         !footerAtRest.hasSettingsKbd &&
-        footerAtRest.buttons.every((button) => button.text === ""),
-      "footer has no usage button": !footerButtons.some((btn) => /usage/i.test(btn ?? "")) && (await footer.getByTestId("sidebar-footer-usage").count()) === 0,
-      "footer icons fit on one line with no overflow at rest": footerAtRest.oneLine && !footerAtRest.overflow && footerAtRest.buttons.every((button) => button.inside),
-      "footer icons do not move on hover or keyboard focus": !footerShift && focusedInFooter === "Pull requests",
-      "Pull requests is inert with its reason when no session is open, live once one is":
-        footerPrs.disabled === null ? footerPrs.reason === null : footerPrs.disabled === "true" && footerPrs.reason === "Open a session to see pull requests",
+        footerWithSession.buttons.every((button) => button.text === "" || (button.label === "Account" && button.text.length === 1)),
+      "footer has no usage button while usage is off": !footerButtons.some((btn) => /usage/i.test(btn ?? "")) && (await footer.getByTestId("sidebar-footer-usage").count()) === 0,
+      "footer icons fit on one line with no overflow at rest": [footerAtRest, footerWithSession].every((row) => row.oneLine && !row.overflow && row.buttons.every((button) => button.inside)),
+      "footer icons do not move on hover or keyboard focus": !footerShift && focusedInFooter === footerButtons.at(-1),
+      "Pull requests is not drawn while no session is open, and live after Settings once one is": prsWithoutSession === 0 && prsLive,
       "footer row fits a 200px sidebar on one line, nothing clipped": footerNarrow.oneLine && !footerNarrow.overflow && !footerNarrow.clipped,
       "pinned Archived disclosure row opens dedicated searchable Archived sub-view":
         archivedEntryVisible && archivedEntryCount === "1" && archivedViewOk,
-      "list headings are 12px and medium-weight": facts.headingsStyled,
+      "list headings are 13px and medium-weight": facts.headingsStyled,
       "row meta is at least 12px": facts.metaSizes.length > 0 && facts.metaSizes.every((size) => size >= 12),
       "the organization is one row: its mark, name and cloud note": facts.orgMark && /cloud/.test(facts.orgNote ?? ""),
       "cloud sessions are compact single-line rows, with no no-repo chip or guide line": !facts.noRepo && !facts.cloudGuideLines && facts.cloudRowHeights.every((height) => height >= 30 && height <= 34),
-      "View is a compact 4-row popover with Group By / Sort By flyouts and expandable Advanced section":
+      "View is a compact 5-row popover with Group by / Sort by flyouts and expandable Advanced section, and Select sessions":
         viewLabel.startsWith("View") &&
-        collapsedRows.length === 4 &&
-        collapsedRows[0].startsWith("Group By") &&
-        collapsedRows[1].startsWith("Sort By") &&
-        collapsedRows[2] === "Archived Only" &&
-        collapsedRows[3] === "Advanced" &&
+        collapsedRows.length === 5 &&
+        collapsedRows[0].startsWith("Group by") &&
+        collapsedRows[1].startsWith("Sort by") &&
+        collapsedRows[2] === "Archived only" &&
+        collapsedRows[3] === "Select sessions" &&
+        collapsedRows[4] === "Advanced" &&
         JSON.stringify(groupChoices) === JSON.stringify(["Project", "Repo", "Environment", "Status", "None"]) &&
-        JSON.stringify(sortChoices) === JSON.stringify(["Last Response", "Created", "Manual Order"]) &&
-        JSON.stringify(expandedRows.slice(4)) === JSON.stringify(["Filters", "Subtitle", "Decorations", "Auto Pin", "Mark All as Read"]),
+        JSON.stringify(sortChoices) === JSON.stringify(["Last response", "Created", "Manual order"]) &&
+        JSON.stringify(expandedRows.slice(5)) === JSON.stringify(["Filters", "Subtitle", "Decorations", "Pin automatically", "Mark all as read"]),
       "the sidebar does not scroll sideways": !facts.sideways,
       "no browser errors": errors.length === 0,
-    }, { facts, names, chips, titlebarButtons, footerButtons, footerAtRest, footerNarrow, footerPrs, topChromeHeight, selected, archivedEntryVisible, archivedEntryCount, archivedViewOk, viewLabel, collapsedRows, groupChoices, sortChoices, expandedRows, errors });
+    }, { facts, names, chips, titlebarButtons, footerButtons, footerAtRest, footerNarrow, footerWithSession, prsWithoutSession, topChromeHeight, selected, archivedEntryVisible, archivedEntryCount, archivedViewOk, viewLabel, collapsedRows, groupChoices, sortChoices, expandedRows, errors });
     await page.close();
   }
 
-  // The footer's widest case: an update ready beside Settings, Pull requests, Issues and Account,
-  // with live usage. The row still fits a 200px sidebar on one line with nothing clipped; usage stays in the status bar
-  // with the sidebar open, and the footer has no usage control.
+  // The footer's widest case: a session open and an update ready, so Settings, Pull requests, Update and Account, with
+  // live usage. The row still fits a 200px sidebar on one line with nothing clipped. Usage is in one place: here while
+  // the sidebar is open, and in the status bar along the window's edge while it is closed.
   for (const colorScheme of ["dark", "light"]) {
     const name = `footer, live usage and an update, ${colorScheme}, 200px`;
     const busy = () => {
@@ -328,7 +342,9 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
     const rail = await sidebar(page);
     const footer = rail.getByTestId("sidebar-footer");
-    await page.locator("[data-status-bar] [data-usage-agent]").first().waitFor();
+    await rail.locator('[data-row-sessions~="s24"] button[data-row-trigger]').first().click();
+    await footer.getByRole("button", { name: "Pull requests", exact: true }).waitFor();
+    await footer.getByTestId("sidebar-footer-usage").waitFor();
     // The first update check runs 15 seconds after launch.
     await footer.locator('[data-testid="sidebar-update"], [role="status"][aria-label^="Installing update"]').first().waitFor({ timeout: 40_000 });
     const measure = () => footer.evaluate((node) => {
@@ -361,21 +377,90 @@ try {
     });
     const statusBarUsage = await page.locator("[data-status-bar] [data-usage-agent]").count();
     const footerUsage = await footer.getByTestId("sidebar-footer-usage").count();
+    await rail.getByRole("button", { name: "Hide sidebar" }).click();
+    const barUsage = page.locator("[data-status-bar] [data-usage-agent]").first();
+    const usageMoves = await barUsage.waitFor({ timeout: 5_000 }).then(() => true, () => false);
     const labels = narrow.boxes.map((box) => box.label ?? "");
     const fits = (row) => row.oneLine && !row.overflow && !row.clipped;
     if (!fits(atRest) || !fits(narrow)) console.log(`footer ${name}: ${JSON.stringify({ atRest, narrow })}`);
     failed += report(name, {
-      "every control is present: Settings, Pull requests, Issues, Update, Account; no usage or inline shortcut text":
-        JSON.stringify(labels.slice(0, 3)) === JSON.stringify(["Settings", "Pull requests", "Issues"]) &&
+      "every control is present: Settings, Pull requests, Usage, Update, Account; no inline shortcut text":
+        JSON.stringify(labels.slice(0, 2)) === JSON.stringify(["Settings", "Pull requests"]) &&
         narrow.boxes[0]?.text === "" &&
-        footerUsage === 0 && !labels.some((label) => /usage/i.test(label)) &&
+        footerUsage === 1 && /^Claude 5h 82% used/.test(labels[2]) && narrow.boxes[2].text === "82%" &&
         labels.some((label) => /^(Install TerminalX|Installing update)/.test(label)) &&
         /^(Account|Sign in|Finish signing in)$/.test(labels.at(-1)),
       "the full row sits on one line, centred, with nothing clipped at rest": fits(atRest),
       "the full row fits a 200px sidebar on one line, centred, with nothing clipped": fits(narrow),
-      "the status bar keeps its usage chip with the sidebar open": statusBarUsage > 0,
+      "usage is said once: not in a status bar too with the sidebar open, and there once it is closed": statusBarUsage === 0 && usageMoves,
       "no browser errors": errors.length === 0,
     }, { atRest, narrow, statusBarUsage, footerUsage, errors });
+    await page.close();
+  }
+
+  // Everything the footer can hold at once: a repository, usage at its widest, running agents, a Mac kept awake, updates of
+  // agents and of the app. In a narrow sidebar the agent count gives way; every button stays whole and the account last.
+  for (const accountRow of [false, true]) {
+    const everything = ({ accountRow }) => {
+      const later = window.setTimeout.bind(window);
+      window.setTimeout = (run, delay, ...rest) => later(run, delay === 15000 || delay === 20000 ? 50 : delay, ...rest);
+      if (accountRow) localStorage.setItem("terminalx.sidebar.visibility", JSON.stringify({ showAccountFooter: true }));
+      const { answers } = window.__PW_STUB__;
+      const now = Date.now();
+      answers.list_harnesses = [{ id: "claude", name: "Claude", available: true }];
+      answers.status_bar_settings = () => ({ visible: true, usage: true, resources: true, percent: "used", usageMode: "detailed", usageRefreshMinutes: 5 });
+      answers.status_usage_snapshot = () => ({
+        revision: 1,
+        claude: { retryAt: null, revalidateAt: null, error: null, lastSuccessAt: now },
+        windows: [{ agent: "claude", key: "five_hour", label: "5h", usedPercent: 100, resetsAt: now + 2 * 60 * 60_000, windowMinutes: 300, updatedAt: now, stale: false }],
+      });
+      answers.status_usage_refresh = () => answers.status_usage_snapshot();
+      answers.status_resource_overview = { agentCount: 12, orphanCount: 0, rssBytes: 1_000_000_000, pressure: null };
+      answers.app_update_check = { id: "synthetic-update", version: "99.0.0" };
+      answers.agent_updates_check = [{ harness: "claude", name: "Claude Code", installed: "2.1.341", latest: "2.1.358", behind: true, offer: { action: "run", command: "claude update", installedWith: null, inPlace: false } }];
+    };
+    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ layout: "simple" })});(${everything})(${JSON.stringify({ accountRow })});`, colorScheme: "light" });
+    page.setDefaultTimeout(30_000);
+    const rail = await sidebar(page);
+    const footer = rail.getByTestId(accountRow ? "sidebar-account-row" : "sidebar-footer");
+    await rail.locator('[data-row-sessions~="s24"] button[data-row-trigger]').first().click();
+    await page.getByTestId("agent-updates-card").getByRole("button", { name: "Later" }).click();
+    for (const id of ["sidebar-footer-usage", "sidebar-update", "sidebar-agent-updates"]) await footer.getByTestId(id).waitFor();
+    const agents = footer.getByRole("button", { name: /^12 live agents/ });
+    await agents.waitFor({ state: "attached" });
+    const widths = {};
+    for (const width of [200, 219, 220, 229, 230, 259, 260, 280, 340]) {
+      widths[width] = await footer.evaluate(async (node, width) => {
+        const column = node.parentElement.parentElement;
+        column.style.width = `${width}px`;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const row = node.getBoundingClientRect();
+        const drawn = [...node.querySelectorAll("button")].map((button) => {
+          const box = button.getBoundingClientRect();
+          // What shows of it: its own box, cut by the row and by the room its group has.
+          const room = [row, ...(button.closest(".overflow-hidden") ? [button.parentElement.closest(".overflow-hidden").getBoundingClientRect()] : [])];
+          const shown = [Math.max(box.left, ...room.map((r) => r.left)), Math.max(box.top, ...room.map((r) => r.top)), Math.min(box.right, ...room.map((r) => r.right)), Math.min(box.bottom, ...room.map((r) => r.bottom))];
+          const seen = shown[2] - shown[0] > 0.5 && shown[3] - shown[1] > 0.5;
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return { label: button.getAttribute("aria-label") ?? button.textContent.trim(), left: box.left - row.left, right: box.right - row.left, middle: box.top + box.height / 2 - row.top, seen, whole: shown[0] - box.left < 0.6 && box.right - shown[2] < 0.6 && shown[1] - box.top < 0.6 && box.bottom - shown[3] < 0.6, pressable: button.contains(hit) };
+        }).filter((button) => button.seen);
+        return { row: row.width, overflow: node.scrollWidth > node.clientWidth + 1, drawn };
+      }, width);
+    }
+    // The keyboard still reaches what gave way, and shows it.
+    await footer.evaluate((node) => { node.parentElement.parentElement.style.width = "200px"; });
+    await agents.focus();
+    const reached = await agents.evaluate((button) => button.contains(document.elementFromPoint(button.getBoundingClientRect().left + 4, button.getBoundingClientRect().top + 8)));
+    // At 340 the column lies under the page beside it, so there only what it shows is read.
+    const rows = Object.entries(widths).filter(([width]) => Number(width) <= 280).map(([, row]) => row);
+    const whole = (row) => !row.overflow && row.drawn.every((button) => button.whole && button.pressable) && Math.max(...row.drawn.map((button) => button.middle)) - Math.min(...row.drawn.map((button) => button.middle)) < 1;
+    const has = (row, name) => row.drawn.some((button) => name.test(button.label));
+    failed += report(`footer, everything at once${accountRow ? ", account row" : ""}`, {
+      "every button that shows is whole, in line and can be pressed, from 200 to 280px": rows.every(whole),
+      "usage, both updates, Settings and the account show at every width": rows.every((row) => [/^Claude 5h 100% used/, /agent update/, /^(Install TerminalX|Update)/, /^Settings$/, accountRow ? /^A$/ : /^Account$/].every((name) => has(row, name))),
+      "the agent count shows where it fits, and gives way at 200px": !has(widths[200], /live agents/) && has(widths[340], /live agents/),
+      "the keyboard still reaches the agent count at 200px": reached,
+    }, { widths, reached });
     await page.close();
   }
 } finally {

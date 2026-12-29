@@ -19,7 +19,7 @@ describe("snippet manager", () => {
 
   it("creates a snippet from New snippet", () => {
     render(<SnippetManager />);
-    fireEvent.click(screen.getByRole("button", { name: "New snippet" }));
+    fireEvent.click(screen.getByRole("button", { name: "New prompt" }));
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "standup" } });
     fireEvent.change(screen.getByLabelText("Text"), { target: { value: "Summarize {{topic}}" } });
     fireEvent.click(screen.getByRole("button", { name: "Save snippet" }));

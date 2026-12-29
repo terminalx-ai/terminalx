@@ -31,7 +31,7 @@ import '/src/styles/app.css';
 const stub = window.__PW_STUB__;
 const orgId = 'org-a';
 const me = { userId: 'owner-1', displayName: 'Morgan Chen', email: 'morgan@example.test', role: 'owner', createdAt: Date.UTC(2025, 0, 6) };
-const ada = { userId: 'member-1', displayName: 'Ada Lovelace', email: 'ada@example.test', role: 'admin', photoUrl: 'https://avatars.example.test/ada.svg', createdAt: Date.UTC(2025, 1, 3) };
+const ada = { userId: 'member-1', displayName: 'Ada Lovelace', email: 'ada@example.test', role: 'admin', photoUrl: 'https://avatars.example.test/ada.svg', createdAt: Date.UTC(2025, 1, 3, 12) };
 const grace = { userId: 'member-2', displayName: 'Grace Hopper', email: 'grace@example.test', role: 'member', createdAt: Date.UTC(2025, 2, 12) };
 let members = [me, ada, grace];
 let reads = 0;
@@ -82,7 +82,7 @@ function App() {
       {surface === 'members' && <OrganizationMembers organizationId={orgId} accountEmail={me.email} contextRevision={status.context.revision}/>}
       {surface === 'participants' && <div className="mt-4 flex border-y border-hairline py-2"><ParticipantsBar collabKey="cloud:org-a:workspace" you={you} tabLabel={() => 'Editor'}/></div>}
       {surface === 'header' && <header className="mt-4 flex h-10 items-center gap-3 border-y border-hairline px-3"><span className="mr-auto text-sm">Team workspace</span><PresenceAvatars collabKey="cloud:org-a:workspace" you={you}/></header>}
-      <Button className="mt-5" variant="outline" onClick={() => setSharing(true)}>Share workspace</Button>
+      <Button className="mt-5" variant="outline" onClick={() => setSharing(true)}>Share VM</Button>
       {sharing && <CloudShareDialog orgId={orgId} workspaceId="workspace" name="Team workspace" onClose={() => setSharing(false)}/>}
     </div>
   </main></TooltipProvider>;
@@ -148,7 +148,7 @@ try {
 
     // Start with Share so no other consumer can hide a duplicate read.
     for (let n = 0; n < 2; n++) {
-      await page.getByRole("button", { name: "Share workspace", exact: true }).click();
+      await page.getByRole("button", { name: "Share VM", exact: true }).click();
       const share = page.getByRole("dialog", { name: "Share Team workspace", exact: true });
       await share.waitFor();
       // The dialog moves focus into itself from an effect, which can run after it is drawn. Focus given to the avatar

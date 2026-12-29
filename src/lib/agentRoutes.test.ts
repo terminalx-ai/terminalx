@@ -25,10 +25,10 @@ describe("agent route words (PRO-18)", () => {
     expect(routeStatus(helper)).toEqual({ text: expect.stringMatching(/^User managed · not checked yet/), tone: "neutral" });
     expect(routeStatus(helper).text).not.toMatch(/connected/i);
     const failed = routeStatus({ ...helper, status: "failed", lastCheck: { workspaceId: "w", version: 1, checkedAt: 1, outcome: "failed", code: "helper-not-found" } });
-    expect(failed).toEqual({ text: "User managed · the last check from a workspace failed: the credential helper is not in the workspace", tone: "warn" });
+    expect(failed).toEqual({ text: "User managed · the last check from a VM failed: the credential helper is not in the VM", tone: "warn" });
     expect(routeStatus({ ...helper, status: "connected" })).toMatchObject({ text: expect.stringMatching(/^User managed · working/), tone: "ok" });
     // A custom endpoint is connected only once a workspace reached it with the credential.
-    expect(routeStatus(route({})).text).toBe("Saved · not checked from a workspace yet");
+    expect(routeStatus(route({})).text).toBe("Saved · not checked from a VM yet");
     expect(routeStatus(route({ status: "connected" })).tone).toBe("ok");
     expect(routeStatus(route({ status: "unverified", lastCheck: { workspaceId: "w", version: 1, checkedAt: 1, outcome: "unverified", code: "models-unlisted" } })).text).toMatch(
       /could not be checked; the first prompt will tell$/,

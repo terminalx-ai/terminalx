@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Archive, ArrowUpDown, Check, ChevronDown, ChevronRight, Crown, EllipsisVertical, Folder, FolderInput, FolderMinus, FolderPlus, FoldVertical, Layers, PanelLeftDashed, Pause, Plus, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuItemText } from "@/components/ui/menu";
+import { ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger, MenuItemText } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { RowActions, actionRow } from "./RowActions";
 import { SIDEBAR_MENU_PLACEMENT } from "./sidebarMenu";
@@ -58,14 +58,12 @@ export function MoveToLocalSectionItems({ sessionIds, home, contextMenu = false 
   const Content = contextMenu ? ContextMenuSubContent : DropdownMenuSubContent;
   const Item = contextMenu ? ContextMenuItem : DropdownMenuItem;
   const Separator = contextMenu ? ContextMenuSeparator : DropdownMenuSeparator;
-  const Label = contextMenu ? ContextMenuLabel : DropdownMenuLabel;
   const inSome = sections.some((section) => section.sessions.some((id) => sessionIds.includes(id)));
   // Only sessions that are still here count: a section keeps the ids of ones deleted since.
   const live = new Set(known.filter((session) => !session.archived).map((session) => session.id));
   return <Sub>
     <Trigger><FolderInput /> Move to section</Trigger>
     <Content className="max-h-80 w-[236px] overflow-y-auto">
-      {sections.length > 0 && <Label className="px-2 pt-1.5 pb-1 font-normal tracking-[.08em]">Move to section</Label>}
       {sections.map((section) => {
         const current = sessionIds.every((id) => section.sessions.includes(id));
         return <Item key={section.id} role="menuitemradio" aria-checked={current} onSelect={() => { if (!current) runSectionEdit({ kind: "move", sessionIds, sectionId: section.id }); }}>
@@ -327,7 +325,7 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
       />
       <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} onCloseAutoFocus={keepFocusForNameField}>
         {workstream && <>
-          <DropdownMenuLabel className="px-2 pt-1 pb-1 font-normal tracking-wider uppercase text-faint">
+          <DropdownMenuLabel className="px-2 pt-1 pb-1 font-normal text-faint">
             {section.name}{workstream.priority != null ? ` · P${workstream.priority}` : ""}
           </DropdownMenuLabel>
           <DropdownMenuItem onSelect={() => {
@@ -371,7 +369,7 @@ function Section({ section, sessions, index, count, filtered, statusFiltered, gr
             onSelect={() => runSectionEdit({ kind: "setCompact", id: section.id, compactSidebar: !workstream.compactSidebar })}
           >
             <FoldVertical />
-            <span className="min-w-0 flex-1">Compact worker rows</span>
+            <span className="min-w-0 flex-1">Compact agent rows</span>
             {workstream.compactSidebar && <Check className="ml-auto text-emerald-500" />}
           </DropdownMenuItem>
           <DropdownMenuItem

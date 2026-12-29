@@ -67,8 +67,9 @@ import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
 import { openExternalWebUrl } from "@/lib/externalUrl";
+import { isWindows } from "@/lib/platform";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
-import { noteChangesCount, useChangesCount, useChecksMark } from "@/lib/panelMarks";
+import { noteChangesCount, useChangesCount, useChangesRead, useChecksMark } from "@/lib/panelMarks";
 import { requestUncommittedScope } from "@/lib/onDemandReview";
 import {
   closeEditor,
@@ -129,6 +130,8 @@ export type { PanelTab };
 export const PANEL_MIN = 300;
 export const PANEL_MAX = 760;
 export const PANEL_DEFAULT = 400;
+/** From here a Windows tab row has room for the label as well as two tabs. */
+const TARGET_LABEL_MIN_WIDTH = 520;
 const PANEL_MIN_NARROW = 200;
 const MIN_MAIN_WIDTH = 320;
 const KEY_STEP = 16;
@@ -230,7 +233,7 @@ const LazyTerminalView = lazy(() =>
 );
 
 const HUB_TAB_META: Record<OpenableHubTabId, { label: string; icon: typeof MessageCircleQuestion }> = {
-  "side-question": { label: "Side Question", icon: MessageCircleQuestion },
+  "side-question": { label: "Side question", icon: MessageCircleQuestion },
   plugins: { label: "Plugins", icon: Puzzle },
 };
 
@@ -250,7 +253,7 @@ const TABS: { id: PanelTab; label: string; icon: typeof FileDiff; shortcut?: Sho
   { id: "changes", label: "Changes", icon: FileDiff, shortcut: "panel.changes" },
   { id: "branch", label: "Checks", icon: GitPullRequest, shortcut: "panel.repository" },
   { id: "files", label: "Files", icon: FolderTree, shortcut: "panel.files" },
-  { id: "swarm", label: "Swarm", icon: Network },
+  { id: "swarm", label: "Team", icon: Network },
   { id: "browser", label: "Browser", icon: Globe },
   { id: "simulator", label: "Simulator", icon: Smartphone },
   { id: "ports", label: "Ports", icon: Plug },
@@ -311,6 +314,7 @@ export const RightPanel = memo(function RightPanel({
   sessionId,
   mentionTabId,
   onSendCommentsToChat,
+  onSendNotes,
   onSendImageAnnotationsToChat,
   computerTab,
   onFixErrors,
@@ -359,6 +363,8 @@ export const RightPanel = memo(function RightPanel({
   mentionTabId?: string | null;
   /** Optional override for routing inline diff review comments into the active session composer draft. */
   onSendCommentsToChat?: (prompt: string, comments: readonly InlineDiffComment[]) => void;
+  /** Sends review notes to a cloud or machine session's agent as one message. Absent where none can be reached. */
+  onSendNotes?: (prompt: string) => Promise<{ queued: boolean }>;
   /** Optional override for routing image region annotations into the active session composer draft. */
   onSendImageAnnotationsToChat?: (prompt: string, annotations: readonly ImageRegionAnnotation[]) => void;
   /** The tab on screen and its conversation, whose desktop the Computer tab attaches. */
@@ -1347,11 +1353,16 @@ export const RightPanel = memo(function RightPanel({
   const checksMark = useChecksMark(sessionId);
   const changesSource = isGit ? (gitSource ?? localGitSource(cwd)) : null;
   const changesCount = useChangesCount(changesSource?.key);
+  const changesRead = useChangesRead(changesSource?.key);
 
   const wantsChangesSummary = activeAuxTab === "hub" || visibleOpenCoreTabs.includes("changes");
 
   useEffect(() => {
     setModifiedFiles([]);
+  }, [sessionId, optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
+
+  // Read again when the Changes view's own list changed: it may show another scope than the whole branch this counts.
+  useEffect(() => {
     if (optimistic || !changesSource || !wantsChangesSummary) return;
     let cancelled = false;
     const id = window.setTimeout(() => {
@@ -1378,7 +1389,7 @@ export const RightPanel = memo(function RightPanel({
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [sessionId, optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey]);
+  }, [sessionId, optimistic, changesSource, wantsChangesSummary, refreshTick, statusKey, changesRead]);
 
   useEffect(() => {
     setSwarmWorkers([]);
@@ -1902,6 +1913,9 @@ export const RightPanel = memo(function RightPanel({
     openHubTabs.length +
     openSubagents.length +
     openBackgroundTasks.length;
+  // On Windows the row ends with the window's own buttons, and at its usual width the panel has room for either the
+  // label or a second tab. The tabs come first; the label is back on a wider panel.
+  const targetFits = !isWindows || openTabCount === 0 || maximized || clampedPanelWidth >= TARGET_LABEL_MIN_WIDTH;
 
   return (
     <aside
@@ -1956,7 +1970,7 @@ export const RightPanel = memo(function RightPanel({
         <span
           aria-hidden
           className={cn(
-            "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full border border-hairline-strong bg-popover shadow-surface transition-opacity duration-150",
+            "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-[9px] border border-hairline-strong bg-popover shadow-surface transition-opacity duration-150",
             isResizing
               ? "border-accent bg-accent opacity-100"
               : "opacity-0 group-hover/sash:opacity-90 group-focus-visible/sash:border-accent group-focus-visible/sash:bg-accent group-focus-visible/sash:opacity-100",
@@ -2059,7 +2073,7 @@ export const RightPanel = memo(function RightPanel({
                           <span
                             className="inline-block size-1.5 rounded-full bg-accent"
                             role="img"
-                            aria-label="active swarm"
+                            aria-label="active team"
                             data-testid="panel-swarm-active"
                           />
                         )}
@@ -2486,8 +2500,8 @@ export const RightPanel = memo(function RightPanel({
         {/* Corner pair: [Maximize/Restore][Hide panel]. The toggle is always last and lines up with the
             middle header's Show panel button (size-7, gap-0.5, pr-2). */}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          {targetLabel && (
-            <span className="max-w-24 truncate px-1 font-mono text-2xs text-faint" title={targetLabel}>
+          {targetLabel && targetFits && (
+            <span data-panel-target="" className="max-w-24 truncate px-1 font-mono text-xs text-faint" title={targetLabel}>
               {targetLabel}
             </span>
           )}
@@ -2548,7 +2562,7 @@ export const RightPanel = memo(function RightPanel({
                 repositories.onSelect(next || null);
               }}
               options={repositories.list.map((repo) => ({ value: repo, label: repo }))}
-              className="h-6 min-w-0 flex-1 rounded-md px-2 font-mono text-2xs"
+              className="h-6 min-w-0 flex-1 rounded-md px-2 font-mono text-xs"
             />
           </div>
         )}
@@ -2570,12 +2584,12 @@ export const RightPanel = memo(function RightPanel({
           </div>
         )}
         {!isGit && gitNote && (
-          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" role="note" data-testid="panel-no-repository">
+          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground" role="note" data-testid="panel-no-repository">
             {gitNote}
           </p>
         )}
         {readOnlyReason && (
-          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-2xs text-muted-foreground" data-testid="panel-read-only">
+          <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground" data-testid="panel-read-only">
             {readOnlyReason}
           </p>
         )}
@@ -2715,11 +2729,11 @@ export const RightPanel = memo(function RightPanel({
                 key={key}
                 data-testid={`panel-terminal-view-${pane.id}`}
                 {...(pane.docked ? {} : { role: "tabpanel", id: tabPanelId({ kind: "terminal", id: pane.id }), "aria-label": pane.title, "aria-hidden": !active })}
-                className={cn("relative h-full bg-card", !active && "hidden")}
+                className={cn("relative h-full bg-background", !active && "hidden")}
               >
                 <Suspense
                   fallback={
-                    <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+                    <div className="tx-late flex h-full items-center justify-center text-xs text-muted-foreground">
                       Loading terminal…
                     </div>
                   }
@@ -2727,7 +2741,7 @@ export const RightPanel = memo(function RightPanel({
                   <LazyTerminalView id={pane.id} visible={active} focused={active} moveToDock={terminals && !pane.docked} shell />
                 </Suspense>
                 {pane.exited && !pane.docked && (
-                  <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-2xs text-muted-foreground hairline">
+                  <div className="absolute bottom-2 left-3 rounded-md bg-popover px-2 py-1 text-xs text-muted-foreground hairline">
                     Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
                   </div>
                 )}
@@ -2811,6 +2825,7 @@ export const RightPanel = memo(function RightPanel({
                   <ChangesPanel
                     reviewTabId={readOnlyReason ? null : mentionTabId}
                     onSendCommentsToChat={resolvedSendCommentsToChat}
+                    onSendNotes={readOnlyReason ? undefined : onSendNotes}
                     onSendImageAnnotationsToChat={resolvedSendImageAnnotationsToChat}
                     sessionId={sessionId}
                     key={`${stableId ?? cwd}:${refreshTick}`}
@@ -2854,7 +2869,7 @@ export const RightPanel = memo(function RightPanel({
                   aria-label="Artifacts scope"
                   value={artifactsScope}
                   onChange={setArtifactsScope}
-                  className="h-6 border border-hairline text-2xs"
+                  className="h-6 border border-hairline text-xs"
                   options={[
                     { value: "session", label: "Session" },
                     { value: "team", label: "Team" },

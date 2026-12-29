@@ -33,17 +33,36 @@ export interface SettingSearchPage {
   matches: SettingSearchMatch[];
 }
 
-const rowIndex = SETTINGS_ROWS.map((row) => indexPaletteItem({
+/** The longer explanation behind a row's "More", which people also search by. */
+function detailOf(row: SettingRegistration): string[] {
+  return row.detail ? [row.detail] : [];
+}
+
+/**
+ * Words of a sentence that name no setting: "how do I turn off the sounds"
+ * is a search for "sounds". They count again when nothing else was typed, so
+ * "when" alone still finds "When quitting".
+ */
+const FILLER = new Set(["a", "an", "the", "my", "i", "do", "does", "how", "to", "can", "is", "are", "it", "of", "for", "in", "on", "off", "and", "or", "with", "turn", "change", "set", "make", "stop", "disable", "enable", "where", "want", "please"]);
+
+/** The query without its filler words, or as typed when only filler was typed. */
+function searchedWords(query: string): string {
+  const words = query.replace(/[?!.,]+(?=\s|$)/g, "").trim().split(/\s+/);
+  const kept = words.filter((word) => !FILLER.has(word.toLowerCase()));
+  return (kept.length > 0 ? kept : words).join(" ");
+}
+
+const rowIndex = SETTINGS_ROWS.map((row: SettingRegistration) => indexPaletteItem({
   id: row.id,
   group: "settings-row",
-  row: row as SettingRegistration,
+  row,
   primary: row.title,
   secondary: row.description,
   recentAt: 0,
-}, [...row.searchTerms]));
+}, [...row.searchTerms, ...detailOf(row)]));
 
 /** The row's lower-cased text outside its title: where a word must appear whole to count. */
-const bodyText = new Map<string, string>(SETTINGS_ROWS.map((row) => [row.id, `${row.description} ${row.searchTerms.join(" ")}`.toLowerCase()]));
+const bodyText = new Map<string, string>(SETTINGS_ROWS.map((row: SettingRegistration) => [row.id, `${[row.description, ...row.searchTerms, ...detailOf(row)].join(" ")}`.toLowerCase()]));
 
 /**
  * The palette's matcher also accepts a query's letters scattered through a
@@ -80,6 +99,13 @@ function nearlyIn(text: string, word: string): boolean {
  */
 export function searchSettings(query: string): SettingSearchMatch[] {
   if (!query.trim()) return [];
+  // The words exactly as typed first ("turn on" may be in a title), the sentence without its filler otherwise.
+  const asTyped = matchesFor(query.trim());
+  const words = searchedWords(query);
+  return asTyped.length > 0 || words === query.trim() ? asTyped : matchesFor(words);
+}
+
+function matchesFor(query: string): SettingSearchMatch[] {
   const matches: SettingSearchMatch[] = [];
   for (const match of rankPaletteItems(rowIndex, query)) {
     const row = match.item.row;
@@ -93,9 +119,14 @@ export function searchSettings(query: string): SettingSearchMatch[] {
       titleRanges: match.primaryRanges,
       descriptionRanges: match.secondaryRanges,
     });
-    if (matches.length === SETTINGS_SEARCH_LIMIT) break;
   }
-  return matches;
+  // A row called what was typed comes first: "send key" is Send key, not the shortcut Send that mentions a key.
+  // Then a row that used to be called that, for a name of more than one word; a single word is in too many rows.
+  const typed = query.trim().toLowerCase();
+  // `formerTitle` is for a row whose old name was one word that many rows still mention.
+  const named = (match: SettingSearchMatch) => match.row.title.toLowerCase() === typed ? 0
+    : match.row.formerTitle?.toLowerCase() === typed || (typed.includes(" ") && match.row.searchTerms.some((term) => term.toLowerCase() === typed)) ? 1 : 2;
+  return matches.sort((a, b) => named(a) - named(b)).slice(0, SETTINGS_SEARCH_LIMIT);
 }
 
 /** Matches grouped by the page (section) they are on, pages in order of their best match. */

@@ -58,7 +58,7 @@ function RequestPane({ context, target, onBack, onRecheck }: {
   const [copyState, setCopyState] = useState<"idle" | "copying" | "copied" | "failed">("idle");
   const shareRead = useRef(0);
   const [shares, setShares] = useState<Shares | null>(null);
-  const message = `Hi${creator ? ` ${creator}` : ""}, could you share the TerminalX workspace “${workspace}” in ${organization} with me? Thanks!`;
+  const message = `Hi${creator ? ` ${creator}` : ""}, could you share the TerminalX VM “${workspace}” in ${organization} with me? Thanks!`;
   const current = () => !privacyEnabled() && requestContext(getAccount().status, getCloudCatalog(), target)?.scope === scope;
   const copy = async () => {
     if (!current()) return;
@@ -85,7 +85,7 @@ function RequestPane({ context, target, onBack, onRecheck }: {
   return (
     <div role="status" className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 overflow-y-auto p-6 text-center text-xs text-muted-foreground" data-testid="cloud-not-shared" data-kind="not-shared">
       <Lock className="size-4 shrink-0" aria-hidden />
-      <p className="text-sm text-foreground">This workspace has not been shared with you</p>
+      <p className="text-sm text-foreground">This VM has not been shared with you</p>
       <p className="max-w-md break-words">Ask {creator || "its creator"} or an admin of {organization} to share it with you.</p>
       <div className="flex flex-wrap justify-center gap-2">
         <Button size="sm" onClick={() => void copy()} disabled={copyState === "copying"}>
@@ -99,7 +99,7 @@ function RequestPane({ context, target, onBack, onRecheck }: {
         <div className="w-full max-w-md space-y-2">
           <textarea readOnly aria-label="Prepared access request" value={message} rows={3}
             className="w-full resize-y rounded-md border border-hairline bg-well p-2 text-left text-foreground outline-none focus:border-ring focus:ring-2 focus:ring-inset focus:ring-ring/50 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" />
-          {copyState === "copied" && <p aria-live="polite">Request copied. Send it to {creator || "the creator"} or an admin of {organization}. They can share it from the workspace’s Share menu.</p>}
+          {copyState === "copied" && <p aria-live="polite">Request copied. Send it to {creator || "the creator"} or an admin of {organization}. They can share it from the VM’s Share menu.</p>}
           {copyState === "failed" && <p role="alert">Couldn’t copy the request. Select and copy the message above.</p>}
         </div>
       )}
@@ -108,7 +108,7 @@ function RequestPane({ context, target, onBack, onRecheck }: {
           <DialogContent className="max-w-md">
             <DialogHeader>
               <DialogTitle className="text-base font-semibold">Who has access</DialogTitle>
-              <DialogDescription className="text-xs text-muted-foreground">People explicitly shared on this workspace.</DialogDescription>
+              <DialogDescription className="text-xs text-muted-foreground">People explicitly shared on this VM.</DialogDescription>
             </DialogHeader>
             {activeShares.state === "loading" && <p role="status">Checking access…</p>}
             {activeShares.state === "failed" && (

@@ -67,7 +67,7 @@ it.each([["owner"], ["admin"]])("shows an %s the route, marked as set by the org
   const row = await screen.findByTestId("organization-route");
   expect(within(row).getByText("Custom provider for Claude Code")).toBeTruthy();
   expect(within(row).getByTestId("organization-route-badge").textContent).toContain("Set by Acme");
-  expect(row.textContent).toContain("Claude Code in acme/terminalx workspaces goes through https://gateway.example.com/anthropic. It takes precedence over members’ own logins.");
+  expect(row.textContent).toContain("Claude Code in acme/terminalx VMs goes through https://gateway.example.com/anthropic. It takes precedence over members’ own logins.");
   expect(screen.getByText("Set by owners and admins for everyone in Acme.")).toBeTruthy();
   expect(list).toHaveBeenCalledWith("org-2");
   expect(within(row).getByRole("button", { name: /Route actions/ })).toBeTruthy();
@@ -87,7 +87,7 @@ it("asks before removing, and Cancel changes nothing", async () => {
   const dialog = await openMenu();
   expect(within(dialog).getByText("Disconnect custom provider?")).toBeTruthy();
   expect(dialog.textContent).toContain("Remove the custom route? Claude Code goes back to each member’s own login.");
-  expect(dialog.textContent).toContain("Route https://gateway.example.com/anthropic for workspaces on acme/terminalx. Members without their own Claude login can’t start Claude Code there until they connect one. Running workspaces keep this route until they restart.");
+  expect(dialog.textContent).toContain("Route https://gateway.example.com/anthropic for VMs on acme/terminalx. Members without their own Claude login can’t start Claude Code there until they connect one. Running VMs keep this route until they restart.");
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.queryByTestId("organization-route-remove")).toBeNull());
   expect(remove).not.toHaveBeenCalled();

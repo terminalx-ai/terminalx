@@ -573,7 +573,7 @@ describe("what the phone keeps of the list between runs (#988)", () => {
       const { sections, empty } = cloudSections(h.catalog.getSnapshot().organizations);
       expect(sections).toEqual([{ key: "org-37", title: "Agent37 Demo", error: null, data: [workspace("suspended")] }]);
       expect(empty.map((organization) => organization.orgId)).not.toContain("org-37");
-      expect(emptyOrganizationsLabel(empty.length)).toBe("10 organizations with no workspaces");
+      expect(emptyOrganizationsLabel(empty.length)).toBe("10 organizations with no VMs");
       expect(h.catalog.access("org-37", "ws-37")).toBe("ok");
       // What it keeps now is this list, for the providers it asked for.
       const kept = JSON.parse(h.blobs.get(SAVED_LIST)!);

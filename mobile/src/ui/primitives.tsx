@@ -6,6 +6,7 @@ import { useInTabs, useTabBarInset } from "./tab-bar-inset";
 import { HEADING_MAX_POINTS, HEADING_SENTENCE_MAX_POINTS, maxScaleFor } from "./text-size";
 import { TopBar, useTopBar } from "./top-bar";
 import { useTheme } from "./theme";
+import { useReduceMotion } from "./Spinner";
 
 /**
  * A scrolling page; `title` is a tab's own large title, as tabs draw no header.
@@ -40,23 +41,37 @@ export function Card({ style, ...props }: ViewProps) {
   return <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }, style]} {...props} />;
 }
 
-export function Button({ label, kind = "primary", size = "regular", icon, disabled, style, ...props }: PressableProps & { label: string; kind?: "primary" | "secondary" | "danger"; /** `small` sits in a bar beside text (22.06's Start). */ size?: "regular" | "small"; /** Drawn before the label, in its colour. */ icon?: (color: string) => ReactNode }) {
+/**
+ * One button, five looks, by how much it matters here (docs/DESIGN.md): `primary` is the one solid button of a
+ * screen, `secondary` the quiet filled one, `plain` has no material until it is pressed, `link` sits in a line of
+ * text, and `danger` warns. A press gives by 3%, in the same frame. `busy` shows the wait in place of the label,
+ * and the button keeps its width.
+ */
+export function Button({ label, kind = "primary", size = "regular", icon, busy, disabled, style, ...props }: PressableProps & { label: string; kind?: "primary" | "secondary" | "plain" | "link" | "danger"; /** `small` sits in a row or a bar beside text; its touch target is still 44. */ size?: "regular" | "small"; /** Drawn before the label, in its colour. */ icon?: (color: string) => ReactNode; busy?: boolean }) {
   const { palette } = useTheme();
-  const background = kind === "primary" ? palette.accent : kind === "danger" ? `${palette.danger}24` : palette.raised;
-  const color = kind === "primary" ? palette.accentInk : kind === "danger" ? palette.danger : palette.ink;
-  return <Pressable accessibilityRole="button" disabled={disabled} style={({ pressed }) => [styles.button, size === "small" && styles.smallButton, { backgroundColor: background, opacity: disabled ? 0.42 : pressed ? 0.72 : 1 }, style as object]} {...props}>{icon ? <View style={styles.buttonRow}>{icon(color)}<Text style={[styles.buttonText, size === "small" && styles.smallText, { color }]}>{label}</Text></View> : <Text style={[styles.buttonText, size === "small" && styles.smallText, { color }]}>{label}</Text>}</Pressable>;
+  const reduceMotion = useReduceMotion();
+  const material = kind === "primary" ? palette.accent : kind === "danger" ? `${palette.danger}24` : kind === "secondary" ? palette.raised : "transparent";
+  const color = kind === "primary" ? palette.accentInk : kind === "danger" ? palette.danger : kind === "link" ? palette.link : palette.ink;
+  const small = size === "small";
+  const words = <Text style={[styles.buttonText, small && styles.smallText, { color }]}>{label}</Text>;
+  const face = icon ? <View style={styles.buttonRow}>{icon(color)}{words}</View> : words;
+  return <Pressable accessibilityRole="button" accessibilityState={busy ? { busy: true, disabled: true } : undefined} disabled={disabled || busy} hitSlop={small ? 4 : undefined}
+    style={({ pressed }) => [styles.button, small && styles.smallButton, kind === "link" && styles.linkButton, { backgroundColor: pressed && (kind === "secondary" || kind === "plain") ? palette.selected : material, opacity: disabled && !busy ? 0.42 : 1, transform: [{ scale: pressed && !reduceMotion ? 0.97 : 1 }] }, style as object]} {...props}>
+    {busy ? <View><View style={styles.waiting}>{face}</View><View style={styles.spin}><ActivityIndicator size="small" color={color} /></View></View> : face}
+  </Pressable>;
 }
 
 /** A screen with nothing to show yet, as 22.06 draws one: a quiet icon, a title, and a line on why. */
-export function EmptyState({ title, detail, busy, icon }: { title: string; detail: string; busy?: boolean; /** Drawn above the title, in the faint colour. */ icon?: (color: string) => ReactNode }) {
+export function EmptyState({ title, detail, busy, icon, action }: { title: string; detail: string; busy?: boolean; /** Drawn above the title, in the faint colour. */ icon?: (color: string) => ReactNode; /** The first step out of it. */ action?: ReactNode }) {
   const { palette } = useTheme();
   const mark = busy ? <ActivityIndicator color={palette.accent} /> : icon ? icon(palette.faint) : null;
-  return <View style={styles.empty}>{mark ? <View style={styles.emptyMark}>{mark}</View> : null}<Text maxFontSizeMultiplier={EMPTY_TITLE_MAX_SCALE} style={[styles.emptyTitle, { color: palette.ink }]}>{title}</Text><Text maxFontSizeMultiplier={EMPTY_DETAIL_MAX_SCALE} style={[styles.emptyDetail, { color: palette.muted }]}>{detail}</Text></View>;
+  return <View style={styles.empty}>{mark ? <View style={styles.emptyMark}>{mark}</View> : null}<Text maxFontSizeMultiplier={EMPTY_TITLE_MAX_SCALE} style={[styles.emptyTitle, { color: palette.ink }]}>{title}</Text><Text maxFontSizeMultiplier={EMPTY_DETAIL_MAX_SCALE} style={[styles.emptyDetail, { color: palette.muted }]}>{detail}</Text>{action ? <View style={styles.emptyAction}>{action}</View> : null}</View>;
 }
 
+/** What a part of a page is, in sentence case, as the desktop's `Section` heads one. */
 export function SectionTitle({ children }: { children: string }) {
   const { palette } = useTheme();
-  return <Text style={[styles.sectionTitle, { color: palette.muted }]}>{children.toUpperCase()}</Text>;
+  return <Text accessibilityRole="header" style={[styles.sectionTitle, { color: palette.ink }]}>{children}</Text>;
 }
 
 export function StatusDot({ color }: { color: string }) { return <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color }} />; }
@@ -68,19 +83,23 @@ export function CenteredReadingColumn({ children, maxWidth = 520, style, ...prop
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  screen: { paddingHorizontal: 16, paddingTop: 12, gap: 12 },
-  card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
-  // The padding is what a label taller than the button grows it by (PRO-563): at the default size 44 still holds it.
-  button: { minHeight: 44, paddingHorizontal: 17, paddingVertical: 10, borderRadius: 12, alignItems: "center", justifyContent: "center" },
+  screen: { paddingHorizontal: 16, paddingTop: 12, gap: 10 },
+  card: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  // The padding is what a label taller than the button grows it by (PRO-563): at the default size 48 still holds it.
+  button: { minHeight: 48, paddingHorizontal: 18, paddingVertical: 11, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   buttonText: { flexShrink: 1, fontSize: 16, fontWeight: "600", textAlign: "center" },
   buttonRow: { flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" },
-  smallButton: { minHeight: 40, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10 },
-  smallText: { fontSize: 14 },
+  smallButton: { minHeight: 36, paddingHorizontal: 13, paddingVertical: 7, borderRadius: 10 },
+  linkButton: { paddingHorizontal: 4 },
+  waiting: { opacity: 0 },
+  spin: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center" },
+  smallText: { fontSize: 15 },
   empty: { paddingHorizontal: 32, paddingVertical: 56, alignItems: "center", gap: 6 },
   emptyMark: { marginBottom: 6 },
+  emptyAction: { marginTop: 14, alignSelf: "stretch", alignItems: "center", gap: 8 },
   emptyTitle: { fontSize: 17, fontWeight: "600", textAlign: "center" },
-  emptyDetail: { fontSize: 14, lineHeight: 20, textAlign: "center" },
-  sectionTitle: { fontSize: 12, fontWeight: "600", letterSpacing: 0.7, marginLeft: 4, marginTop: 8 },
+  emptyDetail: { fontSize: 15, lineHeight: 20, textAlign: "center" },
+  sectionTitle: { fontSize: 15, lineHeight: 20, fontWeight: "600", marginLeft: 4, marginTop: 12 },
 });
 
 // An empty state's title and line stop growing where the signed-out tabs' do (PRO-601): at the largest

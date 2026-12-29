@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { getPrefs, setPrefs } from "@/lib/prefs";
-import { resetQuickSetupForTests } from "@/lib/quickSetup";
+import { holdSetupGuide, resetQuickSetupForTests } from "@/lib/quickSetup";
 import { EmptyView } from "./EmptyView";
 import { WelcomeScreen } from "./WelcomeScreen";
 
@@ -49,13 +49,13 @@ it.each(["TerminalX", "TerminalX Dev", "TerminalX Legacy"])("uses the build name
   mocks.name = name;
   render(<EmptyView branded guidance="Welcome" />);
   expect(await screen.findByRole("heading", { level: 1, name })).toBeTruthy();
-  expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
+  expect(screen.queryByTestId("home-radial-glow")).toBeNull();
 });
 
 it("renders the unified calm Home / New Session composer instead of the legacy welcome card", () => {
   mocks.store.projects = [{ path: "/tmp/demo-workspace", name: "demo-workspace", kind: "git" }];
   render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
-  expect(screen.getByTestId("home-radial-glow")).toBeTruthy();
+  expect(screen.queryByTestId("home-radial-glow")).toBeNull();
   expect(screen.getByTestId("home-emblem")).toBeTruthy();
   expect(screen.getByRole("heading", { level: 1, name: "What should we build today?" })).toBeTruthy();
   expect(screen.getByTestId("project-chip").textContent).toContain("demo-workspace");
@@ -72,29 +72,13 @@ it("shows Add project in the tray pill when no projects exist yet", () => {
   expect(screen.getByTestId("new-session-create")).toBeTruthy();
 });
 
-it("shows a skippable first-run Quick Setup banner when pending with no projects, and never nags after dismissal", () => {
+it("goes on with the setup guide it was in, and shows the composer once that is skipped", () => {
+  const release = holdSetupGuide();
   render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
-  expect(screen.getByTestId("welcome-quick-setup-banner")).toBeTruthy();
-
-  fireEvent.click(screen.getByTestId("welcome-dismiss-quick-setup"));
+  expect(screen.getByTestId("setup-guide")).toBeTruthy();
+  expect(screen.queryByTestId("home-emblem")).toBeNull();
+  fireEvent.click(screen.getByTestId("setup-skip"));
+  release();
   expect(getPrefs().onboardingStatus).toBe("dismissed");
-  expect(screen.queryByTestId("welcome-quick-setup-banner")).toBeNull();
-});
-
-it("never nags returning users who already have projects or completed onboarding", () => {
-  mocks.store.projects = [{ path: "/tmp/demo-workspace", name: "demo-workspace", kind: "git" }];
-  render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
-  expect(screen.queryByTestId("welcome-quick-setup-banner")).toBeNull();
-
-  cleanup();
-  mocks.store.projects = [];
-  setPrefs({ onboardingStatus: "completed" });
-  render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
-  expect(screen.queryByTestId("welcome-quick-setup-banner")).toBeNull();
-});
-
-it("opens QuickSetupFlow directly when clicking Quick setup in the first-run banner", () => {
-  render(<TooltipProvider><WelcomeScreen /></TooltipProvider>);
-  fireEvent.click(screen.getByTestId("welcome-open-quick-setup"));
-  expect(screen.getByTestId("quick-setup-dialog")).toBeTruthy();
+  expect(screen.getByTestId("home-emblem")).toBeTruthy();
 });

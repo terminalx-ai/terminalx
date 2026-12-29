@@ -125,9 +125,9 @@ export function GitHubSignInSheet({
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-foreground">GitHub CLI</span>
-                  <span className="rounded bg-accent/15 px-1.5 py-0.5 text-2xs font-medium text-accent">Recommended</span>
+                  <span className="rounded bg-accent/15 px-1.5 py-0.5 text-xs font-medium text-accent">Recommended</span>
                   {ghActive && (
-                    <span className="inline-flex items-center gap-1 text-2xs font-medium text-add">
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-add">
                       <Check className="size-3" /> Active
                     </span>
                   )}
@@ -199,7 +199,7 @@ export function GitHubSignInSheet({
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-foreground">Personal access token</span>
                   {patActive && (
-                    <span className="inline-flex items-center gap-1 text-2xs font-medium text-add">
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-add">
                       <Check className="size-3" /> Active
                     </span>
                   )}

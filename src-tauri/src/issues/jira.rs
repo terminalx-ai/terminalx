@@ -22,10 +22,10 @@ pub const SECRET_ACCOUNT: &str = "jira-credentials";
 /// Kept for backwards-compatible error references where a write is refused.
 #[allow(dead_code)]
 pub const READ_ONLY: &str = "Jira issues are read-only in TerminalX.";
-pub const SWITCHED_OFF: &str = "Jira is not connected. Add your site, e-mail and API token in Settings → Integrations.";
+pub const SWITCHED_OFF: &str = "Jira is not connected. Add your site, e-mail and API token in Settings → Connections.";
 #[allow(dead_code)]
-pub const TURN_ON_FIRST: &str = "Jira is not connected. Add your site, e-mail and API token in Settings → Integrations.";
-pub const NOT_CONNECTED: &str = "Jira is not connected. Add your site, e-mail and API token in Settings → Integrations.";
+pub const TURN_ON_FIRST: &str = "Jira is not connected. Add your site, e-mail and API token in Settings → Connections.";
+pub const NOT_CONNECTED: &str = "Jira is not connected. Add your site, e-mail and API token in Settings → Connections.";
 
 /// The fields a list row needs, and full detail fields for one issue.
 pub(crate) const LIST_FIELDS: &str = "summary,status,assignee,labels,priority,updated,resolution,project";
@@ -327,7 +327,7 @@ fn handle_jira_response(result: std::result::Result<ureq::Response, ureq::Error>
         // A redirect or any other answer that is not a success is not followed or read.
         Ok(reply) if !(200..300).contains(&reply.status()) => bail!("Jira answered {}.", reply.status()),
         Ok(reply) => read_json(reply),
-        Err(ureq::Error::Status(401, _)) => bail!("Jira did not accept the e-mail and API token. Check them in Settings → Integrations."),
+        Err(ureq::Error::Status(401, _)) => bail!("Jira did not accept the e-mail and API token. Check them in Settings → Connections."),
         Err(ureq::Error::Status(403, _)) => bail!("Your Jira account doesn't have permission for that."),
         Err(ureq::Error::Status(404, _)) => bail!("Jira couldn't find that, or your account can't see it."),
         Err(ureq::Error::Status(429, reply)) => {

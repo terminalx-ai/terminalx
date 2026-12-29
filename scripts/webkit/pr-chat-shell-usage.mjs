@@ -809,7 +809,6 @@ try {
         return [
           ...pick('[data-testid="ask-meta"]', "ask meta"),
           ...pick('[data-testid="permission-subagent-badge"]', "subagent badge"),
-          ...pick(".tx-status-pill", "card pill"),
           ...pick('[data-testid="file-chip"]', "file chip"),
           ...pick('[data-testid="held-count"]', "queued count"),
           ...pick('[data-testid="held-paused"]', "queued paused"),
@@ -817,7 +816,7 @@ try {
         ];
       });
       const kinds = new Set(chips.map((c) => c.kind));
-      for (const kind of ["ask meta", "subagent badge", "card pill", "file chip", "queued count", "queued paused", "swarm badge"]) check(kinds.has(kind), `${kind} rendered`);
+      for (const kind of ["ask meta", "subagent badge", "file chip", "queued count", "queued paused", "swarm badge"]) check(kinds.has(kind), `${kind} rendered`);
       check(chips.filter((c) => c.kind === "file chip").length >= 2, "plain and refused file chips");
       const bad = chips.filter((c) => c.border.some((w) => w !== "0px") || (c.shadow !== "none" && c.shadow !== ""));
       check(bad.length === 0, `chips with a border or shadow: ${JSON.stringify(bad)}`);
@@ -1036,7 +1035,7 @@ try {
         await need(reminder, "star reminder", 10_000);
         await page.waitForTimeout(400);
         await page.mouse.move(width / 2, 500);
-        await shot(page, "13", `star-${layout.replace("|", "-or-")}-${width}`, theme);
+        await shot(page, "13", `star-${layout.replaceAll("|", "-or-")}-${width}`, theme);
         const facts = await page.evaluate(() => {
           const box = (el) => el?.getBoundingClientRect() ?? null;
           const overlaps = (a, b) => !!a && !!b && a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;

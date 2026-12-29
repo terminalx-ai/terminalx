@@ -164,7 +164,7 @@ Slack: the accessibility tree may be shallow while the screenshot contains usefu
 - `action_timeout`: inspect current state before retrying, then use a simpler semantic action or `--no-screenshot` if observation is slow.
 - `screenshot_failed`: use `--no-screenshot` if tree state is enough; if the message names Screen Recording or screenshots permission, run `terminalx computer permissions --id screenshots --json`.
 - `accessibility_error`: run `terminalx computer capabilities --json`; if the message names Accessibility permission, run `terminalx computer permissions --id accessibility --json`.
-- After an update that replaced the helper, both permissions are missing once: `terminalx computer capabilities` lists `permissions` and a `nextStep`. Ask the person to grant them to "TerminalX Computer Use Helper" in TerminalX Settings > General > Computer use; you cannot. Never ask them to approve "TerminalX Computer Use" (without "Helper"): that is the old helper.
+- After an update that replaced the helper, both permissions are missing once: `terminalx computer capabilities` lists `permissions` and a `nextStep`. Ask the person to grant them to "TerminalX Computer Use Helper" in TerminalX Settings → Limits and safety; you cannot. Never ask them to approve "TerminalX Computer Use" (without "Helper"): that is the old helper.
 - `permission_denied`: run `terminalx computer permissions --json`, or `terminalx computer permissions --id accessibility --json` / `--id screenshots --json` when the message names one permission, let the reader use the setup UI, then retry. TerminalX does not need a restart after a grant.
 - Empty tree or no screenshot: app may have no visible window, be minimized, or need permissions.
 

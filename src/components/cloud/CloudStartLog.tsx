@@ -97,7 +97,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
           ref={listRef}
           onScroll={handleScroll}
           aria-live="polite"
-          className="mt-1 max-h-28 overflow-auto font-mono text-2xs text-muted-foreground"
+          className="mt-1 max-h-28 overflow-auto font-mono text-xs text-muted-foreground"
         >
           {logs.map(({ occurredAt, content, source }, index) => {
             const ts = formatTimestamp(occurredAt);
@@ -113,7 +113,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
           ref={listRef}
           onScroll={handleScroll}
           aria-live="polite"
-          className="mt-1 max-h-28 overflow-auto text-2xs text-muted-foreground"
+          className="mt-1 max-h-28 overflow-auto text-xs text-muted-foreground"
         >
           {history.map(({ id, occurredAt, label }) => {
             const ts = formatTimestamp(occurredAt);
@@ -123,7 +123,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
           })}
         </ol>
       ) : (
-        <p className="mt-1 text-xs text-muted-foreground">{connected ? "Waiting for start log output…" : "Waiting for the workspace runtime…"}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{connected ? "Waiting for start log output…" : "Waiting for the VM runtime…"}</p>
       )}
     </section>
   );

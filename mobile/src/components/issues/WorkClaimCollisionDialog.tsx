@@ -1,7 +1,6 @@
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { AlertTriangle } from "lucide-react-native";
 import type { WorkClaimCollision } from "@mobile/data/use-issues-pipeline";
-import { paletteTint } from "@mobile/ui/lifecycle/tint";
 import { useTheme } from "@mobile/ui/theme";
 import { formatIdleDuration } from "./issue-format";
 
@@ -41,8 +40,6 @@ export function WorkClaimCollisionDialog({
       ? `Already claimed by ${teammateNames[0]} and ${teammateNames.length - 1} others`
       : "Issue already claimed";
 
-  const warningSoft = paletteTint(palette.warning, "26") ?? palette.raised;
-  const warningBorder = paletteTint(palette.warning, "58") ?? palette.border;
 
   return (
     <Modal
@@ -74,7 +71,6 @@ export function WorkClaimCollisionDialog({
             <View
               style={[
                 styles.iconBadge,
-                { backgroundColor: warningSoft, borderColor: warningBorder },
               ]}
             >
               <AlertTriangle size={18} color={palette.warning} strokeWidth={2} />
@@ -136,7 +132,7 @@ export function WorkClaimCollisionDialog({
                 styles.actionButton,
                 {
                   backgroundColor: palette.raised,
-                  opacity: busy ? 0.5 : pressed ? 0.75 : 1,
+                  opacity: busy ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
@@ -152,7 +148,7 @@ export function WorkClaimCollisionDialog({
                 styles.actionButton,
                 {
                   backgroundColor: palette.accent,
-                  opacity: busy ? 0.5 : pressed ? 0.78 : 1,
+                  opacity: busy ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
@@ -175,7 +171,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
   },
   dialog: {
-    borderRadius: 20,
+    borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 20,
     gap: 12,
@@ -185,23 +181,18 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  iconBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
+  iconBadge: { width: 34,
     alignItems: "center",
     justifyContent: "center",
-    flexShrink: 0,
-  },
+    flexShrink: 0 },
   title: {
     flex: 1,
     fontSize: 17,
-    fontWeight: "700",
+    fontWeight: "600",
     lineHeight: 22,
   },
   body: {
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 20,
   },
   claimDetailBox: {

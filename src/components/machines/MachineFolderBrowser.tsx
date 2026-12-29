@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ChevronRight, CornerLeftUp, Folder, FolderGit2, RefreshCw, Server } from "@/icons";
+import { ChevronRight, CornerLeftUp, Folder, FolderGit2, RefreshCw } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { MachineFolder, MachineFolderListing, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
@@ -143,21 +143,21 @@ export function MachineFolderBrowser({
   let body;
   if (error) {
     body = (
-      <p role="alert" className="px-3 py-3 text-xs text-destructive">
+      <p role="alert" className="px-2 py-3 text-xs text-destructive">
         Could not list this folder: {error}
       </p>
     );
   } else if (!listing) {
     body = (
-      <p className="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground">
+      <p className="flex items-center gap-2 px-2 py-3 text-xs text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the folders on {machineName}…
       </p>
     );
   } else if (!listing.entries.length) {
-    body = <p className="px-3 py-3 text-xs text-muted-foreground">No folders here.</p>;
+    body = <p className="px-2 py-3 text-xs text-muted-foreground">No folders here.</p>;
   } else {
     body = (
-      <div ref={list} role="listbox" aria-label={`Folders in ${listing.path}`} className={cn("divide-y divide-hairline", loading && "opacity-60")}>
+      <div ref={list} role="listbox" aria-label={`Folders in ${listing.path}`} className={cn("py-1", loading && "opacity-60")}>
         {listing.entries.map((folder, index) => {
           const can = choosable(folder);
           const isSelected = selected === folder.path;
@@ -166,8 +166,8 @@ export function MachineFolderBrowser({
             <div
               key={folder.path}
               className={cn(
-                "flex h-9 w-full min-w-0 items-center transition-colors",
-                isSelected ? "bg-selected" : "hover:bg-surface-hover",
+                "flex h-8 w-full min-w-0 items-center rounded-lg",
+                isSelected ? "bg-(--control-hover)" : "hover:bg-(--control)",
               )}
             >
               <button
@@ -184,7 +184,7 @@ export function MachineFolderBrowser({
                 onDoubleClick={() => open(folder.path)}
                 onKeyDown={(event) => onRowKey(event, folder, index)}
                 className={cn(
-                  "flex h-full min-w-0 flex-1 items-center gap-2.5 pl-3 pr-1.5 text-left outline-none focus-visible:bg-selected/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                  "flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg ps-2 pe-1.5 text-start outline-none focus-visible:bg-selected/60 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                   !can && "text-faint",
                 )}
               >
@@ -215,10 +215,9 @@ export function MachineFolderBrowser({
   }
 
   return (
-    <div className="grid gap-2">
-      <div className="flex h-9 min-w-0 items-center gap-2 rounded-lg border border-hairline bg-well pl-3 pr-1" data-testid="machine-folder-path">
-        <Server className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate font-mono text-xs" title={listing?.path}>
+    <div className="grid gap-1.5">
+      <div className="flex h-7 min-w-0 items-center gap-1" data-testid="machine-folder-path">
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={listing?.path}>
           {listing?.path ?? " "}
         </span>
         <Button variant="ghost" size="icon-xs" className="text-faint" aria-label="Up to the folder above" disabled={disabled || !listing?.parent} onClick={() => listing?.parent && open(listing.parent)}>
@@ -228,7 +227,7 @@ export function MachineFolderBrowser({
           {loading && listing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
-      <div className="max-h-[216px] min-h-9 overflow-y-auto rounded-lg border border-hairline scrollbar-thin" data-testid="machine-folders">
+      <div className="max-h-[216px] min-h-9 overflow-y-auto border-y border-hairline scrollbar-thin" data-testid="machine-folders">
         {body}
       </div>
       {listing?.truncated && <p className="text-xs text-faint">Only the first 500 folders are listed.</p>}

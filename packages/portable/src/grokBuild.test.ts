@@ -69,6 +69,7 @@ describe("grokBuild portable helpers", () => {
     expect(grokBuildPlatformLabel("windows")).toBe("Windows");
     expect(grokBuildPlatformLabel("ubuntu")).toBe("Ubuntu");
 
+    expect(grokBuildStatusLabel("launching")).toBe("Starting");
     expect(grokBuildStatusLabel("creating")).toBe("Starting VM");
     expect(grokBuildStatusTone("running")).toBe("working");
     expect(grokBuildStatusTone("finished")).toBe("done");
@@ -84,7 +85,7 @@ describe("grokBuild portable helpers", () => {
     expect(grokBuildErrorMessage("account_signed_out")).toMatch(/Sign in/);
     expect(grokBuildErrorMessage("account_context_changed")).toMatch(/account or organization changed/);
     expect(grokBuildErrorMessage("cloud_organization_unavailable")).toMatch(/organization is no longer available/);
-    expect(grokBuildErrorMessage("cloud_workspace_unavailable")).toMatch(/retry with the same launch/);
+    expect(grokBuildErrorMessage("cloud_workspace_unavailable")).toMatch(/try again without changing anything, so that a second one is not started/);
     expect(grokBuildErrorMessage("sso_reauth_required")).toMatch(/SSO sign-in/);
 
     expect(isSafeHttpsUrl("https://cursor.com/agents")).toBe(true);

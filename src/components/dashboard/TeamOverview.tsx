@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/cn";
-import { thisComputer } from "@/lib/platform";
 import { useAccount } from "@/lib/account";
 import { phase2Ready } from "@/lib/phase2Readiness";
 import { useCloudCatalog, type CloudCatalogState } from "@/lib/cloudCatalog";
@@ -10,9 +9,6 @@ import type { OrganizationMember } from "@/lib/organizationMembers";
 import { useOrganizationRoster } from "@/lib/organizationRoster";
 import { useDataPrivacy } from "@/lib/dataPrivacy";
 import { MemberProfile, memberName } from "@/components/people/MemberProfile";
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
-import { Button } from "@/components/ui/button";
-import { PersonFace } from "./OverviewToolbar";
 import type { PresencePerson } from "@/lib/api";
 
 export type TeamView = "everyone" | "mine" | "shared" | "following" | "active";
@@ -70,7 +66,6 @@ export function useTeamOverview<T extends TeamRow>(
   if (authorized) for (const member of members ?? []) owners.set(member.userId, member.userId === catalog.viewerUserId ? "You" : member.displayName || member.email || `User ${member.userId.slice(0, 8)}`);
   const saved = useMemo(() => readOwners(key), [key]);
   const [selection, setSelection] = useState({ key, ids: saved });
-  const [peopleQuery, setPeopleQuery] = useState("");
   const [chosenView, setView] = useState<{ key: string | null; view: TeamView }>({ key, view: "everyone" });
   // Render from the new scope immediately, before effects, including A -> B -> A.
   const selected = selection.key === key ? selection.ids : saved;
@@ -126,45 +121,36 @@ export function useTeamOverview<T extends TeamRow>(
         && presence.workspaces.some((workspace) => workspace.workspaceId === row.workspaceId);
     }),
   };
-  const selectedName = selected.length === 1 ? owners.get(selected[0]) : undefined;
-  const byLabel = selectedName ? `By ${selectedName}` : selected.length ? `By ${selected.length} ${selected.length === 1 ? "person" : "people"}` : "By Anyone";
-  const peopleOptions = [...owners]
-    .filter(([, name]) => name.toLowerCase().includes(peopleQuery.trim().toLowerCase()))
-    .sort((a, b) => a[1].localeCompare(b[1]));
-  const controls = legacy ? <>
-    <DropdownMenu onOpenChange={(open) => { if (!open) setPeopleQuery(""); }}><DropdownMenuTrigger asChild><Button variant={selected.length ? "secondary" : "ghost"} size="sm">{selected.length ? `By ${selected.length} ${selected.length === 1 ? "person" : "people"}` : "By Anyone"}</Button></DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-64"><DropdownMenuLabel>Filter people</DropdownMenuLabel>
-        <input aria-label="Filter people" placeholder="Filter people" value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} onKeyDown={(event) => { if (event.key !== "Escape") event.stopPropagation(); }} className="mx-2 mb-2 w-[calc(100%-1rem)] rounded bg-well px-2 py-1 text-xs" />
-        <DropdownMenuItem onSelect={() => choose([])}>Anyone</DropdownMenuItem>
-        {[...owners].filter(([, name]) => name.toLowerCase().includes(peopleQuery.toLowerCase())).sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => <DropdownMenuCheckboxItem key={id} checked={selected.includes(id)} onSelect={(event) => event.preventDefault()} onCheckedChange={() => choose(selected.includes(id) ? selected.filter((value) => value !== id) : [...selected, id])}>{name}</DropdownMenuCheckboxItem>)}
-        <p className="px-2 py-2 text-2xs text-muted-foreground">Owner filter is saved on {thisComputer}. Local sessions count as yours.</p>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  </> : (
-    <DropdownMenu key={peopleScope} onOpenChange={(open) => { if (!open) setPeopleQuery(""); }}>
-      <DropdownMenuTrigger asChild>
-        <Button variant={selected.length ? "secondary" : "ghost"} size="sm">{byLabel}</Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-64">
-        <DropdownMenuLabel>Filter people</DropdownMenuLabel>
-        <input aria-label="Filter people" placeholder="Filter people" value={peopleQuery} onChange={(event) => setPeopleQuery(event.target.value)} onKeyDown={(event) => { if (event.key !== "Escape") event.stopPropagation(); }} className="mx-2 mb-2 w-[calc(100%-1rem)] rounded bg-well px-2 py-1 text-xs" />
-        <DropdownMenuItem onSelect={() => choose([])}>Anyone</DropdownMenuItem>
-        {peopleOptions.map(([id, name]) => (
-          <DropdownMenuCheckboxItem key={id} checked={selected.includes(id)} onSelect={(event) => event.preventDefault()}
-            onCheckedChange={() => choose(selected.includes(id) ? selected.filter((value) => value !== id) : [...selected, id])}
-            aria-description={activeMembers.has(id) ? "Active now" : undefined}>
-            <PersonFace name={name} size={20} />
-            <span className="min-w-0 flex-1 truncate">{name}</span>
-            {activeMembers.has(id) && <span aria-hidden className="shrink-0 text-xs text-add">Active</span>}
-          </DropdownMenuCheckboxItem>
-        ))}
-        {!peopleOptions.length && peopleQuery && <p className="px-2 py-1 text-xs text-faint">No one matches.</p>}
-        {key && <p className="px-2 py-2 text-2xs text-muted-foreground">Owner filter is saved on {thisComputer}. Local sessions count as yours.</p>}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-  const views = <nav aria-label="Views" className="flex w-full shrink-0 flex-wrap gap-1 border-b border-border px-2 pb-3 @min-[600px]:w-44 @min-[600px]:flex-col @min-[600px]:flex-nowrap @min-[600px]:border-b-0 @min-[600px]:border-r"><span className="w-full px-2 py-2 text-2xs uppercase text-faint">Views</span>{TEAM_VIEWS.map(({ id, label }) => <Button key={id} size="sm" variant={view === id ? "secondary" : "ghost"} className="min-w-0 justify-start gap-2" aria-pressed={view === id} disabled={!known[id]} title={known[id] ? undefined : "Current authorized data is unavailable"} onClick={() => setView({ key, view: id })}>{label}{options?.counts !== false && <span className="ml-auto text-faint tabular-nums">{known[id] ? counts[id] : "—"}</span>}</Button>)}{!known[view] && <p role="status" className="px-2 py-1 text-xs text-faint">Current {view === "active" ? "presence" : "workspace data"} is unavailable. Refresh or choose Everyone.</p>}</nav>;
-  return { rows: filtered, controls: useExternalOwnerFilter ? null : controls, views, owners, scoped: view !== "everyone" || (!useExternalOwnerFilter && selected.length > 0), clearScope: () => { setView({ key, view: "everyone" }); if (!useExternalOwnerFilter) choose([]); } };
+  // One that is not known now is not offered: a count nobody can stand behind, or a view that would hide sessions for no reason.
+  const views = TEAM_VIEWS.filter(({ id }) => known[id]).map(({ id, label }) => ({ id, label, count: options?.counts === false ? null : counts[id] }));
+  const ownerFilter: OwnerFilter = {
+    people: [...owners].map(([id, name]) => ({ id, name, active: activeMembers.has(id) })).sort((a, b) => a.name.localeCompare(b.name)),
+    selected, choose, saved: !!key,
+  };
+  return {
+    rows: filtered, view, views, chooseView: (next: TeamView) => setView({ key, view: next }),
+    /** The view chosen cannot be answered now; its rows may be missing some. */
+    viewUnknown: !known[view],
+    /** Null where the caller keeps the people filter itself. */
+    ownerFilter: useExternalOwnerFilter ? null : ownerFilter,
+    owners, scoped: view !== "everyone" || (!useExternalOwnerFilter && selected.length > 0),
+    clearScope: () => { setView({ key, view: "everyone" }); if (!useExternalOwnerFilter) choose([]); },
+  };
+}
+
+/** Whose sessions to show: the people there are, those chosen, and whether the choice is kept. */
+export interface OwnerFilter {
+  people: { id: string; name: string; active: boolean }[];
+  selected: string[];
+  choose: (ids: string[]) => void;
+  saved: boolean;
+}
+
+/** "By Amy", "By 2 people"; null while everyone's are shown. */
+export function ownerFilterText({ people, selected }: Pick<OwnerFilter, "people" | "selected">): string | null {
+  if (!selected.length) return null;
+  const name = selected.length === 1 ? people.find((person) => person.id === selected[0])?.name : undefined;
+  return name ? `By ${name === "You" ? "you" : name}` : `By ${selected.length} ${selected.length === 1 ? "person" : "people"}`;
 }
 
 function useReadyPresence(orgId: string) {
@@ -197,24 +183,17 @@ export function PresenceFaces({ orgId, workspaceId, othersOnly = false, compact 
     {!visible.length && !othersOnly && <span className="text-2xs text-faint">No one online</span>}
   </span>;
 }
-/** Renders live presence across visible orgs without repeating "Presence unavailable" once per org. */
+/** Who is active now, across the organizations that say. Nothing where nobody is, or where it is not known: neither is news. */
 export function MultiOrgPresenceFaces({ orgIds, className }: { orgIds: readonly string[]; className?: string }) {
   useCloudPresenceVersion();
   const { status } = useAccount();
   const privacy = useDataPrivacy();
-  if (!orgIds.length) return null;
-  const states = orgIds.map((orgId) => ({
-    orgId,
-    state: !privacy.enabled && phase2Ready(status, orgId, "presence") ? cloudPresence.snapshot(orgId).state : ("unavailable" as const),
-  }));
-  const live = states.filter((entry) => entry.state === "live");
-  if (live.length > 0) {
-    return <>{live.map(({ orgId }) => <PresenceFaces key={orgId} orgId={orgId} className={className} />)}</>;
-  }
-  const lead = states.find((entry) => entry.state === "loading")
-    ?? states.find((entry) => entry.state === "stale")
-    ?? states[0];
-  return <PresenceFaces orgId={lead.orgId} className={className} />;
+  const live = orgIds.filter((orgId) => {
+    if (privacy.enabled || !phase2Ready(status, orgId, "presence")) return false;
+    const presence = cloudPresence.snapshot(orgId);
+    return presence.state === "live" && presence.activeMembers.length > 0;
+  });
+  return <>{live.map((orgId) => <PresenceFaces key={orgId} orgId={orgId} className={className} />)}</>;
 }
 export function OwnerProfile({ orgId, userId, name, photoUrl, avatarOnly = false }: { orgId: string; userId: string; name: string | null; photoUrl?: string | null; avatarOnly?: boolean }) {
   const { roster, error } = useOrganizationRoster(orgId, true);

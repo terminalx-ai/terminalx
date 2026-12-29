@@ -2,16 +2,32 @@ import { useSyncExternalStore } from "react";
 import { getPrefs, setPrefs, type OnboardingStatus, type Prefs } from "@/lib/prefs";
 
 /**
- * Reactive controller for the 60-second Quick Setup flow.
+ * Whether the setup guide is up, and at which step.
+ *
+ * It is one guide in two places: Home shows it by itself on a first run (`useSetupGuideHeld`), and Settings, Help and
+ * the command palette open it over whatever is there (`openQuickSetup`).
  *
  * Persistence lives in `settings.json#preferences.onboardingStatus` via `prefs.ts`:
- * - `"pending"`   -> eligible for the subtle first-run setup prompt when no projects exist
- * - `"completed"` -> user completed Quick Setup; never prompted automatically again
- * - `"dismissed"` -> user skipped/dismissed Quick Setup; never prompted automatically again
+ * - `"pending"`   -> Home shows the guide while there is no project yet
+ * - `"completed"` -> user finished it; it never shows by itself again
+ * - `"dismissed"` -> user skipped it; Home keeps a quiet way back until there is a project
  *
- * Users can reopen Quick Setup anytime from Settings → General, Help, or the Start/Welcome view.
  */
 let quickSetupOpen = false;
+/** Home is showing the guide. Adding a project swaps Home's screen for another, and the guide has to go on there. */
+let held = false;
+/** How many copies of the guide are on screen now; `held` stays while a person looks at something else. */
+let onScreen = 0;
+export type SetupStepId = "agent" | "project" | "access" | "task";
+interface SetupProgress {
+  /** The step a person went back to. */
+  picked: SetupStepId | null;
+  /** Step 1 was passed without an agent that is ready. */
+  agentPassed: boolean;
+  accessChosen: boolean;
+}
+/** Kept here so that it outlives the screen the guide is on. */
+let progress: SetupProgress = { picked: null, agentPassed: false, accessChosen: false };
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -33,6 +49,34 @@ export function useQuickSetupOpen(): boolean {
   );
 }
 
+export function useSetupGuideHeld(): boolean {
+  return useSyncExternalStore(subscribe, () => held, () => false);
+}
+
+/** Home's guide is on screen, until the returned function is called. It is held until it is finished or skipped. */
+export function holdSetupGuide(): () => void {
+  onScreen++;
+  if (!held) {
+    held = true;
+    emit();
+  }
+  return () => { onScreen--; };
+}
+
+/** The guide is on screen: adding a project goes on with it instead of opening the composer. */
+export function setupGuideUp(): boolean {
+  return onScreen > 0 || quickSetupOpen;
+}
+
+export function useSetupProgress(): SetupProgress {
+  return useSyncExternalStore(subscribe, () => progress, () => progress);
+}
+
+export function setSetupProgress(next: Partial<SetupProgress>): void {
+  progress = { ...progress, ...next };
+  emit();
+}
+
 export function openQuickSetup(): void {
   if (quickSetupOpen) return;
   quickSetupOpen = true;
@@ -45,17 +89,22 @@ export function closeQuickSetup(): void {
   emit();
 }
 
-/** Mark onboarding completed in user settings and close Quick Setup. */
+function letGo() {
+  held = false;
+  progress = { picked: null, accessChosen: false, agentPassed: false };
+  emit();
+}
+
+/** The guide is finished: remember it and take it away. */
 export function completeQuickSetup(): void {
+  letGo();
   setPrefs({ onboardingStatus: "completed" });
   closeQuickSetup();
 }
 
-/**
- * Mark onboarding dismissed in user settings (unless already completed) and close Quick Setup,
- * ensuring returning users are never nagged again.
- */
+/** Skipped, or closed: remember it unless it was finished before, and take it away. */
 export function dismissQuickSetup(): void {
+  letGo();
   const current: OnboardingStatus = getPrefs().onboardingStatus;
   if (current === "pending") {
     setPrefs({ onboardingStatus: "dismissed" });
@@ -63,11 +112,7 @@ export function dismissQuickSetup(): void {
   closeQuickSetup();
 }
 
-/**
- * Whether to show the unobtrusive first-run Quick Setup prompt on the welcome view.
- * Returning users (those who completed/dismissed onboarding OR already have active projects)
- * are never nagged.
- */
+/** Whether Home shows the guide by itself: never finished or skipped, and nothing to work on yet. */
 export function shouldPromptQuickSetup(
   prefs: Pick<Prefs, "onboardingStatus">,
   projects: readonly { archived?: boolean }[],
@@ -80,5 +125,5 @@ export function shouldPromptQuickSetup(
 /** Tests only: reset open dialog state without touching persisted preferences. */
 export function resetQuickSetupForTests(): void {
   quickSetupOpen = false;
-  emit();
+  letGo();
 }

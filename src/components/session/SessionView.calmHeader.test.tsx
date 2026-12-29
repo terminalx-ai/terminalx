@@ -83,10 +83,10 @@ beforeEach(() => {
 afterEach(() => { clearNewSessionOverview(); cleanup(); resetExperimentalSettingsForTests(); });
 
 describe("the calm local header", () => {
-  it("draws no Git pill, yet the commit and push key and the palette row open the commit dialog and run the step", async () => {
+  it("names the branch's next step, and its button, key and palette row open the commit dialog and run it", async () => {
     await show();
     expect(screen.getByTestId("session-menu-trigger")).toBeTruthy();
-    expect(screen.queryByTestId("branch-git-button")).toBeNull();
+    expect(within(await screen.findByTestId("branch-git-button")).getByRole("button", { name: "Commit and push" })).toBeTruthy();
 
     // The palette's "Commit and push" row runs the shortcut action.
     act(() => runShortcut("git.commitPush"));
@@ -116,18 +116,13 @@ describe("the calm local header", () => {
     expect(await screen.findByTestId("open-in-app-cursor")).toBeTruthy();
   });
 
-  it("places a Context Handoff button right beside Open In and opens ContinuationDialog", async () => {
+  it("continues in a new session from the ⋮ menu, with no icon of its own", async () => {
     await show();
-    const openIn = screen.getByTestId("open-in-menu-trigger");
-    const handoff = screen.getByTestId("header-context-handoff");
-    expect(handoff.getAttribute("aria-label")).toBe("Hand off context…");
-    expect(openIn.nextElementSibling).toBe(handoff);
-
-    fireEvent.click(handoff);
-    const dialog = await screen.findByRole("dialog", { name: "Continue in New Session" });
-    expect(dialog).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByTestId("header-context-handoff")).toBeNull();
+    fireEvent.pointerDown(screen.getByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await flush();
+    fireEvent.click(within(screen.getByTestId("session-menu")).getByRole("menuitem", { name: "Continue in a new session…" }));
+    expect(await screen.findByRole("dialog", { name: "Continue in a new session" })).toBeTruthy();
   });
 
   it("never renders a center New tab button or center tab strip (sessions live in the left sidebar)", async () => {
@@ -137,22 +132,7 @@ describe("the calm local header", () => {
     expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
   });
 
-  it("places the Session Overview button immediately to the left of the right-panel toggle and opens the Overview popover", async () => {
-    await show();
-    const overviewBtn = screen.getByTestId("session-overview-menu-button");
-    expect(overviewBtn.getAttribute("aria-label")).toBe("Session overview");
-    expect(overviewBtn.nextElementSibling).toBe(screen.getByTestId("header-panel-toggle-slot"));
-
-    fireEvent.click(overviewBtn);
-    const popover = await screen.findByTestId("session-overview-menu");
-    expect(within(popover).getByText("Overview")).toBeTruthy();
-    expect(within(popover).getByTestId("overview-action-review")).toBeTruthy();
-    expect(within(popover).getByTestId("overview-action-files")).toBeTruthy();
-    expect(within(popover).getByTestId("overview-action-terminal")).toBeTruthy();
-    expect(within(popover).getByTestId("overview-action-plugins")).toBeTruthy();
-  });
-
-  it("reads ⋮ first, then a divider, then terminal, Zen, and overview immediately left of Show panel", async () => {
+  it("reads ⋮ first, then a divider, the terminal and, last, Show panel", async () => {
     await show();
     const actions = screen.getByTestId("session-header-actions");
     const trigger = screen.getByTestId("session-menu-trigger");
@@ -164,9 +144,9 @@ describe("the calm local header", () => {
     const order = [...actions.children].map((child) => child.getAttribute("data-testid") ?? child.getAttribute("aria-label"));
     const at = (id: string) => order.indexOf(id);
     expect(at("header-terminal-drawer-toggle")).toBeGreaterThan(at("session-header-actions-divider"));
-    expect(at("Zen mode")).toBe(at("header-terminal-drawer-toggle") + 1);
-    expect(at("session-overview-menu-button")).toBe(at("Zen mode") + 1);
-    expect(at("header-panel-toggle-slot")).toBe(at("session-overview-menu-button") + 1);
+    expect(at("header-panel-toggle-slot")).toBe(at("header-terminal-drawer-toggle") + 1);
+    // Each of these is a row in ⋮, and only there.
+    for (const gone of ["Zen mode", "session-overview-menu-button", "session-shared-memory-button", "header-context-handoff"]) expect(at(gone)).toBe(-1);
     expect(actions.lastElementChild).toBe(screen.getByTestId("header-panel-toggle-slot"));
     expect(screen.getAllByRole("button", { name: "Show panel" })).toHaveLength(1);
   });
@@ -235,18 +215,12 @@ describe("the calm local header", () => {
     expect(getPrefs().terminalDrawerOpen).toBe(false);
   });
 
-  it("opens the drawer, never the right panel, for the latest shell and the overview's Terminal", async () => {
+  it("opens the drawer, never the right panel, for the latest shell", async () => {
     const { getPrefs } = await import("@/lib/prefs");
     setPrefs({ terminalDrawerOpen: false, panelOpen: false });
     await show();
     expect(screen.getByTestId("terminal-drawer")).toBeTruthy();
     act(() => runShortcut("session.latestShell"));
-    expect(getPrefs().terminalDrawerOpen).toBe(true);
-    expect(getPrefs().panelOpen).toBe(false);
-
-    act(() => setPrefs({ terminalDrawerOpen: false }));
-    fireEvent.click(screen.getByTestId("session-overview-menu-button"));
-    fireEvent.click(within(await screen.findByTestId("session-overview-menu")).getByTestId("overview-action-terminal"));
     expect(getPrefs().terminalDrawerOpen).toBe(true);
     expect(getPrefs().panelOpen).toBe(false);
   });
@@ -276,30 +250,21 @@ describe("the calm local header", () => {
     expect(header.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("offers Zen mode before the Session Overview and Show panel toggles, sized like them, and turns zen mode on", async () => {
+  it("turns zen mode on from View in the ⋮ menu, and back from its own bar", async () => {
     const { getPrefs } = await import("@/lib/prefs");
     await show();
-    const toggle = screen.getByRole("button", { name: "Show panel" });
-    const zen = screen.getByRole("button", { name: "Zen mode" });
-    expect(zen.nextElementSibling).toBe(screen.getByTestId("session-overview-menu-button"));
-    expect(zen.nextElementSibling?.nextElementSibling).toBe(screen.getByTestId("header-panel-toggle-slot"));
-    expect(zen.getAttribute("aria-pressed")).toBe("false");
-    // One header icon size, the same as the toggle's.
-    expect(toggle.className).toContain("size-7");
-    expect(zen.className).toContain("size-7");
-    fireEvent.click(zen);
+    fireEvent.pointerDown(screen.getByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await flush();
+    fireEvent.click(screen.getByTestId("session-menu").querySelector('[data-row="view"]')!);
+    fireEvent.click(await screen.findByTestId("session-menu-zen-mode"));
     expect(getPrefs().zenMode).toBe(true);
-    // Zen mode draws its own quiet bar in place of the header.
+    // Zen mode draws its own quiet bar in place of the header, with the way back.
     expect(await screen.findByTestId("zen-mode-bar")).toBeTruthy();
-    // It has a Restore button, as a maximized panel does, of the size of the one that was pressed.
-    const restore = screen.getByRole("button", { name: "Restore split view" });
-    expect(restore.className).toContain("size-7");
-    fireEvent.click(restore);
+    fireEvent.click(screen.getByRole("button", { name: "Restore split view" }));
     expect(getPrefs().zenMode).toBe(false);
-    expect(await screen.findByRole("button", { name: "Zen mode" })).toBeTruthy();
   });
 
-  it("extends the calm single-row header to paired-machine sessions with only the machine chip, title, overview menu, and panel toggle", async () => {
+  it("extends the calm single-row header to paired-machine sessions with only the machine chip, title and panel toggle", async () => {
     const { pairedMachine } = await import("@/components/machines/machineFixtures.test-utils");
     const machineRecord = pairedMachine({ machineId: "m-1", name: "Ubuntu-resolute" });
     const remoteSession = sessionEntry("machine:m-1:p-1:s-1", "/root/projects/cloud-demo", [tab("t1", 1)], { title: "Remote task", branch: "main" });
@@ -366,7 +331,7 @@ describe("the calm local header", () => {
 
     expect(screen.getByTestId("machine-chip")).toBeTruthy();
     expect(screen.getByTestId("session-title").textContent).toBe("Remote task");
-    expect(screen.getByTestId("session-overview-menu-button")).toBeTruthy();
+    expect(screen.queryByTestId("session-overview-menu-button")).toBeNull();
     expect(screen.getByRole("button", { name: "Show panel" })).toBeTruthy();
     expect(screen.queryByTestId("header-tab-actions")).toBeNull();
     expect(screen.getByTestId("port-forward-chip")).toBeTruthy();
@@ -383,17 +348,14 @@ describe("the calm local header", () => {
     const header = document.querySelector<HTMLElement>("[data-conversation-column] > header")!;
     expect(header.className).toContain("@container/session-header");
 
-    // The chat's own maximize never gives way: beside an open side panel, which has its own, it is always there.
-    expect(screen.getByRole("button", { name: "Zen mode" }).className).not.toMatch(/session-header:hidden/);
-    expect(screen.getByTestId("header-context-handoff").className).toContain("@max-[640px]/session-header:hidden");
     expect(screen.getByTestId("open-in-menu-trigger").className).toContain("@max-[540px]/session-header:hidden");
     expect(screen.queryByTestId("header-tab-actions")).toBeNull();
 
     // SessionMenu stays visible at narrow widths and exposes overflow actions (including Zen mode).
     fireEvent.pointerDown(screen.getByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });
     await flush();
-    const menu = screen.getByTestId("session-menu");
-    const zenItem = within(menu).getByTestId("session-menu-zen-mode");
+    fireEvent.click(screen.getByTestId("session-menu").querySelector('[data-row="view"]')!);
+    const zenItem = await screen.findByTestId("session-menu-zen-mode");
     expect(zenItem.textContent).toContain("Zen mode");
     fireEvent.click(zenItem);
     expect(getPrefs().zenMode).toBe(true);
@@ -423,46 +385,71 @@ describe("the calm local header", () => {
     expect(title.className).toContain("truncate");
   });
 
-  it("keeps Project shared memory in the ⋮ menu, where a narrow header leaves its button out", async () => {
+  it("splits to every kind of pane from Split pane in the ⋮ menu, whose first rows then lead back out", async () => {
+    const { countPaneLeaves, getPaneLeaves } = await import("@/lib/paneTree");
+    const { getWorkspaceSplitTree, resetWorkspaceSplitTreesForTest } = await import("@/lib/workspaceSplitTree");
+    const openSplit = async () => {
+      fireEvent.pointerDown(screen.getByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+      await flush();
+      fireEvent.click(screen.getByTestId("session-menu-split-pane"));
+      return screen.findByTestId("split-preset-2way");
+    };
+    resetWorkspaceSplitTreesForTest();
+    try {
+      await show();
+      expect(screen.queryByTestId("split-pane-trigger")).toBeNull();
+      await openSplit();
+      for (const direction of ["horizontal", "vertical"]) {
+        for (const kind of ["terminal", "diff", "preview", "swarm", "chat"]) expect(screen.getByTestId(`split-${direction}-${kind}`)).toBeTruthy();
+      }
+      expect(screen.queryByTestId("split-exit-layout")).toBeNull();
+      fireEvent.click(screen.getByTestId("split-horizontal-chat"));
+      await flush();
+      const tree = getWorkspaceSplitTree(FEATURE)!;
+      expect(countPaneLeaves(tree.root)).toBe(2);
+      // The chat that was open stays in the first pane.
+      expect(getPaneLeaves(tree.root).map((leaf) => leaf.kind)).toEqual(["chat", "chat"]);
+      expect(getPaneLeaves(tree.root)[0].payload).toEqual({ tabId: "t1" });
+      const first = await openSplit();
+      const exit = screen.getByTestId("split-exit-layout");
+      expect(exit.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      fireEvent.click(exit);
+      await flush();
+      expect(getWorkspaceSplitTree(FEATURE)).toBeNull();
+    } finally {
+      resetWorkspaceSplitTreesForTest();
+    }
+  });
+
+  it("keeps Project shared memory under View in the ⋮ menu", async () => {
     await show();
-    expect(screen.getByTestId("session-shared-memory-button").className).toContain("@max-[640px]/session-header:hidden");
+    expect(screen.queryByTestId("session-shared-memory-button")).toBeNull();
     fireEvent.pointerDown(screen.getByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });
     await flush();
-    fireEvent.click(within(screen.getByTestId("session-menu")).getByRole("menuitem", { name: "Project shared memory" }));
+    fireEvent.click(screen.getByTestId("session-menu").querySelector('[data-row="view"]')!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Project shared memory" }));
     await flush();
     expect(screen.getByRole("dialog", { name: /shared memory/i })).toBeTruthy();
   });
 
-  it("leaves the terminal's button to the ⋮ menu in the narrowest header, and the overview's only while the panel has it", async () => {
+  it("leaves the terminal's button to the ⋮ menu in the narrowest header", async () => {
     setPrefs({ terminalDrawerOpen: false });
     await show();
     expect(screen.getByTestId("header-terminal-drawer-toggle").className).toContain("@max-[350px]/session-header:hidden");
-    expect(screen.getByRole("button", { name: "Session overview" }).className).not.toContain("@max-[350px]/session-header:hidden");
     fireEvent.pointerDown(screen.getByTestId("session-menu-trigger"), { button: 0, ctrlKey: false, pointerType: "mouse" });
     await flush();
-    fireEvent.click(within(screen.getByTestId("session-menu")).getByRole("menuitem", { name: "Show terminal" }));
+    fireEvent.click(screen.getByTestId("session-menu").querySelector('[data-row="view"]')!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Show terminal" }));
     expect(getPrefs().terminalDrawerOpen).toBe(true);
-    act(() => { setPrefs({ panelOpen: true }); });
-    expect(screen.getByRole("button", { name: "Session overview" }).className).toContain("@max-[350px]/session-header:hidden");
   });
 
-  it("keeps the right panel closed and opens Session Overview in the clicked state for a newly started session", async () => {
-    // Even if the right sidebar was open in an earlier session, starting a new session closes it
-    // and presents the Session Overview popover instead.
+  it("opens a newly started session on its chat alone, with the panel closed", async () => {
     setPrefs({ panelOpen: true });
     prepareNewSessionOverview("calm");
-
     await show();
-
     expect(getPrefs().panelOpen).toBe(false);
     expect(document.querySelector("[data-right-panel]")).toBeNull();
-
-    const overviewBtn = screen.getByTestId("session-overview-menu-button");
-    expect(overviewBtn.getAttribute("aria-expanded")).toBe("true");
-    const popover = await screen.findByTestId("session-overview-menu");
-    expect(within(popover).getByTestId("overview-action-review")).toBeTruthy();
-    expect(within(popover).getByTestId("overview-action-files")).toBeTruthy();
-    expect(within(popover).getByTestId("overview-action-terminal")).toBeTruthy();
+    expect(screen.queryByTestId("session-overview-menu")).toBeNull();
   });
 
   it("keeps the pipeline pinwheel centered inside the 24px chip and aligns header chips with the chat switcher", async () => {

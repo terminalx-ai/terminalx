@@ -77,7 +77,8 @@ afterEach(() => {
 it("puts what needs you first, and answers the newest question from the list with its recommended answer", async () => {
   await show();
   const text = container.textContent ?? "";
-  expect(text.indexOf("NEEDS YOU · 2")).toBeLessThan(text.indexOf("TEAM · 2 BOTS"));
+  expect(text.indexOf("Needs you 2")).toBeGreaterThan(-1);
+  expect(text.indexOf("Needs you 2")).toBeLessThan(text.indexOf("Team"));
   expect(text).toContain("Atlas asks");
   expect(text).toContain("Move macOS CI to our own runner: approve the plan?");
   await click("Approve and start");
@@ -121,6 +122,7 @@ it("lists the team with what each bot is doing, and opens a bot's home", async (
 
 it("pauses every bot from the phone after asking", async () => {
   await show();
+  await click("View and more");
   await click("Pause all bots");
   const [title, , choices] = mocks.alert.mock.calls[0]!;
   expect(title).toBe("Pause every bot?");
@@ -132,7 +134,7 @@ it("shows nothing of the bots from a Mac that does not offer them", async () => 
   mocks.overview = { offered: false, value: null, error: null, refresh: vi.fn() };
   await show();
   expect(container.textContent).toContain("Bots are off");
-  expect(container.textContent).not.toContain("NEEDS YOU");
+  expect(container.textContent).not.toContain("Needs you");
 });
 
 it("supports By bot expandable multi-session rows, + quick new session, and By status live grouping", async () => {
@@ -164,7 +166,9 @@ it("supports By bot expandable multi-session rows, + quick new session, and By s
   }));
 
   await show();
-  // Atlas has Needs you -> auto-expanded with indented concurrent sessions (Home, GitHub, Slack)
+  // Every bot is one row until it is opened: what needs the person is already above the team.
+  expect(container.querySelector("[data-testid='bot-sessions-b1']")).toBeNull();
+  await act(async () => { (container.querySelector("[data-testid='bot-expand-b1']") as HTMLButtonElement).click(); });
   expect(container.querySelector("[data-testid='bot-sessions-b1']")).toBeTruthy();
   const atlasSessionsText = container.querySelector("[data-testid='bot-sessions-b1']")?.textContent ?? "";
   expect(atlasSessionsText).toContain("Home chat");
@@ -187,12 +191,13 @@ it("supports By bot expandable multi-session rows, + quick new session, and By s
   });
 
   // Switch to By status mode -> Needs attention, Running, Idle groups with compact bot tags
+  await click("View and more");
   await act(async () => { (container.querySelector("[data-testid='bots-group-by-status']") as HTMLButtonElement).click(); });
-  expect(container.querySelector("[data-testid='status-group-needs-attention']")?.textContent).toContain("NEEDS ATTENTION");
+  expect(container.querySelector("[data-testid='status-group-needs-attention']")?.textContent).toContain("Needs you");
   expect(container.querySelector("[data-testid='status-group-needs-attention']")?.textContent).toContain("Atlas");
-  expect(container.querySelector("[data-testid='status-group-running']")?.textContent).toContain("RUNNING");
+  expect(container.querySelector("[data-testid='status-group-running']")?.textContent).toContain("Running");
   expect(container.querySelector("[data-testid='status-group-running']")?.textContent).toContain("GitHub PR #418");
-  expect(container.querySelector("[data-testid='status-group-idle']")?.textContent).toContain("IDLE");
+  expect(container.querySelector("[data-testid='status-group-idle']")?.textContent).toContain("Idle");
   expect(container.querySelector("[data-testid='status-group-idle']")?.textContent).toContain("Iris");
 });
 

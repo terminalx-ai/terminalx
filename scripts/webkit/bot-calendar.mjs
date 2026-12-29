@@ -112,20 +112,22 @@ async function measure(page, calendar, viewport) {
     const boxes = [...day.querySelectorAll("[data-testid=calendar-block]")].map((block) => block.getBoundingClientRect());
     return boxes.every((a, i) => boxes.every((b, j) => i >= j || !(a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5)));
   }));
-  const asideParts = await Promise.all(["calendar-totals", "calendar-key"].map((id) => box(calendar.getByTestId(id))));
+  // The key and the hints are folded until asked for.
+  const help = calendar.getByTestId("calendar-help");
+  await help.getByRole("button").click();
+  await calendar.getByTestId("calendar-key").waitFor();
+  const helpBox = await box(help);
   const logs = await Promise.all((await calendar.getByTestId("calendar-log").all()).map(box));
   const headBox = await box(calendar.getByTestId("calendar-head"));
-  const totalsFit = await calendar.getByTestId("calendar-totals").evaluate((row) => [...row.querySelectorAll("[data-testid=calendar-total] p")].every((text) => text.scrollWidth <= text.clientWidth + 1));
+  const totalsBox = await box(calendar.getByTestId("calendar-totals"));
   const bands = await calendar.getByTestId("calendar-grid").evaluate((grid) => [...grid.querySelectorAll("[data-testid=calendar-not-kept]")].every((band) => {
     const r = band.getBoundingClientRect();
     const outer = band.parentElement.getBoundingClientRect();
     return r.left >= outer.left - 0.5 && r.right <= outer.right + 0.5;
   }));
-  const totals = await Promise.all((await calendar.getByTestId("calendar-total").all()).map(box));
   // PRO-511: every hour of the week, scrolled to the way the arrow keys scroll to it, takes a click (the hit test a
   // pointer makes, at the cell's right edge, which no block covers) and the focus; nothing outside the grid's scroll box
-  // (the counted rows above, the two hints below) answers for it.
-  const hints = await Promise.all(["calendar-hint", "calendar-keys"].map((id) => box(calendar.getByTestId(id))));
+  // (the counted rows above) answers for it.
   const unreachable = await calendar.getByTestId("calendar-scroll").evaluate((scroll) => {
     const before = scroll.scrollTop;
     const cells = [...scroll.querySelectorAll("[data-testid=calendar-cell]")];
@@ -154,15 +156,13 @@ async function measure(page, calendar, viewport) {
       "every block stays inside its day": blocksFit,
       "blocks of a day do not cover each other": blocksApart,
       "the grid scrolls inside its own box": inside({ ...scrollBox, bottom: scrollBox.top + 1 }, calendarBox) && scrollBox.bottom <= calendarBox.bottom + 0.5,
-      "the three totals stand side by side inside the right column": totals.length === 3 && disjoint(totals) && totals.every((total) => inside(total, asideBox)),
-      "the key sits below the totals": asideParts[1].top >= asideParts[0].bottom - 0.5,
+      "the week so far is a line inside the right column": inside(totalsBox, asideBox),
+      "how to read it opens inside the right column, under the week so far": helpBox.top >= totalsBox.bottom - 0.5 && helpBox.left >= asideBox.left - 0.5 && helpBox.right <= asideBox.right + 0.5,
       "the log notices stand above the grid, inside it and apart": disjoint(logs) && logs.every((log) => inside(log, mainBox) && log.bottom <= headBox.top + 0.5),
-      "an \"at least\" total fits its tile": totalsFit,
       "a history-not-kept band stays inside its day": bands,
-      "the two hints stand below the grid's scroll box": hints.every((hint) => hint.top >= scrollBox.bottom - 0.5),
       "every hour of the week takes a click and the focus": unreachable.length === 0,
     },
-    boxes: { calendarBox, toolbarBox, mainBox, asideBox, gridBox, scrollBox, hints, unreachable, columns: columns.map((c) => [c.left, c.right]), headCells },
+    boxes: { calendarBox, toolbarBox, mainBox, asideBox, gridBox, scrollBox, totalsBox, helpBox, unreachable, columns: columns.map((c) => [c.left, c.right]), headCells },
   };
 }
 
@@ -184,7 +184,7 @@ try {
       // Every bot's week, from the Bots page.
       await openBotsPage(page);
       const main = page.locator("main");
-      await main.getByTestId("bots-calendar").click();
+      await main.getByTestId("bots-tab-duties").click();
       const calendar = main.getByTestId("duties-calendar");
       await calendar.getByTestId("calendar-block").first().waitFor();
       await calendar.getByTestId("calendar-quiet").waitFor();
@@ -211,7 +211,7 @@ try {
       }, { chooseBox, choices });
       await choose.getByRole("button", { name: "Cancel" }).click();
 
-      // One bot's week, in its Duties drawer (opened from Inspector → Home → Manage all).
+      // One bot's week, in its Duties drawer (opened from the panel's Work tab, Manage).
       const view = await openSession(page, "bot-home", "Atlas, CTO");
       await view.getByTestId("inspector-tab-home").click();
       await view.getByTestId("inspector-manage-duties").click();

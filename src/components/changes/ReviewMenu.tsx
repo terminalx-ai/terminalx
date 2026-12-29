@@ -88,7 +88,7 @@ export function ReviewMenu({
             <span className="flex items-center justify-between gap-2">
               <span className="font-medium text-foreground">Start review</span>
               {startShortcut && (
-                <span aria-hidden className="shrink-0 font-sans text-2xs text-faint">
+                <span aria-hidden className="shrink-0 font-sans text-xs text-faint">
                   {startShortcut}
                 </span>
               )}

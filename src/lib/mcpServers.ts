@@ -3,7 +3,7 @@ import type { AccountStatus } from "@/lib/api";
 import { phase2Features } from "@/lib/phase2Readiness";
 import { invalidateMcpStatus } from "@/lib/startupCache";
 
-/** Settings › MCP (PRO-239). Secrets go from the form to the Keychain and are never read back here. */
+/** Settings → MCP servers (PRO-239). Secrets go from the form to the Keychain and are never read back here. */
 export type McpAuth = "oauth" | "bearer" | "headers" | "none";
 export interface McpAgents { claudeCode: boolean; codex: boolean }
 
@@ -55,10 +55,20 @@ export interface McpImportSource { files: McpImportFile[]; new: string[] }
 export interface McpImportScan { claudeCode: McpImportSource; codex: McpImportSource }
 export interface McpImported { added: string[]; skipped: [string, string][]; listing: McpListing }
 
+const listeners = new Set<(listing: McpListing) => void>();
+
+/** Hears the list after every change made in this window, so two places that show it never differ. */
+export function onMcpListing(listener: (listing: McpListing) => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 /** A change to the servers: the composer's cached MCP status is stale once it lands. */
-function changed<T>(request: Promise<T>): Promise<T> {
+function changed<T extends McpListing | McpImported>(request: Promise<T>): Promise<T> {
   return request.then((value) => {
     invalidateMcpStatus();
+    const listing = value && ("listing" in value ? value.listing : value);
+    if (listing) for (const listener of [...listeners]) listener(listing as McpListing);
     return value;
   });
 }

@@ -210,7 +210,7 @@ export function ChooseRepositories({ api, orgId, app, installationId: opened, pa
         </> : null}
         {tooMany ? <Notice testID="too-many" tone="danger" text={WORDS.tooMany} /> : null}
       </View>}
-    />, foot, "For every workspace", { scroll: false })
+    />, foot, "For every VM", { scroll: false })
       : page("Choose repositories", leave, <>
         {headerPrefix}
         {failure && !loading ? <Notice testID="list-failed" tone="danger" text={failure} action={{ label: "Try again", onPress: () => again(false) }} />
@@ -222,7 +222,7 @@ export function ChooseRepositories({ api, orgId, app, installationId: opened, pa
             <View testID="grants-none"><EmptyState title="No repositories" detail={WORDS.grantsNone} icon={(color) => <FolderGit2 size={34} color={color} strokeWidth={1.6} />} /></View>
             {manageUrl ? <Button testID="manage-on-github" label="Manage on GitHub" kind="secondary" icon={(color) => <ExternalLink size={16} color={color} />} onPress={manage} /> : null}
           </>}
-      </>, foot, "For every workspace")}
+      </>, foot, "For every VM")}
     {picking ? <ChoiceSheet title="GitHub account" chosen={installationId} choices={installations.map((installation) => ({ id: installation.id, label: installation.accountLogin, ...(installation.state === "suspended" ? { detail: "Suspended on GitHub" } : {}) }))}
       onChoose={(id) => { setTyped(""); setQuery(""); setInstallationId(id); }} onClose={() => setPicking(false)} /> : null}
   </>;
@@ -233,6 +233,6 @@ const styles = StyleSheet.create({
   sectionGap: { gap: 12, marginBottom: 12 },
   footerGap: { gap: 12, marginTop: 12 },
   cardRow: { borderLeftWidth: StyleSheet.hairlineWidth, borderRightWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
-  cardTop: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
-  cardBottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: 16, borderBottomRightRadius: 16 },
+  cardTop: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: 14, borderTopRightRadius: 14 },
+  cardBottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: 14, borderBottomRightRadius: 14 },
 });

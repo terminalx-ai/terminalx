@@ -24,7 +24,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn(async () =>
 vi.mock("@tauri-apps/plugin-notification", () => ({ isPermissionGranted: async () => true, requestPermission: async () => "granted", sendNotification: vi.fn() }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setBadgeCount: async () => undefined, label: "main" }) }));
 vi.mock("@/lib/account", () => {
-  const account = { status: { state: "signed-out", identity: null, expiresAt: null, lastError: null, organizations: [] } };
+  const account = { status: { state: "signed-in", identity: null, expiresAt: null, lastError: null, organizations: [] } };
   return { useAccount: () => account, getAccount: () => account, subscribeAccount: () => () => undefined, refreshAccount: vi.fn() };
 });
 vi.mock("@/lib/theme", () => ({ useTheme: () => ({ resolvedMode: "dark" }) }));
@@ -49,7 +49,13 @@ const flush = () => act(async () => void (await new Promise((resolve) => setTime
 const openMenu = (element: HTMLElement) => fireEvent.pointerDown(element, { button: 0, ctrlKey: false, pointerType: "mouse" });
 
 /** The design's rows, top to bottom (02.12 Session more menu · target branch). */
-const DESIGNED = ["target", "rename-session", "rename-branch", "link-issue", "copy-link", "share", "mirror", "terminal-view", "archive"];
+const DESIGNED = ["rename-session", "link-issue", "copy-link", "share", "mirror", "branch", "split", "view", "terminal-view", "archive"];
+
+/** Branch, one step down in the menu. */
+async function openBranch(menu: HTMLElement) {
+  fireEvent.click(menu.querySelector('[data-row="branch"]')!);
+  await flush();
+}
 
 async function show() {
   backend.sessions = [sessionEntry("menu", FEATURE, [tab("t1", 1)], { title: "Fix login", branch: "raccoon/Quiet-Fox", worktreeName: "Quiet-Fox" })];
@@ -81,17 +87,20 @@ describe("the title bar's session menu", () => {
     const rows = [...menu.querySelectorAll<HTMLElement>("[data-row]")];
     expect(rows.map((row) => row.dataset.row)).toEqual(DESIGNED);
     expect(rows.map((row) => row.textContent?.trim())).toEqual([
-      expect.stringMatching(/^Target branch/),
       "Rename session…",
-      "Rename branch…",
       "Link issue",
       "Copy link",
-      "Share session…",
+      "Share…",
       expect.stringMatching(/^Mirror into repo rootTest these changes from the main checkout$/),
+      "Branch",
+      "Split pane",
+      "View",
       expect.stringMatching(/^Open in terminal view/),
       expect.stringMatching(/^Archive session/),
     ]);
-    for (const kept of ["Copy branch name", revealInFileManager, "Continue in New Session…", "Pair a phone…"]) expect(within(menu).getByText(kept)).toBeTruthy();
+    for (const kept of [revealInFileManager, "Continue in a new session…", "Pair a phone…"]) expect(within(menu).getByText(kept)).toBeTruthy();
+    await openBranch(menu);
+    for (const kept of ["Copy branch name", "Rename branch…"]) expect(screen.getByText(kept)).toBeTruthy();
   });
 
   it("shows only shortcuts the keymap has, with the keys it has for them", async () => {
@@ -131,7 +140,8 @@ describe("the title bar's session menu", () => {
 
   it("names the target branch in mono and in its own case, with no uppercase label", async () => {
     const menu = await show();
-    const target = within(menu).getByTestId("session-menu-target");
+    await openBranch(menu);
+    const target = screen.getByTestId("session-menu-target");
     expect(target.textContent).toBe("origin/Main");
     expect(target.className).toContain("font-mono");
     expect(menu.querySelector(".uppercase")).toBeNull();
@@ -140,7 +150,8 @@ describe("the title bar's session menu", () => {
   it("names the target Changes compares against when one is chosen there", async () => {
     localStorage.setItem(`changes-scope:local:${FEATURE}`, JSON.stringify({ scope: "all", target: "release/Next", commit: null }));
     const menu = await show();
-    expect(within(menu).getByTestId("session-menu-target").textContent).toBe("release/Next");
+    await openBranch(menu);
+    expect(screen.getByTestId("session-menu-target").textContent).toBe("release/Next");
   });
 
   it("opens the session's rename and issue dialogs", async () => {
@@ -156,7 +167,8 @@ describe("the title bar's session menu", () => {
 
   it("renames the branch in the sidebar's dialog", async () => {
     const menu = await show();
-    fireEvent.click(menu.querySelector('[data-row="rename-branch"]')!);
+    await openBranch(menu);
+    fireEvent.click(document.querySelector('[data-row="rename-branch"]')!);
     await flush();
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("raccoon/Quiet-Fox");

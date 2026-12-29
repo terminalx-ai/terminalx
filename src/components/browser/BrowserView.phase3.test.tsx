@@ -22,6 +22,7 @@ const findInBrowserPage = vi.fn(async () => ({ total: 5, current: 1 }));
 const clearBrowserFind = vi.fn(async () => undefined);
 const listBrowserProfiles = vi.fn(async () => ["default", "work"]);
 const openBrowserPage = vi.fn(async () => "page-new");
+const createProfile = vi.fn(async (label: string) => ({ id: label.toLowerCase().replace(/ /g, "-"), label, created: "" }));
 const openBrowserTab = vi.fn(async () => "page-new");
 const openExternalWebUrl = vi.fn(async () => undefined);
 const inspectBrowserSnapshot = vi.fn(async () => ({
@@ -75,6 +76,11 @@ const browserStoreState = vi.hoisted(() => ({
     }>
   >,
 }));
+
+vi.mock("@/lib/api", async (importOriginal) => {
+  const api = await importOriginal<typeof import("@/lib/api")>();
+  return { ...api, browser: { ...api.browser, createProfile: (label: string) => createProfile(label) } };
+});
 
 vi.mock("@/lib/browser", async (importOriginal) => {
   const { useBrowser, setPreviewSettings } = await importOriginal<typeof import("@/lib/browser")>();
@@ -163,6 +169,7 @@ beforeEach(() => {
   clearBrowserFind.mockClear();
   listBrowserProfiles.mockClear();
   openBrowserPage.mockClear();
+  createProfile.mockClear();
   openBrowserTab.mockClear();
   openExternalWebUrl.mockClear();
   inspectElementAtPagePoint.mockReset();
@@ -181,6 +188,12 @@ afterEach(() => {
   clearDrafts(() => true);
 });
 
+/** What is used now and then waits in the browser's one menu. */
+const fromMore = (testId: string) => {
+  fireEvent.pointerDown(screen.getByTestId("browser-toolbar-overflow"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(screen.getByTestId(testId));
+};
+
 describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverlay)", () => {
   it("renders sandboxed iframe for artifact:// URLs without starting Chromium screencast", () => {
     render(
@@ -195,9 +208,8 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     expect(iframe.getAttribute("src")).toBe("artifact://demo-app/index.html");
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
     expect(screen.getByTestId("browser-artifact-frame")).toBeTruthy();
-    expect(screen.getByTestId("browser-address-bar").className).toContain("rounded-full");
+    expect(screen.getByTestId("browser-address-bar").className).toContain("rounded-[");
     expect(screen.getByTestId("browser-address-bar").className).toContain("shadow-hairline");
-    expect(screen.getByTestId("browser-inspect-button").className).toContain("rounded-full");
     expect(watchScreencast).not.toHaveBeenCalled();
   });
 
@@ -232,7 +244,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       );
 
       // Toggle Inspect mode on
-      fireEvent.click(screen.getByTestId("browser-inspect-button"));
+      fromMore("browser-overflow-inspect");
       expect(screen.getByTestId("visual-annotator-overlay")).toBeTruthy();
 
       // Click stage to pick the inspected React component
@@ -270,15 +282,11 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     const form = addressBar.closest("form")!;
     expect(form.className).toContain("@container/browser-toolbar");
 
-    // Secondary buttons progressively hide at 460px / 580px so the address bar never collapses at 399px Right Panel width.
+    // The address keeps the room: only what is used all the time, or is switched on now, stands beside it.
     expect(screen.getByRole("button", { name: "Forward" }).className).toContain("@max-[460px]/browser-toolbar:hidden");
-    expect(screen.getByTestId("browser-viewport-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
-    expect(screen.getByTestId("browser-inspect-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
     expect(screen.getByTestId("browser-notes-button").className).toContain("@max-[460px]/browser-toolbar:hidden");
-    expect(screen.getByTestId("browser-screenshot-button").className).toContain("@max-[780px]/browser-toolbar:hidden");
-    expect(screen.getByTestId("browser-copy-url-button").className).toContain("@max-[780px]/browser-toolbar:hidden");
-    expect(screen.getByRole("button", { name: "Pause preview" }).className).toContain("@max-[780px]/browser-toolbar:hidden");
-    expect(screen.getByRole("button", { name: "Open in browser" }).className).toContain("@max-[780px]/browser-toolbar:hidden");
+    for (const id of ["browser-viewport-button", "browser-inspect-button", "browser-console-button"]) expect(screen.queryByTestId(id)).toBeNull();
+    for (const name of ["Resume preview", "Copy URL", "Open in browser", "Send screenshot to chat"]) expect(screen.queryByRole("button", { name })).toBeNull();
 
     // Overflow & developer action menu stays available and exposes collapsed & developer actions.
     const overflow = screen.getByTestId("browser-toolbar-overflow");
@@ -356,7 +364,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     expect(setScreencast).toHaveBeenCalledWith("page-1", true, expect.objectContaining({ format: "png" }));
 
     // Pausing reveals an inline Resume button directly inside the overlay.
-    fireEvent.click(screen.getByRole("button", { name: "Pause preview" }));
+    fromMore("browser-overflow-pause");
     const resume = screen.getByTestId("browser-resume-button");
     fireEvent.click(resume);
     expect(screen.queryByTestId("browser-resume-button")).toBeNull();
@@ -372,7 +380,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       />,
     );
 
-    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fromMore("browser-overflow-viewport");
     fireEvent.click(screen.getByTestId("browser-viewport-mobile"));
 
     await waitFor(() =>
@@ -424,7 +432,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       />,
     );
 
-    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fromMore("browser-overflow-viewport");
     fireEvent.click(screen.getByTestId("browser-emulate-theme-dark"));
 
     await waitFor(() =>
@@ -581,7 +589,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       />,
     );
 
-    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fromMore("browser-overflow-viewport");
     fireEvent.click(screen.getByTestId("browser-zoom-150"));
 
     const surface = screen.getByTestId("browser-surface");
@@ -654,7 +662,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       />,
     );
 
-    fireEvent.click(screen.getByTestId("browser-inspect-button"));
+    fromMore("browser-overflow-inspect");
     const surface = screen.getByTestId("browser-surface");
     const inspectOverlay = screen.getByTestId("visual-annotator-overlay");
     expect(surface.contains(inspectOverlay)).toBe(false);
@@ -735,7 +743,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       />,
     );
 
-    fireEvent.click(screen.getByTestId("browser-console-button"));
+    fromMore("browser-overflow-console");
 
     // Long stack trace has Show more / Show less toggle
     const expandBtn = screen.getByTestId("browser-console-expand-entry");
@@ -870,7 +878,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
     expect(sendPageInput).not.toHaveBeenCalled();
 
     // Open viewport popover to verify zoom stepped from "fit" (1) to 125%
-    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fromMore("browser-overflow-viewport");
     expect(screen.getByTestId("browser-zoom-125").getAttribute("aria-pressed")).toBe("true");
     mockLastFrame.value = null;
   });
@@ -902,10 +910,10 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       }),
     );
 
-    // Re-open and create/open a new named profile
+    // A new name is made into a profile first, and the page opens in the profile that was made.
     fireEvent.click(screen.getByTestId("browser-profile-pill"));
     const newInput = await screen.findByTestId("browser-new-profile-input");
-    fireEvent.change(newInput, { target: { value: "qa-profile" } });
+    fireEvent.change(newInput, { target: { value: " QA Profile " } });
     fireEvent.click(screen.getByTestId("browser-new-profile-submit"));
     await waitFor(() =>
       expect(openBrowserPage).toHaveBeenCalledWith("/repo", "https://example.test/profile", {
@@ -913,6 +921,38 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
         profile: "qa-profile",
       }),
     );
+    expect(createProfile).toHaveBeenCalledExactlyOnceWith("QA Profile");
+    expect(createProfile.mock.invocationCallOrder[0]).toBeLessThan(openBrowserPage.mock.invocationCallOrder.at(-1)!);
+  });
+
+  it("opens a profile that is there already instead of making it again", async () => {
+    listBrowserProfiles.mockResolvedValueOnce(["default", "work"]);
+    render(<BrowserView session={{ id: "sess-browser" }} page={makePage("https://example.test/profile")} active compact />);
+    fireEvent.click(screen.getByTestId("browser-profile-pill"));
+    await screen.findByTestId("browser-profile-option-work");
+    fireEvent.change(screen.getByTestId("browser-new-profile-input"), { target: { value: "Work" } });
+    fireEvent.click(screen.getByTestId("browser-new-profile-submit"));
+    await waitFor(() => expect(openBrowserPage).toHaveBeenCalledWith("/repo", "https://example.test/profile", { showInPanel: true, profile: "work" }));
+    expect(createProfile).not.toHaveBeenCalled();
+  });
+
+  it("says in words why a profile was not made, and keeps the name that was typed", async () => {
+    createProfile.mockRejectedValueOnce("invalid_arguments: A browser profile qa-profile already exists.");
+    render(<BrowserView session={{ id: "sess-browser" }} page={makePage("https://example.test/profile")} active compact />);
+    fireEvent.click(screen.getByTestId("browser-profile-pill"));
+    const field = await screen.findByTestId<HTMLInputElement>("browser-new-profile-input");
+    fireEvent.change(field, { target: { value: "qa profile" } });
+    fireEvent.click(screen.getByTestId("browser-new-profile-submit"));
+    const said = await screen.findByTestId("browser-new-profile-error");
+    expect(said.textContent).toBe("A browser profile qa-profile already exists.");
+    expect(field.value).toBe("qa profile");
+    expect(openBrowserPage).not.toHaveBeenCalled();
+  });
+
+  it("shows a page's error without the code in front of it", async () => {
+    browserStoreState.pageState = { "page-1": { loading: false, canGoBack: false, canGoForward: false, error: "browser_error: The page did not answer." } };
+    render(<BrowserView session={{ id: "sess-browser" }} page={makePage("https://example.test/app")} active compact />);
+    expect(screen.getByRole("alert").textContent).toBe("The page did not answer.");
   });
 
   it("dispatches CPU throttling presets (1x, 4x, 6x) from the Viewport popover", async () => {
@@ -925,7 +965,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       />,
     );
 
-    fireEvent.click(screen.getByTestId("browser-viewport-button"));
+    fromMore("browser-overflow-viewport");
     fireEvent.click(screen.getByTestId("browser-emulate-cpu-4"));
 
     await waitFor(() =>
@@ -984,7 +1024,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       />,
     );
 
-    fireEvent.click(screen.getByTestId("browser-console-button"));
+    fromMore("browser-overflow-console");
     fireEvent.click(screen.getByTestId("browser-console-filter-network"));
 
     expect(screen.getByTestId("browser-network-type-filters")).toBeTruthy();
@@ -1091,7 +1131,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
       });
 
       // Enable Inspect mode on the live screencast (using defaultScreencastInspect, no custom inspectPoint prop)
-      fireEvent.click(screen.getByTestId("browser-inspect-button"));
+      fromMore("browser-overflow-inspect");
       expect(screen.getByTestId("visual-annotator-overlay")).toBeTruthy();
 
       // Click at (100, 75) in 400x300 client box -> maps to (200, 150) in 800x600 page CSS pixels
@@ -1158,7 +1198,7 @@ describe("BrowserView Phase 3 wiring (artifact:// preview & VisualAnnotatorOverl
         toJSON: () => ({}),
       });
 
-      fireEvent.click(screen.getByTestId("browser-inspect-button"));
+      fromMore("browser-overflow-inspect");
       fireEvent.click(screen.getByTestId("visual-annotator-stage"), { clientX: 50, clientY: 40 });
 
       await waitFor(() => expect(elementInfoAtPagePoint).toHaveBeenCalledWith("page-1", 50, 40, false));

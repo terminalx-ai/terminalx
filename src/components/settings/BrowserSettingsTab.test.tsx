@@ -87,7 +87,7 @@ describe("BrowserSettingsTab", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Add profile/i }));
     const input = screen.getByLabelText("New browser profile name") as HTMLInputElement;
-    expect(input.className).toContain("focus-visible:ring-inset");
+    expect(input.className).toContain("tx-field");
     fireEvent.change(input, { target: { value: "Temporary" } });
     fireEvent.keyDown(input, { key: "Escape" });
 

@@ -669,7 +669,7 @@ export function fileErrorText(error: unknown): string {
     case "path_forbidden":
       return "This path is outside the workspace and cannot be opened.";
     case "too_large":
-      return "This file is too large to open from the cloud workspace.";
+      return "This file is too large to open from the cloud VM.";
     case "not_found":
       return "This file no longer exists in the workspace.";
     case "forbidden":

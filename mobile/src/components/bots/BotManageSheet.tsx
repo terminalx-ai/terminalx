@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ArrowRightLeft, ChevronRight, SlidersHorizontal, Trash2, X } from "lucide-react-native";
+import { ArrowRightLeft, ChevronRight, MessageSquarePlus, SlidersHorizontal, Trash2, X } from "lucide-react-native";
 import type { Bot } from "@mobile/data/bots";
 import type { BotsDeleteResult, BotsMoveResult, RpcMutationResult } from "@mobile/data/host-api";
 import { BotAvatar } from "@mobile/ui/bots";
@@ -13,6 +13,8 @@ export interface BotManageSheetProps {
   bot: Bot;
   moveTargets: readonly MoveTargetOption[];
   busy: boolean;
+  /** Starts a chat with it. */
+  onNewSession?(): void;
   onEdit(): void;
   onMove(destination: string): Promise<RpcMutationResult<BotsMoveResult>>;
   onDelete(): Promise<RpcMutationResult<BotsDeleteResult>>;
@@ -26,6 +28,7 @@ export function BotManageSheet({
   bot,
   moveTargets,
   busy,
+  onNewSession,
   onEdit,
   onMove,
   onDelete,
@@ -89,7 +92,7 @@ export function BotManageSheet({
                 {`Runs on ${bot.runsOn}${bot.paused ? " · Paused" : ""}`}
               </Text>
             </View>
-            <Pressable
+            <Pressable hitSlop={5}
               testID="bot-manage-close"
               accessibilityRole="button"
               accessibilityLabel="Close"
@@ -105,6 +108,20 @@ export function BotManageSheet({
               <Text style={[styles.error, { color: palette.danger }]}>{error}</Text>
             ) : null}
 
+            {onNewSession ? (
+              <Pressable
+                testID={`bot-new-session-${bot.id}`}
+                accessibilityRole="button"
+                onPress={() => { onClose(); onNewSession(); }}
+                style={({ pressed }) => [styles.row, { borderBottomColor: palette.border }, pressed && { backgroundColor: palette.raised }]}
+              >
+                <MessageSquarePlus size={18} color={palette.muted} />
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowTitle, { color: palette.ink }]}>New session</Text>
+                </View>
+              </Pressable>
+            ) : null}
+
             <Pressable
               testID="bot-manage-edit"
               accessibilityRole="button"
@@ -114,11 +131,11 @@ export function BotManageSheet({
               }}
               style={[styles.row, { borderBottomColor: palette.border }]}
             >
-              <SlidersHorizontal size={18} color={palette.ink} />
+              <SlidersHorizontal size={18} color={palette.muted} />
               <View style={styles.rowText}>
-                <Text style={[styles.rowTitle, { color: palette.ink }]}>Edit bot settings</Text>
+                <Text style={[styles.rowTitle, { color: palette.ink }]}>Settings</Text>
                 <Text style={[styles.rowSub, { color: palette.muted }]}>
-                  Name, role title, model, access &amp; quiet hours
+                  Name, role, model, access and quiet hours
                 </Text>
               </View>
               <ChevronRight size={16} color={palette.muted} />
@@ -130,13 +147,13 @@ export function BotManageSheet({
               onPress={() => setMoving((prev) => !prev)}
               style={[styles.row, { borderBottomColor: palette.border }]}
             >
-              <ArrowRightLeft size={18} color={palette.info} />
+              <ArrowRightLeft size={18} color={palette.muted} />
               <View style={styles.rowText}>
                 <Text style={[styles.rowTitle, { color: palette.ink }]}>
-                  Move bot to another host
+                  Move to another machine
                 </Text>
                 <Text style={[styles.rowSub, { color: palette.muted }]}>
-                  Migrate duties &amp; memory to another paired host
+                  Its duties and memory go with it
                 </Text>
               </View>
               <ChevronRight size={16} color={palette.muted} />
@@ -167,7 +184,7 @@ export function BotManageSheet({
                           {target.label}
                         </Text>
                         <Text style={[styles.rowSub, { color: palette.muted }]}>
-                          {current ? "Current host" : target.detail}
+                          {current ? "It is here now" : target.detail}
                         </Text>
                       </View>
                     </Pressable>
@@ -176,56 +193,31 @@ export function BotManageSheet({
               </View>
             ) : null}
 
-            <View
-              style={[
-                styles.dangerPanel,
-                {
-                  backgroundColor: `${palette.danger}18`,
-                  borderColor: `${palette.danger}44`,
-                },
-              ]}
-            >
-              <View style={styles.dangerHead}>
-                <Trash2 size={17} color={palette.danger} />
-                <View style={styles.rowText}>
-                  <Text style={[styles.dangerTitle, { color: palette.danger }]}>
-                    {`Delete ${bot.name}?`}
-                  </Text>
-                  <Text style={[styles.dangerSub, { color: palette.ink }]}>
-                    Stops scheduled duties and removes role, memory, and workspace config. Chat transcripts stay readable.
-                  </Text>
+            {confirmDelete ? (
+              <View style={[styles.dangerPanel, { borderColor: `${palette.danger}66` }]}>
+                <Text style={[styles.dangerTitle, { color: palette.ink }]}>{`Delete ${bot.name}?`}</Text>
+                <Text style={[styles.dangerSub, { color: palette.muted }]}>
+                  Its duties stop, and its role, memory and settings are removed. Its conversations stay readable. This cannot be undone.
+                </Text>
+                <View style={styles.dangerActions}>
+                  <Button label="Cancel" kind="secondary" onPress={() => setConfirmDelete(false)} style={styles.grow} />
+                  <Button testID="sheet-delete-confirm" label={`Delete ${bot.name}`} kind="danger" disabled={busy} onPress={() => void handleDelete()} style={styles.grow} />
                 </View>
               </View>
-              {confirmDelete ? (
-                <View style={styles.dangerActions}>
-                  <Button
-                    label="Cancel"
-                    kind="secondary"
-                    size="small"
-                    onPress={() => setConfirmDelete(false)}
-                    style={styles.grow}
-                  />
-                  <Button
-                    testID="sheet-delete-confirm"
-                    label={`Delete ${bot.name}`}
-                    kind="danger"
-                    size="small"
-                    disabled={busy}
-                    onPress={() => void handleDelete()}
-                    style={styles.grow}
-                  />
+            ) : (
+              <Pressable
+                testID="sheet-delete-trigger"
+                accessibilityRole="button"
+                disabled={busy}
+                onPress={() => setConfirmDelete(true)}
+                style={({ pressed }) => [styles.row, { borderBottomColor: "transparent", opacity: busy ? 0.45 : 1 }, pressed && { backgroundColor: palette.raised }]}
+              >
+                <Trash2 size={18} color={palette.danger} />
+                <View style={styles.rowText}>
+                  <Text style={[styles.rowTitle, { color: palette.danger }]}>{`Delete ${bot.name}…`}</Text>
                 </View>
-              ) : (
-                <Button
-                  testID="sheet-delete-trigger"
-                  label={`Delete ${bot.name}`}
-                  kind="danger"
-                  size="small"
-                  disabled={busy}
-                  onPress={() => setConfirmDelete(true)}
-                />
-              )}
-            </View>
+              </Pressable>
+            )}
           </ScrollView>
         </View>
       </View>
@@ -238,8 +230,8 @@ const styles = StyleSheet.create({
   backdrop: { backgroundColor: "#00000080" },
   sheet: {
     maxHeight: "86%",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -252,7 +244,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerText: { flex: 1, gap: 2 },
-  title: { fontSize: 16, fontWeight: "700" },
+  title: { fontSize: 16, fontWeight: "600" },
   sub: { fontSize: 12 },
   closeBtn: {
     width: 34,
@@ -276,10 +268,10 @@ const styles = StyleSheet.create({
   moveList: { gap: 8, paddingVertical: 4 },
   moveOption: {
     padding: 10,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  moveLabel: { fontSize: 14, fontWeight: "600" },
+  moveLabel: { fontSize: 15, fontWeight: "600" },
   dangerPanel: {
     borderRadius: 14,
     borderWidth: 1,
@@ -287,8 +279,7 @@ const styles = StyleSheet.create({
     gap: 12,
     marginTop: 4,
   },
-  dangerHead: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
-  dangerTitle: { fontSize: 15, fontWeight: "700" },
+  dangerTitle: { fontSize: 15, fontWeight: "600" },
   dangerSub: { fontSize: 13, lineHeight: 18 },
   dangerActions: { flexDirection: "row", gap: 8 },
   grow: { flex: 1 },

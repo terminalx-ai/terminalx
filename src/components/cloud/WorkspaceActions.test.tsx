@@ -90,7 +90,7 @@ describe("WorkspaceLifecycleDialog", () => {
     const before = Date.now();
     const onClose = open("delete");
     fireEvent.click(await screen.findByRole("radio", { name: "Stop" }));
-    fireEvent.click(button(/Stop workspace/));
+    fireEvent.click(button(/Stop VM/));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(mocks.api.cloudWorkspaceSuspend).toHaveBeenCalledTimes(1);
     expect(mocks.api.cloudWorkspaceDelete).not.toHaveBeenCalled();
@@ -130,8 +130,8 @@ describe("WorkspaceLifecycleDialog", () => {
     mocks.api.cloudWorkspaceArchive.mockResolvedValue(snapshot("archive") as never);
     const onClose = open("stop");
     fireEvent.click(await screen.findByRole("radio", { name: "Archive" }));
-    await waitFor(() => expect(button(/Archive workspace/).disabled).toBe(false));
-    fireEvent.click(button(/Archive workspace/));
+    await waitFor(() => expect(button(/Archive VM/).disabled).toBe(false));
+    fireEvent.click(button(/Archive VM/));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(close).not.toHaveBeenCalled();
     expect(mocks.applyCloudSnapshot).toHaveBeenCalledTimes(1);

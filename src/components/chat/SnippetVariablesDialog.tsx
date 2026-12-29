@@ -23,7 +23,7 @@ export function SnippetVariablesDialog({ text, onInsert, onClose }: { text: stri
             <input
               {...textProps}
               autoFocus={index === 0}
-              className="w-full rounded-md border border-hairline bg-background px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+              className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 outline-none"
               value={values[name] ?? ""}
               onChange={(event) => setValues((was) => ({ ...was, [name]: event.target.value }))}
             />

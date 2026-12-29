@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { orchestration } from "@/lib/api";
-import type { AutoStep, Cap, MergeState, PieceKind, PieceState, PieceTry, Route, RoutedAgent, RoutingRows, RoutingTable, Run, RunCheck, RunEstimate, RunGate, RunHold, RunLimits, RunPiece, RunPlan, RunRefusal, RunReview, RunState, RunVerification, RunWindowUse, Tier, TryOutcome, TryStep } from "@/types/orchestration";
+import type { AutoStep, Cap, GateResult, MergeState, PieceKind, PieceState, PieceTry, Route, RoutedAgent, RoutingRows, RoutingTable, Run, RunCheck, RunEstimate, RunGate, RunHold, RunLimits, RunPiece, RunPlan, RunRefusal, RunReview, RunState, RunVerification, RunWindowUse, Tier, TryOutcome, TryStep } from "@/types/orchestration";
 
 /** The runs this window has heard of, by the session that leads each: a lead has one run to show, its newest. */
 let runs: Record<string, Run | null> = {};
@@ -229,7 +229,7 @@ export const PIECE_KINDS: { kind: PieceKind; usedFor: string }[] = [
   { kind: "code", usedFor: "Everyday engineering" },
   { kind: "refactor", usedFor: "Architecture, large refactors" },
   { kind: "research", usedFor: "Deep research and analysis" },
-  { kind: "verify", usedFor: "Checking a worker's result" },
+  { kind: "verify", usedFor: "Checking an agent's result" },
 ];
 
 export const ROUTED_AGENTS: { agent: RoutedAgent; name: string }[] = [
@@ -281,20 +281,20 @@ export const TIER_DOT: Record<Tier, string> = { small: "text-info", mid: "text-a
 /** What made a try differ from the one before it, as the tries of a piece say it. */
 export const TRY_STEP_LABEL: Record<TryStep, string> = {
   first: "First try",
-  retry: "Retried with the failure text",
-  effort: "Retried with the failure text, effort raised one level",
-  tier: "Moved up one model at one effort level lower",
-  widened: "Tried again with its files widened",
-  lead: "Taken over by the lead",
+  retry: "Tried again, told what failed",
+  effort: "Tried again with more effort, told what failed",
+  tier: "Tried again on a stronger model",
+  widened: "Tried again, allowed to change more files",
+  lead: "Finished by the main agent",
 };
 
 /** How a try ended, in a word or two; a try with no outcome is under way or not yet started. */
 export const TRY_OUTCOME_LABEL: Record<TryOutcome, string> = {
   done: "Done",
   failed: "Failed",
-  partial: "Partial",
+  partial: "Partly done",
   checkFailed: "Check failed",
-  blocked: "Blocked",
+  blocked: "Stuck",
   stopped: "Stopped",
 };
 
@@ -330,13 +330,13 @@ export function waitsForReset(run: Pick<Run, "state" | "pause">): boolean {
 
 /** What each step a run took by itself is called in the Run view's list. */
 export const AUTO_STEP_LABEL: Record<AutoStep, string> = {
-  askedVerifierAgain: "Asked again",
-  handedToLead: "To the lead",
-  acceptedBaseFailure: "Failing on base",
-  waitsForReset: "Waits for reset",
-  wentOnAfterReset: "Went on",
-  ignoredStaleReport: "Late report",
-  stoppedOldWorker: "Worker stopped",
+  askedVerifierAgain: "Asked the reviewer again",
+  handedToLead: "Given to the main agent",
+  acceptedBaseFailure: "Failed before this change too",
+  waitsForReset: "Waits for the usage reset",
+  wentOnAfterReset: "Went on after the reset",
+  ignoredStaleReport: "Ignored a late report",
+  stoppedOldWorker: "Stopped an earlier agent",
 };
 
 /** The ladder ran out: the piece is blocked and its last try fell short (`Piece::gave_up`). */
@@ -347,37 +347,45 @@ export function gaveUp(piece: Pick<RunPiece, "state" | "tries">): boolean {
 
 export const RUN_STATE_LABEL: Record<RunState, string> = {
   planned: "Ready to start",
-  awaitingApproval: "Plan waiting for you",
-  running: "Run",
-  needsYou: "Run paused, needs you",
+  awaitingApproval: "Waiting for your approval",
+  running: "Working",
+  needsYou: "Paused, needs you",
   verifying: "Checking results",
   merging: "Merging",
-  done: "Run done",
-  stopped: "Run stopped",
-  failed: "Run failed",
+  done: "Done",
+  stopped: "Stopped",
+  failed: "Failed",
 };
 
 export const PIECE_STATE_LABEL: Record<ShownPieceState, string> = {
   queued: "Queued",
   waiting: "Waiting",
-  running: "Running",
+  running: "Working",
   stalled: "Stalled",
-  verifying: "Verifying",
+  verifying: "Checking",
   done: "Done",
-  blocked: "Blocked",
+  blocked: "Stuck",
   failed: "Failed",
   stopped: "Stopped",
   skipped: "Skipped",
-  lead: "With the lead",
+  lead: "With the main agent",
 };
 
-/** A gate as a row names it (`verify::Gate`), in the order they run. */
+/** What each check looks at, as a piece's panel names it (`verify::Gate`), in the order they run. */
 export const GATE_LABEL: Record<RunGate, string> = {
-  report: "Report",
-  scope: "Scope",
-  branch: "Branch state",
-  commands: "Command checks",
-  review: "Review",
+  report: "Reported its result",
+  scope: "Changed only its own files",
+  branch: "Everything is committed",
+  commands: "Its commands pass",
+  review: "Read by a reviewer",
+};
+/** The same check when it did not pass, as what went wrong. */
+export const GATE_FAILED_LABEL: Record<RunGate, string> = {
+  report: "It gave no usable report",
+  scope: "It changed files that are not its own",
+  branch: "Not everything is committed",
+  commands: "A command failed",
+  review: "A reviewer did not pass it",
 };
 export const GATE_ORDER: RunGate[] = ["report", "scope", "branch", "commands", "review"];
 
@@ -390,10 +398,10 @@ export function pieceCheck(piece: Pick<RunPiece, "tries">): RunVerification | un
 export function verifyingText(piece: Pick<RunPiece, "tries">): string {
   const review = pieceCheck(piece)?.review;
   if (!review) return "Running its checks";
-  if (review.verifiers.some((verifier) => verifier.waiting && !verifier.verdict && !verifier.problem)) return "Verifier needs you: open its conversation";
-  if (review.voters === 1) return "Waiting on the verifier";
+  if (review.verifiers.some((verifier) => verifier.waiting && !verifier.verdict && !verifier.problem)) return "The reviewer asks you something";
+  if (review.voters === 1) return "A reviewer is reading it";
   const answered = review.verifiers.filter((verifier) => verifier.verdict || verifier.problem).length;
-  return `Waiting on verifiers, ${answered} of ${review.voters} answered`;
+  return `Reviewers are reading it, ${answered} of ${review.voters} answered`;
 }
 
 /** `38s`, `2m 05s`: how long a command ran. */
@@ -441,7 +449,7 @@ export function shownPieceState(run: Pick<Run, "pieces">, piece: Pick<RunPiece, 
 }
 
 const settingsRequests = new Set<() => void>();
-/** Open Settings → Orchestrator, from wherever a run's limits are shown. */
+/** Open Settings → Runs, from wherever a run's limits are shown. */
 export function requestOrchestratorSettings() {
   settingsRequests.forEach((listener) => listener());
 }
@@ -557,19 +565,19 @@ export function mergeNote(run: Run, row: MergeRow): string {
       return `${files} ${files === 1 ? "file conflicts" : "files conflict"}${others.length ? ` with piece ${numberList(others)}` : ""}`;
     }
     case "integrationFailed":
-      return merge?.byHand ? "Merged by the lead; not undone" : "Merge undone";
+      return merge?.byHand ? "Merged by the main agent, not undone" : "The merge was undone";
     case "merged":
-      return merge?.byHand ? "Merged by the lead" : "";
+      return merge?.byHand ? "Merged by the main agent" : "";
     case "skipped":
-      return row.piece.state === "skipped" ? "Skipped: the run goes on without it" : "Left out of the last merge";
+      return row.piece.state === "skipped" ? "Skipped, the run goes on without it" : "Left out of the last merge";
     case "failed":
       return merge?.note ?? "Git could not merge it";
     case "merging":
-      return run.merge?.pending?.after ? "Running the integration check" : "";
+      return run.merge?.pending?.after ? "Running the check" : "";
     case "notAccepted":
       return `Its result is not accepted yet (${PIECE_STATE_LABEL[row.piece.state].toLowerCase()})`;
     case "waiting":
-      return row.waitsFor.length ? `Waits for ${numberList(row.waitsFor)}` : run.merge?.stoppedAt ? `The merge stopped at ${pieceNumbers(run)[run.merge.stoppedAt] ?? run.merge.stoppedAt}` : "";
+      return row.waitsFor.length ? `After ${numberList(row.waitsFor)}` : run.merge?.stoppedAt ? `The merge stopped at ${pieceNumbers(run)[run.merge.stoppedAt] ?? run.merge.stoppedAt}` : "";
     default:
       return "";
   }
@@ -581,18 +589,18 @@ export function mergeSubtitle(run: Run): string {
   const rows = mergeRows(run).filter((row) => row.piece.state !== "skipped");
   const numbers = pieceNumbers(run);
   const merged = rows.filter((row) => row.state === "merged").length;
-  const count = `${merged} of ${rows.length} ${rows.length === 1 ? "branch is" : "branches are"} in`;
-  if (run.state === "done") return `Every piece is merged into ${run.merge?.into || "the lead's branch"} and the checks passed on the result. Nothing was pushed.`;
-  if (run.mergeUnderWay) return `Merging in dependency order. ${count}.`;
+  const count = `${merged} of ${rows.length} ${rows.length === 1 ? "piece is" : "pieces are"} merged`;
+  if (run.state === "done") return `Every piece is merged into ${run.merge?.into || "this session's branch"} and the checks passed on the result. Nothing was pushed.`;
+  if (run.mergeUnderWay) return `${count}.`;
   const stopped = run.merge?.stoppedAt ? rows.find((row) => row.piece.id === run.merge?.stoppedAt) : undefined;
-  if (stopped?.state === "conflict") return `Merging in dependency order. ${count}; piece ${numbers[stopped.piece.id]} conflicts.`;
-  if (stopped) return `Merging in dependency order. ${count}; piece ${numbers[stopped.piece.id]} could not be merged.`;
+  if (stopped?.state === "conflict") return `${count}, piece ${numbers[stopped.piece.id]} conflicts.`;
+  if (stopped) return `${count}, piece ${numbers[stopped.piece.id]} could not be merged.`;
   const failed = rows.filter((row) => row.state === "integrationFailed").map((row) => row.number);
-  if (failed.length) return `Merging in dependency order. ${count}; the integration check failed after piece ${numberList(failed)}.`;
+  if (failed.length) return `${count}, the check failed after piece ${numberList(failed)}.`;
   // A lead's take-over records its cost under `merge` before any merge began: `into` says one did.
-  if (!run.merge?.into) return `Every result is accepted. ${rows.length} ${rows.length === 1 ? "branch waits" : "branches wait"} to be merged into the lead's branch.`;
-  if (rows.length > 0 && merged === rows.length) return run.reason ? "Every branch is in. A check failed on the merged result." : "Every branch is in.";
-  return `Merging in dependency order. ${count}.`;
+  if (!run.merge?.into) return `Every piece passed its checks. ${rows.length} ${rows.length === 1 ? "piece is" : "pieces are"} ready to merge into this session's branch.`;
+  if (rows.length > 0 && merged === rows.length) return run.reason ? "Every piece is merged, but a check failed on the result." : "Every piece is merged.";
+  return `${count}.`;
 }
 
 /** Why a file conflicts, from the plan and the merges alone: who was given it, and who else changed it. */
@@ -604,7 +612,7 @@ export function conflictReasons(run: Run, piece: RunPiece): string[] {
     const others = (file.with ?? []).map((id) => numbers[id]).filter(Boolean);
     if (file.owner && file.owner !== piece.id) return `${name} is listed under piece ${numbers[file.owner] ?? file.owner} only, but piece ${self} changed it too.`;
     if (others.length) return `${name} was changed by piece ${numberList(others)}, already merged, and by piece ${self}, each from the same starting point.`;
-    return `${name} changed on the lead's branch after piece ${self} was started.`;
+    return `${name} changed on this session's branch after piece ${self} was started.`;
   });
 }
 /** `16:10`, or `Tue 16:10` when not today: when a usage window resets. */
@@ -637,11 +645,11 @@ export function mainWindow(run: Pick<Run, "usage">): RunWindowUse | null {
 export function holdText(run: { limits: RunLimits }, hold: RunHold): string {
   switch (hold) {
     case "runLimit":
-      return `Queued: ${run.limits.workers} ${run.limits.workers === 1 ? "worker" : "workers"} at a time in this run`;
+      return `Waits for a free place: ${run.limits.workers} ${run.limits.workers === 1 ? "agent works" : "agents work"} at once in this run`;
     case "appLimit":
-      return "Queued: the app runs as many workers as it allows";
+      return "Waits for a free place: the app runs as many agents as it allows";
     case "budget":
-      return "Waits for you: the run reached its budget";
+      return "Waits for you: the run reached its limit";
   }
 }
 
@@ -672,7 +680,7 @@ export function mergeButton(run: Run): { label: string; disabled: boolean; why?:
   if (!run.pieces.every(pieceSettled)) return { label, disabled: true, why: "Merge unlocks when every piece is done." };
   const stopped = run.merge?.stoppedAt ? run.pieces.find((piece) => piece.id === run.merge?.stoppedAt) : undefined;
   if (stopped && currentMerge(stopped)?.state === "conflict") {
-    return { label, disabled: true, why: `Piece ${pieceNumbers(run)[stopped.id] ?? stopped.id} conflicts. Send it back, resolve it in the lead, or skip it, then continue.` };
+    return { label, disabled: true, why: `Piece ${pieceNumbers(run)[stopped.id] ?? stopped.id} conflicts. Send it back, give it to the main agent, or skip it, then continue.` };
   }
   return { label, disabled: !!run.mergeUnderWay };
 }
@@ -692,22 +700,110 @@ export function skippedWith(run: Pick<Run, "pieces">, id: string): RunPiece[] {
   return run.pieces.filter((piece) => piece.id !== id && out.has(piece.id));
 }
 
-/**
- * The line under a started run's goal while a piece is blocked, in 18.03's words: which pieces are
- * blocked, what waits for them, and whether anything else is running. `null` while none is.
- */
-export function blockedSubtitle(run: Run): string | null {
-  // One the run hands to the lead by itself is not held up on the person (#1004).
-  const blocked = run.pieces.filter((piece) => (piece.state === "blocked" || piece.state === "failed") && !goesToLead(piece));
-  if (!blocked.length) return null;
+/** `After 3, 4 and 5`: what a piece waits for, by number. With `open`, only the pieces that are not done yet. */
+export function afterText(run: Pick<Run, "pieces">, piece: Pick<RunPiece, "dependsOn">, open = false): string | null {
   const numbers = pieceNumbers(run);
-  const ids = new Set(blocked.map((piece) => piece.id));
-  const held = run.pieces.filter((piece) => piece.state === "queued" && piece.dependsOn.some((on) => ids.has(on))).map((piece) => numbers[piece.id]);
-  const running = run.pieces.filter((piece) => ["running", "stalled", "verifying", "lead"].includes(piece.state)).length;
-  const first = `${blocked.length === 1 ? `Piece ${numbers[blocked[0].id]} is` : `Pieces ${numberList(blocked.map((piece) => numbers[piece.id]))} are`} blocked.`;
-  const parts = [
-    held.length ? `${held.length === 1 ? `Piece ${held[0]} waits` : `Pieces ${numberList(held)} wait`} for ${blocked.length === 1 ? "it" : "them"}` : null,
-    running ? `${running} ${running === 1 ? "piece is" : "pieces are"} under way` : held.length ? "nothing else is running" : "Nothing else is running",
-  ].filter(Boolean) as string[];
-  return `${first} ${parts.join("; ")}.`;
+  const on = (open ? openDependencies(run, piece).map((dep) => dep.id) : piece.dependsOn).map((id) => numbers[id]).filter(Boolean).sort((a, b) => a - b);
+  return on.length ? `After ${numberList(on)}` : null;
+}
+
+/** The four groups a person thinks of a run's pieces in; the Board's columns and the progress line follow them. */
+export type PieceGroup = "needsYou" | "working" | "waiting" | "settled";
+export function pieceGroup(piece: RunPiece): PieceGroup {
+  if (unresolvedMerge(piece)) return "needsYou";
+  switch (piece.state) {
+    case "blocked":
+      return goesToLead(piece) ? "working" : "needsYou";
+    case "failed":
+      return "needsYou";
+    case "verifying":
+      return pieceCheck(piece)?.review?.verifiers.some((verifier) => verifier.waiting && !verifier.verdict && !verifier.problem) ? "needsYou" : "working";
+    case "running":
+    case "stalled":
+    case "lead":
+      return "working";
+    case "queued":
+      return "waiting";
+    case "done":
+    case "skipped":
+    case "stopped":
+      return "settled";
+  }
+}
+
+/** How far a started run is, in a sentence: `2 of 6 done, 3 under way, 1 waiting`. */
+export function progressText(run: Pick<Run, "pieces">): string {
+  const count = (group: PieceGroup) => run.pieces.filter((piece) => pieceGroup(piece) === group).length;
+  const skipped = run.pieces.filter((piece) => piece.state === "skipped").length;
+  return [
+    `${donePieces(run).length} of ${run.pieces.length} done`,
+    count("needsYou") ? `${count("needsYou")} stuck` : null,
+    count("working") ? `${count("working")} under way` : null,
+    count("waiting") ? `${count("waiting")} waiting` : null,
+    skipped ? `${skipped} skipped` : null,
+  ].filter(Boolean).join(", ");
+}
+
+/** A failed check in a line: the command and how it ended, the files it may not change, or the first thing a reviewer said. */
+export function gateFailureLine(gate: GateResult): string {
+  const command = gate.commands?.find((ran) => !ran.passed);
+  if (command) return `\`${command.run}\` ${command.exitCode != null ? `failed with exit code ${command.exitCode}` : "did not finish"}`;
+  const lines = (gate.detail ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+  const named = lines.filter((line) => line.startsWith("- ")).map((line) => line.slice(2));
+  if (gate.gate === "scope" && named.length) return `it changed ${named.join(", ")}, which is not among its files`;
+  if (gate.gate === "review" && named.length) return named[0];
+  return lines[0] ?? "a check failed";
+}
+
+/**
+ * Why a piece is stuck, in a line, for whoever has to decide: what failed in its last try and after how many, and
+ * the file the fix is in when that is another piece's. The runtime's own note only where there is nothing better.
+ */
+export function stuckText(run: Pick<Run, "pieces">, piece: RunPiece): string {
+  const tries = (piece.tries ?? []).filter((attempt) => attempt.step !== "lead");
+  const last = tries[tries.length - 1];
+  const gate = last?.verification?.gates.find((ran) => !ran.passed);
+  const after = tries.length > 1 ? ` after ${tries.length} tries` : "";
+  const cause = gate ? `${gateFailureLine(gate)}${after}` : piece.note ?? "It ended without a report";
+  const outside = piece.outside?.length === 1 ? piece.outside[0] : undefined;
+  if ((piece.outside?.length ?? 0) > 1) return `${sentence(cause)} The fix is in files outside its own.`;
+  if (!outside) return sentence(cause);
+  const owner = outside.owner ? pieceNumbers(run)[outside.owner] : undefined;
+  return `${sentence(cause)} The fix is in \`${outside.path.split("/").pop()}\`${owner ? `, which belongs to piece ${owner}` : ", outside its files"}.`;
+}
+const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1).trimEnd().replace(/[.:;]+$/, "")}.`;
+
+/** Every file the accepted results changed, with its lines summed over the pieces: what the person is about to merge. */
+export function changedFiles(run: Pick<Run, "pieces">): { path: string; added?: number; removed?: number }[] {
+  const files = new Map<string, { path: string; added?: number; removed?: number }>();
+  for (const piece of run.pieces) {
+    if (piece.state !== "done") continue;
+    const facts = pieceCheck(piece)?.facts;
+    for (const change of facts?.changes?.length ? facts.changes : (facts?.files ?? []).map((path): { path: string; added?: number; removed?: number } => ({ path }))) {
+      const before = files.get(change.path);
+      const sum = (a?: number, b?: number) => (a == null && b == null ? undefined : (a ?? 0) + (b ?? 0));
+      files.set(change.path, { path: change.path, added: sum(before?.added, change.added), removed: sum(before?.removed, change.removed) });
+    }
+  }
+  return [...files.values()].sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** What a run may use, in one sentence: its budget in the form its agents' logins draw on, where it pauses, and how many work at once. */
+export function limitsText(run: Pick<Run, "limits" | "usage" | "budget">): string | null {
+  const limits = run.limits;
+  if (!limits) {
+    const budget = budgetText(run);
+    return budget ? `Uses at most ${budget}.` : null;
+  }
+  const subscription = run.usage ? !!run.usage.subscription || !run.usage.apiKey : true;
+  const apiKey = run.usage ? !!run.usage.apiKey || !run.usage.subscription : true;
+  const points = capAt(limits.points);
+  const dollars = capAt(limits.dollars);
+  const ceiling = capAt(limits.ceiling);
+  const uses = [
+    subscription ? (points === null ? "no limit on your subscription" : `at most ${points}% of a subscription window`) : null,
+    apiKey ? (dollars === null ? "no limit on API spend" : `at most $${dollars.toFixed(2)} on the API`) : null,
+  ].filter(Boolean).join(" and ");
+  const pause = subscription ? (ceiling === null ? ", and may fill the whole window" : `, and pauses when a window is ${ceiling}% full`) : "";
+  return `Uses ${uses}${pause}. Up to ${limits.workers} ${limits.workers === 1 ? "agent" : "agents"} at once.`;
 }

@@ -40,7 +40,7 @@ vi.mock("@/lib/cloudControlNative", () => ({
     setting: mocks.setting,
     setSetting: vi.fn(async (enabled: boolean) => ({ enabled, refused: null })),
     confirm: async (what: string, okLabel: string) =>
-      (await mocks.ask(`A terminalx command (run by you or by an agent in a local session) asks to ${what}`, { title: "Cloud workspace request", kind: "warning", okLabel, cancelLabel: "Refuse" })) ? "accepted" : "declined",
+      (await mocks.ask(`A terminalx command (run by you or by an agent in a local session) asks to ${what}`, { title: "Cloud VM request", kind: "warning", okLabel, cancelLabel: "Refuse" })) ? "accepted" : "declined",
   },
 }));
 
@@ -1338,7 +1338,7 @@ describe("the owner's switch (PRO-40): the command line may be an agent, not the
       for (const [action, params] of everything) {
         const refused = await refusal(action, params);
         expect(refused.code).toBe("cloud_control_disabled");
-        expect(refused.recovery).toContain("Let agents in local sessions control cloud workspaces");
+        expect(refused.recovery).toContain("Let agents in local sessions control cloud VMs");
         // Nothing of the account leaks into the refusal.
         expect(JSON.stringify(refused)).not.toMatch(/Acme|ws-1|fix the login/);
       }
@@ -1749,9 +1749,9 @@ describe("the owner's switch (PRO-40): the command line may be an agent, not the
       expect(mocks.setting).not.toHaveBeenCalled();
       for (const [message, options] of mocks.ask.mock.calls) {
         expect(message).toMatch(/^A terminalx command \(run by you or by an agent in a local session\) asks to /);
-        expect(options).toMatchObject({ title: "Cloud workspace request", cancelLabel: "Refuse" });
+        expect(options).toMatchObject({ title: "Cloud VM request", cancelLabel: "Refuse" });
       }
-      expect(mocks.ask.mock.calls.map(([message]) => message).join("\n")).toMatch(/ws-stopped[\s\S]*resume the cloud workspace ws-stopped[\s\S]*stop the cloud workspace ws-1/);
+      expect(mocks.ask.mock.calls.map(([message]) => message).join("\n")).toMatch(/ws-stopped[\s\S]*wake the cloud VM ws-stopped[\s\S]*stop the cloud VM ws-1/);
     });
 
     it("does nothing when the person refuses, whatever flags the caller passed", async () => {

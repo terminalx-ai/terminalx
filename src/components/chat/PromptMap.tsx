@@ -540,7 +540,7 @@ export const PromptMap = memo(function PromptMap({
           className="pointer-events-none absolute right-8 z-(--z-tooltip) w-max max-w-[min(18rem,calc(100cqi-3.5rem))] -translate-y-1/2 rounded-md bg-popover px-2.5 py-1.5 text-xs leading-snug text-popover-foreground shadow-elevated hairline"
           style={{ top: clampedTop ?? hovered.rawTop }}
         >
-          <div className="mb-0.5 flex items-center justify-between gap-2 text-2xs text-faint">
+          <div className="mb-0.5 flex items-center justify-between gap-2 text-xs text-faint">
             <span className="inline-flex items-center gap-1.5 tabular-nums">
               <span className="font-medium">
                 #{hoveredIndex + 1} / {prompts.length}

@@ -1,3 +1,4 @@
+import { Blank } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { updateProject } from "@/lib/sessions";
@@ -8,7 +9,7 @@ import { NO_PREVIEW_URLS, useRepository } from "./RepositoryActionsPage";
 /** Loads and saves one repository's preview URLs through update_project. */
 export function RepositoryPreviewUrlsPage({ projectPath }: { projectPath: string }) {
   const project = useRepository(projectPath);
-  if (!project) return <p className="text-sm text-muted-foreground">Open a repository to configure its preview URLs.</p>;
+  if (!project) return <Blank title="No project is open">Open a project to give it addresses to open while it runs.</Blank>;
   const save = async (previewUrls: RepositoryPreviewUrl[]) => {
     try { await updateProject(project.path, { previewUrls }); }
     catch (cause) {

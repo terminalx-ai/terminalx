@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { organizationDeletionOffered, organizationDeletionError, organizationDeletionText as text, organizationNameConfirmed } from "@terminalx/portable/organizationDeletion";
-import { Check, Copy } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/controls";
+import { CopySwap } from "@/components/ui/CopySwap";
 import { api, type OrganizationSummary } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 
@@ -104,20 +105,19 @@ function Confirmation({ organization, contextRevision, unavailableReason, pendin
             <p className="text-xs">{text.prompt}</p>
             <div className="flex items-center gap-2">
               {/* The body is not selectable (app.css); the name is, so it can be copied by hand too. */}
-              <span data-testid="organization-delete-name" className="select-text min-w-0 cursor-text break-all rounded bg-well px-1.5 py-0.5 text-xs font-medium">{confirmation.confirmationName}</span>
-              <Button type="button" size="sm" variant="outline" aria-label={text.copy} title={text.copy} disabled={working}
+              <span data-testid="organization-delete-name" className="select-text min-w-0 cursor-text break-all text-sm font-medium">{confirmation.confirmationName}</span>
+              <Button type="button" size="sm" variant="ghost" aria-label={text.copy} title={text.copy} disabled={working}
                 onClick={() => copyName(confirmation.confirmationName)}>
-                {copied ? <Check /> : <Copy />} {copied ? text.copied : text.copy}
+                <CopySwap copied={copied} /> {copied ? text.copied : text.copy}
               </Button>
             </div>
-            <input aria-label={text.inputLabel} autoComplete="off" spellCheck={false} disabled={working}
-              value={typed} onChange={(event) => setTyped(event.target.value)}
-              className="block h-8 w-full rounded-md border border-hairline bg-well px-2 text-sm" />
+            <TextField aria-label={text.inputLabel} autoComplete="off" spellCheck={false} disabled={working}
+              value={typed} onChange={(event) => setTyped(event.target.value)} />
             <div className="flex gap-2">
-              <Button type="submit" variant="destructive" size="sm" disabled={working || !confirmed}>
+              <Button type="submit" variant="danger" size="sm" disabled={working || !confirmed}>
                 {working && <ProcessingMark size="icon" tone="current" decorative />} {text.confirm(confirmation.confirmationName)}
               </Button>
-              <Button type="button" size="sm" variant="outline" disabled={working} onClick={() => { setConfirmation(null); setTyped(""); setCopied(false); }}>{text.cancel}</Button>
+              <Button type="button" size="sm" variant="ghost" disabled={working} onClick={() => { setConfirmation(null); setTyped(""); setCopied(false); }}>{text.cancel}</Button>
             </div>
           </form>
         ) : <Button className="mt-3" variant="destructive" size="sm" disabled={working || !contextRevision || !organization.name}

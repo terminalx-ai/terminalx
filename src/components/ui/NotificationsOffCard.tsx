@@ -1,9 +1,11 @@
+import { StateWord } from "@/components/ui/page";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { getIdentifier } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Bell, BellSlash, Moon, X } from "@/icons";
+import { Bell, BellSlash, Moon } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { familyNow, profileFor, type PlatformFamily } from "@/lib/platform";
 
 /**
@@ -19,6 +21,8 @@ import { familyNow, profileFor, type PlatformFamily } from "@/lib/platform";
 export interface NotificationsOff {
   sessionId: string;
   sessionTitle: string;
+  /** The system has not been asked yet and is asking now: say what for. */
+  asking?: boolean;
 }
 
 let shown: NotificationsOff | null = null;
@@ -121,7 +125,7 @@ export async function openNotificationSettings(family: PlatformFamily | null = f
         await invoke("open_notification_settings");
         return { ok: true };
       } catch {
-        return { ok: false, message: "Could not open System Settings. Open System Settings › Notifications › TerminalX manually." };
+        return { ok: false, message: "Could not open System Settings. Open System Settings → Notifications → TerminalX manually." };
       }
     }
   }
@@ -134,7 +138,7 @@ export async function openNotificationSettings(family: PlatformFamily | null = f
         await invoke("open_notification_settings");
         return { ok: true };
       } catch {
-        return { ok: false, message: "Could not open Windows Settings. Open Settings › System › Notifications manually." };
+        return { ok: false, message: "Could not open Windows Settings. Open Settings → System → Notifications manually." };
       }
     }
   }
@@ -144,7 +148,7 @@ export async function openNotificationSettings(family: PlatformFamily | null = f
   } catch {
     return {
       ok: false,
-      message: "Open your desktop environment’s Settings › Notifications and allow notifications for TerminalX.",
+      message: "Open your desktop environment’s Settings → Notifications and allow notifications for TerminalX.",
     };
   }
 }
@@ -157,7 +161,7 @@ export function NotificationsOffCard() {
   const currentProfile = profileFor(family);
   const title = off.sessionTitle.trim() || "A session";
   const canOpenDirectly = family === "macos" || family === "windows";
-  const openSettingsLabel = family === "windows" ? "Open Notification Settings" : "Open System Settings";
+  const openSettingsLabel = family === "windows" ? "Open notification settings" : "Open System Settings";
 
   const handleOpenSettings = async () => {
     setFeedback(null);
@@ -166,58 +170,27 @@ export function NotificationsOffCard() {
   };
 
   return (
-    <div
-      role="alert"
-      data-notifications-off
-      className="pointer-events-auto flex items-start gap-3 rounded-xl bg-popover p-3.5 text-sm text-popover-foreground tx-elevated animate-fade-in"
+    <CornerNotice
+      role={off.asking ? "status" : "alert"}
+      data-notifications-off=""
+      lead={off.asking
+        ? <Bell aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        : <BellSlash aria-hidden data-notifications-off-icon className="mt-0.5 size-4 shrink-0 text-warning" />}
+      title={off.asking ? "TerminalX would like to notify you" : "Notifications are off for TerminalX"}
+      error={feedback}
+      onDismiss={clearNotificationsOff}
+      actions={<>
+        {canOpenDirectly && !off.asking && <Button variant="secondary" size="sm" onClick={() => void handleOpenSettings()}>{openSettingsLabel}</Button>}
+        <Button variant="ghost" size="sm" onClick={hideNotificationsOffForRun}>Not now</Button>
+      </>}
     >
-      {/* Amber, as screen 17.12 draws it. PRO-400's table asked for the muted colour; the owner kept the screen's. */}
-      <span
-        aria-hidden
-        className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-control border border-pill-waiting-border bg-pill-waiting-bg"
-      >
-        <BellSlash data-notifications-off-icon className="size-3.5 text-warning" />
+      <span className="[overflow-wrap:anywhere]">
+        {off.asking
+          ? <>“{title}” needs you. Allow notifications, and you hear about that while you are in another app.</>
+          : <>“{title}” needs your approval, but {family === "macos" ? "macOS blocks TerminalX banners and the dock badge" : `${currentProfile.osName} blocks TerminalX notifications`}.</>}
+        {!canOpenDirectly && " Enable notifications for TerminalX in your desktop environment’s Settings → Notifications."}
       </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="font-medium tracking-[-0.01em] text-foreground">
-            Notifications are off for TerminalX
-          </div>
-          <span className="tx-status-pill tx-pill-waiting text-2xs">Action needed</span>
-        </div>
-        <div className="mt-1 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
-          “{title}” needs your approval, but {family === "macos" ? "macOS blocks TerminalX banners and the dock badge" : `${currentProfile.osName} blocks TerminalX notifications`}.
-        </div>
-        {!canOpenDirectly && (
-          <div className="mt-1.5 text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
-            Enable notifications for TerminalX in your desktop environment’s Settings › Notifications.
-          </div>
-        )}
-        {feedback && (
-          <p role="status" className="mt-1.5 text-xs text-destructive [overflow-wrap:anywhere]">
-            {feedback}
-          </p>
-        )}
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {canOpenDirectly && (
-            <Button variant="outline" size="sm" className="border-border-control bg-surface-subtle hover:bg-surface-hover" onClick={() => void handleOpenSettings()}>
-              {openSettingsLabel}
-            </Button>
-          )}
-          <Button variant="ghost" size="sm" onClick={hideNotificationsOffForRun}>
-            Not now
-          </Button>
-        </div>
-      </div>
-      <button
-        type="button"
-        aria-label="Dismiss"
-        onClick={clearNotificationsOff}
-        className="rounded-control p-1 text-faint outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
-      >
-        <X className="size-3.5" />
-      </button>
-    </div>
+    </CornerNotice>
   );
 }
 
@@ -262,11 +235,13 @@ export function NotificationSettingsStatusCard({
   const isDenied = status.permission === "denied";
   const isAsk = status.permission === "ask";
   const isDnd = status.doNotDisturb;
+  // Allowed, and nothing holds a banner back: there is nothing to say.
+  if (status.permission === "granted" && !isDnd) return null;
 
   const headline = isDenied
     ? "System notifications are off for TerminalX"
     : isAsk
-      ? "System notification permission not set"
+      ? `${currentProfile.osName} will ask you once`
       : isDnd
         ? "Focus / Do Not Disturb is active"
         : status.permission === "granted"
@@ -276,7 +251,7 @@ export function NotificationSettingsStatusCard({
   const detail = isDenied
     ? `${currentProfile.osName} is blocking TerminalX alerts or banners. Turn them on in System Notification Settings.`
     : isAsk
-      ? `TerminalX has not been authorized in ${currentProfile.osName} Notification Settings yet.`
+      ? "The first time an agent needs you, choose Allow."
       : isDnd
         ? "Banners are paused while Focus / Do Not Disturb is enabled on this device."
         : status.permission === "granted"
@@ -290,16 +265,16 @@ export function NotificationSettingsStatusCard({
   };
 
   const statusPill = isDenied
-    ? { label: "Blocked", tone: "tx-pill-waiting" }
+    ? { label: "Blocked", tone: "attention" as const }
     : isAsk
-      ? { label: "Not set", tone: "tx-pill-waiting" }
+      ? null
       : isDnd
-        ? { label: "Paused", tone: "tx-pill-neutral" }
+        ? { label: "Paused", tone: "neutral" as const }
         : status.permission === "granted"
-          ? { label: "Allowed", tone: "tx-pill-success" }
+          ? { label: "Allowed", tone: "done" as const }
           : null;
 
-  const iconContainerClass = isDenied || isAsk
+  const iconContainerClass = isDenied
     ? "border-pill-waiting-border bg-pill-waiting-bg text-warning"
     : isDnd
       ? "border-pill-neutral-border bg-pill-neutral-bg text-muted-foreground"
@@ -335,12 +310,7 @@ export function NotificationSettingsStatusCard({
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-foreground">{headline}</span>
             {statusPill && (
-              <span
-                data-notification-status-pill
-                className={`tx-status-pill ${statusPill.tone} text-2xs`}
-              >
-                {statusPill.label}
-              </span>
+              <span data-notification-status-pill><StateWord tone={statusPill.tone}>{statusPill.label}</StateWord></span>
             )}
           </div>
           <div className="mt-0.5 leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{detail}</div>
@@ -357,7 +327,7 @@ export function NotificationSettingsStatusCard({
           className="shrink-0 border-border-control bg-background/75 hover:bg-surface-hover"
           onClick={() => void handleOpenSettings()}
         >
-          Open System Notification Settings
+          Open system notification settings
         </Button>
       )}
     </div>

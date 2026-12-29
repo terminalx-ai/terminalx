@@ -58,7 +58,7 @@ describe("WhereMenu", () => {
     expect(remote.textContent).toMatch(/No cloud organization/);
 
     const ssh = within(menu).getByTestId("where-ssh-host");
-    expect(ssh.textContent).toContain("SSH Host");
+    expect(ssh.textContent).toContain("SSH host");
     expect(ssh.getAttribute("aria-haspopup")).toBe("menu");
     // Rows come in this order: This Computer, Remote, then SSH Host.
     const order = [computer, remote, ssh].map((el) => Array.from(menu.querySelectorAll("[role^=menuitem]")).indexOf(el));

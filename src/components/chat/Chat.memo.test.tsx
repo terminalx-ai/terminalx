@@ -111,7 +111,7 @@ it("moves one board link below the latest swarm reply, then leaves it there duri
     ref: { messageId: "m1", index: 0 }, kind: "text", text: `More progress ${link}.`, partialJson: "", done: false,
   }]} />);
   expect(replies()[1].contains(board())).toBe(true);
-  expect(view.container.textContent?.match(/Open Swarm/g)).toHaveLength(1);
+  expect(view.container.textContent?.match(/Open the team/g)).toHaveLength(1);
   expect(view.container.textContent).not.toContain("terminalx://swarm/");
   const done = buildTranscript([...events,
     { ...events[1], id: "e5", seq: 5, payload: { type: "assistant_text", text: `Finished. ${link}` } },
@@ -121,5 +121,5 @@ it("moves one board link below the latest swarm reply, then leaves it there duri
   view.rerender(<Chat {...props} transcript={done} stream={[]} />);
   expect(replies()[1].contains(board())).toBe(true);
   expect(replies()[2].contains(board())).toBe(false);
-  expect(replies()[1].textContent).toContain("Finished.Open Swarm");
+  expect(replies()[1].textContent).toContain("Finished.Open the team");
 });

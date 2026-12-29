@@ -27,7 +27,7 @@ const MAX_PANEL_TABS = 200;
 const PANEL_TABS: readonly PanelTab[] = ["artifacts", "branch", "changes", "files", "browser", "simulator", "ports", "computer", "swarm"];
 
 /** The pages a launch can reopen. The new-session form is a draft and is not one: the session behind it is. */
-/** `bots` reopens only while Settings → Experimental → Bots is on: off, the app leaves it for the welcome screen. */
+/** `bots` reopens only while Settings → Bots is on: off, the app leaves it for the welcome screen. */
 const PAGES = ["welcome", "home", "issues", "agents", "automations", "skills", "project", "bots"] as const;
 /** Pages the main window no longer has, and where a launch saved on one opens instead: Stats moved to Settings (PRO-463). */
 const RETIRED_PAGES: Readonly<Record<string, LastPage>> = { stats: "home" };

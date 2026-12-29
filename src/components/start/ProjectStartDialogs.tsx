@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { homeShort, useHome } from "@/lib/homePath";
 import { ghInstallCommand } from "@/lib/ghInstall";
 import type { LucideIcon } from "lucide-react";
-import { Atom, Bot, Check, File, Folder, FolderGit2, GitBranch, Lock, Zap } from "@/icons";
+import { Atom, Bot, Check, File, Folder, FolderGit2, Lock } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { AddProjectDialog, PROJECT_FIELD } from "@/components/project/AddProjectDialog";
+import { DialogFooter } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/tooltip";
-import { bindingText, chordOf } from "@/lib/shortcuts";
+import { bindingText } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
 import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -27,22 +28,23 @@ import {
   type StartFailure,
 } from "@/lib/projectStart";
 import { dismissProjectAdded } from "@/lib/projectAdded";
+import { setupGuideUp } from "@/lib/quickSetup";
 import { relativeTime } from "@/lib/time";
 
-/** Never taller than the window: in a short one the dialog scrolls, so its title and buttons stay reachable. */
-const FIT = "max-h-[calc(100dvh-2rem)] overflow-y-auto scrollbar-thin";
-const FIELD = "h-8 w-full rounded-md border border-hairline bg-well px-2.5 text-xs outline-none placeholder:text-faint transition-colors focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40";
 
-/** Mounted once (AppShell): the dialogs behind "Open GitHub project" and "Quick start" ("Create a project"). */
+/** Mounted once (AppShell): "Add a project", on whichever of its ways in was asked for. */
 export function ProjectStartDialogHost() {
   const dialog = useProjectStartDialog();
   // The notice about the last project added is done with once the reader starts another: it would sit over this dialog's buttons.
   useEffect(() => {
     if (dialog) dismissProjectAdded();
   }, [dialog]);
-  if (dialog === "github") return <GithubProjectDialog />;
-  if (dialog === "quick") return <QuickStartDialog />;
-  return null;
+  if (!dialog) return null;
+  return (
+    <AddProjectDialog mode={dialog} onMode={openProjectStart} onClose={close}>
+      {dialog === "github" ? <CloneForm /> : dialog === "quick" ? <NewProjectForm /> : null}
+    </AddProjectDialog>
+  );
 }
 
 const close = () => openProjectStart(null);
@@ -77,33 +79,22 @@ function useProjectsDir(): [string | null, (dir: string) => void] {
   return [dir, setDir];
 }
 
+/** Where it goes, in one line: the whole path it gets, and a way to put it elsewhere. */
 function Destination({ label, dir, target, disabled, onChange }: { label: string; dir: string | null; target: string | null; disabled?: boolean; onChange: (dir: string) => void }) {
+  const home = useHome();
   const parent = dir?.replace(/\/+$/, "") ?? null;
-  const path = parent === null ? null : target ? `${parent}/${target}` : dir;
+  const shown = parent === null ? null : homeShort(parent, home);
   return (
-    <div>
-      <div className="mb-1 text-xs text-muted-foreground">{label}</div>
-      <div className="flex items-center gap-2">
-        {/* The folder gives way first: the name the project gets stays in view at the end of a long path. */}
-        <div className="flex min-w-0 flex-1 rounded-md bg-well px-2 py-1.5 font-mono text-xs" title={path ?? undefined} data-testid="start-destination">
-          {dir ? (
-            <>
-              <span className="min-w-0 truncate">{target ? `${parent}/` : dir}</span>
-              {target && <span className="max-w-[60%] shrink-0 truncate">{target}</span>}
-            </>
-          ) : (
-            "…"
-          )}
-        </div>
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={disabled}
-          onClick={() => void chooseProjectsDir(dir).then((chosen) => chosen && onChange(chosen)).catch(() => {})}
-        >
-          Choose folder…
-        </Button>
-      </div>
+    <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <span className="shrink-0">{label}</span>
+      {/* The folder gives way first: the name the project gets stays in view at the end of a long path. */}
+      <output aria-label={label} className="flex min-w-0 font-mono text-foreground" title={parent === null ? undefined : target ? `${parent}/${target}` : parent} data-testid="start-destination">
+        {shown === null ? "…" : <>
+          <span className="min-w-0 truncate">{target ? `${shown}/` : shown}</span>
+          {target && <span className="max-w-[60%] shrink-0 truncate">{target}</span>}
+        </>}
+      </output>
+      <Button size="xs" variant="ghost" className="shrink-0" disabled={disabled} aria-label="Change folder" onClick={() => void chooseProjectsDir(dir).then((chosen) => chosen && onChange(chosen)).catch(() => {})}>Change…</Button>
     </div>
   );
 }
@@ -112,7 +103,7 @@ function FailureNote({ failure }: { failure: StartFailure }) {
   // The first line says what happened; the rest is what Git wrote.
   const [summary, ...detail] = failure.message.split("\n");
   return (
-    <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive" data-failure={failure.code}>
+    <div role="alert" data-tone="failed" className="tx-notice rounded-xl px-3 py-2 text-xs text-destructive" data-failure={failure.code}>
       <div>{summary}</div>
       {detail.length > 0 && <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap font-mono text-xs opacity-80">{detail.join("\n")}</pre>}
     </div>
@@ -125,15 +116,14 @@ type CloneState =
   | { phase: "existing"; path: string };
 
 /**
- * "Open GitHub project": pick one of the reader's repositories (listed by
- * the backend through `gh`) or paste any Git URL, choose where it goes, and
- * clone it. The project is attached only once the clone is whole.
+ * Clone: one field that finds among the reader's repositories (listed by the
+ * backend through `gh`) and takes any Git address as well, and where it goes.
+ * The project is attached only once the clone is whole.
  */
-function GithubProjectDialog() {
+function CloneForm() {
   const [repositories, setRepositories] = useState<GithubRepositories | null>(null);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
-  const [pasted, setPasted] = useState("");
   const [dir, setDir] = useProjectsDir();
   const [state, setState] = useState<CloneState>({ phase: "idle" });
   const cloning = useRef<string | null>(null);
@@ -163,10 +153,10 @@ function GithubProjectDialog() {
     return needle ? listed.filter((repository) => `${repository.nameWithOwner} ${repository.description ?? ""}`.toLowerCase().includes(needle)) : listed;
   }, [listed, query]);
 
-  // What is typed in the URL field wins: the reader wrote it last or on purpose.
-  // An address pasted into the search box, matching nothing listed, is taken as one too.
-  const searched = shown.length === 0 && looksLikeSource(query) ? query.trim() : "";
-  const source = pasted.trim() || picked || searched;
+  // Typing takes a pick back, so what is typed or picked last is what is cloned. An address that is not in the list is
+  // offered as it stands, also while it narrows the list to others.
+  const typed = looksLikeSource(query) && !listed.some((repository) => repository.nameWithOwner.toLowerCase() === query.trim().toLowerCase()) ? query.trim() : "";
+  const source = picked || (looksLikeSource(query) ? query.trim() : "");
   // Nothing about the clone changes while it runs, or while the answer about an existing one is on screen.
   const busy = state.phase !== "idle";
 
@@ -208,114 +198,74 @@ function GithubProjectDialog() {
   };
 
   return (
-    <Dialog open onOpenChange={(next) => !next && close()}>
-      <DialogContent width="max-w-[36rem]" className={FIT} data-testid="start-github-dialog">
-        <DialogHeader>
-          <DialogTitle>Open GitHub project</DialogTitle>
-          <DialogDescription>Clone a repository to this computer and open it as a project.</DialogDescription>
-        </DialogHeader>
-
+    <div>
         <div className="flex flex-col gap-3">
-          {repositories === null ? (
-            <div role="status" className="flex items-center gap-2 px-1 py-3 text-xs text-muted-foreground">
-              <ProcessingMark tone="current" decorative className="size-3.5" /> Loading your repositories…
-            </div>
-          ) : repositories.status === "ready" ? (
-            <div>
-              <input
-                autoFocus
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                onKeyDown={(event) => event.key === "Enter" && searched && void clone()}
-                placeholder="Search your repositories"
-                aria-label="Search your repositories"
-                {...NO_AUTOCORRECT_INPUT_PROPS}
-                disabled={busy}
-                className={FIELD}
-              />
-              <div role="listbox" aria-label="Your repositories" className="mt-1.5 max-h-[clamp(4rem,calc(100dvh-28rem),11rem)] overflow-y-auto rounded-md bg-well p-1 scrollbar-thin">
-                {shown.map((repository) => {
-                  const selected = !pasted.trim() && picked === repository.nameWithOwner;
-                  return (
-                    <button
-                      key={repository.nameWithOwner}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      disabled={busy}
-                      onClick={() => {
-                        setPicked(repository.nameWithOwner);
-                        setPasted("");
-                      }}
-                      onDoubleClick={() => void clone()}
-                      className={cn(
-                        "flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                        selected ? "bg-selected text-foreground" : "hover:bg-veil-raised",
-                      )}
-                    >
-                      <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0 flex-1 truncate">{repository.nameWithOwner}</span>
-                      {repository.isPrivate && <Lock className="size-3 shrink-0 text-faint" aria-label="Private" />}
-                      {repository.pushedAt && <span className="shrink-0 text-xs text-faint">{relativeTime(repository.pushedAt)}</span>}
-                    </button>
-                  );
-                })}
-                {shown.length === 0 && (
-                  <div className="px-2 py-3 text-center text-xs text-faint">{searched ? `Not in your list. Clone ${searched} as typed.` : listed.length ? "No repository matches. Paste its URL below." : "No repositories found for your account."}</div>
-                )}
-              </div>
-              {repositories.truncated && <p className="mt-1 text-xs text-faint">Showing your {listed.length} most recently pushed repositories. Paste a URL for any other.</p>}
-            </div>
-          ) : (
-            <div role="note" className="rounded-md bg-warning/10 px-3 py-2 text-xs" data-testid="start-gh-unavailable" data-gh={repositories.status}>
-              <div className="font-medium text-warning">
+          {repositories && repositories.status !== "ready" && (
+            <div role="note" data-tone="attention" className="tx-notice rounded-xl px-3 py-2 text-xs" data-testid="start-gh-unavailable" data-gh={repositories.status}>
+              <div className="font-medium text-foreground">
                 {repositories.status === "missing" ? "The GitHub CLI (gh) is not installed" : repositories.status === "signed-out" ? "The GitHub CLI (gh) is not signed in" : "Your repositories could not be listed"}
               </div>
-              <p className="mt-1 text-muted-foreground">
+              <p className="mt-0.5 text-muted-foreground">
                 {repositories.status === "missing" ? (
-                  <>{ghInstallCommand() ? <>Install it with <code className="font-mono">{ghInstallCommand()}</code></> : <>Install <code className="font-mono">gh</code> from cli.github.com</>} to pick from a list of your repositories. </>
+                  <>{ghInstallCommand() ? <>Install it with <code className="font-mono">{ghInstallCommand()}</code></> : <>Install <code className="font-mono">gh</code> from cli.github.com</>} to pick from your repositories. </>
                 ) : repositories.status === "signed-out" ? (
-                  <>Run <code className="font-mono">gh auth login</code> in a terminal to pick from a list of your repositories. </>
+                  <>Run <code className="font-mono">gh auth login</code> in a terminal to pick from your repositories. </>
                 ) : (
                   <>{repositories.message} </>
                 )}
-                You can still paste a repository URL below; it is cloned with the Git credentials already on this computer.
+                An address still works: it is cloned with the Git sign-in already on this computer.
               </p>
-              <Button size="xs" variant="ghost" className="mt-1.5" onClick={load}>
+              <Button size="xs" variant="secondary" className="mt-1.5" onClick={load}>
                 Check again
               </Button>
             </div>
           )}
-
           <div>
-            <label htmlFor="start-github-url" className="mb-1 block text-xs text-muted-foreground">
-              Or paste a repository URL or owner/name
-            </label>
+            <label htmlFor="start-github-url" className="mb-1.5 block text-xs font-medium">Repository</label>
             <input
               id="start-github-url"
-              value={pasted}
-              onChange={(event) => setPasted(event.target.value)}
-              onKeyDown={(event) => event.key === "Enter" && void clone()}
-              placeholder="https://github.com/owner/name"
+              autoFocus
+              value={query}
+              onChange={(event) => { setQuery(event.target.value); setPicked(null); }}
+              onKeyDown={(event) => event.key === "Enter" && source && void clone()}
+              placeholder={repositories?.status === "ready" ? "Find yours, or paste an address" : "owner/name or https://…"}
+              {...NO_AUTOCORRECT_INPUT_PROPS}
               disabled={busy}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoCorrect="off"
-              className={cn(FIELD, "font-mono text-xs")}
+              className={PROJECT_FIELD}
             />
+            {repositories === null ? (
+              <div role="status" className="tx-late mt-1.5 flex h-44 items-center justify-center gap-2 text-xs text-muted-foreground">
+                <ProcessingMark tone="current" decorative className="size-3.5" /> Loading your repositories…
+              </div>
+            ) : repositories.status === "ready" && (<>
+              <div role="listbox" aria-label="Your repositories" className="-mx-1 mt-1.5 h-[clamp(4rem,calc(100dvh-26rem),11rem)] overflow-y-auto px-1 scrollbar-thin">
+                {typed && <Choice selected={!picked} disabled={busy} onPick={() => setPicked(null)} onOpen={() => void clone()}><span className="min-w-0 flex-1 truncate">Clone <span className="font-mono">{typed}</span></span></Choice>}
+                {shown.map((repository) => (
+                  <Choice key={repository.nameWithOwner} selected={source === repository.nameWithOwner} disabled={busy} onPick={() => setPicked(repository.nameWithOwner)} onOpen={() => void clone()}>
+                    <span className="min-w-0 flex-1 truncate">{repository.nameWithOwner}</span>
+                    {repository.isPrivate && <Lock className="size-3 shrink-0 text-faint" aria-label="Private" />}
+                    {repository.pushedAt && <span className="shrink-0 text-xs text-faint">{relativeTime(repository.pushedAt)}</span>}
+                  </Choice>
+                ))}
+                {shown.length === 0 && !typed && (
+                  <div className="px-2 py-3 text-xs text-faint">{listed.length ? "No repository matches. An address works too." : "No repositories found for your account."}</div>
+                )}
+              </div>
+              {repositories.truncated && <p className="mt-1 text-xs text-faint">Your {listed.length} most recently pushed. Paste an address for any other.</p>}
+            </>)}
           </div>
 
-          <Destination label="Clone into" dir={dir} target={source ? repositoryName(source) : null} disabled={busy} onChange={setDir} />
+          <Destination label="Goes into" dir={dir} target={source ? repositoryName(source) : null} disabled={busy} onChange={setDir} />
 
           {state.phase === "cloning" && <CloneProgressBar progress={state.progress} />}
           {state.phase === "idle" && state.failure && <FailureNote failure={state.failure} />}
           {state.phase === "idle" && state.canceled && (
-            <div role="status" className="rounded-md bg-well px-3 py-2 text-xs text-muted-foreground">
+            <div role="status" className="text-xs text-muted-foreground">
               Clone canceled. Nothing was added.
             </div>
           )}
           {state.phase === "existing" && (
-            <div role="status" className="rounded-md bg-well px-3 py-2 text-xs" data-testid="start-already-cloned">
+            <div role="status" className="tx-notice rounded-xl px-3 py-2 text-xs" data-testid="start-already-cloned">
               This repository is already cloned at <span className="font-mono">{state.path}</span>. Open it instead?
             </div>
           )}
@@ -340,14 +290,22 @@ function GithubProjectDialog() {
               <Button variant="ghost" onClick={close}>
                 Cancel
               </Button>
-              <Button variant="accent" disabled={!source || !dir} onClick={() => void clone()}>
+              <Button data-project-submit="" variant="accent" disabled={!source || !dir} onClick={() => void clone()}>
                 {state.failure ? "Try again" : "Clone"}
               </Button>
             </>
           )}
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    </div>
+  );
+}
+
+function Choice({ selected, disabled, onPick, onOpen, children }: { selected: boolean; disabled: boolean; onPick: () => void; onOpen: () => void; children: ReactNode }) {
+  return (
+    <button type="button" role="option" aria-selected={selected} disabled={disabled} onClick={onPick} onDoubleClick={onOpen}
+      className={cn("flex h-8 w-full items-center gap-2 rounded-lg px-2 text-start text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45", selected ? "bg-(--control-hover) text-foreground" : "hover:bg-(--control)")}>
+      <FolderGit2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />{children}
+    </button>
   );
 }
 
@@ -378,10 +336,6 @@ function CloneProgressBar({ progress }: { progress: CloneProgress | null }) {
 
 /** Each built-in template's mark in the dialog; a folder the reader added gets `Folder`. */
 const TEMPLATE_ICONS: Record<string, LucideIcon> = { empty: File, "vite-react": Atom, "agent-starter": Bot };
-/** Marked new in the Template row until the app has had it for a while. */
-const NEW_TEMPLATES = new Set(["agent-starter"]);
-
-
 function TemplateCard({ template, selected, disabled, home, onSelect }: { template: ProjectTemplate; selected: boolean; disabled: boolean; home: string | null; onSelect: () => void }) {
   const Icon = TEMPLATE_ICONS[template.id] ?? Folder;
   const unusable = Boolean(template.problem);
@@ -390,45 +344,33 @@ function TemplateCard({ template, selected, disabled, home, onSelect }: { templa
       type="button"
       role="radio"
       aria-checked={selected}
-      aria-label={NEW_TEMPLATES.has(template.id) ? `${template.name}, new` : template.name}
+      aria-label={template.name}
       aria-describedby={`start-template-${template.id}-description`}
       disabled={disabled || unusable}
       onClick={onSelect}
       title={template.problem ?? template.path}
       data-template={template.id}
-      className={cn(
-        "relative flex h-[118px] min-w-0 flex-col rounded-lg border p-3 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed",
-        selected ? "border-accent/70 bg-accent/[.06]" : "border-border bg-raised hover:bg-veil-raised",
-        unusable && "opacity-60",
-      )}
+      className={cn("flex w-full min-w-0 items-center gap-3 rounded-lg px-2.5 py-2 text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:cursor-not-allowed", selected ? "bg-(--control-hover)" : "hover:bg-(--control)", unusable && "opacity-60")}
     >
-      {selected ? (
-        <span className="absolute right-2 top-2 grid size-4 place-items-center rounded-full bg-accent text-accent-foreground" aria-hidden>
-          <Check className="size-2.5" strokeWidth={3} />
-        </span>
-      ) : NEW_TEMPLATES.has(template.id) ? (
-        <span aria-hidden className="absolute right-2 top-2 grid h-[18px] place-items-center rounded bg-accent px-1.5 text-xs font-bold tracking-[.06em] text-accent-foreground">NEW</span>
-      ) : null}
-      <span className="grid size-8 place-items-center rounded-md bg-muted" aria-hidden>
-        <Icon className="size-4 text-foreground" />
-      </span>
-      <span className="mt-auto min-w-0">
+      <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1">
         <span className="block truncate text-xs font-medium">{template.name}</span>
-        <span id={`start-template-${template.id}-description`} className={cn("mt-0.5 block text-xs leading-[15px] text-muted-foreground", template.builtIn || template.problem ? "line-clamp-2" : "truncate font-mono")}>
+        <span id={`start-template-${template.id}-description`} className={cn("block truncate text-xs text-muted-foreground", !template.builtIn && !template.problem && "font-mono")}>
           {template.problem ?? (template.builtIn ? template.description : homeShort(template.description, home))}
         </span>
       </span>
+      {selected && <Check aria-hidden className="size-3.5 shrink-0" />}
     </button>
   );
 }
 
 /**
- * "Create a project" (Quick start): a new folder with its own Git repository,
+ * New: a folder with its own Git repository,
  * holding the files of the template the reader picks in one first commit on
  * `main`, attached as a project like any other. It always makes a real
  * project; a session with no project at all is a different feature.
  */
-function QuickStartDialog() {
+function NewProjectForm() {
   const [dir, setDir] = useProjectsDir();
   const home = useHome();
   const [name, setName] = useState("");
@@ -437,7 +379,7 @@ function QuickStartDialog() {
   const [templates, setTemplates] = useState<ProjectTemplate[] | null>(null);
   const [templatesFailure, setTemplatesFailure] = useState<StartFailure | null>(null);
   const [template, setTemplate] = useState(DEFAULT_TEMPLATE);
-  const [openSession, setOpenSession] = useState(true);
+  const [openSession, setOpenSession] = useState(() => !setupGuideUp());
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<StartFailure | null>(null);
   const alive = useRef(true);
@@ -488,131 +430,60 @@ function QuickStartDialog() {
     }
   };
 
-  const parent = dir?.replace(/\/+$/, "") ?? null;
-  const target = parent && trimmed ? `${parent}/${trimmed}` : null;
-
   return (
-    <Dialog open onOpenChange={(next) => !next && close()}>
-      <DialogContent
-        width="max-w-[36.25rem]"
-        className={cn(FIT, "p-0")}
-        data-testid="start-quick-dialog"
-        onKeyDown={(event) => {
-          if (chordOf(event.nativeEvent) !== "mod+enter") return;
-          event.preventDefault();
-          void create();
-        }}
-      >
-        <DialogHeader className="mb-0 flex-row items-start gap-3 px-5 pt-5 pr-10">
-          <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent/15 text-accent" aria-hidden>
-            <Zap className="size-[17px]" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <DialogTitle className="text-base font-semibold">Create a project</DialogTitle>
-            <DialogDescription className="mt-0.5 text-xs text-muted-foreground">A new folder with its own git repository, ready for a first session.</DialogDescription>
-          </div>
-        </DialogHeader>
+    <div className="flex flex-col gap-4">
+      <div>
+        <label htmlFor="start-quick-name" className="mb-1.5 block text-xs font-medium">Project name</label>
+        <input
+          id="start-quick-name"
+          autoFocus
+          {...NO_AUTOCORRECT_INPUT_PROPS}
+          value={name}
+          onChange={(event) => {
+            setName(event.target.value);
+            setEdited(true);
+          }}
+          onFocus={(event) => event.currentTarget.select()}
+          onKeyDown={(event) => event.key === "Enter" && !event.metaKey && !event.ctrlKey && void create()}
+          disabled={busy}
+          className={cn(PROJECT_FIELD, "font-mono")}
+        />
+        <div className="mt-1"><Destination label="Goes into" dir={dir} target={trimmed || null} disabled={busy} onChange={setDir} /></div>
+      </div>
 
-        <div className="grid gap-4 px-5 pt-5">
-          <div>
-            <label htmlFor="start-quick-name" className="mb-1.5 block text-xs font-medium">
-              Project name
-            </label>
-            <input
-              id="start-quick-name"
-              autoFocus
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value);
-                setEdited(true);
-              }}
-              onFocus={(event) => event.currentTarget.select()}
-              onKeyDown={(event) => event.key === "Enter" && !event.metaKey && !event.ctrlKey && void create()}
-              disabled={busy}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoCorrect="off"
-              className="h-9 w-full rounded-md border border-border bg-raised px-3 font-mono text-xs outline-none placeholder:text-faint focus:border-accent/60 focus:ring-2 focus:ring-accent/15"
-            />
-            <div className="mt-1.5 flex min-w-0 gap-1 text-xs text-faint">
-              <span id="start-quick-destination-label" className="shrink-0">Folder and repository</span>
-              <output aria-labelledby="start-quick-destination-label" className="min-w-0 truncate font-mono text-muted-foreground" title={target ?? undefined} data-testid="start-destination">
-                {target ? homeShort(target, home) : "…"}
-              </output>
-            </div>
-          </div>
-
-          <div>
-            <div id="start-quick-parent-label" className="mb-1.5 text-xs font-medium">
-              Parent folder
-            </div>
-            <div className="flex items-center gap-2">
-              <div aria-labelledby="start-quick-parent-label" role="group" className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-raised px-3 font-mono text-xs" title={dir ?? undefined} data-testid="start-parent">
-                <Folder className="size-3.5 shrink-0 text-faint" aria-hidden />
-                <span className="min-w-0 truncate">{dir ? homeShort(parent ?? dir, home) : "…"}</span>
-              </div>
-              <Button variant="outline" disabled={busy} onClick={() => void chooseProjectsDir(dir).then((picked) => picked && setDir(picked)).catch(() => {})}>
-                Change…
-              </Button>
-            </div>
-          </div>
-
-          <div>
-            <div id="start-quick-template-label" className="mb-1.5 text-xs font-medium">
-              Template
-            </div>
-            {templates ? (
-              <div role="radiogroup" aria-labelledby="start-quick-template-label" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                {templates.map((candidate) => (
-                  <TemplateCard key={candidate.id} template={candidate} selected={candidate.id === template} disabled={busy} home={home} onSelect={() => setTemplate(candidate.id)} />
-                ))}
-              </div>
-            ) : templatesFailure ? (
-              <FailureNote failure={templatesFailure} />
-            ) : (
-              <div role="status" className="flex h-[118px] items-center gap-2 text-xs text-muted-foreground">
-                <ProcessingMark tone="current" decorative className="size-3.5" /> Loading templates…
-              </div>
-            )}
-          </div>
-
-          <div role="note" className="flex items-start gap-2.5 rounded-lg border border-hairline bg-raised px-3 py-2.5 text-xs leading-[18px] text-muted-foreground">
-            <GitBranch className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-            <span>
-              Creates a git repository on <span className="font-mono text-foreground">main</span> with a first commit. No GitHub remote yet: TerminalX offers to create a private one the first time you push.
-            </span>
-          </div>
-
-          <Checkbox
-            checked={openSession}
-            disabled={busy}
-            onChange={setOpenSession}
-            label="Open a new session in it when it's ready"
-            className="w-fit text-xs text-foreground"
-          >
-            Open a new session in it when it's ready
-          </Checkbox>
-
-          {failure && <FailureNote failure={failure} />}
+      <div>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <span id="start-quick-template-label" className="text-xs font-medium">Template</span>
+          <Button size="xs" variant="ghost" aria-label="Add your own templates in Settings" onClick={() => { close(); requestTemplateSettings(); }}>Add your own…</Button>
         </div>
-
-        <div className="mt-6 flex flex-wrap items-center gap-2 border-t border-hairline px-5 py-4">
-          <button type="button" className="text-left text-xs text-faint underline-offset-2 outline-none hover:text-muted-foreground hover:underline focus-visible:underline" onClick={() => { close(); requestTemplateSettings(); }}>
-            Add your own templates in Settings › Projects
-          </button>
-          <div className="ml-auto flex gap-2">
-            <Button variant="outline" className="text-muted-foreground" onClick={close} aria-keyshortcuts="Escape">
-              Cancel
-              <Kbd className="ml-1 text-xs">esc</Kbd>
-            </Button>
-            <Button variant="accent" className="font-semibold" disabled={!ready} onClick={() => void create()} aria-keyshortcuts="Meta+Enter">
-              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null}
-              Create
-              <Kbd className="ml-1 bg-accent-foreground/15 text-xs text-accent-foreground">{bindingText("mod+enter")}</Kbd>
-            </Button>
+        {templates ? (
+          <div role="radiogroup" aria-labelledby="start-quick-template-label" className="-mx-1 flex max-h-52 flex-col gap-0.5 overflow-y-auto px-1 scrollbar-thin">
+            {templates.map((candidate) => (
+              <TemplateCard key={candidate.id} template={candidate} selected={candidate.id === template} disabled={busy} home={home} onSelect={() => setTemplate(candidate.id)} />
+            ))}
           </div>
-        </div>
-      </DialogContent>
-    </Dialog>
+        ) : templatesFailure ? (
+          <FailureNote failure={templatesFailure} />
+        ) : (
+          <div role="status" className="tx-late flex h-24 items-center gap-2 text-xs text-muted-foreground">
+            <ProcessingMark tone="current" decorative className="size-3.5" /> Loading templates…
+          </div>
+        )}
+      </div>
+
+      <Checkbox checked={openSession} disabled={busy} onChange={setOpenSession} label="Open a new session in it when it's ready" className="w-fit text-xs text-foreground">
+        Open a new session in it when it's ready
+      </Checkbox>
+      <p role="note" className="text-xs text-muted-foreground">It starts on <span className="font-mono">main</span> with a first commit. The first time you push, TerminalX offers to make a private GitHub repository for it.</p>
+      {failure && <FailureNote failure={failure} />}
+
+      <DialogFooter>
+        <Button variant="ghost" onClick={close}>Cancel</Button>
+        <Button data-project-submit="" variant="accent" busy={busy} disabled={!ready} onClick={() => void create()} aria-keyshortcuts="Meta+Enter">
+          Create
+          <Kbd className="ms-1 bg-accent-foreground/15 text-xs text-accent-foreground">{bindingText("mod+enter")}</Kbd>
+        </Button>
+      </DialogFooter>
+    </div>
   );
 }

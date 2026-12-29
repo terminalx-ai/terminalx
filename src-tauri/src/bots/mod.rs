@@ -4,7 +4,7 @@
 //! nothing here starts, schedules or permits anything. Pausing only records
 //! the state for the parts that act on it.
 //!
-//! Everything is behind Settings → Experimental → Bots. With the switch off
+//! Everything is behind Settings → Bots. With the switch off
 //! every operation here refuses, and nothing about the app changes.
 
 pub mod access;
@@ -46,7 +46,7 @@ use crate::store::bots as bot_store;
 pub const OWNER: &str = "owner";
 /// The place a bot works in when it works for its owner alone, with or without an organisation.
 pub const PERSONAL: &str = "personal";
-pub const OFF_MESSAGE: &str = "Bots are off. Turn them on in Settings → Experimental → Bots.";
+pub const OFF_MESSAGE: &str = "Bots are off. Turn them on in Settings → Bots.";
 /// Bots are supported on macOS, Linux, and Windows.
 pub const SUPPORTED: bool = true;
 pub const UNSUPPORTED_MESSAGE: &str = "Bots need macOS or Linux: on Windows TerminalX cannot yet tell a bot's commands from yours.";
@@ -60,7 +60,7 @@ const MAX_SLUG_CHARS: usize = 40;
 /// not something the caller can fix by asking differently.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotError {
-    /// Settings → Experimental → Bots is off.
+    /// Settings → Bots is off.
     Off,
     /// The request itself: a name, a role, a value this build does not accept.
     Refused(String),

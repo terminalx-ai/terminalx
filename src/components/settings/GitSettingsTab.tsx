@@ -129,7 +129,7 @@ export function GitSettingsTab() {
 
   return (
     <div className="flex flex-col gap-6" data-testid="git-settings">
-      <SettingsCardGroup title="Workspace Removal">
+      <SettingsCardGroup title="Workspace removal">
         <RegisteredSetting
           setting="git.removeWorkspaceBehavior"
           titleAccessory={entry ? <ValueSource value={entry} label="When removing a workspace" repository={false} files={files} onReset={(layer) => save(null, layer)} /> : undefined}
@@ -150,7 +150,7 @@ export function GitSettingsTab() {
         {entry?.locked && <p className="px-4 py-2.5 text-xs text-muted-foreground">Locked by managed configuration.</p>}
       </SettingsCardGroup>
 
-      <SettingsCardGroup title="Pull Requests & Branches">
+      <SettingsCardGroup title="Pull requests and branches">
         <RegisteredSetting
           setting="git.openPrIn"
           control={
@@ -171,7 +171,7 @@ export function GitSettingsTab() {
           setting="git.treatOptionalChecksAsBlocking"
           control={
             <Switch
-              aria-label="Treat optional checks as blocking"
+              aria-label="Wait for optional checks"
               checked={prefs.treatOptionalChecksAsBlocking}
               onCheckedChange={(on) => setPrefs({ treatOptionalChecksAsBlocking: on })}
             />
@@ -182,7 +182,7 @@ export function GitSettingsTab() {
           setting="git.showAutomergeButton"
           control={
             <Switch
-              aria-label="Show an automerge button"
+              aria-label="Offer automerge"
               checked={prefs.showAutomergeButton}
               onCheckedChange={(on) => setPrefs({ showAutomergeButton: on })}
             />
@@ -193,7 +193,7 @@ export function GitSettingsTab() {
           setting="git.allowSessionsToMergePrs"
           control={
             <Switch
-              aria-label="Allow sessions to merge pull requests"
+              aria-label="Let agents merge pull requests"
               checked={prefs.allowSessionsToMergePrs}
               onCheckedChange={(on) => setPrefs({ allowSessionsToMergePrs: on })}
             />
@@ -204,7 +204,7 @@ export function GitSettingsTab() {
           setting="git.useStackedPrs"
           control={
             <Switch
-              aria-label="Use stacked pull requests"
+              aria-label="Let agents stack pull requests"
               checked={prefs.useStackedPrs}
               onCheckedChange={(on) => setPrefs({ useStackedPrs: on })}
             />

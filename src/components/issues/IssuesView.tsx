@@ -1,8 +1,9 @@
-import { keepChoice, usePipelineLaunch } from "@/lib/pipelineLaunch";
+import { automates, keepChoice, usePipelineLaunch } from "@/lib/pipelineLaunch";
 import { setPipelineResolveConflicts } from "@/lib/issuePipeline";
-import { EmptyView } from "@/components/start/EmptyView";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Check, ChevronDown, Cloud, Copy, ExternalLink, Github, LogoJira, LogoLinear, FolderGit2, GitBranch, Plus, RefreshCw, Search, Settings2, Users } from "@/icons";
+import { Check, ChevronDown, ChevronLeft, Cloud, Copy, ExternalLink, Github, LogoJira, LogoLinear, FolderGit2, Plus, RefreshCw, Settings2, CircleDot } from "@/icons";
+import { FoldBody } from "@/components/ui/Fold";
+import { Blank, Toolbar } from "@/components/ui/page";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { GH_INSTALL_URL, ghInstallCommand } from "@/lib/ghInstall";
@@ -11,13 +12,13 @@ import { showError } from "@/lib/errorToasts";
 import { bindingText, matchesShortcut, useKeymap } from "@/lib/shortcuts";
 import { Segmented, Switch } from "@/components/ui/controls";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/menu";
 import { AutomationEditor, type AutomationEditorPrefill } from "@/components/automations/AutomationEditor";
 import { AssigneePicker } from "@/components/issues/AssigneePicker";
 import { NewIssueForm } from "@/components/issues/NewIssueForm";
 import { IssueListItem } from "@/components/issues/IssueListItem";
-import { IssueListFilters } from "@/components/issues/IssueListFilters";
+import { IssueListFilters, issueFilterChips, type WorkFilter } from "@/components/issues/IssueListFilters";
 import { IssuePipelinePanel } from "@/components/issues/IssuePipelinePanel";
 import { IssueCommentComposer } from "@/components/issues/IssueCommentComposer";
 import { IssueCommentThread } from "@/components/issues/IssueCommentThread";
@@ -28,7 +29,7 @@ import { IssueDescription, IssueLabels, IssuePriority, IssueTitle, editableIssue
 import { AgentMenu } from "@/components/session/AgentMenu";
 import { ConnectLinear } from "@/components/session/ConnectLinear";
 import { ConnectJira } from "@/components/session/ConnectJira";
-import { SessionOptions } from "@/components/session/SessionOptions";
+import { PipelineLaunchControls } from "@/components/session/PipelineLaunchControls";
 import { StartOnMachineMenu, openMachineDraft } from "@/components/session/MachineNewSession";
 import { AgentLoginsLink } from "@/components/cloud/AgentLoginsLink";
 import { cloudStartError, useCloudProjectChoices } from "@/components/session/CloudNewSession";
@@ -36,8 +37,9 @@ import { useRuntimeModels } from "@/lib/cloudModels";
 import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { Markdown } from "@/components/chat/Markdown";
+import { openLocalProject, openProjectStart } from "@/lib/projectStart";
 import { api, errorMessage, gh, issues as issuesApi, workStatus, type Issue, type IssueTeam, type JiraStatus, type LinearStatus } from "@/lib/api";
-import { filterMiss, issueFilterFor, issueFilterKey, wireFilter, type IssueListFilter } from "@/lib/issueListFilter";
+import { DEFAULT_ISSUE_FILTER, filterMiss, issueFilterFor, issueFilterKey, wireFilter, type IssueListFilter } from "@/lib/issueListFilter";
 import { openAutomation, selectProject, selectSession, startCloudSessionIn, takeNewIssueRequest, upsertSession, useSessionStore } from "@/lib/sessions";
 import { openCloudSession } from "@/lib/cloudDashboard";
 import { getCloudAgents } from "@/lib/cloudAgents";
@@ -45,6 +47,7 @@ import { useCloudModelClient } from "@/lib/cloudModels";
 import { planCloudStart, startInWorkspace, type CloudIssueOutcome } from "@/lib/cloudNewSession";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { cn } from "@/lib/cn";
+import { useMachineConnections } from "@/lib/machineConnections";
 import { noteSessionStarted } from "@/lib/notify";
 import { ORCHESTRATE_TITLE, orchestratePrompt, useOrchestrateOffered } from "@/lib/orchestrateStart";
 import { showRunView } from "@/lib/orchestration";
@@ -60,13 +63,7 @@ import { cloudSessionKey, type CloudProject } from "@/types/target";
 import { copyText } from "@/lib/clipboard";
 
 type Provider = "github" | "linear" | "jira";
-/** Which issues the list shows by who works on them (#441). */
-type WorkFilter = "all" | "free" | "mine";
-const WORK_FILTERS: { value: WorkFilter; label: string }[] = [
-  { value: "all", label: "All issues" },
-  { value: "free", label: "Hide issues someone is working on" },
-  { value: "mine", label: "Only mine" },
-];
+const PROVIDER_NAME: Record<Provider, string> = { github: "GitHub", linear: "Linear", jira: "Jira" };
 
 /**
  * What the Issues view lists issues of and starts sessions in: a project on
@@ -85,7 +82,7 @@ interface IssueTarget {
 
 /** Why an issue's cloud session will not be carried on to a pull request, when it will not be. */
 function cloudIssueNote(outcome: CloudIssueOutcome): string | null {
-  if (!outcome.supported) return "The session started. Its workspace runs an older TerminalX, so no pull request is opened for it.";
+  if (!outcome.supported) return "The session started. Its VM runs an older TerminalX, so no pull request is opened for it.";
   if (!outcome.pipeline && outcome.note) return `The session started. No pull request is opened for it: ${outcome.note}`;
   return null;
 }
@@ -228,6 +225,8 @@ export function IssuesView({
   const [orchestrating, setOrchestrating] = useState(false);
   const [assigneeOpen, setAssigneeOpen] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const { machines } = useMachineConnections();
   const root = useRef<HTMLDivElement>(null);
   const detailPane = useRef<HTMLDivElement>(null);
   const listColumn = useRef<HTMLDivElement>(null);
@@ -308,7 +307,7 @@ export function IssuesView({
   // The project's default account comes first (#980); a cloud workspace has its own logins.
   const agentSelection = useSessionAgent(issueHarnesses, !cloud, modelClient, undefined, undefined, cloud ? null : projectPath);
   const { harness, modelId, effort, mode, accountId } = agentSelection;
-  const pipelineLaunch = usePipelineLaunch(projectPath, pipelineDefaults, !cloud && !pipelineOffered ? "Start on a worktree branch to automate this session." : undefined, cloud ? "Cloud workspaces require a person to merge." : undefined, "issue");
+  const pipelineLaunch = usePipelineLaunch(projectPath, pipelineDefaults, !cloud && !pipelineOffered ? "Start on a worktree branch to automate this session." : undefined, cloud ? "Cloud VMs require a person to merge." : undefined, "issue");
   const [startNote, setStartNote] = useState<string | null>(null);
   const linkedIssueUrls = useMemo(
     () => new Set([...store.sessions.flatMap((session) => session.issue?.url ? [session.issue.url] : []), ...pipelines.filter((value) => value.projectPath === projectPath).flatMap((value) => value.issue ? [value.issue.url] : [])]),
@@ -383,14 +382,15 @@ export function IssuesView({
       live = false;
     };
   }, [localPath, isGit]);
+  // Read whichever tracker is shown: a tracker gets its tab once it is connected.
   useEffect(() => {
-    if (provider !== "jira") return;
+    if (!jiraOffered) return;
     let live = true;
-    issuesApi.jiraStatus().then((s) => live && setJira(s)).catch((e) => live && setSideError(`Couldn’t check the Jira connection. ${errorMessage(e)}`));
+    issuesApi.jiraStatus().then((s) => live && setJira(s ?? null)).catch((e) => live && provider === "jira" && setSideError(`Couldn’t check the Jira connection. ${errorMessage(e)}`));
     return () => {
       live = false;
     };
-  }, [provider, tick]);
+  }, [provider, jiraOffered, tick]);
   useEffect(() => {
     if (provider !== "linear" || !linear?.connected) return;
     let live = true;
@@ -430,9 +430,15 @@ export function IssuesView({
   // The list itself. Search is debounced because GitHub runs it server-side.
   useEffect(() => {
     // Nothing to read: not loading either, or the refresh would spin on with nothing coming.
-    if (!projectPath) return setLoading(false);
+    // What an earlier tracker's or project's read failed with is not about this one.
+    if (!projectPath) {
+      setError(null);
+      setLoading(false);
+      return;
+    }
     if ((provider === "linear" && !linear?.connected) || (provider === "jira" && (!jira?.connected || !filter.teamId))) {
       setList([]);
+      setError(null);
       setLoading(false);
       return;
     }
@@ -653,9 +659,9 @@ export function IssuesView({
       if (ghOk === false) return ghInstallCommand() ? `Issues need the GitHub CLI. Install it with ${ghInstallCommand()}, then run gh auth login.` : "Issues need the GitHub CLI. Install gh, then run gh auth login.";
       if (repo === null) return "Add a GitHub remote named origin to see this project's issues.";
     } else if (provider === "jira") {
-      if (jira && !jira.connected) return "Jira is not connected. Connect it in Settings → Integrations.";
+      if (jira && !jira.connected) return "Jira is not connected. Connect it in Settings → Connections.";
     } else if (linear && !linear.connected) {
-      return "Linear is not connected. Add an API key in Settings → Integrations.";
+      return "Linear is not connected. Add an API key in Settings → Connections.";
     }
     return null;
   }, [projectPath, provider, ghOk, repo, linear, jira]);
@@ -797,6 +803,30 @@ export function IssuesView({
     }
   };
 
+  // Said on the fold itself, so nothing that acts later is hidden unseen.
+  const follows = !pipeline && (cloud ? pipelineDefaults.enabled : pipelineOffered) && automates(pipelineLaunch.value);
+  const merges = pipelineLaunch.value.autoMerge && !pipelineLaunch.mergeUnavailable && !pipelineDefaults.requirePerson;
+  const optionsText = [cloud || !isGit ? "Options" : useWorktree ? "New branch" : `On ${status?.branch ?? "main"}`, follows && (merges ? "merges when green" : "opens a pull request")].filter(Boolean).join(", ");
+  const hasOptions = isGit || orchestrateShown || machines.length > 0;
+  const detailShown = !!selected || (composing && !!projectPath);
+  const connected: Record<Provider, boolean> = { github: ghOk !== false, linear: linear?.connected === true, jira: jiraOffered && jira?.connected === true };
+  const offered: Provider[] = ["github", "linear", ...(jiraOffered ? ["jira" as const] : [])];
+  const shownProviders = offered.filter((each) => each === provider || connected[each]);
+  const unconnected = offered.filter((each) => !shownProviders.includes(each));
+  const showProvider = (next: Provider) => {
+    setProvider(next);
+    setSelected(null);
+    created.current = null;
+  };
+  const filterProps = { projectPath, provider, filter, onChange: setFilter, teams: provider === "linear" ? teams : provider === "jira" ? jiraProjects : [], viewer, work: workFilter, onWork: setWorkFilter };
+  /** Back to the list, on the row the issue was opened from. */
+  const backToList = () => {
+    const key = selected && writeKey(selected);
+    setComposing(false);
+    setSelected(null);
+    requestAnimationFrame(() => (key ? root.current?.querySelector<HTMLElement>(`[data-issue-row="${key}"]`) : root.current)?.focus());
+  };
+
   if (automationPrefill) {
     return (
       <AutomationEditor
@@ -812,17 +842,35 @@ export function IssuesView({
     );
   }
 
+  if (!projectPath && !store.projects.length && !cloudGroups.length) {
+    return (
+      <div ref={root} className="flex h-full min-h-0 flex-col justify-center outline-none" tabIndex={-1} data-testid="issues-view">
+        <Blank
+          icon={CircleDot}
+          title="Issues of your projects"
+          action={<Button onClick={() => void openLocalProject().catch((cause) => setError({ message: errorMessage(cause), organizationId: null, start: true }))}>Add a project</Button>}
+          secondary={<Button variant="ghost" onClick={() => openProjectStart("github")}>Get one from GitHub</Button>}
+        >
+          Read an issue, see who is on it, and hand it to an agent.
+          {error && <p role="alert" className="mt-2 text-destructive">{error.message}</p>}
+        </Blank>
+      </div>
+    );
+  }
+
   return (
     <div ref={root} className="@container/issues h-full min-h-0 outline-none" tabIndex={-1} onKeyDown={onViewKeyDown} data-testid="issues-view">
-      <div className="flex h-full min-h-0 flex-col @min-[640px]/issues:flex-row">
-      <div ref={listColumn} className="@container flex min-h-0 min-w-0 flex-1 flex-col border-b border-hairline @min-[640px]/issues:border-b-0 @min-[640px]/issues:border-r">
-        <div className="flex flex-wrap items-center gap-1.5 px-4 pb-2 pt-3">
+      {/* Side by side where both can be read; in a narrow window one at a time, and the list keeps its place under the issue. */}
+      <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)] @min-[760px]/issues:grid-cols-[minmax(21.5rem,2fr)_minmax(0,3fr)]">
+      <div ref={listColumn} className={cn("col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col @min-[760px]/issues:border-e @min-[760px]/issues:border-hairline", detailShown && "@max-[760px]/issues:invisible")}>
+        <div className="flex flex-col gap-3 px-4 pb-3 pt-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="secondary" size="sm" className="max-w-full gap-1.5">
+              <Button variant="ghost" className="-ms-2 min-w-0 shrink px-2 text-sm text-foreground">
                 {cloud ? <Cloud /> : <FolderGit2 />}
                 <span className="truncate">{project?.name ?? "Choose project"}</span>
-                <ChevronDown className="text-faint" />
+                <ChevronDown className="size-3.5 text-faint" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
@@ -836,8 +884,9 @@ export function IssuesView({
                     void selectProject(p.path);
                   }}
                 >
-                  <FolderGit2 className={cn(p.path === projectPath && "text-foreground")} />
-                  <span className="truncate">{p.name}</span>
+                  <FolderGit2 />
+                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                  {p.path === projectPath && <Check className="size-3.5" />}
                 </DropdownMenuItem>
               ))}
               {cloudGroups.map((group) => (
@@ -851,95 +900,53 @@ export function IssuesView({
                         setPrefs({ issueCloudProject: p.key });
                       }}
                     >
-                      <Cloud className={cn(p.key === projectPath && "text-foreground")} />
-                      <span className="truncate">{p.fullName}</span>
+                      <Cloud />
+                      <span className="min-w-0 flex-1 truncate">{p.fullName}</span>
+                      {p.key === projectPath && <Check className="size-3.5" />}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuGroup>
               ))}
+              {unconnected.length > 0 && <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>Other trackers</DropdownMenuLabel>
+                {unconnected.map((each) => (
+                  <DropdownMenuItem key={each} onSelect={() => showProvider(each)}>
+                    {each === "github" ? <Github /> : each === "linear" ? <LogoLinear /> : <LogoJira />} Connect {PROVIDER_NAME[each]}…
+                  </DropdownMenuItem>
+                ))}
+              </>}
             </DropdownMenuContent>
           </DropdownMenu>
-          <Segmented<Provider>
-            aria-label="Provider"
-            value={provider}
-            onChange={(v) => {
-              setProvider(v);
-              setSelected(null);
-              created.current = null;
-            }}
-            options={[
-              { value: "github", label: "GitHub" },
-              { value: "linear", label: "Linear" },
-              ...(jiraOffered ? [{ value: "jira" as const, label: "Jira" }] : []),
-            ]}
-          />
-          <div className="flex min-w-[min(100%,13rem)] flex-1 items-center gap-1">
-            <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md bg-well px-2">
-              <Search className="size-3.5 shrink-0 text-faint" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search"
-                aria-label="Search issues"
-                className="w-full min-w-0 bg-transparent text-xs outline-none placeholder:text-faint"
-              />
-            </div>
-            {/* A narrow list column keeps the icon alone, so the toolbar stays on its side. */}
-            <WithTooltip label="New issue">
-              <Button variant="secondary" size="sm" className="shrink-0 gap-1" aria-label="New issue" onClick={() => setComposing(true)} disabled={!projectPath}>
-                <Plus />
-                <span className="hidden @lg:inline">New issue</span>
-              </Button>
-            </WithTooltip>
+          <div className="ms-auto flex shrink-0 items-center gap-1">
             <WithTooltip label="Refresh">
-              <Button variant="ghost" size="icon-xs" aria-label="Refresh" onClick={() => { startedRows.current.keys.clear(); setTick((t) => t + 1); }}>
+              <Button variant="ghost" size="icon" aria-label="Refresh" onClick={() => { startedRows.current.keys.clear(); setTick((t) => t + 1); }}>
                 {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
               </Button>
             </WithTooltip>
+            <Button variant="secondary" onClick={() => setComposing(true)} disabled={!projectPath}><Plus />New issue</Button>
           </div>
         </div>
-        {!emptyReason && (
-          <div className="flex flex-wrap items-center gap-1 px-4 pb-2" role="toolbar" aria-label="Filter issues">
-            <IssueListFilters
-              key={filterKey ?? ""}
-              projectPath={projectPath}
-              provider={provider}
-              filter={filter}
-              onChange={setFilter}
-              teams={provider === "linear" ? teams : provider === "jira" ? jiraProjects : []}
-              viewer={viewer}
-            />
-            {/* Who works on them (#441): what this Mac, the reader's other machines and the team say, not the tracker. */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm" aria-label={`Working: ${WORK_FILTERS.find((option) => option.value === workFilter)?.label}`} className={cn("gap-1 text-xs", workFilter !== "all" && "bg-veil-strong text-foreground")}>
-                  <Users className="size-3.5" />
-                  {workFilter === "all" ? "Anyone working" : workFilter === "free" ? "Nobody working" : "Only mine"}
-                  <ChevronDown className="text-faint" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                {WORK_FILTERS.map((option) => (
-                  <DropdownMenuItem key={option.value} onSelect={() => setWorkFilter(option.value)}>
-                    <Check className={cn("size-3.5", workFilter !== option.value && "invisible")} />
-                    {option.label}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+        {shownProviders.length > 1 && (
+          <Segmented<Provider> aria-label="Provider" className="self-start" value={provider} onChange={showProvider} options={shownProviders.map((value) => ({ value, label: PROVIDER_NAME[value] }))} />
         )}
+        {!emptyReason && (
+          <Toolbar search={search} onSearch={setSearch} searchLabel="Search issues" placeholder="Search" filters={issueFilterChips(filterProps)} onClear={() => { setFilter({ ...filter, state: DEFAULT_ISSUE_FILTER.state, assignee: null, labels: [], teamId: provider === "jira" ? filter.teamId : null }); setWorkFilter("all"); }}>
+            <IssueListFilters key={filterKey ?? ""} {...filterProps} />
+          </Toolbar>
+        )}
+        </div>
 
-        {workNote && !emptyReason && <div className="px-4 pb-1.5 text-2xs text-faint" data-testid="issues-work-note">{workNote}</div>}
-        <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable scrollbar-thin">
+        {workNote && !emptyReason && <div className="px-4 pb-1.5 text-xs text-faint" data-testid="issues-work-note">{workNote}</div>}
+        <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
           {sideError && (
-            <div role="alert" className="mx-4 mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <div role="alert" data-tone="failed" className="tx-notice mx-4 mb-2 rounded-xl px-3 py-2 text-xs text-destructive">
               {sideError}
               <Button size="xs" variant="outline" className="ml-2" onClick={() => { setSideError(null); setTick((n) => n + 1); }}>Retry</Button>
             </div>
           )}
           {error && (
-            <div role="alert" className="mx-4 mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <div role="alert" data-tone="failed" className="tx-notice mx-4 mb-2 rounded-xl px-3 py-2 text-xs text-destructive">
               {error.message}
               {error.organizationId && <AgentLoginsLink message={error.message} organizationId={error.organizationId} className="ml-2" />}
               {error.start
@@ -950,8 +957,8 @@ export function IssuesView({
           {emptyReason && provider === "jira" && jira && !jira.connected ? (
             <div className="flex flex-col items-center px-4 py-10">
               <ConnectJira onConnected={(status) => setJira(status)} />
-              <span className="flex items-center gap-1 text-2xs text-faint">
-                <Settings2 className="size-3" /> Or in Settings → Integrations{settingsKeys ? ` (${bindingText(settingsKeys)})` : ""}
+              <span className="flex items-center gap-1 text-xs text-faint">
+                <Settings2 className="size-3" /> Or in Settings → Connections{settingsKeys ? ` (${bindingText(settingsKeys)})` : ""}
               </span>
             </div>
           ) : jiraNeedsProject ? (
@@ -962,8 +969,8 @@ export function IssuesView({
           ) : emptyReason && provider === "linear" && linear && !linear.connected ? (
             <div className="flex flex-col items-center px-4 py-10">
               <ConnectLinear onConnected={() => setLinear({ connected: true })} />
-              <span className="flex items-center gap-1 text-2xs text-faint">
-                <Settings2 className="size-3" /> Or in Settings → Integrations{settingsKeys ? ` (${bindingText(settingsKeys)})` : ""}
+              <span className="flex items-center gap-1 text-xs text-faint">
+                <Settings2 className="size-3" /> Or in Settings → Connections{settingsKeys ? ` (${bindingText(settingsKeys)})` : ""}
               </span>
             </div>
           ) : emptyReason ? (
@@ -992,11 +999,11 @@ export function IssuesView({
                     : "No issues match."}
             </div>
           ) : shownList.length === 0 ? (
-            <div role="status" className="flex items-center gap-1.5 px-4 py-6 text-sm text-faint">
+            <div role="status" className="tx-late flex items-center gap-1.5 px-4 py-6 text-sm text-faint">
               <ProcessingMark tone="current" decorative className="size-3.5" /> Loading issues…
             </div>
           ) : (
-            <ul className="px-2 pb-4">
+            <ul className="flex flex-col gap-0.5 px-2 pb-4">
               {shownList.map((i) => (
                 <li key={`${i.provider}:${i.id}`}>
                   <ContextMenu>
@@ -1036,7 +1043,7 @@ export function IssuesView({
           )}
           {!emptyReason && unlisted.length > 0 && (
             <section aria-label="Autopilot on issues not listed above" data-testid="issues-unlisted">
-              <h3 className="px-4 pb-1 pt-2 text-2xs font-medium uppercase tracking-wide text-faint">Autopilot on issues not listed above</h3>
+              <h3 className="px-4 pb-1 pt-2 text-xs font-medium text-muted-foreground">Autopilot on issues not listed above</h3>
               <ul className="px-2 pb-4">
                 {unlisted.map(({ issue, pipeline: its }) => (
                   <li key={`${issue.provider}:${issue.id}`}>
@@ -1049,7 +1056,8 @@ export function IssuesView({
         </div>
       </div>
 
-      <div ref={detailPane} className="flex h-[44%] min-h-[13rem] min-w-0 flex-col outline-none @min-[640px]/issues:h-auto @min-[640px]/issues:min-h-0 @min-[640px]/issues:w-[46%] @min-[640px]/issues:min-w-[18rem] @min-[640px]/issues:max-w-[40rem]" tabIndex={-1} data-testid="issue-detail">
+      <div ref={detailPane} className={cn("col-start-1 row-start-1 flex min-h-0 min-w-0 flex-col outline-none @min-[760px]/issues:col-start-2", !detailShown && "@max-[760px]/issues:hidden")} tabIndex={-1} data-testid="issue-detail">
+        {detailShown && <Button variant="ghost" size="sm" className="ms-2 mt-2 self-start @min-[760px]/issues:hidden" onClick={backToList}><ChevronLeft aria-hidden />Back to issues</Button>}
         {composing && projectPath ? (
           <NewIssueForm
             key={`${projectPath}\n${provider}`}
@@ -1064,26 +1072,22 @@ export function IssuesView({
             defaultTeamId={filter.teamId}
             viewer={viewer}
             unavailable={emptyReason}
-            jiraOffered={jiraOffered}
+            providers={shownProviders}
             onCreated={onIssueCreated}
             onClose={() => setComposing(false)}
           />
-        ) : !selected ? (
-          <EmptyView title="Issues" guidance="Pick an issue to read it and start a session on it.">
-            <div className="mt-5 flex justify-center">
-              <Button variant="secondary" disabled={!projectPath} onClick={() => setComposing(true)}><Plus aria-hidden /> Create an issue</Button>
-            </div>
-          </EmptyView>
+        ) : !selected ? emptyReason ? null : (
+          <Blank className="my-auto" title="Pick an issue">Read it, see who is on it, and start a session.</Blank>
         ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable scrollbar-thin">
-            <div className="flex flex-col gap-2 border-b border-hairline px-5 pb-3 pt-4">
-              <div className="flex items-baseline gap-2">
+          <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
+            <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-5 pb-4 pt-4">
+              <div className="flex flex-col items-start gap-0.5">
                 <WithTooltip label={copied ? "Copied" : "Copy identifier"}>
                   <button
                     type="button"
                     aria-label={`Copy ${selected.identifier}`}
                     onClick={copyIdentifier}
-                    className="group -mx-1 flex shrink-0 items-center gap-1 self-center rounded px-1 font-mono text-xs text-faint hover:bg-veil-raised hover:text-foreground"
+                    className="group -mx-1 flex shrink-0 items-center gap-1 rounded px-1 font-mono text-xs text-faint hover:bg-veil-raised hover:text-foreground"
                   >
                     {selected.identifier}
                     {copied ? <Check className="size-3" /> : <Copy className="size-3 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />}
@@ -1091,7 +1095,7 @@ export function IssuesView({
                 </WithTooltip>
                 <IssueTitle key={issueKey} edits={edits} title={current?.title ?? selected.title} />
               </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                 {readOnly && current?.state && <span data-testid="issue-read-only-state">{current.state}</span>}
                 {readOnly && current?.priorityName && <span>{current.priorityName}</span>}
                 {readOnly && current?.assignee && <span>{current.assignee.name}</span>}
@@ -1128,74 +1132,75 @@ export function IssuesView({
               )}
               {edits.error && <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive" role="alert">{edits.error}</div>}
               {current && <IssueWorkPanel workers={workOf(current) ?? []} now={work.now} note={workNote} />}
-              <div className="mt-1 rounded-xl bg-well/60 p-1.5 hairline" data-testid="issue-start-card">
-                {/* Where it runs, and the buttons. The buttons take a line of their own
-                    when the pane is too narrow for both, rather than sit on the words. */}
-                <div className="flex flex-wrap items-center gap-x-1 gap-y-1.5" data-testid="issue-start-row">
+              <div className="tx-notice flex flex-col rounded-xl p-2" data-testid="issue-start-card">
+                {/* Who works on it and what it may do unasked, and the one button. How it is set up is folded, and said in the fold's own name. */}
+                <div className="flex flex-wrap items-center gap-x-1 gap-y-2" data-testid="issue-start-row">
                   <AgentMenu selection={agentSelection} disabled={starting} />
-                  {cloud ? (
-                    <span className="flex min-w-0 flex-1 basis-40 items-center gap-1 whitespace-nowrap px-1 text-2xs text-faint" title="A new worktree of a cloud workspace">
-                      <Cloud className="size-3.5 shrink-0" />
-                      <span className="truncate font-mono">{issueWorktreeName(selected.identifier, selected.title)}</span>
-                      <span className="shrink-0">· cloud workspace</span>
-                    </span>
-                  ) : !isGit ? (
-                    <span className="px-1 text-xs text-faint">Folder · no Git</span>
-                  ) : (
-                    <label className="flex min-w-0 flex-1 basis-40 items-center gap-1.5 px-1 text-2xs text-faint" title={useWorktree ? `A new branch from ${status?.defaultBranch ?? "the default branch"}, in its own worktree` : "Works directly on the project's checkout"}>
-                      <Switch aria-label="Start issue in a new worktree" size="sm" checked={useWorktree} onCheckedChange={setUseWorktree} />
-                      <span className={cn("flex min-w-0 items-center gap-1 whitespace-nowrap", !useWorktree && "text-warning")}>
-                        <GitBranch className="size-3.5 shrink-0" />
-                        {useWorktree ? (
-                          <>
-                            <span className="truncate font-mono text-muted-foreground">{issueWorktreeName(selected.identifier, selected.title)}</span>
-                            <span className="shrink-0">from</span> <span className="shrink-0 font-mono text-muted-foreground">{status?.defaultBranch ?? "default"}</span>
-                          </>
-                        ) : (
-                          <>
-                            on <span className="font-mono">{status?.branch ?? "main"}</span>
-                          </>
-                        )}
-                      </span>
-                    </label>
+                  {cloud || !isGit ? <span className="px-2 text-xs text-muted-foreground">{cloud ? "In a cloud VM" : "In the folder, no Git"}</span> : null}
+                  {hasOptions && (
+                    <Button variant="ghost" size="sm" aria-label={`Session options: ${optionsText}`} aria-expanded={optionsOpen} onClick={() => setOptionsOpen((on) => !on)}>
+                      {optionsText}<ChevronDown className={cn("size-3.5! transition-transform duration-150", optionsOpen && "rotate-180")} />
+                    </Button>
                   )}
-                  <div className="ml-auto flex shrink-0 items-center gap-1">
-                    {!pipeline && (cloud || pipelineOffered) && <SessionOptions pipeline={pipelineLaunch} />}
-                    {openLinked && (
-                      <Button variant="ghost" size="sm" onClick={openLinked}>
-                        Open session
-                      </Button>
-                    )}
-                    {orchestrateShown && (
-                      <WithTooltip label={ORCHESTRATE_TITLE}>
-                        <Button size="sm" variant="accent" disabled={starting || detailLoading || !harness?.available} onClick={() => void start(false, true)}>
-                          {starting && orchestrating ? <ProcessingMark size="icon" tone="current" decorative /> : null}
-                          Orchestrate
-                        </Button>
-                      </WithTooltip>
-                    )}
-                    <Button size="sm" variant="accent" disabled={starting || detailLoading || (cloud ? !harness || cloud.mayStart !== true || !cloud.project.selected : !harness?.available)} onClick={() => void start(false)}>
+                  <div className="ms-auto flex shrink-0 items-center gap-1">
+                    <Button size="sm" variant={openLinked ? "secondary" : "accent"} disabled={starting || detailLoading || (cloud ? !harness || cloud.mayStart !== true || !cloud.project.selected : !harness?.available)} onClick={() => void start(false)}>
                       {starting && !orchestrating ? <ProcessingMark size="icon" tone="current" decorative /> : null}
                       Start session
                     </Button>
-                    {/* Or on a paired machine (PRO-348): the new-session form opens there with this issue in it. */}
-                    {!cloud && (
-                      <StartOnMachineMenu
-                        wantedProject={project?.name ?? null}
-                        disabled={starting || detailLoading}
-                        label="Start this issue on a machine"
-                        onPick={(machineId) => openMachineDraft(machineId, { issue: detail ?? selected, issueProjectPath: projectPath ?? null })}
-                      />
-                    )}
+                    {/* A session of the reader's is on it already: going on there comes before a second one. */}
+                    {openLinked && <Button variant="accent" size="sm" onClick={openLinked}>Open session</Button>}
                   </div>
                 </div>
+                {hasOptions && (
+                  <FoldBody open={optionsOpen} testId="issue-start-options" className="flex flex-col gap-2 px-2">
+                    <div />
+                    {!cloud && isGit && (
+                      <label className="flex min-w-0 items-center justify-between gap-4 rounded-lg py-1.5 text-xs" title={useWorktree ? `A new branch from ${status?.defaultBranch ?? "the default branch"}, in its own worktree` : "Works directly on the project's checkout"}>
+                        <span className="min-w-0">
+                          <span className="block text-foreground">Work on a new branch</span>
+                          <span className={cn("block truncate", useWorktree ? "text-muted-foreground" : "text-warning")}>
+                            {useWorktree
+                              ? <><span className="font-mono">{issueWorktreeName(selected.identifier, selected.title)}</span> from <span className="font-mono">{status?.defaultBranch ?? "default"}</span></>
+                              : <>Changes the project's own folder, on <span className="font-mono">{status?.branch ?? "main"}</span></>}
+                          </span>
+                        </span>
+                        <Switch aria-label="Start issue in a new worktree" checked={useWorktree} onCheckedChange={setUseWorktree} />
+                      </label>
+                    )}
+                    {cloud && <p className="py-1.5 text-xs text-muted-foreground">Works on <span className="font-mono">{issueWorktreeName(selected.identifier, selected.title)}</span>, a new branch in one of the project's cloud VMs.</p>}
+                    {!pipeline && (cloud || pipelineOffered) && <PipelineLaunchControls plain launch={pipelineLaunch} disabled={starting} />}
+                    {(orchestrateShown || (!cloud && machines.length > 0)) && (
+                      <div className="flex flex-wrap items-center gap-2 py-1.5">
+                        {orchestrateShown && (
+                          <WithTooltip label={ORCHESTRATE_TITLE}>
+                            <Button size="sm" variant="secondary" disabled={starting || detailLoading || !harness?.available} onClick={() => void start(false, true)}>
+                              {starting && orchestrating ? <ProcessingMark size="icon" tone="current" decorative /> : null}
+                              Plan a run
+                            </Button>
+                          </WithTooltip>
+                        )}
+                        {/* Or on a paired machine (PRO-348): the new-session form opens there with this issue in it. */}
+                        {!cloud && machines.length > 0 && (
+                          <span className="flex items-center gap-1 text-xs text-muted-foreground">Start on another machine
+                            <StartOnMachineMenu
+                              wantedProject={project?.name ?? null}
+                              disabled={starting || detailLoading}
+                              label="Start this issue on a machine"
+                              onPick={(machineId) => openMachineDraft(machineId, { issue: detail ?? selected, issueProjectPath: projectPath ?? null })}
+                            />
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </FoldBody>
+                )}
                 {(() => {
                   // At most one quiet line under the row: what stops a start, else what it will do.
                   const line =
                     cloud && cloud.mayStart === false
-                      ? "Starting a session in this organization's cloud workspaces needs an owner or admin."
+                      ? "Starting a session in this organization's cloud VMs needs an owner or admin."
                       : cloud && !cloud.project.selected
-                        ? "This repository is no longer selected for cloud workspaces in its organization, so no session starts in them."
+                        ? "This repository is no longer selected for cloud VMs in its organization, so no session starts in them."
                         : pipeline
                           ? null
                           : cloud
@@ -1208,13 +1213,13 @@ export function IssuesView({
                                 ? "Autopilot does not run on Jira issues."
                                 : null;
                   return line ? (
-                    <p className="px-2 pb-0.5 pt-1.5 text-2xs text-faint" data-testid={cloud && !pipeline && cloud.mayStart !== false && cloud.project.selected ? "issue-cloud-pipeline" : undefined}>
+                    <p className="px-2 pb-0.5 pt-1.5 text-xs text-muted-foreground" data-testid={cloud && !pipeline && cloud.mayStart !== false && cloud.project.selected ? "issue-cloud-pipeline" : undefined}>
                       {line}
                     </p>
                   ) : null;
                 })()}
                 {startNote && (
-                  <p role="status" className="flex items-start gap-1.5 px-2 pb-0.5 pt-1.5 text-2xs text-muted-foreground" data-testid="issue-start-note">
+                  <p role="status" className="flex items-start gap-1.5 px-2 pb-0.5 pt-1.5 text-xs text-muted-foreground" data-testid="issue-start-note">
                     <span>{startNote}</span>
                     {cloud && cloudPlan?.kind === "create" && (
                       <button type="button" className="shrink-0 text-foreground underline-offset-2 hover:underline" onClick={() => startCloudSessionIn(cloud.project.key)}>
@@ -1227,10 +1232,10 @@ export function IssuesView({
             </div>
             {/* Launch controls, findings and comments share a scroll region so
                 a tall header cannot strand Start session below the viewport. */}
-            <div>
+            <div className="border-t border-hairline">
               {pipeline && <IssuePipelinePanel key={pipeline.id} pipeline={pipeline} />}
-              <div className="px-5 py-4">
-                {detailLoading && <div className="text-xs text-faint">Loading…</div>}
+              <div className="mx-auto w-full max-w-3xl px-5 py-4">
+                {detailLoading && <div className="tx-late text-xs text-faint">Loading…</div>}
                 {detailError && !detailLoading && (
                   <div role="alert" className="mb-2 text-xs text-destructive">
                     Couldn’t load this issue. {detailError}{" "}
@@ -1244,7 +1249,7 @@ export function IssuesView({
                 )}
               </div>
               {projectPath && !readOnly && (
-                <div className="border-t border-hairline px-5 pb-5 pt-3">
+                <div className="mx-auto w-full max-w-3xl px-5 pb-5 pt-3">
                   <IssueCommentThread
                     key={threadKey}
                     projectPath={projectPath}

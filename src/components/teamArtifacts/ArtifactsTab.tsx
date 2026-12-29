@@ -13,9 +13,7 @@ const TEMPLATE_COMMAND = "terminalx artifact publish plan.html \\\n  --template 
 
 function EmptyMark() {
   return (
-    <span aria-hidden className="grid size-11 place-items-center rounded-xl border border-hairline bg-veil-raised text-muted-foreground">
-      <LayoutTemplate className="size-5" />
-    </span>
+    <LayoutTemplate aria-hidden className="size-6 shrink-0 text-faint" />
   );
 }
 
@@ -67,7 +65,7 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
           </button>
         )}
       </div>
-      <div className="px-3 pt-3 pb-1 text-2xs font-medium uppercase tracking-wider text-faint">Team templates · {org.name}</div>
+      <div className="px-3 pt-3 pb-1 text-xs font-medium text-faint">Team templates · {org.name}</div>
       {artifacts === null ? (
         <p className="px-3 py-4 text-xs text-faint">{error ? "Team templates could not be reached." : "Loading…"}</p>
       ) : !templates.length ? (
@@ -76,7 +74,7 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
           <p className="text-xs font-medium text-foreground">No team templates yet</p>
           <p className="text-xs leading-5 text-muted-foreground">Publish any artifact as a template and everyone in {org.name} can start from it.</p>
           <div className="relative mt-1 w-full rounded-lg border border-hairline px-3 py-2 text-left">
-            <pre className="whitespace-pre-wrap font-mono text-2xs leading-5 text-muted-foreground">{TEMPLATE_COMMAND}</pre>
+            <pre className="whitespace-pre-wrap font-mono text-xs leading-5 text-muted-foreground">{TEMPLATE_COMMAND}</pre>
             <WithTooltip label="Copy">
               <Button variant="ghost" size="icon-xs" aria-label="Copy command" className="absolute top-1.5 right-1.5" onClick={() => void copyText(TEMPLATE_COMMAND.replace("\\\n  ", ""))}><Copy /></Button>
             </WithTooltip>
@@ -100,7 +98,7 @@ export function TemplatePicker({ orgId, tabId }: { orgId: string; tabId: string 
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-baseline gap-2">
                     <span className="truncate text-xs text-foreground">{template.title}</span>
-                    <span className="shrink-0 font-mono text-2xs text-destructive/80">@{template.slug}</span>
+                    <span className="shrink-0 font-mono text-xs text-destructive/80">@{template.slug}</span>
                   </span>
                   {template.description && <span className="block truncate text-xs text-faint">{template.description}</span>}
                 </span>
@@ -139,9 +137,9 @@ export function ArtifactsTab({ orgId, tabId }: { orgId: string; tabId: string | 
   return (
     <div className="flex h-full flex-col items-center overflow-y-auto bg-background scrollbar-thin px-6 pt-10 pb-6 text-center" data-testid="panel-artifacts">
       <EmptyMark />
-      <p className="mt-3 text-xs font-medium text-foreground">Nothing published yet</p>
-      <p className="mt-1 max-w-[19rem] text-xs leading-5 text-muted-foreground">Pages an agent publishes for the team appear on the overview.</p>
-      <pre className="mt-3 rounded-xl border border-hairline bg-well px-3 py-2 text-left font-mono text-2xs leading-5 text-muted-foreground">{"terminalx artifact publish plan.html \\\n  --title \"Seat migration plan\""}</pre>
+      <p className="mt-4 text-base font-medium text-foreground">Nothing published yet</p>
+      <p className="mt-1 max-w-[46ch] text-sm text-muted-foreground">Pages an agent publishes for the team appear on the overview.</p>
+      <pre className="mt-3 rounded-xl border border-hairline bg-well px-3 py-2 text-left font-mono text-xs leading-5 text-muted-foreground">{"terminalx artifact publish plan.html \\\n  --title \"Seat migration plan\""}</pre>
       <Button variant="secondary" size="sm" className={cn("mt-4", picking && "ring-2 ring-ring/40")} aria-expanded={picking} onClick={() => setPicking((open) => !open)}>
         <LayoutTemplate />Start from a template
       </Button>

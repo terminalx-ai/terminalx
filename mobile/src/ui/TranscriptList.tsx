@@ -95,7 +95,7 @@ export function resolveReadAloudTargets<Item>(
 
     flushGroup();
 
-    // 2. Cloud Workspace `Turn` (`{ key, work: WorkItem[], finalText? }`)
+    // 2. Cloud workspace `Turn` (`{ key, work: WorkItem[], finalText? }`)
     if (typeof item.key === "string" && Array.isArray(item.work)) {
       const parts: string[] = [];
       for (const entry of item.work as Array<Record<string, unknown>>) {
@@ -155,7 +155,7 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
     () => (onReadAloud ? resolveReadAloudTargets(chronological, keyExtractor) : null),
     [onReadAloud, chronological, keyExtractor],
   );
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
+  const infoSoft = "transparent";
   const infoBorder = paletteTint(palette.info, "57") ?? palette.border;
   const wrappedRenderItem = useCallback(
     (info: ListRenderItemInfo<Item>) => {
@@ -177,7 +177,7 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
           ]}
         >
           {rendered}
-          <View style={[styles.readAloudRow, { borderTopColor: palette.border }]}>
+          <View style={styles.readAloudRow}>
             <Pressable
               testID={`read-aloud-action-${target.id}`}
               accessibilityRole="button"
@@ -185,20 +185,14 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
               accessibilityState={{ selected: isReading }}
               hitSlop={6}
               onPress={() => onReadAloud(target.id, target.text)}
-              style={[
-                styles.readAloudBtn,
-                {
-                  backgroundColor: isReading ? infoSoft : palette.raised,
-                  borderColor: isReading ? infoBorder : palette.border,
-                },
-              ]}
+              style={styles.readAloudBtn}
             >
               {isReading && !readingPaused ? (
                 <Pause size={12} color={palette.info} />
               ) : (
-                <Volume2 size={13} color={palette.info} />
+                <Volume2 size={15} color={isReading ? palette.info : palette.faint} />
               )}
-              <Text style={[styles.readAloudText, { color: isReading ? palette.info : palette.ink }]}>
+              <Text style={[styles.readAloudText, { color: isReading ? palette.info : palette.faint }]}>
                 {isReading ? (readingPaused ? "Paused" : "Reading aloud") : "Read aloud"}
               </Text>
             </Pressable>
@@ -206,7 +200,7 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
         </View>
       );
     },
-    [renderItem, onReadAloud, readAloudTargets, chronological.length, keyExtractor, readingItemId, readingPaused, infoBorder, infoSoft, palette.border, palette.raised, palette.info, palette.ink],
+    [renderItem, onReadAloud, readAloudTargets, chronological.length, keyExtractor, readingItemId, readingPaused, infoBorder, infoSoft, palette.info, palette.faint],
   );
   // An inverted list counter-flips its empty state through a `style` prop on the
   // element. Host it on a View so components that ignore `style` stay upright.
@@ -281,7 +275,7 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
       ListHeaderComponent={latest ?? undefined}
       ListFooterComponent={earlier ?? undefined}
     />
-    {awayFromLatest ? <View style={[styles.jump, { bottom: 12 + inset }]}><GlassIconButton
+    {awayFromLatest ? <View style={[styles.jump, { bottom: 20 + inset, borderColor: palette.border, backgroundColor: palette.card }]}><GlassIconButton
       label="Jump to latest"
       icon={<ArrowDown size={18} color={palette.ink} />}
       onPress={() => {
@@ -296,10 +290,10 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
 const styles = StyleSheet.create({
   container: { flex: 1 },
   // Inversion swaps the physical top/bottom padding as well as header/footer.
-  content: { paddingHorizontal: 20, paddingVertical: 16, paddingTop: 28, gap: 16 },
-  jump: { position: "absolute", bottom: 12, alignSelf: "center" },
+  content: { paddingHorizontal: 20, paddingVertical: 16, paddingTop: 28, paddingBottom: 24, gap: 16 },
+  jump: { position: "absolute", bottom: 20, alignSelf: "center", zIndex: 10, borderRadius: 20, borderWidth: StyleSheet.hairlineWidth, elevation: 4, shadowColor: "#000", shadowOpacity: 0.2, shadowRadius: 6, shadowOffset: { width: 0, height: 2 } },
   readingRow: { borderRadius: 14, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 6 },
-  readAloudRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 6, paddingTop: 6, borderTopWidth: 1 },
-  readAloudBtn: { minHeight: 32, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 9, borderWidth: 1, flexDirection: "row", alignItems: "center", gap: 5 },
-  readAloudText: { fontSize: 12.5, fontWeight: "600" },
+  readAloudRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  readAloudBtn: { minHeight: 32, paddingHorizontal: 2, flexDirection: "row", alignItems: "center", gap: 5 },
+  readAloudText: { fontSize: 13 },
 });

@@ -38,7 +38,17 @@ vi.mock("@/lib/account", () => ({
         }),
 }));
 
+const switching = vi.hoisted(() => ({ on: false, switchOrganization: vi.fn() }));
+vi.mock("@/lib/organizationVisibilityGate", () => ({ useOrganizationSwitchingEnabled: () => switching.on, organizationSwitchingEnabled: () => switching.on }));
+vi.mock("@/lib/organizationVisibility", () => ({
+  organizationName: (org: { name: string }) => org.name,
+  organizationSwitchTargets: () => [{ id: "org-a", org: { id: "org-a", name: "Acme" } }, { id: "@only-this-mac", org: null }, { id: "org-b", org: { id: "org-b", name: "Beta" } }],
+  switchOrganization: switching.switchOrganization,
+  useOrganizationVisibility: () => ({ selectedOrganization: "org-a" }),
+}));
+
 import { bootPairing } from "@/lib/pairing";
+import { getPrefs, setPrefs } from "@/lib/prefs";
 import { AccountSidebarEntry } from "./AccountSidebarEntry";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -69,6 +79,32 @@ beforeEach(() => {
   access.privacy.enabled = false;
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); });
+
+it("switches the organization from the account menu", async () => {
+  switching.on = true;
+  setPrefs({ organizationDisplay: "one" });
+  try {
+    render(<AccountSidebarEntry onOpenAccount={vi.fn()} />);
+    const account = screen.getByRole("button", { name: /Ada/ });
+    act(() => account.focus());
+    fireEvent.keyDown(account, { key: "Enter" });
+    const trigger = await screen.findByRole("menuitem", { name: "Switch organization" });
+    act(() => trigger.focus());
+    fireEvent.keyDown(trigger, { key: "ArrowRight" });
+    const choices = await screen.findAllByRole("menuitemradio");
+    expect(choices.map((choice) => [choice.textContent, choice.getAttribute("aria-checked")])).toEqual([["All organizations", "false"], ["Acme", "true"], [expect.stringMatching(/^Only this /), "false"], ["Beta", "false"]]);
+    fireEvent.click(choices[3]);
+    expect(switching.switchOrganization).toHaveBeenCalledWith("org-b");
+    // And the way back to seeing them all.
+    act(() => account.focus());
+    fireEvent.keyDown(account, { key: "Enter" });
+    const again = await screen.findByRole("menuitem", { name: "Switch organization" });
+    act(() => again.focus());
+    fireEvent.keyDown(again, { key: "ArrowRight" });
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "All organizations" }));
+    expect(getPrefs().organizationDisplay).toBe("all");
+  } finally { switching.on = false; setPrefs({ organizationDisplay: "all" }); }
+});
 
 it("explains a drop on hover and retries through the native supervisor without opening Account", async () => {
   publish(offline);

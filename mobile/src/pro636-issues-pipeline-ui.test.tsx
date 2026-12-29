@@ -699,7 +699,7 @@ afterEach(async () => {
 });
 
 describe("PRO-636 IssuesBrowserScreen", () => {
-  it("renders GitHub/Linear/Jira switcher, Jira project picker, claim badges, claim filters, and Driver New Issue button", async () => {
+  it("renders GitHub/Linear/Jira switcher, Jira project picker, claim badges, claim filters, and Driver New issue button", async () => {
     await act(async () => {
       root.render(<IssuesBrowserScreen />);
     });
@@ -722,7 +722,7 @@ describe("PRO-636 IssuesBrowserScreen", () => {
       container.querySelector('[data-testid="claim-badge-other-PRO-641"]')?.textContent,
     ).toContain("Claimed by Maya K.");
 
-    // Driver sees + New Issue button and can open /issues/new
+    // Driver sees + New issue button and can open /issues/new
     const newBtn = container.querySelector('[data-testid="new-issue-button"]') as HTMLButtonElement;
     expect(newBtn).not.toBeNull();
     await act(async () => {
@@ -734,6 +734,9 @@ describe("PRO-636 IssuesBrowserScreen", () => {
 
     // Work-claim filters: Hide claimed -> only PRO-642 remains
     await act(async () => {
+      (container.querySelector('[data-testid="issues-menu"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
       (container.querySelector('[data-testid="claim-filter-hide_claimed"]') as HTMLButtonElement).click();
     });
     expect(container.querySelector('[data-testid="issue-row-PRO-642"]')).not.toBeNull();
@@ -742,12 +745,18 @@ describe("PRO-636 IssuesBrowserScreen", () => {
 
     // Only mine -> only PRO-636 remains
     await act(async () => {
+      (container.querySelector('[data-testid="issues-menu"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
       (container.querySelector('[data-testid="claim-filter-only_mine"]') as HTMLButtonElement).click();
     });
     expect(container.querySelector('[data-testid="issue-row-PRO-636"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="issue-row-PRO-642"]')).toBeNull();
 
-    // Reset claim filter to All, then switch to Jira -> loads Jira projects, shows OPS-10, and keeps + New Issue enabled for Drivers
+    // Reset claim filter to All, then switch to Jira -> loads Jira projects, shows OPS-10, and keeps + New issue enabled for Drivers
+    await act(async () => {
+      (container.querySelector('[data-testid="issues-menu"]') as HTMLButtonElement).click();
+    });
     await act(async () => {
       (container.querySelector('[data-testid="claim-filter-all"]') as HTMLButtonElement).click();
     });
@@ -776,9 +785,14 @@ describe("PRO-636 IssuesBrowserScreen", () => {
     await act(async () => {
       setInputValue(searchInput, "backoff");
     });
+    const openMenu = () => act(async () => {
+      (container.querySelector('[data-testid="issues-menu"]') as HTMLButtonElement).click();
+    });
+    await openMenu();
     await act(async () => {
       (container.querySelector('[data-testid="filter-assigned-to-me"]') as HTMLButtonElement).click();
     });
+    await openMenu();
     await act(async () => {
       (
         container.querySelector('[data-testid="label-filter-mobile-parity"]') as HTMLButtonElement
@@ -795,9 +809,19 @@ describe("PRO-636 IssuesBrowserScreen", () => {
         }),
       );
     });
+
+    // Each filter stands over the list, and a tap takes it off.
+    expect(container.querySelector('[data-testid="narrowed-label"]')?.textContent).toBe("mobile-parity");
+    await act(async () => {
+      (container.querySelector('[data-testid="narrowed-assigned"]') as HTMLButtonElement).click();
+    });
+    expect(container.querySelector('[data-testid="narrowed-assigned"]')).toBeNull();
+    await waitFor(() => {
+      expect(mocks.app.api.issuesList.mock.lastCall?.[0]?.assignedToMe).toBeFalsy();
+    });
   });
 
-  it("hides + New Issue button for Viewer devices and supports Light Den theme", async () => {
+  it("hides + New issue button for Viewer devices and supports Light Den theme", async () => {
     mocks.theme = { name: "Den", palette: themePalette("Den", "light") };
     mocks.app = createMockApp({ scope: "viewer" });
 
@@ -816,7 +840,7 @@ describe("PRO-636 IssuesBrowserScreen", () => {
     mocks.app = createMockApp();
     mocks.app.api.issuesList.mockImplementation(async ({ provider, projectId }: any) => {
       if (provider === "linear") {
-        throw new Error("Linear is not connected, or its API key was revoked. Add a key in Settings → Integrations.");
+        throw new Error("Linear is not connected, or its API key was revoked. Add a key in Settings → Connections.");
       }
       if (provider === "github" && !projectId) {
         throw new Error("GitHub issues.list requires projectId or sessionId");
@@ -1163,11 +1187,11 @@ describe("PRO-636 LinkedIssueChip, IssuePipelineDrawer & WorkClaimCollisionDialo
     const stepper = container.querySelector('[data-testid="pipeline-stepper"]')?.textContent ?? "";
     for (const label of [
       "Working",
-      "PR Opened",
+      "PR opened",
       "Reviewing",
-      "Addressing Feedback",
-      "CI Checks",
-      "Ready to Merge / Merged",
+      "Addressing feedback",
+      "CI checks",
+      "Ready to merge / merged",
     ]) {
       expect(stepper).toContain(label);
     }

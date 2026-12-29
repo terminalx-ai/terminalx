@@ -38,7 +38,7 @@ function Marks() {
 function spinning(): boolean[] {
   return [
     ...screen.getAllByTestId("status-working").map((mark) => mark.querySelector("svg")!),
-    screen.getByRole("img", { name: "Running" }).querySelector("svg")!,
+    document.querySelector('[data-piece-mark="running"] svg')!,
     screen.getByTestId("lead-running").querySelector("svg")!,
     // Every working mark is the status mark: it waves (data-motion="live") and never spins.
   ].map((svg) => {

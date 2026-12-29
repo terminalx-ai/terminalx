@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { Archive, ArchiveRestore, Folder, X } from "@/icons";
+import { Archive, ArchiveRestore } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { errorMessage } from "@/lib/api";
 import { dismissArchiveNotice, restoreArchived, useArchiveNotices, type ArchiveNotice } from "@/lib/archiveNotices";
@@ -31,48 +33,20 @@ function ArchiveNoticeCard({ notice }: { notice: ArchiveNotice }) {
     void restoreArchived(notice).catch((cause: unknown) => setError(errorMessage(cause))).finally(() => setBusy(false));
   };
   return (
-    <div
-      role="status"
-      aria-labelledby={`${notice.id}-title`}
+    <CornerNotice
       data-testid="archive-notice"
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        event.stopPropagation();
-        dismissArchiveNotice(notice.id);
-      }}
-      className="pointer-events-auto flex items-start gap-2.5 rounded-lg border border-border bg-popover px-3.5 py-3 text-card-foreground shadow-surface animate-fade-in"
+      icon={Archive}
+      title={`Archived ${notice.title}`}
+      error={error && `Couldn't restore it: ${error}`}
+      busy={busy}
+      onDismiss={() => dismissArchiveNotice(notice.id)}
+      actions={
+        <Button size="sm" variant="secondary" disabled={busy} aria-busy={busy || undefined} onClick={restore}>
+          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <ArchiveRestore aria-hidden />}Restore
+        </Button>
+      }
     >
-      <Archive aria-hidden className="mt-px size-4 shrink-0 text-muted-foreground" />
-      <div className="min-w-0 flex-1">
-        <div id={`${notice.id}-title`} className="break-words text-xs font-medium leading-[18px]">Archived {notice.title}</div>
-        {notice.project && (
-          <div className="mt-0.5 flex min-w-0 items-center gap-1 text-xs leading-[17px] text-faint">
-            <Folder aria-hidden className="size-3 shrink-0" />
-            <span className="truncate">{notice.project}{notice.workspaceRemoved ? " · worktree removed, chats kept" : ""}</span>
-          </div>
-        )}
-        {error && <div role="alert" className="mt-1 break-words text-xs text-destructive">Couldn't restore it: {error}</div>}
-        <div className="mt-2 flex gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            aria-busy={busy || undefined}
-            onClick={restore}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-foreground px-2.5 text-xs font-medium text-background hover:opacity-90 disabled:opacity-60"
-          >
-            {busy ? <ProcessingMark tone="current" decorative className="size-3.5" /> : <ArchiveRestore aria-hidden className="size-3.5" />}
-            Restore
-          </button>
-        </div>
-      </div>
-      <button
-        type="button"
-        aria-label="Dismiss"
-        onClick={() => dismissArchiveNotice(notice.id)}
-        className="rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground"
-      >
-        <X className="size-3.5" />
-      </button>
-    </div>
+      {notice.project && <span className="block truncate">{notice.project}{notice.workspaceRemoved ? " · worktree removed, chats kept" : ""}</span>}
+    </CornerNotice>
   );
 }

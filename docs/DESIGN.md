@@ -1,0 +1,102 @@
+# How TerminalX is designed
+
+Read this before you change a screen. The parts named here are in `src/components/ui/page.tsx`, `button.tsx`, `controls.tsx`, `menu.tsx`, `dialog.tsx` and `src/styles/craft.css`.
+
+## What a screen is for
+
+A person comes to a screen with one question. Name that question before you draw anything, and put its answer at the top.
+
+| Screen | The question |
+| --- | --- |
+| Home | What should be built next? |
+| Session | What is it doing, and does it need me? |
+| Overview | Which of my sessions need me now? |
+| Changes | Is this good enough to merge? |
+| Automations | What runs by itself, and did the last run work? |
+| Bots | Who is on the team, and what are they waiting for? |
+| Cloud VMs, Machines | Where can work run, and is it up? |
+| Issues | What should I pick up, and is someone already on it? |
+| Plugins | What can agents use here, and what else could they? |
+| Settings | Where do I change this one thing? |
+
+## Where things go
+
+Place a control by how often it is used and by what it costs to get wrong.
+
+|  | Cheap to undo | Costly to undo |
+| --- | --- | --- |
+| Used often | On the surface, one press | On the surface, says what will happen |
+| Used now and then | In the row's or page's menu | In the menu, asks first |
+| Used once | In Settings, or a fold | In Settings, asks first, at the end of the page |
+
+- One solid button on a page: the one thing to do there. Everything else is quieter.
+- Two levels of menu at most. A menu longer than nine lines needs groups or a search.
+- One place for a thing. If it must be reachable from two, one of them is a link to the other.
+- Nothing dead on the screen. A control that cannot work now is not there, or says in words why.
+- Do not show a count of zero, a dash for "none", or a tile for a number nobody acts on.
+
+## The order of a page
+
+1. `PageHeader`: the name, one sentence, and the actions with the solid one last.
+2. `NeedsYou`: what waits for this person, answered on the same line. Absent when nothing waits.
+3. `Toolbar`: search, one view switch, one Filter button. What is narrowing the list shows as chips that come off. Leave it out under about eight things.
+4. `Section` with `Rows`: the work. A row opens when pressed anywhere. It has a title, one line under it, a state word and a time. The rest waits for the pointer or the keyboard.
+5. `Section fold`: what is needed now and then.
+
+With nothing there yet, `Blank` takes the place of 3 to 5: what will be here, why someone would want it, the first step.
+
+Something with an order of work uses `Steps`, one step open at a time. Something the page must say uses `Notice`, with one action. A few facts use `Facts`.
+
+## Material
+
+- Surfaces are pure white or pure black. A fill means you can press it. A hairline means a frame. Do not put a box in a box.
+- Colour is for state only: blue works, amber needs you, green is done, red failed. A state is a word with a dot (`StateWord`), not a filled badge.
+- Four weights of button: solid, filled, plain, link. An icon alone needs a name in a tooltip, and is only for actions everyone knows.
+- Type: 24 for a page's name, 14 for what you read, 12 for what explains it. Nothing under 12. Code font only for code, paths, branches and commands.
+
+## Motion
+
+- A press answers within a frame. A button that waits shows it in place (`busy`) and keeps its width.
+- What opens grows from what opened it. What unfolds pushes its neighbours; nothing jumps.
+- Something that succeeded says so where it was pressed (`CopySwap`, a drawn tick), not in a corner of the window.
+- Prefer an undo to a question, where it can really be undone.
+- Reduce Motion keeps every change of state and drops the movement.
+
+## Words
+
+- Sentence case. Plain words for what the person sees, never for how it is built. A button says what happens: "Stop machine", not "Confirm".
+- The same act keeps its name from button to notice.
+- An error says what failed, what is safe, and what to do next.
+
+## Vocabulary
+
+One thing has one name, on the desktop, on the phone and in Settings. Look here before you name something; add a line when something new needs a name.
+
+| Say | For | Not |
+| --- | --- | --- |
+| Cloud VM, then VM | The machine an organization runs in the cloud, with its start, stop and price | Cloud workspace, cloud machine |
+| Workspace | The folder a session works in, on this computer or another | The machine it is on |
+| Local VM | A virtual machine on this computer | Guest, sandbox |
+| Machine | Another computer you paired | Host, device |
+| Wake, Waking | Starting a VM that is stopped | Resume, start |
+| Start, Starting | A VM's first start, and a session or agent | Launch, spawn |
+| Resume | Something that was paused: a bot, an automation, a run, a conversation | Wake |
+| Overview | The page that says which sessions need you | Dashboard |
+| Usage | Tokens, cost and limits | Stats & usage |
+| Set up TerminalX | The guide a new person follows | Quick setup, onboarding |
+| Agent team, then team | Agents that share one task, started with `/swarm` | Swarm |
+| Run | One goal split into pieces, with a plan you approve | Orchestration, orchestrator run |
+| Main agent | The one that splits the work and checks it | Lead, coordinator |
+| Agent | Everyone else in a team or a run | Worker, subagent |
+| Cheaper model for the legwork | The second, smaller model a chat hands its searching and log reading to | Sidekick |
+| Permission mode | What an agent may do without asking | Permissions level, stance |
+| Full access | The mode that never asks | Bypass |
+| Bot: Work, Setup, Hire | A bot's pages, and making a new one | Home, Files, Create |
+| Right panel | The panel beside the chat | Side panel, right sidebar |
+| Share… | Letting other people into a session | Share session… |
+| Mark as read, Mark as unread | | Mark read, mark unread |
+
+- Sentence case everywhere, menus included. Capitals are for names of products, agents, people and organizations, for buttons quoted in a sentence, and for keys.
+- A bot may have a lead: that is a bot, and keeps the word.
+- What a person types or a program reads keeps its old name: `/swarm`, `terminalx cloud resume`, settings keys, links, and what is sent to agents.
+- When a name changes, the old one stays a search word in Settings and in the command palette.

@@ -120,7 +120,7 @@ const browser = await launch();
 let failed = 0;
 
 async function settings(page) {
-  const { settings: main } = await openSettingsSection(page, "Application", { subTab: "Machines & SSH" });
+  const { settings: main } = await openSettingsSection(page, "Updates and devices", { subTab: "Machines and SSH" });
   await main.getByTestId("machines-settings").waitFor();
   return main;
 }

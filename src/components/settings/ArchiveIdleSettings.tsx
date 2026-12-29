@@ -46,15 +46,11 @@ export function ArchiveIdleSettings() {
   };
 
   return (
-    <div
-      className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40 px-4 [&_[data-setting-id]>div]:border-b-0 [&_[data-setting-id]>div]:py-3.5"
-      data-testid="archive-idle-settings"
-    >
+    <div data-testid="archive-idle-settings">
       <RegisteredSetting setting="agents.archiveIdle"
-        stacked
         control={
           <Segmented
-            aria-label="Archive conversations idle for"
+            aria-label="Archive chats idle for"
             disabled={days === null}
             value={String(days ?? 7)}
             onChange={(value) => void change(Number(value))}
@@ -62,7 +58,7 @@ export function ArchiveIdleSettings() {
           />
         }
       />
-      {error && <p role="alert" className="pb-3 text-xs text-destructive">{error}</p>}
+      {error && <p role="alert" className="px-4 pb-3 text-xs text-destructive">{error}</p>}
     </div>
   );
 }

@@ -33,7 +33,7 @@ describe("Connect Jira", () => {
 
   it("says what is wrong and sends nothing until the form is right", async () => {
     render(<ConnectJira onConnected={vi.fn()} />);
-    expect(screen.getByText("View, create, edit, and start sessions from your Jira Cloud issues.")).toBeTruthy();
+    expect(screen.getByText("See, edit and create your Jira Cloud issues, and start sessions from them.")).toBeTruthy();
     fill("http://acme.atlassian.net", "kim@example.com", "token");
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect((await screen.findByRole("alert")).textContent).toBe("The Jira site must start with https://.");
@@ -43,7 +43,7 @@ describe("Connect Jira", () => {
 
   it("connects with the details trimmed, and shows what Jira said when it refuses them", async () => {
     const onConnected = vi.fn();
-    invoke.mockRejectedValueOnce("Jira did not accept the e-mail and API token. Check them in Settings → Integrations.");
+    invoke.mockRejectedValueOnce("Jira did not accept the e-mail and API token. Check them in Settings → Connections.");
     render(<ConnectJira onConnected={onConnected} />);
     fill(" https://acme.atlassian.net ", " kim@example.com ", " secret-token ");
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));

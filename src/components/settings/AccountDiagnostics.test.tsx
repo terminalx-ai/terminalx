@@ -54,7 +54,7 @@ it("signed out: local workflows only, no diagnostics section and no cloud reques
   mocks.status = { state: "signed-out", identity: null, expiresAt: null, lastError: null };
   render(<AccountTab />);
   expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
-  expect(screen.getByText(/every local workspace and agent continues to work without an account/)).toBeTruthy();
+  expect(screen.getByText(/Everything on this computer works without one/)).toBeTruthy();
   expect(screen.queryByText("Cloud diagnostics")).toBeNull();
   await Promise.resolve();
   expect(mocks.api.cloudDiagnostics).not.toHaveBeenCalled();
@@ -69,7 +69,7 @@ it("signed in: the account names the active organization's page instead of its s
   render(<AccountTab />);
   const link = screen.getByTestId("account-organization-settings");
   expect(link.textContent).toContain("Team settings");
-  expect(link.textContent).toContain("Members, compute, agent logins, GitHub and the other settings of Team are on its own page in Settings → Organizations");
+  expect(link.textContent).toContain("Members, billing, agent logins and cloud VMs.");
   expect(screen.queryByText("Cloud diagnostics")).toBeNull();
   expect(screen.queryByTestId("agent-logins")).toBeNull();
   fireEvent.click(within(link).getByRole("button", { name: "Open" }));

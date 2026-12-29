@@ -3,7 +3,7 @@ import { mediaCacheExists, removeMediaCache } from "./media-stream";
  * PRO-641: Non-UI data hooks and pure helpers for:
  * - Local & Team Artifacts browser / version switcher + CSP-safe HTML sandbox metadata guard
  * - Customizations (Skills, Plugins & MCP servers) list, toggle & MCP health probe
- * - Connected Machine Settings, Run Actions, Setup Script rerun, Agent Accounts,
+ * - Connected machine Settings, Run Actions, Setup script rerun, Agent Accounts,
  *   Paired Devices revocation, and Host App Updater
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -736,7 +736,7 @@ export function useArtifacts(options: UseArtifactsOptions) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Customizations (Skills, Plugins & MCP Servers) Hook (`customizations: 1`)
+// 2. Customizations (Skills, Plugins & MCP servers) Hook (`customizations: 1`)
 // ---------------------------------------------------------------------------
 
 export type CustomizationsApi = Pick<
@@ -916,7 +916,7 @@ export function useCustomizations(options: UseCustomizationsOptions) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Connected Machine Settings, Actions, Setup, Accounts, Devices, Updater (`hostAdmin: 1`)
+// 3. Connected machine Settings, Actions, Setup, Accounts, Devices, Updater (`hostAdmin: 1`)
 // ---------------------------------------------------------------------------
 
 export type HostAdminApi = Pick<

@@ -65,7 +65,7 @@ export interface SidebarVisibilityConfig {
 export const DEFAULT_SIDEBAR_VISIBILITY: Readonly<SidebarVisibilityConfig> = {
   showOverview: true,
   showPortfolio: true,
-  showIssues: false,
+  showIssues: true,
   showCloudVms: true,
   showBots: true,
   showCustomizations: true,
@@ -177,6 +177,8 @@ export interface RailProps {
   onOpenAutomations: () => void;
   onOpenSkills: () => void;
   onSearch: () => void;
+  /** Usage and resources, drawn in the footer. */
+  footerStatus?: ReactNode;
   /** Optional visibility overrides for gated/hidden sidebar surfaces. */
   visibility?: Partial<SidebarVisibilityConfig>;
 }
@@ -337,7 +339,7 @@ type Destination = {
   badgeTone?: "error" | "add" | "warning" | "info";
 };
 
-/** The destinations as named rows: subtle bordered New session pill above clean flat borderless nav rows. */
+/** The destinations as named rows: New session in the control material, then flat rows. */
 function DestinationList({ active, destinations, showKeycaps = false }: { active: string | null; destinations: Destination[]; showKeycaps?: boolean }) {
   const keycaps = useShortcutKeycaps();
   const keymap = useKeymap();
@@ -378,14 +380,14 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
               "w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
               destination.primary
                 ? cn(
-                    "h-[34px] border border-border bg-raised/60 font-medium text-foreground/95 hover:bg-surface-hover hover:text-foreground",
-                    destinations.length > 1 && "mb-1",
+                    "tx-control h-8.5 justify-start rounded-[10px] font-medium text-foreground",
+                    destinations.length > 1 && "mb-1.5",
                     pressed && "bg-selected text-foreground shadow-hairline",
                   )
                 : cn(
-                    "h-[32px] border-transparent",
+                    "h-8 rounded-[9px] border-transparent",
                     pressed
-                      ? "bg-selected font-medium text-foreground shadow-hairline"
+                      ? "bg-selected font-medium text-foreground"
                       : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
                   ),
             )}
@@ -409,14 +411,12 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                     aria-hidden
                     data-testid={destination.id === "portfolio" ? "portfolio-nav-pill" : undefined}
                     className={cn(
-                      "min-w-4 rounded-full px-1.5 py-0.5 text-center font-mono text-2xs font-medium tabular-nums",
+                      "min-w-4 px-1 text-end text-xs tabular-nums",
                       destination.badgeTone === "error"
-                        ? "bg-pill-error-bg text-pill-error-fg"
+                        ? "text-destructive"
                         : destination.badgeTone === "warning"
-                          ? "bg-warning/15 text-warning"
-                          : destination.badgeTone === "add"
-                            ? "bg-add/15 text-add"
-                            : "bg-info/15 text-info",
+                          ? "text-warning"
+                          : destination.badgeTone === "add" ? "text-add" : "text-info",
                     )}
                   >
                     {destination.badge}
@@ -426,12 +426,8 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
                     aria-hidden
                     data-testid={destination.id === "cloud" ? "cloud-vms-running-count" : undefined}
                     className={cn(
-                      "min-w-4 rounded-full px-1.5 text-center text-xs font-medium tabular-nums",
-                      destination.dot?.tone === "warning"
-                        ? "bg-warning/15 text-warning"
-                        : destination.dot?.tone === "add"
-                          ? "bg-add/15 text-add"
-                          : "bg-info/15 text-info",
+                      "min-w-4 px-1 text-end text-xs tabular-nums",
+                      destination.dot?.tone === "warning" ? "text-warning" : destination.dot?.tone === "add" ? "text-muted-foreground" : "text-info",
                     )}
                   >
                     {destination.count}

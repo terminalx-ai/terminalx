@@ -6,7 +6,6 @@ import type { ProjectBranchOption, ProjectOpenPrOption } from "@mobile/data/host
 import type { StartTarget } from "@mobile/data/new-session";
 import { keyboardAvoidingBehavior } from "../keyboard";
 import { useTheme } from "../theme";
-import { paletteTint } from "./tint";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
 
@@ -135,14 +134,14 @@ export function BranchPrPickerSheet({
           <View style={styles.header}>
             <View style={styles.headerCopy}>
               <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>
-                Git Starting Point
+                Git starting point
               </Text>
               <Text numberOfLines={1} style={[styles.subtitle, { color: palette.muted }]}>
                 {projectName}
                 {defaultBranch ? ` · base: ${defaultBranch}` : ""}
               </Text>
             </View>
-            <Pressable
+            <Pressable hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel="Close"
               onPress={onClose}
@@ -157,7 +156,7 @@ export function BranchPrPickerSheet({
             {tabs.map((item) => {
               const active = tab === item.id;
               return (
-                <Pressable
+                <Pressable hitSlop={4}
                   key={item.id}
                   testID={`start-target-tab-${item.id}`}
                   accessibilityRole="tab"
@@ -167,7 +166,7 @@ export function BranchPrPickerSheet({
                     setTab(item.id);
                     setQuery("");
                   }}
-                  style={[styles.segment, active ? { backgroundColor: palette.card } : null]}
+                  style={[styles.segment, active ? { backgroundColor: palette.thumb } : null]}
                 >
                   {item.id === "baseRef" ? (
                     <GitCommitVertical size={13} color={active ? palette.accent : palette.muted} />
@@ -405,7 +404,7 @@ export function BranchPrPickerSheet({
                             #{pr.number} · {pr.title}
                           </Text>
                           {pr.isDraft ? (
-                            <View style={[styles.draftPill, { backgroundColor: paletteTint(palette.muted, "24") ?? palette.card }]}>
+                            <View style={[styles.draftPill]}>
                               <Text style={[styles.draftText, { color: palette.muted }]}>Draft</Text>
                             </View>
                           ) : null}
@@ -442,8 +441,8 @@ const styles = StyleSheet.create({
   },
   sheet: {
     maxHeight: "84%",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderLeftWidth: StyleSheet.hairlineWidth,
     borderRightWidth: StyleSheet.hairlineWidth,
@@ -476,7 +475,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   subtitle: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontFamily: MONO,
   },
   closeBtn: {
@@ -495,7 +494,7 @@ const styles = StyleSheet.create({
   segment: {
     flex: 1,
     minHeight: 36,
-    borderRadius: 9,
+    borderRadius: 10,
     paddingHorizontal: 8,
     flexDirection: "row",
     alignItems: "center",
@@ -503,12 +502,12 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   segmentText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   searchBox: {
     minHeight: 40,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 11,
     flexDirection: "row",
@@ -517,7 +516,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    fontSize: 14,
+    fontSize: 15,
     paddingVertical: 8,
   },
   list: {
@@ -561,9 +560,9 @@ const styles = StyleSheet.create({
   },
   optionTitle: {
     flexShrink: 1,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
-    lineHeight: 19,
+    lineHeight: 20,
   },
   optionDetail: {
     fontSize: 12,
@@ -572,13 +571,9 @@ const styles = StyleSheet.create({
   mono: {
     fontFamily: MONO,
   },
-  draftPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 5,
-  },
+  draftPill: {  },
   draftText: {
-    fontSize: 10.5,
+    fontSize: 12,
     fontWeight: "600",
   },
 });

@@ -117,7 +117,7 @@ export async function moveBot(bot: Bot, place: Exclude<BotPlace, { kind: "thisMa
         throw error;
       }
       if (landed === "unknown") {
-        throw new Error(`It is not known whether ${bot.name} reached ${place.kind === "cloud" ? "the workspace" : "the machine"}, so it rests on ${thisComputer} for now and runs nowhere twice. Bring it back once ${place.kind === "cloud" ? "the workspace" : "the machine"} can be reached: that finds it either way. (${error instanceof Error ? error.message : String(error)})`);
+        throw new Error(`It is not known whether ${bot.name} reached ${place.kind === "cloud" ? "the VM" : "the machine"}, so it rests on ${thisComputer} for now and runs nowhere twice. Bring it back once ${place.kind === "cloud" ? "the VM" : "the machine"} can be reached: that finds it either way. (${error instanceof Error ? error.message : String(error)})`);
       }
       imported = { bot: { ...bot, runsOn: "thisMac" } };
     }

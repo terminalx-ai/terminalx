@@ -66,7 +66,7 @@ vi.mock("@/lib/models", async (original) => ({
   PERMISSION_MODES: [
     { id: "manual", label: "Ask every time", hint: "" },
     { id: "auto", label: "Auto", hint: "" },
-    { id: "bypassPermissions", label: "Bypass permissions", hint: "" },
+    { id: "bypassPermissions", label: "Full access", hint: "" },
   ],
   bypassEffect: () => ({ flag: "--dangerously-skip-permissions", effect: "Claude Code stops asking about anything." }),
   refreshModels: vi.fn(),
@@ -204,15 +204,31 @@ function mockBackend() {
   });
 }
 
-/** Narrows the list to `choice` in the Assignee filter: "Anyone", "Assigned to me", "Unassigned" or a person. */
+/** The one Filter button, on one of its lines ("State", "Working on it"). */
+async function openFilter(line: string) {
+  if (!screen.queryByRole("dialog", { name: "Filter issues" })) fireEvent.click(await screen.findByRole("button", { name: /^Filter/ }));
+  fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^${line}: `) }));
+}
+async function closeFilter() {
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+/** Narrows the list to `choice` in the Assignee filter: "Anyone", "Me", "Nobody" or a person. */
 async function chooseAssignee(choice: string) {
-  fireEvent.click(await screen.findByRole("button", { name: /^Assignee: / }));
+  await openFilter("Assignee");
   const menu = await screen.findByRole("dialog", { name: "Filter by assignee" });
-  fireEvent.click(await within(menu).findByRole(["Anyone", "Assigned to me", "Unassigned"].includes(choice) ? "button" : "option", { name: choice }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Filter by assignee" })).toBeNull());
+  fireEvent.click(await within(menu).findByRole(["Anyone", "Me", "Nobody"].includes(choice) ? "button" : "option", { name: choice }));
+  await screen.findByRole("dialog", { name: "Filter issues" });
+  await closeFilter();
 }
 
+/** The start's less-used choices are folded under its own name. */
+function openOptions() {
+  const button = screen.getByRole("button", { name: /^Session options/ });
+  if (button.getAttribute("aria-expanded") === "false") fireEvent.click(button);
+}
 function issueSwitch() {
+  openOptions();
   return screen.getByRole("switch", { name: "Start issue in a new worktree" });
 }
 
@@ -362,7 +378,7 @@ describe("issue session targets", () => {
     await waitFor(() => expect(openAutomation).toHaveBeenCalledWith("automation-99"));
   });
 
-  it("defaults an issue automation to Bypass permissions, not the interactive-session mode, and says so", async () => {
+  it("defaults an issue automation to Full access, not the interactive-session mode, and says so", async () => {
     // The interactive preference is "auto" (see beforeEach); it must not leak in.
     render(<IssuesView />);
     const row = (await screen.findByText("Fix login timeout")).closest("button")!;
@@ -371,8 +387,8 @@ describe("issue session targets", () => {
     await screen.findByRole("heading", { name: "New automation" });
 
     const permissions = screen.getByTitle("Permissions");
-    expect(permissions.textContent).toBe("Bypass permissions");
-    const warning = screen.getByRole("note", { name: "Bypass permissions warning" });
+    expect(permissions.textContent).toBe("Full access");
+    const warning = screen.getByRole("note", { name: "Full access warning" });
     expect(warning.textContent).toContain("Claude Code stops asking about anything.");
     expect(screen.getByText(/Issue titles and descriptions can be untrusted/).textContent).toContain("quoted as context");
     expect(screen.queryByText(/start in Auto permissions/)).toBeNull();
@@ -393,7 +409,7 @@ describe("issue session targets", () => {
 
     fireEvent.click(screen.getByTitle("Permissions"));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: "Ask every time" }));
-    expect(screen.queryByRole("note", { name: "Bypass permissions warning" })).toBeNull();
+    expect(screen.queryByRole("note", { name: "Full access warning" })).toBeNull();
     await screen.findByText("2 matching issues");
     fireEvent.click(screen.getByRole("button", { name: "Create automation" }));
     await waitFor(() => expect(openAutomation).toHaveBeenCalledWith("automation-99"));
@@ -472,8 +488,8 @@ describe("starting work without leaving Issues", () => {
     await openIssue(provider, onCreated);
     const root = screen.getByTestId("issues-view");
     const detail = screen.getByTestId("issue-detail");
-    const list = root.querySelector<HTMLElement>(".overflow-y-auto")!;
-    fireEvent.change(screen.getByRole("textbox", { name: "Search issues" }), { target: { value: "login" } });
+    const list = root.querySelector<HTMLElement>(".overflow-y-scroll")!;
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search issues" }), { target: { value: "login" } });
     await waitFor(() => expect(invoke.mock.calls.filter(([cmd]) => cmd === "issues_list").at(-1)?.[1]).toMatchObject({ filter: expect.objectContaining({ search: "login" }) }));
     list.scrollTop = 160;
     const filters = getPrefs().issueFilters;
@@ -485,7 +501,7 @@ describe("starting work without leaving Issues", () => {
     expect(screen.getByTestId("issues-view")).toBe(root);
     expect(screen.getByTestId("issue-detail")).toBe(detail);
     expect(detail.textContent).toContain("First issue body.");
-    expect((screen.getByRole("textbox", { name: "Search issues" }) as HTMLInputElement).value).toBe("login");
+    expect((screen.getByRole("searchbox", { name: "Search issues" }) as HTMLInputElement).value).toBe("login");
     expect(getPrefs().issueFilters).toEqual(filters);
     expect(list.textContent).toBe(rows);
     expect(list.scrollTop).toBe(160);
@@ -519,7 +535,7 @@ describe("the pipeline an issue session starts", () => {
   });
   // A pipeline's own switch is on its panel; the one for a start is behind the start row's options.
   const mergeSwitch = () => {
-    if (!screen.queryByRole("switch", { name: MERGE_SWITCH })) fireEvent.click(screen.getByRole("button", { name: "Session options" }));
+    if (!screen.queryByRole("switch", { name: MERGE_SWITCH })) openOptions();
     return screen.getByRole("switch", { name: MERGE_SWITCH });
   };
   /** The start's two switches, conflicts first, as their row shows them. */
@@ -544,7 +560,7 @@ describe("the pipeline an issue session starts", () => {
     setPrefs({ issueProvider: provider });
     const onCreated = await open();
     expect(launchSwitches()).toEqual(["true", "true"]);
-    expect(screen.getByText("TerminalX opens a pull request, reviews it, and merges it once its checks pass.")).toBeTruthy();
+    expect(screen.getByText("Opens a pull request and reviews it. Without merge, it stops at Ready to merge.")).toBeTruthy();
     await start();
     expect(startPipeline).toHaveBeenCalledWith("session-1", "tab-1", true, {});
     expect(resolveChoices()).toEqual([{ id: "pipeline-1", value: true }]);
@@ -849,12 +865,10 @@ describe.each(["github", "linear"] as const)("%s issue agent choices", (provider
     view.unmount();
     render(<NewSessionView />);
     const agent = screen.getByTestId("agent-menu");
-    // The new-session box says the model on its chip and keeps permissions in the + popover.
+    // The new-session box says the model on its chip and permissions on their own button.
     await waitFor(() => expect(agent.getAttribute("aria-label")).toBe("GPT-6 Astra Medium"));
     expect(agent.getAttribute("title")).toMatch(/^Codex · /);
-    fireEvent.click(screen.getByTestId("new-session-add-context"));
-    const plus = await screen.findByTestId("new-session-plus-popover");
-    expect(within(within(plus).getByTestId("agent-mode")).getByRole("radio", { name: /^Ask every time/ }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("new-session-permission-mode").textContent).toContain("Ask every time");
   });
 
   it("switches agents using each provider's saved model and supported efforts", async () => {
@@ -1053,7 +1067,7 @@ describe("assignees", () => {
   it("keeps a row assigned away from the reader in the Assigned to me list, marked, until the list is read again", async () => {
     tracker.issue("github", "41").assignees = [tracker.options.github.members[0], kim()];
     render(<IssuesView />);
-    await chooseAssignee("Assigned to me");
+    await chooseAssignee("Me");
     await waitFor(() => expect(invoke.mock.calls.some(([command, args]) => command === "issues_list" && (args as { filter: IssueFilter }).filter.assignee?.kind === "me")).toBe(true));
     const listed = (await screen.findByText("Repair the login timeout")).closest("button")!;
     fireEvent.click(listed);
@@ -1107,7 +1121,7 @@ describe("assignees", () => {
     tracker.issue("github", "41").assignees = [tracker.options.github.members[0], kim()];
     const release = hold("issue_viewer", true);
     render(<IssuesView />);
-    await chooseAssignee("Assigned to me");
+    await chooseAssignee("Me");
     // Let the debounced filtered read arrive before editing its row.
     await waitFor(() => expect(invoke.mock.calls.some(([command, args]) => command === "issues_list" && (args as { filter: IssueFilter }).filter.assignee?.kind === "me")).toBe(true));
     const listed = (await screen.findByText("Repair the login timeout")).closest("button")!;
@@ -1287,7 +1301,8 @@ describe("who is working on an issue (#441)", () => {
     fireEvent.click(await row("Fix login timeout"));
     await screen.findByText("First issue body.");
     expect(await screen.findByTestId("issue-work-panel")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Orchestrate" }));
+    openOptions();
+    fireEvent.click(screen.getByRole("button", { name: "Plan a run" }));
     await screen.findByTestId("taken-issue-warning");
     expect(invoke.mock.calls.some(([command]) => command === "create_session")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Start anyway" }));
@@ -1347,16 +1362,17 @@ describe("who is working on an issue (#441)", () => {
     render(<IssuesView />);
     await within(await row("Fix login timeout")).findByText("Alice · working");
     const choose = async (label: string) => {
-      fireEvent.pointerDown(screen.getByRole("button", { name: /^Working: / }), { button: 0, ctrlKey: false });
-      fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+      await openFilter("Working on it");
+      fireEvent.click(await screen.findByRole("radio", { name: label }));
+      await closeFilter();
     };
-    await choose("Hide issues someone is working on");
+    await choose("Nobody yet");
     await waitFor(() => expect(screen.queryByText("Fix login timeout")).toBeNull());
     expect(screen.getByText("Repair session target")).toBeTruthy();
-    await choose("Only mine");
+    await choose("Me");
     expect(screen.queryByText("Fix login timeout")).toBeNull();
     expect(screen.getByText("Repair session target")).toBeTruthy();
-    await choose("All issues");
+    await choose("Anyone or nobody");
     expect(await screen.findByText("Fix login timeout")).toBeTruthy();
   });
 
@@ -1369,11 +1385,12 @@ describe("who is working on an issue (#441)", () => {
     const current = () => screen.getAllByRole("button").find((button) => button.getAttribute("aria-current") === "true")?.textContent ?? "";
     const listedRow = (title: string) => screen.getAllByRole("button").find((button) => button.closest("ul") && button.textContent?.includes(title));
     const choose = async (label: string) => {
-      fireEvent.pointerDown(screen.getByRole("button", { name: /^Working: / }), { button: 0, ctrlKey: false });
-      fireEvent.click(await screen.findByRole("menuitem", { name: label }));
+      await openFilter("Working on it");
+      fireEvent.click(await screen.findByRole("radio", { name: label }));
+      await closeFilter();
     };
     // #11, Alice's, is hidden by both: Down opens #12, the first row shown, and Up has nowhere above it to go.
-    for (const label of ["Hide issues someone is working on", "Only mine"]) {
+    for (const label of ["Nobody yet", "Me"]) {
       await choose(label);
       await waitFor(() => expect(listedRow("Fix login timeout")).toBeUndefined());
       view.focus();
@@ -1429,7 +1446,7 @@ const { PLAN_A_RUN_PROMPT } = await import("@/lib/orchestrateStart");
 describe("Orchestrate on an issue (PRO-337)", () => {
   const RunShown = () => <output data-testid="run-shown">{String(useRunViewShown("session-1"))}</output>;
   const runsOn = (on: boolean) => noteExperimentalSettings({ nativeCodex: false, orchestratorRuns: on });
-  const orchestrate = () => screen.queryByRole("button", { name: "Orchestrate" });
+  const orchestrate = () => screen.queryByRole("button", { name: "Plan a run" });
   async function open(provider: "github" | "linear", onCreated = vi.fn()) {
     setPrefs({ issueProvider: provider });
     const view = render(<><IssuesView onCreated={onCreated} /><RunShown /></>);
@@ -1444,16 +1461,18 @@ describe("Orchestrate on an issue (PRO-337)", () => {
   });
   afterEach(() => resetExperimentalSettingsForTests());
 
-  it.each(["github", "linear"] as const)("is offered beside Start session for a local git project's %s issue only while Orchestration runs is on", async (provider) => {
+  it.each(["github", "linear"] as const)("is offered with Start session's options for a local git project's %s issue only while Orchestration runs is on", async (provider) => {
     runsOn(true);
     const on = await open(provider);
-    const row = screen.getByTestId("issue-start-row");
-    expect(within(row).getByRole("button", { name: "Orchestrate" })).toBeTruthy();
+    const row = screen.getByTestId("issue-start-card");
+    openOptions();
+    expect(within(row).getByRole("button", { name: "Plan a run" })).toBeTruthy();
     expect(within(row).getByRole("button", { name: "Start session" })).toBeTruthy();
     on.view.unmount();
 
     runsOn(false);
     const off = await open(provider);
+    openOptions();
     expect(orchestrate()).toBeNull();
     expect(screen.getByRole("button", { name: "Start session" })).toBeTruthy();
     off.view.unmount();
@@ -1471,10 +1490,11 @@ describe("Orchestrate on an issue (PRO-337)", () => {
   it.each(["github", "linear"] as const)("starts the %s issue's session as Start session does, marked to ask first, its first prompt ending with the plan-a-run request, on the Run tab", async (provider) => {
     runsOn(true);
     const starts: { req: Record<string, unknown>; prompt: string; runShown: string | null }[] = [];
-    for (const button of ["Start session", "Orchestrate"]) {
+    for (const button of ["Start session", "Plan a run"]) {
       invoke.mockClear();
       startPipeline.mockClear();
       const { onCreated, view } = await open(provider);
+      openOptions();
       fireEvent.click(screen.getByRole("button", { name: button }));
       await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
       const created = invoke.mock.calls.filter(([command]) => command === "create_session");
@@ -1545,6 +1565,22 @@ describe("a read that fails (3.5)", () => {
     fail = false;
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Fix login timeout")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each(["Linear", "Jira"])("takes down the GitHub list's error once %s, not connected yet, is chosen", async (tracker) => {
+    setPrefs({ issueProvider: "github" });
+    const backend = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "issues_list") throw new Error("This project has no GitHub remote");
+      if (command === "linear_status" || command === "jira_status") return { connected: false };
+      return backend(command, args);
+    });
+    render(<IssuesView onCreated={vi.fn()} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("no GitHub remote");
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Raccoon" }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: `Connect ${tracker}…` }));
+    await waitFor(() => expect(screen.queryByText(/no GitHub remote/)).toBeNull());
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -1626,10 +1662,21 @@ describe("Jira on the Issues page", () => {
   beforeEach(() => resetExperimentalSettingsForTests());
   afterEach(() => resetExperimentalSettingsForTests());
 
-  it("offers Jira in the provider switch for local projects by default", async () => {
+  it("gives a tracker its tab once it is connected, and a way to connect the others in the project menu", async () => {
+    jiraBackend(true);
+    const view = render(<IssuesView />);
+    await screen.findByText("Fix login timeout");
+    await waitFor(() => expect(providers()).toContain("Jira"));
+    view.unmount();
+
+    jiraBackend(false);
     render(<IssuesView />);
     await screen.findByText("Fix login timeout");
-    expect(providers()).toEqual(["GitHub", "Linear", "Jira"]);
+    await waitFor(() => expect(invoke.mock.calls.filter(([command]) => command === "jira_status").length).toBeGreaterThan(1));
+    expect(screen.queryByRole("radio", { name: "Jira" })).toBeNull();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Raccoon" }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Connect Jira…" }));
+    expect(await screen.findByTestId("connect-jira")).toBeTruthy();
   });
 
   it("asks to connect Jira, then for the project, and shows a full read/write Jira issue with no GitHub pipeline", async () => {

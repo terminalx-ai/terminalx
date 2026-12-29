@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { pipelineGroup, type PipelineFacts } from "./pipelineSummary";
-import { dashboardPreferences, DEFAULT_DASHBOARD_PREFERENCES, filterSessions, isUnread, nextDashboardSort, NO_FILTERS, sessionColumn, sortDashboardRows, TABLE_COLUMNS, tableColumns, toggleTableColumn, WHERE_COLUMN, type ColumnId, type DashboardSession, type DashboardTableRow, type SessionActivityInput } from "./dashboard";
+import { dashboardPreferences, DEFAULT_DASHBOARD_PREFERENCES, filterSessions, isUnread, nextDashboardSort, NO_FILTERS, sessionColumn, sortDashboardRows, TABLE_COLUMNS, tableColumns, toggleTableColumn, WHERE_COLUMN, type ColumnId, type DashboardSession, type DashboardTableRow, type SessionActivityInput, workspaceName } from "./dashboard";
 
 const row = (id: string, patch: Partial<DashboardTableRow> = {}): DashboardTableRow => ({
   id, status: "Needs you", name: "Task 2", project: "Api", where: "Cloud", branch: "feature/2", agent: "Claude", pr: 2, changes: 9, owner: "Amy",
@@ -150,5 +150,17 @@ describe("a session's column with an Autopilot pipeline", () => {
   it("sorts a run that waits for a person with Needs you, before a pull request that is merely ready", () => {
     const rows = [row("github", { status: "Ready to merge · PR #1" }), row("run", { status: "Ready to merge · PR #2", needsPerson: true }), row("busy", { status: "Addressing findings · PR #3" }), row("asks", { status: "Needs approval" })];
     expect(sortDashboardRows(rows, { column: "status", direction: "asc" }).map((r) => r.id)).toEqual(["asks", "run", "busy", "github"]);
+  });
+});
+
+describe("workspace name", () => {
+  const at = (cwd: string) => workspaceName({ id: "a", title: "A", projectPath: cwd, cwd, modified: "2026-11-01", archived: false, tabs: [] });
+  it("is the last folder of the path, with or without a slash at its end", () => {
+    expect([at("/work/api"), at("/work/api///"), at("/")]).toEqual(["api", "api", "/"]);
+  });
+  it("reads a path of very many slashes at once", () => {
+    const start = performance.now();
+    expect(at(`/work${"/".repeat(200_000)}api`)).toBe("api");
+    expect(performance.now() - start).toBeLessThan(1_000);
   });
 });

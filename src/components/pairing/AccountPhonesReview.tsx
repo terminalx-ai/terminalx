@@ -34,19 +34,19 @@ export function AccountPhonesReview() {
   };
   return (
     <Dialog open onOpenChange={(open) => { if (!open) setReviewed(true); }}>
-      <DialogContent width="max-w-[560px]" showClose={false} className="p-0" onOpenAutoFocus={(event) => { event.preventDefault(); mine.current?.focus(); }}>
-        <div className="grid gap-1 px-5 pt-5 pb-3">
-          <DialogTitle className="text-sm font-semibold">{phones.length === 1 ? "This phone is let in. Is it yours?" : "These phones are let in. All yours?"}</DialogTitle>
-          <DialogDescription className="text-xs leading-[19px] text-muted-foreground">
+      <DialogContent width="max-w-[480px]" showClose={false} className="p-6" onOpenAutoFocus={(event) => { event.preventDefault(); mine.current?.focus(); }}>
+        <div className="grid gap-1">
+          <DialogTitle className="text-base font-semibold tracking-tight">{phones.length === 1 ? "This phone is let in. Is it yours?" : "These phones are let in. All yours?"}</DialogTitle>
+          <DialogDescription className="text-sm text-muted-foreground">
             {phones.length === 1 ? "It" : "They"} came in with your account alone and can read and drive every session on {thisComputer}. From now on a new phone is asked about here first. Revoke any you don’t know.
           </DialogDescription>
         </div>
-        <ul className="max-h-[50dvh] overflow-y-auto border-y border-hairline">
+        <ul className="mt-3 max-h-[50dvh] overflow-y-auto scrollbar-thin">
           {phones.map((device) => <PairedDeviceRow key={device.id} device={device} busy={pairing.busy} note={`Let in ${seenAt(device.createdAt)}`} />)}
         </ul>
-        {pairing.status.lastError && <p role="alert" className="px-5 pt-3 text-xs text-destructive">{pairing.status.lastError}</p>}
-        <div className="flex justify-end px-5 py-4">
-          <Button ref={mine} size="sm" onClick={done}>{phones.length === 1 ? "It is mine" : "All mine"}</Button>
+        {pairing.status.lastError && <p role="alert" className="pt-3 text-xs text-destructive">{pairing.status.lastError}</p>}
+        <div className="mt-4 flex justify-end">
+          <Button ref={mine} onClick={done}>{phones.length === 1 ? "It is mine" : "All mine"}</Button>
         </div>
       </DialogContent>
     </Dialog>

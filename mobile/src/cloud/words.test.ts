@@ -45,7 +45,7 @@ describe("sharing, in words", () => {
   });
 
   it("says a message the server holds for a stopped workspace has not started it", () => {
-    expect(outboxLine(entry({ state: "queued", wake: "not-requested", asleep: true }), true, nameOf)).toEqual({ tone: "warn", text: "Not started. This workspace is stopped, and sending starts it." });
+    expect(outboxLine(entry({ state: "queued", wake: "not-requested", asleep: true }), true, nameOf)).toEqual({ tone: "warn", text: "Not started. This VM is stopped, and sending wakes it." });
     expect(outboxLine(entry({ state: "queued", wake: "not-needed" }), false, nameOf)?.text).toBe("Sent. Waiting for the agent.");
   });
 });
@@ -57,7 +57,7 @@ describe("connectionLine reflects the role, not only the socket (#475)", () => {
     expect(connectionLine(connected, "ready", null, false, { role: "viewer", checking: false }).tone).toBe("live");
   });
   it("says there is no access when the runtime gives none, whatever the socket", () => {
-    expect(connectionLine(connected, "ready", null, false, { role: "none", checking: false })).toEqual({ tone: "warn", text: "No access: this workspace is not shared with you.", short: "No access" });
+    expect(connectionLine(connected, "ready", null, false, { role: "none", checking: false })).toEqual({ tone: "warn", text: "No access: this VM is not shared with you.", short: "No access" });
   });
   it("says access is being checked while the runtime has no member list", () => {
     expect(connectionLine(connected, "ready", null, false, { role: "driver", checking: true })).toEqual({ tone: "idle", text: "Checking your access…", short: "Checking access…" });
@@ -78,7 +78,7 @@ describe("a stopped workspace, in words (#988)", () => {
       const line = connectionLine({ state: "suspended" }, state, null);
       expect(`${line.text} ${line.short}`).not.toMatch(/saved|conversation|nothing/i);
     }
-    expect(connectionLine({ state: "suspended" }, "resuming", null).short).toBe("Starting…");
+    expect(connectionLine({ state: "suspended" }, "resuming", null).short).toBe("Waking…");
   });
 
   it("puts the role as a phrase for the line under the title, and says who may start it", () => {
@@ -96,8 +96,10 @@ describe("a stopped workspace, in words (#988)", () => {
     expect(listStatus({ state: "ready", runtimeActivity: { activeTurns: 1, pendingApprovals: 1 } })).toEqual({ words: "Needs your answer", mark: "needs" });
     expect(listStatus({ state: "ready", runtimeActivity: { pendingApprovals: 3 } }).words).toBe("3 waiting for an answer");
     expect(listStatus({ state: "ready" })).toEqual({ words: "Running", mark: "running" });
+    // A stopped VM being woken says so from the first tap, before its own state has changed.
+    expect(listStatus({ state: "suspended" }, { action: "resume", state: "queued" })).toEqual({ words: "Waking", mark: "changing" });
     expect(listStatus({ state: "suspended" })).toEqual({ words: "Stopped", mark: "idle" });
-    expect(listStatus({ state: "resuming" })).toEqual({ words: "Starting", mark: "changing" });
+    expect(listStatus({ state: "resuming" })).toEqual({ words: "Waking", mark: "changing" });
     expect(listStatus({ state: "attention-required" })).toEqual({ words: "Needs attention", mark: "attention" });
     // A stopped workspace's last report of work is not work now.
     expect(listStatus({ state: "suspended", runtimeActivity: { activeTurns: 2, pendingApprovals: 1 } }).words).toBe("Stopped");

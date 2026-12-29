@@ -64,11 +64,11 @@ export function SettingsFiles({ files, error, heading = true, expandable = false
 }) {
   return <section aria-labelledby={heading ? "settings-files-title" : undefined} aria-label={heading ? undefined : "Settings files"} className="flex flex-col gap-2">
     {heading && <div>
-      <h4 id="settings-files-title" className="text-xs font-medium">Settings files</h4>
+      <h4 id="settings-files-title" className="text-sm font-medium">Settings files</h4>
       <p className="text-xs text-muted-foreground">Where these values come from, highest first. Edits made in an editor show up here within a second.</p>
     </div>}
     {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    {files && <ol className="flex flex-col gap-2">
+    {files && <ol className="tx-rows -mx-3 flex flex-col">
       {files.map((file, index) => <SettingsFileRow key={`${file.layer}:${file.path ?? ""}`} file={file} index={index} expandable={expandable && file.exists && !!file.path} />)}
     </ol>}
   </section>;
@@ -81,31 +81,30 @@ function SettingsFileRow({ file, index, expandable }: { file: SettingsFileLayer;
   const summary = <>
     <span className="w-3 shrink-0 text-xs text-faint tabular-nums">{index + 1}</span>
     <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-    <span className="shrink-0 text-xs font-medium">{LAYER_TITLES[file.layer]}</span>
+    <span className="shrink-0 text-sm font-medium">{LAYER_TITLES[file.layer]}</span>
     {file.displayPath
       ? <span className="min-w-0 truncate font-mono text-xs text-faint" title={file.displayPath}>{file.displayPath}</span>
       : <span className="min-w-0 truncate text-xs text-faint">built into TerminalX</span>}
-    <span className="ml-auto flex shrink-0 items-center gap-1">
-      {chips.map((chip) => <span key={chip} className={cn("whitespace-nowrap rounded px-1.5 py-0.5 text-xs", chipTone(file, chip))}>{chip}</span>)}
+    <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+      {chips.length > 0 && <span className="whitespace-nowrap">{chips.map((chip, at) => <span key={chip}>{at > 0 && " · "}<span>{chip}</span></span>)}</span>}
       {expandable && <ChevronRight aria-hidden className={cn("size-3.5 text-faint transition-transform", open && "rotate-90")} />}
     </span>
   </>;
-  return <li data-settings-file={file.layer} className="flex flex-col gap-2 rounded-lg px-3 py-2.5 hairline">
+  return <li data-settings-file={file.layer} className="tx-row flex flex-col gap-2 rounded-lg px-3 py-2.5">
     {expandable
       ? <button type="button" aria-expanded={open} aria-label={`${LAYER_TITLES[file.layer]}, ${file.displayPath}`} onClick={() => setOpen((value) => !value)}
-          className="-mx-3 -my-2.5 flex min-w-0 items-center gap-3 rounded-lg px-3 py-2.5 text-left outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">{summary}</button>
+          className="-mx-3 -my-2.5 flex min-w-0 items-center gap-3 rounded-lg px-3 py-2.5 text-left outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45">{summary}</button>
       : <div className="flex min-w-0 items-center gap-3">{summary}</div>}
-    {file.problem && file.displayPath && <div role="alert" className="flex items-start gap-2.5 rounded-md border border-destructive/30 bg-destructive/5 p-2.5 text-xs">
+    {file.problem && file.displayPath && <div role="alert" className="flex items-start gap-2.5 text-xs">
       <AlertCircle aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />
       <p className="min-w-0 flex-1 break-words leading-relaxed"><ProblemSentence file={file.displayPath} problem={file.problem} /></p>
-      {file.path && <Button size="sm" variant="outline" className="shrink-0" onClick={() => void openSettingsPath(file.path!, file.displayPath!)}>Open file</Button>}
+      {file.path && <Button size="sm" variant="secondary" className="shrink-0" onClick={() => void openSettingsPath(file.path!, file.displayPath!)}>Open file</Button>}
     </div>}
     {open && file.path && <SettingsFileView file={file} />}
   </li>;
 }
 
-const chipTone = (file: SettingsFileLayer, chip: string) =>
-  file.layer === "repositoryShared" && /key/.test(chip) ? "bg-info/10 text-info" : "bg-veil-strong text-muted-foreground";
+
 
 const GIT_STATE: Record<NonNullable<SettingsFileLayer["git"]>, string> = { committed: "committed", ignored: "ignored by git", untracked: "not committed" };
 
@@ -125,7 +124,7 @@ function SettingsFileView({ file }: { file: SettingsFileLayer }) {
   }, [file]);
   const meta = [file.git && GIT_STATE[file.git], `${file.keys} ${file.keys === 1 ? "key" : "keys"}`].filter(Boolean).join(" · ");
   const rows = text?.replace(/\n$/, "").split("\n") ?? [];
-  return <div aria-label={`Contents of ${file.displayPath}`} className="overflow-hidden rounded-lg bg-raised hairline">
+  return <div aria-label={`Contents of ${file.displayPath}`} className="overflow-hidden rounded-lg bg-well">
     <div className="flex h-8 items-center gap-2 border-b border-hairline px-3 text-xs text-muted-foreground">
       <span className="truncate font-mono">{shortFileName(file.displayPath ?? file.path!)}</span>
       <span className="ml-auto shrink-0 text-faint">{meta}</span>

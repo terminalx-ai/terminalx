@@ -123,7 +123,7 @@ export function GithubAppLogin({
         }}
       />
       <LoginPage testID="github-app-login">
-        <Lead>{`Connect the TerminalX GitHub App so ${organization}’s cloud workspaces can clone private repositories.`}</Lead>
+        <Lead>{`Connect the TerminalX GitHub App so ${organization}’s cloud VMs can clone private repositories.`}</Lead>
 
         {over ? (
           <>
@@ -203,7 +203,7 @@ export function GithubAppLogin({
                       </View>
                     )}
                     {app.canManage && installation.manageUrl ? (
-                      <Pressable
+                      <Pressable hitSlop={1}
                         testID={`manage-github-${installation.id}`}
                         accessibilityRole="button"
                         accessibilityLabel={`Manage ${installation.accountLogin} on GitHub`}

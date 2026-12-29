@@ -85,7 +85,7 @@ it("reads the server once when shown, not on every render", async () => {
   await waitFor(() => expect(record.step).toBe("workspace"));
   shown.rerender(view());
   shown.rerender(view());
-  await screen.findByRole("button", { name: "Prepare setup workspace" });
+  await screen.findByRole("button", { name: "Prepare setup VM" });
   expect(api.cloudProviders).toHaveBeenCalledOnce();
   expect(api.cloudWorkspaces).toHaveBeenCalledOnce();
 });
@@ -95,7 +95,7 @@ it("shows the price and the prepared prompt before creating one setup workspace"
   const shown = render(view());
   await waitFor(() => expect(record.step).toBe("workspace"));
   shown.rerender(view());
-  fireEvent.click(screen.getByRole("button", { name: "Prepare setup workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Prepare setup VM" }));
   const confirm = await screen.findByTestId("organization-setup-confirm");
   expect(confirm.textContent).toContain("acme/app");
   expect(confirm.textContent).toContain("per hour");
@@ -104,7 +104,7 @@ it("shows the price and the prepared prompt before creating one setup workspace"
   expect(api.cloudWorkspaceCreate).not.toHaveBeenCalled();
   expect(record.workspace).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: "Create setup workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create setup VM" }));
   await waitFor(() => expect(record.step).toBe("runtime"));
   expect(record.workspace).toEqual({ pending: null, id: "ws-1" });
   expect(api.cloudWorkspaceCreate).toHaveBeenCalledOnce();
@@ -122,17 +122,17 @@ it("resends the same request after an unknown outcome: one workspace, the prompt
   const shown = render(view());
   await waitFor(() => expect(record.step).toBe("workspace"));
   shown.rerender(view());
-  fireEvent.click(screen.getByRole("button", { name: "Prepare setup workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Prepare setup VM" }));
   await screen.findByTestId("organization-setup-confirm");
-  fireEvent.click(screen.getByRole("button", { name: "Create setup workspace" }));
-  await screen.findByText(/may have created the workspace/);
+  fireEvent.click(screen.getByRole("button", { name: "Create setup VM" }));
+  await screen.findByText(/may have created the VM/);
   expect(record.workspace?.pending).not.toBeNull();
   const first = vi.mocked(api.cloudWorkspaceCreate).mock.calls[0]![0];
 
   // The app is closed and opened again: only the stored record is left.
   cleanup();
   render(view());
-  fireEvent.click(await screen.findByRole("button", { name: "Resume creating the setup workspace" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Resume creating the setup VM" }));
   await waitFor(() => expect(record.workspace).toEqual({ pending: null, id: "ws-1" }));
   expect(api.cloudWorkspaceCreate).toHaveBeenCalledTimes(2);
   expect(vi.mocked(api.cloudWorkspaceCreate).mock.calls[1]![0]).toEqual(first);
@@ -144,9 +144,9 @@ it("starts over with a new request after a definite refusal", async () => {
   const shown = render(view());
   await waitFor(() => expect(record.step).toBe("workspace"));
   shown.rerender(view());
-  fireEvent.click(screen.getByRole("button", { name: "Prepare setup workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Prepare setup VM" }));
   await screen.findByTestId("organization-setup-confirm");
-  fireEvent.click(screen.getByRole("button", { name: "Create setup workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create setup VM" }));
   await screen.findByText("The price quote expired. Try again.");
   expect(record.workspace).toBeNull();
 });
@@ -159,7 +159,7 @@ it("offers terminal only as an explicit choice: no agent, no prompt", async () =
   fireEvent.click(screen.getByRole("button", { name: "Terminal only, no agent" }));
   const confirm = await screen.findByTestId("organization-setup-confirm");
   expect(confirm.textContent).toContain("No agent is started");
-  fireEvent.click(screen.getByRole("button", { name: "Create setup workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Create setup VM" }));
   await waitFor(() => expect(record.workspace?.id).toBe("ws-1"));
   expect(vi.mocked(api.cloudWorkspaceCreate).mock.calls[0]![0].launch?.prompt).toBeNull();
   expect(record.agent).toBe("terminal-only");
@@ -186,8 +186,8 @@ it("does not offer to resend a create request older than a day (the server no lo
   const shown = render(view());
   await waitFor(() => expect(record.workspace).toBeNull());
   shown.rerender(view());
-  expect(screen.queryByRole("button", { name: "Resume creating the setup workspace" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Prepare setup workspace" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Resume creating the setup VM" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Prepare setup VM" })).toBeTruthy();
   expect(api.cloudWorkspaceCreate).not.toHaveBeenCalled();
 });
 
@@ -199,9 +199,9 @@ it("offers no new setup workspace while an expired request is unsettled because 
   await screen.findByTestId("organization-setup-unsettled");
   await waitFor(() => expect(api.cloudWorkspaces).toHaveBeenCalled());
   shown.rerender(view());
-  expect(screen.queryByRole("button", { name: "Prepare setup workspace" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Prepare setup VM" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Terminal only, no agent" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Resume creating the setup workspace" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Resume creating the setup VM" })).toBeNull();
   // The old request is kept, not dropped on a guess.
   expect(record.workspace).toEqual({ pending: stale, id: null });
 
@@ -221,7 +221,7 @@ it("runs the create preflight before quoting, and a missing agent login stops it
   const shown = render(view());
   await waitFor(() => expect(record.step).toBe("workspace"));
   shown.rerender(view());
-  fireEvent.click(screen.getByRole("button", { name: "Prepare setup workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Prepare setup VM" }));
   await screen.findByText(/Claude Code has no working login for this organization/);
   expect(api.cloudWorkspacePreflight).toHaveBeenCalledWith([{ cloneUrl: "https://github.com/acme/app.git", ref: null }], null, "claude");
   expect(api.cloudWorkspaceQuote).not.toHaveBeenCalled();
@@ -388,7 +388,7 @@ describe("a connected provider with new machines paused", () => {
     vi.mocked(api.cloudProviderSetCreationEnabled).mockResolvedValue({} as CloudProviderSummary);
     render(view());
     fireEvent.click(within(await screen.findByTestId("organization-setup-compute-paused")).getByRole("button", { name: "Allow new machines" }));
-    expect(await screen.findByText(/New machines are allowed for Team, but Boat isn't offered for new workspaces right now/)).toBeTruthy();
+    expect(await screen.findByText(/New machines are allowed for Team, but Boat isn't offered for new VMs right now/)).toBeTruthy();
     expect(record.step).toBe("compute");
   });
 
@@ -437,7 +437,7 @@ describe("a provider TerminalX provides", () => {
     expect(labels().some((label) => label.includes("Connect a compute provider"))).toBe(false);
     expect(screen.queryByText("Connect a compute provider above.")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Prepare setup workspace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Prepare setup VM" }));
     await screen.findByTestId("organization-setup-confirm");
     expect(api.cloudWorkspaceSetup).toHaveBeenCalledWith("terminalx-cloud", null);
     expect(api.cloudWorkspaceQuote).toHaveBeenCalledWith(expect.objectContaining({ provider: "terminalx-cloud" }), null);

@@ -14,7 +14,7 @@ afterEach(cleanup);
 
 it("shows the missing runtime gate without installation, enrollment or login effects", () => {
   render(<LinuxComputerSetup target={target} />);
-  expect(screen.getByText(/No verified task runtime profile/)).toBeTruthy();
+  expect(screen.getByText(/not set up for tasks yet/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Sign in to Codex" })).toBeNull();
   expect(mocks.invoke).not.toHaveBeenCalled();
 });
@@ -22,12 +22,12 @@ it("shows the missing runtime gate without installation, enrollment or login eff
 it("requires an inspected exact-container receipt and human confirmation before reconciliation", async () => {
   mocks.invoke.mockImplementation(async (_command, { method }) => ({ target, status: method === "computer.attachment" ? "releaseAvailable" : "released", markerDigest: "receipt", detail: "Container has exited" }));
   render(<LinuxComputerSetup target={target} />);
-  expect(screen.queryByRole("button", { name: "Reconcile confirmed container exit" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Inspect desktop ownership" }));
-  const reconcile = await screen.findByRole("button", { name: "Reconcile confirmed container exit" });
+  expect(screen.queryByRole("button", { name: "Let go of the desktop" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Check who is using it" }));
+  const reconcile = await screen.findByRole("button", { name: "Let go of the desktop" });
   expect(reconcile.hasAttribute("disabled")).toBe(true);
   fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(reconcile);
-  await screen.findByText(/previous desktop action outcome remains unknown/);
+  await screen.findByText(/its last action went through is still unknown/);
   expect(mocks.invoke.mock.calls[1][1]).toEqual({ method: "computer.reconcileAttachment", params: { target, markerDigest: "receipt", confirm: true } });
   expect(mocks.invoke).toHaveBeenCalledTimes(2);
 });
@@ -35,11 +35,11 @@ it("requires an inspected exact-container receipt and human confirmation before 
 it("never offers a release for fenced or mismatched evidence", async () => {
   mocks.invoke.mockResolvedValue({ target, status: "fenced", detail: "No exit proof" });
   render(<LinuxComputerSetup target={target} />);
-  fireEvent.click(screen.getByRole("button", { name: "Inspect desktop ownership" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check who is using it" }));
   await screen.findByText("No exit proof");
   expect(screen.queryByRole("checkbox")).toBeNull();
   mocks.invoke.mockResolvedValue({ target: { ...target, id: "b".repeat(64) }, status: "releaseAvailable", markerDigest: "other" });
-  fireEvent.click(screen.getByRole("button", { name: "Inspect desktop ownership" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check again" }));
   await screen.findByRole("alert");
   expect(screen.queryByRole("checkbox")).toBeNull();
 });

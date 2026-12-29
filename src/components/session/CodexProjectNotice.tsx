@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
 import { configuration, type CodexProjectLeftOut } from "@/lib/configuration";
 
@@ -27,15 +28,15 @@ export function CodexProjectNotice({ sessionId, tabId, moved }: { sessionId: str
       .finally(() => { setBusy(false); setAsked((n) => n + 1); });
   };
   return (
-    <section aria-label="Project settings for Codex" data-testid="codex-project-left-out"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-border bg-chat px-4 py-2.5 text-xs">
-      <p role="status" className="min-w-0 flex-1 basis-48 text-foreground" title={left.files.join("\n")}>
-        {left.approvable
-          ? "This project's own Codex settings and AGENTS.md are not used until you approve them."
-          : "This project's own Codex settings and AGENTS.md are not used: the settings cannot be read whole."}
-        {error && <span role="alert" className="block text-destructive">{error}</span>}
-      </p>
-      {left.approvable && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={review}>Review</Button>}
+    <section aria-label="Project settings for Codex" data-testid="codex-project-left-out" title={left.files.join("\n")}>
+      <Notice action={left.approvable && <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={review}>Review</Button>}>
+        <p className="text-foreground">
+          {left.approvable
+            ? "This project's own Codex settings and AGENTS.md are not used until you approve them."
+            : "This project's own Codex settings and AGENTS.md are not used: the settings cannot be read whole."}
+        </p>
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+      </Notice>
     </section>
   );
 }

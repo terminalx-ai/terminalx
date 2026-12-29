@@ -72,11 +72,11 @@ describe("storage levels", () => {
     expect(bytesText(0)).toBe("0 MB");
     // Someone without a terminal there is told who can free space, not to use one.
     expect(storageNotice(disk(100 * MIB), true)?.text).toMatch(/delete files or build output from a terminal/);
-    expect(storageNotice(disk(100 * MIB), false)?.text).toMatch(/someone who manages this workspace can delete files or build output/);
+    expect(storageNotice(disk(100 * MIB), false)?.text).toMatch(/someone who manages this VM can delete files or build output/);
     expect(storageNotice(disk(100 * MIB), false)?.text).not.toMatch(/from a terminal/);
-    expect(storageNotice(disk(1.5 * GIB), false)?.text).toMatch(/someone who manages this workspace/);
+    expect(storageNotice(disk(1.5 * GIB), false)?.text).toMatch(/someone who manages this VM/);
     expect(storageNotice(disk(100 * MIB))?.text).toMatch(/refused, not half-applied/);
-    expect(memoryNoticeText(ram(300 * MIB), false)).toMatch(/Someone who manages this workspace can stop programs/);
+    expect(memoryNoticeText(ram(300 * MIB), false)).toMatch(/Someone who manages this VM can stop programs/);
     expect(memoryNoticeText(ram(300 * MIB), true)).toMatch(/Stop programs you do not need from a terminal/);
   });
 });
@@ -185,7 +185,7 @@ describe("low memory during an agent turn (PRO-33)", () => {
     expect(memoryNotice()).toBeNull();
     await tick(TURN_SAMPLE_MS);
     expect(read).toHaveBeenCalledTimes(3);
-    expect(memoryNotice()?.textContent).toMatch(/almost out of memory \(300 MB free of 4\.0 GB\).*may be stopped by the machine.*Someone who manages this workspace/);
+    expect(memoryNotice()?.textContent).toMatch(/almost out of memory \(300 MB free of 4\.0 GB\).*may be stopped by the machine.*Someone who manages this VM/);
     expect(memoryNotice()?.getAttribute("role")).toBe("status");
     // The disk has room: nothing is said about it.
     expect(screen.queryByTestId("cloud-storage-notice")).toBeNull();

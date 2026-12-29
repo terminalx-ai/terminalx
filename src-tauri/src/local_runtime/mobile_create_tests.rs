@@ -97,11 +97,11 @@ fn phone_create_child() {
 
     match case.as_str() {
         "create" => {
-            // A quick chat, titled by its prompt's first line, as the window titles one.
+            // A quick chat, titled by the request in its prompt until the agent names it.
             let quick = call("phone", "create", json!({"quick":true,"agent":"codex","model":"gpt-5","effort":"high","mode":"auto","prompt":"What is a monad?\nIn one line."})).unwrap();
             let (session, tab) = tab_of(&quick);
             assert!(session.is_quick());
-            assert_eq!(session.title, "What is a monad?");
+            assert_eq!(session.title, "What is a monad");
             assert_eq!((tab.harness.as_str(), tab.model.as_str(), tab.effort.as_deref(), tab.permission_mode.as_str()), ("codex", "gpt-5", Some("high"), "auto"));
             assert_eq!(tab.transport, store::index::AgentTransport::Pty, "Native Codex is off");
             assert_eq!(quick["native"], false);

@@ -12,5 +12,5 @@ import { useTheme } from "./theme";
 export function WorkspaceActionsButton({ title, actions, disabled, message }: { title: string; actions: readonly RowAction[]; disabled?: boolean; message?: string }) {
   const { palette } = useTheme();
   if (!actions.length) return null;
-  return <GlassIconButton testID="workspace-actions" label="Workspace actions" disabled={disabled} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => showRowActions(title, actions, message)} />;
+  return <GlassIconButton testID="workspace-actions" label="VM actions" disabled={disabled} icon={<MoreHorizontal size={20} color={palette.ink} strokeWidth={1.8} />} onPress={() => showRowActions(title, actions, message)} />;
 }

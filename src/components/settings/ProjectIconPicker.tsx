@@ -289,7 +289,7 @@ export function ProjectIconPicker({
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-mono text-xs">{favicon.relativePath}</span>
-                    <span className="block text-2xs text-faint">Favicon in repository</span>
+                    <span className="block text-xs text-faint">Favicon in repository</span>
                   </span>
                 </button>
               ))}
@@ -319,7 +319,7 @@ export function ProjectIconPicker({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-xs font-medium">{githubOwner}</span>
-                  <span className="block truncate text-2xs text-faint">GitHub owner avatar ({identity?.repo})</span>
+                  <span className="block truncate text-xs text-faint">GitHub owner avatar ({identity?.repo})</span>
                 </span>
               </button>
             </div>
@@ -345,7 +345,7 @@ export function ProjectIconPicker({
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-medium">{project.logo ? "Replace image…" : "Choose image…"}</span>
-              <span className="block text-2xs text-faint">PNG, JPEG, WebP, GIF, ICO, or SVG up to 5 MB</span>
+              <span className="block text-xs text-faint">PNG, JPEG, WebP, GIF, ICO, or SVG up to 5 MB</span>
             </span>
           </button>
           {project.logo && (

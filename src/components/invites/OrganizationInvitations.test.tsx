@@ -55,12 +55,10 @@ it("lists an open invitation with what is ready, and an expired one to remove (1
   render(<OrganizationInvitations />);
   expect(screen.getByRole("heading", { name: "Invitations" })).toBeTruthy();
   const open = screen.getByRole("listitem", { name: "Orbit Labs invitation" });
-  expect(within(open).getByText("Teams")).toBeTruthy();
   expect(within(open).getByText("You chose Decide later")).toBeTruthy();
-  expect(within(open).getByText("Ada Park invited you as a member · 2 days ago")).toBeTruthy();
+  expect(within(open).getByText(/^Ada Park invited you as a member · 2 days ago · Expires on /)).toBeTruthy();
   expect(await within(open).findByText("GitHub, Claude Code and the cloud computer are ready for you · Codex needs a login")).toBeTruthy();
   expect(within(open).getByText("Your seat is covered by Orbit Labs’ Teams plan.")).toBeTruthy();
-  expect(within(open).getByText(/^Expires on /)).toBeTruthy();
 
   const expired = screen.getByRole("listitem", { name: "Acme Labs, expired invitation" });
   expect(within(expired).getByText("Expired")).toBeTruthy();

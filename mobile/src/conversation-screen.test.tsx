@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => ({
   scrollToOffset: vi.fn(),
   initialBatchOnly: false,
   uuids: 0,
-  sheetChoice: "Choose File",
+  sheetChoice: "Choose file",
   pasted: new Set<(image: { data: string; width: number; height: number }) => void>(),
   keyboardDismissed: vi.fn(),
 }));
@@ -107,11 +107,13 @@ let hostCounter = 0;
 const event = (tabId: string, text: string, seq = 1) => ({ id: `${tabId}-${seq}`, sessionId: "worktree", tabId, harness: tabId, seq, ts: "2026-09-15T00:00:00Z", payload: { type: "user_message", text, queued: false } });
 const render = async (list = false) => { await act(async () => { root.render(list ? <SessionsScreen /> : <SessionScreen />); }); };
 const button = (label: string) => {
-  const found = [...container.querySelectorAll("button")].find((item) => item.textContent === label || item.getAttribute("aria-label") === label);
+  const found = [...container.querySelectorAll("button")].find((item) => item.textContent === label || item.getAttribute("aria-label") === label || item.getAttribute("aria-label")?.startsWith(`${label}, `));
   if (!found) throw new Error(`Button not found: ${label}`);
   return found;
 };
 const click = async (label: string) => { await act(async () => { button(label).click(); }); };
+/** An item of the session's own menu, the "…" in its header. */
+const pick = async (label: string) => { await click("Session menu"); await click(label); };
 const input = () => container.querySelector("input")!;
 const type = async (value: string) => { await act(async () => { const field = input(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value); field.dispatchEvent(new Event("input", { bubbles: true })); }); };
 const select = async (tabId: string) => { mocks.params.tabId = tabId; await render(); };
@@ -128,7 +130,7 @@ beforeEach(() => {
   mocks.keyboardDismissed.mockClear();
   mocks.scrollToOffset.mockClear();
   mocks.initialBatchOnly = false;
-  mocks.sheetChoice = "Choose File";
+  mocks.sheetChoice = "Choose file";
   mocks.os = "web";
   mocks.clipboardImage = null;
   mocks.uuids = 0;
@@ -231,16 +233,17 @@ it("names the machine in the session subtitle with the name saved on this phone"
   const host = { id: mocks.params.hostId, label: "This computer", hostName: "Office iMac", customName: "Desk", publicKeyB64: "k", endpoint: "localhost", lastConnectedAt: 1, provenance: { kind: "explicit" } };
   mocks.app = { ...mocks.app, hosts: [host], activeHost: host };
   await render();
-  expect(container.textContent).toContain("TerminalX · Desk");
+  expect(container.textContent).toContain("TerminalX · issue-132 · Desk");
   expect(container.textContent).not.toContain("Office iMac");
 });
 
-// 22.07 frame 5: the header names the session by its branch, the notifications sheet by the session's own title, as its notifications do.
-it("titles the session's notification sheet with the session's title, not the branch the header shows", async () => {
+// The header and the notifications sheet name the session by its own title, as the desktop does; its branch is only in the header's second line.
+it("names the session by its title in the header and on its notification sheet, with the branch under the title", async () => {
   mocks.app = { ...mocks.app, sessions: mocks.app.sessions.map((session: { id: string }) => session.id === "worktree" ? { ...session, branch: "pro-990-notifications" } : session) };
   await render();
-  expect(container.textContent).toContain("pro-990-notifications");
-  await act(async () => { [...container.querySelectorAll("button")].find((item) => item.getAttribute("aria-label") === "Notifications for this session")!.click(); });
+  expect(container.textContent).toContain("Create a new issue");
+  expect(container.textContent).toContain("TerminalX · pro-990-notifications · Mac");
+  await pick("Notifications for this session");
   const sheet = container.querySelector("[role='dialog']")!;
   expect(sheet.textContent).toContain("Create a new issue");
   expect(sheet.textContent).toContain("Notifications for this session");
@@ -379,7 +382,7 @@ describe("messages for the agent and worktree notes (#541)", () => {
   });
 
   it("attaches photos from the library as JPEG, named for the photo", async () => {
-    mocks.sheetChoice = "Photo Library";
+    mocks.sheetChoice = "Photo library";
     vi.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce({ canceled: false, assets: [
       { uri: "file:///IMG_1.HEIC", fileName: "IMG_1.HEIC", mimeType: "image/heic", base64: "anBn", assetId: "a1", width: 1, height: 1 },
       { uri: "file:///shared", fileName: null, mimeType: "image/png", base64: "cG5n", assetId: null, width: 1, height: 1 },
@@ -407,7 +410,7 @@ describe("messages for the agent and worktree notes (#541)", () => {
 
   it("pastes the clipboard's image from the + button on Android, where the keyboard cannot", async () => {
     mocks.os = "android";
-    mocks.sheetChoice = "Paste Image";
+    mocks.sheetChoice = "Paste image";
     await render(); await click("Add attachment");
     expect(document.body.textContent).toContain("There is no image on the clipboard to paste.");
     mocks.clipboardImage = "anBn";
@@ -415,12 +418,12 @@ describe("messages for the agent and worktree notes (#541)", () => {
     expect(mocks.app.api.sendSession).toHaveBeenCalledWith("claude", "", [{ mediaType: "image/jpeg", data: "anBn", name: "Pasted image.jpg" }], expect.any(String));
   });
 
-  it("offers no Paste Image from the + button where the keyboard pastes images", async () => {
+  it("offers no Paste image from the + button where the keyboard pastes images", async () => {
     await render(); await click("Add attachment");
-    expect(mocks.offered).toEqual(["Photo Library", "Choose File", "Worktree note"]);
+    expect(mocks.offered).toEqual(["Photo library", "Choose file", "Worktree note"]);
     mocks.os = "android";
     await render(); await click("Add attachment");
-    expect(mocks.offered).toEqual(["Photo Library", "Choose File", "Paste Image", "Worktree note"]);
+    expect(mocks.offered).toEqual(["Photo library", "Choose file", "Paste image", "Worktree note"]);
   });
 
   it("sends the text and its attachments in one message", async () => {
@@ -430,6 +433,18 @@ describe("messages for the agent and worktree notes (#541)", () => {
     expect(mocks.app.api.postNote).not.toHaveBeenCalled();
     await publish("See the brief");
     expect(shown("See the brief")).toHaveLength(1);
+  });
+
+  it("offers no worktree note while a file is being uploaded, which a note would drop", async () => {
+    Object.assign(mocks.app.api, {
+      features: async () => ({ resumableUploads: 1 }),
+      attachmentUploadInit: vi.fn(() => new Promise(() => {})), attachmentUploadChunk: vi.fn(), attachmentUploadFinish: vi.fn(), attachmentUploadCancel: vi.fn(async () => ({})),
+    });
+    vi.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce({ canceled: false, assets: [{ uri: "file:///brief.pdf", name: "brief.pdf", mimeType: "application/pdf", size: 3, lastModified: 1 }] } as any);
+    await render(); mocks.sheetChoice = "Choose file"; await click("Add attachment");
+    expect(container.textContent).toContain("brief.pdf");
+    await click("Add attachment");
+    expect(mocks.offered).not.toContain("Worktree note");
   });
 
   it("adds a worktree note once and sends nothing to the agent", async () => {
@@ -657,26 +672,34 @@ describe("mobile conversation navigation", () => {
   });
 
   it("lists each session once with its status in words, and opens its tabs in place", async () => {
-    mocks.app.sessions = [{ ...mocks.app.sessions[0], issueRef: "PRO-132", manualStatus: "in_review" }];
+    const both = mocks.app.sessions[0].tabs;
+    mocks.app.sessions = [{ ...mocks.app.sessions[0], issueRef: "PRO-132", manualStatus: "in_review", tabs: both.map((tab: object) => ({ ...tab, status: "in_progress" })) }];
     await render(true);
-    // Named by its title, its status and tabs in words, its branch after; on a Mac that sends no row facts a waiting tab needs the person.
+    // Named by its title, its status and tabs in words, its branch after.
     const rows = () => [...container.querySelectorAll("button")].filter((item) => item.getAttribute("aria-label")?.startsWith("Create a new issue"));
     expect(rows()).toHaveLength(1);
-    expect(rows()[0].getAttribute("aria-label")).toBe("Create a new issue, Needs you, 2 tabs, branch issue-132");
+    expect(rows()[0].getAttribute("aria-label")).toBe("Create a new issue, Working, 2 tabs, branch issue-132");
     expect(rows()[0].getAttribute("aria-description")).toContain("Shows its tabs");
-    // Under the pinned section, and nothing about its issue or manual status.
-    expect(container.querySelector('[data-section="needs"]')?.textContent).toContain("Needs you");
+    // Nothing about its issue or manual status.
     expect(container.textContent).not.toMatch(/PRO-132|Backlog|In review/);
     await act(async () => rows()[0].click());
     expect(rows()[0].getAttribute("aria-expanded")).toBe("true");
     expect(mocks.push).not.toHaveBeenCalled();
-    expect(button("Claude Code, Needs you")).toBeTruthy();
+    expect(button("Claude Code, Working")).toBeTruthy();
     await click("Codex, Working");
     expect(mocks.push).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: "worktree", tabId: "codex", hostId: mocks.params.hostId }) }));
+    // On a Mac that sends no row facts a waiting tab needs the person: first in the list, and a press opens that tab.
+    mocks.app.sessions = [{ ...mocks.app.sessions[0], tabs: both }];
+    await render(true);
+    expect(container.querySelector('[data-section="needs"]')?.textContent).toContain("Needs you");
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].getAttribute("aria-label")).toContain("Create a new issue, Needs you");
+    await act(async () => rows()[0].click());
+    expect(mocks.push).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ sessionId: "worktree", tabId: "claude" }) }));
     // The Mac says what the tab waits for: a question reads in the issue's words, and wins over the working tab.
     mocks.app.sessions = [{ ...mocks.app.sessions[0], rowStatus: { tabs: [{ status: "waiting", activity: "needs_answer" }, { status: "in_progress", activity: null }] } }];
     await render(true);
-    expect(rows()[0].getAttribute("aria-label")).toContain("Needs your answer, 2 tabs");
+    expect(rows()[0].getAttribute("aria-label")).toContain("Needs your answer");
     // A session with one tab opens it at once.
     mocks.app.sessions = [{ ...mocks.app.sessions[0], rowStatus: undefined, tabs: [{ id: "codex", harness: "codex", status: "in_progress" }] }];
     await render(true);
@@ -691,23 +714,33 @@ describe("mobile conversation navigation", () => {
     await render(true);
     const titles = () => [...container.querySelectorAll("button")].map((item) => item.getAttribute("aria-label") ?? "").filter((label) => /^(Create a new issue|Runtime handover),/.test(label)).map((label) => label.split(",")[0]);
     expect(titles()).toEqual(["Create a new issue", "Runtime handover"]);
-    await click("Needs attention, 1");
-    expect(button("Needs attention, 1").getAttribute("aria-pressed")).toBe("true");
+    const menu = () => click("View and more");
+    await menu();
+    expect(button("Needs you").textContent).toBe("Needs you1");
+    await click("Needs you");
     expect(titles()).toEqual(["Create a new issue"]);
-    expect(container.textContent).toContain("1 session needs your attention.");
-    await click("Running, 1");
+    // What the list is narrowed to stands over it.
+    expect(button("Showing Needs you. Show all sessions")).toBeTruthy();
+    await menu();
+    expect(button("Needs you").getAttribute("aria-pressed")).toBe("true");
+    await click("Running");
     expect(titles()).toEqual(["Runtime handover"]);
     // Leaving the list and coming back keeps the filter while the app runs.
     await act(async () => { root.render(<div />); });
     await render(true);
-    expect(button("Running, 1").getAttribute("aria-pressed")).toBe("true");
+    expect(titles()).toEqual(["Runtime handover"]);
+    expect(button("Showing Running. Show all sessions")).toBeTruthy();
     // Search from the header narrows every count.
     await click("Search sessions");
     await type("handover");
-    expect(button("All, 1")).toBeTruthy();
-    expect(button("Needs attention, 0")).toBeTruthy();
+    await menu();
+    expect(button("All sessions").textContent).toBe("All sessions1");
+    // Nothing that needs the person matches, so there is nothing to show under it.
+    expect(() => button("Needs you")).toThrow("Button not found");
+    await click("Close menu");
     await click("Close search");
-    await click("All, 2");
+    await click("Showing Running. Show all sessions");
+    expect(titles()).toEqual(["Create a new issue", "Runtime handover"]);
   });
 
   it("switches agents, keeps drafts and transcripts separate, and sends to the selected tab", async () => {
@@ -733,6 +766,8 @@ describe("mobile conversation navigation", () => {
   it("keeps Terminal hidden and does not open terminal subscriptions when switching agents", async () => {
     await render(); await type("chat draft"); await select("codex"); await select("claude");
     expect(input().value).toBe("chat draft");
+    await click("Session menu");
+    expect(button("Notifications for this session")).toBeTruthy();
     expect([...container.querySelectorAll("button")].map((item) => item.textContent)).not.toContain("Terminal");
     expect([...container.querySelectorAll("button")].map((item) => item.textContent)).not.toContain("Chat");
     expect(mocks.app.api.readTerminal).not.toHaveBeenCalled();
@@ -815,7 +850,7 @@ describe("mobile conversation navigation", () => {
     mocks.app.api.tail.mockRejectedValueOnce(new Error("Transcript event 12 is too large to load on mobile. Open this conversation on your computer."));
     await render();
     expect(container.textContent).toContain("Open this conversation on your computer.");
-    expect(container.textContent).not.toContain("No transcript yet");
+    expect(container.textContent).not.toContain("Nothing here yet");
     expect(container.textContent).not.toContain("Loading transcript");
     expect(button("Try again").disabled).toBe(false);
     await click("Try again");
@@ -926,7 +961,7 @@ describe("mobile conversation navigation", () => {
   it("only shows empty-history copy for a successfully loaded empty transcript", async () => {
     mocks.app.api.tail.mockResolvedValueOnce({ events: [], hasMore: false });
     await render();
-    expect(container.textContent).toContain("No transcript yet");
+    expect(container.textContent).toContain("Nothing here yet");
     expect(container.textContent).not.toContain("Could not load transcript");
   });
 
@@ -951,7 +986,7 @@ describe("mobile conversation navigation", () => {
     }], hasMore: true });
     await render();
     expect(container.textContent).toContain("Earlier turns available");
-    expect(container.textContent).not.toContain("No transcript yet");
+    expect(container.textContent).not.toContain("Nothing here yet");
     mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Read the file", 1)], hasMore: false });
     await click("Load earlier");
     expect(mocks.app.api.tail).toHaveBeenLastCalledWith("worktree", "claude", 8);
@@ -1154,7 +1189,7 @@ describe("the phone's terminal view, as on the desktop", () => {
   const sent = () => mocks.app.api.queueInput.mock.calls.map(([, , text]: string[]) => text);
   const openTerminalView = async () => {
     await render();
-    await click("Terminal");
+    await pick("Terminal");
     await waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
   };
 
@@ -1165,7 +1200,7 @@ describe("the phone's terminal view, as on the desktop", () => {
     ] });
     await render();
     await click("Add attachment");
-    await click("Terminal");
+    await pick("Terminal");
     await click("Chat");
     expect(button("Remove screen.png")).toBeDefined();
     await click("Send");
@@ -1212,7 +1247,7 @@ describe("the phone's terminal view, as on the desktop", () => {
     terminalMac();
     mocks.app.api.openTerminal.mockResolvedValueOnce({ opened: false, message: "Wait for Codex to finish this turn, or interrupt it, before opening its terminal." });
     await render();
-    await click("Terminal");
+    await pick("Terminal");
     await waitFor(() => expect(container.textContent).toContain("Wait for Codex to finish this turn"));
     expect(mocks.app.api.subscribeTerminal).not.toHaveBeenCalled();
     expect(button("Escape").disabled).toBe(true);
@@ -1253,17 +1288,21 @@ describe("the phone's terminal view, as on the desktop", () => {
     mocks.app.api.features = async () => ({});
     await render();
     const labels = () => [...container.querySelectorAll("button")].map((item) => item.getAttribute("aria-label") ?? item.textContent);
+    await click("Session menu");
+    expect(labels()).toContain("Notifications for this session");
     expect(labels()).not.toContain("Terminal");
     mocks.app.api.features = async () => ({ terminal: 1 });
     await act(async () => { for (const listener of mocks.featureListeners) listener(); });
+    // The open menu takes it in.
     await waitFor(() => expect(labels()).toContain("Terminal"));
     await click("Terminal");
     await waitFor(() => expect(mocks.terminalListeners.has("claude")).toBe(true));
     // And it goes again with a runtime that does not serve it: the chat is shown.
     mocks.app.api.features = async () => ({});
     await act(async () => { for (const listener of mocks.featureListeners) listener(); });
-    await waitFor(() => expect(labels()).not.toContain("Terminal"));
     await waitFor(() => expect(container.textContent).toContain("claude transcript"));
+    await click("Session menu");
+    expect(labels()).not.toContain("Terminal");
     expect(mocks.terminalListeners.has("claude")).toBe(false);
   });
 
@@ -1272,7 +1311,7 @@ describe("the phone's terminal view, as on the desktop", () => {
     // As the transport reads a runtime's refusal of an operation it does not know (`refusal.ts`).
     mocks.app.api.openTerminal.mockResolvedValue({ opened: false, message: "TerminalX on your computer needs updating or restarting to do this." });
     await render();
-    await click("Terminal");
+    await pick("Terminal");
     await waitFor(() => expect(container.textContent).toContain("The terminal isn't available"));
     expect(container.textContent).toContain("TerminalX on your computer needs updating or restarting to do this.");
     expect(container.textContent).not.toContain("Unsupported paired-device owner operation");

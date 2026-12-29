@@ -38,9 +38,9 @@ describe("VoiceModeBar", () => {
       />,
     );
 
-    expect(screen.getByRole("region", { name: "Full-duplex voice mode" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Voice mode" })).toBeTruthy();
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Idle");
-    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("OS speech");
+    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("System speech");
     expect(
       (screen.getByRole("button", { name: "Interrupt agent speech" }) as HTMLButtonElement)
         .disabled,
@@ -82,7 +82,7 @@ describe("VoiceModeBar", () => {
     );
 
     expect(screen.getByTestId("voice-state-badge").textContent).toContain("Speaking");
-    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("Local ONNX");
+    expect(screen.getByTestId("voice-engine-badge").textContent).toContain("On this computer");
     expect(screen.getByTestId("voice-live-subtitle").textContent).toContain(
       "All tests passed in voice_duplex.rs.",
     );
@@ -200,8 +200,8 @@ describe("VoiceModeBar", () => {
       "OS speech fallback",
     );
     const badge = screen.getByTestId("voice-engine-badge");
-    expect(badge.textContent).toContain("OS speech");
-    expect(badge.getAttribute("title")).toContain("local ONNX models not installed");
+    expect(badge.textContent).toContain("System speech");
+    expect(badge.getAttribute("title")).toContain("no speech models in");
 
     rerender(
       <VoiceModeBar

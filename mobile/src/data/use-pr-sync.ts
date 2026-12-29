@@ -1,5 +1,5 @@
 /**
- * PRO-634: Data hooks and pure helpers for PRs, CI Checks, Paginated Check Logs,
+ * PRO-634: Data hooks and pure helpers for PRs, CI checks, Paginated Check Logs,
  * PR Conversation & Review Threads, Graphite/GitHub Stacks, Git Sync, and Merge Conflicts.
  *
  * Strictly gated on `sync.capabilities.gitNetworkPr === 1` and Driver scope for mutations.

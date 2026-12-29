@@ -1531,7 +1531,7 @@ fn checked_on_base(host: &dyn Host, run: &Run, piece: &Piece, worker: &SessionRe
 fn tell_events(host: &dyn Host, run: &Run, events: &[RunEvent]) {
     for event in events.iter().filter(|event| event.step != AutoStep::HandedToLead) {
         let stuck = event.stuck.as_deref().map(|stuck| format!(" {stuck}")).unwrap_or_default();
-        host.tell_lead(run, &format!("Run {}: {}{stuck} TerminalX did this by itself, as Settings → Orchestration let it: nothing is asked of you or the person. Go on as you were.", run.id, event.message));
+        host.tell_lead(run, &format!("Run {}: {}{stuck} TerminalX did this by itself, as Settings → Runs let it: nothing is asked of you or the person. Go on as you were.", run.id, event.message));
     }
 }
 
@@ -2213,12 +2213,12 @@ pub fn take_over(host: &dyn Host, id: &str, piece_id: &str, by: By, from_lead: b
     let run = read_workers(host, id)?;
     blocked(&run, piece_id, "hand a piece to the lead")?;
     // It lifts the piece out of the files a person approved for it. The run's own lead may
-    // still take it over itself (Settings → Orchestration, on unless a person turned it off):
+    // still take it over itself (Settings → Runs, on unless a person turned it off):
     // the goal and the rest of the plan stay as approved. Anyone else from the CLI may not.
     if !(by == By::Cli && from_lead && host.limits(&run.project_path).lead_takes_over) {
         person_only(&run, piece_id, by, "hand a piece to the lead").map_err(|mut error| {
             if from_lead {
-                error.recovery = Some("The person turned off \"Let the lead take over blocked pieces\" in Settings → Orchestration. Tell them what the piece needs and why, then end your turn. You are told here when they decide.".into());
+                error.recovery = Some("The person turned off \"Let the main agent take over blocked pieces\" in Settings → Runs. Tell them what the piece needs and why, then end your turn. You are told here when they decide.".into());
             }
             error
         })?;

@@ -110,13 +110,12 @@ describe("a bot's Duties tab (PRO-471, design 23.05)", () => {
 
   it("counts today's checks, keeps nothing-new runs in the log, and offers live wake tiles including Telegram without dead WhatsApp/Webhook tiles", () => {
     tab();
-    const stats = screen.getAllByTestId("duties-stat").map((stat) => stat.textContent);
-    expect(stats).toEqual(["4checks", "3nothing new", "1reports"]);
+    expect(screen.getByTestId("duties-today").textContent).toBe("4 checks, 3 with nothing new (free), 1 report.");
     const log = within(screen.getByTestId("duties-log")).getAllByRole("listitem").map((item) => item.textContent);
     expect(log.some((line) => line?.includes("Stalled sessions · nothing new ×3"))).toBe(true);
     expect(log.some((line) => line?.includes("Queue time on main · told atlas") && line.includes("$0.21"))).toBe(true);
     const tiles = screen.getAllByTestId("duty-wake") as HTMLButtonElement[];
-    expect(tiles.map((tile) => [tile.querySelector("span > span")?.textContent, tile.disabled])).toEqual([
+    expect(tiles.map((tile) => [tile.textContent?.trim(), tile.disabled])).toEqual([
       ["A schedule", false], ["GitHub", false], ["Linear", false], ["Slack", false], ["Telegram", false], ["Another bot", false], ["Wait until", false],
     ]);
   });
@@ -152,7 +151,7 @@ describe("a duty's page (PRO-471, design 23.10)", () => {
     render(<BotDuties bot={argus} onOpenSession={onOpenSession} />);
     fireEvent.click(screen.getByRole("button", { name: "Stalled sessions" }));
     const page = screen.getByTestId("bot-duty");
-    expect(within(page).getByRole("heading", { level: 2 }).textContent).toBe("Stalled sessions· On");
+    expect(within(page).getByRole("heading", { level: 2 }).textContent).toBe("Stalled sessionsOn");
     const steps = within(page).getAllByTestId("duty-step").map((step) => step.textContent);
     expect(steps[0]).toContain("Wakes on a schedule");
     expect(steps[1]).toContain("a script · no model · free");
@@ -183,6 +182,71 @@ describe("a duty's page (PRO-471, design 23.10)", () => {
     rerender(<BotDuties bot={{ ...argus, paused: { at: "2026-11-21T10:00:00Z", by: "owner" } } as Bot} onOpenSession={onOpenSession} />);
     expect((screen.getByTestId("duty-run") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByTestId("duty-status").textContent).toContain("Paused with its bot");
+  });
+
+  describe("on a computer that is not on UTC", () => {
+    const daily = { kind: "preset", preset: "daily", hour: 2, minute: 0, weekdays: [], timezone: "UTC", dtstart: "2026-01-01T00:00:00Z" } as Automation["schedule"];
+    const open = (extra: Partial<Automation>, bot: Bot = argus) => {
+      cleanup();
+      mocks.automations = { ...mocks.automations, automations: [{ ...stalled, schedule: daily, ...extra }] };
+      render(<BotDuties bot={bot} onOpenSession={() => {}} />);
+      fireEvent.click(screen.getByRole("button", { name: "Stalled sessions" }));
+    };
+    beforeEach(() => {
+      const real = Intl.DateTimeFormat.prototype.resolvedOptions;
+      vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockImplementation(function (this: Intl.DateTimeFormat) {
+        return { ...real.call(this), timeZone: "Asia/Tokyo" };
+      });
+      vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(-540);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("says that a duty runs on UTC, and moves it to the computer's time at the same hour", async () => {
+      open({});
+      expect(screen.getByTestId("duty-on-utc").textContent).toContain("Runs on UTC");
+      fireEvent.click(screen.getByRole("button", { name: "Use this computer's time" }));
+      await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", {
+        id: "b1", dutyId: "d1",
+        input: expect.objectContaining({ name: "Stalled sessions", enabled: true, precheck: stalled.precheck, schedule: { ...daily, timezone: "Asia/Tokyo" } }),
+      }));
+    });
+
+    it("says nothing of it where the zone is chosen, makes no difference or is another computer's", () => {
+      open({ schedule: { ...daily, timezone: "Europe/London" } });
+      expect(screen.queryByTestId("duty-on-utc")).toBeNull();
+      open({ schedule: stalled.schedule });
+      expect(screen.queryByTestId("duty-on-utc")).toBeNull();
+      open({}, { ...argus, runsOn: "cloud:org-1:ws-1" } as Bot);
+      expect(screen.queryByTestId("duty-on-utc")).toBeNull();
+    });
+
+    it("says it of an hourly duty where the clock is half an hour apart", () => {
+      vi.mocked(Date.prototype.getTimezoneOffset).mockReturnValue(-330);
+      open({ schedule: { kind: "cron", cron: "0 * * * *", weekdays: [], timezone: "UTC", dtstart: "2026-01-01T00:00:00Z" } as Automation["schedule"] });
+      expect(screen.getByTestId("duty-on-utc")).toBeTruthy();
+    });
+
+    it("offers no save for a duty whose command was not read yet", () => {
+      open({ quarantinedShellApproval: true } as Partial<Automation>);
+      expect(screen.getByTestId("duty-on-utc")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Use this computer's time" })).toBeNull();
+    });
+  });
+
+  it("shows and keeps every day of a weekly duty, and never leaves it without one", async () => {
+    mocks.automations = { ...mocks.automations, automations: [{ ...stalled, schedule: { kind: "preset", preset: "weekly", hour: 9, minute: 0, weekdays: ["MO", "TH"], timezone: "UTC", dtstart: "2026-01-01T00:00:00Z" } }] };
+    render(<BotDuties bot={argus} onOpenSession={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Stalled sessions" }));
+    fireEvent.click(screen.getByTestId("duty-edit"));
+    const day = (name: string) => within(screen.getByRole("group", { name: "Days" })).getByRole("button", { name });
+    const pressed = () => within(screen.getByRole("group", { name: "Days" })).getAllByRole("button", { pressed: true }).map((button) => button.getAttribute("aria-label"));
+    expect(pressed()).toEqual(["Monday", "Thursday"]);
+    fireEvent.click(day("Monday"));
+    fireEvent.click(day("Thursday"));
+    expect(pressed()).toEqual(["Thursday"]);
+    fireEvent.click(day("Tuesday"));
+    fireEvent.click(screen.getByTestId("duty-save"));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_duty_save", expect.objectContaining({ input: expect.objectContaining({ schedule: expect.objectContaining({ weekdays: ["TU", "TH"] }) }) })));
   });
 
   it("removes a duty only once confirmed", async () => {
@@ -292,7 +356,7 @@ describe("duties that wake on an event (PRO-472)", () => {
     fireEvent.change(within(editor).getByPlaceholderText("Queue time on main"), { target: { value: "Review each pull request" } });
     fireEvent.change(within(editor).getByPlaceholderText(/Say which jobs are slow/), { target: { value: "Review it." } });
   };
-  const tile = (label: string) => screen.getAllByTestId("duty-wake").find((value) => value.textContent?.startsWith(label))!;
+  const tile = (label: string) => screen.getAllByTestId("duty-wake").find((value) => value.textContent?.trim().startsWith(label))!;
 
   it("lists what wakes an event duty and that it runs on an event", () => {
     const reviews = duty("d6", "Review each pull request", { eventTrigger: { source: { kind: "githubPullRequest", repo: "acme/widgets", events: ["opened"], labels: [] }, pollIntervalMinutes: 5, maxRunsPerTick: 1 }, created: "2026-11-20T13:00:00Z" });
@@ -508,9 +572,9 @@ describe("a duty's page after review (PRO-492)", () => {
     mocks.bots = { ...mocks.bots, bots: [cloudBot, atlas] };
     mocks.automations = { ...mocks.automations, automations: [quarantined] };
     render(<BotDuties bot={cloudBot} onOpenSession={() => {}} />);
-    expect(screen.getByTestId("duty-row-quarantined").textContent).toContain("Quarantined");
+    expect(screen.getByTestId("duty-row-quarantined").textContent).toBe("Check its command first");
 
-    const telegramTile = screen.getAllByTestId("duty-wake").find((el) => el.textContent?.startsWith("Telegram"))!;
+    const telegramTile = screen.getAllByTestId("duty-wake").find((el) => el.textContent?.trim().startsWith("Telegram"))!;
     fireEvent.click(telegramTile);
     expect(await screen.findByTestId("bot-chat-app-dialog-telegram")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -519,7 +583,7 @@ describe("a duty's page after review (PRO-492)", () => {
     const page = screen.getByTestId("bot-duty");
     expect(within(page).getByTestId("duty-quarantined-banner")).toBeTruthy();
     expect((within(page).getByTestId("duty-run") as HTMLButtonElement).disabled).toBe(true);
-    expect(within(page).getByTestId("duty-aside").textContent).toContain("A cloud workspace, in Argus's home");
+    expect(within(page).getByTestId("duty-aside").textContent).toContain("A cloud VM, in Argus's home");
   });
 
   it("renders keyboard-focusable buttons and event-driven states in BotsDuties list (U-45)", () => {

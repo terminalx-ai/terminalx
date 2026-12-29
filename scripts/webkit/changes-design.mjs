@@ -165,14 +165,15 @@ try {
     await discard.waitFor({ state: "detached" });
     await page.getByLabel("Viewed src/lib/overviewSort.ts").check();
     await page.getByText("1 of 6 viewed").waitFor();
-    // 05.04: one header row: chip, +/−, copy, layout, options.
+    // 05.04: one header row: path, +/−, options.
     const header = await page.getByTestId("centre").locator("> div > div").first().evaluate((el) => el.getBoundingClientRect().height);
     assert(header <= 41, `diff header is one row (${header}px)`);
     await page.mouse.move(0, 0);
     await shot("05.04-diff");
 
     // 05.05: split with View options; missing lines hatched.
-    await page.getByRole("radio", { name: "Split" }).click();
+    await page.getByRole("button", { name: "View options" }).click();
+    await page.getByRole("menuitemradio", { name: "Side by side" }).click();
     await page.locator(".cm-mergeSpacer").first().waitFor();
     assert.match(await page.locator(".cm-mergeSpacer").first().evaluate((el) => getComputedStyle(el).backgroundImage), /repeating-linear-gradient/);
     await page.getByRole("button", { name: "View options" }).click();
@@ -203,7 +204,7 @@ try {
     assert.equal(await page.getByText("Filter files…").count(), 0);
     await shot("05.21-22-empty");
 
-    // 05.04 in the centre tab: one header row with the view, layout, options and Viewed; 05.22 there too.
+    // 05.04 in the centre tab: one header row with the view, options and Viewed; 05.22 there too.
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`${url}?scene=tab&mode=${mode}`);
     const centre = page.getByTestId("centre");
@@ -215,7 +216,7 @@ try {
     await page.getByTestId("panel").getByText("1 of 6 viewed").waitFor();
     const bar = await centre.getByTestId("diff-editor").locator("> div").first().evaluate((el) => el.getBoundingClientRect().height);
     assert(bar <= 41, `centre diff header is one row (${bar}px)`);
-    assert.equal(await centre.getByText("src/components/dashboard/OverviewTable.tsx").count(), 1, "the path appears once");
+    assert.equal(await centre.getByTitle("src/components/dashboard/OverviewTable.tsx", { exact: true }).count(), 1, "the path appears once");
     await shot("05.04-tab");
     await page.goto(`${url}?scene=tab&mode=${mode}&path=src-tauri/gen/schemas/macOS-schema.json`);
     await centre.getByText("No diff to show").waitFor();

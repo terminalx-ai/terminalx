@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox, TextField } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
 import { renameBranch, updateProject } from "@/lib/sessions";
@@ -59,8 +60,8 @@ export function RenameBranchDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent width="max-w-[26rem]" onEscapeKeyDown={(e) => e.stopPropagation()}>
         <DialogHeader>
-          <DialogTitle className="text-base font-semibold">Rename</DialogTitle>
-          <DialogDescription className="sr-only">Give the branch another name in the sidebar.</DialogDescription>
+          <DialogTitle>Rename branch</DialogTitle>
+          <DialogDescription>A name for the sidebar. Its folder and worktree stay as they are.</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(e) => {
@@ -68,22 +69,18 @@ export function RenameBranchDialog({
             void save();
           }}
         >
-          <input
+          <TextField
             ref={input}
             aria-label="Name"
             value={name}
             maxLength={200}
             onChange={(e) => setName(e.target.value)}
-            className="w-full rounded-md border border-border bg-well px-2.5 py-1.5 text-sm outline-none focus:border-ring"
           />
           {canRenameBranch && (
-            <label className="mt-3 flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={alsoBranch} onChange={(e) => setAlsoBranch(e.target.checked)} />
-              Also rename branch
-            </label>
+            <Checkbox checked={alsoBranch} onChange={setAlsoBranch} label="Also rename branch" className="mt-3 gap-2 text-foreground">Rename the Git branch too</Checkbox>
           )}
           {renamingBranch && wanted && (
-            <p className="mt-1.5 truncate pl-6 font-mono text-2xs text-faint" title={`${branch} → ${nextBranch}`}>
+            <p className="mt-1 truncate ps-5.5 font-mono text-xs text-muted-foreground" title={`${branch} → ${nextBranch}`}>
               {branch} → {nextBranch}
             </p>
           )}

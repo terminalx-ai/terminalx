@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PRIVACY_MESSAGE, useDataPrivacy } from "@/lib/dataPrivacy";
-import { AlertTriangle, Clipboard, ExternalLink, Gem, LogOut, Settings, UserRound, X } from "@/icons";
+import { AlertTriangle, ArrowLeftRight, Check, Clipboard, ExternalLink, Gem, LogOut, Settings, UserRound, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import * as accountStore from "@/lib/account";
+import { organizationName, organizationSwitchTargets, switchOrganization, useOrganizationVisibility } from "@/lib/organizationVisibility";
+import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
+import { thisComputer } from "@/lib/platform";
+import { setPrefs, usePrefs } from "@/lib/prefs";
 import { openPlans } from "@/lib/sessions";
 import { AccountAvatar } from "./AccountAvatar";
 import { RelayStatus } from "./RelayStatus";
@@ -14,7 +18,7 @@ import { cn } from "@/lib/cn";
 import { WithTooltip } from "@/components/ui/tooltip";
 
 /**
- * The account in the sidebar: signed in, its picture and name opening the account menu (Settings, Log out);
+ * The account in the sidebar: signed in, its picture and name opening the account menu (organization, Settings, Log out);
  * signed out, Sign in. `compact`: the quiet sidebar footer's form, the picture (or a person) alone, same menu.
  */
 export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpenAccount: () => void; compact?: boolean }) {
@@ -39,6 +43,12 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
   const plan = privacy.ready && !privacy.enabled
     ? account.status.organizations?.find((org) => org.id === identity?.organizationId)?.plan
     : undefined;
+  // Which organization the sidebar shows; none is marked while it shows them all.
+  const switching = useOrganizationSwitchingEnabled();
+  const visibility = useOrganizationVisibility();
+  const { organizationDisplay } = usePrefs();
+  const organizations = switching ? organizationSwitchTargets(account.status) : [];
+  const shownOrganization = organizationDisplay === "one" ? visibility.selectedOrganization : null;
   if (account.status.state === "signed-in" && identity) {
     return (
       // One line, the picture and the name, opening a menu: the email it is signed in as, Settings, and Log out. Relay's state
@@ -75,7 +85,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
                   {sessionWarning && (
                     <AlertTriangle aria-hidden data-testid="sidebar-account-warning" className="size-3.5 shrink-0 text-warning" />
                   )}
-                  {plan && <span aria-hidden className="max-w-16 shrink-0 truncate rounded border border-hairline px-1.5 py-0.5 text-2xs uppercase text-muted-foreground">{plan.plan}</span>}
+                  {plan && <span aria-hidden className="max-w-16 shrink-0 truncate rounded border border-hairline px-1.5 py-0.5 text-xs text-muted-foreground">{plan.plan}</span>}
                 </Button>
               )}
             </DropdownMenuTrigger>
@@ -83,7 +93,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
           <DropdownMenuContent side="top" align="start" className="w-60">
             <div className="truncate px-2 py-1.5 text-xs text-muted-foreground" title={identity.email}>{identity.email}</div>
             {sessionWarning && (
-              <div className="mx-1 mb-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1.5 text-2xs leading-snug text-warning" role="alert">
+              <div className="mx-1 mb-1 rounded-md border border-warning/40 px-2 py-1.5 text-xs leading-snug text-warning" role="alert">
                 {account.status.lastError}
               </div>
             )}
@@ -93,6 +103,23 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
                 <Gem className={plan.plan === "free" ? "text-warning" : undefined} />
                 <span>{plan.plan === "free" ? "Upgrade to Pro" : "View plans"}</span>
               </DropdownMenuItem>
+            )}
+            {organizations.length > 1 && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger><ArrowLeftRight /> Switch organization</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-56">
+                  <DropdownMenuItem role="menuitemradio" aria-checked={shownOrganization === null} onSelect={() => { setPrefs({ organizationDisplay: "all" }); }}>
+                    {shownOrganization === null ? <Check /> : <span aria-hidden className="size-4 shrink-0" />}
+                    <span className="truncate">All organizations</span>
+                  </DropdownMenuItem>
+                  {organizations.map(({ id, org }) => (
+                    <DropdownMenuItem key={id} role="menuitemradio" aria-checked={id === shownOrganization} onSelect={() => { switchOrganization(id); }}>
+                      {id === shownOrganization ? <Check /> : <span aria-hidden className="size-4 shrink-0" />}
+                      <span className="truncate">{org ? organizationName(org) : `Only ${thisComputer}`}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
             )}
             <DropdownMenuItem onSelect={onOpenAccount}><Settings /> Settings</DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -111,9 +138,9 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
           }}
           onCancel={() => setConfirmSignOut(false)}
         >
-          You will be signed out of {identity.email}. Cloud workspaces and synced settings will pause until you sign back in.
+          You will be signed out of {identity.email}. Cloud VMs and synced settings will pause until you sign back in.
         </ConfirmDialog>
-        {compact ? null : privacy.enabled ? <span className="absolute right-2 bottom-1.5 left-10 truncate text-2xs text-faint">{PRIVACY_MESSAGE}</span> : relayDropped && <RelayStatus />}
+        {compact ? null : privacy.enabled ? <span className="absolute right-2 bottom-1.5 left-10 truncate text-xs text-faint">{PRIVACY_MESSAGE}</span> : relayDropped && <RelayStatus />}
       </div>
     );
   }
@@ -155,7 +182,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
       >
         {retrying ? <ProcessingMark size="icon" tone="current" decorative className="shrink-0" /> : <AlertTriangle className="size-4 shrink-0" />}
         <span className="min-w-0 flex-1 truncate text-left">Session locked</span>
-        <span className="shrink-0 text-2xs font-medium">{retrying ? "Retrying…" : "Retry"}</span>
+        <span className="shrink-0 text-xs font-medium">{retrying ? "Retrying…" : "Retry"}</span>
       </Button>
     );
   }

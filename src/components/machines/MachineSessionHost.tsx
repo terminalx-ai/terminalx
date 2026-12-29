@@ -1,5 +1,7 @@
 import { useMemo } from "react";
 import { WorkspacePlaceProvider, type MachinePlace } from "@/components/cloud/workspacePlace";
+import { SurfaceState } from "@/components/ui/SurfaceState";
+import { selectSession } from "@/lib/sessions";
 import { SessionView } from "@/components/session/SessionView";
 import { machineConnection, useMachineConnections } from "@/lib/machineConnections";
 import { useMachineSession } from "@/lib/machineSession";
@@ -23,7 +25,9 @@ export function MachineSessionHost({ sessionKey, sidebarOpen, onToggleSidebar }:
   const label = machineViewLabel(state);
   const place = useMemo<MachinePlace>(() => ({ name, status, label }), [name, status, label]);
   if (!machine) {
-    return <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">This machine session link is not valid.</div>;
+    return <div className="grid flex-1 place-items-center">
+      <SurfaceState status="empty" title="This machine session link is not valid." description="It may have been cut short when it was copied." action={{ label: "Back", onAction: () => selectSession(null) }} />
+    </div>;
   }
   return <WorkspacePlaceProvider value={place}>
     <SessionView session={machine.session} cloud={machine} sidebarOpen={sidebarOpen} onToggleSidebar={onToggleSidebar} />

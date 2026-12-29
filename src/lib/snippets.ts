@@ -6,7 +6,7 @@ import { getPrefs, setPrefs, subscribePrefs, type PromptSnippet } from "@/lib/pr
  * Local prompt snippets (PRO-238).
  *
  * Persisted under `$TERMINALX_HOME/snippets` via Rust commands and mirrored
- * with `prefs.promptSnippets` so existing `/` completion, Settings › General
+ * with `prefs.promptSnippets` so existing `/` completion, Settings → General
  * › Prompt snippets, and non-Tauri tests stay completely synchronized.
  */
 

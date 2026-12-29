@@ -88,10 +88,10 @@ describe("organization API key disconnect preview", () => {
       workspaces: [{ id: "ws-a", name: "API verification" }, { id: "ws-b", name: "Deployment tests" }],
       count: 2, hasMore: false, hasHidden: true,
     }));
-    expect(dialog.getByText("2 running workspaces use this key.")).toBeTruthy();
+    expect(dialog.getByText("2 running VMs use this key.")).toBeTruthy();
     expect(dialog.getByText("API verification")).toBeTruthy();
     expect(dialog.getByText("Deployment tests")).toBeTruthy();
-    expect(dialog.getByText(/Other running workspaces/)).toBeTruthy();
+    expect(dialog.getByText(/Other running VMs/)).toBeTruthy();
     expect(dialog.getByText(/Any keys saved on this device stay in place/)).toBeTruthy();
     expect(dialog.queryByText(/Keychain/)).toBeNull();
     expect(dialog.getByText("01234567…")).toBeTruthy();
@@ -106,8 +106,8 @@ describe("organization API key disconnect preview", () => {
     vi.mocked(api.cloudAgentLoginAffectedWorkspaces).mockResolvedValueOnce({ workspaces: [], count: 0, hasMore: false, hasHidden });
     const dialog = within(await open());
     await waitFor(() => expect(dialog.getByRole("button", { name: "Disconnect key" }).hasAttribute("disabled")).toBe(false));
-    expect(dialog.queryByText(/0 running workspaces/)).toBeNull();
-    expect(!!dialog.queryByText(/Other running workspaces/)).toBe(hasHidden);
+    expect(dialog.queryByText(/0 running VMs/)).toBeNull();
+    expect(!!dialog.queryByText(/Other running VMs/)).toBe(hasHidden);
   });
 
   it("allows disconnect after a preview failure and reloads the row", async () => {
@@ -159,10 +159,10 @@ describe("agent logins in Settings (PRO-79)", () => {
     expect(panel.textContent).toContain("lend its short-lived access token to Acme Robotics");
     expect(panel.textContent).toContain("The refresh token stays on this computer");
     expect(panel.textContent).toContain("a confirmation from the app names the organization, the account and the expiry");
-    expect(panel.textContent).toContain("every member's cloud workspaces of Acme Robotics");
-    expect(panel.textContent).toContain("anyone who can drive a workspace can read it");
+    expect(panel.textContent).toContain("every member's cloud VMs of Acme Robotics");
+    expect(panel.textContent).toContain("anyone who can drive a VM can read it");
     // What Disconnect does is what the service does (#450): it reaches running workspaces too.
-    expect(panel.textContent).toContain("That reaches every workspace of Acme Robotics, running ones included");
+    expect(panel.textContent).toContain("That reaches every VM of Acme Robotics, running ones included");
     expect(panel.textContent).not.toContain("refuses while a workspace of the organization still uses the login");
     expect(panel.textContent).not.toMatch(/stop receiving it at once|does not change the login/);
     const go = within(panel).getByRole("button", { name: "Read this computer's sign-in and confirm" });
@@ -238,8 +238,8 @@ describe("agent logins in Settings (PRO-79)", () => {
     const confirm = within(row("claude")).getByTestId("agent-login-disconnect");
     // #450: a running workspace does not stop a disconnect, and the text no longer says it does.
     expect(confirm.textContent).toContain("Disconnect Claude Code from Acme Robotics?");
-    expect(confirm.textContent).toContain("This reaches every workspace of Acme Robotics, running ones included");
-    expect(confirm.textContent).toContain("The service refuses only while a workspace that was created with this very login chosen for it still exists");
+    expect(confirm.textContent).toContain("This reaches every VM of Acme Robotics, running ones included");
+    expect(confirm.textContent).toContain("The service refuses only while a VM that was created with this very login chosen for it still exists");
     expect(confirm.textContent).not.toContain("refuses while a workspace of the organization still uses the login");
     fireEvent.click(within(confirm).getByRole("button", { name: "Disconnect Claude Code" }));
     await waitFor(() => expect(within(row("claude")).getByTestId("agent-login-status").textContent).toBe("Not connected"));
@@ -253,7 +253,7 @@ describe("agent logins in Settings (PRO-79)", () => {
     await show();
     fireEvent.click(within(row("claude")).getByRole("button", { name: "Disconnect" }));
     fireEvent.click(within(row("claude")).getByRole("button", { name: "Disconnect Claude Code" }));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/a workspace that was created with this very login chosen for it still exists\. Delete or archive that workspace first\. Nothing was changed\./);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/a VM that was created with this very login chosen for it still exists\. Delete or archive that VM first\. Nothing was changed\./);
     expect(within(row("claude")).getByTestId("agent-login-status").textContent).toMatch(/^Connected/);
   });
 
@@ -292,8 +292,8 @@ describe("agent logins in Settings (PRO-79)", () => {
     await screen.findByTestId("agent-logins-member");
     await waitFor(() => expect(screen.getAllByTestId("agent-login-member-status")).toHaveLength(4));
     const status = (agent: string) => screen.getAllByTestId("agent-login-member-status").find((item) => item.dataset.agent === agent)!.textContent;
-    expect(status("claude")).toBe("Claude Code: a login your workspaces can use is connected.");
-    expect(status("codex")).toBe("Codex: no login your workspaces can use. Either none is connected, or the one stored is limited to workspaces only owners and admins can drive.");
+    expect(status("claude")).toBe("Claude Code: a login your VMs can use is connected.");
+    expect(status("codex")).toBe("Codex: no login your VMs can use. Either none is connected, or the one stored is limited to VMs only owners and admins can drive.");
     // A server that does not answer per agent says nothing, and neither does the row.
     expect(status("cursor")).toBe("Cursor: the service did not say.");
     expect(api.cloudWorkspacePreflight).toHaveBeenCalledWith([], "org-1", "cursor-agent");
@@ -355,7 +355,7 @@ describe("agent logins in Settings (PRO-79)", () => {
     const panel = within(row("claude")).getByTestId("agent-login-consent");
     const choice = within(panel).getByTestId("agent-login-replace");
     expect(choice.textContent).toContain("Replace the API key now stored for Claude Code.");
-    expect(choice.textContent).toContain("When the lent sign-in expires, Claude Code agents in every workspace of Acme Robotics stop until a login is connected again.");
+    expect(choice.textContent).toContain("When the lent sign-in expires, Claude Code agents in every VM of Acme Robotics stop until a login is connected again.");
     const go = within(panel).getByRole("button", { name: "Read this computer's sign-in and confirm" });
     // Both consents without the replace choice: still not enough.
     const boxes = within(panel).getAllByRole("checkbox");
@@ -370,7 +370,7 @@ describe("agent logins in Settings (PRO-79)", () => {
 
   // Review of #293: the row said Connected after the lent sign-in had expired.
   it("says who a restricted login reaches by who can drive, as the service decides it", () => {
-    expect(agentLoginStatus(login({ sharedUse: "managers" })).text).toContain(" · only workspaces that nobody but owners and admins can drive · ");
+    expect(agentLoginStatus(login({ sharedUse: "managers" })).text).toContain(" · only VMs that nobody but owners and admins can drive · ");
     expect(agentLoginStatus(login({ sharedUse: "managers" })).text).not.toContain("created by");
   });
 
@@ -380,13 +380,13 @@ describe("agent logins in Settings (PRO-79)", () => {
     const text = (reach: ReturnType<typeof agentLoginReach>) => `${reach.lead}${reach.who}${reach.tail}`;
 
     it("is the service's default for a first login, the stored scope for the same kind, and no wider for another kind", () => {
-      expect(text(agentLoginReach(undefined, "oauth-credentials-json", "Acme"))).toBe("By default, agents in every member's cloud workspaces of Acme may run on this login.");
+      expect(text(agentLoginReach(undefined, "oauth-credentials-json", "Acme"))).toBe("By default, agents in every member's cloud VMs of Acme may run on this login.");
       expect(agentLoginReach(login({ state: "disconnected", sharedUse: "managers" }), "oauth-credentials-json", "Acme").rule).toBe("default");
 
       const narrowed = agentLoginReach(login({ sharedUse: "managers" }), "oauth-credentials-json", "Acme");
-      expect(text(narrowed)).toBe("This keeps who can use the login now: only workspaces that nobody but owners and admins can drive in Acme.");
+      expect(text(narrowed)).toBe("This keeps who can use the login now: only VMs that nobody but owners and admins can drive in Acme.");
       expect(text(narrowed)).not.toMatch(/every member|by default/i);
-      expect(text(agentLoginReach(login({ sharedUse: "organization" }), "oauth-credentials-json", "Acme"))).toBe("This keeps who can use the login now: agents in every member's cloud workspaces of Acme.");
+      expect(text(agentLoginReach(login({ sharedUse: "organization" }), "oauth-credentials-json", "Acme"))).toBe("This keeps who can use the login now: agents in every member's cloud VMs of Acme.");
       // A revoked login is still the stored one; an older server names no scope; an unknown scope is not described.
       expect(agentLoginReach(login({ state: "revoked", sharedUse: "managers" }), "oauth-credentials-json", "Acme").rule).toBe("kept");
       expect(text(agentLoginReach(login({ sharedUse: undefined }), "oauth-credentials-json", "Acme"))).toContain("every member's");
@@ -396,11 +396,11 @@ describe("agent logins in Settings (PRO-79)", () => {
       for (const [was, becomes] of [["oauth-credentials-json", "api-key"], ["api-key", "oauth-credentials-json"]] as const) {
         const narrowedOther = agentLoginReach(login({ authKind: was, sharedUse: "managers" }), becomes, "Acme");
         expect(narrowedOther.rule).toBe("no-wider");
-        expect(text(narrowedOther)).toBe("This keeps who can use the login now, or fewer: at most workspaces that nobody but owners and admins can drive in Acme.");
+        expect(text(narrowedOther)).toBe("This keeps who can use the login now, or fewer: at most VMs that nobody but owners and admins can drive in Acme.");
         expect(text(narrowedOther)).not.toMatch(/every member|by default/i);
         expect(narrowedOther.note).toBe(" The row above says who the login reaches once it is stored.");
         const wideOther = agentLoginReach(login({ authKind: was, sharedUse: "organization" }), becomes, "Acme");
-        expect(text(wideOther)).toBe("This keeps who can use the login now, or fewer: at most agents in every member's cloud workspaces of Acme.");
+        expect(text(wideOther)).toBe("This keeps who can use the login now, or fewer: at most agents in every member's cloud VMs of Acme.");
         expect(text(wideOther)).not.toMatch(/by default/i);
       }
       expect(text(agentLoginReach(login({ authKind: "api-key", sharedUse: "teams" }), "oauth-credentials-json", "Acme"))).toBe("This keeps who can use the login now, or fewer, as the account service has it for Acme.");
@@ -418,7 +418,7 @@ describe("agent logins in Settings (PRO-79)", () => {
       await show();
       fireEvent.click(within(row("claude")).getByRole("button", { name: "Replace by logging in with Claude" }));
       const panel = within(row("claude")).getByTestId("agent-login-consent");
-      expect(within(panel).getByTestId("agent-login-reach").textContent).toBe("This keeps who can use the login now: only workspaces that nobody but owners and admins can drive in Acme Robotics.");
+      expect(within(panel).getByTestId("agent-login-reach").textContent).toBe("This keeps who can use the login now: only VMs that nobody but owners and admins can drive in Acme Robotics.");
       expect(panel.textContent).not.toContain("every member");
       consent(panel);
       fireEvent.click(within(panel).getByRole("button", { name: "Open Claude to sign in" }));
@@ -426,8 +426,8 @@ describe("agent logins in Settings (PRO-79)", () => {
       // The consent carries no scope, so the app has none to send; the notice and the row say what the service kept.
       const agreed = { contextRevision: "org-revision", organizationSharing: true, machineInstallation: true, replaceExisting: true, organizationId: "org-1" };
       await waitFor(() => expect(api.cloudAgentClaudeLoginComplete).toHaveBeenCalledWith("attempt_1", agreed));
-      await waitFor(() => expect(screen.getByTestId("agent-logins-notice").textContent).toBe("Claude Code is connected for this organization's cloud workspaces: only workspaces that nobody but owners and admins can drive. The account service keeps this login and renews it."));
-      expect(within(row("claude")).getByTestId("agent-login-status").textContent).toContain("grace@example.com · only workspaces that nobody but owners and admins can drive");
+      await waitFor(() => expect(screen.getByTestId("agent-logins-notice").textContent).toBe("Claude Code is connected for this organization's cloud VMs: only VMs that nobody but owners and admins can drive. The account service keeps this login and renews it."));
+      expect(within(row("claude")).getByTestId("agent-login-status").textContent).toContain("grace@example.com · only VMs that nobody but owners and admins can drive");
       expect(refreshCloudCatalog).toHaveBeenCalledWith("org-1");
     });
 
@@ -435,7 +435,7 @@ describe("agent logins in Settings (PRO-79)", () => {
       await show();
       fireEvent.click(within(row("cursor")).getByRole("button", { name: "Connect with an API key" }));
       expect(within(row("cursor")).getByTestId("agent-login-reach").textContent).toBe(
-        "By default, agents in every member's cloud workspaces of Acme Robotics may run on this login. The account service decides this, and the row above says who the login reaches once it is stored.",
+        "By default, agents in every member's cloud VMs of Acme Robotics may run on this login. The account service decides this, and the row above says who the login reaches once it is stored.",
       );
       cleanup();
       stored = [login({ sharedUse: "managers" })];
@@ -443,14 +443,14 @@ describe("agent logins in Settings (PRO-79)", () => {
       await show();
       fireEvent.click(within(row("claude")).getByRole("button", { name: "Replace with an API key" }));
       expect(within(row("claude")).getByTestId("agent-login-reach").textContent).toBe(
-        "This keeps who can use the login now, or fewer: at most workspaces that nobody but owners and admins can drive in Acme Robotics. The row above says who the login reaches once it is stored.",
+        "This keeps who can use the login now, or fewer: at most VMs that nobody but owners and admins can drive in Acme Robotics. The row above says who the login reaches once it is stored.",
       );
       // Whatever the service answers is what the notice says.
       consent(within(row("claude")).getByTestId("agent-login-consent"));
       fireEvent.click(within(row("claude")).getByRole("button", { name: "Enter the key" }));
-      await waitFor(() => expect(screen.getByTestId("agent-logins-notice").textContent).toBe("Claude Code is connected for this organization's cloud workspaces: only workspaces that nobody but owners and admins can drive."));
-      expect(connectedNotice("Codex", login({}))).toBe("Codex is connected for this organization's cloud workspaces.");
-      expect(connectedNotice("Codex", undefined)).toBe("Codex is connected for this organization's cloud workspaces.");
+      await waitFor(() => expect(screen.getByTestId("agent-logins-notice").textContent).toBe("Claude Code is connected for this organization's cloud VMs: only VMs that nobody but owners and admins can drive."));
+      expect(connectedNotice("Codex", login({}))).toBe("Codex is connected for this organization's cloud VMs.");
+      expect(connectedNotice("Codex", undefined)).toBe("Codex is connected for this organization's cloud VMs.");
     });
   });
 
@@ -505,7 +505,7 @@ describe("agent logins in Settings (PRO-79)", () => {
       const panel = within(row("claude")).getByTestId("agent-login-consent");
       expect(panel.textContent).toContain("You sign in to Claude in your browser and approve access for Acme Robotics");
       expect(panel.textContent).toContain("receives a login it can renew");
-      expect(panel.textContent).toContain("every member's cloud workspaces of Acme Robotics");
+      expect(panel.textContent).toContain("every member's cloud VMs of Acme Robotics");
       expect(panel.textContent).toContain("Disconnecting does not sign you out at the provider");
       const go = within(panel).getByRole("button", { name: "Open Claude to sign in" });
       expect(go.hasAttribute("disabled")).toBe(true);
@@ -674,7 +674,7 @@ describe("agent logins in Settings (PRO-79)", () => {
         return { status: "complete", credential: stored[0] };
       });
       await check();
-      await waitFor(() => expect(status()).toBe("Signed in as ada@example.com. Codex is connected for this organization's cloud workspaces. The account service keeps this login and renews it."));
+      await waitFor(() => expect(status()).toBe("Signed in as ada@example.com. Codex is connected for this organization's cloud VMs. The account service keeps this login and renews it."));
       await waitFor(() => expect(within(row("codex")).getByTestId("agent-login-status").textContent).toMatch(/^Connected · subscription login · ada@example\.com/));
       // The code went to the clipboard and the dialog only: never to the app's other calls.
       for (const call of [...vi.mocked(api.cloudAgentCodexLoginStatus).mock.calls, ...vi.mocked(api.cloudAgentCodexLoginOpen).mock.calls]) {
@@ -798,7 +798,7 @@ describe("agent logins in Settings (PRO-79)", () => {
       const consent_ = { contextRevision: "r", organizationSharing: true, machineInstallation: true, replaceExisting: false };
       expect(codexSignInLine({ state: "failed", consent: consent_ }).text).toBe("Codex could not finish the sign-in. Nothing was stored. Get a new code to try again.");
       expect(codexSignInLine({ state: "complete", consent: consent_, credential: login({ provider: "codex", sharedUse: "managers" }) }).text).toContain(
-        "only workspaces that nobody but owners and admins can drive",
+        "only VMs that nobody but owners and admins can drive",
       );
       expect(agentLoginMessage({ code: "cloud_agent_codex_login_unavailable" }, "codex")).toContain("it needs to reach OpenAI");
       expect(agentLoginMessage({ code: "cloud_agent_codex_cli_untrusted" }, "codex")).toContain("or the node it runs on");

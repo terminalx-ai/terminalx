@@ -2,7 +2,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // #1404: with Orchestration runs on (Settings → Experimental), only a session that leads a run, or has its Run
-// view open, has the Run | Lead chat strip and the run pill. The real session stores run against the in-memory
+// view open, has the Run | Chat strip and the run pill. The real session stores run against the in-memory
 // backend of `@/test/tabsBackend`; whether runs are on and the run the session leads are this file's.
 const mocks = vi.hoisted(() => ({ on: true, run: null as unknown }));
 vi.mock("@tauri-apps/api/core", async () => {
@@ -72,7 +72,7 @@ describe("a session's Run strip and run pill (#1404)", () => {
     await show();
     expect(screen.queryByTestId("run-strip")).toBeNull();
     expect(screen.queryByTestId("run-pill")).toBeNull();
-    expect(screen.queryByText("Lead chat")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Chat" })).toBeNull();
     expect(screen.queryByTestId("run-view")).toBeNull();
   });
 
@@ -80,7 +80,7 @@ describe("a session's Run strip and run pill (#1404)", () => {
     mocks.run = running;
     await show();
     expect(screen.getByTestId("run-strip")).toBeTruthy();
-    expect(screen.getByTestId("run-pill").textContent).toBe("1 worker running");
+    expect(screen.getByTestId("run-pill").textContent).toBe("1 agent working");
   });
 
   it("the strip comes with the Run view opened on a session with no run (Go → Run View), and goes with it", async () => {
@@ -89,7 +89,7 @@ describe("a session's Run strip and run pill (#1404)", () => {
     expect(await screen.findByTestId("run-view")).toBeTruthy();
     expect(screen.getByTestId("run-strip")).toBeTruthy();
     expect(screen.queryByTestId("run-pill")).toBeNull();
-    act(() => screen.getByRole("tab", { name: "Lead chat" }).click());
+    act(() => screen.getByRole("tab", { name: "Chat" }).click());
     expect(screen.queryByTestId("run-view")).toBeNull();
     expect(screen.queryByTestId("run-strip")).toBeNull();
   });

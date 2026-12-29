@@ -278,9 +278,8 @@ it("keeps an error until it is closed, stacked under the notices, and copies its
   expect(screen.queryByRole("status")).toBeNull();
   const alerts = screen.getAllByRole("alert");
   expect(alerts).toHaveLength(2);
-  expect(alerts[0].textContent).toContain("Something went wrong");
-  // The cause on a line of its own, in mono, apart from the sentence (17.09).
-  expect(within(alerts[0]).getByText("Couldn't move “Notarize release builds” to Release:")).toBeTruthy();
+  // What failed is the heading; the cause is on a line of its own, in mono, apart from it (17.09).
+  expect(within(alerts[0]).getByText("Couldn't move “Notarize release builds” to Release")).toBeTruthy();
   const cause = within(alerts[0]).getByText("database is locked (SQLITE_BUSY)");
   expect(cause.tagName).toBe("DIV");
   expect(cause.className).toContain("font-mono");

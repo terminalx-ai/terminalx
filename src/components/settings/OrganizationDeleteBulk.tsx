@@ -85,7 +85,7 @@ function BulkDeletion() {
 
   return <section className="my-3 rounded-lg border border-destructive/30 p-3" aria-label="Delete organizations">
     <h3 className="text-sm font-medium">Delete organizations</h3>
-    <p className="mt-1 text-xs text-muted-foreground">Select organizations you own or administer, then type each organization's name separately to permanently delete it. Personal organizations are protected. Deletion includes private and archived cloud workspaces.</p>
+    <p className="mt-1 text-xs text-muted-foreground">Select organizations you own or administer, then type each organization's name separately to permanently delete it. Personal organizations are protected. Deletion includes private and archived cloud VMs.</p>
     {!open ? <Button className="mt-2" size="sm" variant="outline" onClick={() => { setOpen(true); setResults([]); }}>Delete organizations…</Button> : <>
       {needsRefresh && <Button className="mt-2" size="sm" variant="outline" disabled={busy} onClick={() => {
         setBusy(true);

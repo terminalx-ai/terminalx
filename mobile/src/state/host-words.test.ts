@@ -19,7 +19,7 @@ describe("the words for a paired computer", () => {
 
   it("does not tell a Windows computer's owner to turn Bots on", () => {
     expect(botsOffDetail("windows")).toBe("Bots are not available on Windows yet.");
-    expect(botsOffDetail("macos")).toBe("Turn them on on your Mac in Settings → Experimental → Bots.");
-    expect(botsOffDetail(undefined)).toBe("Turn them on on your computer in Settings → Experimental → Bots.");
+    expect(botsOffDetail("macos")).toBe("Turn them on on your Mac in Settings → Bots.");
+    expect(botsOffDetail(undefined)).toBe("Turn them on on your computer in Settings → Bots.");
   });
 });

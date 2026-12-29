@@ -69,7 +69,7 @@ export function AccountDisplayName({ identity, revision, children }: {
 
   return <>
     {children(draft === null && <>
-      {saved && <span className="inline-flex h-[18px] items-center gap-1 rounded bg-add/12 px-1.5 text-2xs font-medium text-add">
+      {saved && <span className="inline-flex h-[18px] items-center gap-1 rounded bg-add/12 px-1.5 text-xs font-medium text-add">
         <Check aria-hidden className="size-3" /> Saved
       </span>}
       <Button ref={editButton} size="sm" variant="ghost" onClick={() => {

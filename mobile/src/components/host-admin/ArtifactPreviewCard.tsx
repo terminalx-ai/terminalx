@@ -16,7 +16,6 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
 import {
-  ArrowUpRight,
   Check,
   ChevronDown,
   Code2,
@@ -27,7 +26,6 @@ import {
   History,
   Image as ImageIcon,
   Maximize2,
-  MessageSquare,
   Share2,
   ShieldAlert,
   ShieldCheck,
@@ -142,7 +140,6 @@ export function ArtifactPreviewCard({
   const kindColors = hostAdminTone(palette, kindMeta.tone);
   const successColors = hostAdminTone(palette, "success");
   const accentColors = hostAdminTone(palette, "accent");
-  const senderColors = hostAdminTone(palette, sourceSender === "user" ? "info" : "neutral");
 
   const isLatest = artifact.version >= artifact.latestVersion;
   const versionLabel = isLatest ? `v${artifact.version} · Latest` : `v${artifact.version}`;
@@ -352,7 +349,7 @@ export function ArtifactPreviewCard({
             <ShieldCheck size={15} color={successColors.fg} />
             <View style={styles.flex}>
               <Text style={[styles.sandboxTitle, { color: palette.ink }]}>
-                CSP locked · No host privileges
+                Shown closed: it cannot reach your computer
               </Text>
               <Text style={[styles.sandboxDetail, { color: palette.muted }]}>
                 Sandbox: {htmlGuard.sandboxTokens.join(", ") || "none"} · Zero network egress
@@ -366,14 +363,14 @@ export function ArtifactPreviewCard({
               { backgroundColor: palette.raised, borderColor: palette.border },
             ]}
           >
-            <Text style={[styles.cspLabel, { color: palette.muted }]}>ACTIVE SANDBOX CSP</Text>
+            <Text style={[styles.cspLabel, { color: palette.muted }]}>Active sandbox CSP</Text>
             <Text selectable style={[styles.cspValue, { color: palette.ink }]}>
               {htmlGuard.csp}
             </Text>
           </View>
 
           <View style={styles.inlineActionRow}>
-            <Pressable
+            <Pressable hitSlop={4}
               testID="artifact-html-toggle-source"
               accessibilityRole="button"
               accessibilityLabel={showHtmlSource ? "Hide sandboxed source" : "Inspect sandboxed source"}
@@ -446,11 +443,11 @@ export function ArtifactPreviewCard({
           <View style={styles.bodyStack} testID="artifact-video-unavailable">
             <Notice
               tone="warning"
-              title="Video unavailable inline"
+              title="This video cannot play here"
               text={
                 artifact.truncated
-                  ? `This video (${formatBytes(artifact.sizeBytes)}) could not be streamed inline. Open it on desktop.`
-                  : "Video payload is not available for playback."
+                  ? `This video (${formatBytes(artifact.sizeBytes)}) is too large for the phone. Open it on your computer.`
+                  : "The video could not be loaded. Open it on your computer."
               }
             />
           </View>
@@ -468,13 +465,13 @@ export function ArtifactPreviewCard({
           <View
             style={[
               styles.videoFrame,
-              { backgroundColor: "#080808", borderColor: palette.border },
+              { backgroundColor: "#000000", borderColor: palette.border },
             ]}
           >
             {fullscreenOpen ? (
               <View style={styles.videoPlaceholder}>
                 <Film size={22} color="#b4b4bc" />
-                <Text style={styles.videoPlaceholderText}>Playing in fullscreen</Text>
+                <Text style={styles.videoPlaceholderText}>Playing full screen</Text>
               </View>
             ) : (
               <Suspense
@@ -572,7 +569,7 @@ export function ArtifactPreviewCard({
               </Text>
               <Text style={[styles.metaText, { color: mediaUri ? palette.success : palette.warning }]}>
                 {mediaUri
-                  ? "Ready for native share or preview"
+                  ? "Ready to share"
                   : artifact.truncated
                     ? "Exceeds mobile inline preview limit — open on desktop"
                     : "Metadata only"}
@@ -637,8 +634,8 @@ export function ArtifactPreviewCard({
               <Text style={[styles.metaText, { color: palette.muted }]}>
                 {artifact.contentType} · {formatBytes(artifact.sizeBytes)}
               </Text>
-              <Text style={[styles.metaText, { color: mediaUri ? palette.success : palette.muted }]}>
-                {mediaUri ? "Ready to share or open on device" : "Document metadata"}
+              <Text style={[styles.metaText, { color: palette.muted }]}>
+                {mediaUri ? "Ready to share" : "No preview for this kind of file"}
               </Text>
             </View>
           </View>
@@ -674,7 +671,7 @@ export function ArtifactPreviewCard({
         <View
           style={[
             styles.toolbar,
-            { backgroundColor: palette.raised, borderBottomColor: palette.border },
+            { borderBottomColor: palette.border },
           ]}
         >
           <View style={styles.toolbarLeft}>
@@ -691,7 +688,7 @@ export function ArtifactPreviewCard({
                 {displayTitle}
               </Text>
               <View style={styles.metaRow}>
-                <View style={[styles.kindPill, { backgroundColor: kindColors.bg }]}>
+                <View>
                   <Text style={[styles.kindPillText, { color: kindColors.fg }]}>{kindMeta.label}</Text>
                 </View>
                 <Text numberOfLines={1} style={[styles.metaText, { color: palette.muted }]}>
@@ -704,7 +701,7 @@ export function ArtifactPreviewCard({
 
           {/* Version Switcher Pill */}
           {!hideVersionSwitcher ? (
-            <Pressable
+            <Pressable hitSlop={5}
               testID="artifact-version-button"
               accessibilityRole="button"
               accessibilityLabel={`Switch artifact version, currently ${versionLabel}`}
@@ -713,9 +710,9 @@ export function ArtifactPreviewCard({
               style={({ pressed }) => [
                 styles.versionPill,
                 {
-                  backgroundColor: palette.card,
+                  backgroundColor: palette.raised,
                   borderColor: versionMenuOpen ? palette.accent : palette.border,
-                  opacity: pressed ? 0.75 : 1,
+                  transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
@@ -737,16 +734,7 @@ export function ArtifactPreviewCard({
           >
             <View style={styles.originMeta}>
               {senderLabel ? (
-                <View
-                  style={[
-                    styles.senderChip,
-                    { backgroundColor: senderColors.bg, borderColor: senderColors.border },
-                  ]}
-                >
-                  <Text style={[styles.senderChipText, { color: senderColors.fg }]}>
-                    {senderLabel}
-                  </Text>
-                </View>
+                <Text style={[styles.senderText, { color: palette.ink }]}>{senderLabel}</Text>
               ) : null}
               {sourceSnippet?.trim() ? (
                 <Text numberOfLines={1} style={[styles.originSnippet, { color: palette.muted }]}>
@@ -760,21 +748,11 @@ export function ArtifactPreviewCard({
                 testID="artifact-go-to-message"
                 accessibilityRole="button"
                 accessibilityLabel="Go to message"
+                hitSlop={8}
                 onPress={onGoToMessage}
-                style={({ pressed }) => [
-                  styles.goToMessageBtn,
-                  {
-                    backgroundColor: accentColors.bg,
-                    borderColor: accentColors.border,
-                    opacity: pressed ? 0.72 : 1,
-                  },
-                ]}
+                style={({ pressed }) => [styles.goToMessageBtn, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}
               >
-                <MessageSquare size={13} color={accentColors.fg} />
-                <Text style={[styles.goToMessageText, { color: accentColors.fg }]}>
-                  Go to message
-                </Text>
-                <ArrowUpRight size={13} color={accentColors.fg} />
+                <Text style={[styles.goToMessageText, { color: palette.link }]}>Go to message</Text>
               </Pressable>
             ) : null}
           </View>
@@ -846,7 +824,7 @@ export function ArtifactPreviewCard({
         <View style={[styles.footer, { borderTopColor: palette.border }]}>
           <View style={styles.footerButtons}>
             {artifact.kind !== "pdf" ? (
-              <Pressable
+              <Pressable hitSlop={4}
                 testID="artifact-fullscreen-button"
                 accessibilityRole="button"
                 accessibilityLabel="Open fullscreen preview"
@@ -859,7 +837,7 @@ export function ArtifactPreviewCard({
                   {
                     backgroundColor: palette.raised,
                     borderColor: palette.border,
-                    opacity: pressed ? 0.72 : 1,
+                    transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
@@ -868,7 +846,7 @@ export function ArtifactPreviewCard({
               </Pressable>
             ) : null}
 
-            <Pressable
+            <Pressable hitSlop={4}
               testID="artifact-copy-button"
               accessibilityRole="button"
               accessibilityLabel={copied ? "Copied artifact" : "Copy artifact"}
@@ -878,7 +856,7 @@ export function ArtifactPreviewCard({
                 {
                   backgroundColor: palette.card,
                   borderColor: palette.border,
-                  opacity: pressed ? 0.72 : 1,
+                  transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
@@ -892,7 +870,7 @@ export function ArtifactPreviewCard({
               </Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={4}
               testID="artifact-share-button"
               accessibilityRole="button"
               accessibilityLabel="Share artifact"
@@ -903,7 +881,7 @@ export function ArtifactPreviewCard({
                 {
                   backgroundColor: palette.card,
                   borderColor: palette.border,
-                  opacity: pressed ? 0.72 : 1,
+                  transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
@@ -920,7 +898,7 @@ export function ArtifactPreviewCard({
             <View style={[styles.templateCtaWrap, { borderColor: accentColors.border }]}>
               <Button
                 testID="preview-start-from-template-button"
-                label="Start session from Team Template"
+                label="Start session from team template"
                 disabled={!canDrive}
                 icon={(color) => <Sparkles size={16} color={color} />}
                 onPress={() => onStartFromTemplate(artifact)}
@@ -934,8 +912,8 @@ export function ArtifactPreviewCard({
       <Modal
         visible={fullscreenOpen}
         animationType="fade"
-        transparent={false}
         statusBarTranslucent
+        transparent={false}
         onRequestClose={() => setFullscreenOpen(false)}
       >
         <View
@@ -994,7 +972,7 @@ export function ArtifactPreviewCard({
             </View>
 
             {artifact.kind === "image" && mediaUri ? (
-              <Pressable
+              <Pressable hitSlop={4}
                 testID="artifact-fullscreen-zoom-toggle"
                 accessibilityRole="button"
                 accessibilityLabel={imageZoomed ? "Zoom out image" : "Zoom in image"}
@@ -1009,7 +987,7 @@ export function ArtifactPreviewCard({
               </Pressable>
             ) : null}
 
-            <Pressable
+            <Pressable hitSlop={4}
               testID="artifact-fullscreen-close"
               accessibilityRole="button"
               accessibilityLabel="Close fullscreen preview"
@@ -1053,6 +1031,7 @@ export function ArtifactPreviewCard({
               centerContent
               contentContainerStyle={[styles.fullscreenImageScroll, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}
             >
+              {/* A ScrollView scrolls one way: a picture wider than the screen needs one of its own for its sides. */}
               {imageZoomed ? (
                 <ScrollView horizontal contentContainerStyle={styles.fullscreenImageScroll}>
                   <Image
@@ -1079,7 +1058,7 @@ export function ArtifactPreviewCard({
                 <View style={styles.bodyStack}>
                   <Notice
                     tone="success"
-                    title="CSP locked · No host privileges"
+                    title="Shown closed: it cannot reach your computer"
                     text={
                       htmlGuard?.allowed
                         ? `Active CSP: ${htmlGuard.csp}`
@@ -1134,8 +1113,7 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 15, fontWeight: "600" },
   metaRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2, flexWrap: "wrap" },
-  kindPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
-  kindPillText: { fontSize: 11, fontWeight: "600" },
+  kindPillText: { fontSize: 12, fontWeight: "600" },
   metaText: { fontSize: 12, lineHeight: 17 },
   versionPill: {
     minHeight: 34,
@@ -1146,7 +1124,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 5,
   },
-  versionText: { fontSize: 12.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  versionText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
   versionDrawer: {
     paddingHorizontal: 10,
     paddingVertical: 8,
@@ -1162,7 +1140,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  versionOptionTitle: { fontSize: 13.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  versionOptionTitle: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
   teamNoteBar: {
     paddingHorizontal: 14,
     paddingVertical: 8,
@@ -1177,11 +1155,11 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
   },
   sandboxTitle: { fontSize: 13, fontWeight: "600" },
-  sandboxDetail: { fontSize: 11.5, marginTop: 1 },
+  sandboxDetail: { fontSize: 12, marginTop: 1 },
   cspBox: {
     paddingHorizontal: 11,
     paddingVertical: 9,
@@ -1189,8 +1167,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     gap: 4,
   },
-  cspLabel: { fontSize: 10.5, fontWeight: "700", letterSpacing: 0.6 },
-  cspValue: { fontFamily: MONO, fontSize: 11.5, lineHeight: 16 },
+  cspLabel: { fontSize: 12, fontWeight: "600" },
+  cspValue: { fontFamily: MONO, fontSize: 12, lineHeight: 16 },
   htmlSummaryCard: {
     padding: 12,
     borderRadius: 10,
@@ -1226,7 +1204,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  videoPlaceholderText: { color: "#b4b4bc", fontSize: 12.5, fontWeight: "500" },
+  videoPlaceholderText: { color: "#b4b4bc", fontSize: 13, fontWeight: "500" },
   originBar: {
     paddingHorizontal: 14,
     paddingVertical: 9,
@@ -1244,24 +1222,10 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 140,
   },
-  senderChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  senderChipText: { fontSize: 11, fontWeight: "600" },
-  originSnippet: { fontSize: 12, flex: 1 },
-  goToMessageBtn: {
-    minHeight: 32,
-    paddingHorizontal: 10,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-  },
-  goToMessageText: { fontSize: 12, fontWeight: "600" },
+  senderText: { fontSize: 13, fontWeight: "500" },
+  originSnippet: { fontSize: 13, flex: 1 },
+  goToMessageBtn: { minHeight: 28, justifyContent: "center" },
+  goToMessageText: { fontSize: 13, fontWeight: "500" },
   fullscreenVideoWrap: {
     flex: 1,
     width: "100%",
@@ -1276,13 +1240,13 @@ const styles = StyleSheet.create({
     bottom: 10,
     paddingHorizontal: 9,
     paddingVertical: 5,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
   },
-  imageOverlayText: { fontSize: 11.5, fontWeight: "600" },
+  imageOverlayText: { fontSize: 12, fontWeight: "600" },
   pdfCard: {
     padding: 12,
     borderRadius: 12,
@@ -1294,12 +1258,12 @@ const styles = StyleSheet.create({
   pdfIconBox: {
     width: 44,
     height: 44,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
   },
-  pdfTitle: { fontSize: 14.5, fontWeight: "600", marginBottom: 2 },
+  pdfTitle: { fontSize: 15, fontWeight: "600", marginBottom: 2 },
   footer: {
     paddingHorizontal: 14,
     paddingVertical: 12,
@@ -1329,7 +1293,7 @@ const styles = StyleSheet.create({
     gap: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  fullscreenTitle: { fontSize: 16, fontWeight: "700" },
+  fullscreenTitle: { fontSize: 16, fontWeight: "600" },
   modalIconBtn: {
     width: 36,
     height: 36,

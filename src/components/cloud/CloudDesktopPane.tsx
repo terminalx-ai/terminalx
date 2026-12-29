@@ -623,9 +623,9 @@ export function CloudDesktopPane({
       }
     }
     if (uploaded.length === 1) {
-      showUploadNotice(`Uploaded ${uploaded[0]} to workspace`);
+      showUploadNotice(`Uploaded ${uploaded[0]} to VM`);
     } else if (uploaded.length > 1) {
-      showUploadNotice(`Uploaded ${uploaded.length} files to workspace`);
+      showUploadNotice(`Uploaded ${uploaded.length} files to VM`);
     }
   };
 
@@ -660,22 +660,22 @@ export function CloudDesktopPane({
     if (!showBar || state !== "connected" || !isInteractive) setFocused(false);
   }, [showBar, state, isInteractive]);
 
-  const message = asleep ? (comingUp ? "Starting workspace…" : "Workspace stopped")
-    : failure === "image" ? "Not available in this workspace image."
+  const message = asleep ? (comingUp ? "Waking VM…" : "VM stopped")
+    : failure === "image" ? "Not available in this VM image."
     : failure === "setup" ? "Setting up the cloud desktop…"
-    : failure === "chrome" ? "Chrome could not start in this workspace image."
+    : failure === "chrome" ? "Chrome could not start in this VM image."
     : failure === "start" ? "Could not start the cloud desktop."
     : failure === "access" ? "Cloud desktop access is unavailable."
     : online && !available ? "Cloud desktop is unavailable in this runtime."
     : !online || state === "disconnected" ? "Disconnected"
     : "Connecting…";
   const guidance = asleep ? (startNote ?? null)
-    : failure === "setup" ? "This workspace is installing Chrome and the desktop. It can take a few minutes; the desktop opens when it is ready."
-    : failure === "image" ? "This workspace image does not include the Linux desktop packages. Switch to an image with desktop support or rebuild the workspace."
-    : failure === "chrome" ? "Chrome could not launch inside this workspace. Reconnect to restart the desktop session."
-    : failure === "start" ? "The desktop session failed to start. Reconnect to try again, or restart the workspace if this continues."
-    : failure === "access" ? "Ask a workspace manager for access to view or control the cloud desktop."
-    : online && !available ? "Enable Cloud Desktop for this workspace or update the workspace runtime to use the live desktop."
+    : failure === "setup" ? "This VM is installing Chrome and the desktop. It can take a few minutes; the desktop opens when it is ready."
+    : failure === "image" ? "This VM image does not include the Linux desktop packages. Switch to an image with desktop support or rebuild the VM."
+    : failure === "chrome" ? "Chrome could not launch inside this VM. Reconnect to restart the desktop session."
+    : failure === "start" ? "The desktop session failed to start. Reconnect to try again, or restart the VM if this continues."
+    : failure === "access" ? "Ask a VM manager for access to view or control the cloud desktop."
+    : online && !available ? "Enable Cloud desktop for this VM or update the VM runtime to use the live desktop."
     : canAutoReconnect ? (lastError ? `${lastError} · Reconnecting automatically (attempt ${autoRetryIndex + 1} of ${AUTO_RECONNECT_DELAYS_MS.length})…` : `Reconnecting automatically (attempt ${autoRetryIndex + 1} of ${AUTO_RECONNECT_DELAYS_MS.length})…`)
     : lastError ? lastError
     : null;
@@ -761,7 +761,7 @@ export function CloudDesktopPane({
           className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-accent bg-background/85 p-4 text-center text-xs text-foreground backdrop-blur-xs"
         >
           <CloudUpload className="size-5 text-accent" aria-hidden />
-          <p className="font-medium">Drop files to upload to workspace</p>
+          <p className="font-medium">Drop files to upload to VM</p>
           <p className="text-muted-foreground">Up to {MAX_DROP_FILES} files, {formatBytes(MAX_DROP_FILE_BYTES)} each</p>
         </div>
       )}
@@ -845,7 +845,7 @@ export function CloudDesktopPane({
           {asleep && onStartWorkspace && (
             <Button size="sm" variant="default" disabled={startingWorkspace} onClick={onStartWorkspace}>
               {startingWorkspace && <LoadingIcon className="size-3.5" aria-hidden />}
-              <span>{comingUp ? (startingWorkspace ? "Trying again…" : "Try again") : startingWorkspace ? "Starting workspace…" : "Start workspace"}</span>
+              <span>{comingUp ? (startingWorkspace ? "Trying again…" : "Try again") : startingWorkspace ? "Waking VM…" : "Wake VM"}</span>
             </Button>
           )}
           {showCenteredReconnect &&
@@ -953,7 +953,7 @@ export function CloudDesktopPane({
                       // The agent runs in the workspace, where a path on this computer means nothing.
                       attachOnly: true,
                       pageUrl: workspaceName ? `cloud-desktop://${workspaceName}` : "cloud-desktop://session",
-                      pageTitle: workspaceName ? `Cloud Desktop (${workspaceName})` : "Cloud Desktop",
+                      pageTitle: workspaceName ? `Cloud desktop (${workspaceName})` : "Cloud desktop",
                       imageSrc: dataUrl,
                       fallbackSize: desktopSize ?? undefined,
                     });

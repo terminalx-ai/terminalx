@@ -101,7 +101,7 @@ function Section({ label, count, accent = false, action, testId, children }: { l
   return (
     <section aria-label={label} data-testid={testId} className="flex min-w-0 flex-col gap-2">
       <div className="flex h-6 items-center justify-between gap-2">
-        <h2 className={cn("text-2xs font-medium uppercase tracking-[.08em]", accent ? "text-warning" : "text-faint")}>
+        <h2 className={cn("text-xs font-medium", accent ? "text-warning" : "text-faint")}>
           {label} <span className="ml-1">{count}</span>
         </h2>
         {action}

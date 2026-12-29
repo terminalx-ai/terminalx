@@ -230,11 +230,11 @@ describe("NewSessionView voice dictation and Bypass mode controls", () => {
 
     // Selecting Bypass opens the confirmation dialog when bypassConfirmed is false.
     mouseClick(modeBtn);
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Bypass/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Full access/ }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain("Let Claude Code run without asking?");
     fireEvent.click(within(dialog).getByRole("checkbox", { name: /Don.t ask again/i }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "Bypass permissions" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Full access" }));
 
     await waitFor(() => expect(modeBtn.getAttribute("data-bypass-active")).toBe("true"));
     expect(getPrefs().lastMode).toBe("bypassPermissions");
@@ -248,7 +248,7 @@ describe("NewSessionView voice dictation and Bypass mode controls", () => {
 
     // Select Bypass again -> immediate activation with no confirmation dialog.
     mouseClick(modeBtn);
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Bypass/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /^Full access/ }));
     await waitFor(() => expect(modeBtn.getAttribute("data-bypass-active")).toBe("true"));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(getPrefs().lastMode).toBe("bypassPermissions");

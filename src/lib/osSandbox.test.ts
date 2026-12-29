@@ -242,10 +242,10 @@ describe("sandbox presentation & helper predicates", () => {
 
   it("formats compact pill labels and backend headlines cleanly", () => {
     expect(compactSandboxLabel(builtinProfileById(PRESET_WORKSPACE_STRICT)!)).toBe(
-      "Workspace Strict",
+      "Workspace strict",
     );
     expect(compactSandboxLabel(builtinProfileById(PRESET_WORKSPACE_NETWORK)!)).toBe(
-      "Workspace + Network",
+      "Workspace + network",
     );
     expect(basePresetIdForProfile("workspace-network-custom")).toBe(
       PRESET_WORKSPACE_NETWORK,
@@ -427,7 +427,7 @@ describe("scope-isolated copy-on-write profiles and ref-counted resets", () => {
     const shared: SecurityProfile = {
       ...builtinProfileById(PRESET_WORKSPACE_NETWORK)!,
       id: "workspace-network-custom",
-      name: "Workspace + Network (Custom)",
+      name: "Workspace + network (custom)",
       builtin: false,
       writablePaths: ["~/.cache/shared"],
     };

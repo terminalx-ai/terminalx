@@ -26,6 +26,7 @@ import { api, fs } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { registerLiveEditor } from "@/lib/editorViews";
+import { localProjectImages } from "@/lib/projectImages";
 import { languageFor, loadLanguageFor, raccoonTheme } from "@/lib/codemirror";
 import { codeMirrorThemeExtension } from "@/lib/codeThemesEditor";
 import { useTheme } from "@/lib/theme";
@@ -192,6 +193,9 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const linkContext = useMemo(() => editorLinkContext(entry), [entry]);
+  // Only for a file of a checkout on this computer: an attachment or a file from outside has no project around it.
+  const inCheckout = !entry.source && !attachment && !entry.readOnly;
+  const projectImages = useMemo(() => (inCheckout ? localProjectImages(entry.root, entry.rel) : undefined), [inCheckout, entry.root, entry.rel]);
   // A local checkout's file says how it differs from HEAD; a cloud file, sent attachment, and outside read-only file have no badge.
   const change = useFileChange(!entry.source && !attachment && !entry.readOnly ? entry.root : undefined, entry.rel, visible, revision);
   const describeError = useCallback((e: unknown) => (cloud ? fileErrorText(e) : String(e)), [cloud]);
@@ -622,7 +626,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   }, [visible, status, source, entry.rel, checkForChange]);
 
   return (
-    <div ref={paneRef} className="flex h-full min-h-0 flex-col bg-card">
+    <div ref={paneRef} className="flex h-full min-h-0 flex-col bg-background">
       {attachment ? (
         <AttachmentToolbar
           path={attachment.path}
@@ -702,9 +706,9 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           Cannot preview {entry.name}. {cloud ? "It is binary or not UTF-8 text." : attachment ? `It is not text. Use Download to save a copy, or ${revealInFileManager} from the More menu.` : `This binary format is unsupported. Use ${revealInFileManager} to open it externally.`}
         </div>
       )}
-      {status === "loading" && <div className="p-4 text-sm text-muted-foreground">Loading…</div>}
+      {status === "loading" && <div className="tx-late p-4 text-sm text-muted-foreground">Loading…</div>}
       {status === "offline" && (
-        <div className="p-4 text-sm text-muted-foreground">Open the cloud workspace to read {entry.name}. Unsaved changes are kept until then.</div>
+        <div className="p-4 text-sm text-muted-foreground">Open the cloud VM to read {entry.name}. Unsaved changes are kept until then.</div>
       )}
       {preview && status === "ready" && (
         excalidraw ? (
@@ -724,6 +728,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
                 linkContext={cloud ? undefined : linkContext}
                 webLinksOnly
                 remoteImages={false}
+                projectImages={projectImages}
               />
             </div>
           </div>

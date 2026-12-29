@@ -529,7 +529,7 @@ describe("default model slot and saved non-probed agents", () => {
     expect(result.current.modelId).toBe("gpt-5.6-sol");
     expect(result.current.effort).toBe("high");
 
-    // Settings › Default models Slot 1 takes precedence over Quick Slot 1.
+    // Settings → Default models Slot 1 takes precedence over Quick Slot 1.
     act(() => setFavouriteSlot(0, { agent: "claude", model: "sonnet", effort: "low", fast: false }));
     expect(result.current.harness?.id).toBe("claude");
     expect(result.current.modelId).toBe("sonnet");

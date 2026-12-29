@@ -117,7 +117,7 @@ describe("the Computer tab", () => {
     });
     render(<ComputerPanel active context={{ sessionId: "session", tabId: "tab", conversation: null }} />);
     await screen.findByTestId("vnc-view");
-    expect(screen.getByRole("status").textContent).toContain("could not be read (Local macOS VMs require an Apple Silicon Mac), so its agent gets the Local VM");
+    expect(screen.getByRole("status").textContent).toContain("could not be read (Local macOS VMs require an Apple Silicon Mac), so its agent gets the local VM");
     expect(localVm.status).toHaveBeenCalled();
   });
 
@@ -163,7 +163,7 @@ describe("the Computer tab", () => {
     expect(screen.getByText("Docker isn't running")).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start Colima" })));
     expect(localVm.startRuntime).toHaveBeenCalledOnce();
-    expect(screen.getByRole("button", { name: "Start Local VM" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start local VM" })).toBeTruthy();
   });
 
   it("starts the VM, shows its desktop to watch, and hands over control on request", async () => {
@@ -171,7 +171,7 @@ describe("the Computer tab", () => {
     let finish: (status: LocalVmStatus) => void = () => {};
     localVm.start.mockReturnValue(new Promise((done) => (finish = done)));
     await show();
-    fireEvent.click(screen.getByRole("button", { name: "Start Local VM" }));
+    fireEvent.click(screen.getByRole("button", { name: "Start local VM" }));
     expect(screen.getByRole("status").textContent).toContain("downloads the desktop");
     await act(async () => finish(running));
 
@@ -187,9 +187,9 @@ describe("the Computer tab", () => {
     localVm.status.mockResolvedValue(vm("stopped"));
     localVm.start.mockRejectedValue(new Error("download the desktop image: no space left on device"));
     await show();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start Local VM" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start local VM" })));
     expect(screen.getByRole("alert").textContent).toContain("no space left on device");
-    expect(screen.getByRole("button", { name: "Start Local VM" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start local VM" })).toBeTruthy();
   });
 
   it("shows a clean empty state for Cloud VM when signed out or no VMs exist (no coming soon)", async () => {
@@ -197,11 +197,11 @@ describe("the Computer tab", () => {
     await show();
     fireEvent.click(screen.getByRole("radio", { name: "Cloud VM" }));
     expect(screen.queryByText(/coming soon/i)).toBeNull();
-    expect(screen.getByText("Sign in to use Cloud VMs")).toBeTruthy();
+    expect(screen.getByText("Sign in to use cloud VMs")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Set up Cloud VMs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Set up cloud VMs" }));
     expect(cloudMocks.openCloudSetup).toHaveBeenCalledWith({ kind: "create" });
-    fireEvent.click(screen.getByRole("button", { name: "Open Cloud VMs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open cloud VMs" }));
     expect(cloudMocks.openCloudVms).toHaveBeenCalledTimes(1);
   });
 
@@ -267,7 +267,7 @@ describe("the Computer tab", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "Cloud VM" }));
     fireEvent.click(await screen.findByRole("option", { name: /staging-vm · Stopped/ }));
     expect(screen.getByText("staging-vm is stopped")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Resume VM" }));
+    fireEvent.click(screen.getByRole("button", { name: "Wake VM" }));
     await waitFor(() => expect(cloudMocks.resumeCloudWorkspace).toHaveBeenCalledWith(suspendedItem));
 
     unmount();
@@ -307,7 +307,7 @@ describe("the Computer tab", () => {
     await show();
     expect(screen.getByText(/daemon unreachable/)).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
-    expect(screen.getByRole("button", { name: "Start Local VM" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Start local VM" })).toBeTruthy();
   });
 
   it("requires confirmation before resetting the Local VM (U-37)", async () => {
@@ -317,7 +317,7 @@ describe("the Computer tab", () => {
     fireEvent.keyDown(await screen.findByRole("button", { name: "Local VM actions" }), { key: "Enter" });
     fireEvent.click(await screen.findByRole("menuitem", { name: "Reset (start fresh)" }));
     expect(localVm.reset).not.toHaveBeenCalled();
-    fireEvent.click(await screen.findByRole("button", { name: "Reset Local VM" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Reset local VM" }));
     await waitFor(() => expect(localVm.reset).toHaveBeenCalledOnce());
   });
 

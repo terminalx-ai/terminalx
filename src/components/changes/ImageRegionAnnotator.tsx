@@ -216,7 +216,7 @@ export function ImageRegionAnnotator({
     <div
       data-testid="image-region-annotator"
       className={cn(
-        "@container overflow-hidden rounded-lg border border-hairline bg-card shadow-surface",
+        "@container overflow-hidden rounded-lg border border-hairline bg-card",
         className,
       )}
     >
@@ -229,15 +229,15 @@ export function ImageRegionAnnotator({
           {imageLabel || imageId}
         </span>
         {naturalSize && (
-          <span className="rounded border border-hairline bg-background px-1.5 py-0.5 font-mono text-2xs text-faint tabular-nums">
+          <span className="rounded border border-hairline bg-background px-1.5 py-0.5 font-mono text-xs text-faint tabular-nums">
             {naturalSize.width}×{naturalSize.height}
           </span>
         )}
-        <span className="text-2xs text-muted-foreground">
+        <span className="text-xs text-muted-foreground">
           Click and drag on the image to highlight numbered regions
         </span>
         {annotations.length > 0 && (
-          <span className="ml-auto rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-2xs font-medium text-accent tabular-nums">
+          <span className="ml-auto rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-mono text-xs font-medium text-accent tabular-nums">
             {annotations.length} {annotations.length === 1 ? "region" : "regions"}
           </span>
         )}
@@ -365,7 +365,7 @@ export function ImageRegionAnnotator({
                 left: `${Math.min(88, Math.max(4, (draftRect.x + draftRect.width) * 100))}%`,
                 top: `${Math.min(92, Math.max(4, (draftRect.y + draftRect.height) * 100))}%`,
               }}
-              className="pointer-events-none absolute z-20 -translate-x-full translate-y-1.5 rounded-full border border-hairline-strong bg-popover/95 px-2 py-0.5 font-mono text-2xs font-medium text-popover-foreground shadow-card backdrop-blur-xs tabular-nums"
+              className="pointer-events-none absolute z-20 -translate-x-full translate-y-1.5 rounded-[6px] border border-hairline-strong bg-popover/95 px-2 py-0.5 font-mono text-xs font-medium text-popover-foreground shadow-card backdrop-blur-xs tabular-nums"
             >
               {formatRegionCoordinates(draftRect, naturalSize)}
             </div>
@@ -398,7 +398,7 @@ export function ImageRegionAnnotator({
                   backgroundColor: ann.color,
                 }}
                 className={cn(
-                  "absolute z-10 grid size-5 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full text-2xs font-bold text-white shadow-card outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "absolute z-10 grid size-5 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full text-xs font-bold text-white shadow-card outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   !reducedMotion && "transition-transform duration-100",
                   isSelected
                     ? "z-20 scale-115 ring-2 ring-foreground"
@@ -418,7 +418,7 @@ export function ImageRegionAnnotator({
                 left: `${Math.min(72, Math.max(4, selectedAnnotation.rect.x * 100))}%`,
                 top: `${Math.min(88, Math.max(10, selectedAnnotation.rect.y * 100))}%`,
               }}
-              className="pointer-events-none absolute z-20 ml-3.5 -translate-y-1/2 max-w-52 rounded-md border border-hairline-strong bg-popover/95 px-2 py-1 text-2xs text-popover-foreground shadow-card backdrop-blur-xs"
+              className="pointer-events-none absolute z-20 ml-3.5 -translate-y-1/2 max-w-52 rounded-md border border-hairline-strong bg-popover/95 px-2 py-1 text-xs text-popover-foreground shadow-card backdrop-blur-xs"
             >
               <div className="flex items-center gap-1.5 font-medium">
                 <span
@@ -430,7 +430,7 @@ export function ImageRegionAnnotator({
                 </span>
               </div>
               {selectedAnnotation.note && (
-                <p className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground">
+                <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
                   {selectedAnnotation.note}
                 </p>
               )}
@@ -440,7 +440,7 @@ export function ImageRegionAnnotator({
 
         {/* Annotation list & note editors */}
         {annotations.length === 0 ? (
-          <div className="flex items-center justify-center gap-1.5 rounded-md border border-dashed border-hairline bg-well/40 px-3 py-2 text-2xs text-muted-foreground">
+          <div className="flex items-center justify-center gap-1.5 rounded-md border border-dashed border-hairline bg-well/40 px-3 py-2 text-xs text-muted-foreground">
             <Crosshair aria-hidden className="size-3 shrink-0 text-faint" />
             <span>Drag anywhere on the image above to drop a numbered region pin.</span>
           </div>
@@ -466,7 +466,7 @@ export function ImageRegionAnnotator({
                   <div className="mb-1.5 flex items-center gap-1.5">
                     <span
                       style={{ backgroundColor: ann.color }}
-                      className="grid size-5 shrink-0 place-items-center rounded-full text-2xs font-bold text-white shadow-button"
+                      className="grid size-5 shrink-0 place-items-center rounded-full text-xs font-bold text-white shadow-button"
                     >
                       {ann.index}
                     </span>
@@ -480,7 +480,7 @@ export function ImageRegionAnnotator({
                       }
                       className="h-6 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-xs text-foreground placeholder:text-faint outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
                     />
-                    <span className="hidden shrink-0 rounded border border-hairline bg-background/80 px-1.5 py-0.5 font-mono text-2xs text-faint tabular-nums @[460px]:inline">
+                    <span className="hidden shrink-0 rounded border border-hairline bg-background/80 px-1.5 py-0.5 font-mono text-xs text-faint tabular-nums @[460px]:inline">
                       {formatRegionCoordinates(ann.rect, naturalSize)}
                     </span>
                     <div className="flex shrink-0 items-center gap-0.5">
@@ -561,7 +561,7 @@ export function ImageRegionAnnotator({
           {sendNotice && (
             <span
               role="status"
-              className="inline-flex items-center gap-1 rounded-md border border-add/25 bg-add/10 px-2 py-0.5 text-2xs font-medium text-add"
+              className="inline-flex items-center gap-1 rounded-md border border-add/25 bg-add/10 px-2 py-0.5 text-xs font-medium text-add"
             >
               <CheckCircle2 aria-hidden className="size-3 shrink-0" />
               {sendNotice}

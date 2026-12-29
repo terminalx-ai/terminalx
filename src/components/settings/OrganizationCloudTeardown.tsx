@@ -15,7 +15,7 @@ export function teardownErrorMessage(code: string): string {
   switch (code) {
     case "organization_admin_required":
     case "forbidden":
-      return "Only an organization owner or administrator can shut down its cloud workspaces.";
+      return "Only an organization owner or administrator can shut down its cloud VMs.";
     case "account_context_changed":
       return "The account or the active organization changed after this was opened, so nothing was sent. Check which organization is selected, then start again.";
     case "cloud_workspace_request_outcome_unknown":
@@ -23,7 +23,7 @@ export function teardownErrorMessage(code: string): string {
     case "cloud_workspace_unavailable":
       return "This server does not offer an organization-wide shutdown.";
     case "cloud_teardown_preview_changed":
-      return "The organization's workspaces changed after the count was shown, so nothing was sent. Open the confirmation again to see the current count.";
+      return "The organization's VMs changed after the count was shown, so nothing was sent. Open the confirmation again to see the current count.";
     case "cloud_teardown_in_progress":
       return "A shutdown is already running for this organization.";
     default:
@@ -32,7 +32,7 @@ export function teardownErrorMessage(code: string): string {
 }
 
 /** The server's resource kinds (saas `CloudProviderResource.kind`), in the app's words. */
-const KINDS: Record<string, string> = { workspace: "Workspace", runtime: "Session runtime", build: "Runtime build or template", "legacy-operation": "Earlier operation" };
+const KINDS: Record<string, string> = { workspace: "VM", runtime: "Session runtime", build: "Runtime build or template", "legacy-operation": "Earlier operation" };
 /** The server's state words per kind, in the app's own. An unknown one is shown as it comes. */
 const MACHINE_STATES: Record<string, string> = {
   ready: "running",
@@ -59,14 +59,14 @@ const STATES: Record<string, Record<string, string>> = { workspace: MACHINE_STAT
 /** What a teardown would take, in one sentence, private workspaces named as such. */
 export function teardownPreviewText(preview: CloudTeardownPreview, organizationName: string): string {
   const { workspaces, othersPrivateWorkspaces: privateWorkspaces, archivedWorkspaces } = preview;
-  if (workspaces === 0) return `${organizationName} has no cloud workspaces now. A shutdown still blocks new ones until it finishes.`;
-  const count = `${workspaces} cloud workspace${workspaces === 1 ? "" : "s"}`;
+  if (workspaces === 0) return `${organizationName} has no cloud VMs now. A shutdown still blocks new ones until it finishes.`;
+  const count = `${workspaces} cloud VM${workspaces === 1 ? "" : "s"}`;
   const hidden =
     privateWorkspaces > 0
       ? `, including ${privateWorkspaces} private one${privateWorkspaces === 1 ? "" : "s"} that ${privateWorkspaces === 1 ? "belongs" : "belong"} to other people and may not appear in your own list`
       : "";
   const archived = archivedWorkspaces > 0 ? ` ${archivedWorkspaces} ${archivedWorkspaces === 1 ? "is" : "are"} already archived.` : "";
-  return `This takes every cloud workspace of ${organizationName}: ${count}${hidden}.${archived}`;
+  return `This takes every cloud VM of ${organizationName}: ${count}${hidden}.${archived}`;
 }
 
 /** One line for a resource that is still at a provider. */
@@ -202,7 +202,7 @@ export function OrganizationCloudTeardown({
         setPreviewError(
           code === "account_context_changed"
             ? teardownErrorMessage(code)
-            : "The number of workspaces this would take could not be read, so it cannot be started from here.",
+            : "The number of VMs this would take could not be read, so it cannot be started from here.",
         );
       });
   };
@@ -237,9 +237,9 @@ export function OrganizationCloudTeardown({
   const notWorkspaces = remaining.filter((resource) => resource.kind !== "workspace");
 
   return (
-    <section className="rounded-lg border border-hairline px-3 py-3 text-xs" aria-label="Shut down cloud workspaces" data-testid="cloud-teardown">
+    <section className="rounded-lg border border-hairline px-3 py-3 text-xs" aria-label="Shut down cloud VMs" data-testid="cloud-teardown">
       <div className="flex items-center gap-2">
-        <div className="text-xs font-medium">Shut down cloud workspaces</div>
+        <div className="text-xs font-medium">Shut down cloud VMs</div>
         <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Refresh shutdown status" disabled={loading || busy} onClick={() => void load()}>
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
@@ -247,7 +247,7 @@ export function OrganizationCloudTeardown({
 
       {!teardown && loaded && !loading && (
         <p className="mt-1 leading-relaxed text-muted-foreground">
-          Archives or deletes every cloud workspace of {organizationName}, for everyone in it. Use it before closing the organization or leaving a provider for good.
+          Archives or deletes every cloud VM of {organizationName}, for everyone in it. Use it before closing the organization or leaving a provider for good.
         </p>
       )}
 
@@ -255,12 +255,12 @@ export function OrganizationCloudTeardown({
         <div className="mt-2 flex flex-col gap-1" role="status" data-testid="cloud-teardown-status" data-disposition={teardown.disposition}>
           <span className="font-medium">
             {teardown.disposition === "archive"
-              ? `Shutdown in progress: every workspace is archived, and deleted on ${dateText(teardown.retentionDeadline)} (${deadlineText(teardown.retentionDeadline)}).`
-              : "Shutdown in progress: every workspace is being deleted."}
+              ? `Shutdown in progress: every VM is archived, and deleted on ${dateText(teardown.retentionDeadline)} (${deadlineText(teardown.retentionDeadline)}).`
+              : "Shutdown in progress: every VM is being deleted."}
           </span>
           <span className="text-muted-foreground">
-            Started {dateText(teardown.requestedAt)}. Nobody in the organization can create, resume or unarchive a cloud workspace until it finishes. It cannot be cancelled.
-            {teardown.disposition === "archive" ? " Storage keeps billing at the provider until the workspaces are deleted." : ""}
+            Started {dateText(teardown.requestedAt)}. Nobody in the organization can create, wake or unarchive a cloud VM until it finishes. It cannot be cancelled.
+            {teardown.disposition === "archive" ? " Storage keeps billing at the provider until the VMs are deleted." : ""}
           </span>
         </div>
       )}
@@ -268,7 +268,7 @@ export function OrganizationCloudTeardown({
       {teardown?.completedAt && (
         <div className="mt-2 flex flex-col gap-1" role="status" data-testid="cloud-teardown-status" data-disposition="completed">
           <span className="font-medium">Shut down on {dateText(teardown.completedAt)}: nothing that blocks closing the organization remains.</span>
-          <span className="text-muted-foreground">New cloud workspaces can be created again. Running the shutdown again starts a new one.</span>
+          <span className="text-muted-foreground">New cloud VMs can be created again. Running the shutdown again starts a new one.</span>
         </div>
       )}
 
@@ -279,7 +279,7 @@ export function OrganizationCloudTeardown({
           </div>
           <ul className="mt-1 flex flex-col gap-0.5" aria-label="Remaining resources">
             {remaining.map((resource) => (
-              <li key={`${resource.provider}:${resource.kind}:${resource.id}`} className="break-words font-mono text-2xs" data-testid="cloud-teardown-remaining">
+              <li key={`${resource.provider}:${resource.kind}:${resource.id}`} className="break-words font-mono text-xs" data-testid="cloud-teardown-remaining">
                 {teardownResourceText(resource)}
               </li>
             ))}
@@ -287,14 +287,14 @@ export function OrganizationCloudTeardown({
           {notWorkspaces.length > 0 && (
             <p className="mt-1 flex items-start gap-1.5 text-muted-foreground">
               <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
-              <span>The shutdown removes workspaces only. Session runtimes, runtime builds and build templates are removed from their own screens, and it does not finish until they are.</span>
+              <span>The shutdown removes VMs only. Session runtimes, runtime builds and build templates are removed from their own screens, and it does not finish until they are.</span>
             </p>
           )}
         </div>
       )}
       {teardown && kept.length > 0 && (
         <p className="mt-2 text-muted-foreground" data-testid="cloud-teardown-kept">
-          {kept.length} released {kept.length === 1 ? "workspace is" : "workspaces are"} still listed because the provider kept {kept.length === 1 ? "it" : "them"} or stopped reporting {kept.length === 1 ? "it" : "them"}; check the provider's
+          {kept.length} released {kept.length === 1 ? "VM is" : "VMs are"} still listed because the provider kept {kept.length === 1 ? "it" : "them"} or stopped reporting {kept.length === 1 ? "it" : "them"}; check the provider's
           console.
         </p>
       )}
@@ -314,14 +314,14 @@ export function OrganizationCloudTeardown({
             disabled={loading || busy}
             onClick={open}
           >
-            {escalating ? "Delete everything now…" : "Shut down cloud workspaces…"}
+            {escalating ? "Delete everything now…" : "Shut down cloud VMs…"}
           </Button>
         ) : (
           <div className="mt-3 flex flex-col gap-2 rounded-md border border-destructive/25 p-3" data-testid="cloud-teardown-confirm">
             <p>
               {escalating
-                ? "This deletes every archived workspace now instead of at the deadline. It cannot be undone or cancelled."
-                : "This cannot be cancelled once started. Choose what happens to the workspaces:"}
+                ? "This deletes every archived VM now instead of at the deadline. It cannot be undone or cancelled."
+                : "This cannot be cancelled once started. Choose what happens to the VMs:"}
             </p>
             {preview ? (
               <p className="font-medium" data-testid="cloud-teardown-count">
@@ -333,13 +333,13 @@ export function OrganizationCloudTeardown({
               </p>
             ) : (
               <p className="flex items-center gap-2 text-muted-foreground">
-                <ProcessingMark tone="current" decorative className="size-3.5" /> Counting the organization's workspaces…
+                <ProcessingMark tone="current" decorative className="size-3.5" /> Counting the organization's VMs…
               </p>
             )}
             {choices.includes("archive") && (
               <label className="flex items-start gap-2">
                 <input type="radio" name="teardown-disposition" checked={chosen === "archive"} onChange={() => setDisposition("archive")} disabled={busy} />
-                <span>Archive everything: stop every workspace and keep it for 30 days, then delete it. Storage keeps billing at the provider until then. You can still delete everything sooner.</span>
+                <span>Archive everything: stop every VM and keep it for 30 days, then delete it. Storage keeps billing at the provider until then. You can still delete everything sooner.</span>
               </label>
             )}
             {!escalating && (
@@ -365,7 +365,7 @@ export function OrganizationCloudTeardown({
             <div className="flex items-center gap-2">
               <Button size="sm" variant="destructive" disabled={busy || !preview || !nameMatches} onClick={() => void start()}>
                 {busy && <ProcessingMark size="icon" tone="current" decorative />}
-                {chosen === "archive" ? "Archive every workspace" : "Delete every workspace"}
+                {chosen === "archive" ? "Archive every VM" : "Delete every VM"}
               </Button>
               <Button
                 size="sm"

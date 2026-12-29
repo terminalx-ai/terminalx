@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { thisComputer } from "@/lib/platform";
 import type { RepoSkill, SkillInstallAgent, SkillInstalled, SkillInstallPreview } from "@/types/skills";
 
-const FIELD = "h-9 w-full rounded-xl border border-hairline bg-well px-3 font-mono text-xs outline-none placeholder:text-faint transition-colors focus:border-ring/50 focus:ring-2 focus:ring-ring/20";
+const FIELD = "tx-field h-9 w-full rounded-[10px] bg-transparent px-3 font-mono text-xs text-foreground outline-none placeholder:text-faint disabled:opacity-60";
 
 const AGENT_LABEL: Record<SkillInstallAgent, string> = { claude: "Claude Code", codex: "Codex" };
 
@@ -129,8 +129,7 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
     <Dialog open onOpenChange={(open) => { if (!open && phase.kind !== "installing") onClose(); }}>
       <DialogContent
         width="max-w-[38rem]"
-        overlayClassName="bg-black/50 backdrop-blur-[2px]"
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto scrollbar-thin rounded-[24px] border-0 bg-popover p-6 shadow-[0_24px_80px_rgba(0,0,0,0.48),inset_0_0_0_0.5px_var(--border)]"
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto scrollbar-thin"
         data-testid="install-skill-dialog"
       >
         <DialogHeader>
@@ -178,9 +177,9 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
               <ProcessingMark tone="current" decorative className="size-3.5" /> Downloading and checking the repository…
             </div>
           )}
-          {error && <p role="alert" className="whitespace-pre-wrap break-words rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</p>}
+          {error && <p role="alert" className="whitespace-pre-wrap break-words text-xs text-destructive">{error}</p>}
           {installed && (
-            <p role="status" className="break-words rounded-md bg-well px-3 py-2 text-xs text-muted-foreground">
+            <p role="status" className="tx-notice break-words rounded-xl px-3.5 py-2.5 text-xs text-muted-foreground">
               Installed to <span className="font-mono">{installed.map((item) => item.path).join(", ")}</span>.
               {installed.some((item) => item.backup) && <> The skill there before was backed up to <span className="font-mono">{installed.flatMap((item) => (item.backup ? [item.backup] : [])).join(", ")}</span>.</>}
               {" "}Agents pick it up in new tabs.
@@ -199,8 +198,8 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
                       aria-checked={item.folder === chosen}
                       onClick={() => setChosen(item.folder)}
                       className={cn(
-                        "flex h-6 items-center rounded-full border px-2 text-2xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
-                        item.folder === chosen ? "border-ring/50 bg-selected text-foreground" : "border-hairline-strong bg-veil-card text-muted-foreground hover:bg-veil-raised",
+                        "tx-pressable flex h-6.5 items-center rounded-[8px] px-2.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        item.folder === chosen ? "tx-control text-foreground" : "text-muted-foreground hover:text-foreground",
                         item.problem && "text-destructive",
                       )}
                     >
@@ -218,7 +217,6 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
           {phase.kind === "previewing" ? (
             <Button
               variant="secondary"
-              className="rounded-full"
               onClick={() =>
                 void Promise.resolve(skills.installCancel(phase.id)).catch((cause) => {
                   if (alive.current) setError(`Couldn't cancel the download: ${errorMessage(cause)}`);
@@ -229,13 +227,11 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
             </Button>
           ) : (
             <>
-              <Button variant="ghost" className="rounded-full" disabled={phase.kind === "installing"} onClick={onClose}>{installed ? "Done" : "Cancel"}</Button>
+              <Button variant="ghost" disabled={phase.kind === "installing"} onClick={onClose}>{installed ? "Done" : "Cancel"}</Button>
               {preview ? (
-                <Button variant="accent" className="rounded-full px-4" disabled={!installable} onClick={() => void install()}>
-                  {phase.kind === "installing" ? "Installing…" : "Install"}
-                </Button>
+                <Button variant="accent" busy={phase.kind === "installing"} disabled={!installable && phase.kind !== "installing"} onClick={() => void install()}>Install</Button>
               ) : (
-                <Button variant="accent" className="rounded-full px-4" disabled={!url.trim() || busy} onClick={() => void runPreview()}>Preview</Button>
+                <Button variant={installed ? "secondary" : "accent"} disabled={!url.trim() || busy} onClick={() => void runPreview()}>Preview</Button>
               )}
             </>
           )}
@@ -247,11 +243,11 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
 
 function SkillSummary({ skill, agents, onToggle, disabled }: { skill: RepoSkill; agents: Set<SkillInstallAgent>; onToggle: (agent: SkillInstallAgent, on: boolean) => void; disabled: boolean }) {
   return (
-    <section className="flex flex-col gap-2 rounded-lg bg-raised p-3 hairline" data-testid="install-skill-preview">
+    <section className="flex flex-col gap-3 border-t border-hairline pt-4" data-testid="install-skill-preview">
       <div>
         <div className="flex items-baseline gap-2">
           <h3 className="font-mono text-sm font-semibold">{skill.name}</h3>
-          <span className="truncate text-2xs text-faint">{skill.folder ? `${skill.folder}/` : "repository root"}</span>
+          <span className="truncate text-xs text-faint">{skill.folder ? `${skill.folder}/` : "repository root"}</span>
         </div>
         {skill.description && <p className="mt-0.5 text-xs text-muted-foreground">{skill.description}</p>}
       </div>
@@ -266,11 +262,11 @@ function SkillSummary({ skill, agents, onToggle, disabled }: { skill: RepoSkill;
             </p>
           )}
           <div>
-            <div className="mb-1 flex text-2xs uppercase tracking-wide text-faint">
+            <div className="mb-1 flex text-xs text-faint">
               <span className="flex-1">{skill.files.length} {skill.files.length === 1 ? "file" : "files"}</span>
               <span>{formatBytes(skill.totalBytes)}</span>
             </div>
-            <ul aria-label="Files" className="max-h-40 overflow-y-auto rounded-md bg-well px-2 py-1 font-mono text-2xs scrollbar-thin">
+            <ul aria-label="Files" className="max-h-40 overflow-y-auto tx-notice rounded-lg px-2.5 py-1.5 font-mono text-xs scrollbar-thin">
               {skill.files.map((file) => (
                 <li key={file.path} className="flex gap-2 py-0.5">
                   <span className="min-w-0 flex-1 truncate" title={file.path}>{file.path}</span>
@@ -288,7 +284,7 @@ function SkillSummary({ skill, agents, onToggle, disabled }: { skill: RepoSkill;
                   <span className="font-mono text-faint">{target.path}</span>
                 </Checkbox>
                 {target.exists && (
-                  <p className="ml-5 text-2xs text-warning">
+                  <p className="ml-5 text-xs text-warning">
                     {AGENT_LABEL[target.agent]} already has a skill named {skill.name}. It is backed up{target.backup && <> to <span className="font-mono">{target.backup}</span></>} and then replaced.
                   </p>
                 )}

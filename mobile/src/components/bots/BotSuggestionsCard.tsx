@@ -101,8 +101,8 @@ export function BotSuggestionsCard({
         <Sparkles size={13} color={palette.info} strokeWidth={2} />
         <Text accessibilityRole="header" style={[styles.heading, { color: palette.info }]}>
           {openSuggestions.length > 0
-            ? `LOOK AROUND · ${openSuggestions.length} SUGGESTION${openSuggestions.length === 1 ? "" : "S"}`
-            : "LOOK AROUND"}
+            ? `Look around · ${openSuggestions.length} SUGGESTION${openSuggestions.length === 1 ? "" : "S"}`
+            : "Look around"}
         </Text>
       </View>
 
@@ -117,7 +117,7 @@ export function BotSuggestionsCard({
                 feedback.tone === "danger"
                   ? `${palette.danger}20`
                   : feedback.tone === "success"
-                    ? `${palette.success}20`
+                    ? "transparent"
                     : palette.raised,
               borderColor:
                 feedback.tone === "danger"
@@ -182,7 +182,7 @@ export function BotSuggestionsCard({
 
                 {canDrive ? (
                   <View style={styles.actions}>
-                    <Pressable
+                    <Pressable hitSlop={4}
                       testID={`suggestion-start-${suggestion.number}`}
                       accessibilityRole="button"
                       accessibilityLabel={`Start suggestion: ${suggestion.title}`}
@@ -192,7 +192,7 @@ export function BotSuggestionsCard({
                         styles.startBtn,
                         {
                           backgroundColor: palette.accent,
-                          opacity: controlsDisabled ? 0.45 : pressed ? 0.72 : 1,
+                          opacity: controlsDisabled ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                         },
                       ]}
                     >
@@ -202,7 +202,7 @@ export function BotSuggestionsCard({
                       </Text>
                     </Pressable>
 
-                    <Pressable
+                    <Pressable hitSlop={4}
                       testID={`suggestion-dismiss-${suggestion.number}`}
                       accessibilityRole="button"
                       accessibilityLabel={`Dismiss suggestion: ${suggestion.title}`}
@@ -213,7 +213,7 @@ export function BotSuggestionsCard({
                         {
                           backgroundColor: palette.raised,
                           borderColor: palette.border,
-                          opacity: startingNumber !== null ? 0.45 : pressed ? 0.72 : 1,
+                          opacity: startingNumber !== null ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                         },
                       ]}
                     >
@@ -248,8 +248,7 @@ const styles = StyleSheet.create({
   },
   heading: {
     fontSize: 12,
-    fontWeight: "700",
-    letterSpacing: 0.7,
+    fontWeight: "600",
   },
   feedbackBox: {
     borderRadius: 12,
@@ -274,7 +273,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     borderRadius: 10,
   },
-  startText: { fontSize: 13, fontWeight: "700" },
+  startText: { fontSize: 13, fontWeight: "600" },
   dismissBtn: {
     flexDirection: "row",
     alignItems: "center",

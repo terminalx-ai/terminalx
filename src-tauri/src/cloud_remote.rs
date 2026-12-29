@@ -884,7 +884,7 @@ pub struct ActiveForwardWorkspace {
 }
 
 /// Forward a port of the connection's workspace to this Mac's loopback
-/// (PRO-28, PRO-189), honoring Settings › Connections › Port forwarding
+/// (PRO-28, PRO-189), honoring Settings → Connections → Port forwarding
 /// strategy, local port range, fixed mappings, and one-workspace-at-a-time.
 #[tauri::command]
 pub async fn cloud_port_forward(

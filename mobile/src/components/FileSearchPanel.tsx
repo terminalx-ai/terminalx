@@ -65,7 +65,7 @@ export function LargeFileWarningCard({
         </View>
       </View>
       <View style={styles.warningActions}>
-        <Pressable
+        <Pressable hitSlop={3}
           accessibilityRole="button"
           accessibilityLabel="Cancel opening large file"
           disabled={loading}
@@ -78,7 +78,7 @@ export function LargeFileWarningCard({
           <Text style={[styles.warningCancelText, { color: palette.ink }]}>Cancel</Text>
         </Pressable>
         {!blocked ? (
-          <Pressable
+          <Pressable hitSlop={3}
             accessibilityRole="button"
             accessibilityLabel={`Load anyway (${assessment.humanSize})`}
             disabled={loading}
@@ -329,7 +329,7 @@ export function FileSearchPanel({
             </Text>
           </Pressable>
           {queryText.length > 0 ? (
-            <Pressable
+            <Pressable hitSlop={11}
               accessibilityRole="button"
               accessibilityLabel="Clear search"
               onPress={handleClear}
@@ -416,7 +416,7 @@ export function FileSearchPanel({
                       {group.path}
                     </Text>
                   </View>
-                  <View style={[styles.countPill, { backgroundColor: palette.selected }]}>
+                  <View style={[styles.countPill]}>
                     <Text style={[styles.countPillText, { color: palette.muted }]}>
                       {group.hits.length}
                     </Text>
@@ -478,17 +478,17 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     minWidth: 0,
-    fontSize: 14,
+    fontSize: 15,
     fontFamily: MONO_FONT,
     paddingVertical: 2,
   },
   toggleChip: {
     paddingHorizontal: 7,
     paddingVertical: 3,
-    borderRadius: 6,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  toggleText: { fontSize: 11, fontFamily: MONO_FONT, fontWeight: "600" },
+  toggleText: { fontSize: 12, fontFamily: MONO_FONT, fontWeight: "600" },
   clearButton: {
     width: 22,
     height: 22,
@@ -505,13 +505,13 @@ const styles = StyleSheet.create({
   },
   metaSummary: { fontSize: 12, fontVariant: ["tabular-nums"] },
   cancelLink: { fontSize: 12, fontWeight: "600" },
-  scopeLabel: { fontSize: 11, fontFamily: MONO_FONT, flexShrink: 1 },
+  scopeLabel: { fontSize: 12, fontFamily: MONO_FONT, flexShrink: 1 },
   warningWrapper: { paddingHorizontal: 14, paddingTop: 12 },
-  warningCard: { padding: 14, borderRadius: 16, borderWidth: 1, gap: 10 },
+  warningCard: { padding: 14, borderRadius: 14, borderWidth: 1, gap: 10 },
   warningTop: { flexDirection: "row", alignItems: "flex-start", gap: 10 },
   warningCopy: { flex: 1, minWidth: 0, gap: 3 },
-  warningTitle: { fontSize: 13.5, fontWeight: "600" },
-  warningBody: { fontSize: 12.5, lineHeight: 18 },
+  warningTitle: { fontSize: 13, fontWeight: "600" },
+  warningBody: { fontSize: 13, lineHeight: 18 },
   warningActions: { flexDirection: "row", gap: 8 },
   warningCancelBtn: {
     flex: 1,
@@ -534,7 +534,7 @@ const styles = StyleSheet.create({
   warningConfirmText: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
   resultsScroll: { flex: 1 },
   resultsContent: { padding: 14, gap: 12, paddingBottom: 32 },
-  groupCard: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  groupCard: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   groupHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -545,9 +545,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   groupTitleWrap: { flexDirection: "row", alignItems: "center", gap: 7, flex: 1, minWidth: 0 },
-  groupPath: { fontSize: 12.5, fontWeight: "600", fontFamily: MONO_FONT, flexShrink: 1 },
-  countPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 },
-  countPillText: { fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  groupPath: { fontSize: 13, fontWeight: "600", fontFamily: MONO_FONT, flexShrink: 1 },
+  countPill: {  },
+  countPillText: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   hitRow: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -562,9 +562,9 @@ const styles = StyleSheet.create({
     fontFamily: MONO_FONT,
     fontVariant: ["tabular-nums"],
   },
-  hitSnippet: { flex: 1, fontSize: 12.5, fontFamily: MONO_FONT },
+  hitSnippet: { flex: 1, fontSize: 13, fontFamily: MONO_FONT },
   childrenWrap: { flex: 1 },
   stateBox: { padding: 24, alignItems: "center" },
-  stateText: { fontSize: 14, textAlign: "center" },
-  errorText: { fontSize: 13.5, textAlign: "center" },
+  stateText: { fontSize: 15, textAlign: "center" },
+  errorText: { fontSize: 13, textAlign: "center" },
 });

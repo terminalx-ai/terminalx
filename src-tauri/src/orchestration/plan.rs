@@ -195,7 +195,7 @@ pub fn validate(plan: &Plan, rules: &Rules) -> Result<Vec<Piece>, PlanError> {
         return Err(PlanError::new(
             "too_many_pieces",
             None,
-            format!("The plan has {count} pieces and the limit is {limit}. Merge pieces, or ask the person to raise the limit in Settings → Orchestrator."),
+            format!("The plan has {count} pieces and the limit is {limit}. Merge pieces, or ask the person to raise the limit in Settings → Runs."),
             json!({"limit": limit, "pieces": count}),
         ));
     }

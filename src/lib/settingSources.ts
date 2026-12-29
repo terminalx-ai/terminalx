@@ -94,7 +94,7 @@ function truncateBadgeText(text: string): string {
 const PREFERENCE_VALUE_LABELS: Record<string, Record<string, string>> = {
   "preferences.fontScale": { sm: "Small", md: "Default", lg: "Large" },
   "preferences.transcriptLayout": { wide: "Wide", chat: "Chat" },
-  "preferences.linkBrowser": { ask: "Ask every time", system: "System Browser", terminalx: "TerminalX Browser" },
+  "preferences.linkBrowser": { ask: "Ask every time", system: "System browser", terminalx: "TerminalX browser" },
   "preferences.followUps": { hold: "Queue", now: "Steer" },
   "preferences.branchSessions": { tabs: "Tabs", sidebar: "Sidebar" },
   "preferences.mode": { system: "System", light: "Light", dark: "Dark" },

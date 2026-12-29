@@ -18,7 +18,7 @@ export function PickRow({ label, value, onPress, first, bad, testID }: { label: 
   const { palette } = useTheme();
   const line = first ? null : { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border };
   const lines = value.split("\n");
-  const said = `${label}: ${lines.join(", ")}`;
+  const said = value ? `${label}: ${lines.join(", ")}` : label;
   const large = useLargeText();
   const chevron = onPress ? <ChevronRight size={18} color={palette.faint} /> : null;
   const body = large ? <>

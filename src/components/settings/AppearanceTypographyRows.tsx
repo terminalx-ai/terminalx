@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { ChevronsUpDown } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { cn } from "@/lib/cn";
@@ -22,16 +21,12 @@ import {
   type CodeFontPreset,
 } from "@/lib/fonts";
 import { setPrefs, usePrefs } from "@/lib/prefs";
+import { SettingsSelect } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
-/**
- * Appearance › App zoom, Code font, Code ligatures, Terminal font and
- * Terminal font size rows with live previews (PRO-165).
- */
+/** Appearance → Code and terminals: the code font, its ligatures, and the terminal's font and size, each with a preview (PRO-165). */
 export function AppearanceTypographyRows() {
   const prefs = usePrefs();
-  const zoom = useAppZoom();
-  const zoomPercent = zoomFactorToPercent(zoom);
 
   const [codeCustomDraft, setCodeCustomDraft] = useState(prefs.codeFontCustom);
   const [terminalDraft, setTerminalDraft] = useState(prefs.terminalFont);
@@ -58,65 +53,22 @@ export function AppearanceTypographyRows() {
   return (
     <>
       <RegisteredSetting
-        setting="appearance.appZoom"
-        control={
-          <div className="flex items-center gap-2">
-            {zoomPercent !== 100 && (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  resetAppZoom();
-                  setPrefs({ appZoom: 100 });
-                }}
-              >
-                Reset
-              </Button>
-            )}
-            <span className="relative inline-flex h-8 w-24 items-center rounded-full bg-well text-xs hairline focus-within:ring-2 focus-within:ring-ring/40">
-              <select
-                aria-label="App zoom"
-                value={String(zoomPercent)}
-                onChange={(event) => {
-                  const pct = Number(event.target.value);
-                  setAppZoom(zoomPercentToFactor(pct));
-                  setPrefs({ appZoom: pct });
-                }}
-                className="h-full w-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs tabular-nums text-foreground outline-none"
-              >
-                {APP_ZOOM_PERCENT_OPTIONS.map((pct) => (
-                  <option key={pct} value={String(pct)}>
-                    {pct}%
-                  </option>
-                ))}
-              </select>
-              <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
-            </span>
-          </div>
-        }
-      />
-
-      <RegisteredSetting
         setting="appearance.codeFont"
         stacked
         control={
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="relative inline-flex h-8 w-44 items-center rounded-full bg-well text-xs hairline focus-within:ring-2 focus-within:ring-ring/40">
-                <select
+              <SettingsSelect
                   aria-label="Code font"
                   value={prefs.codeFont}
                   onChange={(event) => setPrefs({ codeFont: event.target.value as CodeFontPreset })}
-                  className="h-full w-full cursor-default appearance-none bg-transparent pl-3.5 pr-8 text-xs text-foreground outline-none"
                 >
                   {CODE_FONT_OPTIONS.map((option) => (
                     <option key={option.id} value={option.id}>
                       {option.label}
                     </option>
                   ))}
-                </select>
-                <ChevronsUpDown aria-hidden className="pointer-events-none absolute right-2.5 size-3.5 text-faint" />
-              </span>
+                </SettingsSelect>
 
               {prefs.codeFont === "custom" && (
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -131,8 +83,8 @@ export function AppearanceTypographyRows() {
                         applyCodeCustom();
                       }
                     }}
-                    placeholder="For example: Berkeley Mono or JetBrains Mono"
-                    className="h-7 min-w-44 flex-1 rounded-md border border-border bg-well px-2.5 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring"
+                    placeholder="For example JetBrains Mono"
+                    className="tx-field h-8 min-w-44 flex-1 rounded-[10px] px-3 text-xs text-foreground outline-none placeholder:text-faint"
                   />
                   <Button size="sm" variant="outline" onClick={applyCodeCustom}>
                     Apply
@@ -195,7 +147,7 @@ export function AppearanceTypographyRows() {
                   if (sanitizeFontName(terminalDraft) !== prefs.terminalFont) applyTerminalFont();
                 }}
                 placeholder="Leave empty for Geist Mono"
-                className="h-7 min-w-0 flex-1 rounded-md border border-border bg-well px-2.5 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring"
+                className="tx-field h-8 min-w-0 flex-1 rounded-[10px] px-3 text-xs text-foreground outline-none placeholder:text-faint"
               />
               <Button size="sm" variant="outline" onClick={applyTerminalFont}>
                 Apply
@@ -254,5 +206,46 @@ export function AppearanceTypographyRows() {
         }
       />
     </>
+  );
+}
+
+/** Appearance → Text: how big everything is. The page's own shortcuts change the same number. */
+export function AppZoomRow() {
+  const zoomPercent = zoomFactorToPercent(useAppZoom());
+  return (
+      <RegisteredSetting
+        setting="appearance.appZoom"
+        control={
+          <div className="flex items-center gap-2">
+            {zoomPercent !== 100 && (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  resetAppZoom();
+                  setPrefs({ appZoom: 100 });
+                }}
+              >
+                Reset
+              </Button>
+            )}
+            <SettingsSelect
+                aria-label="App zoom"
+                value={String(zoomPercent)}
+                onChange={(event) => {
+                  const pct = Number(event.target.value);
+                  setAppZoom(zoomPercentToFactor(pct));
+                  setPrefs({ appZoom: pct });
+                }}
+              >
+                {APP_ZOOM_PERCENT_OPTIONS.map((pct) => (
+                  <option key={pct} value={String(pct)}>
+                    {pct}%
+                  </option>
+                ))}
+              </SettingsSelect>
+          </div>
+        }
+      />
   );
 }

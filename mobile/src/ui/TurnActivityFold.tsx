@@ -50,11 +50,11 @@ const NAMED_TOOL_VERBS: Record<string, { running: string; done: string }> = {
   TodoWrite: { running: "Updating checklist", done: "Updated checklist" },
   update_plan: { running: "Updating plan", done: "Updated plan" },
   manage_task: { running: "Managing task", done: "Checked task" },
-  manage_swarm: { running: "Updating swarm", done: "Updated swarm" },
-  swarm: { running: "Updating swarm", done: "Updated swarm" },
+  manage_swarm: { running: "Updating the team", done: "Updated the team" },
+  swarm: { running: "Updating the team", done: "Updated the team" },
   post_message: { running: "Posting to board", done: "Posted to board" },
-  read_board: { running: "Reading swarm board", done: "Read swarm board" },
-  swarm_wait: { running: "Waiting on swarm", done: "Waited on swarm" },
+  read_board: { running: "Reading the team’s messages", done: "Read the team’s messages" },
+  swarm_wait: { running: "Waiting for the team", done: "Waited for the team" },
   ask_question: { running: "Asking question", done: "Asked question" },
   AskUserQuestion: { running: "Asking question", done: "Asked question" },
   schedule: { running: "Scheduling task", done: "Scheduled task" },
@@ -270,7 +270,7 @@ function ToolActivityStepRow({ call, first }: { call: ToolCall; first: boolean }
 
   return (
     <View style={[styles.stepWrap, !first && [styles.stepDivider, { borderTopColor: palette.border }]]}>
-      <Pressable
+      <Pressable hitSlop={9}
         testID={`activity-step-${call.callId}`}
         accessibilityRole="button"
         accessibilityLabel={preview ? `${verb}: ${preview}` : verb}
@@ -342,7 +342,7 @@ function ReasoningActivityRow({ text, first }: { text: string; first: boolean })
   const firstLine = commandFirstLine(text).line;
   return (
     <View style={[styles.stepWrap, !first && [styles.stepDivider, { borderTopColor: palette.border }]]}>
-      <Pressable
+      <Pressable hitSlop={9}
         testID="activity-step-reasoning"
         accessibilityRole="button"
         accessibilityLabel={`Thought: ${firstLine}`}
@@ -527,12 +527,10 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
     flexShrink: 1,
   },
-  stepsSummaryPill: {
-    flexDirection: "row",
+  stepsSummaryPill: { flexDirection: "row",
     alignItems: "center",
     gap: 4,
-    marginLeft: 4,
-  },
+    marginLeft: 4 },
   stepsSummaryText: {
     fontSize: 12,
     lineHeight: 16,
@@ -601,15 +599,13 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   detailLabel: {
-    fontSize: 11,
-    lineHeight: 14,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: "600",
-    textTransform: "uppercase",
-    letterSpacing: 0.4,
   },
   mono: {
     fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }),
-    fontSize: 11,
+    fontSize: 12,
     lineHeight: 16,
   },
   safetyText: {

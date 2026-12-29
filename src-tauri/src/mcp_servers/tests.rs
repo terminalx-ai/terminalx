@@ -1,4 +1,4 @@
-//! Settings › MCP on a temp folder and temp agent homes, an in-memory
+//! Settings → MCP servers on a temp folder and temp agent homes, an in-memory
 //! Keychain and a scripted network. No real Keychain item, agent file or
 //! server is touched.
 

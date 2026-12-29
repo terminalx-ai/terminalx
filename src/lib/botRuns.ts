@@ -22,7 +22,7 @@ export function runPlanLine(run: BotItemRunView): string {
 
 /** A piece's worker as the plan names it: "Codex · worker". */
 export function workerLabel(agent: string, harnesses: { id: string; name: string }[] | undefined): string {
-  return `${(harnesses ?? []).find((harness) => harness.id === agent)?.name ?? agent} · worker`;
+  return `${(harnesses ?? []).find((harness) => harness.id === agent)?.name ?? agent} · agent`;
 }
 
 /** What the row and chip helpers read of a run: an item's view of it, or the orchestrator's own. */
@@ -49,7 +49,7 @@ export function runStateLine(run: RunLike): string {
     case "planned":
       return "ready to start";
     case "running":
-      return working === 0 ? "running · no worker at work" : working === 1 ? "1 worker running" : `${working} workers running`;
+      return working === 0 ? "running · no agent at work" : working === 1 ? "1 agent running" : `${working} agents running`;
     case "needsYou":
       return "paused on its budget";
     case "verifying":
@@ -120,7 +120,7 @@ export function checkBackText(checkBack: BotItemCheckBack | undefined): string |
     const when = Number.isNaN(at.getTime()) ? checkBack.at : sameDay(at) ? clock(checkBack.at) : at.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
     return checkBack.onReport ? `${when}, or on a report` : when;
   }
-  return checkBack.onReport ? "When a worker reports" : null;
+  return checkBack.onReport ? "When an agent reports" : null;
 }
 
 export function sameDay(at: Date, now = new Date()): boolean {
@@ -134,7 +134,7 @@ export function itemRunChip(item: Pick<BotItem, "runViews" | "question">): strin
   const asked = runs.find((run) => run.id === item.question?.run);
   if (asked && item.question?.purpose === "startRun") return `Run plan · ${asked.pieces?.length === 1 ? "1 piece" : `${asked.pieces?.length ?? 0} pieces`}`;
   const working = runs.reduce((sum, run) => sum + runningWorkers(run), 0);
-  if (working > 0) return working === 1 ? "1 worker running" : `${working} workers running`;
+  if (working > 0) return working === 1 ? "1 agent running" : `${working} agents running`;
   return runStateLine(runs[runs.length - 1]);
 }
 

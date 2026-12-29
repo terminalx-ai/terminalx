@@ -315,7 +315,7 @@ try {
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const settings = page.getByRole("main", { name: "Settings", exact: true });
     await settings.waitFor();
-    await settings.getByRole("button", { name: "Conversations", exact: true }).click();
+    await settings.getByRole("button", { name: "Chats", exact: true }).click();
     const promptMapSwitch = settings.getByRole("switch", { name: /prompt map/i });
     await promptMapSwitch.waitFor();
     await promptMapSwitch.click();
@@ -325,7 +325,7 @@ try {
 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await settings.waitFor();
-    await settings.getByRole("button", { name: "Conversations", exact: true }).click();
+    await settings.getByRole("button", { name: "Chats", exact: true }).click();
     await promptMapSwitch.waitFor();
     await promptMapSwitch.click();
     await page.keyboard.press("Escape");

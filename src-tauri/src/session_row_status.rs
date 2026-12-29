@@ -368,11 +368,18 @@ pub(super) fn activity(rt: &TabRuntime) -> Option<&'static str> {
     }
     if let Engine::Cli(cli) = &rt.engine {
         if cli.by_hand.is_none() && !cli.ready.arrived() && !cli.recorded {
-            if rt.recovery.is_some() { return Some("setup_failed"); }
-            return Some("setting_up");
+            return starting(rt.recovery.is_some(), rt.status);
         }
     }
     None
+}
+
+/// What a terminal agent does before it is ready. One that already asks something
+/// there, such as whether to trust the folder, waits for the reader: its tab's
+/// status says so, and "setting up" would hide it.
+fn starting(recovering: bool, status: TabStatus) -> Option<&'static str> {
+    if recovering { return Some("setup_failed"); }
+    (status != TabStatus::Waiting).then_some("setting_up")
 }
 
 fn rules() -> &'static [Value] {
@@ -533,6 +540,18 @@ mod tests {
         held.next = None;
         if remote { for p in held.projects.values_mut() { p.due = Instant::now(); } }
     }
+    #[test]
+    fn an_agent_that_asks_before_it_is_ready_needs_the_reader() {
+        let shown = |recovering, status: TabStatus| {
+            select(&json!({"tabs":[{"status":status,"activity":starting(recovering, status)}]}))
+        };
+        let asks = shown(false, TabStatus::Waiting);
+        assert_eq!((&asks["id"], &asks["label"]), (&json!("needs_attention"), &json!("Needs you")));
+        assert_eq!(shown(false, TabStatus::Idle)["id"], "setting_up");
+        assert_eq!(shown(false, TabStatus::InProgress)["id"], "setting_up");
+        assert_eq!(shown(true, TabStatus::Waiting)["id"], "setup_failed");
+    }
+
     fn selected(cache: &PrCache, id: &str) -> Value {
         select(&json!({"tabs":[],"branch":format!("branch-{id}"),"branchStatus":cache.read("repo", id, &format!("branch-{id}"))}))["id"].clone()
     }

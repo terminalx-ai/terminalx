@@ -20,21 +20,57 @@ describe("settings row search", () => {
     expect(matches.every((match) => match.section === "appearance")).toBe(true);
   });
 
+  // Every old name still finds its row, on the one page that has it now.
   it.each([
-    ["second opinion", "general.secondOpinionButton"],
-    ["font size", "general.textSize"],
-    ["zoom", "general.textSize"],
-    ["transcript layout", "general.transcriptLayout"],
-    ["reorder", "general.customOrder"],
-    ["status bar", "general.statusBar"],
-    ["usage", "general.usage"],
-    ["resources", "general.resources"],
-    ["usage display", "general.usageDisplay"],
-    ["auto-refresh", "general.usageRefresh"],
-  ])("still finds %s in General after removing the old section alias (%s)", (query, id) => {
-    expect(searchSettings(query)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id, section: "general", sectionTitle: "General" }),
-    ]));
+    ["second opinion", "general.secondOpinionButton", "Chats"],
+    ["font size", "general.textSize", "Appearance"],
+    ["zoom", "general.textSize", "Appearance"],
+    ["transcript layout", "general.transcriptLayout", "Chats"],
+    ["reorder", "general.customOrder", "Appearance"],
+    ["status bar", "general.statusBar", "Appearance"],
+    ["usage", "general.usage", "Appearance"],
+    ["resources", "general.resources", "Appearance"],
+    ["usage display", "general.usageDisplay", "Appearance"],
+    ["auto-refresh", "general.usageRefresh", "Appearance"],
+    ["website links", "general.websiteLinks", "Browser and links"],
+    ["link actions", "general.linkActions", "Browser and links"],
+    ["autocorrect", "general.autocorrect", "Chats"],
+    ["computer use", "general.computerUse", "Limits and safety"],
+    ["allow read-only commands", "agents.readOnlyCommands", "Limits and safety"],
+    ["executable", "agents.executable", "Agents"],
+    ["default new tab", "advanced.defaultNewTab", "Terminal and folders"],
+  ])("still finds %s by its old name (%s)", (query, id, sectionTitle) => {
+    expect(searchSettings(query)).toEqual(expect.arrayContaining([expect.objectContaining({ id, sectionTitle })]));
+  });
+
+  // What people type, not what the row is called.
+  it.each([
+    ["how do I turn off the sounds?", "general.sounds"],
+    ["make text bigger", "general.textSize"],
+    ["change the font", "appearance.interfaceFont"],
+    ["dark mode", "appearance.mode"],
+    ["enter to send", "general.sendKey"],
+    ["open links in chrome", "general.websiteLinks"],
+    ["keep awake", "devices.keepAwake"],
+    ["microphone", "transcription.microphone"],
+    ["alerts", "general.notifications"],
+    ["sign out", "account.identity"],
+    ["api key", "agents.setup"],
+    ["disk space", "storage.leftovers"],
+    ["new version", "about.checkUpdates"],
+    ["invite", "organizations.members"],
+    ["invoice", "organizations.billing"],
+  ])("finds “%s” (%s)", (query, id) => {
+    expect(searchSettings(query).slice(0, 5).map((match) => match.id)).toContain(id);
+  });
+
+  it("reads the words exactly as typed first, and a word like “when” alone still counts", () => {
+    expect(searchSettings("when quitting")[0].id).toBe("general.quitBehavior");
+    expect(searchSettings("turn off zzqx")).toEqual([]);
+  });
+
+  it("finds a row by the longer explanation behind its More", () => {
+    expect(searchSettings("autopilot pull request").map((match) => match.id)).toContain("agents.archiveIdle");
   });
 
   // PRO-463: Stats & usage is a page of Settings, found by its name and by each of its sections.
@@ -46,21 +82,29 @@ describe("settings row search", () => {
     ["usage analytics", "stats.analytics"],
     ["token mix", "stats.analytics"],
     ["daily intensity", "stats.analytics"],
-  ])("finds %s on Stats & usage (%s)", (query, id) => {
+  ])("finds %s on Usage (%s)", (query, id) => {
     expect(searchSettings(query)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id, section: "stats", sectionTitle: "Stats & usage" }),
+      expect.objectContaining({ id, section: "stats", sectionTitle: "Usage" }),
     ]));
   });
 
   it("ranks a title match ahead of a description match ahead of a search term", () => {
-    // "When quitting TerminalX" (title), "When a session warns…" (description), and "when" as a search term.
+    // Each starts with the word: "When quitting TerminalX", "When a teammate…", and the search term "when".
     const ids = searchSettings("when").map((match) => match.id);
     const title = ids.indexOf("general.quitBehavior");
-    const description = ids.indexOf("storage.recoveryIncidents");
+    const description = ids.indexOf("general.mentionNotifications");
     const term = ids.indexOf("storage.mergedCleanup");
-    expect(title).toBe(0);
+    expect(searchSettings("when")[0].row.title).toMatch(/^When/);
+    expect(title).toBeGreaterThanOrEqual(0);
     expect(description).toBeGreaterThan(title);
     expect(term).toBeGreaterThan(description);
+  });
+
+  it("puts the row called what was typed first, then the row that used to be called that", () => {
+    expect(searchSettings("send key")[0].id).toBe("general.sendKey");
+    expect(searchSettings("theme")[0].id).toBe("appearance.theme");
+    expect(searchSettings("worktree folder")[0].id).toBe("repositories.workspacesPath");
+    expect(searchSettings("website links")[0].id).toBe("general.websiteLinks");
   });
 
   it("finds the font rows for 'font', and only those", () => {
@@ -69,6 +113,7 @@ describe("settings row search", () => {
     // Not every row whose description happens to hold an f, an o, an n and a t in order.
     expect(new Set(ids)).toEqual(new Set([
       "general.textSize",
+      "appearance.interfaceFont",
       "appearance.codeFont",
       "appearance.codeLigatures",
       "appearance.terminalFont",
@@ -141,6 +186,14 @@ describe("settings row search", () => {
     expect(tone.descriptionRanges.map(({ start, end }) => tone.row.description.slice(start, end))).toEqual(["tone"]);
   });
 
+  it("marks the typed word in a title when the row's search terms are the better match", () => {
+    const found = searchSettings("font").filter((match) => /font/i.test(match.row.title));
+    expect(found.length).toBeGreaterThan(1);
+    for (const match of found) {
+      expect(match.titleRanges.map(({ start, end }) => match.row.title.slice(start, end).toLowerCase()), match.row.title).toContain("font");
+    }
+  });
+
   it("returns at most 30 rows", () => {
     expect(SETTINGS_SEARCH_LIMIT).toBe(30);
     expect(SETTINGS_ROWS.filter((row) => row.title.toLowerCase().includes("a")).length).toBeGreaterThan(30);
@@ -166,11 +219,11 @@ describe("settings row search", () => {
     // The row is on the Repositories page, which is always offered: the switch gates the row itself.
     const named = () => searchSettings("orchestrator").map((match) => match.id);
     expect(named()).not.toContain("repositories.orchestrator");
-    expect(searchSettings("orchestrator").some((match) => match.row.title.startsWith("Orchestrator") || match.section === "orchestrator")).toBe(false);
+    expect(searchSettings("orchestrator").some((match) => match.row.id === "repositories.orchestrator" || match.section === "orchestrator")).toBe(false);
     expect(named()).not.toContain("experimental.orchestratorRuns");
     orchestratorRuns(true);
     expect(named()).toContain("repositories.orchestrator");
-    expect(searchSettings("orchestrator")[0].row.title).toBe("Orchestrator");
+    expect(searchSettings("orchestrator")[0].row.title).toBe("Runs");
     orchestratorRuns(false);
     expect(named()).not.toContain("repositories.orchestrator");
   });

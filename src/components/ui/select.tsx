@@ -14,11 +14,11 @@ export type SelectTriggerVariant = "field" | "pill" | "compact";
 
 const TRIGGER_VARIANTS: Record<SelectTriggerVariant, string> = {
   field:
-    "h-9 w-full min-w-0 rounded-xl border border-hairline bg-well px-3 text-sm text-foreground hover:border-hairline-strong hover:bg-surface-hover/50",
+    "h-9 w-full min-w-0 rounded-[11px] border border-hairline-strong bg-transparent px-3 text-sm text-foreground hover:border-hairline-strong hover:bg-surface-hover/50",
   pill:
-    "h-8 min-w-0 max-w-full rounded-xl border border-hairline bg-card/80 px-3 text-xs font-medium text-foreground hover:border-hairline-strong hover:bg-surface-hover",
+    "h-8 min-w-0 max-w-full rounded-[10px] border border-transparent bg-(--control) px-3 text-xs font-medium text-foreground hover:border-hairline-strong hover:bg-surface-hover",
   compact:
-    "h-8 min-w-0 max-w-full rounded-full border border-hairline bg-well px-3 text-xs font-medium text-foreground hover:border-hairline-strong hover:bg-surface-hover",
+    "h-8 min-w-0 max-w-full rounded-[10px] border border-transparent bg-(--control) px-3 text-xs font-medium text-foreground hover:border-hairline-strong hover:bg-surface-hover",
 };
 
 export const SelectTrigger = React.forwardRef<

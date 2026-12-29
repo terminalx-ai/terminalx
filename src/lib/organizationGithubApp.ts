@@ -157,7 +157,7 @@ export function attemptOutcome(attempt: Pick<ConnectAttempt, "state" | "errorCod
     case "connected":
       return {
         kind: "connected",
-        message: `Connected ${attempt.installation?.accountLogin ?? "the installation"}. Choose which repositories cloud workspaces can use.`,
+        message: `Connected ${attempt.installation?.accountLogin ?? "the installation"}. Choose which repositories cloud VMs can use.`,
       };
     case "failed":
       return { kind: "error", message: attemptErrorMessage(attempt.errorCode) };
@@ -250,10 +250,10 @@ export function repositoryExplanation(repository: Pick<SelectedRepository, "stat
       return "The repository was deleted, transferred or made inaccessible. Remove it from the selection or restore access on GitHub.";
     case "github_installation_suspended":
     case "installation-suspended":
-      return "The installation is suspended on GitHub, so no workspace can reach this repository until it is unsuspended.";
+      return "The installation is suspended on GitHub, so no VM can reach this repository until it is unsuspended.";
     case "github_installation_revoked":
     case "installation-revoked":
-      return "The GitHub App was uninstalled, so no workspace can reach this repository. Connect the installation again.";
+      return "The GitHub App was uninstalled, so no VM can reach this repository. Connect the installation again.";
     default:
       return "The installation no longer grants this repository.";
   }

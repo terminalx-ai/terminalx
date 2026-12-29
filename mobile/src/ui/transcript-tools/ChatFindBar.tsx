@@ -59,7 +59,7 @@ export function ChatFindBar({ controller, onClose }: ChatFindBarProps) {
       </View>
 
       <View style={styles.controls}>
-        <Pressable
+        <Pressable hitSlop={8}
           accessibilityRole="button"
           accessibilityLabel="Match case"
           accessibilityState={{ selected: controller.matchCase }}
@@ -75,7 +75,7 @@ export function ChatFindBar({ controller, onClose }: ChatFindBarProps) {
           <Text style={[styles.toggleText, { color: controller.matchCase ? palette.accent : palette.muted }]}>Aa</Text>
         </Pressable>
 
-        <Pressable
+        <Pressable hitSlop={8}
           accessibilityRole="button"
           accessibilityLabel="Include tool output"
           accessibilityState={{ selected: controller.includeToolOutput }}
@@ -136,13 +136,13 @@ export function ChatFindBar({ controller, onClose }: ChatFindBarProps) {
 
 const styles = StyleSheet.create({
   bar: { paddingHorizontal: 12, paddingVertical: 8, gap: 6, borderBottomWidth: StyleSheet.hairlineWidth },
-  inputRow: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 38, borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10 },
-  input: { flex: 1, fontSize: 14, paddingVertical: 6 },
+  inputRow: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 38, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10 },
+  input: { flex: 1, fontSize: 15, paddingVertical: 6 },
   counter: { fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] },
   controls: { flexDirection: "row", alignItems: "center", gap: 6 },
   toggleBtn: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8 },
   toggleText: { fontSize: 12, fontWeight: "600" },
   navGroup: { flexDirection: "row", alignItems: "center", gap: 6, marginLeft: "auto" },
   navBtn: { width: 30, height: 28, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
-  excerpt: { fontSize: 11 },
+  excerpt: { fontSize: 12 },
 });

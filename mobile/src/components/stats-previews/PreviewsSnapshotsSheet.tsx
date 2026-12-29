@@ -100,7 +100,7 @@ function sanitizeProcessName(name: string | null): string | null {
  * (Superdesign 43.03).
  *
  * Self-contained modal ready to be mounted inside a session screen:
- * - Ports & Preview URLs with allowlisted `http:`/`https:` Open in Browser & Copy URL
+ * - Ports & Preview URLs with allowlisted `http:`/`https:` Open in browser & Copy URL
  * - Read-only Remote Visual Snapshot viewer for Built-in Browser, iOS Simulator, and Local VM
  *   with manual Refresh and target selection
  */
@@ -158,9 +158,8 @@ export function PreviewsSnapshotsSheet({
     }
   }, []);
 
-  const accentSoft = paletteTint(palette.accent, "24") ?? palette.raised;
-  const successSoft = paletteTint(palette.success, "24") ?? palette.raised;
-  const infoSoft = paletteTint(palette.info, "24") ?? palette.raised;
+  const accentSoft = palette.selected;
+  const successSoft = "transparent";
 
   const subtitle = [sessionTitle, hostName].filter(Boolean).join(" · ");
 
@@ -194,7 +193,7 @@ export function PreviewsSnapshotsSheet({
             ) : null}
           </View>
           <View style={styles.headerActions}>
-            <Pressable
+            <Pressable hitSlop={4}
               testID="previews-refresh"
               accessibilityRole="button"
               accessibilityLabel="Refresh previews and snapshot"
@@ -213,14 +212,14 @@ export function PreviewsSnapshotsSheet({
                 <RefreshCw size={16} color={palette.ink} />
               )}
             </Pressable>
-            <Pressable
+            <Pressable hitSlop={4}
               testID="previews-close"
               accessibilityRole="button"
               accessibilityLabel="Close previews"
               onPress={onClose}
               style={({ pressed }) => [
                 styles.iconBtn,
-                { backgroundColor: palette.raised, opacity: pressed ? 0.7 : 1 },
+                { backgroundColor: palette.raised, transform: [{ scale: pressed ? 0.97 : 1 }] },
               ]}
             >
               <X size={18} color={palette.ink} />
@@ -230,14 +229,14 @@ export function PreviewsSnapshotsSheet({
 
         {/* Segmented Tabs */}
         <View style={[styles.segment, { backgroundColor: palette.raised }]}>
-          <Pressable
+          <Pressable hitSlop={2}
             testID="previews-tab-ports"
             accessibilityRole="button"
             accessibilityState={{ selected: activeTab === "ports" }}
             onPress={() => setActiveTab("ports")}
             style={[
               styles.segmentItem,
-              activeTab === "ports" && { backgroundColor: palette.card },
+              activeTab === "ports" && { backgroundColor: palette.thumb },
             ]}
           >
             <Globe
@@ -252,20 +251,20 @@ export function PreviewsSnapshotsSheet({
             >
               Ports & URLs
             </Text>
-            <View style={[styles.countBadge, { backgroundColor: palette.selected }]}>
+            <View style={[styles.countBadge]}>
               <Text style={[styles.countBadgeText, styles.tabular, { color: palette.ink }]}>
                 {data.ports.length}
               </Text>
             </View>
           </Pressable>
-          <Pressable
+          <Pressable hitSlop={2}
             testID="previews-tab-snapshot"
             accessibilityRole="button"
             accessibilityState={{ selected: activeTab === "snapshot" }}
             onPress={() => setActiveTab("snapshot")}
             style={[
               styles.segmentItem,
-              activeTab === "snapshot" && { backgroundColor: palette.card },
+              activeTab === "snapshot" && { backgroundColor: palette.thumb },
             ]}
           >
             <Camera
@@ -395,7 +394,7 @@ export function PreviewsSnapshotsSheet({
                                 </Text>
                               ) : null}
                             </View>
-                            <View style={[styles.portTag, { backgroundColor: palette.raised }]}>
+                            <View style={[styles.portTag]}>
                               <Text
                                 style={[
                                   styles.portTagText,
@@ -412,7 +411,7 @@ export function PreviewsSnapshotsSheet({
                             {openable ? (
                               <Button
                                 testID={`preview-port-open-${port.id}`}
-                                label="Open in Browser"
+                                label="Open in browser"
                                 kind={isCloud ? "primary" : "secondary"}
                                 size="small"
                                 style={styles.flex}
@@ -454,7 +453,7 @@ export function PreviewsSnapshotsSheet({
                       <Text style={[styles.snapshotHeading, { color: palette.ink }]}>
                         Remote visual snapshot
                       </Text>
-                      <View style={[styles.pill, { backgroundColor: infoSoft }]}>
+                      <View style={[styles.pill]}>
                         <Text style={[styles.pillText, { color: palette.info }]}>Read-only</Text>
                       </View>
                     </View>
@@ -476,7 +475,7 @@ export function PreviewsSnapshotsSheet({
                     {(["auto", "browser", "simulator", "local_vm"] as const).map((src) => {
                       const selected = data.selectedSource === src;
                       return (
-                        <Pressable
+                        <Pressable hitSlop={5}
                           key={src}
                           testID={`snapshot-source-${src}`}
                           accessibilityRole="button"
@@ -489,7 +488,7 @@ export function PreviewsSnapshotsSheet({
                             {
                               backgroundColor: selected ? palette.selected : palette.raised,
                               borderColor: selected ? palette.accent : palette.border,
-                              opacity: pressed ? 0.72 : 1,
+                              transform: [{ scale: pressed ? 0.97 : 1 }],
                             },
                           ]}
                         >
@@ -521,7 +520,7 @@ export function PreviewsSnapshotsSheet({
                           data.snapshot?.targetId === target.targetId ||
                           data.selectedTargetId === target.targetId;
                         return (
-                          <Pressable
+                          <Pressable hitSlop={6}
                             key={`${target.source}:${target.targetId}`}
                             testID={`snapshot-target-${target.targetId}`}
                             accessibilityRole="button"
@@ -534,7 +533,7 @@ export function PreviewsSnapshotsSheet({
                               {
                                 backgroundColor: selected ? accentSoft : palette.card,
                                 borderColor: selected ? palette.accent : palette.border,
-                                opacity: pressed ? 0.75 : 1,
+                                transform: [{ scale: pressed ? 0.97 : 1 }],
                               },
                             ]}
                           >
@@ -623,7 +622,7 @@ export function PreviewsSnapshotsSheet({
                       title="No visual frame available"
                       detail={
                         data.snapshot?.reason ??
-                        "Open the Built-in Browser, iOS Simulator, or Local VM on your host, then tap Refresh."
+                        "Open the built-in browser, iOS Simulator, or local VM on your host, then tap Refresh."
                       }
                       icon={(color) => <Camera size={26} color={color} />}
                     />
@@ -653,7 +652,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   headerCopy: { flex: 1, minWidth: 0, gap: 3 },
-  title: { fontSize: 22, fontWeight: "700", letterSpacing: -0.3 },
+  title: { fontSize: 20, fontWeight: "600", letterSpacing: -0.3 },
   subtitle: { fontSize: 13, lineHeight: 18 },
   headerActions: { flexDirection: "row", alignItems: "center", gap: 8 },
   iconBtn: {
@@ -663,7 +662,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  segment: { flexDirection: "row", padding: 3, borderRadius: 11 },
+  segment: { flexDirection: "row", padding: 3, borderRadius: 12 },
   segmentItem: {
     flex: 1,
     minHeight: 40,
@@ -675,8 +674,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   segmentLabel: { fontSize: 13, fontWeight: "600" },
-  countBadge: { borderRadius: 999, paddingHorizontal: 6, paddingVertical: 1 },
-  countBadgeText: { fontSize: 11, fontWeight: "700" },
+  countBadge: {  },
+  countBadgeText: { fontSize: 12, fontWeight: "600" },
   body: { gap: 12, paddingTop: 4 },
   errorCard: { padding: 12 },
   errorText: { fontSize: 13, lineHeight: 18 },
@@ -694,11 +693,11 @@ const styles = StyleSheet.create({
   portTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
   portUrl: { fontFamily: MONO, fontSize: 12, lineHeight: 17 },
   portMeta: { fontSize: 12 },
-  portTag: { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
+  portTag: {  },
   portTagText: { fontFamily: MONO, fontSize: 12, fontWeight: "600" },
   portActions: { flexDirection: "row", gap: 8 },
-  pill: { borderRadius: 7, paddingHorizontal: 8, paddingVertical: 2 },
-  pillText: { fontSize: 11, fontWeight: "600" },
+  pill: {  },
+  pillText: { fontSize: 12, fontWeight: "600" },
   snapshotPanel: { gap: 12 },
   snapshotTopBar: {
     flexDirection: "row",
@@ -714,7 +713,7 @@ const styles = StyleSheet.create({
     minHeight: 34,
     paddingHorizontal: 11,
     paddingVertical: 6,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",

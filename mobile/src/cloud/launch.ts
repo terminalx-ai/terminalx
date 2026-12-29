@@ -91,19 +91,19 @@ export function pricingNote(provider: Pick<CloudProvider, "descriptor">, pricing
 /** The console's spend notice, unchanged: said before a BYO-provider machine is created. */
 export const SPEND_NOTICE = "Your cloud provider bills this machine directly, not TerminalX.";
 /** Fallback confirmation line for TerminalX-managed compute when no provider billing line is supplied. */
-export const PLATFORM_SPEND_NOTICE = "TerminalX manages this workspace under your TerminalX account, not a separate cloud provider.";
+export const PLATFORM_SPEND_NOTICE = "TerminalX manages this VM under your TerminalX account, not a separate cloud provider.";
 
 /** Confirmation title and message shown right before launching a workspace. */
 export function spendConfirmation(provider: Pick<CloudProvider, "descriptor">): { title: string; message: string } {
   if (provider.descriptor.billedByProvider) return { title: "Launch and start spending?", message: SPEND_NOTICE };
   const billing = provider.descriptor.billing.trim().replace(/[.\s]+$/, "");
   return {
-    title: "Launch this workspace?",
-    message: billing ? `${billing}. TerminalX manages this workspace under your TerminalX account.` : PLATFORM_SPEND_NOTICE,
+    title: "Launch this VM?",
+    message: billing ? `${billing}. TerminalX manages this VM under your TerminalX account.` : PLATFORM_SPEND_NOTICE,
   };
 }
 /** The console's line on who can use a workspace launched for the organization, in the phone's words. */
-export const ACCESS_NOTICE = "Every member of this organization can use this workspace and steer its sessions.";
+export const ACCESS_NOTICE = "Every member of this organization can use this VM and steer its sessions.";
 
 // ── The repository ──
 
@@ -278,8 +278,8 @@ export interface LaunchRefusal {
 }
 
 export const QUOTE_EXPIRED = "That estimate expired. Nothing was launched. Get a new price to carry on.";
-const PAUSED = "New cloud workspaces are paused for this organization.";
-const RUNTIME_NOT_READY = "Cloud workspaces are not available yet: the server has not installed a compatible TerminalX runtime. Try again later.";
+const PAUSED = "New cloud VMs are paused for this organization.";
+const RUNTIME_NOT_READY = "Cloud VMs are not available yet: the server has not installed a compatible TerminalX runtime. Try again later.";
 const DID_NOT_WORK = "That did not work. Try again in a moment.";
 /** The desktop's sentence for `cloud_workspace_launch_invalid`: a first task's agent, model or effort was refused. */
 export const LAUNCH_INVALID = "Choose a valid agent, model and effort.";
@@ -295,12 +295,12 @@ const REFUSED: Record<string, string> = {
   machine0_connection_required: "Connect a compute provider first.",
   cloud_workspace_credential_required: "Connect at least one AI agent.",
   cloud_workspace_agent_credential_required: "Connect at least one AI agent.",
-  cloud_workspace_quota_exceeded: "This organization has reached its limit on cloud workspaces, stopped ones included. Delete one, then try again.",
+  cloud_workspace_quota_exceeded: "This organization has reached its limit on cloud VMs, stopped ones included. Delete one, then try again.",
   COMPUTE_QUOTA_EXCEEDED: "Your organization has reached its included TerminalX compute quota for this billing period. Upgrade your plan or connect your own cloud provider.",
   compute_suspended: "TerminalX compute is suspended for this organization.",
-  cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud workspaces as its limit allows.",
-  cloud_workspace_member_concurrency_exceeded: "You already have as many cloud workspaces running as your organization allows one person. Stop one of yours first.",
-  cloud_workspace_create_budget_exceeded: "You have created as many cloud workspaces as your organization allows one person for now. Try again later.",
+  cloud_workspace_concurrency_exceeded: "Your organization is running as many cloud VMs as its limit allows.",
+  cloud_workspace_member_concurrency_exceeded: "You already have as many cloud VMs running as your organization allows one person. Stop one of yours first.",
+  cloud_workspace_create_budget_exceeded: "You have created as many cloud VMs as your organization allows one person for now. Try again later.",
   cloud_workspace_policy_denied: "That size, region or idle setting is not allowed by this organization’s limits.",
   cloud_provisioning_paused: PAUSED,
   cloud_provider_creation_disabled: PAUSED,
@@ -313,14 +313,14 @@ const REFUSED: Record<string, string> = {
   cloud_provider_billing_required: "The provider account needs a billing fix before it will act.",
   cloud_provider_permission_denied: "The provider refused this action, but the API key is still valid.",
   cloud_provider_credential_invalid: "The provider rejected the API key.",
-  cloud_workspace_manager_required: "Only this workspace's creator or an organization owner or admin can do that.",
-  cloud_workspace_operation_in_progress: "Something else is still under way on this workspace. Try again when it has finished.",
+  cloud_workspace_manager_required: "Only this VM's creator or an organization owner or admin can do that.",
+  cloud_workspace_operation_in_progress: "Something else is still under way on this VM. Try again when it has finished.",
   cloud_workspace_active_work: "An agent is working here, or is waiting for an answer. Stop it or answer it, then delete.",
-  cloud_workspace_request_invalid: "That workspace request is not valid. Check the name, the repository and the branch.",
+  cloud_workspace_request_invalid: "That VM request is not valid. Check the name, the repository and the branch.",
   cloud_workspace_launch_invalid: LAUNCH_INVALID,
   cloud_workspace_prompt_too_long: FIRST_TASK_TOO_LONG,
-  cloud_workspace_invalid_response: "Update the app to launch a workspace.",
-  account_signed_out: "Sign in to launch a cloud workspace.",
+  cloud_workspace_invalid_response: "Update the app to launch a VM.",
+  account_signed_out: "Sign in to launch a cloud VM.",
   organization_admin_required: "An organization owner or admin must do that.",
 };
 
@@ -430,16 +430,16 @@ const CAUSES: Record<string, string> = {
   cloud_provider_rate_limited: "The provider rate-limited TerminalX.",
   cloud_provider_credential_invalid: "The provider rejected the API key.",
   cloud_provider_billing_required: "The provider account needs a billing fix before it will act.",
-  relay_attestation_pending: "The workspace did not connect to the relay in time.",
+  relay_attestation_pending: "The VM did not connect to the relay in time.",
   bootstrap_failed: "Installing or starting the runtime on the machine failed.",
   cloud_workspace_runtime_bootstrap_failed: "Installing or starting the runtime on the machine failed.",
-  cloud_workspace_runtime_unsupported: "This workspace installed a TerminalX runtime that this server no longer supports, and the provider cannot update it in place, so it was not started.",
+  cloud_workspace_runtime_unsupported: "This VM installed a TerminalX runtime that this server no longer supports, and the provider cannot update it in place, so it was not started.",
   cloud_workspace_runtime_not_ready: "The server had no compatible TerminalX runtime to install.",
   cloud_provider_state_conflict: "The provider reported a conflicting machine state.",
   cloud_provider_permission_denied: "The provider refused this action, but the API key is still valid.",
   cloud_provider_not_found: "The provider could not find this machine. It may have been removed outside TerminalX.",
-  cloud_workspace_provisioning_timeout: "The workspace’s machine took too long to start.",
-  provisioning_deadline_exceeded: "The workspace’s machine took too long to start.",
+  cloud_workspace_provisioning_timeout: "The VM’s machine took too long to start.",
+  provisioning_deadline_exceeded: "The VM’s machine took too long to start.",
 };
 const CAUSE_UNKNOWN = "Something failed on the provider side.";
 
@@ -523,7 +523,7 @@ export function stopQuestion(provider: Pick<CloudProvider, "displayName" | "desc
   const line = provider && billing ? ` ${providerLabel(provider)}: ${lowerFirst(billing)}.` : "";
   return working
     ? { title: "Stop while an agent is working?", message: `An agent is in the middle of a turn. Stopping interrupts it; what it has not saved may be lost.${line}` }
-    : { title: "Stop this workspace?", message: `Its agents stop until it is started again.${line}` };
+    : { title: "Stop this VM?", message: `Its agents stop until it is started again.${line}` };
 }
 
 /** The delete page's four facts, the console's word for word, with the provider's name from the server. */
@@ -543,7 +543,7 @@ export const outcomeUnknown = (error: unknown): boolean => unanswered(error);
 
 /** Why a delete did not go through. Only a refusal the server gave says nothing was deleted; with no answer, that is not known. */
 export function deleteRefusal(error: unknown): string {
-  if (outcomeUnknown(error)) return "No answer came back, so the delete may or may not have started. Check the workspace in the Cloud tab before trying again.";
+  if (outcomeUnknown(error)) return "No answer came back, so the delete may or may not have started. Check the VM in the Cloud tab before trying again.";
   if (error instanceof CloudApiError && error.refusal === "unreachable") return "The service could not be reached. Nothing was deleted. Try again in a moment.";
   return launchRefusal(error).text;
 }

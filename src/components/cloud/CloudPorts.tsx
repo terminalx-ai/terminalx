@@ -41,12 +41,12 @@ export const POLL_MS = 2_000;
 
 /** The checkbox that keeps the remote port's number on this Mac (14.11). */
 export const SAME_PORT_LABEL = `Same port number on ${thisComputer}`;
-export const FORWARDING_OFF = "Port forwarding is off for this workspace. Looking here never starts it.";
+export const FORWARDING_OFF = "Port forwarding is off for this VM. Looking here never wakes it.";
 export const INVALID_PORT = "Enter a port from 1 to 65535.";
 export const SSH_PORT_RESERVED = "Port 22 is kept for SSH.";
 export const PREVIEW_LINK_COPIED_TOAST = "Preview link copied";
 export const PREVIEW_LINK_EXPLANATORY_NOTE =
-  "Only people who can see this workspace open it, after signing in to TerminalX. Never public; turning it off ends it within seconds, and unsharing someone ends their access.";
+  "Only people who can see this VM open it, after signing in to TerminalX. Never public; turning it off ends it within seconds, and unsharing someone ends their access.";
 
 function resolveCloudWorkspaceTarget(
   workspaceKey: string,
@@ -68,7 +68,7 @@ export function validPort(value: string): boolean {
   return /^\d{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65535;
 }
 
-const STOPPED = "Previews work while the workspace is running. Looking here never starts it.";
+const STOPPED = "Previews work while the VM is running. Looking here never wakes it.";
 /** Said beside a state with no connection when previews were open here: they ended with it. */
 const CLOSED_WITH_CONNECTION = "The previews that were open closed with the connection; open them again once it is back.";
 
@@ -81,15 +81,15 @@ export function connectionText(state: WorkspaceConnectionState): { text: string;
   switch (state.state) {
     case "connecting":
     case "opening":
-      return { text: "Connecting to the workspace…", restarting: true };
+      return { text: "Connecting to the VM…", restarting: true };
     case "reconnecting":
-      return { text: "The connection to the workspace dropped. Reconnecting…", restarting: true };
+      return { text: "The connection to the VM dropped. Reconnecting…", restarting: true };
     case "waitingForRuntime":
-      return { text: "The workspace's runtime is starting or restarting. Previews can be opened once it is up.", restarting: true };
+      return { text: "The VM's runtime is starting or restarting. Previews can be opened once it is up.", restarting: true };
     case "updateRequired":
-      return { text: "Update TerminalX to preview this workspace's ports.", restarting: false };
+      return { text: "Update TerminalX to preview this VM's ports.", restarting: false };
     case "unavailable":
-      return { text: "The workspace can't be reached: it needs attention, or it was deleted. Previews work again once it is repaired.", restarting: false };
+      return { text: "The VM can't be reached: it needs attention, or it was deleted. Previews work again once it is repaired.", restarting: false };
     default:
       return { text: STOPPED, restarting: false };
   }
@@ -116,7 +116,7 @@ export function parseOtherWorkspaceActiveError(error: unknown): { connectionId: 
 }
 
 function resolveWorkspaceDisplayName(workspaceId: string): string {
-  if (!workspaceId) return "the other workspace";
+  if (!workspaceId) return "the other VM";
   const catalog = getCloudCatalog();
   for (const org of Object.values(catalog.orgs)) {
     const found = org.workspaces.find((entry) => entry.workspace.id === workspaceId);
@@ -129,7 +129,7 @@ function resolveWorkspaceDisplayName(workspaceId: string): string {
 export function portErrorMessage(error: unknown, port: number, machine: MachinePlace | null = null, localPort?: number, phase2 = false): string {
   const exhausted = parseRangeExhaustedError(error);
   if (exhausted) {
-    return `No free local port in ${exhausted.from}–${exhausted.to} · widen the range in Settings › Connections`;
+    return `No free local port in ${exhausted.from}–${exhausted.to} · widen the range in Settings → Connections`;
   }
   const code = errorCodeOf(error);
   switch (code) {
@@ -146,10 +146,10 @@ export function portErrorMessage(error: unknown, port: number, machine: MachineP
     case "cloud_port_forwarding_off":
       return phase2 ? FORWARDING_OFF : `Forwarding is off. Turn it on to forward ports to ${thisComputer}.`;
     case "forbidden":
-      return machine ? `You do not have access to ${machine.name}’s ports.` : "You do not have access to this workspace's ports.";
+      return machine ? `You do not have access to ${machine.name}’s ports.` : "You do not have access to this VM's ports.";
     case "cloud_remote_identity_changed":
     case "cloud_remote_connection_unknown":
-      return machine ? `The connection to ${machine.name} changed. Open ${machine.name} again.` : "The connection to this workspace changed. Open the workspace again.";
+      return machine ? `The connection to ${machine.name} changed. Open ${machine.name} again.` : "The connection to this VM changed. Open the VM again.";
     default:
       return "The port could not be forwarded. Try again.";
   }
@@ -313,7 +313,7 @@ export function usePorts({ workspaceKey, cloudTarget, client, unifiedClient = nu
   const machine = useMachinePlace();
   const resolvedCloudTarget = machine ? null : resolveCloudWorkspaceTarget(workspaceKey, cloudTarget);
   const previewLinksEnabled = !!resolvedCloudTarget && !machine;
-  const where = machine ? `on ${machine.name}` : "in the workspace";
+  const where = machine ? `on ${machine.name}` : "in the VM";
   const supported = connected && state.capabilities.includes("ports/1");
   const usable = supported && mayOpen && !!connectionId && !!rpcClient;
   // A machine's forwards wait while it is away and come back with it: they are followed meanwhile too.
@@ -623,7 +623,7 @@ export function PortInput({ model, autoFocus, className, onDone }: { model: Port
   const [typed, setTyped] = useState("");
   const wanted = Number(typed);
   const valid = validPort(typed);
-  const fieldLabel = model.machine ? `Port on ${model.machine.name}` : "Workspace port";
+  const fieldLabel = model.machine ? `Port on ${model.machine.name}` : "VM port";
   return (
     <form
       className={cn("flex flex-col gap-1.5", className)}
@@ -709,7 +709,7 @@ export function PortsEmpty({ model }: { model: PortsModel }) {
     <p className="px-3.5 py-2 text-xs text-muted-foreground" data-testid="cloud-ports-empty">
       {model.detected
         ? `Nothing is listening ${model.where} yet. Start your application there, or enter its port below.`
-        : `${model.machine ? model.machine.name : "This workspace"} cannot list its listening ports. Enter the port your application uses.`}
+        : `${model.machine ? model.machine.name : "This VM"} cannot list its listening ports. Enter the port your application uses.`}
     </p>
   );
 }
@@ -738,7 +738,7 @@ function PortsUnavailable({ model, workspaceKey, state, mayOpen }: { model: Port
       <p className="px-3.5 py-2 text-xs text-muted-foreground" data-testid="cloud-ports-unsupported">
         {machine
           ? `The TerminalX on ${machine.name} does not forward ports yet. It will after ${machine.name} is updated.`
-          : "This workspace's runtime does not offer previews yet. It will after the workspace's next runtime update."}
+          : "This VM's runtime does not offer previews yet. It will after the VM's next runtime update."}
       </p>
     );
   }
@@ -747,7 +747,7 @@ function PortsUnavailable({ model, workspaceKey, state, mayOpen }: { model: Port
       <p className="px-3.5 py-2 text-xs text-muted-foreground" data-testid="cloud-ports-forbidden">
         {machine
           ? `Forwarding a port needs the right to manage ${machine.name}: a forward reaches whatever listens on its local ports, as a terminal does.`
-          : "Opening a preview needs the right to approve permissions, or to manage the workspace: a preview reaches whatever listens on the workspace's local ports, as a terminal does. Ask an admin."}
+          : "Opening a preview needs the right to approve permissions, or to manage the VM: a preview reaches whatever listens on the VM's local ports, as a terminal does. Ask an admin."}
       </p>
     );
   }
@@ -774,7 +774,7 @@ export function RangeExhaustedError({ from, to }: { from: number; to: number }) 
         className="underline underline-offset-2 hover:text-foreground"
         onClick={() => openSettingRow("integrations.portForwardingRange")}
       >
-        Settings › Connections
+        Settings → Connections
       </button>
     </span>
   );
@@ -792,7 +792,7 @@ export function StopOtherWorkspaceDialog({ model }: { model: PortsModel }) {
       onAction={model.confirmSwitch}
       onCancel={model.cancelSwitch}
     >
-      One workspace at a time is turned on in Settings › Connections. Forwarding here will stop every forwarded port on {pending?.workspaceName}.
+      One VM at a time is turned on in Settings → Connections. Forwarding here will stop every forwarded port on {pending?.workspaceName}.
     </ConfirmDialog>
   );
 }
@@ -870,7 +870,7 @@ export function CloudPortsView(props: PortsInputs) {
         </p>
       )}
       <p className="mx-3.5 mt-3 mb-2 text-xs leading-4 text-faint">
-        A forward opens {machine ? `a port of ${machine.name}` : "a workspace port"} at <span className="font-mono">127.0.0.1</span> on {thisComputer}, over your encrypted connection to {machine ? machine.name : "the workspace"}; it has no public address. While a forward is open, other programs on {thisComputer} can reach it, and it shares cookies with anything else on 127.0.0.1.
+        A forward opens {machine ? `a port of ${machine.name}` : "a VM port"} at <span className="font-mono">127.0.0.1</span> on {thisComputer}, over your encrypted connection to {machine ? machine.name : "the VM"}; it has no public address. While a forward is open, other programs on {thisComputer} can reach it, and it shares cookies with anything else on 127.0.0.1.
       </p>
       {!machine && (
         <button
@@ -878,7 +878,7 @@ export function CloudPortsView(props: PortsInputs) {
           className="mx-3.5 mb-3 self-start text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
           onClick={() => openSettingRow("integrations.portForwardingStrategy")}
         >
-          Manage in Settings › Connections
+          Manage in Settings → Connections
         </button>
       )}
     </div>

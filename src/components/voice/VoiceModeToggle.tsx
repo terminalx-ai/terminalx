@@ -331,7 +331,7 @@ export function useVoiceModeSession({
       const message =
         err instanceof Error && err.message
           ? err.message
-          : "Desktop microphone capture unavailable — using OS speech fallback.";
+          : "The microphone could not be opened here, so the system’s speech is used.";
       setSetupNote(message);
       controller.dispatch({ type: "SET_ENGINE", engine: "os-speech" });
       const latest = controller.getState();
@@ -493,14 +493,14 @@ export function useVoiceModeSession({
         readiness: summary,
       });
       if (summary.localOnnxReady) {
-        setSetupNote("Local ONNX models and runtime verified and active.");
+        setSetupNote("Your speech is now understood on this computer.");
       } else if (summary.vadReady && summary.sttReady && summary.runnerAvailable === false) {
         setSetupNote(
-          "ONNX weights verified, but `sherpa-onnx-offline` runtime binary was not found — using OS speech fallback.",
+          "The speech models are here, but the program that runs them is missing. The system’s speech is used until it is installed.",
         );
       } else {
         setSetupNote(
-          `Models folder ready (${result.modelsRoot}) — using OS speech fallback until ONNX weights are installed.`,
+          `Put the speech models in ${result.modelsRoot}. The system’s speech is used until then.`,
         );
       }
     } catch (err) {
@@ -510,7 +510,7 @@ export function useVoiceModeSession({
           ? err
           : err instanceof Error
             ? err.message
-            : "Could not prepare local ONNX models folder.";
+            : "The folder for the speech models could not be made. The system’s speech is used.";
       setSetupNote(message);
     } finally {
       setupBusyRef.current = false;
@@ -742,20 +742,20 @@ export function VoiceModeToggleButton({
 }) {
   const active = session.state.enabled;
   return (
-    <WithTooltip label={active ? "End full-duplex voice mode" : "Full-duplex voice mode"}>
+    <WithTooltip label={active ? "End voice mode" : "Talk with the agent"}>
       <Button
         type="button"
         size="icon-sm"
         variant="ghost"
         disabled={disabled}
         aria-pressed={active}
-        aria-label={active ? "End voice mode" : "Toggle full-duplex voice mode"}
+        aria-label={active ? "End voice mode" : "Talk with the agent"}
         data-testid="composer-voice-mode-toggle"
         className={cn(
           "shrink-0 transition-colors",
           active
-            ? "bg-accent/15 text-accent ring-1 ring-inset ring-accent/30 hover:bg-accent/20 hover:text-accent"
-            : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
+            ? "bg-(--control-hover) text-foreground"
+            : "text-muted-foreground",
         )}
         onClick={session.toggleOpen}
       >

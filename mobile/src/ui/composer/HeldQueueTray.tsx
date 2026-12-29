@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Pencil, Send, Trash2 } from "lucide-react-native";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, MoreHorizontal, Pencil, Trash2 } from "lucide-react-native";
 import type { HeldQueue } from "@terminalx/portable/events";
 import { Button } from "@mobile/ui/primitives";
+import { MenuSheet } from "@mobile/ui/page";
 import { useTheme } from "@mobile/ui/theme";
 
 export interface HeldQueueTrayProps {
@@ -37,8 +38,13 @@ export function HeldQueueTray({
   const [expanded, setExpanded] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
+  // The message itself, not its place: the queue moves while the menu is open.
+  const [menuId, setMenuId] = useState<string | null>(null);
 
   const items = held?.items ?? [];
+  // Gone for good: the menu does not come back by itself when a later list has the message again.
+  const menuGone = menuId !== null && !items.some((item) => item.id === menuId);
+  useEffect(() => { if (menuGone) setMenuId(null); }, [menuGone]);
   if (items.length === 0) return null;
 
   const busy = pendingItemId !== null;
@@ -78,6 +84,14 @@ export function HeldQueueTray({
     }
   };
 
+  const plain = (index: number) => {
+    const item = items[index];
+    return !!item && !(item.images?.length ?? 0) && !(item.files?.length ?? 0);
+  };
+  const at = menuId === null ? -1 : items.findIndex((item) => item.id === menuId);
+  // Sent or removed meanwhile: the menu closes with it.
+  const chosen = canEdit ? items[at] ?? null : null;
+
   return (
     <View
       testID="held-queue-tray"
@@ -90,13 +104,8 @@ export function HeldQueueTray({
         onPress={() => setExpanded((prev) => !prev)}
         style={styles.header}
       >
-        <View style={[styles.countBadge, { backgroundColor: palette.accent }]}>
-          <Text style={[styles.countText, { color: palette.accentInk }]}>{items.length}</Text>
-        </View>
-        <Text style={[styles.headerTitle, { color: palette.ink }]}>Queued Messages</Text>
-        <Text style={[styles.headerMeta, { color: held?.paused ? palette.warning : palette.faint }]}>
-          {held?.paused ? "· paused" : "· sent in order"}
-        </Text>
+        <Text style={[styles.headerTitle, { color: palette.ink }]}>{held?.paused ? "Queue paused" : "Sends after this turn"}</Text>
+        <Text style={[styles.headerMeta, { color: palette.muted }]}>{items.length}</Text>
         {!canEdit ? (
           <Text style={[styles.readOnlyTag, { color: palette.muted }]}>View-only</Text>
         ) : null}
@@ -114,14 +123,11 @@ export function HeldQueueTray({
           {items.map((item, index) => {
             const isEditing = editingId === item.id;
             const itemBusy = pendingItemId === item.id;
-            const hasAttachments = (item.images?.length ?? 0) > 0 || (item.files?.length ?? 0) > 0;
-            const canMoveUp = canEdit && !busy && index > 0 && !hasAttachments && !((items[index - 1]?.images?.length ?? 0) > 0 || (items[index - 1]?.files?.length ?? 0) > 0);
-            const canMoveDown = canEdit && !busy && index < items.length - 1 && !hasAttachments && !((items[index + 1]?.images?.length ?? 0) > 0 || (items[index + 1]?.files?.length ?? 0) > 0);
 
             return (
               <View
                 key={item.id}
-                style={[styles.itemCard, { backgroundColor: palette.raised, borderColor: isEditing ? palette.accent : palette.border }]}
+                style={[styles.itemCard, { borderTopColor: palette.border }]}
               >
                 {isEditing ? (
                   <View style={styles.editWrap}>
@@ -149,59 +155,23 @@ export function HeldQueueTray({
                     </View>
                     {canEdit ? (
                       <View style={styles.itemControls}>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`Send queued message #${index + 1} now`}
+                        <Button
+                          label="Send right away"
+                          accessibilityLabel={`Send queued message #${index + 1} right away`}
+                          kind="secondary"
+                          size="small"
                           disabled={busy}
                           onPress={() => void onSendNow(item.id)}
-                          style={({ pressed }) => [styles.sendNowBtn, { backgroundColor: palette.accent, opacity: busy ? 0.45 : pressed ? 0.75 : 1 }]}
-                        >
-                          <Send size={12} color={palette.accentInk} />
-                          <Text style={[styles.sendNowText, { color: palette.accentInk }]}>Send now</Text>
-                        </Pressable>
+                        />
                         <Pressable
                           accessibilityRole="button"
-                          accessibilityLabel={`Edit queued message #${index + 1}`}
+                          accessibilityLabel={`Options for queued message #${index + 1}`}
                           disabled={busy}
-                          hitSlop={6}
-                          onPress={() => startEdit(item.id, item.text)}
-                          style={[styles.iconBtn, { backgroundColor: palette.card, borderColor: palette.border, opacity: busy ? 0.4 : 1 }]}
+                          hitSlop={8}
+                          onPress={() => setMenuId(item.id)}
+                          style={({ pressed }) => [styles.more, { backgroundColor: pressed ? palette.selected : "transparent", opacity: busy ? 0.4 : 1 }]}
                         >
-                          <Pencil size={13} color={palette.ink} />
-                        </Pressable>
-                        {items.length > 1 ? (
-                          <>
-                            <Pressable
-                              accessibilityRole="button"
-                              accessibilityLabel={`Move queued message #${index + 1} up`}
-                              disabled={!canMoveUp}
-                              hitSlop={6}
-                              onPress={() => void handleReorder(index, "up")}
-                              style={[styles.iconBtn, { backgroundColor: palette.card, borderColor: palette.border, opacity: canMoveUp ? 1 : 0.35 }]}
-                            >
-                              <ArrowUp size={13} color={palette.ink} />
-                            </Pressable>
-                            <Pressable
-                              accessibilityRole="button"
-                              accessibilityLabel={`Move queued message #${index + 1} down`}
-                              disabled={!canMoveDown}
-                              hitSlop={6}
-                              onPress={() => void handleReorder(index, "down")}
-                              style={[styles.iconBtn, { backgroundColor: palette.card, borderColor: palette.border, opacity: canMoveDown ? 1 : 0.35 }]}
-                            >
-                              <ArrowDown size={13} color={palette.ink} />
-                            </Pressable>
-                          </>
-                        ) : null}
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`Cancel queued message #${index + 1}`}
-                          disabled={busy}
-                          hitSlop={6}
-                          onPress={() => void onCancel(item.id)}
-                          style={[styles.iconBtn, { backgroundColor: `${palette.danger}1a`, borderColor: `${palette.danger}44`, opacity: busy ? 0.4 : 1 }]}
-                        >
-                          <Trash2 size={13} color={palette.danger} />
+                          <MoreHorizontal size={18} color={palette.muted} />
                         </Pressable>
                       </View>
                     ) : null}
@@ -212,31 +182,39 @@ export function HeldQueueTray({
           })}
         </View>
       ) : null}
+      <MenuSheet
+        testID="queued-message-menu"
+        visible={chosen !== null}
+        title={chosen?.text.trim() || "Attachment"}
+        groups={[{ id: "queued", items: [
+          { id: "edit", label: "Edit", icon: (color) => <Pencil size={18} color={color} />, onPress: () => { if (chosen) startEdit(chosen.id, chosen.text); } },
+          items.length > 1 && at > 0 && { id: "up", label: "Move up", detail: plain(at) && plain(at - 1) ? undefined : "A message with files keeps its place.", disabled: !(plain(at) && plain(at - 1)), icon: (color) => <ArrowUp size={18} color={color} />, onPress: () => void handleReorder(at, "up") },
+          items.length > 1 && at < items.length - 1 && { id: "down", label: "Move down", detail: plain(at) && plain(at + 1) ? undefined : "A message with files keeps its place.", disabled: !(plain(at) && plain(at + 1)), icon: (color) => <ArrowDown size={18} color={color} />, onPress: () => void handleReorder(at, "down") },
+          { id: "remove", label: "Remove", destructive: true, icon: (color) => <Trash2 size={18} color={color} />, onPress: () => { if (chosen) void onCancel(chosen.id); } },
+        ] }]}
+        onClose={() => setMenuId(null)}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  tray: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", padding: 10, gap: 8 },
-  header: { flexDirection: "row", alignItems: "center", gap: 6 },
-  countBadge: { minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 5, alignItems: "center", justifyContent: "center" },
-  countText: { fontSize: 11, fontWeight: "700" },
-  headerTitle: { fontSize: 13, fontWeight: "600" },
-  headerMeta: { fontSize: 12, flex: 1 },
-  readOnlyTag: { fontSize: 11, fontWeight: "600" },
+  more: { width: 36, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  tray: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 10, gap: 8 },
+  header: { minHeight: 32, flexDirection: "row", alignItems: "center", gap: 6 },
+  headerTitle: { fontSize: 15, fontWeight: "600" },
+  headerMeta: { fontSize: 13, flex: 1 },
+  readOnlyTag: { fontSize: 12, fontWeight: "600" },
   chevron: { paddingLeft: 4 },
   items: { gap: 7 },
-  itemCard: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 9, gap: 7 },
+  itemCard: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10, gap: 6 },
   itemTop: { flexDirection: "row", alignItems: "flex-start", gap: 7 },
-  indexNum: { fontSize: 12, fontWeight: "700", minWidth: 14, paddingTop: 1 },
-  itemText: { flex: 1, fontSize: 13, lineHeight: 18 },
+  indexNum: { fontSize: 12, fontWeight: "600", minWidth: 14, paddingTop: 1 },
+  itemText: { flex: 1, fontSize: 15, lineHeight: 20 },
   itemControls: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  sendNowBtn: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 28, borderRadius: 8, paddingHorizontal: 9, paddingVertical: 4 },
-  sendNowText: { fontSize: 12, fontWeight: "600" },
-  iconBtn: { width: 28, height: 28, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
   editWrap: { gap: 7 },
-  editingLabel: { fontSize: 11, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.4 },
-  editInput: { minHeight: 54, maxHeight: 110, borderRadius: 9, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 7, fontSize: 13, textAlignVertical: "top" },
+  editingLabel: { fontSize: 12, fontWeight: "600" },
+  editInput: { minHeight: 54, maxHeight: 110, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 7, fontSize: 13, textAlignVertical: "top" },
   editActions: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
   error: { fontSize: 12, lineHeight: 16 },
 });

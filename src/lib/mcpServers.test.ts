@@ -10,7 +10,7 @@ function status(readiness: Record<string, string[]>, organizations: { id: string
 
 const row = (name: string, target: string): McpServerRow => ({ key: `local/${name}`, name, target, auth: "none", headerNames: [], agents: { claudeCode: true, codex: false }, sharedBy: null, off: false, shadowed: false, offer: null, clash: false, hasSecret: false, clientId: null });
 
-describe("Settings › MCP readiness", () => {
+describe("Settings → MCP servers readiness", () => {
   it("is offered only while an organization reports the key, and off when signed out", () => {
     expect(mcpSettingsOffered(status({}))).toBe(false);
     expect(mcpSettingsOffered(status({ a: ["team.nudges.v1"] }))).toBe(false);

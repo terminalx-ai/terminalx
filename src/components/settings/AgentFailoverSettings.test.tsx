@@ -81,7 +81,7 @@ describe("AgentFailoverSettings", () => {
     mocks.setFailover.mockImplementation(async (failover) => baseSettings(failover));
 
     render(<AgentFailoverSettings />);
-    const toggle = (await screen.findByRole("switch", { name: "Automatic agent failover on quota limit" })) as HTMLButtonElement;
+    const toggle = (await screen.findByRole("switch", { name: "Switch agent when one runs out" })) as HTMLButtonElement;
     await waitFor(() => expect(toggle.disabled).toBe(false));
 
     fireEvent.click(toggle);
@@ -185,6 +185,41 @@ describe("AgentFailoverSettings", () => {
         }),
       ),
     );
+  });
+
+  it("switches Add agent off, and says why, while the chosen agent is already in the list", async () => {
+    mocks.get.mockResolvedValue(
+      baseSettings({
+        enabled: true,
+        chain: [
+          { harness: "claude", model: "" },
+          { harness: "codex", model: "" },
+        ],
+      }),
+    );
+    mocks.setFailover.mockImplementation(async (failover) => baseSettings(failover));
+
+    render(<AgentFailoverSettings />);
+    const add = (await screen.findByRole("button", { name: "Add agent" })) as HTMLButtonElement;
+    const pick = screen.getByLabelText("Fallback agent to add") as HTMLSelectElement;
+    await waitFor(() => expect(pick.value).toBe("opencode"));
+    expect(add.disabled).toBe(false);
+    expect(screen.queryByText(/is already in the list/)).toBeNull();
+
+    fireEvent.click(add);
+    await waitFor(() => expect(screen.getByText(/^OpenCode is already in the list\./)).toBeTruthy());
+    expect(add.disabled).toBe(true);
+    expect(document.getElementById(add.getAttribute("aria-describedby")!)?.textContent).toMatch(/^OpenCode is already in the list/);
+
+    // With a model of its own there, the same agent can be added once more.
+    fireEvent.change(pick, { target: { value: "codex" } });
+    expect(screen.getByText(/^Codex is already in the list\./)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Model for Codex"), { target: { value: "gpt-5.4" } });
+    await waitFor(() => expect(mocks.setFailover).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(pick.disabled).toBe(false));
+    fireEvent.change(pick, { target: { value: "codex" } });
+    await waitFor(() => expect(add.disabled).toBe(false));
+    expect(screen.queryByText(/is already in the list/)).toBeNull();
   });
 
   it("pure helpers handle ordering and formatting cleanly", () => {

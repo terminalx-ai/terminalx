@@ -136,12 +136,12 @@ function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, ...rest }: { ta
     <>
       {before && <EarlierTab tab={before} shown={[...shown, before.id]} sessionId={sessionId} logSessionId={logSessionId} tabs={tabs} {...rest} />}
       {!remote && hiddenCount === 0 && log.loadingOlder ? (
-        <div role="status" data-testid="earlier-load-more-loading" className="mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
+        <div role="status" data-testid="earlier-load-more-loading" className="tx-late mb-4 flex items-center justify-center gap-1.5 text-xs text-faint">
           <ProcessingMark tone="current" decorative className="size-3" />
           Loading earlier messages…
         </div>
       ) : !remote && hiddenCount === 0 && log.olderLoadError ? (
-        <div role="alert" data-testid="earlier-load-more-error" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-foreground">
+        <div role="alert" data-testid="earlier-load-more-error" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-foreground">
           <span className="flex min-w-0 items-center gap-1.5">
             <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
             <span className="truncate">Couldn't load earlier messages. Try again.</span>

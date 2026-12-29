@@ -86,7 +86,7 @@ describe("starting a session from a terminalx://new link (PRO-130)", () => {
   it("asks first, naming the project, the branch and the prompt, and creates nothing until asked", async () => {
     render(<LinkSessionDialog />);
     await act(() => askToStartFromLink(link()));
-    expect(within(dialog()).getByText("A link wants to start a session.")).toBeTruthy();
+    expect(within(dialog()).getByText("Something outside TerminalX asks for this. Read it before you start.")).toBeTruthy();
     const list = within(dialog()).getByLabelText("The session the link asks for");
     expect(list.textContent).toContain("Projectweb");
     expect(list.textContent).toContain("Branchfrom main");
@@ -263,6 +263,6 @@ describe("starting a session from a terminalx://new link (PRO-130)", () => {
   it("says how many lines a prompt has", async () => {
     render(<LinkSessionDialog />);
     await act(() => askToStartFromLink(link({ prompt: "one\ntwo\n\nthree" })));
-    expect(within(dialog()).getByText("4 lines")).toBeTruthy();
+    expect(within(dialog()).getByText(/4 lines/)).toBeTruthy();
   });
 });

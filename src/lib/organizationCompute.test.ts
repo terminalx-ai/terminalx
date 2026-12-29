@@ -119,9 +119,9 @@ describe("no limit unless one is set (PRO-371)", () => {
   it("says a count with its limit, or that there is none", () => {
     expect(usageText(3, 50)).toBe("3 of 50");
     expect(usageText(60, null)).toBe("60, no limit");
-    expect(createBudgetSentence(3, 20)).toBe("Each person can create 3 workspaces an hour and 20 a day.");
-    expect(createBudgetSentence(1, null)).toBe("Each person can create 1 workspace an hour.");
-    expect(createBudgetSentence(null, 20)).toBe("Each person can create 20 workspaces a day.");
+    expect(createBudgetSentence(3, 20)).toBe("Each person can create 3 VMs an hour and 20 a day.");
+    expect(createBudgetSentence(1, null)).toBe("Each person can create 1 VM an hour.");
+    expect(createBudgetSentence(null, 20)).toBe("Each person can create 20 VMs a day.");
     expect(createBudgetSentence(null, null)).toBeNull();
   });
 
@@ -143,7 +143,7 @@ describe("no limit unless one is set (PRO-371)", () => {
 
   it("refuses only what is not a whole number of 1 or more, and what cannot be stored", () => {
     for (const typed of ["0", "-1", "2.5", "1e3", "0x10", "ten", "5 0", "+5"]) {
-      expect(messages({ maxWorkspaces: typed }), typed).toEqual(["Workspaces must be a whole number of 1 or more, or blank for no limit."]);
+      expect(messages({ maxWorkspaces: typed }), typed).toEqual(["VMs must be a whole number of 1 or more, or blank for no limit."]);
     }
     expect(messages({ maxRunningWorkspaces: "0" })).toEqual(["Running at once must be a whole number of 1 or more, or blank for no limit."]);
     expect(messages({ perMember: "x" })).toEqual(["Running per person must be a whole number of 1 or more, or blank for no limit."]);
@@ -151,7 +151,7 @@ describe("no limit unless one is set (PRO-371)", () => {
       "New per person, per hour must be a whole number of 1 or more, or blank for no limit.",
       "New per person, per day must be a whole number of 1 or more, or blank for no limit.",
     ]);
-    expect(messages({ maxWorkspaces: "2147483648" })).toEqual(["Workspaces is too large to store. The most is 2147483647."]);
+    expect(messages({ maxWorkspaces: "2147483648" })).toEqual(["VMs is too large to store. The most is 2147483647."]);
     expect(messages({ createsPerDay: "99999999999999999999" })).toEqual(["New per person, per day is too large to store. The most is 2147483647."]);
     // A refused field names itself, for the form to mark.
     expect(checkLimits({ ...blank, perMember: "0" }, noCeilings).problems[0].fields).toEqual(["perMember"]);
@@ -159,11 +159,11 @@ describe("no limit unless one is set (PRO-371)", () => {
 
   it("compares two limits only where both are set", () => {
     expect(messages({ maxRunningWorkspaces: "100" })).toEqual([]);
-    expect(messages({ maxWorkspaces: "50", maxRunningWorkspaces: "100" })).toEqual(["Running at once must be no larger than the workspace limit."]);
+    expect(messages({ maxWorkspaces: "50", maxRunningWorkspaces: "100" })).toEqual(["Running at once must be no larger than the VM limit."]);
     expect(messages({ maxWorkspaces: "100", maxRunningWorkspaces: "100" })).toEqual([]);
 
     expect(messages({ perMember: "9" })).toEqual([]);
-    expect(messages({ maxWorkspaces: "4", perMember: "9" })).toEqual(["Running per person must be no larger than the workspace limit."]);
+    expect(messages({ maxWorkspaces: "4", perMember: "9" })).toEqual(["Running per person must be no larger than the VM limit."]);
     // The server does not compare the cap per person with the running limit, so nor does the form.
     expect(messages({ maxRunningWorkspaces: "2", perMember: "9" })).toEqual([]);
 
@@ -173,7 +173,7 @@ describe("no limit unless one is set (PRO-371)", () => {
     expect(checkLimits({ ...blank, createsPerHour: "30", createsPerDay: "20" }, noCeilings).problems[0].fields).toEqual(["createsPerHour", "createsPerDay"]);
     expect(messages({ createsPerHour: "20", createsPerDay: "20" })).toEqual([]);
     // A field that is not a number is not compared: one sentence about it is enough.
-    expect(messages({ maxWorkspaces: "0", maxRunningWorkspaces: "100" })).toEqual(["Workspaces must be a whole number of 1 or more, or blank for no limit."]);
+    expect(messages({ maxWorkspaces: "0", maxRunningWorkspaces: "100" })).toEqual(["VMs must be a whole number of 1 or more, or blank for no limit."]);
   });
 
   it("holds the running limit to the operator's cap, where the operator set one", () => {
@@ -188,7 +188,7 @@ describe("no limit unless one is set (PRO-371)", () => {
 
   it("keeps an older server's rules: it needs a workspace limit, and none above its ceiling", () => {
     const older = { workspaceCeiling: 50, runningWorkspaceCeiling: 2 };
-    const refusal = "Workspaces must be a whole number from 1 to 50, the most this TerminalX service allows.";
+    const refusal = "VMs must be a whole number from 1 to 50, the most this TerminalX service allows.";
     expect(messages({ maxWorkspaces: "50" }, older)).toEqual([]);
     expect(messages({ maxWorkspaces: "" }, older)).toEqual([refusal]);
     expect(messages({ maxWorkspaces: "51" }, older)).toEqual([refusal]);

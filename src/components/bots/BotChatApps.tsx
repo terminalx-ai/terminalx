@@ -7,10 +7,11 @@
 import { thisComputer } from "@/lib/platform";
 import { useState } from "react";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { Check, Copy, Hash, Send } from "@/icons";
+import { Hash, Send } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { CopySwap } from "@/components/ui/CopySwap";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
@@ -40,7 +41,7 @@ export function chatAppRow(bot: Pick<Bot, "name">, service: ChatAppService, view
   return { state: view.state === "connecting" ? "Connecting…" : "Connected", on: view.state !== "connecting", detail: places.length ? `${where} · ${how}` : `${view.account?.name ?? ""} · ${where}` };
 }
 
-const FIELD = "h-8 w-full min-w-0 rounded-md border border-hairline bg-background px-2 font-mono text-xs outline-none focus:border-ring";
+const FIELD = "tx-field h-9 w-full min-w-0 rounded-[11px] bg-transparent px-3 font-mono text-sm text-foreground outline-none placeholder:text-faint";
 
 const STEPS: Record<ChatAppService, { title: string; steps: string[]; fields: { key: string; label: string; placeholder: string }[] }> = {
   telegram: {
@@ -108,20 +109,20 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent width="max-w-[30rem]" className="rounded-[20px] p-5" data-testid={`bot-chat-app-dialog-${service}`}>
-        <DialogTitle className="mr-8 text-sm font-semibold">{shown?.connected ? `${name} · ${shown.account?.name ?? ""}` : `Connect ${name}`}</DialogTitle>
-        <DialogDescription className="mt-1 text-xs leading-[18px] text-muted-foreground">
+      <DialogContent width="max-w-[30rem]" data-testid={`bot-chat-app-dialog-${service}`}>
+        <DialogHeader><DialogTitle>{shown?.connected ? `${name} · ${shown.account?.name ?? ""}` : `Connect ${name}`}</DialogTitle>
+        <DialogDescription>
           {`Messages from a chat you link reach ${bot.name}; its replies, reports and questions come back there. Messages from any other chat are refused and never reach it.`}
-        </DialogDescription>
+        </DialogDescription></DialogHeader>
 
         {!shown?.connected ? (
-          <form className="mt-3 flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); if (ready && !busy) void connect(); }}>
-            <div className="text-xs font-medium text-foreground">{steps.title}</div>
-            <ol className="list-decimal space-y-1 pl-4 text-xs leading-[18px] text-muted-foreground">
+          <form className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); if (ready && !busy) void connect(); }}>
+            <div className="text-sm font-medium text-foreground">{steps.title}</div>
+            <ol className="-mt-2 list-decimal space-y-1.5 ps-5 text-xs text-muted-foreground marker:text-faint">
               {steps.steps.map((step) => <li key={step}>{step}</li>)}
             </ol>
             {steps.fields.map((field) => (
-              <label key={field.key} className="flex flex-col gap-1 text-xs text-muted-foreground">
+              <label key={field.key} className="flex flex-col gap-1.5 text-xs font-medium text-foreground">
                 {field.label}
                 <input
                   type="password"
@@ -135,25 +136,25 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                 />
               </label>
             ))}
-            <p className="text-xs leading-4 text-faint">Kept on {thisComputer} with the bots' other logins, readable by you alone; never in the bot's settings or its sessions.</p>
+            <p className="text-xs text-muted-foreground">Kept on {thisComputer} with the bots' other logins, readable by you alone; never in the bot's settings or its sessions.</p>
             {error && <p role="alert" className="text-xs text-destructive" data-testid="bot-chat-app-error">{error}</p>}
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={onClose}>Cancel</Button>
-              <Button type="submit" size="sm" disabled={!ready || !!busy} data-testid="bot-chat-app-connect">
+              <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+              <Button type="submit" disabled={!ready || !!busy} data-testid="bot-chat-app-connect">
                 {busy === "connect" && <ProcessingMark size="icon" tone="current" decorative />}
                 {busy === "connect" ? "Checking…" : "Connect"}
               </Button>
             </div>
           </form>
         ) : (
-          <div className="mt-3 flex flex-col gap-3">
+          <div className="flex flex-col gap-5">
             {shown.state === "failing" && <p role="alert" className="text-xs text-destructive">{shown.why || `${name} did not answer.`}</p>}
             <div>
-              <div className="mb-1 text-xs font-medium text-muted-foreground">Linked chats</div>
+              <div className="mb-1 text-sm font-medium text-foreground">Linked chats</div>
               {shown.links.length === 0 ? (
-                <p className="text-xs text-faint">None yet: make a code and send it from the chat to link.</p>
+                <p className="text-xs text-muted-foreground">None yet. Make a code, then send it from the chat you want to link.</p>
               ) : (
-                <ul className="rounded-md border border-hairline px-2.5" data-testid="bot-chat-app-links">
+                <ul data-testid="bot-chat-app-links">
                   {shown.links.map((link) => (
                     <li key={link.chat} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-xs first:border-t-0">
                       <span className="min-w-0 flex-1 truncate">{link.direct ? "Direct chat" : link.name}</span>
@@ -165,7 +166,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
               )}
             </div>
             {shown.code && made ? (
-              <div className="rounded-md border border-hairline bg-card/60 p-2.5" data-testid="bot-chat-app-code">
+              <div className="tx-notice rounded-xl px-4 py-3" data-testid="bot-chat-app-code">
                 <div className="text-xs text-muted-foreground">
                   {service === "telegram" ? `Send this code to ${shown.account?.name ?? "the bot"} from the chat to link, or open the link on your phone.` : `Send this code to the app in a direct message, or mention it with the code in a channel it is in.`}
                 </div>
@@ -173,16 +174,16 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                   <span className="font-mono text-lg tracking-[0.2em] text-foreground">{made.code}</span>
                   <WithTooltip label={copied ? "Copied" : "Copy the code"}>
                     <Button variant="ghost" size="icon-xs" aria-label="Copy the code" onClick={() => { void copyText(made.code); setCopied(true); window.setTimeout(() => setCopied(false), 1500); }}>
-                      {copied ? <Check /> : <Copy />}
+                      <CopySwap copied={copied} />
                     </Button>
                   </WithTooltip>
-                  {made.link && <Button variant="outline" size="xs" onClick={() => void openExternalWebUrl(made.link!)}>Open in Telegram</Button>}
+                  {made.link && <Button variant="secondary" size="xs" onClick={() => void openExternalWebUrl(made.link!)}>Open in Telegram</Button>}
                   {made.expires && <span className="ml-auto text-xs text-faint">Good for 10 minutes</span>}
                 </div>
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void act("link", () => linkChatApp(bot.id, service))} data-testid="bot-chat-app-link">
+                <Button variant="secondary" size="sm" disabled={!!busy} onClick={() => void act("link", () => linkChatApp(bot.id, service))} data-testid="bot-chat-app-link">
                   {busy === "link" && <ProcessingMark size="icon" tone="current" decorative />}{shown.code ? "Make a new code" : "Link a chat"}
                 </Button>
                 {shown.code && <span className="text-xs text-faint">A code made earlier still waits; a new one replaces it.</span>}
@@ -193,8 +194,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
             <div className="flex items-center justify-between gap-2">
               <Button
                 variant="ghost"
-                size="sm"
-                className="text-destructive"
+                className="-ms-3.5 text-destructive"
                 disabled={!!busy}
                 onClick={async () => {
                   const yes = await confirmInApp({
@@ -210,7 +210,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
               >
                 Disconnect
               </Button>
-              <Button size="sm" onClick={onClose}>Done</Button>
+              <Button onClick={onClose}>Done</Button>
             </div>
           </div>
         )}
@@ -225,11 +225,11 @@ function Activity({ view, service }: { view: BotChatAppsView | null; service: st
   if (rows.length === 0) return null;
   return (
     <div>
-      <div className="mb-1 text-xs font-medium text-muted-foreground">Lately</div>
-      <ul className="rounded-md border border-hairline px-2.5" data-testid="bot-chat-app-activity">
+      <div className="mb-1 text-sm font-medium text-foreground">Lately</div>
+      <ul data-testid="bot-chat-app-activity">
         {rows.map((message, index) => (
           <li key={`${message.at}:${index}`} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-xs first:border-t-0">
-            <span className={cn("w-[96px] shrink-0", message.state === "delivered" ? "text-muted-foreground" : "text-faint")}>{MESSAGE_STATE[message.state] ?? message.state}</span>
+            <span className={cn("w-24 shrink-0", message.state === "delivered" ? "text-muted-foreground" : "text-faint")}>{MESSAGE_STATE[message.state] ?? message.state}</span>
             <span className="min-w-0 flex-1 truncate text-faint" title={message.why || undefined}>
               {`${message.by} · ${message.direct ? "Direct chat" : message.chat}${message.why ? ` · ${message.why}` : ""}`}
             </span>

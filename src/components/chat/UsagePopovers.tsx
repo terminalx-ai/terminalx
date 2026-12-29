@@ -319,7 +319,7 @@ export function TurnDetailsPopover({ turn, fallback, label, children }: { turn: 
         <Detail label="Permission mode">{mode ? pickerMode(mode)?.label ?? mode : "Not recorded"}</Detail>
       </dl>
       <div className="mt-2 border-t border-hairline pt-3 text-xs">
-        <p className="mb-1 text-xs font-medium uppercase tracking-wide text-faint">Tokens this turn</p>
+        <p className="mb-1 text-xs font-medium text-faint">Tokens this turn</p>
         <dl>
           <Detail label="Input">{count(input)}</Detail>
           <Detail label="Output">{count(usage?.outputTokens)}</Detail>

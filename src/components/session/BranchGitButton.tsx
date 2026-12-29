@@ -15,6 +15,7 @@ import { WithTooltip } from "@/components/ui/tooltip";
 import { isMac, joinKeycaps } from "@/lib/shortcuts";
 import { useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
 import { BRANCH_ACTIONS, BRANCH_STATES, branchError, branchStep, useBranchStep, type BranchAction, type BranchRequest } from "@/lib/branchStep";
+import { MERGE_VERB, fixChecksLabel, mergeWords, noteBranchStep } from "@/lib/branchStepView";
 import { githubCompareUrl } from "@/lib/gitPrompts";
 import { getPrefs } from "@/lib/prefs";
 import { prExternalUrl } from "@/lib/prUrl";
@@ -28,7 +29,7 @@ import type { AgentEvent } from "@/types/events";
  * the palette rows and their confirmation dialogs must still work, so it mounts this with only the dialog
  * and a quiet result line.
  */
-export function BranchGitButton({ session, tabId, keysOnly = false }: { session: SessionEntry; tabId?: string; keysOnly?: boolean }) {
+export function BranchGitButton({ session, tabId, keysOnly: noPill = false, nextStep = false }: { session: SessionEntry; tabId?: string; keysOnly?: boolean; nextStep?: boolean }) {
   const statusKey = session.tabs.map((tab) => `${tab.id}:${tab.status}`).join(",");
   const { snapshot, error: readError, refreshing, refresh } = useBranchStep(session.id, statusKey);
   const [running, setRunning] = useState<string | null>(null);
@@ -56,6 +57,8 @@ export function BranchGitButton({ session, tabId, keysOnly = false }: { session:
     || (awaitingStatus && session.tabs.some((tab) => tab.status === "in_progress" || tab.status === "waiting"));
   const state = agentWorking ? BRANCH_STATES.agentWorking : snapshot ? BRANCH_STATES[snapshot.state] : null;
   const agentAction = (action: BranchAction) => BRANCH_ACTIONS[action].agent || (action === "pull" && snapshot?.pullNeedsAgent);
+  // `nextStep`: the pill is there only while the branch has a step to take, so it never says what cannot be done.
+  const keysOnly = noPill || (nextStep && !(state?.action && !agentWorking && !readError && (running || snapshot?.actions.includes(state.action))));
   const enabled = (action: BranchAction) => !!snapshot?.actions.includes(action) && !readError && !agentWorking && !running && (!agentAction(action) || !!tabId);
 
   useEffect(() => {
@@ -137,7 +140,7 @@ export function BranchGitButton({ session, tabId, keysOnly = false }: { session:
         } else {
           await run(request);
         }
-      } else if (action === "commitPush" || action === "createPr" || (request.confirmedAccount && !request.confirmedAccount.approved)) {
+      } else if (action === "commitPush" || action === "createPr" || action === "merge" || (request.confirmedAccount && !request.confirmedAccount.approved)) {
         setMessage(action === "createPr" ? session.title : "");
         setBody("");
         setDraftPr(!!options?.draft);
@@ -174,11 +177,24 @@ export function BranchGitButton({ session, tabId, keysOnly = false }: { session:
   }, [session.id, snapshot]);
   // Failing checks say how many, in red, as the next step (PRO-394, design 05.02: "Fix 2 failing checks").
   const failing = !agentWorking && snapshot?.state === "checksFailing" ? new Set((snapshot.pr?.checks ?? []).filter(isFailingCheck).map((check) => check.name)).size : 0;
-  const label = running ?? (failing ? `Fix ${failing} failing ${failing === 1 ? "check" : "checks"}` : state?.label || "Git actions");
+  const label = running ?? (failing ? fixChecksLabel(failing) : state?.label || "Git actions");
   const tooltip = snapshot
     ? `${state?.detail}. Base: ${snapshot.base}. Merge method: ${snapshot.mergeMethod}.${snapshot.state === "behind" ? (snapshot.pullNeedsAgent ? " The agent preserves uncommitted work while pulling." : snapshot.behindUpstream ? " Pull fast-forwards from the upstream branch." : " Pull merges the latest base into this branch.") : ""}`
     : "Reading branch status";
   const failure = error;
+  // The Changes view says this same step and presses it through here (branchStepView).
+  const canStep = !!state?.action && enabled(state.action) && !pending;
+  const shownState = agentWorking ? "agentWorking" : snapshot?.state;
+  const readable = !!snapshot && !readError;
+  useEffect(() => {
+    if (!snapshot || !readable || !shownState || shownState === "hidden") { noteBranchStep(session.id, null); return; }
+    const action = BRANCH_STATES[shownState].action;
+    noteBranchStep(session.id, {
+      state: shownState, snapshot, label, action, enabled: canStep, busy: !!running, error, notice,
+      run: () => { if (action) void latest.current.prepare(action); },
+    });
+  }, [session.id, snapshot, readable, shownState, label, canStep, running, error, notice]);
+  useEffect(() => () => noteBranchStep(session.id, null), [session.id]);
   if ((!snapshot || snapshot.state === "hidden" || snapshot.state === "merged") && !error && !running && !pending) return null;
   const needsMessage = !pending?.agentPrompt && (pending?.action === "commitPush" || pending?.action === "createPr");
   const manualPrUrl = snapshot ? githubCompareUrl(snapshot.remoteUrl, snapshot.base, snapshot.branch) : null;
@@ -189,13 +205,13 @@ export function BranchGitButton({ session, tabId, keysOnly = false }: { session:
     <div className="flex min-w-0 items-center gap-2" data-testid={keysOnly ? "branch-git-keys" : "branch-git-button"}>
       {!keysOnly && <div className="flex shrink-0 items-center">
         <WithTooltip label={tooltip} shortcut={state?.action ? BRANCH_ACTIONS[state.action].shortcut : undefined}>
-          <Button variant="outline" size="sm" className={cn("max-w-52 rounded-r-none border-r-0", failing && "border-destructive/30 bg-destructive/15 text-destructive hover:bg-destructive/25")} aria-label={label} data-tone={failing ? "bad" : undefined} disabled={!state?.action || !enabled(state.action) || !!pending} onClick={() => state?.action && void prepare(state.action)}>
+          <Button variant="outline" size="sm" className={cn("max-w-52 rounded-r-[3px]", failing && "border-destructive/30 bg-destructive/15 text-destructive hover:bg-destructive/25")} aria-label={label} data-tone={failing ? "bad" : undefined} disabled={!state?.action || !enabled(state.action) || !!pending} onClick={() => state?.action && void prepare(state.action)}>
             {running || refreshing || agentWorking ? <ProcessingMark tone="current" decorative className="size-3.5" /> : failing ? <CircleX className="size-3.5" /> : <GitBranch className="size-3.5" />}
             <span className="truncate @max-[520px]/session-header:hidden">{label}</span>
           </Button>
         </WithTooltip>
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button variant="outline" size="sm" className={cn("rounded-l-none px-1.5", failing && "border-destructive/30 border-l-black/15 bg-destructive/15 text-destructive hover:bg-destructive/25")} aria-label="Git actions"><ChevronDown className="size-3" /></Button></DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild><Button variant="outline" size="sm" className={cn("ml-px rounded-l-[3px] px-1.5", failing && "border-destructive/30 border-l-black/15 bg-destructive/15 text-destructive hover:bg-destructive/25")} aria-label="Git actions"><ChevronDown className="size-3" /></Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             {(Object.entries(BRANCH_ACTIONS) as [BranchAction, typeof BRANCH_ACTIONS[BranchAction]][]).map(([action, definition]) => (
               <DropdownMenuItem key={action} disabled={!enabled(action) || !!pending} onSelect={() => void prepare(action)}>
@@ -228,12 +244,12 @@ export function BranchGitButton({ session, tabId, keysOnly = false }: { session:
       <Dialog open={!!pending} onOpenChange={(open) => { if (!open) setPending(null); }}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{pending?.draft ? "Create draft PR" : pending ? BRANCH_ACTIONS[pending.action].label : "Git action"}</DialogTitle>
+            <DialogTitle>{pending?.draft ? "Create draft PR" : pending?.action === "merge" ? `Merge${pending.expected.pr ? ` #${pending.expected.pr.number}` : ""} into ${pending.expected.base.replace(/^origin\//, "")}?` : pending ? BRANCH_ACTIONS[pending.action].label : "Git action"}</DialogTitle>
             <DialogDescription>
               {pending?.action === "commitPush" && !pending.agentPrompt ? "Commit all staged, unstaged and new files in this checkout, then push to origin. " : null}
               {pending?.action === "commitPush" && pending.agentPrompt ? "Ask the agent to commit uncommitted changes and push this branch. " : null}
               {pending?.action === "createPr" && pending.agentPrompt ? `Ask the agent to commit, push, review the diff and open a${pending.draft ? " draft" : ""} pull request into ${pending.expected.base}. ` : null}
-              {pending?.action === "merge" ? `Merge into ${pending.expected.base} using ${pending.expected.mergeMethod}. ` : null}
+              {pending?.action === "merge" ? `${mergeWords(pending.expected.mergeMethod, pending.expected.base)} Everyone who works from ${pending.expected.base.replace(/^origin\//, "")} gets it, and only a new change can take it back. ` : null}
               {pending?.confirmedAccount && <>{pending.action === "merge" ? "GitHub account" : "Push as"}: <strong>{pending.confirmedAccount.login}</strong>. {pending.confirmedAccount.approved ? "Publishing is approved for this session." : "Allow publishing from this session with this account?"}</>}
             </DialogDescription>
           </DialogHeader>
@@ -247,13 +263,14 @@ export function BranchGitButton({ session, tabId, keysOnly = false }: { session:
             </label>
           )}
           <DialogFooter>
+            {pending?.action === "merge" && <Button variant="ghost" className="me-auto" onClick={() => { setPending(null); showPanelTab("branch"); }}>Other ways to merge</Button>}
             <Button variant="ghost" onClick={() => setPending(null)}>Cancel</Button>
             {needsMessage && pending?.action === "createPr" && tabId && (
               <Button variant="outline" onClick={() => pending && void run({ ...pending, message, body, draft: draftPr, agentPrompt: true, extraInstructions: getPrefs().createPrInstructions })}>
                 Let agent write PR
               </Button>
             )}
-            <Button disabled={!pending || (needsMessage && !message.trim())} onClick={() => pending && void run({ ...pending, message, body, ...(pending.action === "createPr" ? { draft: pending.draft ?? draftPr } : {}) })}>{pending ? BRANCH_ACTIONS[pending.action].label : "Continue"}</Button>
+            <Button disabled={!pending || (needsMessage && !message.trim())} onClick={() => pending && void run({ ...pending, message, body, ...(pending.action === "createPr" ? { draft: pending.draft ?? draftPr } : {}) })}>{pending?.action === "merge" ? MERGE_VERB[pending.expected.mergeMethod] : pending ? BRANCH_ACTIONS[pending.action].label : "Continue"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

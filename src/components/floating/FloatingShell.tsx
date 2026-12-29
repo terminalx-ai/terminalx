@@ -223,7 +223,7 @@ function PinButton() {
     saveFloatingSettings({ alwaysOnTop: !pinned }).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   };
   return (
-    <WithTooltip label={error ?? (pinned ? "Stays on top of other windows. Click to unpin." : "Keep on top of other windows")}>
+    <WithTooltip label={error ?? (pinned ? "On top of other windows. Press to let it go behind." : "Keep on top of other windows")}>
       <Button variant="ghost" size="icon-sm" aria-label="Keep on top" aria-pressed={pinned} onClick={toggle} className={cn(pinned && "bg-veil-strong text-foreground")}>
         {pinned ? <Pin /> : <PinOff />}
       </Button>
@@ -307,8 +307,8 @@ function QuickChatSwitcher({ current, onNew }: { current: SessionEntry | null; o
               );
             })}
             {chats.length > recent.length && (
-              <div role="note" className="px-2 py-1 text-2xs text-muted-foreground">
-                {chats.length - recent.length} older {chats.length - recent.length === 1 ? "chat is" : "chats are"} listed under Quick chats in the main window.
+              <div role="note" className="px-2 py-1 text-xs text-muted-foreground">
+                {chats.length - recent.length} more under Quick chats in the main window
               </div>
             )}
           </>

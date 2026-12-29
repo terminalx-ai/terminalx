@@ -12,7 +12,7 @@ import {
 
 /**
  * Module-level store for unsaved shortcut edits when settings.json cannot be written (PRO-302).
- * Persists across navigating away from and returning to Settings › Keyboard shortcuts
+ * Persists across navigating away from and returning to Settings → Keyboard shortcuts
  * within the same app run, while keeping the old keys active until a retry succeeds.
  */
 export interface UnsavedShortcut {
@@ -145,7 +145,7 @@ export function cancelUnsavedShortcut(id: ShortcutId): void {
   emit();
 }
 
-/** Dismiss the toast while keeping the unsaved row(s) visible on Settings › Keyboard shortcuts. */
+/** Dismiss the toast while keeping the unsaved row(s) visible on Settings → Keyboard shortcuts. */
 export function dismissUnsavedShortcutToast(): void {
   if (toastDismissed) return;
   toastDismissed = true;

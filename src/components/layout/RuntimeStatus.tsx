@@ -68,7 +68,7 @@ export function RuntimeStatus({ tier }: { tier: "full" | "compact" | "icon" }) {
           sticky="always"
           data-status-context-exempt
           onContextMenu={(event) => { suppressNativeContextMenu(event); event.stopPropagation(); }}
-          className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[24rem] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl bg-popover p-3 text-popover-foreground shadow-surface hairline outline-none data-[state=open]:animate-fade-in"
+          className="z-(--z-menu) max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[24rem] max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl bg-popover p-3.5 text-popover-foreground tx-elevated outline-none data-[state=open]:animate-fade-in"
         >
           <OutdatedRuntimeDetails epoch={runtime.epoch} outdated={outdated} />
         </PopoverPrimitive.Content>
@@ -115,16 +115,16 @@ export function OutdatedRuntimeDetails({ epoch, outdated }: { epoch: string; out
     : `${verb} stops ${busy ? (work.length === 1 ? "that" : "all of that") : "its agents"}, and its terminals and whatever they run; each agent picks up its conversation again when its tab starts.`;
   return (
     <div className="text-xs">
-      <div className="font-medium">Runtime {running ?? "older"} → {app}</div>
+      <div className="text-sm font-medium">Runtime {running ?? "older"} → {app}</div>
       <p className="mt-1 text-muted-foreground">
         The runtime your agents and terminals run in is {running ? `version ${running}` : "an earlier version"}; this app is {app}. {waiting}
       </p>
-      {busy && <ul className="mt-1 max-h-40 list-disc overflow-y-auto pl-4 text-muted-foreground">{work.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+      {busy && <ul className="mt-1 max-h-40 list-disc overflow-y-auto pl-4 text-foreground">{work.map((item, index) => <li key={index}>{item}</li>)}</ul>}
       {wait && <p role="status" className="mt-1 text-warning">{handoverWaitText(running, wait)} TerminalX keeps trying.</p>}
       {(failure ?? problem) && <p role="alert" className="mt-1 text-destructive">{failure ?? problem}</p>}
       <p className="mt-2 text-muted-foreground">{restarts}</p>
       <div className="mt-2.5 flex justify-end">
-        <Button variant="outline" size="sm" disabled={restarting} onClick={() => void restart()}>
+        <Button variant="secondary" size="sm" disabled={restarting} onClick={() => void restart()}>
           {restarting ? "Restarting…" : failed ? "Try again" : "Restart now"}
         </Button>
       </div>

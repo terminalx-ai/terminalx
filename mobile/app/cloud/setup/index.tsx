@@ -66,7 +66,7 @@ export default function SetupStepsScreen() {
       {snapshot.error ? <Notice tone="warning" text={codeText(snapshot.error) ?? undefined} /> : null}
       <SectionTitle>{organization.name}</SectionTitle>
       <View>{view.noCompute ? <NoComputeCard name={organization.name} /> : <SetupCard testID="setup-card" view={view} offline={offline} onOpen={(step: SetupStepKey) => router.push(stepHref(step, organization.orgId))} />}</View>
-    </ScrollView> : <EmptyState title="No organization is being set up" detail={catalog ? "Go back to the Cloud tab to start." : "Sign in to set up cloud workspaces."} />}
+    </ScrollView> : <EmptyState title="No organization is being set up" detail={catalog ? "Go back to the Cloud tab to start." : "Sign in to set up cloud VMs."} />}
   </>;
 }
 

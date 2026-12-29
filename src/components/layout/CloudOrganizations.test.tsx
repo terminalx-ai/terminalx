@@ -117,7 +117,7 @@ describe("cloud organizations in the sidebar", () => {
   it.each([
     ["the server counts the waking one", 2],
     ["the server has not counted it yet", 1],
-  ])("counts a waking workspace as starting, never as running (%s)", async (_name, used) => {
+  ])("counts a waking VM as starting, never as running (%s)", async (_name, used) => {
     const waking = item("ws-2", ORG, { state: "suspended" });
     waking.latestOperation = { id: "op", workspaceId: "ws-2", type: "create", action: "resume", state: "running", stage: "connecting-relay", createdAt: Date.now() } as never;
     await act(async () => {
@@ -132,7 +132,7 @@ describe("cloud organizations in the sidebar", () => {
       await catalog.ingestCloudList({ workspaces: [], quota: { used: 3, limit: 5, running: { used: 3, limit }, total: { used: 4, limit: 10 } } }, ORG);
     });
     mount();
-    const description = `${limit === null ? "3" : "3 of 5"} cloud workspaces running · 4 of 10 workspaces in all, stopped ones included`;
+    const description = `${limit === null ? "3" : "3 of 5"} cloud VMs running · 4 of 10 VMs in all, stopped ones included`;
     const fold = within(orgSection(ORG)).getByRole("button", { name: "Acme", description });
     expect(fold.tabIndex).toBe(0);
     expect(fold.querySelector("button, [tabindex]")).toBeNull();
@@ -218,7 +218,7 @@ describe("cloud organizations in the sidebar", () => {
     });
     mount();
     const archive = await screen.findByTestId("cloud-node-archived");
-    await act(async () => { fireEvent.click(within(archive).getByRole("button", { name: "Archived workspaces (1)" })); });
+    await act(async () => { fireEvent.click(within(archive).getByRole("button", { name: "Archived VMs (1)" })); });
     expect(within(archive).getByText("archive-api")).toBeTruthy();
     expect(within(archive).queryByText("archive-site")).toBeNull();
     await act(async () => { prefs.setPrefs({ sidebarFilters: { "a@example.com": "needs" } }); });
@@ -236,8 +236,8 @@ describe("cloud organizations in the sidebar", () => {
     // When viewer ownership is unresolved, omit empty built-in sections ("—" / "No workspaces yet") above fallback projects.
     expect(within(acme).getAllByRole("group").map((group) => group.getAttribute("aria-label"))).toEqual(["acme/api", "image-only"]);
     expect(within(acme).queryByText("—")).toBeNull();
-    expect(within(acme).queryByText("No workspaces yet")).toBeNull();
-    expect(within(acme).queryByText("No shared workspaces")).toBeNull();
+    expect(within(acme).queryByText("No VMs yet")).toBeNull();
+    expect(within(acme).queryByText("No shared VMs")).toBeNull();
     const api = within(acme).getByRole("group", { name: "acme/api" });
     expect(within(api).queryAllByTestId("cloud-workspace-group")).toHaveLength(0);
     const fix = within(api).getByRole("button", { name: /^Fix login redirect/ });

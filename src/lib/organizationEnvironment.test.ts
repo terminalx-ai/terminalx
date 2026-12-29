@@ -205,7 +205,7 @@ describe("failed build summary (PRO-389)", () => {
     const version = { ...base, exitCode: 100, failureLine: 9 };
     expect(failureSummary(version)).toBe("exit 100 in the install script, line 9");
     expect(failureOutcome(version, { number: 7 })).toBe("install script exited with 100 · environment v7 stays active");
-    expect(failureOutcome(version, null)).toBe("install script exited with 100 · workspaces keep the provider's base image");
+    expect(failureOutcome(version, null)).toBe("install script exited with 100 · VMs keep the provider's base image");
   });
 
   it("reads the line and status from the step's log when the server sends neither", async () => {

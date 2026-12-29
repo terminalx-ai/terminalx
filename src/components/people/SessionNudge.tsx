@@ -64,9 +64,9 @@ function NudgeComposer({ session, userId, revision }: { session: NudgeSession; u
       {editing ? (
         <form onSubmit={(event) => { event.preventDefault(); void send(); }} className="space-y-2">
           <p className="truncate text-xs text-muted-foreground">About {session.title}</p>
-          <textarea aria-label="Nudge message" className="min-h-14 w-full rounded border border-hairline bg-background p-2 text-xs" value={text} onChange={(event) => setText(event.target.value)} disabled={sending} />
+          <textarea aria-label="Nudge message" className="tx-field min-h-14 w-full resize-y rounded-[10px] bg-transparent px-3 py-2 text-sm outline-none" value={text} onChange={(event) => setText(event.target.value)} disabled={sending} />
           <div className="flex gap-2">
-            <Button type="submit" size="xs" variant="accent" disabled={!valid || sending}>Send nudge</Button>
+            <Button type="submit" size="xs" disabled={!valid || sending}>Send nudge</Button>
             <Button type="button" size="xs" variant="ghost" disabled={sending} onClick={() => setEditing(false)}>Cancel</Button>
           </div>
         </form>

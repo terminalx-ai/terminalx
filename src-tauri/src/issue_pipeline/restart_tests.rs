@@ -8,7 +8,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::super::awake::{self, Sleep};
-use super::super::engine::{handed_over, recover_except, step_under_way, take_up, turn_failed_or_slept};
+#[cfg(unix)]
+use super::super::engine::step_under_way;
+use super::super::engine::{handed_over, recover_except, take_up, turn_failed_or_slept};
 use super::*;
 use crate::automations::{taken_up, AutomationHost, AutomationRun, AutomationRunStatus};
 use crate::sink::EventSink;

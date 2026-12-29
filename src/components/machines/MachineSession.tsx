@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { thisComputer } from "@/lib/platform";
-import { ChevronDown, ChevronUp, PanelBottomClose, Play, Plus, RotateCw, SquareTerminal, Unplug, Wrench } from "@/icons";
+import { ChevronDown, ChevronUp, PanelBottomClose, Play, Plus, RotateCw, ShieldX, SquareTerminal, Unplug, WifiOff, Wrench } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { CloudTerminalPane } from "@/components/cloud/CloudTerminalPane";
 import { Button } from "@/components/ui/button";
+import { Band } from "@/components/ui/Band";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import type { CloudSessionModel } from "@/lib/cloudSession";
@@ -22,7 +23,7 @@ import { useMachineSessionRuns } from "@/lib/machineRuns";
 import { MachineChip, MachineLocation, tryingText, useTick } from "./connectionStatus";
 import { MachineRunPane, MachineSetupPane } from "./MachineRunPanes";
 import { MachineHiddenFeatures } from "./MachineFeatureNotice";
-import { MachineMessage } from "./MachineMessage";
+import { machineMessageText } from "./MachineMessage";
 import { AddMachineDialog } from "./AddMachineDialog";
 
 export { MACHINE_LOCAL_ONLY } from "./MachineMessage";
@@ -86,74 +87,62 @@ export function MachineConnectionNotice({ machineId, name, state }: { machineId:
     const trying = state.state === "updating" ? "Back in under a minute." : tryingText(state.trying);
     const detail = [trying, "The agent keeps working there."].filter(Boolean).join(" ");
     return (
-      <div className="flex shrink-0 items-start gap-2.5 border-b border-hairline px-4 py-2.5 text-xs" role="status" data-testid="machine-session-reconnecting">
-        <ProcessingMark decorative className="mt-0.5 size-3.5 shrink-0 text-warning" />
-        <div className="min-w-0">
-          <div className="text-foreground">{title}</div>
-          <div className="text-muted-foreground">{detail}</div>
-        </div>
-      </div>
+      <Band data-testid="machine-session-reconnecting" lead={<ProcessingMark tone="info" decorative className="mt-px size-4 shrink-0" />} title={title}>{detail}</Band>
     );
   }
   if (state.state === "offline") {
     return (
-      <div className="shrink-0 border-b border-hairline px-3 py-2" data-testid="machine-session-unreachable" data-state="offline">
-        <MachineMessage
-          kind="unreachable"
-          name={name}
-          action={
-            <Button size="xs" variant="outline" onClick={() => void reconnectMachine(machineId)}>
-              <RotateCw /> Try again
-            </Button>
-          }
-        />
-      </div>
+      <Band
+        data-testid="machine-session-unreachable"
+        data-state="offline"
+        icon={WifiOff}
+        tone="failed"
+        title={machineMessageText("unreachable", { name })}
+        action={<Button size="xs" variant="secondary" onClick={() => void reconnectMachine(machineId)}><RotateCw /> Try again</Button>}
+      />
     );
   }
   if (state.state === "accessRemoved") {
     // Revoked on the machine: pairing again is the way back (AC: "offers pairing again").
     return (
-      <div className="shrink-0 border-b border-hairline px-3 py-2" data-testid="machine-session-unreachable" data-state="accessRemoved">
-        <MachineMessage
-          kind="accessRemoved"
-          name={name}
-          action={
-            <>
-              <Button size="xs" variant="outline" onClick={() => setPairing(true)}>
-                Pair again
-              </Button>
-              <Button size="xs" variant="ghost" onClick={() => selectCloudWorkspace(machineSectionKey(machineId))}>
-                Machine settings
-              </Button>
-            </>
-          }
+      <>
+        <Band
+          data-testid="machine-session-unreachable"
+          data-state="accessRemoved"
+          icon={ShieldX}
+          tone="failed"
+          title={machineMessageText("accessRemoved", { name })}
+          action={<>
+            <Button size="xs" variant="secondary" onClick={() => setPairing(true)}>Pair again</Button>
+            <Button size="xs" variant="ghost" onClick={() => selectCloudWorkspace(machineSectionKey(machineId))}>Machine settings</Button>
+          </>}
         />
         <AddMachineDialog open={pairing} onOpenChange={setPairing} onPaired={() => void refreshPairedMachines().then(() => reconnectMachine(machineId))} />
-      </div>
+      </>
     );
   }
   if (state.state === "disconnected") {
     // The person on the machine pressed Disconnect (PRO-357): nothing retries until Try again, which works once they let this Mac back.
     return (
-      <div className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-2 text-xs" role="status" data-testid="machine-session-unreachable" data-state="disconnected">
-        <Unplug className="size-3.5 shrink-0 text-warning" aria-hidden />
-        <span className="min-w-0 flex-1 text-foreground">{name} disconnected {thisComputer}. Try again once it lets {thisComputer} back.</span>
-        <Button size="xs" variant="outline" onClick={() => void reconnectMachine(machineId)}>
-          <RotateCw /> Try again
-        </Button>
-      </div>
+      <Band
+        data-testid="machine-session-unreachable"
+        data-state="disconnected"
+        icon={Unplug}
+        tone="attention"
+        title={`${name} disconnected ${thisComputer}. Try again once it lets ${thisComputer} back.`}
+        action={<Button size="xs" variant="secondary" onClick={() => void reconnectMachine(machineId)}><RotateCw /> Try again</Button>}
+      />
     );
   }
   if (state.state === "idle" && isMachineDisconnected(machineId)) {
     // Let go of with Disconnect: nothing reconnects until Try again. (Idle before the first read at launch says nothing.)
     return (
-      <div className="flex shrink-0 items-center gap-2.5 border-b border-hairline px-4 py-2 text-xs" role="status" data-testid="machine-session-disconnected">
-        <Unplug className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 text-foreground">Not connected to {name}. Sessions there keep running.</span>
-        <Button size="xs" variant="outline" onClick={() => void reconnectMachine(machineId)}>
-          <RotateCw /> Try again
-        </Button>
-      </div>
+      <Band
+        data-testid="machine-session-disconnected"
+        icon={Unplug}
+        title={`Not connected to ${name}. Sessions there keep running.`}
+        action={<Button size="xs" variant="secondary" onClick={() => void reconnectMachine(machineId)}><RotateCw /> Try again</Button>}
+      />
     );
   }
   return null;

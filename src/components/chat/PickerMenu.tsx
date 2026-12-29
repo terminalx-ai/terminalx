@@ -87,7 +87,7 @@ export function PickerMenu({
         !embedded && "absolute bottom-full left-0 right-0 z-30 mb-2 rounded-xl border-[0.5px] border-hairline bg-popover shadow-[var(--shadow-elevated),inset_0_0_0_0.5px_var(--card-edge,transparent)] animate-fade-in",
       )}
     >
-      {!hasGroups && <div className="px-2 py-1 text-xs font-medium uppercase tracking-wide text-faint">{title}</div>}
+      {!hasGroups && <div className="px-2 py-1 text-xs font-medium text-faint">{title}</div>}
       {items.length === 0 && (
         emptyContent ?? <div className="px-2 py-2 text-xs text-muted-foreground">{empty}</div>
       )}
@@ -103,7 +103,7 @@ export function PickerMenu({
                 data-picker-group={it.group}
                 data-testid={it.section ? "picker-section" : undefined}
                 className={cn(
-                  "px-2 py-1 text-xs font-medium uppercase tracking-wide text-faint",
+                  "px-2 py-1 text-xs font-medium text-faint",
                   i > 0 && "mt-1 border-t border-hairline pt-2",
                   it.groupIcon && "flex items-center gap-1.5",
                 )}

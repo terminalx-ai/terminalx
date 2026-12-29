@@ -91,7 +91,7 @@ function setup({ enabled, foldSecond }) {
 /** Two renders of a row, ignoring the ids React and Radix draw for each mount. */
 const sameRow = (a, b) => { const plain = (html) => html.replace(/_r_[0-9a-z]+_/g, "_r_"); return plain(a) === plain(b); };
 
-const LABELS = ["Working", "Needs approval", "Needs you", "Checks failing", "Ready to merge", "Draft PR", "In review", "Merged", "Uncommitted", "No changes", "Not started", "Queued", "Running", "Blocked", "Done", "Failed"];
+const LABELS = ["Working", "Needs approval", "Needs you", "Checks failing", "Ready to merge", "Draft PR", "In review", "Merged", "Uncommitted", "No changes", "Not started", "Queued", "Working", "Stuck", "Done", "Failed"];
 
 const server = await serve();
 const browser = await launch();
@@ -186,7 +186,7 @@ try {
     const glass = await page.evaluate(() => document.documentElement.hasAttribute("data-glass"));
     await page.evaluate(() => document.documentElement.setAttribute("data-glass", ""));
     const leadRow = leadA.locator("button[aria-describedby]").first();
-    const titleWidth = () => leadRow.evaluate((node) => node.querySelector("span.truncate").getBoundingClientRect().width);
+    const titleWidth = () => leadRow.evaluate((node) => node.querySelector("[data-row-title]").getBoundingClientRect().width);
     await page.mouse.move(size.width - 4, size.height - 4);
     await page.getByTestId("lead-hover").waitFor({ state: "detached" }).catch(() => {});
     const restingTitle = await titleWidth();
@@ -222,18 +222,18 @@ try {
     checks["a worker's row opens the worker"] = (await page.locator('[data-worker="lead-a-store"] [aria-current="true"]').count()) === 1;
     await leadA.locator("button[aria-describedby]").first().click();
     const view = page.getByTestId("run-view");
-    await view.getByRole("table", { name: "Pieces" }).waitFor();
+    await view.getByRole("list", { name: "Pieces" }).waitFor();
     await page.mouse.move(size.width - 4, size.height - 4);
     await shot(page, "run-view");
     checks["the lead's row opens its run"] = (await view.getAttribute("data-run-state")) === "running";
-    checks["the run view shows each worker's cost"] = JSON.stringify(await view.getByTestId("piece-cost").allTextContents()) === JSON.stringify(["$0.04", "$1.82", "$0.88", "$0.97", "$3.71", "–"]);
-    checks["the run view shows spend against the budget"] = (await view.getByTestId("run-spend").textContent()) === "$7.42 of $15.00";
-    checks["the run view says what needs the person, with the reason"] = (await view.getByTestId("run-needs").innerText()).includes("Move CLI code to the store: Needs permission");
+    checks["the run view shows each worker's cost"] = JSON.stringify(await view.getByTestId("piece-cost").allTextContents()) === JSON.stringify(["$0.04", "$1.82", "$0.88", "$0.97", "$3.71", ""]);
+    checks["the run view shows spend against the budget"] = (await view.getByTestId("run-spend").textContent()) === "Spent $7.42 of $15.00.";
+    checks["the run view says what needs the person, with the reason"] = (await view.getByTestId("run-needs").innerText()).includes("5. Move CLI code to the store") && (await view.getByTestId("run-needs").innerText()).includes("Needs permission");
     checks["the lead's row keeps its needs-you mark while its run is open"] = (await leadA.locator(":scope > div [data-testid=lead-needs]").getAttribute("data-needs")) === "attention";
-    checks["the run's line says which piece is blocked and what waits for it"] = (await view.getByText("Piece 5 is blocked. Piece 6 waits for it; nothing else is running.").count()) === 1;
+    checks["the run's line says how many are stuck and waiting"] = (await view.getByTestId("run-subtitle").textContent()).startsWith("4 of 6 done, 1 stuck, 1 waiting.");
     // The Run view's side panel, as on a Mac (glass on, PRO-336).
     await page.evaluate(() => document.documentElement.setAttribute("data-glass", ""));
-    await view.locator('[role="row"][data-piece="cli"]').first().click();
+    await view.locator('li[data-piece="cli"] button').first().click();
     await page.getByTestId("piece-detail").waitFor();
     await page.mouse.move(size.width - 4, size.height - 4);
     await shot(page, "run-view-panel");

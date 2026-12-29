@@ -48,7 +48,7 @@ try {
     await log.getByText("FAIL", { exact: true }).waitFor();
     await log.getByRole("button", { name: "Copy log", exact: true }).click();
     await log.getByRole("button", { name: "Copy details", exact: true }).click();
-    await page.getByRole("button", { name: "Fix errors", exact: true }).click();
+    await page.getByRole("button", { name: /^Fix \d+ failing checks?$/ }).click();
     await page.waitForFunction(() => window.__checks.prompts.length === 1);
     const layout = await log.evaluate((element) => ({ fits: element.scrollWidth <= element.clientWidth + 1, preScrolls: element.querySelector("pre").scrollWidth > element.querySelector("pre").clientWidth }));
     if (process.env.PR_CHECKS_SHOTS) await page.screenshot({ path: `${process.env.PR_CHECKS_SHOTS}-${mode}.png` });

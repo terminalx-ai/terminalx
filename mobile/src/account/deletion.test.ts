@@ -6,12 +6,12 @@ describe("the design's sentences", () => {
   it("says them as board 26.01 does, with the phone's word", () => {
     expect(T.lede(14)).toBe("Your account is deleted 14 days after you confirm. Until then, signing in again cancels the deletion.");
     expect(T.kept(90)).toBe("A record of the deletion, billing and usage records, and audit logs are kept for 90 days after your account is deleted, then removed.");
-    expect(T.stopping).toBe("Stopping cloud workspaces…");
-    expect(T.doneStopped(2, "9 December 2026")).toBe("Your 2 running cloud workspaces were stopped. They are deleted with your account on 9 December 2026.");
-    expect(T.doneStopped(1, "9 December 2026")).toBe("Your running cloud workspace was stopped. It is deleted with your account on 9 December 2026.");
+    expect(T.stopping).toBe("Stopping cloud VMs…");
+    expect(T.doneStopped(2, "9 December 2026")).toBe("Your 2 running cloud VMs were stopped. They are deleted with your account on 9 December 2026.");
+    expect(T.doneStopped(1, "9 December 2026")).toBe("Your running cloud VM was stopped. It is deleted with your account on 9 December 2026.");
     expect(T.failStop("Boat", "scratch", "the provider is not answering")).toBe("Your account was not deleted and nothing was scheduled: Boat did not stop scratch (the provider is not answering). Try again.");
-    expect(T.failStopKept(["checkout-redesign"])).toBe("Your cloud workspace checkout-redesign stopped and stays stopped; start it again when you need it.");
-    expect(T.failStopKept(["a", "b"])).toBe("Your cloud workspaces a and b stopped and stay stopped; start them again when you need them.");
+    expect(T.failStopKept(["checkout-redesign"])).toBe("Your cloud VM checkout-redesign stopped and stays stopped; start it again when you need it.");
+    expect(T.failStopKept(["a", "b"])).toBe("Your cloud VMs a and b stopped and stay stopped; start them again when you need them.");
     expect(T.signOutNote("9 December 2026")).toBe("You will be signed out on every device. You can still cancel by signing in again before 9 December 2026.");
   });
 
@@ -24,7 +24,7 @@ describe("what is deleted", () => {
   it("is built from the account", () => {
     expect(goneRows(plainRead(), "alex@example.com")).toEqual([
       ["Your profile and your sign-in", "alex@example.com, with Google and emailed codes"],
-      ["Your personal organization, Alex Rivera", "With its stopped cloud workspaces"],
+      ["Your personal organization, Alex Rivera", "With its stopped cloud VMs"],
       ["Keys and connections you saved", "Compute keys, agent logins and the GitHub connection"],
       ["Machines and phones paired to your account", "Every signed-in session ends"],
       ["Your place in other organizations", "You leave Contoso Labs; it keeps its work"],
@@ -37,7 +37,7 @@ describe("what is deleted", () => {
       { id: "ws_1", name: "checkout-redesign", provider: "box", organizationId: "org_2" },
       { id: "ws_2", name: "scratch", provider: "box", organizationId: "org_p" },
     ];
-    expect(goneRows(read, "alex@example.com")[1]).toEqual(["Your 2 running cloud workspaces", "checkout-redesign in Contoso Labs, scratch in Alex Rivera: stopped when you confirm, deleted after the 14 days"]);
+    expect(goneRows(read, "alex@example.com")[1]).toEqual(["Your 2 running cloud VMs", "checkout-redesign in Contoso Labs, scratch in Alex Rivera: stopped when you confirm, deleted after the 14 days"]);
     expect(blockerRows(read.blockers)).toEqual([]);
   });
 
@@ -142,7 +142,7 @@ describe("confirming", () => {
       (id) => (id === "box" ? "Boat" : id),
       () => null,
     );
-    expect(sentence).toEqual({ tone: "danger", blocked: false, text: "Your account was not deleted and nothing was scheduled: Boat did not stop scratch (the provider is not answering). Try again. Your cloud workspace checkout-redesign stopped and stays stopped; start it again when you need it." });
+    expect(sentence).toEqual({ tone: "danger", blocked: false, text: "Your account was not deleted and nothing was scheduled: Boat did not stop scratch (the provider is not answering). Try again. Your cloud VM checkout-redesign stopped and stays stopped; start it again when you need it." });
   });
 
   it("never shows a reason code it does not know", () => {
@@ -156,10 +156,10 @@ describe("confirming", () => {
     expect(say("provider_retry_exhausted")).toContain("(the provider kept failing)");
     expect(say("service_unavailable")).toContain("(TerminalX could not reach the provider)");
     expect(say("provider_credential_invalid")).toContain("(the organization's key for the provider is no longer valid)");
-    expect(say("workspace_needs_attention")).toContain("(the cloud workspace needs attention)");
-    expect(say("workspace_busy")).toContain("(the cloud workspace is busy with another change)");
+    expect(say("workspace_needs_attention")).toContain("(the cloud VM needs attention)");
+    expect(say("workspace_busy")).toContain("(the cloud VM is busy with another change)");
     expect(refusalSentence({ code: "workspace_stop_failed", reason: "provider_refused" }, () => "Boat", () => null).text)
-      .toBe("Your account was not deleted and nothing was scheduled: the provider did not stop a cloud workspace (the provider refused). Try again.");
+      .toBe("Your account was not deleted and nothing was scheduled: the provider did not stop a cloud VM (the provider refused). Try again.");
   });
 
   it("says something changed when a blocker appeared after confirming, and not deleted otherwise", () => {

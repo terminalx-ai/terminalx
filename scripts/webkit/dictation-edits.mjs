@@ -84,9 +84,9 @@ const SURFACES = {
   "a cloud tab's composer": async () => {
     const page = await app({ cloud: true, localProjects: 0, session: { role: "manager", lines: 2 } });
     const title = await page.evaluate(() => window.__PW_RUNTIME__.sessionTitle);
-    // The Overview lists the finished cloud session under Done, as "<title>, <agent>, in <org> cloud".
+    // The Overview lists the finished cloud session under Earlier, a row named by its title.
     await (await sidebar(page)).getByRole("button", { name: /^Overview, / }).click();
-    await page.getByRole("region", { name: "Done" }).getByRole("button", { name: new RegExp(`^${title}, `) }).click();
+    await page.getByRole("region", { name: /^Earlier/ }).getByRole("button", { name: title, exact: true }).click();
     await page.getByTestId("session-connection").filter({ hasText: "Live" }).waitFor();
     return { page, field: await composer(page, "main textarea[data-composer]") };
   },

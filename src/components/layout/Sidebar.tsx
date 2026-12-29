@@ -1,11 +1,11 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { ProjectRail, type SidebarVisibilityConfig } from "./ProjectRail";
 
 /** How narrow and how wide the sidebar can be dragged. */
 export const SIDEBAR_MIN = 200;
 export const SIDEBAR_MAX = 560;
-export const SIDEBAR_DEFAULT = 268;
+export const SIDEBAR_DEFAULT = 280;
 export const MIN_MAIN_WIDTH = 320;
 const KEY_STEP = 16;
 const KEY_STEP_LARGE = 40;
@@ -49,6 +49,7 @@ export const Sidebar = memo(function Sidebar({
   onOpenAutomations,
   onOpenSkills,
   onSearch,
+  footerStatus,
   visibility,
 }: {
   onToggle: () => void;
@@ -62,6 +63,7 @@ export const Sidebar = memo(function Sidebar({
   onOpenAutomations: () => void;
   onOpenSkills: () => void;
   onSearch: () => void;
+  footerStatus?: ReactNode;
   visibility?: Partial<SidebarVisibilityConfig>;
 }) {
   const { sidebarWidth } = usePrefs();
@@ -139,6 +141,7 @@ export const Sidebar = memo(function Sidebar({
           onOpenAutomations={onOpenAutomations}
           onOpenSkills={onOpenSkills}
           onSearch={onSearch}
+          footerStatus={footerStatus}
           visibility={visibility}
         />
       </div>

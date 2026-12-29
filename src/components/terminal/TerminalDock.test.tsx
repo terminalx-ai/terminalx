@@ -129,8 +129,7 @@ describe("the right panel's terminal dock", () => {
     // One terminal is just "Terminal"; numbers come with a second.
     const terminalTab = screen.getByRole("tab", { name: "Terminal" });
     expect(terminalTab.getAttribute("aria-selected")).toBe("true");
-    expect(terminalTab.className).toContain("text-2xs");
-    expect(terminalTab.className).toContain("@[340px]:text-xs");
+    expect(terminalTab.className).toContain("text-xs");
     expect(shown()).toHaveLength(1);
   });
 

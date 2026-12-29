@@ -96,12 +96,12 @@ describe("GitSettingsTab", () => {
     expect(screen.getByText(/Locked by managed configuration/)).toBeTruthy();
   });
 
-  it("defaults 'Allow sessions to merge pull requests' to true and persists toggles", async () => {
+  it("defaults 'Let agents merge pull requests' to true and persists toggles", async () => {
     expect(preferenceDefault("allowSessionsToMergePrs")).toBe(true);
     expect(getPrefs().allowSessionsToMergePrs).toBe(true);
 
     render(<GitSettingsTab />);
-    const toggle = (await screen.findByRole("switch", { name: "Allow sessions to merge pull requests" })) as HTMLButtonElement;
+    const toggle = (await screen.findByRole("switch", { name: "Let agents merge pull requests" })) as HTMLButtonElement;
     expect(toggle.getAttribute("aria-checked")).toBe("true");
 
     fireEvent.click(toggle);

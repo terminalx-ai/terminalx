@@ -445,6 +445,7 @@ struct Pane {
     explicit_command: bool,
     /// True when 1Password secret handles were injected into this pane; prevents
     /// runtime handover from adopting the pane without its redaction snapshot.
+    #[cfg(unix)]
     has_secrets: bool,
     environment: crate::store::environment::Stamp,
     alive: Arc<Mutex<bool>>,
@@ -2389,6 +2390,7 @@ impl Terminals {
 
     /// Run a pane's reader, emitter and waiter, and list it: one opened here
     /// or one handed over by the runtime this one replaced (#765).
+    #[cfg(unix)]
     fn start(&self, sink: Arc<dyn EventSink>, id: &str, parts: Parts) -> Result<()> {
         self.start_with_secrets(sink, id, parts, Arc::new(Vec::new()))
     }
@@ -2728,8 +2730,9 @@ impl Terminals {
                 }
             })?;
         }
+        #[cfg(unix)]
         let has_secrets = !pane_secrets.is_empty();
-        self.panes.lock().unwrap().insert(id.to_string(), Pane { master, input, pid, explicit_command, has_secrets, environment, alive, group, last_output, scrollback, printed: own, screen, screen_active, emulator, output_size, output, cwd, created, hold,
+        self.panes.lock().unwrap().insert(id.to_string(), Pane { master, input, pid, explicit_command, #[cfg(unix)] has_secrets, environment, alive, group, last_output, scrollback, printed: own, screen, screen_active, emulator, output_size, output, cwd, created, hold,
             #[cfg(unix)] reader, #[cfg(unix)] master_fd, #[cfg(unix)] tty });
         self.keep_slot(id, &tap);
         self.changed();

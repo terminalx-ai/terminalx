@@ -28,7 +28,7 @@ function PrMentionList({ query, items, highlighted, onHover, onPick, empty, note
   }, [highlighted]);
   return (
     <div ref={list} role="listbox" aria-label="Pull requests" className="min-h-0 flex-1 max-h-[min(18rem,50dvh)] overflow-y-auto overscroll-contain scrollbar-thin p-1 text-xs">
-      <div className="flex items-center px-2.5 pb-1 pt-1.5 text-2xs font-medium uppercase tracking-[.08em] text-faint">
+      <div className="flex items-center px-2.5 pb-1 pt-1.5 text-2xs font-medium text-faint">
         <span>Pull requests</span>
         <span className="ml-auto normal-case tracking-normal" data-testid="pr-mention-query">#{query}</span>
       </div>

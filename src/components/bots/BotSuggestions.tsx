@@ -31,7 +31,7 @@ export function BotHomeAside({ bot }: { bot: Bot }) {
 function Heading({ children, detail }: { children: React.ReactNode; detail?: string }) {
   return (
     <div className="flex h-6 min-w-0 items-baseline justify-between gap-2">
-      <h2 className="shrink-0 text-2xs font-medium uppercase tracking-[.08em] text-faint">{children}</h2>
+      <h2 className="shrink-0 ps-2 text-xs font-medium text-muted-foreground">{children}</h2>
       {detail && <span className="min-w-0 truncate text-xs text-faint" title={detail}>{detail}</span>}
     </div>
   );
@@ -86,6 +86,8 @@ export function Suggestions({ bot, compact = false }: { bot: Bot; compact?: bool
   const open = view?.suggestions ?? [];
   const latest = open.find((suggestion) => suggestion.from.kind === "lookAround");
   const detail = !compact && latest ? `from Look around, ${clockOf(latest.created) || relativeTime(latest.created)}` : undefined;
+  // Nothing to say while they are first read.
+  if (!view && !error) return null;
   return (
     <section aria-label="Suggestions" className="flex min-w-0 flex-col gap-2" data-testid="bot-suggestions">
       <Heading detail={detail}>Suggestions{open.length > 0 && <span className="ml-1">{open.length}</span>}</Heading>
@@ -95,11 +97,11 @@ export function Suggestions({ bot, compact = false }: { bot: Bot; compact?: bool
         <p className="text-xs text-warning">{view.unreadable === 1 ? "1 suggestion was" : `${view.unreadable} suggestions were`} saved by a newer TerminalX and can't be shown here.</p>
       )}
       {open.length > 0 && (
-        <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card" aria-label={`${bot.name}'s suggestions`}>
+        <ul className="flex flex-col" aria-label={`${bot.name}'s suggestions`}>
           {open.map((suggestion) => <SuggestionRow key={suggestion.number} bot={bot} suggestion={suggestion} onChanged={reload} />)}
         </ul>
       )}
-      {view && open.length === 0 && <p className="rounded-lg border border-dashed border-hairline-strong px-3 py-2.5 text-xs text-faint">No suggestions waiting.</p>}
+      {view && open.length === 0 && <p className="px-2 text-xs text-faint">None waiting.</p>}
     </section>
   );
 }
@@ -120,7 +122,7 @@ function LookStatus({ bot, look, onChanged }: { bot: Bot; look: BuiltinStatus | 
     dutiesApi.switch(bot.id, look.dutyId, true).then(onChanged, (cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
   };
   return (
-    <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground" data-testid="bot-look-status">
+    <div className="flex min-w-0 flex-col gap-1 px-2 text-xs text-muted-foreground" data-testid="bot-look-status">
       <p className="min-w-0 break-words">
         {look?.running && <WorkingIndicator decorative className="mr-1 inline size-3 align-[-2px] text-info" />}
         {line}
@@ -159,16 +161,14 @@ function SuggestionRow({ bot, suggestion, onChanged }: { bot: Bot; suggestion: B
     ).finally(() => setBusy(null));
   };
   return (
-    <li className="flex min-w-0 flex-col gap-1.5 px-3 py-2.5" data-testid="bot-suggestion" data-number={suggestion.number}>
-      <span className="block break-words text-xs text-foreground">{suggestion.title}</span>
-      <span className="block break-words text-xs text-faint">{suggestion.why}</span>
-      <div className="flex items-center gap-3">
-        <Button size="xs" disabled={!!busy || !!bot.paused} title={bot.paused ? `${bot.name} is paused` : `Make it an item and tell ${bot.name} to start`} onClick={() => act("start")} data-testid="bot-suggestion-start">
+    <li className="flex min-w-0 flex-col gap-1.5 px-2 py-2" data-testid="bot-suggestion" data-number={suggestion.number}>
+      <span className="block break-words text-sm text-foreground">{suggestion.title}</span>
+      <span className="block break-words text-xs text-muted-foreground">{suggestion.why}</span>
+      <div className="flex items-center gap-1">
+        <Button size="xs" variant="secondary" disabled={!!busy || !!bot.paused} title={bot.paused ? `${bot.name} is paused` : `Make it an item and tell ${bot.name} to start`} onClick={() => act("start")} data-testid="bot-suggestion-start">
           {busy === "start" ? <ProcessingMark size="icon" tone="current" decorative /> : <Play />} Start
         </Button>
-        <button type="button" disabled={!!busy} onClick={() => act("dismiss")} className="text-xs text-faint outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50" data-testid="bot-suggestion-dismiss">
-          Dismiss
-        </button>
+        <Button size="xs" variant="ghost" disabled={!!busy} onClick={() => act("dismiss")} data-testid="bot-suggestion-dismiss">Dismiss</Button>
       </div>
       {error && <MachineHostError error={error} onRestarted={() => { setError(null); if (failed) act(failed); }} onFailed={setError} />}
     </li>

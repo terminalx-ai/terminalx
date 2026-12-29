@@ -63,10 +63,10 @@ export function MentionPopover({
         <View style={styles.headerTitleRow}>
           {isMention ? <AtSign size={14} color={palette.accent} /> : <Slash size={14} color={palette.accent} />}
           <Text style={[styles.headerTitle, { color: palette.ink }]}>
-            {isMention ? "@ Mentions" : "Slash Commands & Snippets"}
+            {isMention ? "@ Mentions" : "Slash commands & snippets"}
           </Text>
           {trigger.query ? (
-            <View style={[styles.queryBadge, { backgroundColor: palette.raised }]}>
+            <View style={[styles.queryBadge]}>
               <Text numberOfLines={1} style={[styles.queryText, { color: palette.muted }]}>
                 {isMention ? `@${trigger.query}` : `/${trigger.query}`}
               </Text>
@@ -113,7 +113,7 @@ export function MentionPopover({
                       </Text>
                     ) : null}
                   </View>
-                  <View style={[styles.kindPill, { backgroundColor: `${palette.accent}1f` }]}>
+                  <View style={[styles.kindPill]}>
                     <Text style={[styles.kindText, { color: palette.accent }]}>Agent</Text>
                   </View>
                 </Pressable>
@@ -131,7 +131,7 @@ export function MentionPopover({
                     <Text numberOfLines={1} style={[styles.rowTitle, { color: palette.ink }]}>{hit.name}</Text>
                     <Text numberOfLines={1} style={[styles.rowSub, { color: palette.faint }]}>{hit.path}</Text>
                   </View>
-                  <View style={[styles.kindPill, { backgroundColor: palette.raised }]}>
+                  <View style={[styles.kindPill]}>
                     <Text style={[styles.kindText, { color: palette.muted }]}>File</Text>
                   </View>
                 </Pressable>
@@ -157,7 +157,7 @@ export function MentionPopover({
                       <Text numberOfLines={1} style={[styles.rowSub, { color: palette.muted }]}>{cmd.description}</Text>
                     ) : null}
                   </View>
-                  <View style={[styles.kindPill, { backgroundColor: palette.raised }]}>
+                  <View style={[styles.kindPill]}>
                     <Text style={[styles.kindText, { color: palette.muted }]}>{cmd.source}</Text>
                   </View>
                 </Pressable>
@@ -179,7 +179,7 @@ export function MentionPopover({
                         ;{snippet.keyword} · {snippet.body}
                       </Text>
                     </View>
-                    <View style={[styles.kindPill, { backgroundColor: `${palette.info}1c` }]}>
+                    <View style={[styles.kindPill]}>
                       <Text style={[styles.kindText, { color: palette.info }]}>
                         {vars.length > 0 ? `${vars.length} ${vars.length === 1 ? "var" : "vars"}` : "Snippet"}
                       </Text>
@@ -196,18 +196,18 @@ export function MentionPopover({
 }
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", maxHeight: 240 },
+  card: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", maxHeight: 240 },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   headerTitleRow: { flexDirection: "row", alignItems: "center", gap: 6, flex: 1 },
   headerTitle: { fontSize: 12, fontWeight: "600" },
-  queryBadge: { borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2, maxWidth: 140 },
-  queryText: { fontSize: 11, fontWeight: "500" },
+  queryBadge: { maxWidth: 140 },
+  queryText: { fontSize: 12, fontWeight: "500" },
   statusText: { fontSize: 13, paddingHorizontal: 12, paddingVertical: 12 },
   list: { maxHeight: 196 },
   row: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   rowText: { flex: 1, gap: 1 },
-  rowTitle: { fontSize: 14, fontWeight: "500" },
+  rowTitle: { fontSize: 15, fontWeight: "500" },
   rowSub: { fontSize: 12 },
-  kindPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 7 },
-  kindText: { fontSize: 11, fontWeight: "600" },
+  kindPill: {  },
+  kindText: { fontSize: 12, fontWeight: "600" },
 });

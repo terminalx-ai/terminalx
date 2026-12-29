@@ -25,7 +25,7 @@ import {
 import { usePromptTextProps } from "@/lib/autocorrect";
 
 const inputClass = "h-7 rounded-md border border-hairline bg-background px-2 text-xs disabled:opacity-60";
-const areaClass = "min-h-16 rounded-md border border-hairline bg-background px-2 py-1 font-mono text-2xs disabled:opacity-60";
+const areaClass = "min-h-16 rounded-md border border-hairline bg-background px-2 py-1 font-mono text-xs disabled:opacity-60";
 
 interface LayerDraft {
   env: string;
@@ -47,15 +47,15 @@ function LayerFields({ label, draft, disabled, onChange }: { label: string; draf
   const textProps = usePromptTextProps();
   return (
     <div className="flex flex-col gap-1.5">
-      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
         Variables (NAME=value per line, no secrets)
         <textarea aria-label={`${label} variables`} className={areaClass} value={draft.env} disabled={disabled} onChange={(event) => onChange({ ...draft, env: event.target.value })} />
       </label>
-      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
         Prompt
         <textarea aria-label={`${label} prompt`} {...textProps} className={areaClass} value={draft.prompt} maxLength={16384} disabled={disabled} onChange={(event) => onChange({ ...draft, prompt: event.target.value })} />
       </label>
-      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
         MCP servers (JSON array)
         <textarea aria-label={`${label} MCP servers`} className={areaClass} value={draft.mcp} disabled={disabled} onChange={(event) => onChange({ ...draft, mcp: event.target.value })} />
       </label>
@@ -180,16 +180,16 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
   if (!view || !secrets) {
     return (
       <div className="rounded-lg border border-hairline p-3">
-        <div className="text-sm font-medium">Workspace configuration</div>
+        <div className="text-sm font-medium">VM configuration</div>
         {error ? (
           <div className="mt-1 flex items-center gap-2">
-            <p className="text-2xs text-destructive" role="alert">{error}</p>
+            <p className="text-xs text-destructive" role="alert">{error}</p>
             <Button size="xs" variant="outline" onClick={() => { setError(null); void load(true); }}>
               Retry
             </Button>
           </div>
         ) : (
-          <ProcessingMark tone="current" label="Loading workspace configuration" className="mt-2 size-4" />
+          <ProcessingMark tone="current" label="Loading VM configuration" className="mt-2 size-4" />
         )}
       </div>
     );
@@ -231,7 +231,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
       const next = await workspaceConfig.putSecret(secretName.trim(), secretValue, secretAccess, revision);
       setSecrets(next);
       setSecretValue("");
-      return "Secret saved. Workspaces it is bound to get it in new sessions; running sessions need a restart.";
+      return "Secret saved. VMs it is bound to get it in new sessions; running sessions need a restart.";
     });
 
   const bind = () =>
@@ -239,22 +239,22 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
       const next = await workspaceConfig.bindSecret(binding.name, binding.scope, binding.scope === "organization" ? "" : binding.target.trim(), binding.envName.trim(), revision);
       setSecrets(next);
       setBinding({ ...binding, target: "", envName: "" });
-      return "Secret bound. New sessions of matching workspaces receive it.";
+      return "Secret bound. New sessions of matching VMs receive it.";
     });
 
   return (
     <div className="rounded-lg border border-hairline p-3">
       <div className="flex items-center justify-between">
-        <div className="text-sm font-medium">Workspace configuration</div>
-        <Button variant="ghost" size="icon-xs" aria-label="Refresh workspace configuration" disabled={loading} onClick={() => (dirty ? setConfirmAction({ kind: "discard-refresh" }) : void load(true))}>
+        <div className="text-sm font-medium">VM configuration</div>
+        <Button variant="ghost" size="icon-xs" aria-label="Refresh VM configuration" disabled={loading} onClick={() => (dirty ? setConfirmAction({ kind: "discard-refresh" }) : void load(true))}>
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
-      <p className="mt-1 text-2xs leading-relaxed text-muted-foreground" aria-label="Configuration precedence">
-        Cloud workspaces get variables, prompts and MCP servers from the organization, then the repository, then the workspace itself; a later layer wins. Configuration is
-        delivered to the running workspace, never built into an image, so nothing needs a rebuild.
+      <p className="mt-1 text-xs leading-relaxed text-muted-foreground" aria-label="Configuration precedence">
+        Cloud VMs get variables, prompts and MCP servers from the organization, then the repository, then the VM itself; a later layer wins. Configuration is
+        delivered to the running VM, never built into an image, so nothing needs a rebuild.
       </p>
-      <ul className="mt-1 flex flex-wrap gap-x-3 text-2xs text-muted-foreground" aria-label="Change impact">
+      <ul className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground" aria-label="Change impact">
         {(Object.keys(FIELD_NAMES) as ConfigField[]).map((field) => (
           <li key={field}>
             {FIELD_NAMES[field]}: {IMPACT_LABEL[view.fieldImpact[field]]}
@@ -262,12 +262,12 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
         ))}
       </ul>
       {error && (
-        <p className="mt-2 text-2xs text-destructive" role="alert">
+        <p className="mt-2 text-xs text-destructive" role="alert">
           {error}
         </p>
       )}
       {notice && (
-        <p className="mt-2 text-2xs text-muted-foreground" role="status">
+        <p className="mt-2 text-xs text-muted-foreground" role="status">
           {notice}
         </p>
       )}
@@ -277,8 +277,8 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
         {canEdit ? (
           <>
             <LayerFields label="Organization" draft={orgDraft} disabled={Boolean(busy)} onChange={setOrgDraft} />
-            <fieldset className="flex flex-wrap gap-3 text-2xs">
-              <legend className="mb-1 text-muted-foreground">Workspace creators may override</legend>
+            <fieldset className="flex flex-wrap gap-3 text-xs">
+              <legend className="mb-1 text-muted-foreground">VM creators may override</legend>
               {(["env", "prompt", "mcpServers"] as const).map((field) => (
                 <label key={field} className="flex items-center gap-1">
                   <input type="checkbox" aria-label={`Members may override ${FIELD_NAMES[field]}`} checked={overrides[field]} disabled={Boolean(busy)} onChange={(event) => setOverrides({ ...overrides, [field]: event.target.checked })} />
@@ -286,8 +286,8 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
                 </label>
               ))}
             </fieldset>
-            <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-              Locked variables (comma-separated; repositories and workspaces cannot change them)
+            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              Locked variables (comma-separated; repositories and VMs cannot change them)
               <input aria-label="Locked variables" className={inputClass} value={locked} disabled={Boolean(busy)} onChange={(event) => setLocked(event.target.value)} />
             </label>
             <Button size="sm" className="h-7 self-start" disabled={Boolean(busy)} onClick={saveOrganization}>
@@ -295,9 +295,9 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
             </Button>
           </>
         ) : (
-          <p className="text-2xs text-muted-foreground">
-            Only owners and admins can change workspace configuration. {Object.keys(view.organization.env).length} variable(s)
-            {view.organization.prompt ? ", a prompt" : ""} and {view.organization.mcpServers.length} MCP server(s) apply to every workspace.
+          <p className="text-xs text-muted-foreground">
+            Only owners and admins can change VM configuration. {Object.keys(view.organization.env).length} variable(s)
+            {view.organization.prompt ? ", a prompt" : ""} and {view.organization.mcpServers.length} MCP server(s) apply to every VM.
           </p>
         )}
       </section>
@@ -305,7 +305,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
       <section className="mt-3 flex flex-col gap-2" aria-label="Repository configuration">
         <div className="text-xs font-medium text-muted-foreground">Repositories</div>
         {view.repositories.length > 0 && (
-          <ul className="flex flex-col gap-1 text-2xs" aria-label="Configured repositories">
+          <ul className="flex flex-col gap-1 text-xs" aria-label="Configured repositories">
             {view.repositories.map((layer) => (
               <li key={layer.scopeKey} className="flex items-center justify-between gap-2">
                 <span>
@@ -347,19 +347,19 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
 
       <section className="mt-3 flex flex-col gap-2" aria-label="Secrets">
         <div className="text-xs font-medium text-muted-foreground">Secrets</div>
-        <p className="text-2xs leading-relaxed text-muted-foreground">
-          Secret values are write-only and shown only as a mask. A workspace receives a secret only through a binding, sealed to that workspace&apos;s runtime. Anything a
-          runtime receives can be read by the processes and agents running in it, so bind narrowly scoped credentials. Private-workspace secrets are never sent to
-          workspaces shared with the organization.
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Secret values are write-only and shown only as a mask. A VM receives a secret only through a binding, sealed to that VM&apos;s runtime. Anything a
+          runtime receives can be read by the processes and agents running in it, so bind narrowly scoped credentials. Private-VM secrets are never sent to
+          VMs shared with the organization.
         </p>
-        <ul className="flex flex-col gap-2 text-2xs" aria-label="Stored secrets">
+        <ul className="flex flex-col gap-2 text-xs" aria-label="Stored secrets">
           {secrets.secrets.map((secret) => (
             <li key={secret.id} aria-label={secret.name} className="rounded-md border border-hairline p-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono">
                   {secret.name} = {secret.value}
                 </span>
-                <span className="text-muted-foreground">{secret.runtimeAccess === "all-workspaces" ? "all workspaces" : "private workspaces only"}</span>
+                <span className="text-muted-foreground">{secret.runtimeAccess === "all-workspaces" ? "all VMs" : "private VMs only"}</span>
                 {canEdit && (
                   <Button size="sm" variant="ghost" className="h-6" aria-label={`Delete ${secret.name}`} disabled={Boolean(busy)} onClick={() => setConfirmAction({ kind: "delete", name: secret.name })}>
                     Delete
@@ -367,7 +367,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
                 )}
               </div>
               {secret.bindings.length === 0 ? (
-                <div className="text-muted-foreground">Not bound to any workspace.</div>
+                <div className="text-muted-foreground">Not bound to any VM.</div>
               ) : (
                 <ul className="mt-1 flex flex-col gap-0.5">
                   {secret.bindings.map((item) => (
@@ -400,8 +400,8 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
               <input aria-label="Secret name" placeholder="NPM_TOKEN" className={inputClass} value={secretName} disabled={Boolean(busy)} onChange={(event) => setSecretName(event.target.value.toUpperCase())} />
               <input aria-label="Secret value" type="password" autoComplete="off" placeholder="Value" className={`${inputClass} min-w-0 flex-1`} value={secretValue} disabled={Boolean(busy)} onChange={(event) => setSecretValue(event.target.value)} />
               <select aria-label="Secret runtime access" className={inputClass} value={secretAccess} disabled={Boolean(busy)} onChange={(event) => setSecretAccess(event.target.value as SecretRuntimeAccess)}>
-                <option value="private-workspaces">Private workspaces only</option>
-                <option value="all-workspaces">All workspaces, including shared</option>
+                <option value="private-workspaces">Private VMs only</option>
+                <option value="all-workspaces">All VMs, including shared</option>
               </select>
               <Button type="submit" size="sm" className="h-7" disabled={Boolean(busy) || !isEnvName(secretName.trim()) || !secretValue}>
                 {busy === "secret" ? <ProcessingMark size="icon" tone="current" decorative /> : "Save secret"}
@@ -425,12 +425,12 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
                   ))}
                 </select>
                 <select aria-label="Binding scope" className={inputClass} value={binding.scope} disabled={Boolean(busy)} onChange={(event) => setBinding({ ...binding, scope: event.target.value as ConfigScope })}>
-                  <option value="organization">Every workspace</option>
+                  <option value="organization">Every VM</option>
                   <option value="repository">Repository</option>
-                  <option value="workspace">One workspace</option>
+                  <option value="workspace">One VM</option>
                 </select>
                 {binding.scope !== "organization" && (
-                  <input aria-label="Binding target" placeholder={binding.scope === "repository" ? "github.com/owner/name" : "Workspace id"} className={inputClass} value={binding.target} disabled={Boolean(busy)} onChange={(event) => setBinding({ ...binding, target: event.target.value })} />
+                  <input aria-label="Binding target" placeholder={binding.scope === "repository" ? "github.com/owner/name" : "VM id"} className={inputClass} value={binding.target} disabled={Boolean(busy)} onChange={(event) => setBinding({ ...binding, target: event.target.value })} />
                 )}
                 <input aria-label="Variable name" placeholder="Variable" className={inputClass} value={binding.envName} disabled={Boolean(busy)} onChange={(event) => setBinding({ ...binding, envName: event.target.value.toUpperCase() })} />
                 <Button
@@ -453,7 +453,7 @@ export function OrganizationWorkspaceConfig({ contextRevision }: { contextRevisi
             ? `Delete secret ${confirmAction.name}?`
             : confirmAction?.kind === "unbind"
               ? `Unbind ${confirmAction.label}?`
-              : "Discard unsaved workspace configuration?"
+              : "Discard unsaved VM configuration?"
         }
         action={
           confirmAction?.kind === "delete"

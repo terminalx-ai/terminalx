@@ -275,7 +275,7 @@ describe("semanticReview IPC wrappers", () => {
     expect(assigned.get("h2")?.map((f) => f.id)).toEqual(["f-h2"]);
 
     const draft = formatFindingInlineCommentDraft(makeFinding());
-    expect(draft).toContain("**[Warning · Error Handling] Unchecked unwrap call**");
+    expect(draft).toContain("**[Warning · Error handling] Unchecked unwrap call**");
     expect(draft).toContain("May panic on malformed input.");
     expect(draft).toContain("**Suggested fix:** Propagate error with `?`.");
 

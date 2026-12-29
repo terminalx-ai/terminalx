@@ -42,7 +42,7 @@ export function checkReason(code: string | undefined, model?: string): string {
     case "model-unsupported":
       return model ? `the endpoint does not list the model ${model}` : "the endpoint does not list the route's model";
     case "helper-not-found":
-      return "the credential helper is not in the workspace";
+      return "the credential helper is not in the VM";
     case "helper-not-executable":
       return "the credential helper is not executable";
     case "helper-failed":
@@ -54,7 +54,7 @@ export function checkReason(code: string | undefined, model?: string): string {
     case "helper-output":
       return "the credential helper printed more than one credential";
     case "template-unsupported":
-      return "the workspace's TerminalX does not apply this template version";
+      return "the VM's TerminalX does not apply this template version";
     default:
       return "the check did not pass";
   }
@@ -80,17 +80,17 @@ export function routeStatus(route: AgentRoute): { text: string; tone: "ok" | "ne
   const check = route.lastCheck;
   switch (route.status) {
     case "connected":
-      return { text: helper ? "User managed · working: a workspace ran the helper and the endpoint accepted its credential" : "Connected: a workspace reached the endpoint with the credential", tone: "ok" };
+      return { text: helper ? "User managed · working: a VM ran the helper and the endpoint accepted its credential" : "Connected: a VM reached the endpoint with the credential", tone: "ok" };
     case "unverified":
       return {
-        text: `${lead} · reached from a workspace, but ${checkReason(check?.code)}${helper ? "" : "; the first prompt will tell"}`,
+        text: `${lead} · reached from a VM, but ${checkReason(check?.code)}${helper ? "" : "; the first prompt will tell"}`,
         tone: "neutral",
       };
     case "failed":
-      return { text: `${lead} · the last check from a workspace failed: ${checkReason(check?.code, route.settings.model)}`, tone: "warn" };
+      return { text: `${lead} · the last check from a VM failed: ${checkReason(check?.code, route.settings.model)}`, tone: "warn" };
     default:
       return {
-        text: helper ? "User managed · not checked yet: a workspace checks it when it gets the route or starts the agent" : "Saved · not checked from a workspace yet",
+        text: helper ? "User managed · not checked yet: a VM checks it when it gets the route or starts the agent" : "Saved · not checked from a VM yet",
         tone: "neutral",
       };
   }
@@ -103,7 +103,7 @@ export function macCheckLine(check: AgentRouteCheckResult, model?: string): { te
     return { text: `Reached from ${thisComputer} with the credential.${models ? ` It lists ${models}.` : ""}`, warn: false };
   }
   if (check.outcome === "unverified") {
-    return { text: `Reached from ${thisComputer}, but ${checkReason(check.code)}. Saved; the workspace checks it again.`, warn: false };
+    return { text: `Reached from ${thisComputer}, but ${checkReason(check.code)}. Saved; the VM checks it again.`, warn: false };
   }
   const models = check.code === "model-unsupported" ? listedModels(check, 8) : null;
   return { text: `Checked from ${thisComputer}: ${checkReason(check.code, model)}.${models ? ` It lists ${models}.` : ""}`, warn: true };
@@ -116,7 +116,7 @@ export function routeErrorMessage(error: unknown): string {
     case "cloud_agent_route_template_unknown":
       return "This server does not offer that endpoint type for this agent. Refresh and choose again. Nothing was changed.";
     case "cloud_agent_route_base_url_invalid":
-      return "The base URL must be an https address (or http to the workspace itself), without a user name, query or fragment. Nothing was changed.";
+      return "The base URL must be an https address (or http to the VM itself), without a user name, query or fragment. Nothing was changed.";
     case "cloud_agent_route_model_invalid":
       return "Enter the model as the endpoint names it: one word, without spaces. Nothing was changed.";
     case "cloud_agent_route_helper_invalid":
@@ -170,7 +170,7 @@ export function baseUrlProblem(value: string): string | null {
   } catch {
     return "Enter a full address, such as https://llm.example.com.";
   }
-  if (!(url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname)))) return "Use https (http only to the workspace itself: localhost or 127.0.0.1).";
+  if (!(url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname)))) return "Use https (http only to the VM itself: localhost or 127.0.0.1).";
   if (url.username || url.password) return "Leave the user name and password out; the credential has its own field.";
   return null;
 }

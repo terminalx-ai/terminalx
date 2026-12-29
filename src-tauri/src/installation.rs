@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 
+use crate::agent_configs::Homes;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CliToolStatus {
@@ -130,20 +132,20 @@ fn install_cli_links(home: &Path, target: &Path) -> Result<()> {
 
 /// Every (path, stub) pair "Install skills" writes: each first-party skill in
 /// both the Claude Code and the Codex skill homes.
-fn skill_targets(home: &Path) -> Vec<(PathBuf, &'static str)> {
+fn skill_targets(homes: &Homes) -> Vec<(PathBuf, &'static str)> {
     crate::cli::SKILLS
         .iter()
         .flat_map(|(name, _, stub)| {
             [
-                (home.join(format!(".claude/skills/{name}/SKILL.md")), *stub),
-                (home.join(format!(".agents/skills/{name}/SKILL.md")), *stub),
+                (homes.claude_dir.join(format!("skills/{name}/SKILL.md")), *stub),
+                (homes.home.join(format!(".agents/skills/{name}/SKILL.md")), *stub),
             ]
         })
         .collect()
 }
 
-fn skill_status_at(home: &Path) -> SkillInstallStatus {
-    let targets = skill_targets(home)
+fn skill_status_at(homes: &Homes) -> SkillInstallStatus {
+    let targets = skill_targets(homes)
         .into_iter()
         .map(|(path, stub)| {
             let installed = std::fs::read_to_string(&path)
@@ -163,19 +165,19 @@ fn skill_status_at(home: &Path) -> SkillInstallStatus {
 
 #[tauri::command]
 pub fn cli_skill_status() -> Result<SkillInstallStatus, String> {
-    let home = user_home().map_err(|error| format!("{error:#}"))?;
-    Ok(skill_status_at(&home))
+    let homes = Homes::current().map_err(|error| format!("{error:#}"))?;
+    Ok(skill_status_at(&homes))
 }
 
 #[tauri::command]
 pub fn install_cli_skill() -> Result<SkillInstallStatus, String> {
-    let home = user_home().map_err(|error| format!("{error:#}"))?;
-    install_skills_at(&home).map_err(|error| format!("{error:#}"))?;
-    Ok(skill_status_at(&home))
+    let homes = Homes::current().map_err(|error| format!("{error:#}"))?;
+    install_skills_at(&homes).map_err(|error| format!("{error:#}"))?;
+    Ok(skill_status_at(&homes))
 }
 
-fn install_skills_at(home: &Path) -> Result<()> {
-    for (path, stub) in skill_targets(home) {
+fn install_skills_at(homes: &Homes) -> Result<()> {
+    for (path, stub) in skill_targets(homes) {
         let parent = path.parent().context("skill target has no parent")?;
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
         if let Ok(metadata) = std::fs::symlink_metadata(&path) {
@@ -219,12 +221,12 @@ mod tests {
     #[test]
     fn installs_the_exact_discovery_stubs_in_both_skill_homes() {
         let home = tempfile::tempdir().unwrap();
-        assert!(!skill_status_at(home.path()).installed);
-        install_skills_at(home.path()).unwrap();
-        let status = skill_status_at(home.path());
+        assert!(!skill_status_at(&Homes::in_home(home.path())).installed);
+        install_skills_at(&Homes::in_home(home.path())).unwrap();
+        let status = skill_status_at(&Homes::in_home(home.path()));
         assert!(status.installed);
         assert_eq!(status.targets.len(), 10);
-        for (path, stub) in skill_targets(home.path()) {
+        for (path, stub) in skill_targets(&Homes::in_home(home.path())) {
             let text = path.to_string_lossy();
             assert!(["/terminalx-cli/SKILL.md", "/computer-use/SKILL.md", "/local-vm/SKILL.md", "/terminalx-orchestrator/SKILL.md", "/terminalx-per-workspace-env/SKILL.md"].iter().any(|name| text.contains(name)));
             assert_eq!(std::fs::read_to_string(path).unwrap(), stub);
@@ -241,12 +243,24 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_folder_that_is_set_gets_the_stubs_in_place_of_the_standard_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, claude) = (dir.path().join("home"), dir.path().join("claude-work"));
+        let homes = Homes::at(home.clone(), Some(claude.clone()), None, dir.path().join("backups"));
+        install_skills_at(&homes).unwrap();
+        assert!(skill_status_at(&homes).installed);
+        assert!(claude.join("skills/computer-use/SKILL.md").is_file());
+        assert!(home.join(".agents/skills/computer-use/SKILL.md").is_file());
+        assert!(!home.join(".claude").exists());
+    }
+
+    #[test]
     fn an_outdated_stub_reads_as_not_installed() {
         let home = tempfile::tempdir().unwrap();
-        install_skills_at(home.path()).unwrap();
+        install_skills_at(&Homes::in_home(home.path())).unwrap();
         let stale = home.path().join(".agents/skills/computer-use/SKILL.md");
         std::fs::write(&stale, "old stub").unwrap();
-        let status = skill_status_at(home.path());
+        let status = skill_status_at(&Homes::in_home(home.path()));
         assert!(!status.installed);
         let target = status.targets.iter().find(|t| t.path == stale.to_string_lossy()).unwrap();
         assert!(!target.installed);

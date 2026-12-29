@@ -158,7 +158,7 @@ for (const size of windows) {
     const page = await open(browser, server.url, { cloud: true, localProjects: 3 }, { width: 1360, height: 860 });
     const rail = await sidebar(page);
     await page.evaluate(stub, counts);
-    await openSettingsSection(page, "Application", { subTab: "Storage" });
+    await openSettingsSection(page, "Updates and devices", { subTab: "Storage" });
     await page.getByRole("button", { name: "Select all removable" }).waitFor();
     await page.setViewportSize({ width: size.width, height: size.height });
     // Tailwind sizes are in rem, so this enlarges text and spacing as a larger text size would.
@@ -219,7 +219,7 @@ for (const size of windows) {
     }, { opened, scrolled, onList, onCancel: onCancel.focus, onDelete: onDelete.focus, afterEnter, afterEscape, deleted });
 
     // Worktree clean-up: the list, the review and the results (reusing the same Storage page).
-    await press(page.getByRole("button", { name: "Clean up worktrees…" }));
+    await press(page.getByRole("region", { name: "Worktree clean-up" }).getByRole("button", { name: "Clean up…", exact: true }));
     const wtDialog = page.getByRole("dialog", { name: "Clean up worktrees" });
     await wtDialog.getByText("synthetic-worktree-0", { exact: true }).waitFor();
     await wtDialog.getByRole("checkbox", { name: "Select all safe worktrees on This computer" }).check();

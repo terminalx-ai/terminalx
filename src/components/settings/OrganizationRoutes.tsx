@@ -91,7 +91,7 @@ export function OrganizationRoutes({ contextRevision, organizationId, organizati
       </div>
 
       {loading && !data && (
-        <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <p role="status" className="tx-late flex items-center gap-1.5 text-xs text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading routes…
         </p>
       )}
@@ -128,7 +128,7 @@ function RouteRow({ route, organizationName, canManage, busy, onRemove }: {
       <div className="flex min-w-0 items-center gap-2">
         <Waypoints className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="shrink-0 font-medium">Custom provider for {agent}</span>
-        <span className="inline-flex min-w-0 items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground" data-testid="organization-route-badge" title={`Set by ${organizationName}`}>
+        <span className="inline-flex min-w-0 items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-xs text-muted-foreground" data-testid="organization-route-badge" title={`Set by ${organizationName}`}>
           <Building className="size-3 shrink-0" aria-hidden /> <span className="truncate">Set by {organizationName}</span>
         </span>
         {canManage && (
@@ -145,7 +145,7 @@ function RouteRow({ route, organizationName, canManage, busy, onRemove }: {
         )}
       </div>
       <p className="mt-1.5 break-words text-muted-foreground">
-        {agent} in {route.repository} workspaces goes through <code className="font-mono">{route.settings.baseUrl}</code>. It takes precedence over members’ own logins.
+        {agent} in {route.repository} VMs goes through <code className="font-mono">{route.settings.baseUrl}</code>. It takes precedence over members’ own logins.
       </p>
     </li>
   );
@@ -168,7 +168,7 @@ export function RemoveRouteDialog({ route, busy, onClose, onConfirm }: {
           <DialogDescription>Remove the custom route? {agent} goes back to each member’s own login.</DialogDescription>
         </DialogHeader>
         <p className="break-words rounded-md border border-hairline px-3 py-2 text-xs">
-          Route <code className="font-mono">{route.settings.baseUrl}</code> for workspaces on {route.repository}. Members without their own {LOGIN_NAMES[route.provider] ?? agent} login can’t start {agent} there until they connect one. Running workspaces keep this route until they restart.
+          Route <code className="font-mono">{route.settings.baseUrl}</code> for VMs on {route.repository}. Members without their own {LOGIN_NAMES[route.provider] ?? agent} login can’t start {agent} there until they connect one. Running VMs keep this route until they restart.
         </p>
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>

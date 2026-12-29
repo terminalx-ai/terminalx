@@ -18,7 +18,7 @@ vi.mock("@/lib/tabViews", async (importOriginal) => ({
 vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
 // The empty chat's canvas animation needs a 2D context jsdom does not have.
 vi.mock("@/components/raccoon/Raccoon", () => ({ RaccoonScene: () => null, RaccoonRunner: () => null }));
-vi.mock("@/components/chat/Composer", () => ({ Composer: ({ agentHandoff }: { agentHandoff?: { name: string; run?: () => void; unavailable?: string } }) => agentHandoff ? <button disabled={!agentHandoff.run} title={agentHandoff.unavailable} onClick={agentHandoff.run}>Hand off to {agentHandoff.name}</button> : null }));
+vi.mock("@/components/chat/Composer", () => ({ Composer: ({ agentHandoff, onContinueOnDevice, disabledReason }: { disabledReason?: string | null; agentHandoff?: { name: string; run?: () => void; unavailable?: string }; onContinueOnDevice?: () => void }) => <><output data-testid="composer-reason">{disabledReason}</output>{onContinueOnDevice && <button onClick={onContinueOnDevice}>Continue on another device…</button>}{agentHandoff ? <button disabled={!agentHandoff.run} title={agentHandoff.unavailable} onClick={agentHandoff.run}>Hand off to {agentHandoff.name}</button> : null}</> }));
 
 import { TabDialogs } from "./TabDialogs";
 import { TabView } from "./TabView";
@@ -30,6 +30,7 @@ import { HANDOFF_OLD_RUNTIME, localSessionBackend, REMOTE_UNAVAILABLE, RESEND_AT
 import { getErrorToasts } from "@/lib/errorToasts";
 import { setPrefs } from "@/lib/prefs";
 import { getDraft, setDraft } from "@/lib/drafts";
+import { fenceSourceTab, settleSourceLock } from "@/lib/crossDeviceHandoff";
 
 let seq = 0;
 let session: SessionEntry;
@@ -185,7 +186,7 @@ describe("on a remote session (#1327)", () => {
     const handoff = actions();
     view(remote(handoff));
     fireEvent.click(await screen.findByRole("button", { name: "Hand off to Claude Code" }));
-    expect(await screen.findByText(/that carries over this chat's conversation/)).toBeTruthy();
+    expect(await screen.findByText(/picks up where this chat is/)).toBeTruthy();
     expect(handoff.context).toHaveBeenCalledWith(session.tabs[0].id);
     fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
     await waitFor(() => expect(handoff.open).toHaveBeenCalledOnce());
@@ -220,8 +221,7 @@ describe("on a remote session (#1327)", () => {
 
   it("opens ContinueOnDeviceDialog from the active remote session action", async () => {
     view(remote(actions()));
-    const trigger = await screen.findByRole("button", { name: "Continue on another device…" });
-    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("button", { name: "Continue on another device…" }));
     expect(await screen.findByTestId("continue-on-device-dialog")).toBeTruthy();
     fireEvent.click(screen.getByTestId("handoff-cancel"));
     await waitFor(() => expect(screen.queryByTestId("continue-on-device-dialog")).toBeNull());
@@ -231,10 +231,31 @@ describe("on a remote session (#1327)", () => {
 it("opens ContinueOnDeviceDialog for a local session and closes cleanly", async () => {
   render(<Harness />);
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("load_tab_events", expect.anything()));
-  const trigger = screen.getByRole("button", { name: "Continue on another device…" });
-  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("button", { name: "Continue on another device…" }));
   expect(await screen.findByTestId("continue-on-device-dialog")).toBeTruthy();
   expect(screen.getByTestId("handoff-target-auto")).toBeTruthy();
   fireEvent.click(screen.getByTestId("handoff-cancel"));
   await waitFor(() => expect(screen.queryByTestId("continue-on-device-dialog")).toBeNull());
+});
+
+it("lets a moved chat be unlocked at once, and says where it went on, with no reload", async () => {
+  mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "list_harnesses") return [{ id: "codex", name: "Codex", available: true }];
+    if (["load_tab_events", "list_workspaces", "list_models"].includes(command)) return [];
+    return command === "sessions_handoff_fence" ? { ok: true } : undefined;
+  });
+  render(<Harness />);
+  const move = () => screen.queryByRole("button", { name: "Continue on another device…" });
+  await waitFor(() => expect(move()).toBeTruthy());
+  const tab = session.tabs[0].id;
+  act(() => fenceSourceTab(tab));
+  expect(move()).toBeNull();
+  expect(screen.getByTestId("composer-reason").textContent).toContain("being handed off");
+
+  act(() => settleSourceLock(tab, "moved"));
+  expect(screen.getByTestId("composer-reason").textContent).toContain("was continued on another device");
+  fireEvent.click(move()!);
+  fireEvent.click(await screen.findByRole("button", { name: "Unlock this chat" }));
+  await waitFor(() => expect(screen.queryByTestId("continue-on-device-dialog")).toBeNull());
+  expect(screen.getByTestId("composer-reason").textContent).toBe("");
 });

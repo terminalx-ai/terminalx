@@ -3856,6 +3856,7 @@ See details at [the release notes](https://example.com/docs/release) or https://
     fn load_voice_manifest_rejects_symlinks_and_oversized_files() {
         let models_root = TempDir::new().unwrap();
         let outside_dir = TempDir::new().unwrap();
+        #[cfg(unix)]
         let catalog = default_voice_model_catalog();
 
         let payload = vec![0x77u8; 2_048];

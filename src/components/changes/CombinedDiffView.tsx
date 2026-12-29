@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronsDownUp, ChevronsUpDown, Columns2, Layers, List, MessageSquare, RotateCcw, Rows2, ShieldCheck, X } from "@/icons";
+import { CheckCircle2, ChevronDown, Layers, MessageSquare, EllipsisVertical, X } from "@/icons";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { Segmented } from "@/components/ui/controls";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -173,12 +174,6 @@ function buildGapContextLines(
   return out;
 }
 
-const STATUS_BADGE_TONE: Record<ChangedFile["status"], string> = {
-  added: "border-add/30 bg-add/12 text-add",
-  modified: "border-warning/30 bg-warning/12 text-warning",
-  deleted: "border-destructive/30 bg-destructive/12 text-destructive",
-  renamed: "border-info/30 bg-info/12 text-info",
-};
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -225,7 +220,7 @@ export function CombinedDiffView({
   commentStore: externalCommentStore,
   turnReviewMode = false,
   showAgentEditsRail = false,
-  agentEditsTitle = "Agent Edits",
+  agentEditsTitle = "Agent edits",
   searchQuery = "",
   focusPath = null,
   focusSeq = 0,
@@ -629,7 +624,7 @@ export function CombinedDiffView({
       setActiveIndex(idx);
       const target = model.files[idx];
       if (!target) return;
-      // Wait a microtask/frame if transitioning from Guide View back to Flat Files so the section mounts.
+      // Wait a microtask/frame if transitioning from Guide View back to Flat files so the section mounts.
       window.requestAnimationFrame(() => {
         const el = sectionRefs.current.get(target.anchorId);
         el?.scrollIntoView?.({ block: "nearest" });
@@ -662,7 +657,7 @@ export function CombinedDiffView({
         return next;
       });
       setSendNotice(
-        `Dispatched autofix for ${deliveredIds.length} ${deliveredIds.length === 1 ? "finding" : "findings"} to session.`,
+        `Added ${deliveredIds.length} ${deliveredIds.length === 1 ? "finding" : "findings"} to your message. Send it when it says what you want.`,
       );
     },
     [onAutofixFinding, reviewTabId],
@@ -693,7 +688,7 @@ export function CombinedDiffView({
     (revisionKey: string, result: InlineReviewCommentResult) => {
       if (!revisionKey.startsWith(`${activePrRevisionIdRef.current}:`)) return;
       setPostedPrComments((prev) => ({ ...prev, [revisionKey]: result }));
-      setSendNotice(`Posted inline PR comment on ${result.path}:L${result.line}.`);
+      setSendNotice(`Commented on ${result.path}, line ${result.line}.`);
     },
     [],
   );
@@ -733,215 +728,54 @@ export function CombinedDiffView({
         data-testid="combined-sticky-header"
         className="shrink-0 border-b border-hairline bg-popover text-xs"
       >
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-1.5">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <span className="shrink-0 font-medium tabular-nums text-foreground">
-              {model.totalFiles} {model.totalFiles === 1 ? "file" : "files"}
-            </span>
-            <DiffStats additions={model.totalAdditions} deletions={model.totalDeletions} pill />
-            <span aria-hidden className="text-hairline-strong">·</span>
-            <span
-              data-testid="reviewed-files-bar"
-              className="inline-flex items-center gap-1 text-muted-foreground"
-            >
-              <CheckCircle2
-                aria-hidden
-                className={cn(
-                  "size-3 shrink-0",
-                  !reducedMotion && "transition-colors duration-150",
-                  reviewed.progress.totalCount > 0 && reviewed.progress.reviewedCount === reviewed.progress.totalCount
-                    ? "text-add"
-                    : "text-faint",
-                )}
-              />
-              <span className="shrink-0 font-medium tabular-nums text-foreground">
-                {reviewed.progress.reviewedCount} / {reviewed.progress.totalCount} reviewed
-              </span>
-            </span>
-            {reviewed.progress.staleCount > 0 && (
-              <span
-                data-testid="reviewed-stale-summary"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warning/30 bg-warning/12 px-1.5 py-0.5 text-2xs font-medium tabular-nums text-warning"
-                title="Files edited after being marked reviewed were automatically reset"
-              >
-                <RotateCcw aria-hidden className="size-2.5 shrink-0" />
-                {reviewed.progress.staleCount} stale
-              </span>
-            )}
-          </div>
-
-          <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
-            <SemanticModeToggle
-              value={reviewViewMode}
-              onChange={setReviewViewMode}
-            />
-
-            <Button
-              size="xs"
-              variant={bugCatcherOpen ? "secondary" : "ghost"}
-              data-testid="combined-bug-catcher-toggle"
-              aria-pressed={bugCatcherOpen}
-              title="Toggle Bug Catcher findings drawer"
-              onClick={() => setBugCatcherOpen((prev) => !prev)}
-              className={cn(
-                effectiveSemanticReport &&
-                  remainingBugFindings > 0 &&
-                  !bugCatcherOpen &&
-                  "border border-destructive/30 bg-destructive/12 text-destructive hover:bg-destructive/18",
-              )}
-            >
-              <ShieldCheck aria-hidden className="size-3" />
-              <span>
-                {effectiveSemanticReport
-                  ? remainingBugFindings > 0
-                    ? `Bug Catcher (${remainingBugFindings})`
-                    : "Bug Catcher"
-                  : "Bug Catcher"}
-              </span>
-            </Button>
-
-            {reviewViewMode === "flat" && reviewed.progress.totalCount > 0 && (
-              <div
-                role="group"
-                aria-label="Filter reviewed files"
-                className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-hairline bg-well p-0.5 text-2xs"
-              >
-                <button
-                  type="button"
-                  data-testid="reviewed-filter-all"
-                  aria-pressed={effectiveFilter === "all"}
-                  onClick={() => setReviewedFilter("all")}
-                  className={cn(
-                    "rounded-full px-2 py-0.5 font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                    !reducedMotion && "transition-colors",
-                    effectiveFilter === "all"
-                      ? "bg-card text-foreground shadow-button"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  All
-                </button>
-                <button
-                  type="button"
-                  data-testid="reviewed-filter-unreviewed"
-                  aria-pressed={effectiveFilter === "unreviewed"}
-                  onClick={() => setReviewedFilter(effectiveFilter === "unreviewed" ? "all" : "unreviewed")}
-                  className={cn(
-                    "rounded-full px-2 py-0.5 font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                    !reducedMotion && "transition-colors",
-                    effectiveFilter === "unreviewed"
-                      ? "bg-card text-foreground shadow-button"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  Unreviewed ({Math.max(0, reviewed.progress.totalCount - reviewed.progress.reviewedCount)})
-                </button>
-                {reviewed.progress.staleCount > 0 && (
-                  <button
-                    type="button"
-                    data-testid="reviewed-filter-stale"
-                    aria-pressed={effectiveFilter === "stale"}
-                    onClick={() => setReviewedFilter(effectiveFilter === "stale" ? "all" : "stale")}
-                    className={cn(
-                      "rounded-full px-2 py-0.5 font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                      !reducedMotion && "transition-colors",
-                      effectiveFilter === "stale"
-                        ? "bg-warning/15 text-warning shadow-button"
-                        : "text-warning/85 hover:text-warning",
-                    )}
-                  >
-                    Stale ({reviewed.progress.staleCount})
-                  </button>
-                )}
-              </div>
-            )}
-
-            {reviewViewMode === "flat" && visibleFiles.length > 1 && (
-              <Button
-                size="xs"
-                variant={showFileJump ? "secondary" : "ghost"}
-                data-testid="combined-jump-toggle"
-                aria-expanded={showFileJump}
-                title="Jump to file (j/k)"
-                onClick={() => setShowFileJump((prev) => !prev)}
-              >
-                <List aria-hidden className="size-3" />
-                <span className="hidden @[480px]:inline">Jump</span>
+        <div className="flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
+          <span data-testid="reviewed-files-bar" className="shrink-0 font-medium tabular-nums text-foreground">
+            {reviewed.progress.reviewedCount} of {reviewed.progress.totalCount} viewed
+          </span>
+          <DiffStats additions={model.totalAdditions} deletions={model.totalDeletions} />
+          {reviewed.progress.staleCount > 0 && (
+            <button type="button" data-testid="reviewed-stale-summary" title="Edited after you viewed them. Press to see only these." onClick={() => setReviewedFilter(effectiveFilter === "stale" ? "all" : "stale")}
+              className="shrink-0 rounded-md text-warning tabular-nums outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">
+              {reviewed.progress.staleCount} changed since
+            </button>
+          )}
+          {reviewViewMode === "flat" && effectiveFilter !== "all" && (
+            <button type="button" data-testid="reviewed-filter-clear" aria-label={`Remove filter: ${effectiveFilter === "stale" ? "Changed since viewed" : "Not viewed yet"}`} onClick={() => setReviewedFilter("all")}
+              className="tx-control tx-pressable inline-flex h-6 items-center gap-1 rounded-[8px] ps-2 pe-1.5 text-foreground">
+              {effectiveFilter === "stale" ? "Changed since viewed" : "Not viewed yet"}<X aria-hidden className="size-3 text-faint" />
+            </button>
+          )}
+          <div className="ms-auto flex shrink-0 items-center gap-1">
+            {(bugCatcherOpen || (effectiveSemanticReport && remainingBugFindings > 0)) && (
+              <Button size="xs" variant={bugCatcherOpen ? "secondary" : "ghost"} data-testid="combined-bug-catcher-toggle" aria-pressed={bugCatcherOpen} title="What the analysis found in these changes" onClick={() => setBugCatcherOpen((prev) => !prev)}>
+                {remainingBugFindings > 0 && effectiveSemanticReport ? `${remainingBugFindings} ${remainingBugFindings === 1 ? "finding" : "findings"}` : "Findings"}
               </Button>
             )}
-
-            {reviewViewMode === "flat" && visibleFiles.length > 1 && (
-              <Button
-                size="xs"
-                variant="ghost"
-                data-testid="combined-toggle-all"
-                title={allCollapsed ? "Expand all files" : "Collapse all files"}
-                onClick={handleToggleAllCollapse}
-              >
-                {allCollapsed ? <ChevronsUpDown aria-hidden /> : <ChevronsDownUp aria-hidden />}
-                <span>{allCollapsed ? "Expand all" : "Collapse all"}</span>
-              </Button>
-            )}
-
-            {reviewViewMode === "flat" &&
-              reviewed.progress.totalCount > 0 &&
-              reviewed.progress.reviewedCount < reviewed.progress.totalCount && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  data-testid="combined-mark-all-reviewed"
-                  className="hidden @[560px]:inline-flex"
-                  onClick={handleMarkAllReviewed}
-                >
-                  Mark all
-                </Button>
-              )}
-
-            {reviewViewMode === "flat" &&
-              (reviewed.progress.reviewedCount > 0 || reviewed.progress.staleCount > 0) && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  data-testid="combined-reset-reviewed"
-                  className="hidden @[560px]:inline-flex"
-                  onClick={handleResetAllReviewed}
-                >
-                  Reset
-                </Button>
-              )}
-
-            {reviewViewMode === "flat" && (
-              <Segmented<CombinedDiffLayoutMode>
-                aria-label="Combined diff layout"
-                value={mode}
-                onChange={setMode}
-                className="h-6 rounded-full border border-hairline text-2xs"
-                options={[
-                  {
-                    value: "unified",
-                    "aria-label": "Unified",
-                    title: "Unified diff",
-                    label: (
-                      <span className="inline-flex items-center gap-1">
-                        <Rows2 aria-hidden className="size-3" />
-                        <span className="hidden @[440px]:inline">Unified</span>
-                      </span>
-                    ),
-                  },
-                  {
-                    value: "split",
-                    "aria-label": "Split",
-                    title: "Split diff",
-                    label: (
-                      <span className="inline-flex items-center gap-1">
-                        <Columns2 aria-hidden className="size-3" />
-                        <span className="hidden @[440px]:inline">Split</span>
-                      </span>
-                    ),
-                  },
-                ]}
-              />
-            )}
+            <SemanticModeToggle value={reviewViewMode} onChange={setReviewViewMode} />
+            <DropdownMenu>
+              <WithTooltip label="View options"><DropdownMenuTrigger asChild><Button size="icon-xs" variant="ghost" aria-label="View options" data-testid="combined-view-options"><EllipsisVertical /></Button></DropdownMenuTrigger></WithTooltip>
+              <DropdownMenuContent align="end" className="w-60">
+                {reviewViewMode === "flat" && <>
+                  <DropdownMenuRadioGroup value={mode} onValueChange={(next) => setMode(next as CombinedDiffLayoutMode)}>
+                    <DropdownMenuRadioItem value="unified">Unified</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="split">Side by side</DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuRadioGroup value={effectiveFilter} onValueChange={(next) => setReviewedFilter(next as ReviewedFilesFilter)}>
+                    <DropdownMenuRadioItem value="all">Every file</DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="unreviewed" data-testid="reviewed-filter-unreviewed">Not viewed yet</DropdownMenuRadioItem>
+                    {reviewed.progress.staleCount > 0 && <DropdownMenuRadioItem value="stale" data-testid="reviewed-filter-stale">Changed since viewed</DropdownMenuRadioItem>}
+                  </DropdownMenuRadioGroup>
+                  <DropdownMenuSeparator />
+                  {visibleFiles.length > 1 && <DropdownMenuItem data-testid="combined-jump-toggle" onSelect={() => setShowFileJump((prev) => !prev)}>{showFileJump ? "Hide the file strip" : "Show a strip of files to jump to"}</DropdownMenuItem>}
+                  {visibleFiles.length > 1 && <DropdownMenuItem data-testid="combined-toggle-all" onSelect={handleToggleAllCollapse}>{allCollapsed ? "Expand all files" : "Collapse all files"}</DropdownMenuItem>}
+                  {reviewed.progress.reviewedCount < reviewed.progress.totalCount && <DropdownMenuItem data-testid="combined-mark-all-reviewed" onSelect={handleMarkAllReviewed}>Mark all as viewed</DropdownMenuItem>}
+                  {(reviewed.progress.reviewedCount > 0 || reviewed.progress.staleCount > 0) && <DropdownMenuItem data-testid="combined-reset-reviewed" onSelect={handleResetAllReviewed}>Clear the viewed marks</DropdownMenuItem>}
+                  <DropdownMenuSeparator />
+                </>}
+                <DropdownMenuItem data-testid="combined-bug-catcher-menu" onSelect={() => setBugCatcherOpen((prev) => !prev)}>{bugCatcherOpen ? "Hide findings" : "Show findings"}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
 
@@ -959,7 +793,7 @@ export function CombinedDiffView({
               className={cn(
                 "h-full",
                 !reducedMotion && "transition-[width,background-color] duration-200",
-                reviewed.progress.reviewedCount === reviewed.progress.totalCount ? "bg-add" : "bg-accent",
+                reviewed.progress.reviewedCount === reviewed.progress.totalCount ? "bg-success" : "bg-foreground",
               )}
               style={{ width: `${reviewed.progress.percent}%` }}
             />
@@ -985,7 +819,7 @@ export function CombinedDiffView({
                   onClick={() => jumpToFile(idx)}
                   title={file.path}
                   className={cn(
-                    "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-2xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                    "inline-flex shrink-0 items-center gap-1.5 rounded-[8px] border px-2.5 py-0.5 font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                     isActive
                       ? "border-accent/50 bg-accent/12 font-medium text-foreground"
                       : status.reviewed
@@ -1020,7 +854,7 @@ export function CombinedDiffView({
       {sendNotice && (
         <div
           role="status"
-          className="flex shrink-0 items-center gap-1.5 border-b border-hairline bg-add/8 px-3 py-1.5 text-2xs text-foreground"
+          className="flex shrink-0 items-center gap-1.5 border-b border-hairline px-3 py-1.5 text-xs text-foreground"
         >
           <CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-add" />
           <span className="min-w-0 flex-1 truncate">{sendNotice}</span>
@@ -1035,13 +869,11 @@ export function CombinedDiffView({
         </div>
       )}
 
-      {/* Multi-file diff stream (Flat Files or Semantic Guide View) + optional right-hand rails */}
+      {/* Multi-file diff stream (Flat files or Semantic Guide View) + optional right-hand rails */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {reviewViewMode === "guide" ? (
           <SemanticReviewGuide
             report={effectiveSemanticReport}
-            viewMode="guide"
-            hideModeToggle
             loading={semanticPending}
             gaps={externalSemanticReport === undefined ? analysisGaps : undefined}
             error={semanticError}
@@ -1057,8 +889,6 @@ export function CombinedDiffView({
             dispatchedFindingIds={dispatchedFindingIds}
             onAutofix={canAutofixInSession ? handleAutofixDispatch : undefined}
             onResetAutofix={handleResetAutofix}
-            onToggleBugCatcher={() => setBugCatcherOpen((prev) => !prev)}
-            bugCatcherOpen={bugCatcherOpen}
             prNumber={prNumber}
             commitSha={effectiveCommitSha}
             prCommitSha={effectiveCommitSha}
@@ -1077,14 +907,14 @@ export function CombinedDiffView({
           data-testid="combined-diff-scroller"
           className={cn(
             "min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-thin",
-            turnReviewMode ? "divide-y divide-hairline bg-background" : "space-y-3 bg-well/25 p-3",
+            turnReviewMode ? "divide-y divide-hairline bg-background" : "divide-y divide-hairline bg-background",
           )}
         >
           <CombinedDiffViewport.Provider value={viewportRef}>
           {visibleFiles.length === 0 ? (
             <div
               data-testid="combined-filter-empty"
-              className="m-3 flex flex-col items-center justify-center gap-2 rounded-lg border border-hairline bg-card px-4 py-8 text-center text-xs text-muted-foreground"
+              className="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center text-xs text-muted-foreground"
             >
               <CheckCircle2 aria-hidden className="size-4 text-add" />
               <span>
@@ -1177,7 +1007,12 @@ export function CombinedDiffView({
             }}
             onAutofix={canAutofixInSession ? handleAutofixDispatch : undefined}
             onResetAutofix={handleResetAutofix}
-            onInspectFinding={(finding) => handleJumpToFilePath(finding.filePath)}
+            onInspectFinding={(finding) => {
+              handleJumpToFilePath(finding.filePath);
+              // In a narrow panel the findings lie over the diff: they give way to what was asked for.
+              const width = containerRef.current?.clientWidth;
+              if (width && width < 640) setBugCatcherOpen(false);
+            }}
             prNumber={prNumber}
             commitSha={effectiveCommitSha}
             prCommitSha={effectiveCommitSha}
@@ -1189,7 +1024,7 @@ export function CombinedDiffView({
             onReleasePrPostLock={handleReleasePrPostLock}
             onPostPrComment={onPostInlinePrComment}
             onClose={() => setBugCatcherOpen(false)}
-            className="w-80 shrink-0"
+            className="absolute inset-0 z-10 @[640px]:static @[640px]:w-80 @[640px]:shrink-0"
           />
         )}
 
@@ -1213,7 +1048,7 @@ export function CombinedDiffView({
                   : "hidden w-52 bg-background/85 @[680px]:flex",
               )}
             >
-              <div className="shrink-0 px-3 py-2 text-2xs font-medium text-muted-foreground">
+              <div className="shrink-0 px-3 py-2 text-xs font-medium text-muted-foreground">
                 {agentEditsTitle}
               </div>
               <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-3 scrollbar-thin">
@@ -1252,7 +1087,7 @@ export function CombinedDiffView({
                         {base}
                       </span>
                       {dir && (
-                        <span className="min-w-0 flex-1 truncate text-left text-2xs text-muted-foreground/65 [direction:rtl]">
+                        <span className="min-w-0 flex-1 truncate text-left text-xs text-muted-foreground/65 [direction:rtl]">
                           <span className="[unicode-bidi:plaintext]">{dir}</span>
                         </span>
                       )}
@@ -1428,15 +1263,15 @@ function CombinedFileSection({
             )}
           </div>
           {turnReviewMode ? (
-            <span className="w-11 shrink-0 select-none bg-well/25 px-1.5 text-right text-2xs leading-5 text-faint tabular-nums">
+            <span className="w-11 shrink-0 select-none bg-well/25 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
               {line.newLineNumber ?? line.oldLineNumber ?? ""}
             </span>
           ) : (
             <>
-              <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-2xs leading-5 text-faint tabular-nums">
+              <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
                 {line.oldLineNumber ?? ""}
               </span>
-              <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-2xs leading-5 text-faint tabular-nums">
+              <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
                 {line.newLineNumber ?? ""}
               </span>
             </>
@@ -1483,7 +1318,7 @@ function CombinedFileSection({
         <div
           key={`hdr-${gapIdx}`}
           className={cn(
-            "border-b border-hairline bg-well/80 px-3 py-1 text-2xs text-muted-foreground",
+            "border-b border-hairline bg-well/80 px-3 py-1 text-xs text-muted-foreground",
             gapIdx > 0 && "border-t",
           )}
         >
@@ -1520,7 +1355,7 @@ function CombinedFileSection({
           renderLine={(line, i) => renderUnifiedLine(line, `${gapKey}-top-${i}`)} />
         <div
           data-testid={`diff-gap-${file.path}-${gapIdx}`}
-          className="flex items-center justify-center gap-2 border-y border-hairline/70 bg-well/35 px-3 py-1 font-sans text-2xs text-muted-foreground select-none"
+          className="flex items-center justify-center gap-2 border-y border-hairline/70 bg-well/35 px-3 py-1 font-sans text-xs text-muted-foreground select-none"
         >
           <button
             type="button"
@@ -1529,7 +1364,7 @@ function CombinedFileSection({
           >
             +{remaining} more {remaining === 1 ? "line" : "lines"}
           </button>
-          <div className="inline-flex flex-col overflow-hidden rounded border border-hairline bg-card/85 font-mono text-2xs leading-none">
+          <div className="inline-flex flex-col overflow-hidden rounded border border-hairline bg-card/85 font-mono text-xs leading-none">
             {options.allowTop && (
               <button
                 type="button"
@@ -1573,14 +1408,7 @@ function CombinedFileSection({
         // Use overflow-clip rather than overflow-hidden so sticky file headers remain pinned while scrolling.
         turnReviewMode
           ? "overflow-clip bg-background"
-          : "overflow-clip rounded-xl border bg-background shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
-        !turnReviewMode && !reducedMotion && "transition-[border-color,box-shadow] duration-150",
-        !turnReviewMode &&
-          (active
-            ? "border-accent/55 ring-1 ring-accent/20"
-            : reviewedStatus.reviewed
-              ? "border-hairline bg-card/60"
-              : "border-hairline"),
+          : "overflow-clip bg-background",
       )}
     >
       {/* Sticky file header */}
@@ -1616,7 +1444,7 @@ function CombinedFileSection({
           </span>
 
           {fileComments.length > 0 && (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-info/25 bg-info/12 px-1.5 py-0.5 text-2xs font-medium text-info tabular-nums">
+            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-info tabular-nums">
               <MessageSquare aria-hidden className="size-2.5 shrink-0" />
               {fileComments.length}
             </span>
@@ -1650,8 +1478,9 @@ function CombinedFileSection({
       ) : (
         <header
           className={cn(
-            "sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-popover px-3 py-2 text-xs",
-            collapsed ? "rounded-xl" : "rounded-t-xl border-b border-hairline",
+            "sticky top-0 z-10 flex items-center gap-2 border-t bg-popover px-3 py-2 text-xs",
+            active ? "border-foreground/40" : "border-transparent",
+            !collapsed && "border-b border-b-hairline",
           )}
         >
           <button
@@ -1674,34 +1503,26 @@ function CombinedFileSection({
             />
           </button>
 
-          <span
-            className={cn(
-              "grid size-5 shrink-0 place-items-center rounded-full border font-mono text-2xs font-semibold",
-              STATUS_BADGE_TONE[file.status],
-            )}
-            title={statusMeta.word}
-          >
-            {statusMeta.letter}
-          </span>
+          <span className={cn("w-3 shrink-0 font-mono", statusMeta.tone)} title={statusMeta.word}>{statusMeta.letter}</span>
 
           <FileTypeIcon name={baseName} isDir={false} size={13} />
 
           <span
-            className="min-w-0 flex-1 truncate font-mono text-xs"
+            className="flex min-w-0 flex-1 font-mono text-xs"
             title={file.path}
           >
             {isRenamed ? (
-              <span className="text-foreground">
+              <span className="truncate text-foreground">
                 {file.oldPath} → {file.path}
               </span>
             ) : (
               <>
                 {parentDir && (
-                  <span className="text-muted-foreground">{parentDir}/</span>
+                  <span className="min-w-0 truncate text-muted-foreground">{parentDir}/</span>
                 )}
                 <span
                   className={cn(
-                    "font-medium text-foreground",
+                    "max-w-full shrink-0 truncate font-medium text-foreground",
                     file.status === "deleted" && "text-muted-foreground line-through",
                   )}
                 >
@@ -1712,7 +1533,7 @@ function CombinedFileSection({
           </span>
 
           {fileComments.length > 0 && (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-info/25 bg-info/12 px-1.5 py-0.5 text-2xs font-medium text-info tabular-nums">
+            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-info tabular-nums">
               <MessageSquare aria-hidden className="size-2.5 shrink-0" />
               {fileComments.length} {fileComments.length === 1 ? "comment" : "comments"}
             </span>
@@ -1724,7 +1545,7 @@ function CombinedFileSection({
             </span>
           )}
 
-          <DiffStats additions={file.additions} deletions={file.deletions} pill />
+          <DiffStats additions={file.additions} deletions={file.deletions} />
 
           <div onClick={(e) => e.stopPropagation()}>
             <FileReviewedToggle
@@ -1790,7 +1611,7 @@ function CombinedFileSection({
                   gapEl = (
                     <div
                       className={cn(
-                        "border-b border-hairline bg-well/80 px-3 py-1 text-2xs text-muted-foreground",
+                        "border-b border-hairline bg-well/80 px-3 py-1 text-xs text-muted-foreground",
                         hunkIdx > 0 && "border-t",
                       )}
                     >
@@ -1829,7 +1650,7 @@ function CombinedFileSection({
                   <div key={hunk.id}>
                     <div
                       className={cn(
-                        "border-b border-hairline bg-well/80 px-3 py-1 text-2xs text-muted-foreground",
+                        "border-b border-hairline bg-well/80 px-3 py-1 text-xs text-muted-foreground",
                         hunkIdx > 0 && "border-t",
                       )}
                     >
@@ -1885,7 +1706,7 @@ function CombinedFileSection({
                                   />
                                 )}
                               </div>
-                              <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-2xs text-faint tabular-nums">
+                              <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-xs text-faint tabular-nums">
                                 {row.old.lineNumber ?? ""}
                               </span>
                               <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
@@ -1922,7 +1743,7 @@ function CombinedFileSection({
                                   />
                                 )}
                               </div>
-                              <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-2xs text-faint tabular-nums">
+                              <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-xs text-faint tabular-nums">
                                 {row.new.lineNumber ?? ""}
                               </span>
                               <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">

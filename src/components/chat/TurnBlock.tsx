@@ -2,15 +2,16 @@ import { errorMessage, fs, type ResetBoundary } from "@/lib/api";
 import type { FileRef, ImageRef } from "@/types/events";
 import type { TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import { PrivacyImage } from "@/components/ui/privacy-image";
-import { TurnDetailsPopover, turnStats, type TurnFallback } from "./UsagePopovers";
+import { TurnDetailsPopover, type TurnFallback } from "./UsagePopovers";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
+import { CopySwap } from "@/components/ui/CopySwap";
 import { ForkedFromLine, useParentChat } from "./ForkedFromLine";
 import { AgentMark, agentName as agentDisplayName } from "@/components/AgentMark";
 import { modelLabel } from "@/lib/models";
 import { WithTooltip } from "@/components/ui/tooltip";
-import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, Copy, EllipsisVertical, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X, TriangleAlert } from "@/icons";
+import { ArrowLeftRight, Bookmark, Brain, Check, ChevronRight, Circle, CircleAlert, CircleX, Clock, EllipsisVertical, FileText, FolderGit2, GitFork, Image as ImageIcon, Keyboard, Link2, Navigation, Pencil, RotateCcw, Send, Shrink, X, TriangleAlert } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { buildTurnLink, ContextLimitActions, PromptHoverActions, ReadAloudButton, type EditablePromptFile } from "./MessageActions";
 import { isPastedTextFileName } from "@/lib/smartPaste";
@@ -663,6 +664,7 @@ function TurnBody({
     () => (!turn.live && turnSteps ? summarizeTurnSteps(turnSteps.items) : null),
     [turn.live, turnSteps],
   );
+  const foldCounts = useMemo(() => (turn.live ? null : turnCounts(turn)), [turn]);
   const showWorkingLine =
     working && !liveFoldable && !streamText.length && !streamThinking.length && !hasActiveTool;
   const runningStepsNode = turnSteps ? (
@@ -672,10 +674,16 @@ function TurnBody({
   // Collapse the live timeline automatically when steps finish and the reply starts streaming, or when the turn completes.
   const wasLiveRef = useRef(turn.live);
   const wasLiveStepsDoneRef = useRef(isLiveStepsDone);
+  // Steps the reader opened stay open: only the reader closes what the reader opened.
+  const openedByReader = useRef(false);
+  const toggleExpanded = () => {
+    openedByReader.current = !expanded;
+    setExpanded((e) => !e);
+  };
   useEffect(() => {
     const justEnteredLiveStepsDone = !wasLiveStepsDoneRef.current && isLiveStepsDone;
     const justCompletedTurn = wasLiveRef.current && !turn.live;
-    if (justEnteredLiveStepsDone || justCompletedTurn) {
+    if ((justEnteredLiveStepsDone || justCompletedTurn) && !openedByReader.current) {
       setExpanded(false);
     }
     wasLiveRef.current = turn.live;
@@ -738,7 +746,7 @@ function TurnBody({
           {!latestSteering && runningStepsNode}
           <button
             type="button"
-            onClick={() => setExpanded((e) => !e)}
+            onClick={toggleExpanded}
             aria-expanded={expanded}
             className="mb-1.5 inline-flex max-w-full min-w-0 items-center gap-2 rounded-lg -mx-2 px-2 py-1 text-left text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             data-testid="turn-fold"
@@ -788,12 +796,13 @@ function TurnBody({
           {completedLeadingOutside.map(row)}
           <button
             type="button"
-            onClick={() => setExpanded((e) => !e)}
+            onClick={toggleExpanded}
             aria-expanded={expanded}
             className="mb-1.5 inline-flex max-w-full min-w-0 items-center gap-2 rounded-lg -mx-2 px-2 py-1 text-left text-sm font-normal text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             data-testid="turn-fold"
           >
             <span className="min-w-0 truncate tabular-nums">{summarize(turn)}</span>
+            {foldCounts && <span className="min-w-0 truncate tabular-nums text-faint" data-testid="turn-fold-counts">{foldCounts}</span>}
             <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", expanded && "rotate-90")} />
             {completedStepsSummary && (
               <span
@@ -815,7 +824,7 @@ function TurnBody({
                 <ActivityGroupRow
                   key={turnSteps.latestKey}
                   name="completed-steps"
-                  label={`${turnSteps.items[turnSteps.items.length - 1].title} finished`}
+                  label={turnSteps.items.length === 1 ? "The one planned step is done" : `All ${turnSteps.items.length} planned steps are done`}
                   defaultOpen={false}
                 >
                   {runningStepsNode}
@@ -862,7 +871,7 @@ function TurnBody({
 
       {boardId && !webLinksOnly && (
         <div className="mb-2 text-sm" data-testid="turn-open-swarm">
-          <ChatLink href={`terminalx://swarm/${boardId}`} context={linkContext}>Open Swarm</ChatLink>
+          <ChatLink href={`terminalx://swarm/${boardId}`} context={linkContext}>Open the team</ChatLink>
         </div>
       )}
 
@@ -1313,7 +1322,7 @@ function FailureCard({
     <div
       ref={ref}
       role="alert"
-      className="mb-3.5 rounded-panel border border-pill-error-border bg-pill-error-bg px-4 py-3 text-xs"
+      className="mb-3.5 rounded-xl border border-destructive/40 px-4 py-3.5 text-sm"
       data-testid="turn-failure"
       data-context-limit={contextLimit || undefined}
       data-invalid-request={invalidRequest || undefined}
@@ -1349,7 +1358,7 @@ function FailureCard({
           )}
           {repeatedInvalidRequest && (
             <div
-              className="mt-2 flex items-start gap-1.5 rounded-control border border-warning/35 bg-warning/10 px-2.5 py-1.5 text-xs text-warning"
+              className="mt-2 flex items-start gap-1.5 rounded-control border border-warning/35 px-2.5 py-1.5 text-xs text-warning"
               data-testid="invalid-request-repeat-notice"
             >
               <TriangleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />
@@ -1493,7 +1502,7 @@ function FailureCard({
                     data-recommended="true"
                   >
                     Continue in a new chat
-                    <span className="ml-0.5 rounded-full bg-accent-foreground/15 px-1.5 py-0.5 text-3xs font-medium">Recommended</span>
+                    <span className="ml-0.5 rounded-[6px] bg-accent-foreground/15 px-1.5 py-0.5 text-3xs font-medium">Recommended</span>
                   </Button>
                 )}
                 {continueFreshOff && (
@@ -1663,7 +1672,6 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
   const branching = !!(fork || reset || forkOff || resetOff);
   const hasMenu = !!(branching || text || snippet || onSecondOpinion || opinionOff);
   const ended = messageTime(turn.completed?.ts ?? ts);
-  const stats = turnStats(turn);
   if (!messageTime(ts) && !outcome && !text && !turn.completed && !onSecondOpinion && !onReset) return null;
   const quiet = outcome?.tone === "ok";
   const suppressWorkedLabel = hasWorkedHeader && quiet;
@@ -1676,25 +1684,25 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
           : (outcome.duration?.replace(/^for /, "") ?? (ended ? null : outcome.word))
         : outcome.label
     : null;
-  const label = [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
+  // The card above has said that it failed, when and why; here it is only the way to the details.
+  const saidAbove = outcome?.tone === "failed" && failureOf(turn) !== null;
+  const label = saidAbove ? "Details" : [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
   const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
   return (
     <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-faint" data-testid="turn-footer">
       {settled ? (
         <TurnDetailsPopover turn={turn} fallback={fallback} label={label}>
-          {outcome && !quiet && <OutcomeIcon tone={outcome.tone} />}
-          <span className={cn("tabular-nums", outcome?.tone === "failed" && "text-destructive")}>{label}</span>
+          {outcome && !quiet && !saidAbove && <OutcomeIcon tone={outcome.tone} />}
+          <span className={cn("tabular-nums", outcome?.tone === "failed" && !saidAbove && "text-destructive")}>{label}</span>
         </TurnDetailsPopover>
       ) : (
         <MessageTime ts={ts} inline />
       )}
-      {stats.cacheHit != null && <span className="tabular-nums" title="Share of this turn's input read from the prompt cache">cache hit {stats.cacheHit}%</span>}
-      {stats.tokensPerSecond != null && <span className="tabular-nums" title="Average output rate over the whole turn, tool calls included">{stats.tokensPerSecond} tok/s</span>}
       {text && (
         <WithTooltip label={copied ? "Copied" : "Copy answer"}>
           <button type="button" aria-label="Copy answer" onClick={() => void copyText(text).then(() => setCopied(true))} className={icon}>
-            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+            <CopySwap copied={copied} />
           </button>
         </WithTooltip>
       )}
@@ -1794,6 +1802,20 @@ function isBackgroundActivityTurn(turn: Turn): boolean {
     turn.toolCount > 0 ||
     turn.work.some((w) => w.kind === "tool" || w.kind === "tool_group" || w.kind === "subagent")
   );
+}
+
+/** What a finished turn did, in numbers, beside how long it took: "2 files edited, 5 commands". Null when there is nothing to count. */
+export function turnCounts(turn: Turn): string | null {
+  // Without a time the line already counts its tool calls.
+  if (isBackgroundActivityTurn(turn) || (effectiveTurnDurationMs(turn) ?? 0) < 1000) return null;
+  const calls = turn.work.flatMap((item) => (item.kind === "tool" ? [item.call] : item.kind === "tool_group" ? item.calls : []));
+  const commands = calls.filter((call) => isShell(call)).length;
+  const parts: string[] = [];
+  if (turn.editedFiles > 0) parts.push(`${turn.editedFiles} ${turn.editedFiles === 1 ? "file" : "files"} edited`);
+  if (commands > 0) parts.push(`${commands} ${commands === 1 ? "command" : "commands"}`);
+  const reads = calls.filter((call) => call.toolType === "file_read" || call.toolType === "search").length;
+  if (!parts.length && reads > 0) parts.push(`${reads} ${reads === 1 ? "lookup" : "lookups"}`);
+  return parts.length ? parts.join(", ") : null;
 }
 
 function summarize(turn: Turn): string {
@@ -1947,7 +1969,7 @@ function ErrorRow({ item, linkContext }: { item: Extract<WorkItem, { kind: "erro
   const inView = useInView(ref, !!reporter?.active);
   useExposure({ reporter, surface: "error_row", present: true, reason: classifyRecovery(item.text), eventSeq: item.seq, inView });
   return (
-    <div ref={ref} className="my-1.5 flex items-start gap-2 rounded-control border border-pill-error-border bg-pill-error-bg px-3.5 py-2.5 text-xs text-destructive">
+    <div ref={ref} className="my-1.5 flex items-start gap-2 rounded-control border border-pill-error-border px-3.5 py-2.5 text-xs text-destructive">
       <CircleAlert className="mt-0.5 size-4 shrink-0" />
       <div className="min-w-0 flex-1 select-text">
         <span {...section} className="whitespace-pre-wrap wrap-anywhere"><LinkedText text={item.text} context={linkContext} /></span>
@@ -2129,7 +2151,7 @@ function WithdrawnNote({ seq, unconfirmed, heldInQueue = false, onSendAgain }: {
       <CircleAlert className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1">
         {heldInQueue
-          ? "Not sent yet: moved to Queued Messages below."
+          ? "Not sent yet: moved to Queued messages below."
           : unconfirmed
             ? "Delivery was not confirmed. Check the conversation before sending again."
             : "Not sent: the agent was stopped before it took this message."}
@@ -2187,7 +2209,7 @@ export function SendingMessage({
               type="button"
               onClick={onCancel}
               data-testid="sending-cancel"
-              className="rounded-full px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+              className="rounded-[6px] px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             >
               Cancel
             </button>
@@ -2437,7 +2459,7 @@ function ReaderMessageBody({
         <div
           data-testid="inline-edit-bubble"
           className={cn(
-            "min-w-0 rounded-[16px] border border-accent/60 bg-composer px-4 pt-3 pb-2.5 text-sm leading-relaxed shadow-elevated ring-2 ring-accent/20",
+            "min-w-0 rounded-[18px] border border-ring bg-composer px-4 pt-3 pb-2.5 text-(length:--type-prose) leading-relaxed ring-2 ring-ring/30",
             layout === "chat" ? "w-full max-w-[min(85%,560px)]" : "w-full",
           )}
         >
@@ -2486,7 +2508,7 @@ function ReaderMessageBody({
               disabled={savingEdit || (!editText.trim() && !hasAttachments)}
               onClick={() => void submitEditing()}
             >
-              {savingEdit ? "Sending…" : "Save & Send"}
+              {savingEdit ? "Sending…" : "Send"}
             </Button>
           </div>
         </div>
@@ -2540,9 +2562,9 @@ function ReaderMessageBody({
       ) : (
         <div
           className={cn(
-            "min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-[16px] border-[0.5px] bg-raised/90 px-4 pt-3 pb-2.5 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
+            "min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-[18px] rounded-br-[6px] border-[0.5px] bg-(--control) px-4 py-2.5 text-(length:--type-prose) leading-relaxed",
             layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
-            steered ? "border-info/40" : "border-hairline",
+            steered ? "border-info/40" : "border-transparent",
           )}
         >
           <div data-chat-scrollbox="prompt" className="min-h-0 -mr-3 pr-3 scrollbar-visible">
@@ -2564,7 +2586,6 @@ function ReaderMessageBody({
             {pastedFilesNode}
           </div>
           {deliveryNotes}
-          <BubbleTime ts={message.messageTs} />
         </div>
       )}
       {!editing && !handoff && (turnKey || speechKey || onEditMessage || onEditPrompt || onSaveSnippet || onUndo) && (() => {
@@ -2914,7 +2935,7 @@ export function summarizeActivityGroup(items: WorkItem[], streamingTool?: Stream
 
   const parts: string[] = [];
   if (exploreCount > 0) parts.push("explored");
-  if (swarmActionCount > 0) parts.push("coordinated swarm");
+  if (swarmActionCount > 0) parts.push("coordinated the team");
   if (editCount > 0) {
     const fileCount = editedPaths.size || editCount;
     parts.push(fileCount > 1 ? `edited ${fileCount} files` : "edited file");
@@ -3010,8 +3031,8 @@ function StreamingThinkingRow({
         <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
       </button>
       {open && (
-        <div className="mt-1 mb-2 pl-4 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-muted-foreground select-text">
-          <LinkedText text={text.slice(-600)} context={linkContext} />
+        <div className="mt-1 mb-2 pl-4 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-muted-foreground select-text">
+          <LinkedText text={text} context={linkContext} />
         </div>
       )}
     </div>
@@ -3037,7 +3058,7 @@ function ReasoningRow({ name, text, durationMs, linkContext, compact = false }: 
           <ChevronRight aria-hidden className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
         </button>
         {open && (
-          <div {...section} className="mt-1 mb-2 pl-4 whitespace-pre-wrap wrap-anywhere text-xs leading-relaxed text-muted-foreground select-text" data-testid="reasoning-body">
+          <div {...section} className="mt-1 mb-2 pl-4 whitespace-pre-wrap wrap-anywhere text-sm leading-relaxed text-muted-foreground select-text" data-testid="reasoning-body">
             <LinkedText text={text} context={linkContext} />
           </div>
         )}

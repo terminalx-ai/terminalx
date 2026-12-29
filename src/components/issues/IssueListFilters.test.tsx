@@ -132,12 +132,20 @@ const lastAsked = () => {
 const row = (title: string) => screen.getAllByText(title).find((node) => node.closest("li"))!.closest("li")!.querySelector("button")!;
 const listed = (title: string) => screen.queryAllByText(title).some((node) => node.closest("li"));
 
-/** Waits for a popover to close, and for the focus to go back where it came from. */
-const closed = (name: string) => waitFor(() => expect(screen.queryByRole("dialog", { name })).toBeNull()).then(() => act(() => new Promise((resolve) => setTimeout(resolve, 0))));
-
-async function pick(menu: RegExp, item: string) {
-  fireEvent.keyDown(await screen.findByRole("button", { name: menu }), { key: "Enter" });
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: item }));
+/** The one Filter button, on one of its lines ("State", "Working on it"). */
+async function openFilter(line: string) {
+  if (!screen.queryByRole("dialog", { name: "Filter issues" })) fireEvent.click(await screen.findByRole("button", { name: /^Filter/ }));
+  fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^${line}: `) }));
+}
+async function closeFilter() {
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+async function pick(line: string, choice: string) {
+  await openFilter(line);
+  fireEvent.click(await screen.findByRole("radio", { name: choice }));
+  // The panel turns back to its lines, where the choice now shows.
+  await screen.findByRole("button", { name: `${line}: ${choice}` });
 }
 
 describe("the issue list's filters", () => {
@@ -146,31 +154,36 @@ describe("the issue list's filters", () => {
     await screen.findByText("Repair the login timeout");
     expect(listed("Old crash on launch")).toBe(false);
 
-    await pick(/^State: /, "Closed");
+    await pick("State", "Closed");
     await waitFor(() => expect(lastAsked()?.filter.state).toBe("closed"));
     await waitFor(() => expect(listed("Old crash on launch")).toBe(true));
     expect(listed("Repair the login timeout")).toBe(false);
 
     // GitHub has no priority to sort by.
-    fireEvent.keyDown(screen.getByRole("button", { name: "Sort: Recently updated" }), { key: "Enter" });
-    expect((await screen.findAllByRole("menuitemradio")).map((item) => item.textContent)).toEqual(["Recently updated", "Newest", "Oldest"]);
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Oldest" }));
+    await openFilter("Sort");
+    expect((await screen.findAllByRole("radio")).filter((radio) => radio.closest('[role="dialog"]')).map((item) => item.textContent)).toEqual(["Recently updated", "Newest", "Oldest"]);
+    fireEvent.click(screen.getByRole("radio", { name: "Oldest" }));
     await waitFor(() => expect(lastAsked()?.filter.sort).toBe("created_asc"));
 
-    fireEvent.click(screen.getByRole("button", { name: "Labels: any" }));
+    await openFilter("Labels");
     const labels = await screen.findByRole("dialog", { name: "Filter by labels" });
     fireEvent.click(await within(labels).findByRole("option", { name: "bug" }));
     fireEvent.click(within(labels).getByRole("option", { name: "enhancement" }));
     expect(within(labels).getByText("Issues with all of these")).toBeTruthy();
     await waitFor(() => expect(lastAsked()?.filter.labels).toEqual(["bug", "enhancement"]));
-    fireEvent.keyDown(within(labels).getByRole("textbox", { name: "Search labels" }), { key: "Escape" });
-    await closed("Filter by labels");
+    fireEvent.click(within(labels).getByRole("button", { name: "All filters" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Assignee: Anyone" }));
+    await openFilter("Assignee");
     const people = await screen.findByRole("dialog", { name: "Filter by assignee" });
     fireEvent.click(await within(people).findByRole("option", { name: "alex" }));
     await waitFor(() => expect(lastAsked()?.filter.assignee).toEqual({ kind: "person", id: "alex" }));
-    expect(screen.getByRole("button", { name: "Assignee: alex" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Assignee: alex" })).toBeTruthy();
+    await closeFilter();
+
+    // What narrows the list shows as chips that come off; the order it is in is not one of them.
+    const chips = () => screen.queryAllByRole("button", { name: /^Remove filter: / }).map((chip) => chip.textContent);
+    expect(chips()).toEqual(["Closed", "Assigned to alex", "bug", "enhancement"]);
+    expect(screen.getByRole("button", { name: "Filter, 4 on" })).toBeTruthy();
 
     expect(getPrefs().issueFilters["/repo\ngithub"]).toEqual({
       state: "closed", sort: "created_asc", labels: ["bug", "enhancement"], assignee: { kind: "person", id: "alex", name: "alex" }, teamId: null,
@@ -180,19 +193,22 @@ describe("the issue list's filters", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Linear" }));
     await screen.findByText("Fix login timeout");
     expect(lastAsked()).toMatchObject({ provider: "linear", filter: { state: "open", sort: "updated", labels: [], assignee: null } });
-    fireEvent.keyDown(screen.getByRole("button", { name: "State: Open" }), { key: "Enter" });
-    expect((await screen.findAllByRole("menuitemradio")).map((item) => item.textContent)).toEqual(["Open", "Triage", "Backlog", "Unstarted", "Started", "Completed", "Canceled", "All"]);
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    await pick(/^Sort: /, "Priority");
+    expect(chips()).toEqual([]);
+    await openFilter("State");
+    expect((await screen.findAllByRole("radio")).filter((radio) => radio.closest('[role="dialog"]')).map((item) => item.textContent)).toEqual(["Open", "Triage", "Backlog", "Unstarted", "Started", "Completed", "Canceled", "All"]);
+    fireEvent.click(screen.getByRole("button", { name: "All filters" }));
+    await pick("Sort", "Priority");
     await waitFor(() => expect(lastAsked()?.filter.sort).toBe("priority"));
-    fireEvent.click(screen.getByRole("button", { name: "Labels: any" }));
+    await openFilter("Labels");
     expect(await screen.findByText("Issues with any of these")).toBeTruthy();
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "Search labels" }), { key: "Escape" });
-    await closed("Filter by labels");
+    await closeFilter();
 
     // And GitHub's comes back as it was left.
     fireEvent.click(screen.getByRole("radio", { name: "GitHub" }));
-    expect(await screen.findByRole("button", { name: "State: Closed" })).toBeTruthy();
+    await waitFor(() => expect(chips()).toContain("Closed"));
+    // A chip taken off is a filter taken off, and kept so.
+    fireEvent.click(screen.getByRole("button", { name: "Remove filter: bug" }));
+    expect(getPrefs().issueFilters["/repo\ngithub"]?.labels).toEqual(["enhancement"]);
     await waitFor(() => expect(lastAsked()).toMatchObject({ provider: "github", filter: { state: "closed", sort: "created_asc" } }));
   });
 
@@ -336,7 +352,7 @@ describe("the issue list's keys", () => {
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     await waitFor(() => expect(current()).toContain("Repair the login timeout"));
 
-    const search = screen.getByRole("textbox", { name: "Search issues" });
+    const search = screen.getByRole("searchbox", { name: "Search issues" });
     search.focus();
     fireEvent.keyDown(search, { key: "ArrowDown" });
     fireEvent.keyDown(search, { key: "s" });

@@ -87,7 +87,7 @@ export async function copyWorkspaceLink(
   orgSlug?: string | null,
 ): Promise<string> {
   const url = workspaceWebUrl(workspace, orgSlug);
-  if (!url) throw new Error("Refresh this workspace to get its link.");
+  if (!url) throw new Error("Refresh this VM to get its link.");
   await copyText(url);
   return url;
 }

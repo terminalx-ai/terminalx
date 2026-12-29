@@ -33,7 +33,7 @@ it("defaults every editor to user writes and explicitly selects repository local
   fireEvent.change(customField(), { target: { value: "mine/" } });
   enter(customField());
   await waitFor(() => expect(write).toHaveBeenCalledWith(null, "user", "branchPrefix", "mine/"));
-  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "/repo" } });
+  fireEvent.change(screen.getByLabelText("Project"), { target: { value: "/repo" } });
   await waitFor(() => expect(resolve).toHaveBeenCalledWith("/repo"));
   await screen.findByDisplayValue("team/");
   expect((screen.getByLabelText("Save to") as HTMLSelectElement).value).toBe("user");
@@ -53,7 +53,7 @@ it("TerminalX default clears your own value, and is written only over a layer be
   fireEvent.click(radio("TerminalX default"));
   await waitFor(() => expect(write).toHaveBeenCalledWith(null, "user", "branchPrefix", null));
   write.mockClear();
-  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "/repo" } });
+  fireEvent.change(screen.getByLabelText("Project"), { target: { value: "/repo" } });
   await waitFor(() => expect(resolve).toHaveBeenCalledWith("/repo"));
   await screen.findByDisplayValue("me/");
   fireEvent.change(screen.getByLabelText("Save to"), { target: { value: "repositoryLocal" } });
@@ -81,7 +81,7 @@ it("offers the GitHub username only once it is known", async () => {
 it("shows managed source and locks editing, saving and resetting", async () => {
   resolve.mockResolvedValue(fixture(true));
   render(<LayeredConfiguration />);
-  await screen.findByText(/Locked by managed configuration/);
+  await screen.findByText(/Set by your organization/);
   for (const name of ["TerminalX default", "Custom", "None"]) expect(radio(name).disabled).toBe(true);
   expect(customField().disabled).toBe(true);
 });
@@ -91,12 +91,12 @@ it("a declined native trust review leaves shared values blocked", async () => {
   resolve.mockResolvedValueOnce(fixture()).mockResolvedValue(pending);
   render(<LayeredConfiguration />);
   await screen.findByDisplayValue("team/");
-  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "/repo" } });
-  fireEvent.click(await screen.findByRole("button", { name: "Review repository trust" }));
-  await screen.findByText("Not trusted. Nothing was started.");
+  fireEvent.change(screen.getByLabelText("Project"), { target: { value: "/repo" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Review settings" }));
+  await screen.findByText("Not allowed. Nothing was started.");
   expect(review).toHaveBeenCalledWith("/repo");
   expect(write).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Review repository trust" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Review settings" })).toBeTruthy();
 });
 
 it("displays a failed save and never claims it succeeded", async () => {
@@ -128,7 +128,7 @@ it("refreshes sources and trust after file changes without erasing an unsaved pr
   expect(customField().value).toBe("draft/");
   resolve.mockResolvedValue(fixture(true));
   watch.mock.calls.at(-1)![1]();
-  await screen.findByText(/Locked by managed configuration/);
+  await screen.findByText(/Set by your organization/);
   expect(customField().value).toBe("team/");
   unmount();
   expect(stop).toHaveBeenCalledOnce();
@@ -185,7 +185,7 @@ it("lists each layer in the popover and Reset to project value removes the local
   resolve.mockResolvedValue(withLayers(at("repositoryLocal", "tx/"), at("repositoryShared", "team/"), at("user", "me/"), at("defaults", "")));
   render(<LayeredConfiguration />);
   await screen.findByDisplayValue("tx/");
-  fireEvent.change(screen.getByLabelText("Repository"), { target: { value: "/repo" } });
+  fireEvent.change(screen.getByLabelText("Project"), { target: { value: "/repo" } });
   await waitFor(() => expect(files).toHaveBeenCalledWith("/repo"));
   openMenu(await screen.findByRole("button", { name: "Branch prefix: where this value comes from" }));
   const menu = await screen.findByRole("menu");

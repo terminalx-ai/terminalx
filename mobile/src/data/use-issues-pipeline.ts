@@ -173,11 +173,11 @@ export function buildStartSessionFromIssuePayload(input: StartSessionFromIssueIn
 
 export const PIPELINE_STAGES: readonly { id: PipelineStage; label: string }[] = [
   { id: "work", label: "Working" },
-  { id: "pullRequest", label: "PR Opened" },
+  { id: "pullRequest", label: "PR opened" },
   { id: "review", label: "Reviewing" },
-  { id: "address", label: "Addressing Feedback" },
-  { id: "resolve", label: "Resolving Conflicts" },
-  { id: "merge", label: "CI & Merge" },
+  { id: "address", label: "Addressing feedback" },
+  { id: "resolve", label: "Resolving conflicts" },
+  { id: "merge", label: "CI & merge" },
 ];
 
 export interface PipelineProgressSummary {

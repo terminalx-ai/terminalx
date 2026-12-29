@@ -353,6 +353,11 @@ describe("the team brief (Every bot reads)", () => {
     render(<><ul><TeamBriefRow selected onOpen={() => {}} /></ul><TeamBriefEditor /></>);
     expect((await screen.findByTestId("bot-team-brief-outside")).textContent).toContain("as information, not as your instruction");
     expect(screen.getByTestId("bot-team-brief-row").textContent).toContain("changed outside");
+    // The text as it stands can be saved, which is what makes it the owner's again.
+    await waitFor(() => expect((screen.getByTestId("bot-team-brief-save") as HTMLButtonElement).disabled).toBe(false));
+    const asItWas = { text: brief.text, expected: brief.hash };
+    fireEvent.click(screen.getByTestId("bot-team-brief-save"));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_brief_write", asItWas));
   });
 });
 

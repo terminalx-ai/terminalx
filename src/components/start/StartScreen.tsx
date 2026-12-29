@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ListChecks } from "@/icons";
 import { NewSessionView } from "@/components/session/NewSessionView";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, type FileInput, type ImageInput } from "@/lib/api";
 import { onAppResume } from "@/lib/appResume";
 import { cn } from "@/lib/cn";
@@ -11,9 +9,10 @@ import { attachProject, projectStartDialogOpen } from "@/lib/projectStart";
 import { preloadChatChunks } from "@/lib/preloadChunks";
 import { sendHeldFirstMessage } from "@/lib/sessionBackend";
 import { refreshHarnesses, useSessionStore } from "@/lib/sessions";
-import { openQuickSetup } from "@/lib/quickSetup";
+import { openQuickSetup, shouldPromptQuickSetup, useSetupGuideHeld } from "@/lib/quickSetup";
+import { usePrefs } from "@/lib/prefs";
 import { HomeProjects } from "./HomeProjects";
-import { OnboardingChecklist } from "./OnboardingChecklist";
+import { SetupGuidePage } from "./SetupGuide";
 
 /**
  * Unified Home / Start screen: renders the same calm centered emblem, heading,
@@ -22,13 +21,22 @@ import { OnboardingChecklist } from "./OnboardingChecklist";
  * clone from GitHub, or quick start). Dropping a folder anywhere on the screen
  * attaches it directly as a project. Under the composer, quietly, the recent projects and (while there are few) the
  * repositories the agents already work in, each a click from its new-session view.
+ *
+ * On a first run the setup guide takes its place until it is finished or skipped. Skipped, one quiet line under the
+ * composer leads back to it while there is nothing here to work on.
  */
-export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents" | "shortcuts") => void }) {
+export function StartScreen({ onOpenSettings, hasCloud = false }: {
+  onOpenSettings: (tab?: "agents" | "machines" | "shortcuts") => void;
+  /** An organization's cloud workspaces are there to work in: nothing on this computer has to be set up first. */
+  hasCloud?: boolean;
+}) {
   const store = useSessionStore();
   const root = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [dropError, setDropError] = useState<string | null>(null);
-  const [setupOpen, setSetupOpen] = useState(false);
+  const prefs = usePrefs();
+  const held = useSetupGuideHeld();
+  const guide = !hasCloud && (held || shouldPromptQuickSetup(prefs, store.projects)) && prefs.onboardingStatus === "pending";
 
   const onCreated = useCallback(
     (sessionId: string, tabId: string, text: string, images?: ImageInput[], files?: FileInput[]) => {
@@ -75,50 +83,21 @@ export function StartScreen({ onOpenSettings }: { onOpenSettings: (tab?: "agents
 
   return (
     <div ref={root} data-testid="start-screen" className="relative flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="pointer-events-none absolute right-5 top-3 z-10 flex items-center gap-1.5">
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          data-testid="start-setup-guide-btn"
-          className="pointer-events-auto rounded-full bg-card/80 text-xs text-muted-foreground backdrop-blur-sm hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-          onClick={() => setSetupOpen(true)}
-        >
-          <ListChecks className="size-3.5" />
-          Setup guide
-        </Button>
-      </div>
-      <NewSessionView
-        onCreated={onCreated}
-        onOpenSettings={onOpenSettings}
-        externalError={dropError}
-        footer={<HomeProjects onError={setDropError} />}
-      />
-      <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
-        <DialogContent
-          width="max-w-[34rem]"
-          data-testid="start-setup-guide-dialog"
-          className="space-y-4 rounded-[24px]"
-        >
-          <div className="space-y-1 pr-6">
-            <DialogTitle className="text-base font-semibold">Set up TerminalX</DialogTitle>
-            <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
-              Check your coding agents, pick a first project, import browser logins, and grant optional desktop permissions.
-            </DialogDescription>
-          </div>
-          <OnboardingChecklist
-            onProjectChosen={() => setSetupOpen(false)}
-            onOpenAgentsSettings={() => {
-              setSetupOpen(false);
-              onOpenSettings("agents");
-            }}
-            onLaunchQuickSetup={() => {
-              setSetupOpen(false);
-              openQuickSetup();
-            }}
-          />
-        </DialogContent>
-      </Dialog>
+      {guide ? <SetupGuidePage onOpenSettings={onOpenSettings} /> : (
+        <NewSessionView
+          onCreated={onCreated}
+          onOpenSettings={onOpenSettings}
+          externalError={dropError}
+          footer={<>
+            <HomeProjects onError={setDropError} />
+            {prefs.onboardingStatus === "dismissed" && store.loaded && store.projects.length === 0 && !hasCloud && (
+              <div className="mt-6 flex justify-center">
+                <Button variant="ghost" size="sm" data-testid="start-setup-guide-btn" onClick={openQuickSetup}>Continue setting up</Button>
+              </div>
+            )}
+          </>}
+        />
+      )}
       <div
         aria-hidden
         className={cn(

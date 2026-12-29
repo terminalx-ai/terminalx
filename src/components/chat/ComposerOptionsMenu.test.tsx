@@ -18,6 +18,7 @@ describe("ComposerOptionsMenu tooltip & focus hygiene", () => {
     const trigger = screen.getByTestId("composer-options-menu");
     mouseClick(trigger);
 
+    fireEvent.click(await screen.findByTestId("composer-plus-more"));
     const voiceItem = await screen.findByTestId("composer-option-voice-mode");
     fireEvent.click(voiceItem);
     expect(onToggleVoiceMode).toHaveBeenCalledOnce();
@@ -70,11 +71,13 @@ describe("ComposerOptionsMenu composer tools", () => {
       </TooltipProvider>,
     );
     await open();
+    fireEvent.click(screen.getByTestId("composer-plus-more"));
     expect(screen.getByRole("group", { name: "Writing" })).toBeTruthy();
-    expect(screen.getByTestId("composer-overflow-ai-editor").textContent).toContain("AI Editor");
+    expect(screen.getByTestId("composer-overflow-ai-editor").textContent).toContain("AI editor");
     const row = screen.getByTestId("composer-option-autocorrect");
-    expect(row.getAttribute("role")).toBe("menuitemcheckbox");
-    expect(row.getAttribute("aria-checked")).toBe("false");
+    // The popover is no menu, so its toggles are buttons that are pressed or not.
+    expect(row.getAttribute("role")).toBeNull();
+    expect(row.getAttribute("aria-pressed")).toBe("false");
     expect(row.textContent).toContain("Spell check while typing");
     fireEvent.click(row);
     expect(onToggleAutocorrect).toHaveBeenCalledOnce();
@@ -84,13 +87,14 @@ describe("ComposerOptionsMenu composer tools", () => {
         <ComposerOptionsMenu autocorrect onToggleAutocorrect={onToggleAutocorrect} onOpenAiEditor={onOpenAiEditor} />
       </TooltipProvider>,
     );
-    expect(screen.getByTestId("composer-option-autocorrect").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("composer-option-autocorrect").getAttribute("aria-pressed")).toBe("true");
   });
 
   it("offers Search history with its shortcut", async () => {
     const onSearchHistory = vi.fn();
     render(<TooltipProvider><ComposerOptionsMenu onSearchHistory={onSearchHistory} historySearchShortcut="⇧⌘G" /></TooltipProvider>);
     await open();
+    fireEvent.click(screen.getByTestId("composer-plus-more"));
     const row = screen.getByTestId("composer-option-search-history");
     expect(row.textContent).toContain("Search history");
     expect(row.textContent).toContain("⇧⌘G");
@@ -103,6 +107,7 @@ describe("ComposerOptionsMenu composer tools", () => {
     const onCreateSnippet = vi.fn();
     const { unmount } = render(<TooltipProvider><ComposerOptionsMenu hasSnippets onOpenSnippets={onOpenSnippets} onCreateSnippet={onCreateSnippet} snippetsShortcut="⌘;" /></TooltipProvider>);
     await open();
+    fireEvent.click(screen.getByTestId("composer-plus-more"));
     const pick = screen.getByTestId("composer-option-add-snippet");
     expect(pick.textContent).toContain("Snippets");
     expect(pick.textContent).toContain("⌘;");
@@ -114,6 +119,7 @@ describe("ComposerOptionsMenu composer tools", () => {
     render(<TooltipProvider><ComposerOptionsMenu hasSnippets={false} onOpenSnippets={onOpenSnippets} onCreateSnippet={onCreateSnippet} /></TooltipProvider>);
     await open();
     expect(screen.queryByTestId("composer-option-add-snippet")).toBeNull();
+    fireEvent.click(screen.getByTestId("composer-plus-more"));
     const create = screen.getByTestId("composer-option-create-snippet");
     expect(create.textContent).toContain("Create snippet…");
     fireEvent.click(create);

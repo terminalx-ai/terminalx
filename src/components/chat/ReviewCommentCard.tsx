@@ -1,10 +1,10 @@
-import { MessageSquare, CircleAlert } from "@/icons";
-import { LoadingIcon } from "@/components/ui/StatusPinwheel";
+import { Fold } from "@/components/ui/Fold";
+import { MessageSquare } from "@/icons";
 import type { ToolCall } from "@/lib/transcript";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import { reviewLocation, type CommentAuthor, type ReviewComment } from "@/lib/reviewComments";
 import { LinkedText } from "./LinkedText";
-import { useState } from "react";
+import { firstLine, ToolStep, toolStepState } from "./tools/ToolStep";
 
 type ReviewerComment = Pick<ReviewComment, "path" | "startLine" | "endLine" | "note" | "lineText" | "side"> & { author: CommentAuthor & { kind: "agent"; name: string; sessionId: string; tabId: string; role: "reviewer" }; quoteTruncated?: boolean };
 
@@ -21,29 +21,31 @@ export function reviewComment(call: ToolCall): ReviewerComment | null {
 }
 
 export function ReviewCommentCard({ call, comment, linkContext }: { call: ToolCall; comment: ReviewerComment; linkContext?: ChatLinkContext }) {
-  const [expanded, setExpanded] = useState(false);
-  const failed = call.result?.isError;
-  const done = !!call.result;
-  const label = failed ? "Could not comment on" : done ? "Commented on" : call.abandoned ? "Comment interrupted on" : "Saving comment on";
-  const Icon = failed ? CircleAlert : !done && !call.abandoned ? LoadingIcon : MessageSquare;
+  const state = toolStepState(call);
+  const label = state === "failed" ? "Couldn't comment on" : call.result ? "Commented on" : call.abandoned ? "Comment interrupted on" : "Commenting on";
   const location = reviewLocation(comment);
   // Bound legacy transcript events too, and mount the quote only when opened.
   const quote = comment.lineText.split("\n").slice(0, 20).join("\n").slice(0, 4096);
   const count = comment.endLine - comment.startLine + 1;
   const truncated = comment.quoteTruncated === true || count > 20 || quote.length < comment.lineText.length;
   return (
-    <div className="my-1.5 rounded-panel border border-border-subtle bg-surface-subtle px-3.5 py-2.5 text-xs" data-testid="review-comment-card">
-      <div className="flex items-center gap-2">
-        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="shrink-0 text-muted-foreground">{label}{" "}</span>
-        <span className="min-w-0 truncate font-mono" title={location}><LinkedText text={location} context={linkContext} /></span>
-      </div>
-      <div className="mt-1 text-xs text-muted-foreground">{comment.author.name}</div>
-      <div className="mt-1 whitespace-pre-wrap break-words select-text">{failed ? call.result?.text : comment.note}</div>
-      {comment.lineText && <details className="mt-2 text-xs text-muted-foreground" onToggle={(event) => setExpanded(event.currentTarget.open)}>
-        <summary className="cursor-pointer">Quoted lines{truncated ? ` (preview of ${count} ${count === 1 ? "line" : "lines"})` : ""}</summary>
-        {expanded && <pre className="mt-1 max-h-48 overflow-auto scrollbar-thin whitespace-pre-wrap break-words font-mono select-text">{quote}</pre>}
-      </details>}
-    </div>
+    <ToolStep
+      testId="review-comment-card"
+      state={state}
+      icon={MessageSquare}
+      tone="text-muted-foreground"
+      verb={label}
+      target={<> <span className="font-mono"><LinkedText text={location} context={linkContext} /></span></>}
+      targetTitle={location}
+      fact={state === "failed" ? firstLine(call.result?.text) : comment.author.name}
+    >
+      {/* A comment that was not saved is not shown as if it were. */}
+      {state !== "failed" && <p className="max-w-[70ch] text-sm whitespace-pre-wrap text-foreground wrap-anywhere select-text">{comment.note}</p>}
+      {comment.lineText && (
+        <Fold label={`Quoted lines${truncated ? ` (preview of ${count} ${count === 1 ? "line" : "lines"})` : ""}`} lazy className="mt-1">
+          <pre className="max-h-48 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere select-text hairline">{quote}</pre>
+        </Fold>
+      )}
+    </ToolStep>
   );
 }

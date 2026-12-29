@@ -1,30 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Cloud, ExternalLink, GitBranch, Monitor, Plus, RefreshCw, Settings2 } from "@/icons";
+import { ExternalLink, Plus, RefreshCw } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { Notice, Row, Rows, Section } from "@/components/ui/page";
+import { SkeletonRows } from "@/components/ui/SurfaceState";
 import { api, type GrokBuildAgent, type GrokBuildProviderSummary } from "@/lib/api";
 import { relativeTime } from "@/lib/time";
 import {
   grokBuildErrorMessage,
   grokBuildPlatformLabel,
   grokBuildRepoShortName,
-  grokBuildStatusLabel,
-  grokBuildStatusTone,
   isGrokBuildActiveStatus,
   isSafeHttpsUrl,
 } from "@terminalx/portable/grokBuild";
 import { GrokBuildLaunchDialog } from "./GrokBuildLaunchDialog";
-import { GrokBuildAgentDetailDialog } from "./GrokBuildAgentDetailDialog";
-
-const STATUS_DOT: Record<string, string> = {
-  working: "bg-info",
-  done: "bg-add",
-  attention: "bg-destructive",
-  stopped: "bg-faint",
-};
+import { GrokBuildAgentDetailDialog, GrokBuildStatusWord } from "./GrokBuildAgentDetailDialog";
 
 /**
- * Cloud VMs section for Grok Build Cloud Agents (macOS, Windows, and Ubuntu).
+ * The Grok Build agents on the Cloud VMs page, below the VMs of the organization.
  * Shown when the account service advertises `cloud.agents.grok-build.v1`.
  */
 export function GrokBuildAgentsSection({
@@ -86,125 +79,67 @@ export function GrokBuildAgentsSection({
   const connected = provider?.availability === "available";
   const needsAttention = provider?.availability === "attention-required";
 
+  const settle = connected ? (
+    <Button size="sm" variant="secondary" onClick={() => setLaunchOpen(true)} data-testid="grok-build-open-launch"><Plus />New agent</Button>
+  ) : provider && onOpenComputeSettings && (
+    <Button size="sm" variant="secondary" onClick={onOpenComputeSettings} data-testid="grok-build-connect-cta">{needsAttention ? "Fix the key" : "Connect Grok Build"}</Button>
+  );
+
   return (
-    <section
-      className="flex flex-col gap-3 rounded-xl border border-hairline bg-card p-4"
-      aria-label="Grok Build Cloud Agents"
+    <Section
+      title="Grok Build agents"
+      note="Each works on one task on its own Ubuntu, Windows or macOS VM, billed by Grok Build."
       data-testid="grok-build-agents-section"
+      actions={<>
+        <Button variant="ghost" size="icon-sm" aria-label="Refresh Grok Build agents" busy={loading} onClick={() => void load()}><RefreshCw /></Button>
+        {settle}
+      </>}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Cloud className="size-4 text-accent" />
-          <h2 className="text-xs font-semibold text-foreground">Grok Build Cloud Agents</h2>
-          <span className="rounded-full border border-hairline bg-well px-2 py-0.5 text-2xs text-muted-foreground">
-            Ubuntu · Windows · macOS
-          </span>
-        </div>
+      <div className="flex min-w-0 flex-col gap-2">
+        {error && (
+          <Notice tone="failed" title="Grok Build agents could not be updated" action={<Button size="sm" variant="secondary" busy={loading} onClick={() => void load()}>Try again</Button>}>
+            {error}
+          </Notice>
+        )}
 
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="icon-xs" aria-label="Refresh Grok Build agents" disabled={loading} onClick={() => void load()}>
-            <RefreshCw className={loading ? "animate-spin" : undefined} />
-          </Button>
-          {connected ? (
-            <Button size="sm" variant="accent" onClick={() => setLaunchOpen(true)} data-testid="grok-build-open-launch">
-              <Plus />
-              Launch Grok Build
-            </Button>
-          ) : (
-            onOpenComputeSettings && (
-              <Button size="sm" variant="outline" onClick={onOpenComputeSettings} data-testid="grok-build-connect-cta">
-                <Settings2 />
-                {needsAttention ? "Fix API key" : "Connect Grok Build"}
-              </Button>
-            )
-          )}
-        </div>
+        {!provider ? (
+          loading && <div role="status" aria-label="Loading Grok Build agents"><SkeletonRows rows={2} /></div>
+        ) : !connected ? (
+          <p className="text-sm text-muted-foreground" data-testid="grok-build-not-connected">
+            {needsAttention
+              ? "The organization's Grok Build key no longer works. Check or replace it in Settings → Organizations → Compute."
+              : "Connect a Grok Build key in Settings → Organizations → Compute to start agents here."}
+          </p>
+        ) : agents.length === 0 ? (
+          !loading && !error && (
+            <p className="text-sm text-muted-foreground" data-testid="grok-build-empty">
+              None yet. Start one to build, test or record an app on a system this computer does not have.
+            </p>
+          )
+        ) : (
+          <Rows label="Grok Build agents" data-testid="grok-build-agents-list">
+            {agents.map((agent) => {
+              const name = agent.name || grokBuildRepoShortName(agent.repository);
+              const branch = agent.pushedBranch || agent.branch;
+              return (
+                <Row
+                  key={agent.id}
+                  data-testid={`grok-build-agent-row-${agent.id}`}
+                  title={name}
+                  note={<>{grokBuildPlatformLabel(agent.platform)} · {grokBuildRepoShortName(agent.repository)}{branch && <> · <span className="font-mono">{branch}</span></>}</>}
+                  state={<GrokBuildStatusWord status={agent.status} />}
+                  meta={relativeTime(new Date(agent.updatedAt).toISOString())}
+                  onOpen={() => setSelectedAgent(agent)}
+                  actions={(isSafeHttpsUrl(agent.prUrl) || isSafeHttpsUrl(agent.webUrl)) && <>
+                    {isSafeHttpsUrl(agent.prUrl) && <Button size="xs" variant="ghost" aria-label={`Open the pull request of ${name}`} onClick={() => void openUrl(agent.prUrl!)}>Pull request<ExternalLink /></Button>}
+                    {isSafeHttpsUrl(agent.webUrl) && <Button size="xs" variant="ghost" aria-label={`Open the desktop of ${name}`} onClick={() => void openUrl(agent.webUrl)}>Desktop<ExternalLink /></Button>}
+                  </>}
+                />
+              );
+            })}
+          </Rows>
+        )}
       </div>
-
-      {error && (
-        <p className="text-xs text-destructive" role="alert">
-          {error}
-        </p>
-      )}
-
-      {!connected && !loading ? (
-        <p className="text-xs text-muted-foreground" data-testid="grok-build-not-connected">
-          {needsAttention
-            ? "The organization's Grok Build API key needs attention. Revalidate or replace it in Organization settings → Cloud compute."
-            : "Connect a Grok Build Cloud Agents API key in Organization settings → Cloud compute to launch tasks on Ubuntu, Windows, and macOS VMs."}
-        </p>
-      ) : agents.length === 0 && !loading ? (
-        <p className="text-xs text-muted-foreground" data-testid="grok-build-empty">
-          No Grok Build cloud agents yet. Launch one on Ubuntu, Windows, or macOS to run builds, tests, or end-to-end recordings in the cloud.
-        </p>
-      ) : (
-        <ul className="flex flex-col gap-2" data-testid="grok-build-agents-list">
-          {agents.map((agent) => {
-            const tone = grokBuildStatusTone(agent.status);
-            return (
-              <li
-                key={agent.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-background/60 px-3 py-2.5 transition-colors hover:border-foreground/20"
-                data-testid={`grok-build-agent-row-${agent.id}`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setSelectedAgent(agent)}
-                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                >
-                  <span className={`size-2 shrink-0 rounded-full ${STATUS_DOT[tone] ?? "bg-faint"}`} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="truncate text-xs font-medium text-foreground">
-                        {agent.name || grokBuildRepoShortName(agent.repository)}
-                      </span>
-                      <span className="rounded border border-hairline bg-well px-1.5 py-0.5 text-2xs font-medium text-foreground">
-                        {grokBuildPlatformLabel(agent.platform)}
-                      </span>
-                      <span className="text-2xs text-muted-foreground">{grokBuildStatusLabel(agent.status)}</span>
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-2xs text-faint">
-                      <span>{grokBuildRepoShortName(agent.repository)}</span>
-                      {(agent.pushedBranch || agent.branch) && (
-                        <span className="inline-flex items-center gap-1 font-mono">
-                          <GitBranch className="size-3" />
-                          {agent.pushedBranch || agent.branch}
-                        </span>
-                      )}
-                      <span>{relativeTime(new Date(agent.updatedAt).toISOString())}</span>
-                    </div>
-                  </div>
-                </button>
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {isSafeHttpsUrl(agent.prUrl) && (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => void openUrl(agent.prUrl!)}
-                      aria-label="Open pull request"
-                    >
-                      <ExternalLink />
-                      PR
-                    </Button>
-                  )}
-                  {isSafeHttpsUrl(agent.webUrl) && (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => void openUrl(agent.webUrl)}
-                      aria-label="Open Cloud Desktop"
-                    >
-                      <Monitor />
-                      Desktop
-                    </Button>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
 
       <GrokBuildLaunchDialog
         open={launchOpen}
@@ -229,6 +164,6 @@ export function GrokBuildAgentsSection({
           setSelectedAgent((prev) => (prev?.id === updated.id ? updated : prev));
         }}
       />
-    </section>
+    </Section>
   );
 }

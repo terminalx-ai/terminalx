@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, FileCode2, RefreshCw } from "@/icons";
+import { ExternalLink, FileCode2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
 import { ReviewCommentsProvider } from "@/components/changes/ReviewComments";
 import { DiffPane } from "@/components/changes/DiffPane";
-import { DiffViewToggles } from "@/components/changes/DiffOptions";
+import { DiffViewOptionsMenu } from "@/components/changes/DiffOptions";
 import { diffMediaKind, formatSize, TOO_LARGE, TooLargeState } from "@/components/changes/FileDiff";
 import { useSessionThreads } from "@/components/changes/ReviewThreads";
 import { cn } from "@/lib/cn";
@@ -219,15 +219,25 @@ function ReviewStack({ entry, source, visible }: { entry: DiffEditorEntry; sourc
     }
   };
 
+  const viewedCount = files?.filter((file) => viewed.status(file).viewed).length ?? 0;
+  const nextFile = files?.find((file) => file.blobHash && !viewed.status(file).viewed);
+
   return <div tabIndex={-1} onKeyDown={onStackKeyDown} className="flex h-full min-h-0 flex-col outline-none" data-testid="review-stack">
-    <div className="flex h-[34px] shrink-0 items-center gap-1 border-b border-hairline px-3">
-      <DiffViewToggles />
-      {live && <Button className="ml-auto" variant="ghost" size="icon-xs" aria-label="Refresh review" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}</Button>}
+    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs" data-testid="review-stack-bar">
+      {!!files?.length && <>
+        <span className="font-medium text-foreground tabular-nums">{viewedCount} of {files.length} viewed</span>
+        <span className="font-mono tabular-nums"><span className="text-add">+{files.reduce((sum, file) => sum + file.additions, 0)}</span> <span className="text-destructive">−{files.reduce((sum, file) => sum + file.deletions, 0)}</span></span>
+      </>}
+      <span className="ms-auto flex items-center gap-1">
+        {refreshing && <ProcessingMark size="icon" tone="current" decorative />}
+        {nextFile && viewedCount > 0 && <Button size="sm" variant="ghost" title={nextFile.path} onClick={() => { setActiveFile(nextFile.path); scrollToFile(nextFile.path); }}>Next file</Button>}
+        <DiffViewOptionsMenu onRefresh={live && !refreshing ? () => void refresh() : undefined} />
+      </span>
     </div>
     {error && <div role="alert" className="shrink-0 px-3 py-2 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => void refresh()}>Retry</Button></div>}
     <div ref={scroller} className="min-h-0 flex-1 overflow-auto scrollbar-thin">
       {!range ? <p className="p-4 text-sm text-muted-foreground">No snapshots are available for this turn. Choose All changes in the Changes panel to review the workspace.</p>
-        : files === null ? !error && <p role="status" className="p-4 text-sm text-muted-foreground">Loading changes…</p>
+        : files === null ? !error && <p role="status" className="tx-late p-4 text-sm text-muted-foreground">Loading changes…</p>
         : !files.length ? <p className="p-4 text-sm text-muted-foreground">No changes in this scope.</p>
         : <div ref={floor}><div ref={content}>{files.map((file) => <StackedFile key={JSON.stringify([file.path, file.oldPath, range.base, range.head])} source={source} file={file} range={range} mode={mode} hideWhitespace={hideWhitespace} recycle={files.length > REVIEW_RECYCLE_THRESHOLD}
           viewed={viewed.status(file).viewed} onViewed={file.blobHash ? (on) => viewed.set(file, on) : undefined} onOpenFile={file.status !== "deleted" ? () => openWorkspaceFile(entry.sessionId, entry.root, file.path, undefined, entry.workspaceRoot) : undefined} onOpen={() => openFile(file)} />)}</div></div>}
@@ -296,7 +306,7 @@ function StackedFile({ source, file, range, mode, hideWhitespace, recycle, viewe
   const binary = !!pair && (pair.before.includes("\0") || pair.after.includes("\0"));
 
   return <section ref={section} data-review-file={file.path} aria-label={file.path} className="border-b border-hairline">
-    <header className="sticky top-0 z-10 flex h-10 min-w-0 items-center gap-2 border-b border-hairline bg-raised px-4">
+    <header className="sticky top-0 z-10 flex h-10 min-w-0 items-center gap-2 border-b border-hairline bg-background px-3">
       <FileCode2 aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       <span className="min-w-0 truncate font-mono text-xs" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>{file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}</span>
       <span className="shrink-0 font-mono text-xs tabular-nums">
@@ -315,7 +325,7 @@ function StackedFile({ source, file, range, mode, hideWhitespace, recycle, viewe
       {recycle && everNear && !inWindow ? <div aria-hidden data-testid="review-file-placeholder" style={{ height: lastHeight.current }} />
         : media && media !== "svg" ? <p className="px-4 py-3 text-xs text-muted-foreground">{media === "pdf" ? "PDF" : "Image"} changed. <Button size="xs" variant="outline" onClick={onOpen}>Open to compare</Button></p>
         : error ? <div role="alert" className="px-4 py-3 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={() => setRetry((n) => n + 1)}>Retry</Button></div>
-        : !pair ? <p role="status" className="min-h-16 px-4 py-3 text-xs text-muted-foreground">Loading file diff…</p>
+        : !pair ? <p role="status" className="tx-late min-h-16 px-4 py-3 text-xs text-muted-foreground">Loading file diff…</p>
         : tooLarge ? <TooLargeState path={file.path} size={pair.size} onOpenFile={onOpenFile} />
         : binary ? <p className="px-4 py-3 text-xs text-muted-foreground">Binary file changed.</p>
         : <DiffPane stacked workspace={source.key} path={file.path} before={pair.before} after={pair.after} base={range.base} originalPath={file.oldPath} mode={mode} wrap={wrap} hideWhitespace={hideWhitespace} />}

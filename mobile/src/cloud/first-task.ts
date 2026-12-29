@@ -17,7 +17,7 @@ export { FIRST_TASK_TOO_LONG, LAUNCH_INVALID } from "./launch";
 // ── The form ──
 
 export const FIRST_TASK_PLACEHOLDER = "What should the agent work on? Sent once, when the agent is ready.";
-export const NO_AGENT_TICKED = "Tick an agent above to start it in this workspace.";
+export const NO_AGENT_TICKED = "Tick an agent above to start it in this VM.";
 /** Said under an empty task only once `EMPTY_FIRST_TASK_CHECKED_LIVE` is on (`live-checks.ts`). */
 export const EMPTY_FIRST_TASK = "With no first task, the agent starts and waits for your first message.";
 
@@ -268,30 +268,30 @@ function phaseDetail({ operation, workspace }: Pick<CloudLifecycle, "operation">
 
 /** Where an organization's agent logins are on the phone: the desktop names its Settings path here. */
 const AGENT_LOGINS = "Agent logins";
-const AGENT_SIGN_IN = `The agent has no working login in this workspace, so the first prompt was not sent. The organization's login for it may be missing, expired, revoked, or limited to workspaces only owners and admins can drive. An owner or admin can see which in ${AGENT_LOGINS}.`;
-const EXPIRED = "The workspace took too long to start, and its first prompt expired.";
+const AGENT_SIGN_IN = `The agent has no working login in this VM, so the first prompt was not sent. The organization's login for it may be missing, expired, revoked, or limited to VMs only owners and admins can drive. An owner or admin can see which in ${AGENT_LOGINS}.`;
+const EXPIRED = "The VM took too long to start, and its first prompt expired.";
 const DID_NOT_START = "The agent did not start.";
 
 /** The desktop's sentence for each category the runtime and the server report (`cloudCreate.ts` FAILURES), in the phone's words where it names a place. */
 const TASK_FAILURES: Record<string, string> = {
-  "agent-unavailable": "The agent is not installed in the workspace image.",
+  "agent-unavailable": "The agent is not installed in the VM image.",
   "agent-start-failed": "The agent could not be started.",
-  "agent-model-unavailable": "The chosen Claude model is not available in this workspace. Choose a model listed by the workspace's Claude CLI.",
+  "agent-model-unavailable": "The chosen Claude model is not available in this VM. Choose a model listed by the VM's Claude CLI.",
   "agent-sign-in-required": AGENT_SIGN_IN,
   "repository-clone-failed": "A repository could not be cloned.",
   "repository-access-denied": "GitHub refused the clone. Check that the organization's GitHub access covers the repository.",
   "repository-branch-not-found": "The base branch does not exist in the repository.",
   "repository-clone-timed-out": "Cloning a repository took too long or stalled, so it was stopped.",
-  "repository-path-occupied": "A folder with the repository's name is already in the workspace and is not that repository. Nothing was changed.",
+  "repository-path-occupied": "A folder with the repository's name is already in the VM and is not that repository. Nothing was changed.",
   "repository-empty": "The repository has no commits yet, so there is nothing to start from.",
-  "workspace-disk-full": "The workspace ran out of disk space while cloning a repository.",
+  "workspace-disk-full": "The VM ran out of disk space while cloning a repository.",
   "repository-sync-failed": "A repository could not be switched to its branch.",
   "branch-create-failed": "The work branch could not be created.",
-  "runtime-interrupted": "The workspace restarted while starting the agent. The prompt may not have been sent.",
-  "runtime-storage-replaced": "The workspace lost its state while starting the agent. The prompt may not have been sent.",
-  "payload-invalid": "The launch settings were not accepted by the workspace.",
+  "runtime-interrupted": "The VM restarted while starting the agent. The prompt may not have been sent.",
+  "runtime-storage-replaced": "The VM lost its state while starting the agent. The prompt may not have been sent.",
+  "payload-invalid": "The launch settings were not accepted by the VM.",
   "launch-intent-unavailable": "The first prompt could not be read back on the server, so it was not sent.",
-  "runtime-unsupported": "This workspace's runtime cannot start agents from a first prompt, so it was not sent. Open the workspace to start the agent yourself.",
+  "runtime-unsupported": "This VM's runtime cannot start agents from a first prompt, so it was not sent. Open the VM to start the agent yourself.",
   // The runtime reports it (`cloud_agents/launch.rs`): the agent's tab exists, and the prompt may or may not have reached it.
   "prompt-send-failed": "The agent started, but the first task may not have reached it.",
 };
@@ -311,15 +311,15 @@ export function taskFailure(launch: Pick<Launch, "state" | "category">): string 
 
 export const TASK_HEAD = { starting: "Starting the agent…", failed: "The first task did not start", unsure: "The first task may not have been sent" } as const;
 export const TASK_NOTE = {
-  next: "The workspace is running. The agent starts next, and the conversation opens by itself.",
+  next: "The VM is running. The agent starts next, and the conversation opens by itself.",
   working: "The agent is working on the first task. Opening it in a moment…",
   ready: "The agent is ready. Opening it in a moment…",
   canceled: "The machine was removed and the first prompt was not sent. Launching again asks for a new price.",
-  kept: "The first task is kept: it is sent once the workspace runs.",
+  kept: "The first task is kept: it is sent once the VM runs.",
 } as const;
 /** After two minutes with the task unclaimed (the desktop's `RUNTIME_NOT_PICKED_UP`, with the phone's word for where to go). */
-export const TASK_NOT_PICKED_UP = "The workspace is ready, but its runtime has not picked up the first task. It may not support starting agents from a first prompt. Open the workspace to start the agent yourself.";
+export const TASK_NOT_PICKED_UP = "The VM is ready, but its runtime has not picked up the first task. It may not support starting agents from a first prompt. Open the VM to start the agent yourself.";
 /** What a first task that did not start leaves, approved by the owner on 2026-11-24. */
-export const TASK_LEFT = "The workspace itself is running, with no conversation. It is billed to the organization while it runs.";
+export const TASK_LEFT = "The VM itself is running, with no conversation. It is billed to the organization while it runs.";
 /** The same, when the task may have reached the agent after all (25.09). */
-export const TASK_UNSURE_LEFT = "The workspace itself is running. Open it to see whether the agent has the task. It is billed to the organization while it runs.";
+export const TASK_UNSURE_LEFT = "The VM itself is running. Open it to see whether the agent has the task. It is billed to the organization while it runs.";

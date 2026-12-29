@@ -177,7 +177,7 @@ export function StatusLine({ state, onStop, onStopSession, stopping = false }: {
         <Text style={[styles.label, { color: labelColor }]}>{label}</Text>{detail ? ` · ${detail}` : ""}
       </Text>
     </View>
-    {turnOpen(state) && onStop ? <Pressable accessibilityRole="button" accessibilityLabel="Stop" accessibilityHint={onStopSession ? "Stops the agent's turn. Long press to stop the session" : "Stops the agent's turn"} disabled={stopping} hitSlop={6} onPress={onStop} onLongPress={onStopSession} style={({ pressed }) => [styles.stop, { backgroundColor: palette.raised, opacity: stopping ? 0.4 : pressed ? 0.7 : 1 }]}>
+    {turnOpen(state) && onStop ? <Pressable accessibilityRole="button" accessibilityLabel="Stop" accessibilityHint={onStopSession ? "Stops the agent's turn. Long press to stop the session" : "Stops the agent's turn"} disabled={stopping} hitSlop={6} onPress={onStop} onLongPress={onStopSession} style={({ pressed }) => [styles.stop, { backgroundColor: palette.raised, opacity: stopping ? 0.4 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] }]}>
       <Square size={14} color={palette.ink} strokeWidth={2} />
       <Text style={[styles.stopText, { color: palette.ink }]}>Stop</Text>
     </Pressable> : null}
@@ -187,8 +187,8 @@ export function StatusLine({ state, onStop, onStopSession, stopping = false }: {
 const styles = StyleSheet.create({
   line: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 34, paddingHorizontal: 6, paddingBottom: 2 },
   words: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8 },
-  text: { flex: 1, fontSize: 14, lineHeight: 19 },
+  text: { flex: 1, fontSize: 15, lineHeight: 20 },
   label: { fontWeight: "600" },
   stop: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 34, borderRadius: 10, borderCurve: "continuous", paddingHorizontal: 12 },
-  stopText: { fontSize: 14, fontWeight: "600" },
+  stopText: { fontSize: 15, fontWeight: "600" },
 });

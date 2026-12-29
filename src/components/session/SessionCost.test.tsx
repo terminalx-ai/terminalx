@@ -96,7 +96,7 @@ describe("Session cost in the header (PRO-273)", () => {
     expect(popover.textContent).toContain("terminalx sessions usage");
     // Opening it reads the totals again from the transcripts.
     expect(mocks.invoke).toHaveBeenCalledWith("session_usage", { sessionId: "s1" });
-    fireEvent.click(within(popover).getByRole("button", { name: /Open Stats/ }));
+    fireEvent.click(within(popover).getByRole("button", { name: /Open usage/ }));
     expect(mocks.openStats).toHaveBeenCalled();
   });
 
@@ -168,7 +168,7 @@ describe("usage arithmetic", () => {
     // The command names the session as the machine knows it; Stats is this computer's.
     expect(within(popover).getByRole("button", { name: "Copy terminalx sessions usage rt-1 --json, to run on Mac mini" })).toBeTruthy();
     expect(within(popover).getByTestId("session-usage-where").textContent).toBe("on Mac mini");
-    expect(within(popover).queryByRole("button", { name: /Open Stats/ })).toBeNull();
+    expect(within(popover).queryByRole("button", { name: /Open usage/ })).toBeNull();
   });
 
   it("on a machine session not connected, shows the totals its list carries and reads nothing", async () => {

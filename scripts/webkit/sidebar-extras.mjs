@@ -49,16 +49,16 @@ try {
     await row("one").hover();
     await row("one").getByRole("button", { name: /^Menu for/ }).focus();
     await page.keyboard.press("ArrowDown");
-    await page.getByRole("menuitem", { name: "Mark Unread", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "Mark as unread", exact: true }).waitFor();
     await page.keyboard.press("r");
-    await page.getByRole("menuitem", { name: "Mark Read", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "Mark as read", exact: true }).waitFor();
     await page.keyboard.press("Escape");
     await page.reload();
     await sidebar(page);
     await row("one").hover();
     await row("one").getByRole("button", { name: /^Menu for/ }).focus();
     await page.keyboard.press("ArrowDown");
-    await page.getByRole("menuitem", { name: "Mark Read", exact: true }).waitFor();
+    await page.getByRole("menuitem", { name: "Mark as read", exact: true }).waitFor();
     await page.keyboard.press("Escape");
     // A real shortcut opens the first waiting session, and the next follows dashboard recency.
     // ⌥⌘L: "Meta", not "ControlOrMeta", which is Ctrl on a Linux host while the page is a Mac's (harness.mjs).
@@ -78,8 +78,10 @@ try {
     if (process.env.SCREENSHOTS) await page.screenshot({ path: `${process.env.SCREENSHOTS}/${layout}-${colorScheme}.png` });
     await row("one").hover();
     await row("one").getByRole("button", { name: /^Archive / }).hover();
-    await page.getByRole("tooltip").filter({ hasText: "Archive" }).waitFor();
-    assert.ok((await page.getByRole("tooltip").innerText()).includes("E"), "Archive tooltip includes its configured shortcut");
+    // The row's own card may still be closing beside it.
+    const archiveTip = page.getByRole("tooltip").filter({ hasText: "Archive" });
+    await archiveTip.waitFor();
+    assert.ok((await archiveTip.innerText()).includes("E"), "Archive tooltip includes its configured shortcut");
     if (process.env.SCREENSHOTS) await page.screenshot({ path: `${process.env.SCREENSHOTS}/${layout}-${colorScheme}-archive.png` });
     await page.close();
     console.log(`ok sidebar extras: ${layout}, ${colorScheme}`);

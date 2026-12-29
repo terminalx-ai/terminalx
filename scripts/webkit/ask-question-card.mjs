@@ -167,7 +167,7 @@ function setupAskFixture(mode) {
         },
         {
           label: "Track C: Remaining Right Panel & Workbench Panes parity",
-          description: "SplitPaneTree tabs, Side Question, CombinedDiffView chrome, Cloud hub/panels, SwarmBoardView polish",
+          description: "SplitPaneTree tabs, Side question, CombinedDiffView chrome, Cloud hub/panels, SwarmBoardView polish",
         },
         {
           label: "Track D: Remaining Local, Org & Cloud Automations parity",

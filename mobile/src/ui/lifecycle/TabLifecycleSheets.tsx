@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Edit3, MoreHorizontal, Plus, RotateCcw, SquareTerminal, Terminal, Trash2, X } from "lucide-react-native";
+import { Edit3, MoreHorizontal, Plus, RotateCcw, Terminal, Trash2, X } from "lucide-react-native";
 import { PERMISSION_MODES, effortChoices, EFFORT_LABEL, modelForTab, type ModelInfo } from "@terminalx/portable/agentSettings";
 import { providerName } from "@mobile/data/conversations";
 import type { AddTabInput, ClosedTabSummary, SessionSummary, ShellTerminalTab } from "@mobile/data/host-api";
@@ -20,6 +20,12 @@ export interface SessionTabTarget {
   rawTitle?: string | null;
 }
 
+/** What renaming or closing a tab needs to know of it. */
+export function sessionTabTarget(session: SessionSummary, tabId: string): SessionTabTarget | null {
+  const chat = branchChats(session, { selectedTabId: tabId }).find((item) => item.id === tabId);
+  return chat ? { id: chat.id, name: chat.name, harness: chat.harness, rawTitle: session.tabs.find((tab) => tab.id === tabId)?.title ?? null } : null;
+}
+
 export interface SessionTabStripProps {
   session: SessionSummary;
   selectedTabId: string;
@@ -31,17 +37,15 @@ export interface SessionTabStripProps {
   onLongPressShellTab?(tab: ShellTerminalTab): void;
   onAddTab?(): void;
   onCloseTab?(tabId: string): void;
-  onOpenReopen?(): void;
-  onSpawnShell?(): void;
   canMutateLifecycle?: boolean;
-  canManageShells?: boolean;
   actionsDisabled?: boolean;
 }
 
 /**
  * Enhanced Session Room tab strip combining PRO-629 tab lifecycle actions
- * (long-press menu, Reopen closed tabs, Add agent tab) and PRO-633 standalone
- * shell terminal chips (`+ Terminal`, running dot / exit-code badge, Rename/Kill menu).
+ * (long-press menu, Add agent tab) and PRO-633 standalone shell terminal chips
+ * (running dot / exit code, Rename/Kill menu). A new terminal and a closed tab
+ * are in the session's menu.
  */
 export function SessionTabStrip({
   session,
@@ -54,15 +58,11 @@ export function SessionTabStrip({
   onLongPressShellTab,
   onAddTab,
   onCloseTab,
-  onOpenReopen,
-  onSpawnShell,
   canMutateLifecycle = false,
-  canManageShells = false,
   actionsDisabled = false,
 }: SessionTabStripProps) {
   const { palette } = useTheme();
   const chats = branchChats(session, { selectedTabId });
-  const closedCount = session.closedTabs?.length ?? 0;
   const scroll = useRef<ScrollViewInstance>(null);
   const offsets = useRef<Record<string, number>>({});
   const activeKey = activeShellTabId ? `shell:${activeShellTabId}` : `tab:${selectedTabId}`;
@@ -95,7 +95,7 @@ export function SessionTabStrip({
               style={styles.tab}
             >
               <View style={styles.tabLabel}>
-                <Pressable
+                <Pressable hitSlop={4}
                   accessibilityRole="tab"
                   accessibilityLabel={selected ? `${chat.name}, open` : `Open ${chat.name}`}
                   accessibilityHint={canMutateLifecycle && onLongPressTab ? "Long press for tab actions" : undefined}
@@ -153,7 +153,7 @@ export function SessionTabStrip({
               style={styles.tab}
             >
               <View style={styles.tabLabel}>
-                <Pressable
+                <Pressable hitSlop={4}
                   accessibilityRole="tab"
                   accessibilityLabel={`${shell.title}, shell terminal, ${statusText}`}
                   accessibilityHint={onLongPressShellTab ? "Long press for terminal actions" : undefined}
@@ -162,14 +162,14 @@ export function SessionTabStrip({
                   onLongPress={onLongPressShellTab ? () => onLongPressShellTab(shell) : undefined}
                   style={styles.tabMain}
                 >
-                  <Terminal size={13} color={selected ? palette.accent : palette.muted} strokeWidth={2} />
+                  <Terminal size={13} color={selected ? palette.ink : palette.muted} strokeWidth={2} />
                   <Text numberOfLines={1} style={[styles.tabName, { color: selected ? palette.ink : palette.muted, fontWeight: selected ? "600" : "400" }]}>
                     {shell.title}
                   </Text>
                   {shell.running ? (
                     <StatusDot color={palette.success} />
                   ) : (
-                    <View style={[styles.exitBadge, { backgroundColor: nonZeroExit ? `${palette.danger}24` : palette.raised, borderColor: nonZeroExit ? `${palette.danger}55` : palette.border }]}>
+                    <View style={[styles.exitBadge]}>
                       <Text style={[styles.exitBadgeText, { color: nonZeroExit ? palette.danger : palette.muted }]}>
                         {typeof shell.exitCode === "number" ? (shell.exitCode === 0 ? "0" : `exit ${shell.exitCode}`) : "exited"}
                       </Text>
@@ -195,42 +195,6 @@ export function SessionTabStrip({
           );
         })}
 
-        {closedCount > 0 && canMutateLifecycle && onOpenReopen ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Reopen closed tab (${closedCount})`}
-            accessibilityState={{ disabled: actionsDisabled }}
-            disabled={actionsDisabled}
-            hitSlop={8}
-            onPress={onOpenReopen}
-            style={({ pressed }) => [
-              styles.stripPill,
-              { backgroundColor: pressed ? palette.selected : palette.raised, borderColor: palette.border, opacity: actionsDisabled ? 0.4 : 1 },
-            ]}
-          >
-            <RotateCcw size={13} color={palette.muted} strokeWidth={2} />
-            <Text style={[styles.stripPillText, { color: palette.muted }]}>{closedCount}</Text>
-          </Pressable>
-        ) : null}
-
-        {canManageShells && onSpawnShell ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="New shell terminal"
-            accessibilityState={{ disabled: actionsDisabled }}
-            disabled={actionsDisabled}
-            hitSlop={8}
-            onPress={onSpawnShell}
-            style={({ pressed }) => [
-              styles.stripPill,
-              { backgroundColor: pressed ? palette.selected : palette.raised, borderColor: palette.border, opacity: actionsDisabled ? 0.4 : 1 },
-            ]}
-          >
-            <SquareTerminal size={13} color={palette.accent} strokeWidth={2} />
-            <Text style={[styles.stripPillText, { color: palette.ink }]}>+ Terminal</Text>
-          </Pressable>
-        ) : null}
-
         {onAddTab ? (
           <Pressable
             accessibilityRole="button"
@@ -239,7 +203,7 @@ export function SessionTabStrip({
             disabled={actionsDisabled}
             hitSlop={8}
             onPress={onAddTab}
-            style={({ pressed }) => [styles.add, { opacity: actionsDisabled ? 0.4 : pressed ? 0.5 : 1 }]}
+            style={({ pressed }) => [styles.add, { opacity: actionsDisabled ? 0.4 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] }]}
           >
             <Plus size={18} color={palette.muted} strokeWidth={2} />
           </Pressable>
@@ -282,7 +246,7 @@ export function TabLongPressMenu({
             <AgentMark id={target.harness} size={16} color={palette.ink} />
             <Text numberOfLines={1} style={[styles.sheetTitle, { color: palette.ink }]}>{target.name}</Text>
           </View>
-          <View style={[styles.harnessBadge, { backgroundColor: palette.raised }]}>
+          <View style={[styles.harnessBadge]}>
             <Text style={[styles.harnessBadgeText, { color: palette.muted }]}>{providerName(target.harness)}</Text>
           </View>
         </View>
@@ -328,7 +292,7 @@ export function TabLongPressMenu({
   );
 }
 
-/** Rename Tab bottom sheet (`29.03`). */
+/** Rename tab bottom sheet (`29.03`). */
 export function RenameTabSheet({
   target,
   busy,
@@ -360,8 +324,8 @@ export function RenameTabSheet({
         <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
           <View style={[styles.grabber, { backgroundColor: palette.border }]} />
           <View style={styles.sheetHeaderRow}>
-            <Text style={[styles.sheetTitle, { color: palette.ink }]}>Rename Tab</Text>
-            <View style={[styles.harnessBadge, { backgroundColor: palette.raised }]}>
+            <Text style={[styles.sheetTitle, { color: palette.ink }]}>Rename tab</Text>
+            <View style={[styles.harnessBadge]}>
               <Text style={[styles.harnessBadgeText, { color: palette.muted }]}>{providerName(target.harness)}</Text>
             </View>
           </View>
@@ -431,7 +395,7 @@ export function ReopenTabSheet({
       <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
         <View style={[styles.grabber, { backgroundColor: palette.border }]} />
         <View style={styles.sheetHeaderRow}>
-          <Text style={[styles.sheetTitle, { color: palette.ink }]}>Recently Closed Tabs</Text>
+          <Text style={[styles.sheetTitle, { color: palette.ink }]}>Recently closed tabs</Text>
           <Text style={[styles.sectionMeta, { color: palette.faint }]}>
             {closedTabs.length} {closedTabs.length === 1 ? "tab" : "tabs"}
           </Text>
@@ -459,7 +423,7 @@ export function ReopenTabSheet({
                         {providerName(tab.harness)} · {formatClosedAt(tab.closedAt)}
                       </Text>
                     </View>
-                    <Pressable
+                    <Pressable hitSlop={5}
                       accessibilityRole="button"
                       accessibilityLabel={`Reopen ${label}`}
                       disabled={busy}
@@ -484,7 +448,7 @@ export function ReopenTabSheet({
   );
 }
 
-/** Add New Agent Tab bottom sheet (`29.03` via `session.addTab`). */
+/** Add new agent tab bottom sheet (`29.03` via `session.addTab`). */
 export function AddAgentTabSheet({
   visible,
   models,
@@ -547,7 +511,7 @@ export function AddAgentTabSheet({
       <Pressable accessibilityLabel="Close add agent tab" style={styles.backdrop} onPress={onClose} />
       <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
         <View style={[styles.grabber, { backgroundColor: palette.border }]} />
-        <Text style={[styles.sheetTitle, { color: palette.ink }]}>Add New Agent Tab</Text>
+        <Text style={[styles.sheetTitle, { color: palette.ink }]}>Add new agent tab</Text>
         <ScrollView style={styles.scrollList}>
           <View style={styles.field}>
             <Text style={[styles.fieldLabel, { color: palette.muted }]}>Agent</Text>
@@ -586,7 +550,7 @@ export function AddAgentTabSheet({
                 {harnessModels.map((choice) => {
                   const selected = choice.id === resolvedModel?.id;
                   return (
-                    <Pressable
+                    <Pressable hitSlop={2}
                       key={choice.id}
                       accessibilityRole="button"
                       accessibilityLabel={choice.label}
@@ -612,7 +576,7 @@ export function AddAgentTabSheet({
                 {efforts.map((level) => {
                   const selected = level === effort;
                   return (
-                    <Pressable
+                    <Pressable hitSlop={2}
                       key={level}
                       accessibilityRole="button"
                       accessibilityLabel={EFFORT_LABEL[level] ?? level}
@@ -637,7 +601,7 @@ export function AddAgentTabSheet({
               {PERMISSION_MODES.map((choice) => {
                 const selected = choice.id === permissionMode;
                 return (
-                  <Pressable
+                  <Pressable hitSlop={2}
                     key={choice.id}
                     accessibilityRole="button"
                     accessibilityLabel={choice.label}
@@ -693,19 +657,17 @@ const styles = StyleSheet.create({
   tabActionBtn: { width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center" },
   close: { width: 18, height: 18, borderRadius: 9, alignItems: "center", justifyContent: "center", marginLeft: 2 },
   underline: { height: 2, borderRadius: 1, marginTop: 6 },
-  exitBadge: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6, borderWidth: StyleSheet.hairlineWidth },
-  exitBadgeText: { fontSize: 11, fontWeight: "600" },
-  stripPill: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, borderRadius: 15, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 4, marginLeft: 4 },
-  stripPillText: { fontSize: 12, fontWeight: "600" },
+  exitBadge: {  },
+  exitBadgeText: { fontSize: 12, fontWeight: "600" },
   add: { width: 40, minHeight: 40, alignItems: "center", justifyContent: "center" },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.48)" },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, gap: 14, maxHeight: "82%" },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 20, paddingTop: 10, gap: 14, maxHeight: "82%" },
   grabber: { alignSelf: "center", width: 36, height: 5, borderRadius: 3 },
   sheetHeaderRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   sheetTitleGroup: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
   sheetTitle: { fontSize: 17, fontWeight: "600", letterSpacing: -0.3 },
   sectionMeta: { fontSize: 12, fontWeight: "500" },
-  harnessBadge: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 },
+  harnessBadge: {  },
   harnessBadgeText: { fontSize: 12, fontWeight: "500" },
   actionGroup: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
   menuRow: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 48, paddingHorizontal: 14, paddingVertical: 12 },
@@ -718,16 +680,16 @@ const styles = StyleSheet.create({
   scrollList: { flexGrow: 0, maxHeight: 340 },
   closedRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 11 },
   closedInfo: { flex: 1, gap: 2 },
-  closedTitle: { fontSize: 14, fontWeight: "500" },
+  closedTitle: { fontSize: 15, fontWeight: "500" },
   closedMeta: { fontSize: 12 },
-  reopenBtn: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 34, paddingHorizontal: 11, borderRadius: 9, borderWidth: StyleSheet.hairlineWidth },
+  reopenBtn: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 34, paddingHorizontal: 11, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth },
   reopenBtnText: { fontSize: 13, fontWeight: "600" },
-  emptyText: { fontSize: 14, textAlign: "center", paddingVertical: 12 },
+  emptyText: { fontSize: 15, textAlign: "center", paddingVertical: 12 },
   field: { gap: 6, marginBottom: 12 },
-  fieldLabel: { fontSize: 12, fontWeight: "600", textTransform: "uppercase", letterSpacing: 0.5 },
+  fieldLabel: { fontSize: 12, fontWeight: "600" },
   chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  agentChip: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 44, borderRadius: 13, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 8 },
-  agentChipText: { fontSize: 14 },
+  agentChip: { flexDirection: "row", alignItems: "center", gap: 7, minHeight: 44, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 8 },
+  agentChipText: { fontSize: 15 },
   optionChip: { minHeight: 40, justifyContent: "center", borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 7 },
   optionChipText: { fontSize: 13, fontWeight: "500" },
   error: { fontSize: 13, lineHeight: 18 },

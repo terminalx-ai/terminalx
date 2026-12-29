@@ -122,7 +122,7 @@ export function TurnChanges({
 
   return (
     <div
-      className="mb-3 overflow-hidden rounded-xl border border-border-subtle bg-surface-subtle/40"
+      className="mb-3 overflow-hidden rounded-xl hairline"
       data-testid="turn-changes"
       aria-label="Files changed in this turn"
     >
@@ -141,7 +141,7 @@ export function TurnChanges({
             {(totalAdded > 0 || totalRemoved > 0) && (
               <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
                 {totalAdded > 0 && <span className="text-add">+{totalAdded}</span>}
-                {totalRemoved > 0 && <span className="text-destructive">-{totalRemoved}</span>}
+                {totalRemoved > 0 && <span className="text-destructive">−{totalRemoved}</span>}
               </span>
             )}
             <ChevronRight
@@ -154,25 +154,19 @@ export function TurnChanges({
           </button>
 
           {saved?.reviewed && (
-            <span role="status" className="shrink-0 text-2xs text-muted-foreground">
+            <span role="status" className="shrink-0 text-xs text-muted-foreground">
               {saved.undone ? "Undone" : saved.restored ? "Restored" : "Kept"}
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={() => handleOpenReview()}
-            data-testid="turn-changes-review"
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border-control bg-popover/80 px-2.5 text-xs font-medium text-foreground/90 transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
-          >
-            <FileDiff aria-hidden className="size-3.5 text-muted-foreground" />
-            <span>Review</span>
-          </button>
+          <Button variant="secondary" size="sm" onClick={() => handleOpenReview()} data-testid="turn-changes-review">
+            <FileDiff aria-hidden /> Review
+          </Button>
         </div>
       )}
 
       {expanded && changes.length > 0 && (
-        <div className="border-t border-hairline bg-background/40 px-2 py-1.5" data-testid="turn-changes-list">
+        <div className="border-t border-hairline px-2 py-1.5" data-testid="turn-changes-list">
           <div className="flex flex-col gap-0.5">
             {changes.map((change) => {
               const rel = linkContext ? reviewPath(linkContext.cwd, change.path) : null;
@@ -208,21 +202,21 @@ export function TurnChanges({
                     {base}
                   </span>
                   {dir && (
-                    <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground/85">
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-faint">
                       {dir}
                     </span>
                   )}
                   <span className="ml-auto shrink-0 font-mono text-xs tabular-nums">
                     {change.added > 0 && <span className="text-add">+{change.added}</span>}
                     {change.added > 0 && change.removed > 0 && " "}
-                    {change.removed > 0 && <span className="text-destructive">-{change.removed}</span>}
+                    {change.removed > 0 && <span className="text-destructive">−{change.removed}</span>}
                   </span>
                 </button>
               );
             })}
           </div>
           {(canReviewActions || canRestore) && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-hairline/70 px-1 pt-1.5">
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 px-1">
               {canReviewActions && (
                 <>
                   <Button size="xs" variant="ghost" disabled={busy} onClick={() => void review("undo")}><Undo2 /> Undo turn</Button>
@@ -238,24 +232,24 @@ export function TurnChanges({
       )}
 
       {canReviewActions && saved?.expiresIn ? (
-        <p role="status" className="border-t border-hairline/60 px-3 py-1.5 text-xs text-muted-foreground">
+        <p role="status" className="px-3 pb-2 text-xs text-muted-foreground">
           {expiryNote(saved.expiresIn)}
         </p>
       ) : null}
       {saved?.unavailableReason && (
-        <p role="status" className="border-t border-hairline/60 px-3 py-1.5 text-xs text-muted-foreground">
+        <p role="status" className="px-3 pb-2 text-xs text-muted-foreground">
           {saved.unavailableReason}
         </p>
       )}
       {error && (
-        <p role="alert" className="border-t border-hairline/60 px-3 py-1.5 text-xs wrap-anywhere text-destructive">
+        <p role="alert" className="px-3 pb-2 text-xs wrap-anywhere text-destructive">
           {error}
         </p>
       )}
       {loadError && (
-        <p role="alert" className="flex flex-wrap items-center gap-2 border-t border-hairline/60 px-3 py-1.5 text-xs text-destructive">
+        <p role="alert" className="flex flex-wrap items-center gap-2 px-3 pb-2 text-xs text-destructive">
           <span className="min-w-0 wrap-anywhere">Couldn’t read this turn’s changes. {loadError}</span>
-          <Button size="xs" variant="outline" onClick={() => setReload((n) => n + 1)}>Retry</Button>
+          <Button size="xs" variant="secondary" onClick={() => setReload((n) => n + 1)}>Retry</Button>
         </p>
       )}
 

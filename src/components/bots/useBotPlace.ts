@@ -51,7 +51,7 @@ export function usePlaceName(runsOn: BotRunsOn): string {
       return ThisComputer;
     case "cloud": {
       const workspace = catalog.orgs[place.orgId]?.workspaces.find((item) => item.workspace.id === place.workspaceId)?.workspace;
-      return workspace ? workspace.name : "A cloud workspace";
+      return workspace ? workspace.name : "A cloud VM";
     }
     case "machine":
       return machines.machines.find((machine) => machine.machineId === place.machineId)?.name ?? "Another machine";

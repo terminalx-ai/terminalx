@@ -136,7 +136,7 @@ function AccessCodeForm({ request }: { request: AccessCodeRequest }) {
     headerLargeTitle: false,
     headerBackVisible: false,
     // Off while checking: the code may already be spent. Gone once accepted.
-    headerLeft: phase.kind === "accepted" ? () => null : () => <Pressable accessibilityRole="button" accessibilityLabel={ACCESS_CODE_TEXT.cancel} accessibilityState={{ disabled: checking }} disabled={checking} onPress={app.cancelAccessCode} hitSlop={10}>
+    headerLeft: phase.kind === "accepted" ? () => null : () => <Pressable accessibilityRole="button" accessibilityLabel={ACCESS_CODE_TEXT.cancel} accessibilityState={{ disabled: checking }} disabled={checking} onPress={app.cancelAccessCode} hitSlop={14}>
       <Text style={[styles.cancel, { color: checking ? palette.faint : palette.ink }]}>{ACCESS_CODE_TEXT.cancel}</Text>
     </Pressable>,
   }} />;

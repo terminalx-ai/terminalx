@@ -2,9 +2,8 @@
 // PRO-397: the session composer's controls and its model picker, in the desktop's WebKit at 1440 wide,
 // dark and light. The real Composer with the app's CSS:
 //   - the row: `+` options menu and model chip at the left, circular Send button at the right;
-//   - the `+` popover: tucked secondary controls (attach, slash, mention, AI editor, voice mode,
-//     Autocorrect checkbox, Search history, Snippets, permissions chip, and context ring with its percentage);
-//   - the AI Editor's own button after the permission dropdown;
+//   - the `+` popover: tucked secondary controls (attach, slash, mention and context ring with its percentage), and
+//     behind its More row the AI editor, voice mode, the spell check toggle, Search history and Snippets;
 //   - the open picker: Agent, Model and Effort rows, each opening a submenu beside it;
 //   - a model picked mid-chat: confirmation and Undo;
 //   - an agent that lists no models: the button keeps the session's model, the Model row says "None found"
@@ -45,7 +44,7 @@ function App() {
         commands={commandSource} allowSwarm
         contextUsed={12000} contextMax={100000}
         aiEditor={shownTab.harness === 'claude' ? localAiEditor('session', shownTab.id) : null}
-        aiEditorUnavailable="The AI Editor works in Claude Code tabs for now"
+        aiEditorUnavailable="The AI editor works in Claude Code tabs for now"
         agentHandoff={empty ? { id: 'claude', name: 'Claude Code', run: noop } : { id: 'codex', name: 'Codex', run: noop }}
         onSend={noop} onStop={noop} onSetModel={(id) => { window.__models.push(id); setShownTab((current) => ({ ...current, requestedModel: id })); }} onSetEffort={noop} onSetMode={noop}/>
     </div>
@@ -137,8 +136,8 @@ try {
       assert.deepEqual(
         names,
         hasMic
-          ? ["composer-options-menu", "model-picker", "permission-mode", "ai-editor", "composer-mic-button", "Send"]
-          : ["composer-options-menu", "model-picker", "permission-mode", "ai-editor", "Send"],
+          ? ["composer-options-menu", "model-picker", "permission-mode", "composer-mic-button", "Send"]
+          : ["composer-options-menu", "model-picker", "permission-mode", "Send"],
         `${scheme}: clean composer toolbar order ${JSON.stringify(names)}`,
       );
       assert.ok(!row.options, `${scheme}: no legacy More options menu`);
@@ -147,10 +146,6 @@ try {
       const modelChip = byName["model-picker"];
       const modeButton = byName["permission-mode"];
       const sendButton = byName.Send;
-      const aiButton = byName["ai-editor"];
-      assert.equal(aiButton.name, "ai-editor", `${scheme}: AI Editor has its own button at full width`);
-      assert.ok(modeButton.rect.right <= aiButton.rect.left + 0.5, `${scheme}: AI Editor sits after the permission dropdown`);
-      assert.ok(Math.abs(aiButton.rect.width - 28) <= 1 && Math.abs(aiButton.rect.height - 28) <= 1, `${scheme}: AI Editor matches the toolbar's 28px icon buttons ${JSON.stringify(aiButton.rect)}`);
       assert.equal(modelChip.text, "Opus 5.5High", `${scheme}: model chip reads 'Opus 5.5 High'`);
       // One table of permission labels since 462cd49d2: the button says the mode as its menu does.
       assert.equal(modeButton.text, "Ask every time", `${scheme}: permission dropdown reads 'Ask every time' in composer toolbar`);
@@ -160,13 +155,13 @@ try {
         const micButton = byName["composer-mic-button"];
         assert.ok(
           modeButton.rect.left > mid
-            && aiButton.rect.right <= micButton.rect.left + 0.5
+            && modeButton.rect.right <= micButton.rect.left + 0.5
             && micButton.rect.right <= sendButton.rect.left + 0.5,
           `${scheme}: Permission dropdown, Mic, and circular Send buttons at the right`,
         );
       } else {
         assert.ok(
-          modeButton.rect.left > mid && aiButton.rect.right <= sendButton.rect.left + 0.5,
+          modeButton.rect.left > mid && modeButton.rect.right <= sendButton.rect.left + 0.5,
           `${scheme}: Permission dropdown and circular Send button at the right`,
         );
       }
@@ -177,11 +172,14 @@ try {
       assert.ok(row.overflow <= 1, `${scheme}: no sideways scroll`);
       await shot(page, "row");
 
-      // ── The + popover exposes tucked secondary controls (attach, slash, mention, AI editor, voice, 12% context).
+      // ── The + popover exposes tucked secondary controls (attach, slash, mention, 12% context; under More the AI editor, voice, history, snippets).
       await page.getByTestId("composer-options-menu").click();
       const plusPopover = page.getByTestId("composer-plus-popover");
       await plusPopover.waitFor();
       await plusPopover.getByText("12%", { exact: true }).waitFor();
+      await plusPopover.getByTestId("composer-plus-more").click();
+      await plusPopover.getByTestId("composer-overflow-ai-editor").waitFor();
+      await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))));
       const popoverCheck = await plusPopover.evaluate((el) => {
         const r = el.getBoundingClientRect();
         const context = el.querySelector('[aria-label="Context 12% used"]')?.textContent ?? null;
@@ -190,7 +188,7 @@ try {
         const mention = !!el.querySelector('[data-testid="composer-overflow-mention"]');
         const aiEditor = !!el.querySelector('[data-testid="composer-overflow-ai-editor"]');
         const voice = !!el.querySelector('[data-testid="composer-option-voice-mode"]');
-        const autocorrect = el.querySelector('[data-testid="composer-option-autocorrect"]')?.getAttribute("aria-checked") ?? null;
+        const autocorrect = el.querySelector('[data-testid="composer-option-autocorrect"]')?.getAttribute("aria-pressed") ?? null;
         const history = el.querySelector('[data-testid="composer-option-search-history"]')?.textContent ?? null;
         const snippets = el.querySelector('[data-testid="composer-option-add-snippet"], [data-testid="composer-option-create-snippet"]')?.textContent ?? null;
         const rows = [...el.querySelectorAll("button")].map((b) => { const q = b.getBoundingClientRect(); return { text: b.textContent, inside: q.left >= r.left - 0.5 && q.right <= r.right + 0.5, clipped: b.scrollWidth > b.clientWidth + 1 }; });
@@ -199,27 +197,27 @@ try {
       assert.ok(inside(popoverCheck.rect, viewport), `${scheme}: + popover fits in viewport`);
       assert.equal(popoverCheck.context, "12%", `${scheme}: context ring shows 12% inside + popover`);
       assert.ok(popoverCheck.attach && popoverCheck.slash && popoverCheck.mention && popoverCheck.aiEditor && popoverCheck.voice, `${scheme}: secondary controls present inside + popover ${JSON.stringify(popoverCheck)}`);
-      assert.ok(popoverCheck.autocorrect === "true" || popoverCheck.autocorrect === "false", `${scheme}: Autocorrect checkbox in the + popover`);
+      assert.ok(popoverCheck.autocorrect === "true" || popoverCheck.autocorrect === "false", `${scheme}: the spell check toggle in the + popover`);
       assert.ok(popoverCheck.history?.startsWith("Search history"), `${scheme}: Search history in the + popover`);
       assert.ok(/^(Snippets|Create snippet…)/.test(popoverCheck.snippets ?? ""), `${scheme}: Snippets always in the + popover`);
       assert.ok(popoverCheck.rows.every((row) => row.inside && !row.clipped), `${scheme}: + popover rows fit ${JSON.stringify(popoverCheck.rows)}`);
       // Toggling Autocorrect keeps the popover open and the row's height steady.
       const autocorrectRow = plusPopover.getByTestId("composer-option-autocorrect");
       const before = await autocorrectRow.boundingBox();
-      const was = await autocorrectRow.getAttribute("aria-checked");
+      const was = await autocorrectRow.getAttribute("aria-pressed");
       await autocorrectRow.click();
-      assert.equal(await autocorrectRow.getAttribute("aria-checked"), was === "true" ? "false" : "true", `${scheme}: Autocorrect toggles`);
+      assert.equal(await autocorrectRow.getAttribute("aria-pressed"), was === "true" ? "false" : "true", `${scheme}: Autocorrect toggles`);
       assert.deepEqual(await autocorrectRow.boundingBox(), before, `${scheme}: no layout shift on toggle`);
       await autocorrectRow.click();
       await shot(page, "plus-popover");
       await page.keyboard.press("Escape");
       await plusPopover.waitFor({ state: "detached" });
 
-      // ── The open picker: 3-pane layout with Agent rail, Model list, and Effort pane inline.
+      // ── The open picker: the agents, their models and the effort, one under another.
       await page.getByTestId("model-picker").click();
       const menu = page.getByRole("menu").first();
       await menu.waitFor();
-      assert.equal(await menu.getByTestId("model-picker-three-pane").count(), 1, `${scheme}: 3-pane layout rendered`);
+      assert.equal(await menu.getByTestId("model-picker-panes").count(), 1, `${scheme}: the model column rendered`);
       const agentRail = menu.getByTestId("model-picker-agent");
       const modelPane = menu.getByTestId("model-picker-model");
       const effortPane = menu.getByTestId("model-picker-effort");
@@ -230,10 +228,10 @@ try {
         effortPane.boundingBox(),
       ]);
       assert.ok(inside({ left: menuBox.x, top: menuBox.y, right: menuBox.x + menuBox.width, bottom: menuBox.y + menuBox.height }, viewport), `${scheme}: picker menu inside viewport ${JSON.stringify(menuBox)}`);
-      assert.ok(railBox.x < modelBox.x && modelBox.x < effortBox.x, `${scheme}: panes laid out side by side ${JSON.stringify({ railBox, modelBox, effortBox })}`);
+      assert.ok(railBox.y < modelBox.y && modelBox.y < effortBox.y, `${scheme}: agents, models and effort one under another ${JSON.stringify({ railBox, modelBox, effortBox })}`);
       assert.ok(!(await menu.textContent()).includes("prompt cache"), `${scheme}: no standing cache paragraph`);
-      assert.deepEqual(await modelPane.getByRole("menuitemradio").allTextContents(), ["Opus 5.5", "Sonnet 5.5"], `${scheme}: models in the middle pane`);
-      assert.ok((await effortPane.textContent()).includes("High"), `${scheme}: effort options in the right pane`);
+      assert.deepEqual(await modelPane.getByRole("menuitemradio").allTextContents(), ["Opus 5.5", "Sonnet 5.5"], `${scheme}: models of the agent`);
+      assert.ok((await effortPane.textContent()).includes("High"), `${scheme}: effort options under them`);
       await shot(page, "picker");
 
       // ── A pick mid-chat asks first and switches nothing.
@@ -395,7 +393,7 @@ try {
       assert.equal(layout.titleSize, "14px", `${scheme}: 14px title`);
       assert.ok(layout.icon, `${scheme}: the card has its icon`);
       assert.ok(layout.text.includes("Codex answered with an empty model list. Its ChatGPT sign-in may have expired"), `${scheme}: explanation`);
-      assert.deepEqual(layout.items.map((i) => i.text), ["Open Settings › Agents", "Retry"], `${scheme}: card buttons`);
+      assert.deepEqual(layout.items.map((i) => i.text), ["Open Settings → Agents", "Retry"], `${scheme}: card buttons`);
       assert.ok(layout.items.every((i) => i.inside && i.hit), `${scheme}: card buttons inside and clickable`);
       assert.ok(layout.text.includes("Claude Code models still work."), `${scheme}: footer note`);
       assert.ok(inside(layout.card, viewport) && inside(layout.top, viewport), `${scheme}: the empty card fits inside the 3-pane picker ${JSON.stringify(layout)}`);

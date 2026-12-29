@@ -115,12 +115,12 @@ describe("botPause: words (23.12)", () => {
 
   it("tells each bot's row and sidebar line what is held, most telling first", () => {
     expect(pause.wasLine(atlas)).toBe("Paused · was running 2 workers");
-    expect(pause.heldLine(atlas, HELD)).toBe("2 workers stopped after their current step · 3 checks skipped so far · 1 duty's events wait for resume");
-    expect(pause.pausedStatus(atlas, HELD)).toBe("Paused · 2 workers stopped");
+    expect(pause.heldLine(atlas, HELD)).toBe("2 agents stopped after their current step · 3 checks skipped so far · 1 duty's events wait for resume");
+    expect(pause.pausedStatus(atlas, HELD)).toBe("Paused · 2 agents stopped");
     expect(pause.heldLine(iris, HELD)).toBe("Your answer is kept and used on resume");
     expect(pause.pausedStatus(iris, HELD)).toBe("Paused · your answer is kept");
     const finishing = { ...HELD, bots: [{ id: "a", inTurn: 1, needsYou: 0 }] };
-    expect(pause.heldLine(atlas, finishing).startsWith("1 worker finishes its current step, then stops")).toBe(true);
+    expect(pause.heldLine(atlas, finishing).startsWith("1 agent finishes its current step, then stops")).toBe(true);
     expect(pause.pausedStatus(bot("q", "Quiet", { paused: { at: AT, by: "owner" } }), null)).toBe("Paused");
     expect(pause.heldLine(bot("q", "Quiet", { paused: { at: AT, by: "owner" } }), null)).toBe("Nothing held");
     expect(pause.pausedStatus({ ...iris, resumeRequest: { at: AT, by: "cli" } }, HELD)).toBe("Paused · asks to resume");

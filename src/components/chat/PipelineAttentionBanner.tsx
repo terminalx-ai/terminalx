@@ -45,9 +45,9 @@ function sameResolverNamespace(currentSessionId: string, resolverSessionId: stri
 }
 
 const TONE_BOX: Record<PipelineAttention["tone"], string> = {
-  warning: "border-warning/30 bg-warning/10",
-  failed: "border-destructive/35 bg-destructive/10",
-  add: "border-add/35 bg-add/10",
+  warning: "border-warning/40",
+  failed: "border-destructive/40",
+  add: "border-add/40",
 };
 
 const TONE_ICON: Record<PipelineAttention["tone"], string> = {

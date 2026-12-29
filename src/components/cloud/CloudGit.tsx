@@ -200,7 +200,7 @@ export function CloudGitView({
   return (
     <div className="flex min-h-0 flex-1" data-testid="cloud-git" data-unified-bridge={unifiedClient ? "active" : undefined}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-raised/60 px-3 py-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-1.5">
           <GitBranch className="size-3.5 text-muted-foreground" />
           {repositories && repositories.length > 1 ? (
             <OnyxSelect
@@ -240,15 +240,13 @@ export function CloudGitView({
             )}
           </div>
         </div>
-        {!connected && <p className="px-3 py-1 text-xs text-muted-foreground">Git appears once {machine ? machine.name : "the workspace"} is connected.</p>}
+        {!connected && <p className="px-3 py-1 text-xs text-muted-foreground">Git appears once {machine ? machine.name : "the VM"} is connected.</p>}
         {(!connected || !repositories) && hydratedCachedDiff && (
           <div
-            className="mx-3 my-2 flex flex-wrap items-center gap-2 rounded-lg border border-hairline bg-raised/45 px-2.5 py-1.5 text-xs text-muted-foreground"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-xs text-muted-foreground"
             data-testid="cloud-git-cached-diff"
           >
-            <span className="rounded-full border border-hairline bg-well px-1.5 py-0.5 text-3xs font-medium text-muted-foreground">
-              Cached
-            </span>
+            <span className="text-faint">Cached</span>
             {(hydratedCachedDiff.repo || hydratedCachedDiff.summary.branch) && (
               <span className="font-mono text-foreground">
                 {[hydratedCachedDiff.repo, hydratedCachedDiff.summary.branch].filter(Boolean).join(" · ")}
@@ -269,10 +267,10 @@ export function CloudGitView({
           </div>
         )}
         {error && <p role="alert" className="px-3 py-1 text-xs text-destructive">{error} <Button size="xs" variant="outline" onClick={refresh}>Retry</Button></p>}
-        {connected && repositories?.length === 0 && <p className="px-3 py-3 text-xs text-muted-foreground">{machine ? machine.name : "This workspace"} has no Git repository.</p>}
+        {connected && repositories?.length === 0 && <p className="px-3 py-3 text-xs text-muted-foreground">{machine ? machine.name : "This VM"} has no Git repository.</p>}
         {connected && repositories && repositories.length > 1 && !selected && (
           <p className="px-3 py-3 text-xs text-muted-foreground" data-testid="cloud-git-choose">
-            {machine ? machine.name : "This workspace"} has {repositories.length} repositories. Choose one to review, commit or publish; nothing is done in all of them at once.
+            {machine ? machine.name : "This VM"} has {repositories.length} repositories. Choose one to review, commit or publish; nothing is done in all of them at once.
           </p>
         )}
         {source && (
@@ -293,7 +291,7 @@ export function CloudGitView({
           </div>
         )}
       </div>
-      <aside className="w-64 shrink-0 overflow-y-auto border-l border-hairline bg-raised/35 scrollbar-thin">
+      <aside className="w-64 shrink-0 overflow-y-auto border-l border-hairline scrollbar-thin">
         <UnpublishedWork client={rpcClient} active={active && connected} generation={generation} tick={tick} />
       </aside>
     </div>
@@ -477,12 +475,12 @@ export function UnpublishedWork({ client, active, generation, tick }: { client: 
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
-      {!generation && <p className="text-muted-foreground">Offline: what is unpublished cannot be checked until {machine ? machine.name : "the workspace"} is connected.</p>}
+      {!generation && <p className="text-muted-foreground">Offline: what is unpublished cannot be checked until {machine ? machine.name : "the VM"} is connected.</p>}
       {error && <p className="text-destructive">{error}</p>}
-      {generation && facts === null && <p className="text-muted-foreground">{machine ? `The TerminalX on ${machine.name} does not report unpublished work.` : "This workspace's runtime does not report unpublished work."}</p>}
+      {generation && facts === null && <p className="text-muted-foreground">{machine ? `The TerminalX on ${machine.name} does not report unpublished work.` : "This VM's runtime does not report unpublished work."}</p>}
       {facts && atRisk.length === 0 && facts.repositories.length > 0 && <p className="text-muted-foreground">Everything is committed and pushed.</p>}
       {atRisk.map((repo) => (
-        <div key={repo.path} className="rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2" data-testid="cloud-unpublished-repo">
+        <div key={repo.path} className="rounded-lg border border-warning/25 px-2.5 py-2" data-testid="cloud-unpublished-repo">
           <div className="font-mono">
             {repositoryLabel(repo)}
             {repo.branch ? ` · ${repo.branch}` : ""}

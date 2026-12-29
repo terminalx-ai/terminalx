@@ -1,3 +1,4 @@
+import { startPicking } from "@/lib/rowSelection";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useRef } from "react";
@@ -25,7 +26,7 @@ it("retains selected rows when a modal makes the surrounding app inert, but stil
   const view = render(<Sidebar rows={sessions.slice(0, 3)} />);
   const list = screen.getByTestId("rows");
   list.lastElementChild!.setAttribute("aria-hidden", "true");
-  fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+  act(() => startPicking());
   fireEvent.click(screen.getByRole("button", { name: "Select all shown" }));
   expect(screen.getByRole("toolbar", { name: "2 conversations selected" })).toBeTruthy();
   mocks.confirm.mockImplementationOnce(async () => {
@@ -44,7 +45,7 @@ it("does no sidebar DOM scans for inactive refreshes and a constant number for 1
   const scans = vi.spyOn(list, "querySelectorAll");
   for (let i = 0; i < 60; i++) view.rerender(<Sidebar rows={sessions.map((session) => ({ ...session, modified: String(i) }))} />);
   expect(scans).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Select sessions" }));
+  act(() => startPicking());
   expect(scans.mock.calls.filter(([selector]) => selector === "[data-row-sessions]").length).toBeLessThanOrEqual(2);
   fireEvent.click(screen.getByRole("button", { name: "Select all shown" }));
   expect(screen.getByRole("toolbar", { name: "1000 conversations selected" })).toBeTruthy();

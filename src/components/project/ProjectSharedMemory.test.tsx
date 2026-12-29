@@ -24,6 +24,7 @@ vi.mock("@/lib/api", async () => {
   };
 });
 
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { ProjectSharedMemory } from "./ProjectSharedMemory";
 
 function sampleView(entries: ProjectMemoryEntry[]): ProjectMemoryView {
@@ -47,12 +48,12 @@ describe("ProjectSharedMemory", () => {
 
   afterEach(cleanup);
 
-  it("shows empty state explaining built-in MCP tools when no memories exist", async () => {
+  it("says what notes are for when there are none, without naming tools", async () => {
     mocks.list.mockResolvedValue(sampleView([]));
-    render(<ProjectSharedMemory path="/repos/web" />);
-    expect(await screen.findByText(/No shared memories yet/)).toBeTruthy();
-    expect(screen.getByText("memory_read")).toBeTruthy();
-    expect(screen.getByText("memory_write")).toBeTruthy();
+    render(<TooltipProvider><ProjectSharedMemory path="/repos/web" /></TooltipProvider>);
+    expect(await screen.findByText("No notes yet")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add a note" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("memory_");
   });
 
   it("renders entries from multiple agents, pins, and creates a new memory", async () => {
@@ -85,7 +86,7 @@ describe("ProjectSharedMemory", () => {
     mocks.upsert.mockResolvedValue({ ...codexNote, pinned: true });
     mocks.del.mockResolvedValue(true);
 
-    render(<ProjectSharedMemory path="/repos/web" />);
+    render(<TooltipProvider><ProjectSharedMemory path="/repos/web" /></TooltipProvider>);
     expect(await screen.findByText("JWT auth middleware")).toBeTruthy();
     expect(screen.getByText("Test command")).toBeTruthy();
     expect(screen.getByText("Claude")).toBeTruthy();
@@ -101,5 +102,8 @@ describe("ProjectSharedMemory", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Delete Test command" }));
     await waitFor(() => expect(mocks.del).toHaveBeenCalledWith("/repos/web", "m2"));
+    // Deleting is taken back rather than asked about.
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(mocks.upsert).toHaveBeenLastCalledWith("/repos/web", expect.objectContaining({ id: null, title: "Test command", tags: ["testing"], pinned: false })));
   });
 });

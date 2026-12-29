@@ -14,11 +14,11 @@ export function RunStrip({ runShown, waiting, paused = false, onChange }: { runS
         <Network aria-hidden className={cn("size-3.5", runShown ? "text-accent" : "text-muted-foreground")} />
         Run
         {waiting && <span role="status" aria-label="A plan waits for your approval" className="inline-flex"><StatusPinwheel state="needs-you" decorative className="size-3" /></span>}
-        {paused && <span role="status" aria-label="The run reached its budget and waits for you" className="inline-flex"><StatusPinwheel state="needs-you" decorative className="size-3" /></span>}
+        {paused && <span role="status" aria-label="The run reached its limit and waits for you" className="inline-flex"><StatusPinwheel state="needs-you" decorative className="size-3" /></span>}
       </button>
       <button type="button" role="tab" aria-selected={!runShown} className={tab(!runShown)} onClick={() => onChange(false)}>
         <Sparkles aria-hidden className={cn("size-3.5", !runShown ? "text-accent" : "text-muted-foreground")} />
-        Lead chat
+        Chat
       </button>
     </div>
   );

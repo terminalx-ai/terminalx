@@ -135,6 +135,12 @@ export type CrossDeviceHandoffResult =
 // ---- Source tab fencing store (operation-owned) ----------------------------
 
 const fencedTabs = new Map<string, string>();
+/** Whose chat each lock is on, so that a lock kept on another machine is taken off there. */
+const fencedSources = new Map<string, HandoffSource>();
+/** Locks that stay: the chat runs on another device, or may. The others are of a move that is going on. */
+const settledLocks = new Map<string, "moved" | "unsure">();
+/** Locks only this window keeps, because the chat's computer is too old to keep one. */
+const windowOnlyLocks = new Set<string>();
 const fencedListeners = new Set<() => void>();
 let fenceOpSeq = 0;
 
@@ -150,7 +156,9 @@ function nextFenceOpId(): string {
 /** Acquires an exclusive operation-owned fence on `tabId`, rejecting concurrent handoffs. */
 function tryAcquireSourceTabFence(tabId: string): string {
   if (!tabId) throw new Error("Source tab ID is required for handoff fencing.");
-  if (fencedTabs.has(tabId)) {
+  const lockedBy = fencedTabs.get(tabId);
+  if (lockedBy && settledLocks.has(tabId)) throw new SourceChatLockedError(ALREADY_MOVED, lockedBy);
+  if (lockedBy) {
     throw new Error("A cross-device handoff is already in progress for this tab.");
   }
   const opId = nextFenceOpId();
@@ -173,7 +181,33 @@ export function unfenceSourceTab(tabId: string, ownerOpId?: string): void {
   if (!current) return;
   if (ownerOpId && current !== ownerOpId) return;
   fencedTabs.delete(tabId);
+  fencedSources.delete(tabId);
+  settledLocks.delete(tabId);
+  windowOnlyLocks.delete(tabId);
   notifyFencedListeners();
+}
+
+/** The move of `tabId` is over and its lock stays, by the name `lockedBy` when its computer knows it by another. */
+export function settleSourceLock(tabId: string, state: "moved" | "unsure", lockedBy?: string): void {
+  if (!fencedTabs.has(tabId)) return;
+  if (lockedBy) fencedTabs.set(tabId, lockedBy);
+  settledLocks.set(tabId, state);
+  notifyFencedListeners();
+}
+
+/** Whether a chat is being moved, runs on another device, or may; null when it is free. */
+export function sourceLockState(tabId: string): "moving" | "moved" | "unsure" | null {
+  return fencedTabs.has(tabId) ? settledLocks.get(tabId) ?? "moving" : null;
+}
+
+export function useSourceLockState(tabId: string) {
+  return useSyncExternalStore(subscribeFencedTabs, () => sourceLockState(tabId), () => sourceLockState(tabId));
+}
+
+/** What to say of a chat whose lock stayed, and the lock's name; null while it is free or being moved. */
+export function settledSourceLock(tabId: string): { message: string; lockedBy: string } | null {
+  const lockedBy = fencedTabs.get(tabId);
+  return lockedBy && settledLocks.has(tabId) ? { message: ALREADY_MOVED, lockedBy } : null;
 }
 
 /** Returns true while `tabId` is fenced for an active or pending cross-device handoff. */
@@ -188,19 +222,14 @@ export function subscribeFencedTabs(listener: () => void): () => void {
   };
 }
 
-export function useFencedTab(tabId: string): boolean {
-  return useSyncExternalStore(
-    subscribeFencedTabs,
-    () => fencedTabs.has(tabId),
-    () => fencedTabs.has(tabId),
-  );
-}
-
 /** Unfences the source tab when the user cancels out of an anti-clobber conflict prompt. */
 export function cancelCrossDeviceHandoffConflict(tabId: string, sessionId?: string): void {
   const existingOpId = fencedTabs.get(tabId);
+  const source = fencedSources.get(tabId);
   unfenceSourceTab(tabId);
-  if (existingOpId && sessionId && typeof invoke === "function") {
+  if (existingOpId && source) {
+    void callBackendHandoffFence(source, "unfence", existingOpId);
+  } else if (existingOpId && sessionId && typeof invoke === "function") {
     void invoke("sessions_handoff_fence", {
       sessionId,
       tabId,
@@ -208,6 +237,48 @@ export function cancelCrossDeviceHandoffConflict(tabId: string, sessionId?: stri
       handoffId: existingOpId,
     }).catch(() => undefined);
   }
+}
+
+const ALREADY_MOVED = "This chat was already moved to another device, or a move stopped half way. If it runs there, go on there: two copies working at once can undo each other.";
+
+/** The source chat stays locked after this failure: `lockedBy` names the lock, for `unlockSourceChat`. */
+export class SourceChatLockedError extends Error {
+  constructor(message: string, readonly lockedBy: string) {
+    super(message);
+    this.name = "SourceChatLockedError";
+  }
+}
+
+/** The lock a runtime refused a second move for: the id at the end of its words, or quoted in an older one's. */
+function lockNamedIn(err: unknown): string | null {
+  const text = err instanceof Error ? err.message : String(err);
+  return /fenced by handoff '([^']+)'/.exec(text)?.[1] ?? /\[((?:fence|handoff)-[\w-]+)\]\s*$/.exec(text)?.[1] ?? null;
+}
+
+/**
+ * Take the lock off a chat that was moved, or whose move stopped half way, because the person wants
+ * to go on here. The other device keeps whatever it has.
+ */
+export async function unlockSourceChat(source: HandoffSource, lockedBy: string): Promise<void> {
+  if (!windowOnlyLocks.has(source.tabId) && !(await callBackendHandoffFence(source, "unfence", lockedBy))) {
+    throw new Error("This chat could not be unlocked, because its computer did not answer. Try again.");
+  }
+  unfenceSourceTab(source.tabId);
+}
+
+/** The agent certainly does not run on the other device. */
+class NotStartedThereError extends Error {}
+
+/** Take away the chat made on the other device when it cannot go on there: nobody would know of it. */
+async function notStarted(client: WorkspaceRpcClient, created: { sessionId?: string | null; tabId?: string | null }, message: string): Promise<never> {
+  if (created.sessionId && typeof client.closeAgentTab === "function") {
+    try {
+      await client.closeAgentTab(created.sessionId, created.tabId ?? undefined, true);
+    } catch {
+      /* It keeps an idle chat; the reason below matters more. */
+    }
+  }
+  throw new NotStartedThereError(message);
 }
 
 // ---- Helpers ---------------------------------------------------------------
@@ -399,6 +470,7 @@ const DEFINITIVE_PRE_LAUNCH_RPC_CODES = new Set([
 ]);
 
 function isDefinitivePreLaunchRejection(err: unknown): boolean {
+  if (err instanceof NotStartedThereError) return true;
   if (err && typeof err === "object" && "code" in err) {
     const code = String((err as { code?: unknown }).code ?? "").toLowerCase();
     if (DEFINITIVE_PRE_LAUNCH_RPC_CODES.has(code)) return true;
@@ -548,7 +620,8 @@ async function launchDestinationSession(params: {
     prompt,
   } = params;
   const title = scrubHandoffPromptText(source.title?.trim() || outcome.projectName);
-  const mode = source.permissionMode || "default";
+  // Older chats have none, or Claude's own word for asking every time, which a machine refuses.
+  const mode = !source.permissionMode || source.permissionMode === "default" ? "manual" : source.permissionMode;
 
   if (destination.kind === "local") {
     const projectPath = outcome.localProjectPath;
@@ -607,16 +680,16 @@ async function launchDestinationSession(params: {
       ...(outcome.branch ? { baseRef: outcome.branch } : {}),
       projectId,
     });
-    if ((created as { startError?: string | null } | null)?.startError) {
-      throw new Error(String((created as { startError?: string }).startError));
-    }
+    if (created?.startError) await notStarted(destination.client, created, created.startError);
     if (!created?.sessionId) {
       throw new Error("Destination machine did not return a created session ID.");
     }
     if (deferPromptForCwdCheck) {
       const actualCwd = (created.session as { cwd?: string } | undefined)?.cwd;
       if (actualCwd && actualCwd !== outcome.worktreePath) {
-        throw new Error(
+        await notStarted(
+          destination.client,
+          created,
           `Destination runtime does not support explicit checkout routing (update required); refusing to send continuation prompt in wrong checkout (${actualCwd}).`,
         );
       }
@@ -639,7 +712,7 @@ async function launchDestinationSession(params: {
 
   // Cloud destination
   if (typeof destination.client.createAgentTab !== "function") {
-    throw new Error("Destination Cloud VM does not expose remote session creation.");
+    throw new Error("Destination cloud VM does not expose remote session creation.");
   }
   const cloudItem = findCloudWorkspace(getCloudCatalog(), destination.orgId, destination.workspaceId);
   const repoIdentity = cloudItem?.workspace.repositories?.[0]?.identity ?? undefined;
@@ -660,17 +733,17 @@ async function launchDestinationSession(params: {
     ...(outcome.branch ? { baseRef: outcome.branch } : {}),
     ...(repoIdentity ? { repositoryIdentity: repoIdentity } : {}),
   } as Parameters<typeof destination.client.createAgentTab>[0]);
-  if ((created as { startError?: string | null } | null)?.startError) {
-    throw new Error(String((created as { startError?: string }).startError));
-  }
+  if (created?.startError) await notStarted(destination.client, created, created.startError);
   if (!created?.sessionId) {
-    throw new Error("Destination Cloud VM did not return a created session ID.");
+    throw new Error("Destination cloud VM did not return a created session ID.");
   }
   if (deferPromptForCwdCheck) {
     const actualCwd = (created.session as { cwd?: string } | undefined)?.cwd;
     if (actualCwd && actualCwd !== outcome.worktreePath) {
-      throw new Error(
-        `Destination Cloud VM runtime does not support explicit checkout routing (update required); refusing to send continuation prompt in wrong checkout (${actualCwd}).`,
+      await notStarted(
+        destination.client,
+        created,
+        `Destination cloud VM runtime does not support explicit checkout routing (update required); refusing to send continuation prompt in wrong checkout (${actualCwd}).`,
       );
     }
     if (prompt && created.tabId && typeof destination.client.mutate === "function") {
@@ -765,7 +838,17 @@ export async function continueSessionOnDevice(
     } else {
       fenceOpId = tryAcquireSourceTabFence(source.tabId);
       ownsFence = true;
-      backendFenceAcquired = await callBackendHandoffFence(source, "tryFence", fenceOpId, opts.target);
+      fencedSources.set(source.tabId, source);
+      try {
+        backendFenceAcquired = await callBackendHandoffFence(source, "tryFence", fenceOpId, opts.target);
+      } catch (refused) {
+        const lockedBy = lockNamedIn(refused);
+        if (!lockedBy) throw refused;
+        keepFenced = true;
+        settleSourceLock(source.tabId, "unsure", lockedBy);
+        throw new SourceChatLockedError(ALREADY_MOVED, lockedBy);
+      }
+      if (!backendFenceAcquired) windowOnlyLocks.add(source.tabId);
     }
     await stopActiveSourceTurn(source);
     checkAborted(signal);
@@ -873,6 +956,7 @@ export async function continueSessionOnDevice(
               projectId: backendResult.projectId ?? matchedTarget?.existingProject?.projectId ?? null,
             });
             keepFenced = true;
+            settleSourceLock(source.tabId, "moved");
             emit({
               phase: "done",
               message: `Continued session on ${finalLabel}`,
@@ -1014,11 +1098,18 @@ export async function continueSessionOnDevice(
           await callBackendHandoffFence(source, "markIndeterminate", fenceOpId);
         }
         keepFenced = true;
+        settleSourceLock(source.tabId, "unsure");
+        const why = launchErr instanceof Error ? launchErr.message : String(launchErr);
+        const message = `${resolvedLabel} did not say that the chat started, but may have started it. Look there first. This chat stays locked, so that two copies do not work at once. (${why})`;
+        throw fenceOpId ? new SourceChatLockedError(message, fenceOpId) : new Error(message);
       }
-      throw launchErr;
+      const why = launchErr instanceof Error ? launchErr.message : String(launchErr);
+      // The copy stays: it can hold the only version of what was merged there.
+      throw new Error(`${why.replace(/[.\s]*$/, ".")} The files were already copied to ${resolvedLabel}${outcome.worktreePath ? `, in ${outcome.worktreePath}` : ""}. You can go on in this chat.`);
     }
 
     keepFenced = true;
+    settleSourceLock(source.tabId, "moved");
     if (backendFenceAcquired && fenceOpId) {
       await callBackendHandoffFence(source, "markHandedOff", fenceOpId);
     }

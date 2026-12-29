@@ -4,7 +4,7 @@
  * - Debounced `session.files` & `session.commands` autocomplete controller
  * - Saved prompt snippets (`snippets.list`/`save`/`delete`) + `{{var}}` extractor/interpolator
  * - Editable held-message queue controller (`session.cancelQueued`/`editQueued`/`sendQueuedNow`)
- * - Claude Fast Mode (`session.setFastMode`) & 5 Favourite Model Loadouts (`models.loadouts`)
+ * - Fast mode (`session.setFastMode`) & 5 Favourite Model Loadouts (`models.loadouts`)
  *
  * All RPCs are strictly capability-gated on `sync.capabilities.composerExtras === 1`,
  * and all mutating actions are Driver-gated (`canDrive`).
@@ -126,7 +126,7 @@ export function formatSlashInsertion(name: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Saved Prompt Snippets & `{{var}}` Extractor / Interpolator
+// Saved Prompt snippets & `{{var}}` Extractor / Interpolator
 // ---------------------------------------------------------------------------
 
 /** Matches desktop `src/lib/snippetVariables.ts` placeholder syntax. */
@@ -462,7 +462,7 @@ export function useComposerAutocomplete(
 }
 
 // ---------------------------------------------------------------------------
-// Saved Prompt Snippets Controller (`snippets.list` / `save` / `delete`)
+// Saved Prompt snippets Controller (`snippets.list` / `save` / `delete`)
 // ---------------------------------------------------------------------------
 
 export interface PromptSnippetsController {
@@ -862,7 +862,7 @@ export function useFastModeAndLoadouts(
         if (!res.done) setError(res.message);
         return res;
       } catch (cause) {
-        const message = cause instanceof Error ? cause.message : "Could not update Fast Mode.";
+        const message = cause instanceof Error ? cause.message : "Could not update Fast mode.";
         setError(message);
         return { done: false, message };
       } finally {

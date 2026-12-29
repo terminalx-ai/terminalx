@@ -164,7 +164,7 @@ export function CheckLogModal({
         ]}
       >
         <View style={[styles.header, { borderBottomColor: palette.border }]}>
-          <Pressable
+          <Pressable hitSlop={5}
             accessibilityRole="button"
             accessibilityLabel="Back to PR checks"
             onPress={onClose}
@@ -181,7 +181,7 @@ export function CheckLogModal({
               {check.state}
             </Text>
           </View>
-          <Pressable
+          <Pressable hitSlop={5}
             accessibilityRole="button"
             accessibilityLabel="Reload check log"
             onPress={() => void checkLog.reload()}
@@ -189,7 +189,7 @@ export function CheckLogModal({
           >
             <RefreshCw size={15} color={palette.ink} />
           </Pressable>
-          <Pressable
+          <Pressable hitSlop={5}
             accessibilityRole="button"
             accessibilityLabel="Close check log"
             onPress={onClose}
@@ -200,7 +200,7 @@ export function CheckLogModal({
         </View>
 
         <View style={[styles.toolbar, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
-          <View style={[styles.statusBadge, { backgroundColor: tint(statusColor, "22") }]}>
+          <View style={[styles.statusBadge]}>
             <Text style={[styles.statusBadgeText, { color: statusColor }]}>{check.state}</Text>
           </View>
           <View style={styles.toolbarRight}>
@@ -350,7 +350,7 @@ const styles = StyleSheet.create({
   },
   headerMeta: { flex: 1, minWidth: 0 },
   title: { fontSize: 15, fontWeight: "600", fontFamily: MONO_FONT },
-  subtitle: { fontSize: 11.5, marginTop: 1 },
+  subtitle: { fontSize: 12, marginTop: 1 },
   iconBtn: {
     width: 34,
     height: 34,
@@ -368,8 +368,8 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  statusBadge: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 },
-  statusBadgeText: { fontSize: 11, fontWeight: "700", textTransform: "uppercase" },
+  statusBadge: {  },
+  statusBadgeText: { fontSize: 12, fontWeight: "600" },
   toolbarRight: { flexDirection: "row", alignItems: "center", gap: 6 },
   filterPill: {
     paddingHorizontal: 10,
@@ -405,18 +405,18 @@ const styles = StyleSheet.create({
     width: 36,
     textAlign: "right",
     fontFamily: MONO_FONT,
-    fontSize: 11,
+    fontSize: 12,
     color: "#6b7280",
     fontVariant: ["tabular-nums"],
   },
   lineText: {
     fontFamily: MONO_FONT,
-    fontSize: 11.5,
+    fontSize: 12,
     lineHeight: 18,
     color: "#e6edf3",
   },
   stateBox: { padding: 24, alignItems: "center" },
-  stateText: { fontSize: 13.5, textAlign: "center" },
+  stateText: { fontSize: 13, textAlign: "center" },
   footer: {
     paddingHorizontal: 14,
     paddingVertical: 12,
@@ -433,6 +433,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  fixCtaText: { fontSize: 14.5, fontWeight: "600" },
+  fixCtaText: { fontSize: 15, fontWeight: "600" },
   viewerFooter: { fontSize: 12, textAlign: "center" },
 });

@@ -13,11 +13,11 @@ export function OrganizationsTabState({ alwaysRefresh = false }: { alwaysRefresh
   const empty = status.state === "signed-in" && status.organizations?.length === 0;
   if (!alwaysRefresh && !error && !loading && !empty) return null;
   if (status.state === "signed-out" && !error && !loading) return null;
-  return <div className="px-2 py-2 text-xs text-muted-foreground">
-    {error ? <p role="alert">Could not refresh organizations. Previously loaded memberships may be out of date.</p>
+  return <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-2 py-2 text-xs text-muted-foreground">
+    {error ? <p role="alert">Could not refresh your organizations. What you see may be out of date.</p>
       : loading ? <p role="status">Loading organizations…</p>
       : empty ? <p role="status">You do not belong to any organizations yet.</p> : null}
-    <Button size="xs" variant="outline" disabled={refreshing || busy} onClick={() => {
+    <Button size="xs" variant="secondary" disabled={refreshing || busy} onClick={() => {
       setRefreshing(true); setFailed(false);
       void refreshDesktopOrganizations().catch(() => setFailed(true)).finally(() => setRefreshing(false));
     }}>{refreshing ? "Refreshing organizations…" : "Refresh organizations"}</Button>

@@ -79,32 +79,32 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
   const done = !!call.result || !!call.abandoned;
   const failed = !!call.result?.isError;
 
-  let verb = done ? "Updated swarm" : "Updating swarm";
+  let verb = done ? "Updated the team" : "Updating the team";
   let target = "";
   let fact = "";
 
   switch (action) {
     case "add": {
-      verb = done ? "Spawned worker" : "Spawning worker";
+      verb = done ? "Started an agent" : "Starting an agent";
       target = memberName ? `@${memberName}` : "";
       const extras = [workspace, model].filter(Boolean);
       fact = extras.join(" · ");
       break;
     }
     case "kill": {
-      verb = done ? "Killed worker" : "Killing worker";
+      verb = done ? "Ended an agent" : "Ending an agent";
       target = memberName ? `@${memberName}` : "";
       break;
     }
     case "status": {
-      verb = done ? "Checked swarm status" : "Checking swarm status";
+      verb = done ? "Checked on the team" : "Checking on the team";
       if (workersList) {
         fact = `${workersList.length} ${workersList.length === 1 ? "member" : "members"}`;
       }
       break;
     }
     case "publish_overview": {
-      verb = done ? "Updated swarm overview" : "Updating swarm overview";
+      verb = done ? "Updated the team overview" : "Updating the team’s overview";
       const counts = [
         overviewTasks > 0 ? `${overviewTasks} ${overviewTasks === 1 ? "task" : "tasks"}` : "",
         overviewThreads > 0 ? `${overviewThreads} ${overviewThreads === 1 ? "thread" : "threads"}` : "",
@@ -113,19 +113,19 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
       break;
     }
     case "model": {
-      verb = done ? "Switched swarm model" : "Switching swarm model";
+      verb = done ? "Switched the team’s model" : "Switching the team’s model";
       target = memberName ? `@${memberName}` : "";
       fact = model;
       break;
     }
     case "title": {
-      verb = done ? "Titled swarm" : "Titling swarm";
+      verb = done ? "Named the team" : "Naming the team";
       target = title ? `"${title}"` : "";
       break;
     }
     default: {
       if (action) {
-        verb = done ? `Swarm ${action}` : `Running swarm ${action}`;
+        verb = done ? `Team ${action}` : `Running team ${action}`;
       }
       target = memberName ? `@${memberName}` : title;
       break;
@@ -238,7 +238,7 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
             if (hasBody) setOpen((o) => !o);
           }}
           aria-expanded={hasBody ? open : undefined}
-          aria-label={`${open ? "Collapse" : "Expand"} swarm board message`}
+          aria-label={`${open ? "Collapse" : "Expand"} team message`}
           className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {!done ? (
@@ -258,13 +258,13 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
         {mentions.slice(0, 2).map((mention) => (
           <span
             key={mention}
-            className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-xs text-foreground/90"
+            className="shrink-0 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-xs text-foreground/90"
           >
             {mention}
           </span>
         ))}
         {isDonePost && (
-          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-pill-success-bg px-2 py-0.5 text-xs font-medium text-pill-success-fg">
+          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] bg-pill-success-bg px-2 py-0.5 text-xs font-medium text-pill-success-fg">
             <Check className="size-3 shrink-0" aria-hidden />
             Done
           </span>
@@ -353,7 +353,7 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
             if (hasBody) setOpen((o) => !o);
           }}
           aria-expanded={hasBody ? open : undefined}
-          aria-label={`${open ? "Collapse" : "Expand"} swarm board read`}
+          aria-label={`${open ? "Collapse" : "Expand"} team message read`}
           className="flex shrink-0 items-center gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {!done ? (
@@ -364,7 +364,7 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
             <MessageSquare className="size-3.5 shrink-0 text-thinking/80" />
           )}
           <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-muted-foreground transition-colors group-hover/tool:text-foreground")}>
-            {done ? "Read swarm board" : "Reading swarm board"}
+            {done ? "Read the team’s messages" : "Reading the team’s messages"}
           </span>
         </button>
         {fact && <span className="min-w-0 truncate text-xs text-faint">· {fact}</span>}
@@ -438,7 +438,7 @@ export function SwarmWaitCard({ call }: ToolCardProps) {
         <Clock className="size-3.5 shrink-0 text-faint" />
       )}
       <span className={cn("shrink-0", !done ? "text-foreground" : failed ? "text-destructive" : "text-muted-foreground")}>
-        {done ? "Waited on swarm board" : "Waiting on swarm board"}
+        {done ? "Waited for the team" : "Waiting for the team"}
       </span>
       {details && <span className="min-w-0 truncate text-xs text-faint">· {details}</span>}
     </div>

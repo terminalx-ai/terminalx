@@ -115,26 +115,26 @@ it("offers the health card after a runtime disconnect only when restart/details 
   const reconnect = { state: "reconnecting", attempt: 1, reason: "relay_timeout", retryInMs: 250 } as const;
   act(() => emit(reconnect));
   act(() => vi.advanceTimersByTime(15_000));
-  expect(screen.queryByRole("region", { name: "Workspace health" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "VM health" })).toBeNull();
 
   mocks.status.phase2Readiness = { [ORG]: ["cloud.workspaces.restart-details.v1"] };
   view.rerender(<CloudWorkspaceMain workspaceKey={KEY} sidebarOpen onToggleSidebar={() => undefined} />);
   act(() => vi.advanceTimersByTime(14_999));
-  expect(screen.queryByRole("region", { name: "Workspace health" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "VM health" })).toBeNull();
   act(() => emit({ state: "opening" }));
   act(() => vi.advanceTimersByTime(1));
-  expect(screen.queryByRole("region", { name: "Workspace health" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "VM health" })).toBeNull();
   act(() => emit({ state: "waitingForRuntime" }));
   act(() => vi.advanceTimersByTime(5_000));
   act(() => emit(reconnect));
   act(() => vi.advanceTimersByTime(9_999));
-  expect(screen.queryByRole("region", { name: "Workspace health" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "VM health" })).toBeNull();
   act(() => vi.advanceTimersByTime(1));
-  const health = screen.getByRole("region", { name: "Workspace health" });
+  const health = screen.getByRole("region", { name: "VM health" });
   expect(within(health).getByRole("button", { name: "Open diagnostics" })).toBeTruthy();
   fireEvent.click(within(health).getByRole("button", { name: "Restart" }));
   const dialog = screen.getByRole("dialog", { name: "Restart alpha?" });
-  expect(within(dialog).getByRole("button", { name: "Restart workspace" })).toHaveProperty("disabled", true);
+  expect(within(dialog).getByRole("button", { name: "Restart VM" })).toHaveProperty("disabled", true);
   expect(mocks.api.cloudWorkspaceRestart).not.toHaveBeenCalled();
 });
 
@@ -149,7 +149,7 @@ describe("a workspace whose share is revoked while it is open (#497)", () => {
     await act(async () => emit({ state: "reconnecting", attempt: 1, reason: "cloud_workspace_not_found", retryInMs: 250 }));
 
     const pane = await screen.findByTestId("cloud-access-removed");
-    expect(pane.textContent).toContain("Your access to this workspace was removed.");
+    expect(pane.textContent).toContain("Your access to this VM was removed.");
     expect(screen.queryByTestId("workspace-view")).toBeNull();
     expect(screen.getByTestId("cloud-connection-state").textContent).not.toMatch(/Reconnecting/);
     // The connection, which would only retry `open`, is closed; the list is read again so the sidebar follows.
@@ -256,7 +256,7 @@ describe("workspace attention recovery (#934)", () => {
     await catalog.ingestCloudList({ workspaces: [failed()] }, ORG);
     render(<CloudWorkspaceMain workspaceKey={KEY} sidebarOpen onToggleSidebar={() => undefined} />);
     await screen.findByTestId("workspace-view");
-    expect(screen.getByTestId("cloud-workspace-attention").textContent).toContain("The workspace restarted while starting the agent.");
+    expect(screen.getByTestId("cloud-workspace-attention").textContent).toContain("The VM restarted while starting the agent.");
     fireEvent.click(screen.getByRole("button", { name: "Open session" }));
     // Recovery is navigation into the agent view; no wake or automatic prompt replay.
     expect(mocks.workspaceConnection).toHaveBeenCalledTimes(1);
@@ -416,7 +416,7 @@ describe("workspace start recovery readiness", () => {
     const stop = onOpenSettingRow(openRow);
     try {
       render(<CloudWorkspaceMain workspaceKey={KEY} sidebarOpen onToggleSidebar={() => undefined} />);
-      const card = screen.getByRole("region", { name: "The cloud workspace didn't start" });
+      const card = screen.getByRole("region", { name: "The cloud VM didn't start" });
       expect(screen.getByTestId("cloud-connection-state").textContent).toBe("Didn't start");
       fireEvent.click(within(card).getByRole("button", { name: "Fix GitHub access" }));
       expect(takeOrganizationRequest()).toBe(ORG);
@@ -441,14 +441,14 @@ describe("workspace start recovery readiness", () => {
     mocks.status.phase2Readiness = { [ORG]: [CLOUD_START_RECOVERY] };
     await catalog.ingestCloudList({ workspaces: [original] }, ORG);
     render(<CloudWorkspaceMain workspaceKey={KEY} sidebarOpen onToggleSidebar={() => undefined} />);
-    const retry = screen.getByRole("button", { name: "Retry resume" });
+    const retry = screen.getByRole("button", { name: "Retry wake" });
     fireEvent.click(retry);
     fireEvent.click(retry);
     expect(mocks.api.cloudWorkspaceResume).toHaveBeenCalledExactlyOnceWith("alpha", null);
-    expect(screen.getByRole("status").textContent).toContain("Resuming workspace");
+    expect(screen.getByRole("status").textContent).toContain("Waking VM");
     expect(screen.queryByTestId("cloud-start-failure")).toBeNull();
     await act(async () => release(running));
-    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't retry the workspace. The provider did not answer.");
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't retry the VM. The provider did not answer.");
   });
 
   it("offers inspection only once a failed provisioning workspace can connect for inspection", async () => {
@@ -492,7 +492,7 @@ describe("workspace start recovery readiness", () => {
     render(<CloudWorkspaceMain workspaceKey={KEY} sidebarOpen onToggleSidebar={() => undefined} />);
     const card = screen.getByTestId("cloud-start-failure");
     expect(within(card).getByRole("button", { name: "Open session" })).toBeTruthy();
-    expect(within(card).queryByRole("button", { name: "Retry resume" })).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Retry wake" })).toBeNull();
     await act(() => catalog.ingestCloudList({ workspaces: [
       { ...row, latestOperation: { ...row.latestOperation!, action: "archive" } },
     ] }, ORG));
@@ -507,14 +507,14 @@ describe("a workspace that cannot be opened (3.7)", () => {
     mocks.api.cloudWorkspaces.mockResolvedValue({ workspaces: [shared("driver")] });
     mocks.workspaceConnection.mockReset().mockRejectedValueOnce(Object.assign(new Error("boom"), { code: "relay_unreachable" })).mockResolvedValue(connection);
     render(<CloudWorkspaceMain workspaceKey={KEY} sidebarOpen onToggleSidebar={() => undefined} />);
-    const alert = (await screen.findByText(/Could not open this workspace/)).closest("[role=alert]") as HTMLElement;
+    const alert = (await screen.findByText(/Could not open this VM/)).closest("[role=alert]") as HTMLElement;
     // A sentence, as every cloud action failure reads, not the bare code in brackets after "workspace".
-    expect(alert.textContent).toContain("Could not open this workspace. The action failed (relay_unreachable).");
+    expect(alert.textContent).toContain("Could not open this VM. The action failed (relay_unreachable).");
     const before = mocks.workspaceConnection.mock.calls.length;
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(mocks.workspaceConnection.mock.calls.length).toBeGreaterThan(before));
     expect(await screen.findByTestId("workspace-view")).toBeTruthy();
-    expect(screen.queryByText(/Could not open this workspace/)).toBeNull();
+    expect(screen.queryByText(/Could not open this VM/)).toBeNull();
   });
 
   it("renders calm Connected status with telemetry tooltip and @container header with AppMenu + NavigationButtons when sidebar is closed", async () => {

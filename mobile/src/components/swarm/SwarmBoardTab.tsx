@@ -217,7 +217,7 @@ export function SwarmBoardTab({
             ) : null}
           </View>
 
-          <Pressable
+          <Pressable hitSlop={3}
             testID="swarm-board-sync-button"
             accessibilityRole="button"
             accessibilityLabel={hasMore ? "Load more board messages" : "Sync latest board messages"}
@@ -230,7 +230,7 @@ export function SwarmBoardTab({
               {
                 backgroundColor: accentTone.bg,
                 borderColor: accentTone.border,
-                opacity: loadingMore ? 0.5 : pressed ? 0.78 : 1,
+                opacity: loadingMore ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
               },
             ]}
           >
@@ -249,7 +249,7 @@ export function SwarmBoardTab({
           {filterChips.map((chip) => {
             const active = filter === chip.key;
             return (
-              <Pressable
+              <Pressable hitSlop={7}
                 key={chip.key}
                 testID={`swarm-board-filter-${chip.key}`}
                 accessibilityRole="button"
@@ -290,7 +290,7 @@ export function SwarmBoardTab({
             detail={
               query || filter !== "all"
                 ? "Try clearing your search or switching back to All."
-                : "Messages posted by the coordinator, workers, or you will stream here live."
+                : "Messages posted by the main agent, agents, or you will stream here live."
             }
           />
         ) : (
@@ -346,14 +346,14 @@ export function SwarmBoardTab({
                         @{msg.sender}
                       </Text>
                       {senderMember?.model ? (
-                        <View style={[styles.modelChip, { backgroundColor: palette.raised }]}>
+                        <View style={[styles.modelChip]}>
                           <Text style={[styles.modelChipText, { color: palette.muted }]} numberOfLines={1}>
                             {shortModelName(senderMember.model)}
                           </Text>
                         </View>
                       ) : null}
                       {isWaitingHighlight && senderMeta ? (
-                        <View style={[styles.modelChip, { backgroundColor: warningTone.bg }]}>
+                        <View style={[styles.modelChip]}>
                           <Text style={[styles.modelChipText, { color: warningTone.fg }]}>
                             {senderMeta.label}
                           </Text>
@@ -397,24 +397,24 @@ export function SwarmBoardTab({
                 <View style={styles.msgFooter}>
                   <View style={styles.tagsRow}>
                     {msg.isDone ? (
-                      <View style={[styles.tagPill, { backgroundColor: successTone.bg }]}>
+                      <View style={[styles.tagPill]}>
                         <Text style={[styles.tagText, { color: successTone.fg }]}>done</Text>
                       </View>
                     ) : null}
                     {(msg.tags ?? []).map((tag) => (
-                      <View key={tag} style={[styles.tagPill, { backgroundColor: infoTone.bg }]}>
+                      <View key={tag} style={[styles.tagPill]}>
                         <Text style={[styles.tagText, { color: infoTone.fg }]}>{tag}</Text>
                       </View>
                     ))}
                   </View>
 
                   {canDrive ? (
-                    <Pressable
+                    <Pressable hitSlop={7}
                       testID={`swarm-board-reply-${msg.seq}`}
                       accessibilityRole="button"
                       accessibilityLabel={`Reply to message ${msg.seq} from ${msg.sender}`}
                       onPress={() => handleStartReply(msg)}
-                      style={({ pressed }) => [styles.replyBtn, { opacity: pressed ? 0.65 : 1 }]}
+                      style={({ pressed }) => [styles.replyBtn, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}
                     >
                       <CornerUpLeft size={13} color={palette.muted} strokeWidth={2} />
                       <Text style={[styles.replyBtnText, { color: palette.muted }]}>Reply</Text>
@@ -427,7 +427,7 @@ export function SwarmBoardTab({
         )}
 
         {hasMore ? (
-          <Pressable
+          <Pressable hitSlop={1}
             testID="swarm-board-load-more"
             accessibilityRole="button"
             accessibilityLabel="Load more messages"
@@ -438,7 +438,7 @@ export function SwarmBoardTab({
               {
                 backgroundColor: palette.card,
                 borderColor: palette.border,
-                opacity: loadingMore ? 0.5 : pressed ? 0.78 : 1,
+                opacity: loadingMore ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
               },
             ]}
           >
@@ -506,7 +506,7 @@ export function SwarmBoardTab({
                     : null;
                 const isHighlighted = replyTo?.sender === target;
                 return (
-                  <Pressable
+                  <Pressable hitSlop={7}
                     key={target}
                     testID={`swarm-mention-chip-${target}`}
                     accessibilityRole="button"
@@ -517,7 +517,7 @@ export function SwarmBoardTab({
                       {
                         backgroundColor: isHighlighted ? accentTone.bg : palette.raised,
                         borderColor: isHighlighted ? accentTone.border : palette.border,
-                        opacity: pressed ? 0.72 : 1,
+                        transform: [{ scale: pressed ? 0.97 : 1 }],
                       },
                     ]}
                   >
@@ -546,11 +546,11 @@ export function SwarmBoardTab({
             <View style={styles.inputRow}>
               <TextInput
                 testID="swarm-board-composer-input"
-                accessibilityLabel="Post to swarm board"
+                accessibilityLabel="Write to the team"
                 value={draft}
                 onChangeText={setDraft}
                 multiline
-                placeholder="Post update or @mention a worker…"
+                placeholder="Write to the team, or @mention an agent…"
                 placeholderTextColor={palette.faint}
                 style={[
                   styles.composerInput,
@@ -564,14 +564,14 @@ export function SwarmBoardTab({
               <Pressable
                 testID="swarm-board-send-button"
                 accessibilityRole="button"
-                accessibilityLabel="Post to swarm board"
+                accessibilityLabel="Write to the team"
                 disabled={!draft.trim() || mutating}
                 onPress={() => { void handleSend(); }}
                 style={({ pressed }) => [
                   styles.sendBtn,
                   {
                     backgroundColor: palette.accent,
-                    opacity: !draft.trim() || mutating ? 0.42 : pressed ? 0.78 : 1,
+                    opacity: !draft.trim() || mutating ? 0.42 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
@@ -614,7 +614,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    fontSize: 13.5,
+    fontSize: 13,
     paddingVertical: 6,
   },
   syncButton: {
@@ -627,7 +627,7 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   syncButtonText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   filterChips: {
@@ -637,19 +637,19 @@ const styles = StyleSheet.create({
     minHeight: 30,
     paddingHorizontal: 12,
     paddingVertical: 5,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
   filterChipText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
   feed: { flex: 1 },
   feedContent: { padding: 16, gap: 12, paddingBottom: 24 },
   msgCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     gap: 8,
@@ -663,7 +663,7 @@ const styles = StyleSheet.create({
   },
   replyHeaderText: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
     flexShrink: 1,
   },
   msgHeader: {
@@ -689,8 +689,8 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   avatarText: {
-    fontSize: 11.5,
-    fontWeight: "700",
+    fontSize: 12,
+    fontWeight: "600",
   },
   authorMeta: {
     flex: 1,
@@ -702,36 +702,32 @@ const styles = StyleSheet.create({
   },
   authorHandle: {
     fontFamily: MONO,
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: "600",
   },
-  modelChip: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 5,
-  },
+  modelChip: {  },
   modelChipText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   seqText: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
     fontVariant: ["tabular-nums"],
     flexShrink: 0,
   },
   msgBody: {
-    fontSize: 14,
+    fontSize: 15,
     lineHeight: 21,
   },
   mentionInline: {
     fontFamily: MONO,
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   codeInline: {
     fontFamily: MONO,
-    fontSize: 12.5,
+    fontSize: 13,
   },
   msgFooter: {
     flexDirection: "row",
@@ -746,13 +742,9 @@ const styles = StyleSheet.create({
     gap: 6,
     flex: 1,
   },
-  tagPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+  tagPill: {  },
   tagText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "500",
   },
   replyBtn: {
@@ -774,7 +766,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   loadMoreText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
   },
   composer: {
@@ -791,8 +783,8 @@ const styles = StyleSheet.create({
   },
   readOnlyText: {
     flex: 1,
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   replyContext: {
     flexDirection: "row",
@@ -824,7 +816,7 @@ const styles = StyleSheet.create({
     minHeight: 30,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
@@ -841,8 +833,8 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   errorText: {
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   inputRow: {
     flexDirection: "row",
@@ -857,7 +849,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14.5,
+    fontSize: 15,
     textAlignVertical: "top",
   },
   sendBtn: {

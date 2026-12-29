@@ -254,14 +254,14 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
             </span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" aria-label="Pinned" />}
             <span className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint")}>{row.title}</span>
-            {row.archived && <span className="shrink-0 text-2xs text-faint">archived</span>}
+            {row.archived && <span className="shrink-0 text-xs text-faint">archived</span>}
             {unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
             {meta.kind === "pr" ? (
-              <span data-row-meta="pr" className={cn("shrink-0 font-mono text-2xs tabular-nums text-muted-foreground", yieldsToRowActions)}>
+              <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>
                 PR #{meta.number}
               </span>
             ) : (
-              <span data-row-meta="time" className={cn("shrink-0 font-mono text-2xs empty:hidden", yieldsToRowActions)}>
+              <span data-row-meta="time" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}>
                 <RowTime at={conversationTime(row)} yields={false} />
               </span>
             )}
@@ -306,7 +306,7 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
                 )}
                 {frontTab && (
                   <DropdownMenuItem disabled={!!noMark} title={noMark} onSelect={() => void toggleRead()}>
-                    <Check /> {unread ? "Mark read" : "Mark unread"}
+                    <Check /> {unread ? "Mark as read" : "Mark as unread"}
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuSeparator />
@@ -350,7 +350,7 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
           </RowActions>
         )}
       </div>
-      {error && <p className="ml-2 text-2xs text-destructive">{error}</p>}
+      {error && <p className="ml-2 text-xs text-destructive">{error}</p>}
     </li>
   );
 }

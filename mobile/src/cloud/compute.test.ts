@@ -89,7 +89,7 @@ describe("a refused connect", () => {
 
 describe("a refused disconnect", () => {
   it("says what to do first when the provider still holds workspaces", () => {
-    expect(disconnectFailure(new CloudApiError("cloud_provider_disposition_required", 409), "Boat")).toEqual({ blocked: true, title: "Boat still holds workspaces", text: "Delete this organization’s workspaces on Boat first, then disconnect. Nothing was changed." });
+    expect(disconnectFailure(new CloudApiError("cloud_provider_disposition_required", 409), "Boat")).toEqual({ blocked: true, title: "Boat still holds VMs", text: "Delete this organization’s VMs on Boat first, then disconnect. Nothing was changed." });
   });
 
   it("says anything else under the page, and claims nothing it does not know", () => {

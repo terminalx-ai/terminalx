@@ -100,7 +100,7 @@ describe("registry navigation", () => {
     fireEvent.click(group.getByRole("button", { name: "Projects" }));
     fireEvent.click(group.getByRole("button", { name: "Two" }));
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
-    expect(projectPages("Two").getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]);
+    expect(projectPages("Two").getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Git", "Environment", "Scripts", "Actions", "Settings files"]);
     expect(projectPages("Two").getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("heading", { name: "Two", level: 2 })).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Delete merged workspaces of Two" })).toBeTruthy();
@@ -118,18 +118,20 @@ describe("registry navigation", () => {
 
   it("opens Environment from the Settings sidebar, keeps repository overrides, and resolves its row link", async () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Environment" }));
-    expect(screen.getByRole("heading", { name: "Environment" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Secrets and variables" }));
+    expect(screen.getByRole("heading", { name: "Secrets and variables" })).toBeTruthy();
     await waitFor(() => expect(mocks.environmentList).toHaveBeenLastCalledWith(null));
-    fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "/repos/two" } });
+    // A project's own variables are on its page, one choice away.
+    fireEvent.change(screen.getByRole("combobox", { name: "Open the variables of a project" }), { target: { value: "/repos/two" } });
     await waitFor(() => expect(mocks.environmentList).toHaveBeenLastCalledWith("/repos/two"));
+    expect(projectPages("Two").getByRole("button", { name: "Environment" }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("button", { name: "Load from .env file" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "General" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "App" })).getByRole("button", { name: "General" }));
     view.rerender(<SettingsPage initialTab="environment.variables" openRequest={1} onBack={vi.fn()} />);
     const row = view.container.querySelector('[data-setting-id="environment.variables"]');
     expect(row).toBeTruthy();
     expect(document.activeElement).toBe(row);
-    expect(screen.getByRole("heading", { name: "Environment" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Secrets and variables" })).toBeTruthy();
   });
 
   it("opens each repository's cleanup controls from the Projects group in the left nav", () => {
@@ -158,7 +160,7 @@ describe("registry navigation", () => {
     const group = within(screen.getByRole("group", { name: "Projects" }));
     expect(group.getByRole("button", { name: "Projects" }).getAttribute("aria-expanded")).toBe("true");
     const list = within(document.getElementById("settings-projects-list")!);
-    expect(list.getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
+    expect(list.getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes", "Git defaults", "Templates"]);
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-pressed")).toBe("true");
     expect(group.getByRole("button", { name: "Two" }).getAttribute("aria-current")).toBe("page");
     expect(projectPages("Two").getByRole("button", { name: "Scripts" }).getAttribute("aria-current")).toBe("page");
@@ -167,7 +169,8 @@ describe("registry navigation", () => {
     fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
     fireEvent.change(screen.getByRole("combobox", { name: "Search settings" }), { target: { value: "project templates" } });
     fireEvent.click(document.getElementById("settings-result-projects.templates")!);
-    expect(screen.getByRole("tab", { name: "Templates" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("button", { name: "Templates" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("heading", { level: 2, name: "Project templates" })).toBeTruthy();
   });
 
   it("updates an open registry page when the paired phone changes an experimental setting", async () => {
@@ -234,7 +237,7 @@ it("opens the custom order registry row and keeps the window choice independent 
   const row = view.container.querySelector('[data-setting-id="general.customOrder"]');
   expect(row).not.toBeNull();
   expect(document.activeElement).toBe(row);
-  const toggle = screen.getByRole("switch", { name: "Custom order" });
+  const toggle = screen.getByRole("switch", { name: "Arrange the sidebar by hand" });
   await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   fireEvent.click(toggle);
@@ -285,8 +288,8 @@ it("follows an old terminalx://settings/repositories.filesToCopy or .previewUrls
     const view = render(<SettingsPage initialTab={opened[0]!} onBack={vi.fn()} />);
     const nav = projectPages("One");
     expect(nav.getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
-    expect(nav.getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Scripts", "Actions", "Environment", "Git", "Settings files"]);
-    expect(screen.getByText("Root path")).toBeTruthy();
+    expect(nav.getAllByRole("button").map((button) => button.textContent)).toEqual(["General", "Git", "Environment", "Scripts", "Actions", "Settings files"]);
+    expect(screen.getByText("Project folder")).toBeTruthy();
     const row = view.container.querySelector<HTMLElement>(`[data-setting-id="${id}"]`);
     expect(row?.getAttribute("data-setting-instance")).toBe("/repos/one");
     await waitFor(() => expect(document.activeElement).toBe(row));
@@ -340,7 +343,7 @@ describe("collapsible Projects sidebar group", () => {
     const list = document.getElementById("settings-projects-list");
     expect(list).toBeTruthy();
     expect(list?.hidden).toBe(false);
-    expect(within(list!).getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes"]);
+    expect(within(list!).getAllByRole("button").map((button) => button.textContent)).toEqual(["One", "Two", "Notes", "Git defaults", "Templates"]);
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, ChevronRight, KeyRound, Network, Plus, RefreshCw, ShieldAlert, Trash2, Wifi } from "@/icons";
+import { Check, ChevronRight, Plus, RefreshCw, ShieldAlert, Trash2, Wifi } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { McpGatewayApprovalModal } from "@/components/mcp/McpGatewayApprovalModal";
 import {
@@ -30,10 +30,12 @@ import {
   type McpGatewayTestResult,
   type PendingMcpAdditionView,
 } from "@/lib/mcpGateway";
+import { StateWord } from "@/components/ui/page";
+import { SETTINGS_CARD_CONTAINER_CLASS, SettingsFold } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
 const inputClass =
-  "h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground placeholder:text-faint outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
+  "tx-field h-8 rounded-[10px] bg-transparent px-3 text-xs outline-none placeholder:text-faint disabled:opacity-50";
 const selectClass =
   "h-7 rounded-md border border-hairline bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
 
@@ -172,7 +174,7 @@ export function McpGatewaySettings() {
         serverName: serverNameDraft.trim(),
         defaultProfile: defaultProfileDraft.trim() || null,
       },
-      "Saved MCP Gateway settings.",
+      "Saved MCP gateway settings.",
     );
   };
 
@@ -278,28 +280,12 @@ export function McpGatewaySettings() {
     : Boolean(view?.hasDefaultToken);
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       <SharedLoopbackGatewayCard />
-      <section aria-label="Executor MCP Gateway" className="flex flex-col gap-3 rounded-lg border border-hairline p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-medium text-foreground">Executor MCP Gateway</h3>
-            <span
-              className={cn(
-                "inline-flex items-center rounded-full px-2 py-0.5 text-2xs font-medium",
-                config?.enabled
-                  ? "bg-add/15 text-add"
-                  : "bg-veil-strong text-muted-foreground",
-              )}
-            >
-              {config?.enabled ? "Enabled" : "Off"}
-            </span>
-          </div>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            Opt-in external MCP gateway (such as <span className="font-mono">executor.sh</span>) injected additively alongside TerminalX’s built-in tools.
-          </p>
-        </div>
+      <SettingsFold title="MCP gateway" note={config?.enabled ? "On" : "Off · one server that brings the tools of many"} data-testid="mcp-gateway">
+      <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <StateWord tone={config?.enabled ? "done" : "neutral"}>{config?.enabled ? "On" : "Off"}</StateWord>
         {expanded && (
           <div className="flex items-center gap-2">
             {dirty && (
@@ -365,14 +351,14 @@ export function McpGatewaySettings() {
       )}
 
       {config === null ? (
-        <p className="text-xs text-muted-foreground">Loading MCP Gateway settings…</p>
+        <p className="text-xs text-muted-foreground">Reading the gateway’s settings…</p>
       ) : (
-        <div className="flex flex-col divide-y divide-hairline">
+        <div className={SETTINGS_CARD_CONTAINER_CLASS}>
           <RegisteredSetting
             setting="mcp.gatewayEnabled"
             control={
               <Switch
-                aria-label="Enable Executor MCP Gateway"
+                aria-label="Use an MCP gateway"
                 checked={config.enabled}
                 disabled={busy}
                 onCheckedChange={handleToggleEnabled}
@@ -394,14 +380,14 @@ export function McpGatewaySettings() {
                 aria-hidden
                 className="size-3.5 shrink-0 transition-transform group-open/gateway:rotate-90"
               />
-              <span>{expanded ? "Hide configuration" : "Configure…"}</span>
+              <span>{expanded ? "Fewer settings" : "Its settings"}</span>
             </summary>
             <div className="flex flex-col divide-y divide-hairline">
               <RegisteredSetting
                 setting="mcp.gatewayMode"
                 control={
                   <Segmented
-                    aria-label="Gateway mode"
+                    aria-label="Where it runs"
                     value={config.mode}
                     options={MCP_GATEWAY_MODE_OPTIONS.map((opt) => ({
                       value: opt.value,
@@ -417,7 +403,7 @@ export function McpGatewaySettings() {
               <div className="flex flex-col items-end gap-1">
                 <input
                   type="url"
-                  aria-label="Gateway endpoint URL"
+                  aria-label="Address"
                   placeholder={config.mode === "local" ? DEFAULT_MCP_GATEWAY_ENDPOINT_URL : "https://executor.example.com/mcp"}
                   value={endpointDraft}
                   disabled={busy}
@@ -425,9 +411,9 @@ export function McpGatewaySettings() {
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !endpointError) handleSaveEndpointAndAlias();
                   }}
-                  className={cn(inputClass, "w-72 font-mono")}
+                  className={cn(inputClass, "w-72 max-w-full font-mono")}
                 />
-                {endpointError && <span className="text-2xs text-destructive">{endpointError}</span>}
+                {endpointError && <span className="text-xs text-destructive">{endpointError}</span>}
               </div>
             }
           />
@@ -437,7 +423,7 @@ export function McpGatewaySettings() {
               <div className="flex flex-col items-end gap-1">
                 <input
                   type="text"
-                  aria-label="Gateway server name"
+                  aria-label="Name agents see"
                   placeholder={DEFAULT_MCP_GATEWAY_SERVER_NAME}
                   value={serverNameDraft}
                   disabled={busy}
@@ -447,7 +433,7 @@ export function McpGatewaySettings() {
                   }}
                   className={cn(inputClass, "w-48 font-mono")}
                 />
-                {serverNameError && <span className="text-2xs text-destructive">{serverNameError}</span>}
+                {serverNameError && <span className="text-xs text-destructive">{serverNameError}</span>}
               </div>
             }
           />
@@ -457,7 +443,7 @@ export function McpGatewaySettings() {
               <div className="flex flex-col items-end gap-1">
                 <input
                   type="text"
-                  aria-label="Default gateway profile"
+                  aria-label="Profile"
                   placeholder="Optional profile name"
                   value={defaultProfileDraft}
                   disabled={busy}
@@ -467,25 +453,24 @@ export function McpGatewaySettings() {
                   }}
                   className={cn(inputClass, "w-48")}
                 />
-                {defaultProfileError && <span className="text-2xs text-destructive">{defaultProfileError}</span>}
+                {defaultProfileError && <span className="text-xs text-destructive">{defaultProfileError}</span>}
               </div>
             }
           />
 
-          <div className="py-3">
+          <div className="px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                  <KeyRound aria-hidden className="size-3.5 text-muted-foreground" />
-                  <span>Authentication token</span>
+                <div className="text-sm font-medium text-foreground">
+                  <span>Token</span>
                 </div>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Stored strictly in {secretStoreShort}, never in <span className="font-mono">settings.json</span>. Leave profile empty for the default token.
+                  Kept in {secretStoreShort}, never in the settings file. A profile can have its own.
                 </p>
               </div>
               <div className="flex items-center gap-2 text-xs">
                 <span className="text-muted-foreground">
-                  Default token: {view?.hasDefaultToken ? "Saved" : "Not set"}
+                  {view?.hasDefaultToken ? "Token saved" : "No token yet"}
                 </span>
                 {view?.hasDefaultToken && (
                   <Button
@@ -494,7 +479,7 @@ export function McpGatewaySettings() {
                     disabled={busy}
                     onClick={() => void handleClearToken(null)}
                   >
-                    Clear default
+                    Remove
                   </Button>
                 )}
               </div>
@@ -532,7 +517,7 @@ export function McpGatewaySettings() {
                 {Object.entries(view.profileTokens).map(([profileName, saved]) => (
                   <li
                     key={profileName}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-hairline px-2 py-1 text-2xs"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-hairline px-2 py-1 text-xs"
                   >
                     <span className="font-mono">{profileName}</span>
                     <span className={saved ? "text-add" : "text-muted-foreground"}>
@@ -556,9 +541,10 @@ export function McpGatewaySettings() {
           </div>
 
           <RegisteredSetting setting="mcp.gatewayProjectProfiles">
+            <div>
             <OverrideEditor
-              title="Project overrides"
-              description="Opt specific projects in or out of the MCP Gateway, or assign a project-specific profile or endpoint."
+              title="By project"
+              description="A project can use another profile or address, or none."
               keyLabel="Project path"
               keyPlaceholder="/path/to/repo"
               mode={config.mode}
@@ -566,12 +552,14 @@ export function McpGatewaySettings() {
               busy={busy}
               onChange={updateProjectOverrides}
             />
+            </div>
           </RegisteredSetting>
 
           <RegisteredSetting setting="mcp.gatewayAccountProfiles">
+            <div>
             <OverrideEditor
-              title="Account overrides"
-              description="Override gateway enablement, profile, or endpoint for a specific agent account (takes precedence over project and global defaults)."
+              title="By account"
+              description="An agent account can use another profile or address, or none. This wins over the project."
               keyLabel="Account"
               keyPlaceholder="work"
               mode={config.mode}
@@ -579,12 +567,14 @@ export function McpGatewaySettings() {
               busy={busy}
               onChange={updateAccountOverrides}
             />
+            </div>
           </RegisteredSetting>
             </div>
           </details>
         </div>
       )}
-      </section>
+      </div>
+      </SettingsFold>
     </div>
   );
 }
@@ -602,6 +592,7 @@ function SharedLoopbackGatewayCard() {
   const [loopback, setLoopback] = useState<LoopbackMcpGatewayStatus | null>(null);
   const [pendingAdditions, setPendingAdditions] = useState<PendingMcpAdditionView[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [open, setOpen] = useState<boolean | null>(null);
   const [localReviewProposal, setLocalReviewProposal] = useState<PendingMcpAdditionView | null>(null);
 
   const loadLoopback = useCallback(async (isManual = false) => {
@@ -688,112 +679,26 @@ function SharedLoopbackGatewayCard() {
   const activeSessionCount = loopback ? loopback.activeTokens : 0;
 
   return (
-    <section
-      aria-label="Shared Loopback MCP Gateway"
-      className="flex flex-col gap-3 rounded-card border border-hairline bg-card p-4"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
-          <div
-            className={cn(
-              "mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-hairline",
-              loopback?.running ? "bg-add/15 text-add" : "bg-veil-raised text-muted-foreground",
-            )}
-          >
-            <Network aria-hidden className="size-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-semibold text-foreground">
-                Shared Loopback MCP Gateway
-              </h3>
-              <span
-                data-testid="loopback-gateway-state"
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-3xs font-medium",
-                  loadState === "ready" && loopback?.running
-                    ? "bg-add/15 text-add"
-                    : "bg-veil-strong text-muted-foreground",
-                )}
-              >
-                {loadState === "loading"
-                  ? "Checking…"
-                  : loadState === "unavailable"
-                    ? "Unavailable"
-                    : loopback?.running
-                      ? "Running"
-                      : "Standby"}
-              </span>
-              {loadState === "ready" && (
-                <span
-                  data-testid="loopback-gateway-address"
-                  className="inline-flex items-center rounded-full border border-hairline bg-veil-raised px-2 py-0.5 font-mono text-3xs text-secondary-foreground"
-                >
-                  {loopbackHostLabel}
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {loadState === "loading" && "Checking local loopback MCP gateway status…"}
-              {loadState === "unavailable" &&
-                "Loopback MCP gateway status is available in the TerminalX desktop runtime."}
-              {loadState === "ready" && loopback && (
-                <>
-                  {sharedServerCount} shared {sharedServerCount === 1 ? "server" : "servers"} ·{" "}
-                  {activeSessionCount} active {activeSessionCount === 1 ? "session" : "sessions"} ·
-                  0 duplicate processes
-                </>
-              )}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-veil-card px-2.5 py-1 text-3xs font-medium text-secondary-foreground">
-            <KeyRound aria-hidden className="size-3 text-info" />
-            <span>Centralized OAuth PKCE</span>
+    <SettingsFold title="Servers all sessions share" note={pendingAdditions.length ? `${pendingAdditions.length} waiting for your approval` : "One copy of each runs, not one per session"} open={open ?? pendingAdditions.length > 0} onOpenChange={setOpen}>
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          <span data-testid="loopback-gateway-state">
+            <StateWord tone={loopback?.running ? "done" : "neutral"}>
+              {loadState === "loading" ? "Checking…" : loadState === "unavailable" ? "Not available" : loopback?.running ? "Running" : "Waiting for a session"}
+            </StateWord>
           </span>
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            disabled={refreshing}
-            aria-label="Refresh loopback gateway status"
-            onClick={() => void loadLoopback(true)}
-          >
-            {refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw aria-hidden />}
-          </Button>
+          {loadState === "unavailable" && <span>Only the TerminalX app on a computer can say.</span>}
+          {loadState === "ready" && <>
+            <span data-testid="loopback-gateway-address" className="font-mono">{loopbackHostLabel}</span>
+            <span><span data-testid="loopback-shared-upstreams-count">{sharedServerCount}</span> {sharedServerCount === 1 ? "server" : "servers"} for <span data-testid="loopback-active-sessions-count">{activeSessionCount}</span> {activeSessionCount === 1 ? "session" : "sessions"}</span>
+          </>}
         </div>
+        <Button size="icon-xs" variant="ghost" busy={refreshing} aria-label="Refresh shared servers" onClick={() => void loadLoopback(true)}><RefreshCw aria-hidden /></Button>
       </div>
 
       {loadState === "ready" && loopback && (
         <>
-          <div className="grid grid-cols-3 gap-2 rounded-lg border border-hairline bg-surface-subtle p-3">
-            <div>
-              <div
-                data-testid="loopback-shared-upstreams-count"
-                className="font-mono text-sm font-semibold tabular-nums text-foreground"
-              >
-                {sharedServerCount}
-              </div>
-              <div className="text-3xs text-faint">Shared Upstreams</div>
-            </div>
-            <div>
-              <div
-                data-testid="loopback-active-sessions-count"
-                className="font-mono text-sm font-semibold tabular-nums text-foreground"
-              >
-                {activeSessionCount}
-              </div>
-              <div className="text-3xs text-faint">Active Sessions</div>
-            </div>
-            <div>
-              <div className="font-mono text-sm font-semibold tabular-nums text-info">
-                PKCE
-              </div>
-              <div className="text-3xs text-faint">OAuth Broker</div>
-            </div>
-          </div>
-
           {pendingAdditions.length > 0 && (
             <div
               data-testid="loopback-pending-additions"
@@ -802,8 +707,7 @@ function SharedLoopbackGatewayCard() {
               <div className="flex items-center gap-2 text-xs font-medium text-foreground">
                 <ShieldAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
                 <span>
-                  {pendingAdditions.length} pending MCP{" "}
-                  {pendingAdditions.length === 1 ? "addition" : "additions"} awaiting approval
+                  {pendingAdditions.length === 1 ? "An agent wants to add a server" : `Agents want to add ${pendingAdditions.length} servers`}
                 </span>
               </div>
               <ul className="flex flex-col gap-1.5">
@@ -816,16 +720,16 @@ function SharedLoopbackGatewayCard() {
                       <span className="font-mono font-medium text-foreground">
                         {addition.name}
                       </span>
-                      <span className="rounded border border-hairline bg-veil-raised px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
+                      <span className="rounded border border-hairline bg-veil-raised px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                         {formatTransportKind(addition.transportKind)}
                       </span>
-                      <span className="min-w-0 truncate font-mono text-2xs text-faint">
+                      <span className="min-w-0 truncate font-mono text-xs text-faint">
                         {addition.target}
                       </span>
                     </div>
                     <Button
                       size="xs"
-                      variant="accent"
+                      variant="outline"
                       onClick={() => handleReview(addition)}
                     >
                       Review
@@ -837,10 +741,10 @@ function SharedLoopbackGatewayCard() {
           )}
 
           {loopback.upstreams.length > 0 ? (
-            <div className="overflow-hidden rounded-lg border border-hairline">
-              <div className="flex items-center justify-between border-b border-hairline bg-veil-card px-3 py-2 text-3xs font-semibold uppercase tracking-wider text-faint">
-                <span>Pooled Upstream MCP Servers</span>
-                <span>Transport · Attached Sessions</span>
+            <div className="overflow-hidden rounded-xl border border-hairline">
+              <div className="flex items-center justify-between border-b border-hairline px-3 py-2 text-xs text-faint">
+                <span>Server</span>
+                <span>Used by</span>
               </div>
               <ul className="divide-y divide-hairline text-xs">
                 {loopback.upstreams.map((upstream) => (
@@ -862,7 +766,7 @@ function SharedLoopbackGatewayCard() {
                         {upstream.name}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2.5 text-2xs text-muted-foreground">
+                    <div className="flex items-center gap-2.5 text-xs text-muted-foreground">
                       <span className="rounded border border-hairline bg-veil-raised px-2 py-0.5 font-mono">
                         {formatTransportKind(upstream.transportKind)}
                       </span>
@@ -875,8 +779,8 @@ function SharedLoopbackGatewayCard() {
               </ul>
             </div>
           ) : (
-            <p className="rounded-lg border border-dashed border-hairline px-3.5 py-2.5 text-xs text-muted-foreground">
-              No shared upstream MCP servers are active yet. Servers pool automatically here as agent sessions connect.
+            <p className="text-xs text-muted-foreground">
+              None are running. They start with the first session that needs them.
             </p>
           )}
         </>
@@ -894,7 +798,8 @@ function SharedLoopbackGatewayCard() {
           }}
         />
       )}
-    </section>
+    </div>
+    </SettingsFold>
   );
 }
 
@@ -945,7 +850,7 @@ function OverrideEditor({
     if (newProfile.trim()) entry.profile = newProfile.trim();
     if (newEndpoint.trim()) entry.endpointUrl = newEndpoint.trim();
     if (Object.keys(entry).length === 0) {
-      setLocalError("Set an enablement override, profile, or endpoint URL.");
+      setLocalError("Choose whether it is on, or give a profile or an address.");
       return;
     }
     setLocalError(null);
@@ -975,16 +880,16 @@ function OverrideEditor({
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="truncate font-mono font-medium">{key}</span>
-                <span className="rounded bg-veil-strong px-1.5 py-0.5 text-2xs text-muted-foreground">
+                <span className="rounded bg-veil-strong px-1.5 py-0.5 text-xs text-muted-foreground">
                   {toChoice(override.enabled)}
                 </span>
                 {override.profile && (
-                  <span className="text-2xs text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     profile: <span className="font-mono text-foreground">{override.profile}</span>
                   </span>
                 )}
                 {override.endpointUrl && (
-                  <span className="truncate font-mono text-2xs text-muted-foreground">
+                  <span className="truncate font-mono text-xs text-muted-foreground">
                     {override.endpointUrl}
                   </span>
                 )}
@@ -993,7 +898,7 @@ function OverrideEditor({
                 size="icon-xs"
                 variant="ghost"
                 disabled={busy}
-                aria-label={`Remove ${title.toLowerCase()} for ${key}`}
+                aria-label={`Remove ${key}`}
                 onClick={() => handleRemove(key)}
               >
                 <Trash2 aria-hidden />
@@ -1046,7 +951,7 @@ function OverrideEditor({
           Add
         </Button>
       </div>
-      {localError && <p className="mt-1 text-2xs text-destructive">{localError}</p>}
+      {localError && <p className="mt-1 text-xs text-destructive">{localError}</p>}
     </div>
   );
 }

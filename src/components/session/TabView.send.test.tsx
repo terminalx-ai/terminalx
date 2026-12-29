@@ -1,3 +1,4 @@
+import { mouseClick } from "@/test/press";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { appendFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -239,14 +240,11 @@ describe("sending a message (#727)", () => {
     });
 
     render(<Tab />);
-    const openPlusMenu = async () => {
-      if (!screen.queryByTestId("composer-plus-popover")) {
-        fireEvent.click(screen.getByTestId("composer-options-menu"));
-      }
-      await screen.findByTestId("composer-plus-popover");
+    const pickMode = async (mode: string) => {
+      mouseClick(screen.getByTestId("turn-track-chip"));
+      fireEvent.click(await screen.findByTestId(`turn-track-chip-${mode}`));
     };
-    await openPlusMenu();
-    fireEvent.click(screen.getByTestId("turn-track-queue"));
+    await pickMode("queue");
     fireEvent.change(field(), { target: { value: "First queued follow-up" } });
     fireEvent.keyDown(field(), { key: "Enter" });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("change_held_queue", expect.objectContaining({
@@ -265,8 +263,7 @@ describe("sending a message (#727)", () => {
     expect(tray.textContent).toContain("Second queued follow-up");
 
     // Switching to Interrupt dispatches sendNow: true.
-    await openPlusMenu();
-    fireEvent.click(screen.getByTestId("turn-track-interrupt"));
+    await pickMode("interrupt");
     fireEvent.change(field(), { target: { value: "Urgent stop and fix" } });
     fireEvent.keyDown(field(), { key: "Enter" });
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("change_held_queue", expect.objectContaining({

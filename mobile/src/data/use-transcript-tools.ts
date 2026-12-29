@@ -2,7 +2,7 @@ import { MEDIA_BLOCK_BYTES, mediaCacheExists, startMediaStream, type MediaStream
 /**
  * Data hooks and pure helpers for PRO-631 Transcript Tools & Checkpoints:
  * - In-chat search hit matcher & prev/next navigator (`buildTranscriptSearchHits`, `useChatFind`)
- * - Prompt Map builder (`buildPromptMap`, `usePromptMap`)
+ * - Prompt map builder (`buildPromptMap`, `usePromptMap`)
  * - Ephemeral `SideQuestion` controller (`useSideQuestion`, `buildSideQuestionContext`)
  * - Turn checkpoints + undo/keep/restore/previewReset/resetChat/fork controller (`useTurnCheckpoints`)
  * - Lazy `session.mediaPreview` loader with path-confinement & wire-limit guard (`useMediaPreviewLoader`)
@@ -308,7 +308,7 @@ export function useChatFind(events: readonly AgentEvent[]): ChatFindController {
 }
 
 // ---------------------------------------------------------------------------
-// Prompt Map Builder (`buildPromptMap`, `usePromptMap`)
+// Prompt map Builder (`buildPromptMap`, `usePromptMap`)
 // ---------------------------------------------------------------------------
 
 export type PromptTurnStatus = "idle" | "running" | "pending" | "error";
@@ -342,7 +342,7 @@ function truncatePreview(text: string, limit = 120): string {
 }
 
 /**
- * Build a Prompt Map list from `AgentEvent[]`, one entry per top-level user prompt,
+ * Build a Prompt map list from `AgentEvent[]`, one entry per top-level user prompt,
  * with derived turn status (`idle | running | pending | error`) and matched checkpoint metadata.
  */
 export function buildPromptMap(
@@ -1627,7 +1627,7 @@ export function useCloudMediaPreviewLoader(
       if (!isSessionMediaPath(path) || isChatMediaToken(path) || /^[A-Za-z]:[\\/]/.test(path)) {
         const forbidden: MediaPreviewEntry = {
           status: "forbidden",
-          message: "Preview a file inside this cloud workspace.",
+          message: "Only files inside this cloud VM can be previewed.",
         };
         setEntry(rawPath, forbidden);
         return forbidden;
@@ -1635,7 +1635,7 @@ export function useCloudMediaPreviewLoader(
       if (!client || !supported) {
         const unavailable: MediaPreviewEntry = {
           status: "error",
-          message: "Connect to this workspace to preview files.",
+          message: "Connect to this cloud VM to preview files.",
         };
         setEntry(path, unavailable);
         return unavailable;
@@ -1740,10 +1740,10 @@ export function useCloudMediaPreviewLoader(
             : (cause && typeof cause === "object" && "code" in cause && typeof (cause as { code?: unknown }).code === "string"
               ? (cause as { code: string }).code
               : undefined);
-          const message = cause instanceof Error ? cause.message : "Could not load workspace file.";
+          const message = cause instanceof Error ? cause.message : "Could not load this file.";
           let nextEntry: MediaPreviewEntry;
           if (code === "path_forbidden" || code === "forbidden") {
-            nextEntry = { status: "forbidden", message: "Preview a file inside this cloud workspace." };
+            nextEntry = { status: "forbidden", message: "Only files inside this cloud VM can be previewed." };
           } else if (isOversizedMediaCode(code, message)) {
             nextEntry = { status: "oversized", message };
           } else {

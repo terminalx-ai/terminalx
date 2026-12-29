@@ -675,7 +675,7 @@ export function setSelectedPortfolioWorkstreamId(workstreamId: string | null) {
   }
 }
 
-/** The Bots page (PRO-467), shown only while Settings → Experimental → Bots is on. */
+/** The Bots page (PRO-467), shown only while Settings → Bots is on. */
 export function openBots() {
   set({ selectedSessionId: null, view: "bots", selectedAutomationId: null });
 }

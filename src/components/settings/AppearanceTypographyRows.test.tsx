@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { openFolds } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AppearanceTab } from "./SettingsSections";
 import { resetAppZoom, getAppZoom } from "@/lib/appZoom";
@@ -28,6 +29,7 @@ describe("PRO-165 Appearance zoom, code font, ligatures, terminal font and size"
 
   it("changes app zoom between 50% and 300% and resets to 100%", () => {
     render(<AppearanceTab />);
+    openFolds();
     const zoomSelect = screen.getByLabelText("App zoom") as HTMLSelectElement;
     expect(zoomSelect.value).toBe("100");
     expect(zoomSelect.options[0].value).toBe("50");
@@ -47,6 +49,7 @@ describe("PRO-165 Appearance zoom, code font, ligatures, terminal font and size"
   it("switches code font presets, toggles ligatures and reports missing custom fonts with fallback", () => {
     setFontAvailabilityProbeForTests((name) => name === "JetBrains Mono");
     render(<AppearanceTab />);
+    openFolds();
 
     const select = screen.getByLabelText("Code font") as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "ia-writer-mono" } });
@@ -73,6 +76,7 @@ describe("PRO-165 Appearance zoom, code font, ligatures, terminal font and size"
   it("updates terminal font, missing-font notice and terminal font size preview", () => {
     setFontAvailabilityProbeForTests((name) => name === "FiraCode Nerd Font");
     render(<AppearanceTab />);
+    openFolds();
 
     const termInput = screen.getByLabelText("Terminal font");
     fireEvent.change(termInput, { target: { value: "Nonexistent Mono" } });

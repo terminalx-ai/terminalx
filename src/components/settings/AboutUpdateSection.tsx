@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ChevronRight, ExternalLink, RefreshCw } from "@/icons";
+import { ExternalLink, RefreshCw } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { RegisteredSetting } from "./settingsRegistry";
 import { RestartWhenIdleRow } from "./GeneralBehaviorSettings";
 import { ReleaseRolloutCard } from "./ReleaseRolloutCard";
-import { SettingsCardGroup } from "./SettingsCard";
+import { SettingsCardGroup, SettingsFold } from "./SettingsCard";
 import { usePrefs } from "@/lib/prefs";
 import {
   checkForUpdate,
@@ -30,7 +30,6 @@ import { openManualDownload } from "@/lib/updateErrors";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { repoFile } from "@/lib/repo";
 import { openSendFeedback } from "@/lib/localDiagnostics";
-import { openQuickSetup } from "@/lib/quickSetup";
 
 function useUiHangWatchdog() {
   const watchdogRef = useRef<UiHangWatchdog | null>(null);
@@ -75,7 +74,6 @@ export function AboutUpdatesSection({
   remoteUpdatePlan,
   foldRollout = false,
   afterUpdates,
-  advancedExtra,
 }: {
   version: string;
   orgPolicy?: OrgUpdatePolicy | null;
@@ -83,7 +81,6 @@ export function AboutUpdatesSection({
   remoteUpdatePlan?: RemoteUpdatePlanRequest | null;
   foldRollout?: boolean;
   afterUpdates?: ReactNode;
-  advancedExtra?: ReactNode;
 }) {
   const prefs = usePrefs();
   const {
@@ -227,26 +224,11 @@ export function AboutUpdatesSection({
   return (
     <>
       <SettingsCardGroup title="Updates">
-        <RegisteredSetting
-          setting="about.updates"
-          control={
-            <Segmented
-              aria-label="Update channel"
-              value={prefs.updateChannel}
-              onChange={(v) => handleChannelChange(v, { allowDowngradeWithReset: false })}
-              options={[
-                { value: "stable", label: "Stable", disabled: isChannelRestricted("stable") },
-                { value: "beta", label: "Beta", disabled: isChannelRestricted("beta") },
-              ]}
-            />
-          }
-        />
-        <RestartWhenIdleRow setting="about.restartWhenIdle" />
         <RegisteredSetting setting="about.checkUpdates">
           <div className="flex flex-col gap-2.5 px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium text-foreground">Check for updates</div>
+                <RegisteredSetting setting="about.version"><div className="w-fit text-sm font-medium text-foreground">TerminalX <span className="font-normal tabular-nums text-muted-foreground">{version || "…"}</span></div></RegisteredSetting>
                 <div className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
                   {state.kind === "none" && !showFailedInstall
                     ? "You have the latest version."
@@ -260,19 +242,19 @@ export function AboutUpdatesSection({
                           ? <span className="text-foreground">Version {state.update.version} would stop work in progress: choose when to update in the card below.</span>
                           : installing
                             ? <span className="tabular-nums">Installing… {state.pct}%</span>
-                            : "Manually check for new TerminalX releases."}
+                            : "TerminalX looks for new versions by itself."}
                 </div>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 {state.kind === "available" && !showFailedInstall && (
-                  <Button size="sm" className="rounded-full" onClick={() => void installUpdate()}>
+                  <Button size="sm" onClick={() => void installUpdate()}>
                     Install and relaunch
                   </Button>
                 )}
                 <Button
                   size="sm"
                   variant="outline"
-                  className="rounded-full"
+                 
                   aria-busy={checking || undefined}
                   disabled={installing}
                   onClick={() => void checkForUpdate()}
@@ -286,21 +268,21 @@ export function AboutUpdatesSection({
             {showFailedInstall && (
               <div
                 data-testid="about-failed-install"
-                className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-pill-error-border bg-pill-error-bg px-3.5 py-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3 text-xs"
               >
                 <div className="min-w-0">
                   <div className="font-medium text-foreground">
                     {availableVersion ? `Version ${availableVersion} is available.` : "Update available."}
                   </div>
-                  <div className="mt-0.5 text-pill-error-fg">
+                  <div className="mt-0.5 text-destructive">
                     Last install didn&apos;t finish · still on {version || "current version"}
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button size="sm" variant="outline" className="rounded-full border-border-control bg-background/80 hover:bg-surface-hover" onClick={() => void openManualDownload()}>
+                  <Button size="sm" variant="outline" onClick={() => void openManualDownload()}>
                     Download from terminalx.ai <ExternalLink className="size-3" />
                   </Button>
-                  <Button size="sm" className="rounded-full" onClick={() => void retryUpdateInstall()}>
+                  <Button size="sm" onClick={() => void retryUpdateInstall()}>
                     Install and relaunch
                   </Button>
                 </div>
@@ -310,17 +292,17 @@ export function AboutUpdatesSection({
             {showFailedDownload && lastFailure && (
               <div
                 data-testid="about-failed-download"
-                className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-pill-error-border bg-pill-error-bg px-3.5 py-3 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3 text-xs"
               >
                 <div className="min-w-0">
-                  <div className="font-medium text-pill-error-fg">Update download failed</div>
+                  <div className="font-medium text-destructive">Update download failed</div>
                   <div className="mt-0.5 text-muted-foreground">{lastFailure.summary}.</div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button size="sm" variant="outline" className="rounded-full border-border-control bg-background/80 hover:bg-surface-hover" onClick={() => void openManualDownload()}>
+                  <Button size="sm" variant="outline" onClick={() => void openManualDownload()}>
                     Download from terminalx.ai <ExternalLink className="size-3" />
                   </Button>
-                  <Button size="sm" className="rounded-full" onClick={() => void retryUpdateInstall()}>
+                  <Button size="sm" onClick={() => void retryUpdateInstall()}>
                     Try again
                   </Button>
                 </div>
@@ -328,29 +310,30 @@ export function AboutUpdatesSection({
             )}
           </div>
         </RegisteredSetting>
+        <RegisteredSetting
+          setting="about.updates"
+          control={
+            <Segmented
+              aria-label="Version you get"
+              value={prefs.updateChannel}
+              onChange={(v) => handleChannelChange(v, { allowDowngradeWithReset: false })}
+              options={[
+                { value: "stable", label: "Stable", disabled: isChannelRestricted("stable") },
+                { value: "beta", label: "Beta", disabled: isChannelRestricted("beta") },
+              ]}
+            />
+          }
+        />
+        
+        <RestartWhenIdleRow />
       </SettingsCardGroup>
 
       {afterUpdates}
 
       {foldRollout ? (
-        <details
-          data-testid="about-advanced-settings"
-          open={advancedOpen}
-          onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
-          className="group"
-        >
-          <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
-            <span>Advanced Settings</span>
-            <ChevronRight aria-hidden className="size-3.5 transition-transform group-open:rotate-90" />
-          </summary>
-          <div className="mt-4 flex flex-col gap-6">
-            <div>
-              <h3 className="mb-2 text-xs font-medium text-foreground">Release Rollout &amp; Safety</h3>
-              {rolloutCard}
-            </div>
-            {advancedExtra}
-          </div>
-        </details>
+        <SettingsFold title="How new versions reach you" note="Release in stages, going back a version, updates from another device" data-testid="about-rollout-settings" open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          {rolloutCard}
+        </SettingsFold>
       ) : (
         <div className="mt-4">{rolloutCard}</div>
       )}
@@ -358,48 +341,19 @@ export function AboutUpdatesSection({
   );
 }
 
-export function AboutHelpSection({ onOpenDiagnostics }: { onOpenDiagnostics?: () => void }) {
+export function AboutHelpSection() {
   return (
     <RegisteredSetting setting="about.help">
-      <div className="flex flex-col gap-3 px-4 py-3.5" data-testid="about-help-group">
-        <div className="min-w-0">
-          <div className="text-sm font-medium text-foreground">Help &amp; diagnostics</div>
-          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Read docs, send feedback, or inspect local app diagnostics.</p>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3.5" data-testid="about-help-group">
+        <div className="min-w-0 flex-1 basis-40">
+          <div className="text-sm font-medium text-foreground">Read or tell us</div>
+          <p className="mt-0.5 text-xs text-muted-foreground">The guide opens in your browser.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            className="rounded-full"
-            onClick={() => void openExternalWebUrl(repoFile("README.md"))}
-          >
-            Documentation <ExternalLink className="size-3" />
+          <Button size="sm" variant="outline" onClick={() => void openExternalWebUrl(repoFile("README.md"))}>
+            Documentation <ExternalLink aria-hidden />
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="rounded-full"
-            onClick={openSendFeedback}
-          >
-            Send feedback
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="rounded-full"
-            data-testid="about-open-quick-setup"
-            onClick={openQuickSetup}
-          >
-            Quick setup
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            className="rounded-full"
-            onClick={() => onOpenDiagnostics?.()}
-          >
-            Diagnostics
-          </Button>
+          <Button size="sm" variant="outline" onClick={openSendFeedback}>Send feedback</Button>
         </div>
       </div>
     </RegisteredSetting>

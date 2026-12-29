@@ -55,7 +55,7 @@ try {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
-    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    const settings = page.getByRole("main", { name: "Settings", exact: true });
     const nav = settings.getByRole("navigation", { name: "Settings sections" });
     await nav.waitFor();
 
@@ -92,9 +92,9 @@ try {
       "no browser page errors": errors.length === 0,
     }, { handoffDefault, legacyPtyDefault, ownAppDefault, ownAppAfterOff, ownAppAfterOn, errors });
 
-    // Open Application -> Machines & SSH subtab (Phase 1 SSH Fleet UI)
-    await nav.getByRole("button", { name: "Application", exact: true }).click();
-    await settings.getByRole("tab", { name: "Machines & SSH", exact: true }).click();
+    // Open Updates and devices -> Machines and SSH (Phase 1 SSH Fleet UI)
+    await nav.getByRole("button", { name: "Updates and devices", exact: true }).click();
+    await settings.getByRole("tab", { name: "Machines and SSH", exact: true }).click();
     await page.waitForTimeout(300);
     const machinesText = await settings.textContent();
     if (shots) await page.screenshot({ path: join(shots, "phase1-settings-machines.png") });
@@ -105,13 +105,11 @@ try {
       "no browser page errors": errors.length === 0,
     }, { errors });
 
-    // Open Application -> Updates & About subtab (Phase 4 ReleaseRolloutCard inside Advanced Settings)
-    await settings.getByRole("tab", { name: "Updates & About", exact: true }).click();
-    const advancedDetails = settings.locator('details[data-testid="about-advanced-settings"]');
-    await advancedDetails.waitFor();
-    if (!(await advancedDetails.evaluate((el) => el.open))) {
-      await advancedDetails.locator("> summary").click();
-    }
+    // Open Updates and about (Phase 4 ReleaseRolloutCard, in its own fold)
+    await settings.getByRole("tab", { name: "Updates and about", exact: true }).click();
+    const rolloutFold = settings.getByTestId("about-rollout-settings");
+    await rolloutFold.waitFor();
+    if ((await rolloutFold.getAttribute("data-settings-fold")) === "closed") await rolloutFold.getByRole("button").first().click();
     const rolloutCard = settings.getByTestId("release-rollout-card");
     await rolloutCard.waitFor();
     const currentVersionText = await settings.getByTestId("release-current-version").textContent();
@@ -122,7 +120,7 @@ try {
     failed += report("Phase 4 — Settings → About & Release Rollout Card", {
       "ReleaseRolloutCard mounts cleanly without trim crash (PRO-618)": (await rolloutCard.isVisible()),
       "Displays normalized app version & channel chip": /v0\.2\.47\s*·\s*Stable/.test(currentVersionText ?? ""),
-      "Displays healthy UI hang watchdog telemetry": /Healthy/i.test(watchdogText ?? ""),
+      "Displays healthy UI hang watchdog telemetry": /The window answers: yes/i.test(watchdogText ?? ""),
       "About section renders release channel & updates controls": /Stable|Beta|Canary|Release|Updates/i.test(aboutText ?? ""),
       "no browser page errors": errors.length === 0,
     }, { currentVersionText, watchdogText, errors });
@@ -202,10 +200,10 @@ try {
     const bodyText = await page.locator("body").textContent();
     if (shots) await page.screenshot({ path: join(shots, "phase3-composer-swarm-slash.png") });
 
-    failed += report("Phases 1–4 — Live Session (Tab Strip, Loadouts, Voice Mode, /swarm)", {
+    failed += report("Phases 1–4 — Live Session (Tab Strip, Loadouts, Voice mode, /swarm)", {
       "Workspace tab strip renders agent tabs cleanly (PRO-606)": /claude tab/i.test(tablistText ?? ""),
       "Model picker exposes Phase 2 Quick Slots (1–5) (PRO-611)": (menuText ?? "").includes("Quick Slots"),
-      "Voice Mode toggle is mounted & interactive (PRO-617)": voiceBarVisible,
+      "Voice mode toggle is mounted & interactive (PRO-617)": voiceBarVisible,
       "Slash menu exposes /swarm command (PRO-616)": /swarm/i.test(bodyText ?? ""),
       "no browser page errors": errors.length === 0,
     }, { tablistText, menuText, voiceBarVisible, errors });

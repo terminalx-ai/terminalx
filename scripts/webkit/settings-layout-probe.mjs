@@ -27,7 +27,7 @@ try {
           top: group.getBoundingClientRect().top, bottom: group.getBoundingClientRect().bottom,
         })),
       }));
-      await nav.getByRole('button', { name: 'Agents', exact: true }).click();
+      await nav.getByRole('button', { name: 'Agents and models', exact: true }).click();
       await settings.getByRole('heading', { name: 'Agents', exact: true, level: 2 }).waitFor();
       await page.evaluate(() => document.fonts.ready);
       const agents = await settings.locator('section[aria-labelledby="settings-section-title"]').evaluate(column => {

@@ -17,7 +17,6 @@ import {
   CornerDownRight,
   Lock,
   MessageSquareDiff,
-  ShieldCheck,
   X,
   XCircle,
 } from "lucide-react-native";
@@ -52,10 +51,10 @@ export interface RunPlanApprovalViewProps {
 }
 
 /**
- * Orchestrator Run Plan Approval Gate (Superdesign 39.03a):
- * - Plan Approval Gate banner + Est. Cost / Budget Cap / Workers KPI strip
+ * Orchestrator run Plan approval gate (Superdesign 39.03a):
+ * - Plan approval gate banner + Est. cost / Budget cap / Workers KPI strip
  * - Proposed Piece DAG with disjoint file ownership slices, model tiers, and done checks
- * - Sticky Driver actions: Approve Plan & Start Run, Request Changes (with feedback), Cancel Run
+ * - Sticky Driver actions: Approve plan & start run, Request changes (with feedback), Cancel run
  */
 export function RunPlanApprovalView({
   run,
@@ -111,7 +110,6 @@ export function RunPlanApprovalView({
   };
 
   const budgetCap = run.budget?.dollars ?? run.limits?.dollars;
-  const maxWorkers = run.limits?.workers ? `Max ${run.limits.workers}` : "Auto";
 
   return (
     <View style={styles.container} testID="run-plan-approval-view">
@@ -120,7 +118,7 @@ export function RunPlanApprovalView({
         contentContainerStyle={styles.content}
         refreshControl={refreshControl}
       >
-        {/* Plan Approval Gate Banner */}
+        {/* Plan approval gate Banner */}
         <View
           testID="run-plan-gate-banner"
           style={[
@@ -129,50 +127,29 @@ export function RunPlanApprovalView({
           ]}
         >
           <View style={styles.gateHeader}>
-            <ShieldCheck size={20} color={warningTone.fg} strokeWidth={2.2} />
-            <View style={styles.gateHeaderText}>
-              <Text style={[styles.gateTitle, { color: warningTone.fg }]}>Plan Approval Gate</Text>
-              <Text style={[styles.gateSubtitle, { color: palette.ink }]}>
-                Review the {pieceGraph.length} proposed piece{pieceGraph.length === 1 ? "" : "s"},
-                file ownership boundaries, and model tiers before workers spin up.
-              </Text>
-            </View>
+            <View style={[styles.gateDot, { backgroundColor: warningTone.fg }]} />
+            <Text style={[styles.gateLabel, { color: warningTone.fg }]}>Needs your approval</Text>
           </View>
-
+          <Text accessibilityRole="header" style={[styles.gateTitle, { color: palette.ink }]}>Start this plan?</Text>
           {run.goal ? (
             <Text style={[styles.goalQuote, { color: palette.ink }]}>{run.goal}</Text>
           ) : null}
-
-          {/* Budget & Limits Strip */}
-          <View style={styles.kpiRow}>
-            <View style={[styles.kpiCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-              <Text style={[styles.kpiLabel, { color: palette.muted }]}>Est. Cost</Text>
-              <Text style={[styles.kpiValue, { color: palette.ink }]} numberOfLines={1}>
-                {formatEstimate(run.estimate)}
-              </Text>
-            </View>
-            <View style={[styles.kpiCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-              <Text style={[styles.kpiLabel, { color: palette.muted }]}>Budget Cap</Text>
-              <Text style={[styles.kpiValue, { color: palette.ink }]} numberOfLines={1}>
-                {formatCap(budgetCap)}
-              </Text>
-            </View>
-            <View style={[styles.kpiCard, { backgroundColor: palette.card, borderColor: palette.border }]}>
-              <Text style={[styles.kpiLabel, { color: palette.muted }]}>Workers</Text>
-              <Text style={[styles.kpiValue, { color: palette.ink }]} numberOfLines={1}>
-                {maxWorkers}
-              </Text>
-            </View>
-          </View>
+          <Text style={[styles.gateSubtitle, { color: palette.muted }]}>
+            {[
+              `${pieceGraph.length} ${pieceGraph.length === 1 ? "piece" : "pieces"}`,
+              `about ${formatEstimate(run.estimate)}`,
+              `stops at ${formatCap(budgetCap)}`,
+              run.limits?.workers ? `up to ${run.limits.workers} at a time` : null,
+            ].filter(Boolean).join(" · ")}
+          </Text>
         </View>
 
         {/* Proposed Piece DAG */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
-            <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-              PROPOSED PIECE DAG · {pieceGraph.length} PIECES
+            <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+              The plan · {pieceGraph.length} {pieceGraph.length === 1 ? "piece" : "pieces"}
             </Text>
-            <Text style={[styles.sectionMeta, { color: palette.muted }]}>Disjoint slices</Text>
           </View>
 
           {pieceGraph.map((node) => {
@@ -197,7 +174,7 @@ export function RunPlanApprovalView({
                 <View style={styles.pieceTop}>
                   <View style={styles.pieceTitleCol}>
                     <View style={styles.pieceTitleRow}>
-                      <View style={[styles.pieceIdBadge, { backgroundColor: palette.raised }]}>
+                      <View style={[styles.pieceIdBadge]}>
                         <Text style={[styles.pieceIdText, { color: palette.accent }]}>
                           {piece.id}
                         </Text>
@@ -228,10 +205,6 @@ export function RunPlanApprovalView({
                   <View
                     style={[
                       styles.tierPill,
-                      {
-                        backgroundColor: isTopTier ? infoTone.bg : palette.raised,
-                        borderColor: isTopTier ? infoTone.border : palette.border,
-                      },
                     ]}
                   >
                     <Text
@@ -253,7 +226,6 @@ export function RunPlanApprovalView({
                         key={path}
                         style={[
                           styles.ownChip,
-                          { backgroundColor: palette.raised, borderColor: palette.border },
                         ]}
                       >
                         <Text style={[styles.ownText, { color: palette.ink }]} numberOfLines={1}>
@@ -310,13 +282,13 @@ export function RunPlanApprovalView({
           <>
             <Button
               testID="run-approve-plan-btn"
-              label={mutating ? "Starting Run…" : "Approve Plan & Start Run"}
+              label={mutating ? "Starting run…" : "Approve and start"}
               icon={(color) => <Check size={18} color={color} strokeWidth={2.4} />}
               disabled={mutating}
               onPress={() => { void handleApprove(); }}
             />
             <View style={styles.secondaryRow}>
-              <Pressable
+              <Pressable hitSlop={1}
                 testID="run-request-changes-btn"
                 accessibilityRole="button"
                 accessibilityLabel="Request changes to plan"
@@ -330,17 +302,17 @@ export function RunPlanApprovalView({
                   {
                     backgroundColor: palette.raised,
                     borderColor: palette.border,
-                    opacity: mutating ? 0.45 : pressed ? 0.75 : 1,
+                    opacity: mutating ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
                 <MessageSquareDiff size={15} color={palette.ink} strokeWidth={2} />
                 <Text style={[styles.secondaryBtnText, { color: palette.ink }]}>
-                  Request Changes
+                  Request changes
                 </Text>
               </Pressable>
 
-              <Pressable
+              <Pressable hitSlop={1}
                 testID="run-cancel-plan-btn"
                 accessibilityRole="button"
                 accessibilityLabel="Cancel run"
@@ -354,19 +326,19 @@ export function RunPlanApprovalView({
                   {
                     backgroundColor: dangerTone.bg,
                     borderColor: dangerTone.border,
-                    opacity: mutating ? 0.45 : pressed ? 0.75 : 1,
+                    opacity: mutating ? 0.45 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
                 <XCircle size={15} color={dangerTone.fg} strokeWidth={2} />
-                <Text style={[styles.secondaryBtnText, { color: dangerTone.fg }]}>Cancel Run</Text>
+                <Text style={[styles.secondaryBtnText, { color: dangerTone.fg }]}>Cancel run</Text>
               </Pressable>
             </View>
           </>
         )}
       </View>
 
-      {/* Request Changes Feedback Sheet */}
+      {/* Request changes Feedback Sheet */}
       <Modal
         visible={changesOpen}
         transparent statusBarTranslucent
@@ -388,8 +360,8 @@ export function RunPlanApprovalView({
           >
             <View style={[styles.grabber, { backgroundColor: palette.border }]} />
             <View style={styles.sheetHeader}>
-              <Text style={[styles.sheetTitle, { color: palette.ink }]}>Request Plan Changes</Text>
-              <Pressable
+              <Text style={[styles.sheetTitle, { color: palette.ink }]}>Request plan changes</Text>
+              <Pressable hitSlop={7}
                 accessibilityRole="button"
                 accessibilityLabel="Close"
                 onPress={() => setChangesOpen(false)}
@@ -399,7 +371,7 @@ export function RunPlanApprovalView({
               </Pressable>
             </View>
             <Text style={[styles.sheetSubtitle, { color: palette.muted }]}>
-              Tell the lead what to adjust in the pieces, file slices, or model tiers.
+              Tell the main agent what to adjust in the pieces, file slices, or model tiers.
             </Text>
             <TextInput
               testID="run-request-changes-input"
@@ -416,7 +388,7 @@ export function RunPlanApprovalView({
             />
             <Button
               testID="run-request-changes-submit"
-              label={mutating ? "Sending…" : "Send Feedback & Revise"}
+              label={mutating ? "Sending…" : "Send feedback & revise"}
               disabled={mutating}
               onPress={() => { void handleSubmitChanges(); }}
             />
@@ -424,7 +396,7 @@ export function RunPlanApprovalView({
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* Cancel Run Confirmation Dialog */}
+      {/* Cancel run Confirmation Dialog */}
       <Modal
         visible={cancelOpen}
         transparent statusBarTranslucent
@@ -446,20 +418,20 @@ export function RunPlanApprovalView({
               <View style={styles.dialogTextWrap}>
                 <Text style={[styles.dialogTitle, { color: palette.ink }]}>Cancel this run?</Text>
                 <Text style={[styles.dialogBody, { color: palette.muted }]}>
-                  No workers will be started for this plan. The lead session remains open.
+                  No agents will be started for this plan. The main session stays open.
                 </Text>
               </View>
             </View>
             <View style={styles.dialogActions}>
               <Button
-                label="Keep Plan"
+                label="Keep plan"
                 kind="secondary"
                 style={styles.flexBtn}
                 onPress={() => setCancelOpen(false)}
               />
               <Button
                 testID="run-cancel-confirm-btn"
-                label={mutating ? "Cancelling…" : "Cancel Run"}
+                label={mutating ? "Cancelling…" : "Cancel run"}
                 kind="danger"
                 style={styles.flexBtn}
                 disabled={mutating}
@@ -478,54 +450,27 @@ const styles = StyleSheet.create({
   scroll: { flex: 1 },
   content: { padding: 16, gap: 14, paddingBottom: 24 },
   gateBanner: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     padding: 15,
     gap: 10,
   },
   gateHeader: {
     flexDirection: "row",
-    alignItems: "flex-start",
+    alignItems: "center",
     gap: 10,
   },
-  gateHeaderText: {
-    flex: 1,
-    minWidth: 0,
-    gap: 3,
-  },
-  gateTitle: {
-    fontSize: 15,
-    fontWeight: "700",
-  },
+  gateDot: { width: 6, height: 6, borderRadius: 3 },
+  gateLabel: { fontSize: 13, lineHeight: 18, fontWeight: "500" },
+  gateTitle: { fontSize: 17, lineHeight: 23, fontWeight: "600" },
   gateSubtitle: {
     fontSize: 13,
     lineHeight: 19,
   },
   goalQuote: {
-    fontSize: 13.5,
+    fontSize: 13,
     lineHeight: 19,
     fontWeight: "500",
-  },
-  kpiRow: {
-    flexDirection: "row",
-    gap: 6,
-  },
-  kpiCard: {
-    flex: 1,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 2,
-  },
-  kpiLabel: {
-    fontSize: 11,
-    fontWeight: "500",
-  },
-  kpiValue: {
-    fontSize: 13.5,
-    fontWeight: "700",
-    fontVariant: ["tabular-nums"],
   },
   section: { gap: 10 },
   sectionHeader: {
@@ -535,15 +480,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   sectionTitle: {
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: "600",
-    letterSpacing: 0.7,
   },
   sectionMeta: {
     fontSize: 12,
   },
   pieceCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     gap: 10,
@@ -564,16 +508,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 6,
   },
-  pieceIdBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 5,
-    flexShrink: 0,
-  },
+  pieceIdBadge: { flexShrink: 0 },
   pieceIdText: {
     fontFamily: MONO,
     fontSize: 12,
-    fontWeight: "700",
+    fontWeight: "600",
   },
   pieceTitle: {
     fontSize: 15,
@@ -592,16 +531,10 @@ const styles = StyleSheet.create({
     fontFamily: MONO,
     fontWeight: "600",
   },
-  tierPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexShrink: 0,
-    maxWidth: 130,
-  },
+  tierPill: { flexShrink: 0,
+    maxWidth: 130 },
   tierText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
   },
   ownsRow: {
@@ -609,15 +542,10 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 6,
   },
-  ownChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+  ownChip: {  },
   ownText: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
   },
   pieceFooter: {
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -629,7 +557,7 @@ const styles = StyleSheet.create({
   },
   checkText: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
     flex: 1,
   },
   estText: {
@@ -643,8 +571,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   errorText: {
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   readOnlyRow: {
     flexDirection: "row",
@@ -654,8 +582,8 @@ const styles = StyleSheet.create({
   },
   readOnlyText: {
     flex: 1,
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   secondaryRow: {
     flexDirection: "row",
@@ -673,7 +601,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   secondaryBtnText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
   },
   backdrop: {
@@ -681,8 +609,8 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.48)",
   },
   sheet: {
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     paddingHorizontal: 18,
     paddingTop: 10,
     gap: 12,
@@ -699,8 +627,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
   },
   sheetTitle: {
-    fontSize: 16.5,
-    fontWeight: "700",
+    fontSize: 17,
+    fontWeight: "600",
   },
   sheetSubtitle: {
     fontSize: 13,
@@ -720,7 +648,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    fontSize: 14,
+    fontSize: 15,
     textAlignVertical: "top",
   },
   dialogBackdrop: {
@@ -754,8 +682,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   dialogTitle: {
-    fontSize: 15.5,
-    fontWeight: "700",
+    fontSize: 15,
+    fontWeight: "600",
   },
   dialogBody: {
     fontSize: 13,

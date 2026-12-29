@@ -28,7 +28,7 @@ function WorkerRow({ worker, now, fade }: { worker: IssueWorker; now: number; fa
           {where && <span className="text-muted-foreground"> · {where}</span>}
         </div>
         <div className="truncate text-muted-foreground">{worker.title}</div>
-        {worker.branch && <div className="truncate font-mono text-2xs text-faint">{worker.branch}</div>}
+        {worker.branch && <div className="truncate font-mono text-xs text-faint">{worker.branch}</div>}
         <div className="text-faint">
           {worker.phase === "faded" ? `Was working on this, ${ago(worker.lastActive, now)}` : `${stateText(worker.state)} · last active ${ago(worker.lastActive, now)}`}
           {worker.link && ` · ${linkText(worker.link).toLowerCase()}`}
@@ -40,7 +40,7 @@ function WorkerRow({ worker, now, fade }: { worker: IssueWorker; now: number; fa
 
 export function IssueWorkList({ workers, now = Date.now(), fade = true, className }: { workers: IssueWorker[]; now?: number; fade?: boolean; className?: string }) {
   return (
-    <ul className={cn("flex flex-col gap-2 text-2xs", className)}>
+    <ul className={cn("flex flex-col gap-2 text-xs", className)}>
       {workers.map((worker) => (
         <WorkerRow key={worker.key} worker={worker} now={now} fade={fade} />
       ))}
@@ -67,7 +67,7 @@ export function IssueWorkChip({ workers, now = Date.now(), className }: { worker
         >
           <PlaceIcon worker={first} />
           <span className="truncate">{workerLabel(first, now)}</span>
-          {workers.length > 1 && <span className="shrink-0 rounded-sm bg-veil-strong px-1 text-2xs text-muted-foreground">+{workers.length - 1}</span>}
+          {workers.length > 1 && <span className="shrink-0 rounded-sm bg-veil-strong px-1 text-xs text-muted-foreground">+{workers.length - 1}</span>}
         </span>
       </TooltipTrigger>
       {/* The card is a flex row, so the list has to be allowed to shrink
@@ -82,18 +82,28 @@ export function IssueWorkChip({ workers, now = Date.now(), className }: { worker
   );
 }
 
-/** The detail pane's section: everyone working on the open issue. */
+/** "Alexandria and 2 others are working on this", for who does now; else who did last. */
+function whoText(workers: IssueWorker[]): string {
+  const now = workers.filter((worker) => worker.phase !== "faded");
+  const people = [...new Set((now.length ? now : workers).map((worker) => worker.person))];
+  const names = people.length === 1 ? people[0] : people.length === 2 ? `${people[0]} and ${people[1] === "You" ? "you" : people[1]}` : `${people[0]} and ${people.length - 1} others`;
+  const one = people.length === 1 && people[0] !== "You";
+  return `${names} ${now.length ? (one ? "is" : "are") : one ? "was" : "were"} working on this`;
+}
+
+/** On the open issue, before the way to start: everyone who works on it, said first in one sentence. */
 export function IssueWorkPanel({ workers, now = Date.now(), note }: { workers: IssueWorker[]; now?: number; note?: string | null }) {
   if (!workers.length && !note) return null;
+  const taken = workers.some((worker) => !worker.you && worker.phase !== "faded");
   return (
-    <section aria-label="Who is working on this" className="flex flex-col gap-1.5 rounded-md bg-well px-3 py-2" data-testid="issue-work-panel">
+    <section aria-label="Who is working on this" data-tone={taken ? "attention" : undefined} className="tx-notice flex flex-col gap-2 rounded-xl px-3.5 py-3" data-testid="issue-work-panel">
       {workers.length > 0 && (
         <>
-          <h3 className="text-2xs font-medium uppercase tracking-wide text-faint">Working on this</h3>
+          <h3 className={cn("text-sm font-medium", taken ? "text-warning" : "text-foreground")}>{whoText(workers)}</h3>
           <IssueWorkList workers={workers} now={now} />
         </>
       )}
-      {note && <p className="text-2xs text-faint">{note}</p>}
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
     </section>
   );
 }
@@ -135,7 +145,7 @@ export function TakenIssueDialog({
             {!elsewhere && workers.length > 1 && ` ${workers.length - 1} other session${workers.length === 2 ? " works" : "s work"} on it too.`}
           </DialogDescription>
         </DialogHeader>
-        {workers.length > 0 && <IssueWorkList workers={workers} now={now} className="max-h-48 overflow-y-auto rounded-md bg-well px-3 py-2" />}
+        {workers.length > 0 && <IssueWorkList workers={workers} now={now} className="max-h-48 overflow-y-auto" />}
         <DialogFooter>
           <Button variant="ghost" onClick={onCancel}>Cancel</Button>
           {local && onOpen && (

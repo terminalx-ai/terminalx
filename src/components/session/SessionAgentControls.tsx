@@ -25,7 +25,7 @@ export { AccountRadioItems };
 /**
  * Agent, model, effort and permission mode for a new session or agent tab.
  * Shared by a new cloud workspace, a cloud workspace's new agent tab, the
- * handoffs (Continue in New Session, Link to a project) and automations; the
+ * handoffs (Continue in a new session, Link to a project) and automations; the
  * parent supplies a wrapping row. `disabled` holds the choices once a launch
  * has begun.
  *
@@ -61,7 +61,7 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
     };
   }), [harnesses, here, readiness]);
   const modeMenu = useRowMenu();
-  const pill = fill ? "h-8 min-w-0 flex-auto justify-between gap-1.5" : "min-w-0 max-w-full shrink gap-1.5";
+  const pill = fill ? "h-8 min-w-[min(100%,11rem)] flex-auto justify-between gap-1.5" : "min-w-0 max-w-full shrink gap-1.5";
   // The model's own name on its pill (`Opus 5.5`), not what the menu says about it: the menu is where "latest" is explained.
   const modelText = harness && (model || unavailableModel || agentDefault || allowDefaultEffort)
     ? (unavailableModel ? `Unavailable: ${unavailableModel}` : model ? runningModelName(model) : "Agent default")
@@ -166,7 +166,7 @@ export function SessionAgentControls({ selection, pipeline, disabled = false, fi
                     {unguarded && <TriangleAlert className="size-3 text-warning" aria-hidden />}
                     {m.label}
                   </span>
-                  <span className="text-2xs text-faint">{m.hint}</span>
+                  <span className="text-xs text-faint">{m.hint}</span>
                 </DropdownMenuRadioItem>
               );
             })}

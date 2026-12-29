@@ -249,7 +249,7 @@ describe("a cloud workspace's pipelines on this desktop", () => {
   it("reports that cloud resolver restart is unsupported without sending an RPC", async () => {
     const fake = runtime();
     await connect(fake);
-    await expect(actOnCloudPipeline(shown()!, "restartResolve")).rejects.toThrow("not supported by cloud workspaces");
+    await expect(actOnCloudPipeline(shown()!, "restartResolve")).rejects.toThrow("not supported by cloud VMs");
     expect(fake.calls).not.toContain("act:restartResolve");
     expect(connections.wakeCloudConnection).not.toHaveBeenCalled();
   });

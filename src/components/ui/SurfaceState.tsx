@@ -33,7 +33,7 @@ export function SurfaceState({ status, title, description, icon, action, seconda
 }) {
   const Glyph = status === "loading" ? null : icon ?? ICONS[status];
   return (
-    <div className={cn("flex flex-col items-center gap-3 px-4 py-8 text-center", className)}>
+    <div className={cn("flex flex-col items-center gap-3 px-4 py-8 text-center", status === "loading" && "tx-late", className)}>
       <div role={status === "error" ? "alert" : "status"} aria-atomic="true" className="flex max-w-sm flex-col items-center gap-1">
         {status === "loading"
           ? <ProcessingMark decorative className="mb-1 size-4" />
@@ -68,7 +68,7 @@ export function SkeletonRows({ rows = 3, avatar = false, className }: { rows?: n
 /** An inline failure inside a surface: what failed, what is safe, and one retry. */
 export function InlineError({ children, retry, className }: { children: ReactNode; retry?: Action; className?: string }) {
   return (
-    <div role="alert" className={cn("flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-foreground", className)}>
+    <div role="alert" className={cn("flex items-start gap-2 rounded-md border border-destructive/40 px-3 py-2 text-xs text-foreground", className)}>
       <CircleX aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />
       <div className="min-w-0 flex-1 break-words">{children}</div>
       {retry && <Button size="xs" variant="outline" className="shrink-0" disabled={retry.disabled} onClick={retry.onAction}>{retry.label}</Button>}
@@ -89,7 +89,7 @@ export function NoAccessNote({ children, className }: { children: ReactNode; cla
 /** The offline band: one line, the last known content stays below it. */
 export function OfflineBand({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <p role="status" className={cn("flex items-center gap-2 border-y border-warning/30 bg-warning/10 px-3 py-1.5 text-xs text-warning", className)}>
+    <p role="status" className={cn("flex items-center gap-2 border-y border-warning/30 px-3 py-1.5 text-xs text-warning", className)}>
       <WifiOff aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 break-words">{children}</span>
     </p>
@@ -99,7 +99,7 @@ export function OfflineBand({ children, className }: { children: ReactNode; clas
 /** Shared page/section anatomy; slots keep feature data and actions in their owning module. */
 export function SurfaceSection({ title, description, actions, children }: { title: string; description?: string; actions?: ReactNode; children: ReactNode }) {
   return (
-    <section aria-label={title} className="min-w-0 space-y-3 rounded-xl border border-hairline bg-card p-4 text-card-foreground">
+    <section aria-label={title} className="min-w-0 space-y-3 border-t border-hairline pt-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1"><h2 className="break-words text-sm font-medium">{title}</h2>{description && <p className="break-words text-xs text-muted-foreground">{description}</p>}</div>
         {actions}

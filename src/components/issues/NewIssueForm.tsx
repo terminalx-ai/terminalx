@@ -130,6 +130,8 @@ export function createInput(draft: IssueDraft, provider: IssueProvider, options:
   };
 }
 
+const PROVIDER_NAME: Record<IssueProvider, string> = { github: "GitHub", linear: "Linear", jira: "Jira" };
+
 /** The draft once `template` is chosen: its body, and its title and labels where the draft has none. */
 export function applyTemplate(draft: IssueDraft, template: IssueTemplate | null, options: IssueOptions | null): IssueDraft {
   if (!template) return { ...draft, template: null, description: "" };
@@ -165,7 +167,7 @@ export function NewIssueForm({
   defaultTeamId,
   viewer,
   unavailable,
-  jiraOffered = true,
+  providers = ["github", "linear", "jira"],
   onCreated,
   onClose,
 }: {
@@ -182,7 +184,8 @@ export function NewIssueForm({
   /** Why no issue can be created here (no `gh`, no Linear key, no Jira connection), shown instead of the form. */
   unavailable?: string | null;
   /** Whether Jira can be picked as a target provider (false for cloud workspaces). */
-  jiraOffered?: boolean;
+  /** The trackers that are connected; with one there is nothing to choose. */
+  providers?: readonly IssueProvider[];
   /** The issue as the provider created it. Called even when the form has been closed since. */
   onCreated: (projectPath: string, issue: IssueDetails) => void;
   /** Closed without creating: the draft is kept. */
@@ -358,18 +361,16 @@ export function NewIssueForm({
   };
 
   const header = (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-5 pb-3 pt-4">
-      <h2 className="mr-auto text-sm font-semibold leading-snug">New issue</h2>
-      <Segmented<IssueProvider>
-        aria-label="Create on"
-        value={provider}
-        onChange={(value) => !busy && onProviderChange(value)}
-        options={[
-          { value: "github", label: "GitHub" },
-          { value: "linear", label: "Linear" },
-          ...(jiraOffered ? [{ value: "jira" as const, label: "Jira" }] : []),
-        ]}
-      />
+    <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pb-1 pt-4 mx-auto w-full max-w-3xl">
+      <h2 className="me-auto text-lg font-semibold tracking-tight">New issue</h2>
+      {providers.length > 1 && (
+        <Segmented<IssueProvider>
+          aria-label="Create on"
+          value={provider}
+          onChange={(value) => !busy && onProviderChange(value)}
+          options={providers.map((value) => ({ value, label: PROVIDER_NAME[value] }))}
+        />
+      )}
       <WithTooltip label="Close (the draft is kept)">
         <Button variant="ghost" size="icon-xs" aria-label="Close" onClick={close}>
           <X />
@@ -387,20 +388,20 @@ export function NewIssueForm({
     );
   }
 
-  const chip = "flex h-6 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-2xs text-muted-foreground hover:bg-veil-raised hover:text-foreground data-[state=open]:bg-veil-raised data-[state=open]:text-foreground";
+  const chip = "tx-control tx-pressable flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-[9px] px-2.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-45";
 
   return (
     <div ref={box} className="flex min-h-0 flex-1 flex-col" data-testid="new-issue">
       {header}
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
-        <div className="flex flex-col gap-3 px-5 py-4">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 text-2xs text-muted-foreground">
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-5 pb-5 pt-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground">
             {provider === "github" ? (
               <span className="min-w-0 truncate">
                 In <span className="font-mono text-foreground">{repo ?? "this project's repository"}</span>
               </span>
             ) : provider === "jira" && teams.length === 0 ? (
-              <label className="flex h-6 items-center gap-1.5 rounded-md bg-well px-2 text-2xs text-faint">
+              <label className="flex h-6 items-center gap-1.5 rounded-md bg-well px-2 text-xs text-faint">
                 Project
                 <input
                   aria-label="Jira project key"
@@ -411,7 +412,7 @@ export function NewIssueForm({
                   }}
                   placeholder="ENG"
                   spellCheck={false}
-                  className="w-20 bg-transparent font-mono text-2xs text-foreground outline-none placeholder:text-faint"
+                  className="w-20 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-faint"
                 />
               </label>
             ) : (
@@ -444,7 +445,7 @@ export function NewIssueForm({
                         update((now) => ({ ...now, teamId: each.id, stateId: null, labels: [], assignees: [] }))
                       }
                     >
-                      <span className="font-mono text-2xs text-faint">{each.key}</span>
+                      <span className="font-mono text-xs text-faint">{each.key}</span>
                       <span className="truncate">{each.name}</span>
                     </DropdownMenuItem>
                   ))}
@@ -465,7 +466,7 @@ export function NewIssueForm({
                   {templates.map((each) => (
                     <DropdownMenuItem key={each.file} onSelect={() => chooseTemplate(each)} className="flex-col items-start gap-0">
                       <span>{each.name}</span>
-                      {each.about && <span className="text-2xs text-faint">{each.about}</span>}
+                      {each.about && <span className="text-xs text-faint">{each.about}</span>}
                     </DropdownMenuItem>
                   ))}
                   {template && (
@@ -516,7 +517,7 @@ export function NewIssueForm({
                 if (e.metaKey || e.ctrlKey) submit();
               }
             }}
-            className="w-full min-w-0 rounded-md bg-well px-2.5 py-1.5 text-sm font-semibold leading-snug outline-none placeholder:font-normal placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/30 read-only:opacity-60"
+            className="tx-field w-full min-w-0 rounded-[10px] px-3 py-2 text-sm font-medium outline-none placeholder:font-normal placeholder:text-faint read-only:opacity-60"
           />
 
           <MarkdownEditor
@@ -529,7 +530,7 @@ export function NewIssueForm({
             onSubmit={submit}
           />
 
-          <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="new-issue-fields">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="new-issue-fields">
             <Popover.Root open={peopleOpen} onOpenChange={setPeopleOpen}>
               <Popover.Trigger asChild>
                 <button type="button" className={chip} aria-label={draft.assignees.length ? `Assignees: ${draft.assignees.map((person) => person.name).join(", ")}` : "Assign"}>
@@ -600,7 +601,7 @@ export function NewIssueForm({
                 <button type="button" className={chip} aria-label={shownLabels.length ? `Labels: ${shownLabels.map((id) => known(id)?.name ?? id).join(", ")}` : "Add labels"}>
                   {shownLabels.length ? (
                     shownLabels.map((id) => (
-                      <span key={id} className="flex min-w-0 items-center gap-1 rounded-full bg-veil-raised px-1.5 py-px">
+                      <span key={id} className="flex min-w-0 items-center gap-1 rounded-[6px] bg-veil-raised px-1.5 py-px">
                         <LabelDot color={known(id)?.color} />
                         <span className="truncate">{known(id)?.name ?? id}</span>
                       </span>
@@ -694,7 +695,7 @@ export function NewIssueForm({
           )}
 
           <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1.5">
-            <span className="mr-auto min-w-0 text-2xs text-faint">{bindingText("mod+enter")} to create · Esc to close, keeping the draft</span>
+            <span className="mr-auto min-w-0 text-xs text-faint">{bindingText("mod+enter")} to create. Closing keeps the draft.</span>
             {draftHasContent(draft) && (
               <Button
                 variant="ghost"
@@ -717,7 +718,7 @@ export function NewIssueForm({
               </Button>
             )}
             {/* Never disabled: a disabled button drops the focus, and the keys with it. */}
-            <Button variant="accent" size="sm" aria-disabled={busy || !!missing} onClick={submit} title={missing ?? undefined}>
+            <Button variant="accent" aria-disabled={busy || !!missing} onClick={submit} title={missing ?? undefined}>
               {busy && <ProcessingMark size="icon" tone="current" decorative />}
               {busy ? "Creating…" : uncertain ? "Create again" : "Create issue"}
             </Button>

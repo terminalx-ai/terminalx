@@ -4,6 +4,7 @@ import { RegisteredSetting } from "./settingsRegistry";
 import { useEffect, useState } from "react";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/controls";
 import { api, errorMessage } from "@/lib/api";
 import type { MachineName } from "@/types/pairing";
 
@@ -77,7 +78,7 @@ export function MachineNameSettings() {
             )}
           </div>
           <div className="relative w-64 max-w-[45%] shrink-0">
-            <input
+            <TextField
               id="machine-name"
               data-testid="machine-name"
               value={draft ?? machine?.name ?? ""}
@@ -98,7 +99,7 @@ export function MachineNameSettings() {
                   setError(null);
                 }
               }}
-              className="h-8 w-full rounded-md border border-hairline bg-well px-2.5 pr-7 text-xs outline-none focus:border-ring disabled:opacity-60"
+              className="h-8 rounded-[10px] pe-8"
             />
             {saving && <ProcessingMark label={`Saving ${thisComputer}’s name`} className="absolute top-2 right-2 size-4 text-faint" />}
           </div>

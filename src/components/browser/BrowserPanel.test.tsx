@@ -77,7 +77,7 @@ describe("the side panel's browser", () => {
     draw();
 
     const liveGroup = await screen.findByTestId("browser-live-ports");
-    expect(liveGroup.textContent).toContain("Active localhost servers");
+    expect(liveGroup.textContent).toContain("Running on this computer");
     const viteChip = await screen.findByTestId("browser-port-chip-5173");
     expect(viteChip.getAttribute("data-live")).toBe("true");
     expect(viteChip.textContent).toContain("localhost:5173");

@@ -11,6 +11,7 @@ import { organizationName } from "@/lib/organizationName";
 import { errorMessage, fs } from "@/lib/api";
 import { updateBot } from "@/lib/bots";
 import { botMemoryApi, byLabel, changeHeadline, changeSource, keepRoleDraft, placeLabel, placeName, placeNote, roleDraft, useBotRoleMemory } from "@/lib/botMemory";
+import { isMemoryNote } from "@/components/bots/memoryNotes";
 import { cn } from "@/lib/cn";
 import { restartRequired } from "@/lib/machines";
 import { recentTime } from "@/lib/time";
@@ -66,7 +67,7 @@ export function BotRoleMemory({ bot, bots, unreadable = 0 }: { bot: Bot; bots: B
 
 function LoadError({ error, onRetry }: { error: string; onRetry: () => void }) {
   return (
-    <div role="alert" className="flex items-center gap-3 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+    <div role="alert" className="tx-notice flex items-center gap-3 rounded-xl px-4 py-3 text-xs text-destructive">
       <span className="min-w-0 flex-1">Couldn't read the role and memory: {error}</span>
       <Button variant="outline" size="sm" onClick={onRetry}><RotateCw /> Retry</Button>
     </div>
@@ -173,10 +174,10 @@ function SectionTitle({ id, title, note, children }: { id: string; title: string
 }
 
 function Problem({ children, testId }: { children: ReactNode; testId?: string }) {
-  return <p className="rounded-md bg-warning/10 px-3 py-2 text-xs text-warning" data-testid={testId}>{children}</p>;
+  return <p data-tone="attention" className="tx-notice min-w-0 rounded-xl px-4 py-3 text-xs break-words text-foreground" data-testid={testId}>{children}</p>;
 }
 
-const fieldClass = "h-8 w-full min-w-0 rounded-md border border-hairline bg-background px-2.5 text-xs outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50";
+const fieldClass = "tx-field h-8 w-full min-w-0 rounded-[10px] bg-transparent px-3 text-sm outline-none disabled:opacity-50";
 
 function kb(bytes: number) {
   return `${Math.ceil(bytes / 1024)} KB`;
@@ -352,7 +353,7 @@ function RoleEditor({ bot, view }: { bot: Bot; view: RoleMemory }) {
         spellCheck={false}
         readOnly={!role.editable}
         onChange={(event) => setDraft(event.target.value)}
-        className="mt-1 block h-[360px] w-full min-w-0 resize-y rounded-lg border border-hairline bg-background px-3 py-2.5 font-mono text-xs leading-relaxed outline-none focus:border-ring focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="tx-field field-sizing-content mt-1 block max-h-[50dvh] min-h-40 w-full min-w-0 resize-none rounded-xl bg-transparent px-4 py-3 font-mono text-xs leading-relaxed outline-none"
         data-testid="bot-role-text"
       />
       <div className="mt-2 flex items-center gap-2">
@@ -504,7 +505,7 @@ function MemorySection({ bot, view, orgNames }: { bot: Bot; view: RoleMemory; or
         <Problem key={value.key} testId="bot-memory-over-limit">{placeLabel(value.key, bot.name, orgNames)}: MEMORY.md is {kb(value.bytes)}, and only its last {kb(memory.readLimit)}, the newest notes, is read.</Problem>
       ))}
 
-      <h3 className="mb-2 mt-4 text-2xs font-medium uppercase tracking-[.08em] text-faint">Where it is kept</h3>
+      <h3 className="mb-2 mt-4 text-xs font-medium text-faint">Where it is kept</h3>
       <div className="grid gap-2" role="radiogroup" aria-label="Where it is kept" onKeyDown={(event: KeyboardEvent) => {
         // The arrow keys move between the places, as in any radio group.
         const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 0;
@@ -540,7 +541,7 @@ function MemorySection({ bot, view, orgNames }: { bot: Bot; view: RoleMemory; or
 
       {place && <PlaceNotes bot={bot} place={place} />}
 
-      <h3 className="mb-2 mt-4 text-2xs font-medium uppercase tracking-[.08em] text-faint">Topics in {place ? (place.key === "bot" ? bot.name : workingName(place.key)) : ""}</h3>
+      <h3 className="mb-2 mt-4 text-xs font-medium text-faint">Topics in {place ? (place.key === "bot" ? bot.name : workingName(place.key)) : ""}</h3>
       {topics.length === 0 ? <p className="text-xs text-faint">No topic files yet. Longer notes go in memory/ beside MEMORY.md.</p> : (
         <ul className="grid gap-1" data-testid="bot-memory-topics">
           {topics.map((topic) => (
@@ -560,17 +561,11 @@ function MemorySection({ bot, view, orgNames }: { bot: Bot; view: RoleMemory; or
 
 const DATED = /^- (\d{4}-\d{2}-\d{2}) (.*)$/;
 
-/** A line that is a note, dated or not: anything but a heading or a blank line (as `memory::is_note` has it). */
-function isNote(line: string): boolean {
-  const trimmed = line.trim();
-  return trimmed !== "" && !trimmed.startsWith("#");
-}
-
 function PlaceNotes({ bot, place }: { bot: Bot; place: BotMemoryPlace }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const write = useWrite();
-  const notes = useMemo(() => place.lines.map((line, index) => ({ line, index, dated: DATED.exec(line), note: isNote(line) })), [place.lines]);
+  const notes = useMemo(() => place.lines.map((line, index) => ({ line, index, dated: DATED.exec(line), note: isMemoryNote(line) })), [place.lines]);
   // Tried again after a restart shown busy, and an add with the text in the box then.
   const act = (action: () => Promise<unknown>, after?: () => void, again?: () => void) => {
     setBusy(true);
@@ -640,7 +635,7 @@ function ChangesSection({ bot, bots, view }: { bot: Bot; bots: Bot[]; view: Role
   };
   return (
     <section aria-labelledby="bot-changes-heading" className="min-w-0" data-testid="bot-changes">
-      <h2 id="bot-changes-heading" className="mb-2 text-2xs font-medium uppercase tracking-[.08em] text-faint">Changes kept outside {bot.name}’s reach</h2>
+      <h2 id="bot-changes-heading" className="mb-2 text-xs font-medium text-faint">Changes kept outside {bot.name}’s reach</h2>
       {write.alert("mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs")}
       {view.unreadableChanges > 0 && <Problem>{view.unreadableChanges} recorded change{view.unreadableChanges === 1 ? "" : "s"} cannot be read by this version. They are kept.</Problem>}
       {view.changes.length === 0 ? (

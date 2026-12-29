@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PRO-149: Settings › Repositories › <project> › Scripts (design 11.05) and the
+// PRO-149: Settings → Repositories → <project> › Scripts (design 11.05) and the
 // archive-failure question (design 09.33) in real WebKit, with synthetic native
 // answers. PRO-388: one Open button for the project file, the Setup/Run/Archive
 // cards, the Actions page (11.06) and the Edit action dialog (11.07). Run after pnpm build:
@@ -129,7 +129,6 @@ try {
     page.setDefaultTimeout(30_000);
     await sidebar(page);
     await openScripts(page);
-    await page.locator("details", { hasText: "Advanced Settings" }).locator("summary").click();
     const text = await page.getByRole("main", { name: "Settings" }).innerText();
     const measured = await layout(page);
     failed += report(`${mode} committed`, {
@@ -182,7 +181,6 @@ try {
     page.setDefaultTimeout(30_000);
     await sidebar(page);
     await openScripts(page);
-    await page.locator("details", { hasText: "Advanced Settings" }).locator("summary").click();
     await page.getByLabel("Archive script", { exact: true }).fill("docker compose down --volumes");
     await page.getByLabel("Archive timeout").selectOption("10");
     await page.getByText("Archive script saved.").waitFor();
@@ -266,7 +264,6 @@ try {
     const row = page.locator('[data-testid="conversation-list"]').getByRole("button", { name: /Fix login/ }).first();
     await row.hover();
     await page.getByRole("button", { name: "Menu for Fix login", exact: true }).click();
-    await page.getByRole("menuitem", { name: "More", exact: true }).hover();
     const removeItem = page.getByRole("menuitem", { name: /^Remove workspace…/ });
     await removeItem.waitFor();
     await removeItem.click();
@@ -298,7 +295,7 @@ try {
     const setupInfo = page.getByRole("group", { name: "Setup" }).getByRole("button", { name: "Environment info" });
     await setupInfo.click();
     const info = page.getByRole("dialog", { name: "Environment info" });
-    await info.getByText("No matching workspace with tool reporting is connected.").waitFor();
+    await info.getByText("No matching VM with tool reporting is connected.").waitFor();
     const setupHelp = (await info.locator("li").count()) === 3;
     await page.keyboard.press("Escape");
     await info.waitFor({ state: "hidden" });
@@ -307,7 +304,7 @@ try {
     await settings.getByRole("group", { name: "Demo settings", exact: true }).getByRole("button", { name: "Environment", exact: true }).click();
     const template = page.getByRole("form", { name: "Environment template" });
     await template.getByRole("button", { name: "Environment info" }).click();
-    await info.getByText("No matching workspace with tool reporting is connected.").waitFor();
+    await info.getByText("No matching VM with tool reporting is connected.").waitFor();
     failed += report(`${mode} enabled environment info`, {
       "setup keeps its three help bullets": setupHelp,
       "machine script and report share a field": await template.getByRole("textbox", { name: "Machine install script" }).evaluate(

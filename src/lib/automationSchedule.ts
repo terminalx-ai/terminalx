@@ -378,6 +378,10 @@ export function describeSchedule(schedule: AutomationSchedule): string {
     }
     const hourly = cron.match(/^(\d{1,2}) \* \* \* \*$/);
     if (hourly) return `Every hour at :${hourly[1].padStart(2, "0")}`;
+    const fields = parseFiveFieldCron(cron);
+    if (fields && fields[0].length === 1 && fields[1].length === 1 && fields[2].length === 31 && fields[3].length === 12) {
+      return `${describeCronWeekdays(cron) ?? "Daily"} at ${clock(fields[1][0], fields[0][0])}`;
+    }
     return "Custom schedule";
   }
 
@@ -389,8 +393,9 @@ export function describeSchedule(schedule: AutomationSchedule): string {
     case "weekdays":
       return `Weekdays at ${clock(schedule.hour, schedule.minute)}`;
     case "weekly": {
-      const day = DAYS[schedule.weekdays[0] ?? ""] ?? "Weekly";
-      return day === "Weekly" ? `${day} at ${clock(schedule.hour, schedule.minute)}` : `${day}s at ${clock(schedule.hour, schedule.minute)}`;
+      const days = schedule.weekdays.flatMap((code) => (DAYS[code] ? [`${DAYS[code]}s`] : []));
+      const named = days.length > 1 ? `${days.slice(0, -1).join(", ")} and ${days[days.length - 1]}` : (days[0] ?? "Weekly");
+      return `${named} at ${clock(schedule.hour, schedule.minute)}`;
     }
     default:
       return "Schedule";

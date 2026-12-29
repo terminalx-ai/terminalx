@@ -146,7 +146,7 @@ export function ProgressCard({ call, progressUpdateCount }: ToolCardProps) {
           </p>
         )}
         <div
-          className="h-1.5 w-full overflow-hidden rounded-full bg-hairline-strong"
+          className="h-1.5 w-full overflow-hidden rounded-[6px] bg-hairline-strong"
           role="progressbar"
           aria-valuenow={percent}
           aria-valuemin={0}
@@ -166,7 +166,7 @@ export function ProgressCard({ call, progressUpdateCount }: ToolCardProps) {
             {updates > 1 ? `Updated ${updates} times` : "Progress update"}
             {updatedAt ? ` · ${updatedAt}` : ""}
           </span>
-          <span className="font-mono text-3xs uppercase tracking-wide text-faint">terminalx</span>
+          <span className="font-mono text-3xs text-faint">terminalx</span>
         </div>
       )}
     </div>

@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { openFold } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BUILTIN_SECURITY_PROFILES,
@@ -123,7 +124,7 @@ describe("SecuritySandboxSettings", () => {
     const { container } = render(<SecuritySandboxSettings />);
 
     await screen.findByText("macOS Seatbelt · Ready");
-    expect(screen.getByText("Active Kernel Hook")).toBeTruthy();
+    openFold("Exact rules");
 
     // Zero native <select> elements anywhere in the panel (uses OnyxSelect).
     expect(container.querySelectorAll("select")).toHaveLength(0);
@@ -137,7 +138,7 @@ describe("SecuritySandboxSettings", () => {
     expect(unrestrictedCard.getAttribute("aria-checked")).toBe("false");
 
     // Enforcement segmented control reflects active profile enforcement.
-    const enforcementGroup = screen.getByRole("radiogroup", { name: "Enforcement mode" });
+    const enforcementGroup = screen.getByRole("radiogroup", { name: "How strictly" });
     expect(within(enforcementGroup).getByRole("radio", { name: "Enforce" }).getAttribute("aria-checked")).toBe("true");
   });
 
@@ -163,21 +164,43 @@ describe("SecuritySandboxSettings", () => {
     ).toBeTruthy();
   });
 
-  it("verifies runtime and shows dry-run command preview on clicking Verify Runtime", async () => {
+  it("verifies runtime and shows how a command would run, without claiming that one ran", async () => {
     render(<SecuritySandboxSettings />);
     await screen.findByText("macOS Seatbelt · Ready");
+    openFold("Exact rules");
 
-    fireEvent.click(screen.getByRole("button", { name: "Verify Runtime" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
 
     const preview = await screen.findByTestId("sandbox-runtime-preview");
-    expect(preview.textContent).toContain("wrapped with seatbelt");
+    expect(preview.textContent).toContain("A command would run inside seatbelt");
+    expect(preview.textContent).not.toMatch(/\bran\b/);
     expect(preview.textContent).toContain("/usr/bin/sandbox-exec");
     expect(mocks.previewCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("says what Enforce and Warn do on a computer that cannot keep the limits", async () => {
+    mocks.status.mockResolvedValue({ ...readySeatbeltStatus, platform: "windows", backend: "none", available: false, binaryPath: null, supportsNetworkIsolation: false, supportsFilesystemIsolation: false, diagnostics: ["No sandbox here."] });
+    mocks.previewCommand.mockResolvedValue({ profileId: PRESET_WORKSPACE_NETWORK, enforcement: "enforce", backend: "none", sandboxApplied: false, program: "git", args: ["status"], warnings: [], blockedReason: "No sandbox here." });
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("This computer cannot keep these limits, so a chat that needs them does not start.");
+    expect(screen.queryByText("What crosses a limit is stopped.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect((await screen.findByTestId("sandbox-runtime-preview")).textContent).toContain("A command would not start");
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "How strictly" })).getByRole("radio", { name: "Warn" }));
+    await screen.findByText("This computer cannot keep these limits, so chats run without them.");
+  });
+
+  it("does not say that Warn lets through what the system still stops", async () => {
+    mocks.getSettings.mockResolvedValue({ ...structuredClone(defaultSettings), enforcementOverride: "warn" });
+    render(<SecuritySandboxSettings />);
+    await screen.findByText("Chats are held to the same limits, but where one cannot be kept, work goes on anyway.");
+    expect(screen.queryByText(/you are told/)).toBeNull();
   });
 
   it("switches presets and enforcement mode and persists via set_security_profiles_settings", async () => {
     render(<SecuritySandboxSettings />);
     await screen.findByText("macOS Seatbelt · Ready");
+    openFold("Exact rules");
 
     fireEvent.click(screen.getByTestId(`sandbox-preset-${PRESET_WORKSPACE_STRICT}`));
     await waitFor(() =>
@@ -189,7 +212,7 @@ describe("SecuritySandboxSettings", () => {
       screen.getByTestId(`sandbox-preset-${PRESET_WORKSPACE_STRICT}`).getAttribute("aria-checked"),
     ).toBe("true");
 
-    const enforcementGroup = screen.getByRole("radiogroup", { name: "Enforcement mode" });
+    const enforcementGroup = screen.getByRole("radiogroup", { name: "How strictly" });
     fireEvent.click(within(enforcementGroup).getByRole("radio", { name: "Warn" }));
     await waitFor(() =>
       expect(mocks.saveSettings).toHaveBeenLastCalledWith(
@@ -201,9 +224,35 @@ describe("SecuritySandboxSettings", () => {
     );
   });
 
+  it("says of each check what it stops, only logs, or leaves out, under every strictness", async () => {
+    const shown = async (enforcementOverride: SecurityProfilesSettings["enforcementOverride"]) => {
+      mocks.getSettings.mockResolvedValue({ ...structuredClone(defaultSettings), enforcementOverride });
+      const { container } = render(<SecuritySandboxSettings />);
+      await screen.findByText("macOS Seatbelt · Ready");
+      openFold("Exact rules");
+      const text = container.textContent!;
+      cleanup();
+      return text;
+    };
+    const enforced = await shown("enforce");
+    expect(enforced).toContain("An agent can still push from its own shell.");
+    expect(enforced).toContain("Servers you added, or in an agent’s own settings, are not checked.");
+    const warned = await shown("warn");
+    expect(warned.match(/Nothing is stopped\./g)).toHaveLength(2);
+    expect(warned).not.toMatch(/Stops a push|Refuses a server/);
+    const off = await shown("off");
+    expect(off.match(/Not checked while How strictly is Off\./g)).toHaveLength(2);
+    for (const text of [enforced, warned, off]) {
+      expect(text).not.toMatch(/No git push|Agents cannot push|just the ones you name|nowhere else/);
+      expect(text).toContain("in this project and in temporary folders");
+      expect(text).toContain("temporary folders and tool caches");
+    }
+  });
+
   it("adds and removes writable paths, denied paths, network domains, and toggles guards with validation", async () => {
     render(<SecuritySandboxSettings />);
     await screen.findByText("macOS Seatbelt · Ready");
+    openFold("Exact rules");
 
     // Add a writable path chip
     fireEvent.click(screen.getByRole("button", { name: "Add path" }));
@@ -253,7 +302,7 @@ describe("SecuritySandboxSettings", () => {
     await waitFor(() => expect(screen.getByText("crates.io")).toBeTruthy());
 
     // Toggle Git Push Guard and MCP Server Allowlist
-    fireEvent.click(screen.getByRole("switch", { name: "Git Push Guard" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Check for git push" }));
     await waitFor(() =>
       expect(mocks.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -262,11 +311,11 @@ describe("SecuritySandboxSettings", () => {
       ),
     );
 
-    fireEvent.click(screen.getByRole("switch", { name: "MCP Server Allowlist" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Check MCP servers agents add" }));
     await screen.findByRole("button", { name: "Allow server" });
 
     // Reset to preset defaults
-    fireEvent.click(screen.getByRole("button", { name: "Reset to preset defaults" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
     await waitFor(() =>
       expect(mocks.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -280,6 +329,7 @@ describe("SecuritySandboxSettings", () => {
   it("surfaces live validate_security_profile errors and blocks invalid persistence", async () => {
     render(<SecuritySandboxSettings />);
     await screen.findByText("macOS Seatbelt · Ready");
+    openFold("Exact rules");
 
     mocks.validateProfile.mockResolvedValueOnce({
       valid: false,
@@ -307,6 +357,7 @@ describe("SecuritySandboxSettings", () => {
 
     render(<SecuritySandboxSettings />);
     await screen.findByText("macOS Seatbelt · Ready");
+    openFold("Exact rules");
 
     const scopeButton = screen.getByRole("combobox", { name: "Security profile scope" });
 
@@ -372,10 +423,10 @@ describe("SecuritySandboxSettings", () => {
       expect(profB?.writablePaths).not.toContain("~/.cache/payments");
     });
 
-    // Switch back to Project A and click "Reset to preset defaults"
+    // Switch back to Project A and click "Reset"
     fireEvent.click(scopeButton);
     fireEvent.click(await screen.findByRole("option", { name: /payments-api/i }));
-    fireEvent.click(screen.getByRole("button", { name: "Reset to preset defaults" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
 
     await waitFor(() => {
       const lastCall = mocks.saveSettings.mock.calls.at(-1)?.[0];
@@ -399,7 +450,7 @@ describe("SecuritySandboxSettings", () => {
     const sharedProfile: SecurityProfile = {
       ...builtinProfileById(PRESET_WORKSPACE_NETWORK)!,
       id: "workspace-network-custom",
-      name: "Workspace + Network (Custom)",
+      name: "Workspace + network (custom)",
       builtin: false,
       writablePaths: ["~/.cache/shared"],
     };
@@ -415,12 +466,13 @@ describe("SecuritySandboxSettings", () => {
 
     render(<SecuritySandboxSettings />);
     await screen.findByText("macOS Seatbelt · Ready");
+    openFold("Exact rules");
 
     const scopeButton = screen.getByRole("combobox", { name: "Security profile scope" });
     fireEvent.click(scopeButton);
     fireEvent.click(await screen.findByRole("option", { name: /payments-api/i }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Reset to preset defaults" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
 
     await waitFor(() => {
       const lastCall = mocks.saveSettings.mock.calls.at(-1)?.[0];
@@ -438,7 +490,7 @@ describe("SecuritySandboxSettings", () => {
     const allowlistWarnProfile: SecurityProfile = {
       ...builtinProfileById(PRESET_WORKSPACE_NETWORK)!,
       id: "workspace-network-custom",
-      name: "Workspace + Network (Custom)",
+      name: "Workspace + network (custom)",
       builtin: false,
       enforcement: "warn",
       networkMode: "allowlist",
@@ -453,6 +505,7 @@ describe("SecuritySandboxSettings", () => {
 
     render(<SecuritySandboxSettings />);
     await screen.findByText("macOS Seatbelt · Ready");
+    openFold("Exact rules");
 
     const diag = await screen.findByTestId("sandbox-allowlist-diagnostic");
     expect(diag.textContent).toContain("advisory-only");

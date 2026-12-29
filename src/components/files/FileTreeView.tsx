@@ -667,11 +667,11 @@ function RootedFileTreeView({
     }
   };
 
-  const headerButton = "grid h-6 min-w-6 shrink-0 place-items-center rounded-full px-1.5 text-faint outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50";
+  const headerButton = "grid h-6 min-w-6 shrink-0 place-items-center rounded-[8px] px-1.5 text-faint outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50";
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-card">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-card px-3" data-testid="file-tree-header">
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-background px-3" data-testid="file-tree-header">
         <FolderTree aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-[4rem] max-w-[52%] shrink truncate text-sm font-medium text-foreground" title={source ? rootName : root} data-testid="file-tree-name">
           {rootName}
@@ -726,8 +726,8 @@ function RootedFileTreeView({
         </div>
       </div>
       {canFilter && filterOpen && (
-        <div className="shrink-0 border-b border-hairline bg-card px-3 py-2" data-testid="file-tree-filter">
-          <div className="flex h-8 min-w-0 items-center gap-2 rounded-full bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
+        <div className="shrink-0 border-b border-hairline bg-background px-3 py-2" data-testid="file-tree-filter">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-[8px] bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
             <ListFilter className="size-3.5 shrink-0 text-faint" />
             <input
               ref={filterInput}
@@ -773,8 +773,8 @@ function RootedFileTreeView({
         </div>
       )}
       {creating && (
-        <div className="shrink-0 border-b border-hairline bg-card px-3 py-2" data-testid="file-tree-new-file">
-          <div className="flex h-8 min-w-0 items-center gap-2 rounded-full bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
+        <div className="shrink-0 border-b border-hairline bg-background px-3 py-2" data-testid="file-tree-new-file">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-[10px] bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
             {creating.kind === "folder" ? <FolderPlus className="size-3.5 shrink-0 text-faint" /> : <FilePlus className="size-3.5 shrink-0 text-faint" />}
             {creating.parent && <span className="max-w-[40%] shrink-0 truncate font-mono text-faint">{creating.parent}/</span>}
             <input
@@ -810,8 +810,8 @@ function RootedFileTreeView({
         </div>
       )}
       {renaming && (
-        <div className="shrink-0 border-b border-hairline bg-card px-3 py-2" data-testid="file-tree-rename">
-          <div className="flex h-8 min-w-0 items-center gap-2 rounded-full bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
+        <div className="shrink-0 border-b border-hairline bg-background px-3 py-2" data-testid="file-tree-rename">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-[10px] bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
             <Pencil className="size-3.5 shrink-0 text-faint" />
             <input
               autoFocus
@@ -863,23 +863,21 @@ function RootedFileTreeView({
         )}
         {filtering && !listError && !allFiles && <div className="px-3 py-2 text-xs text-faint">Listing files…</div>}
         {filtering && allFiles?.truncated && !noMatch && (
-          <div className="px-3 py-1 text-2xs text-faint" data-testid="file-tree-filter-truncated">
+          <div className="px-3 py-1 text-xs text-faint" data-testid="file-tree-filter-truncated">
             Only the first {FILTER_LIMIT.toLocaleString()} files are filtered.
           </div>
         )}
         {noMatch && (
           <div className="px-6 pt-10 text-center" data-testid="file-tree-no-match">
-            <div className="mx-auto grid size-9 place-items-center rounded-lg bg-veil-strong text-muted-foreground">
-              <Search className="size-4" />
-            </div>
+            <Search aria-hidden className="mx-auto size-5 text-faint" />
             <div className="mt-3 break-words text-sm font-medium text-foreground">No files match “{query}”</div>
             <div className="mt-1 text-xs text-muted-foreground">The filter matches file and folder names. To look inside files, search in files.</div>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
-              <Button size="sm" onClick={clearFilter}>
-                <X /> Clear filter
+              <Button size="sm" variant="secondary" onClick={clearFilter}>
+                Clear filter
               </Button>
-              <Button size="sm" variant="outline" onClick={() => openProjectSearch(query)}>
-                <Search /> Search in files
+              <Button size="sm" variant="ghost" onClick={() => openProjectSearch(query)}>
+                Search in files
                 {searchKeys && <KbdGroup keys={keycaps(searchKeys)} />}
               </Button>
             </div>
@@ -944,8 +942,8 @@ function RootedFileTreeView({
                       >
                         {row.name}
                       </span>
-                      {row.escapes && <span className="shrink-0 font-sans text-2xs text-faint transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">link outside</span>}
-                      {status && <span className={cn("shrink-0 text-2xs tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0", TINT[status])}>{BADGE[status]}</span>}
+                      {row.escapes && <span className="shrink-0 font-sans text-xs text-faint transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">link outside</span>}
+                      {status && <span className={cn("shrink-0 text-xs tabular-nums transition-opacity group-hover:opacity-0 group-focus-within:opacity-0", TINT[status])}>{BADGE[status]}</span>}
                       {dirty && <span aria-label="Contains changes" className="size-1.5 shrink-0 rounded-full bg-warning/80 transition-opacity group-hover:opacity-0 group-focus-within:opacity-0" />}
                       <span
                         data-file-tree-row-actions=""
@@ -1114,7 +1112,7 @@ function RootedFileTreeView({
 /** A menu item's keys at its end; kept out of the item's accessible name. */
 function Keys({ text }: { text: string }) {
   return (
-    <span aria-hidden className="ml-auto pl-4 font-sans text-2xs text-faint">
+    <span aria-hidden className="ml-auto pl-4 font-sans text-xs text-faint">
       {text}
     </span>
   );

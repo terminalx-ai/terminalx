@@ -3,6 +3,7 @@ import type { AuthRelayCli, WorkspaceRpcClient } from "@terminalx/portable/works
 import { CircleAlert, KeyRound, ShieldCheck } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/controls";
 import { errorMessage } from "@/lib/api";
 import { liveMachineClient } from "@/lib/machineCatalog";
 import {
@@ -184,7 +185,7 @@ function PairedMachineAuthRow({
         optIn: true,
       });
       setShowLendConfirm(false);
-      setDoneNotice(`Lent a temporary ${agentName} access token to ${alert.machineName} (memory-only tmpfs, no refresh token).`);
+      setDoneNotice(`Lent a temporary ${agentName} access token to ${alert.machineName}. It is kept in memory there and ends when the machine restarts or the token expires.`);
       onAuthenticated?.(alert.machineId);
     } catch (e) {
       setError(errorMessage(e));
@@ -197,31 +198,32 @@ function PairedMachineAuthRow({
     <div
       data-testid="paired-machine-auth-item"
       data-machine-id={alert.machineId}
-      className="rounded-lg border border-warning/40 bg-warning/5 p-3"
+      className="tx-notice rounded-xl px-4 py-3"
+      data-tone="attention"
     >
-      <div className="flex flex-wrap items-start gap-2.5">
+      <div className="flex flex-wrap items-start gap-3">
         <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-medium text-foreground">
+          <p className="text-sm font-medium text-foreground">
             {alert.machineName} needs {agentName} sign-in
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {alert.reason} Complete sign-in in your browser on this computer without opening a remote terminal.
+            {alert.reason} You can sign in here, in this computer’s browser.
           </p>
           {progress?.phase === "browser" && progress.userCode && (
-            <p className="mt-1.5 text-xs text-foreground" role="status">
-              Enter code <code className="rounded bg-card px-1.5 py-0.5 font-mono text-xs">{progress.userCode}</code> in your browser.
+            <p className="mt-2 text-xs text-foreground" role="status">
+              Enter code <code className="select-all font-mono text-sm tracking-[0.1em]">{progress.userCode}</code> in your browser.
             </p>
           )}
           {progress && (progress.phase === "starting" || progress.phase === "browser" || progress.phase === "relaying") && (
-            <div className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
-              <ProcessingMark size="icon" tone="current" decorative />
+            <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground" role="status">
+              <ProcessingMark size="icon" tone="info" decorative />
               <span>
                 {progress.phase === "starting"
                   ? `Starting ${agentName} sign-in on ${alert.machineName}…`
                   : progress.phase === "relaying"
-                    ? `Relaying verified callback to ${alert.machineName}…`
-                    : `Finish sign-in in your browser; the verified callback relays automatically.`}
+                    ? `Passing your sign-in to ${alert.machineName}…`
+                    : `Finish in your browser. ${alert.machineName} is signed in by itself after that.`}
               </span>
             </div>
           )}
@@ -237,18 +239,17 @@ function PairedMachineAuthRow({
             </p>
           )}
           {pendingCodeAttemptId && !submittingCode && (
-            <div className="mt-2 rounded-md border border-hairline bg-card p-2.5" data-testid="paired-machine-code-exchange">
+            <div className="mt-3" data-testid="paired-machine-code-exchange">
               <p className="text-xs text-muted-foreground">
                 Paste the authorization code or callback URL from your browser to complete sign-in on {alert.machineName}:
               </p>
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                <input
-                  type="text"
+                <TextField
                   value={exchangeCode}
                   onChange={(e) => setExchangeCode(e.target.value)}
                   placeholder="Paste authorization code"
                   aria-label="Authorization code"
-                  className="min-w-0 flex-1 rounded-md border border-hairline bg-background px-2.5 py-1 text-xs text-foreground"
+                  className="h-8 flex-1 basis-48 rounded-[10px]"
                 />
                 <Button size="sm" variant="outline" disabled={!exchangeCode.trim()} onClick={() => void submitCodeExchange()}>
                   Complete sign-in
@@ -268,14 +269,14 @@ function PairedMachineAuthRow({
             </div>
           )}
           {showLendConfirm && !busy && (
-            <div className="mt-2 rounded-md border border-hairline bg-card p-2.5">
+            <div className="mt-3 border-s-2 border-hairline-strong ps-3">
               <p className="text-xs text-muted-foreground">
                 {alert.cli === "codex"
-                  ? `Opt-in temporary grant (local account): seals your short-lived Codex OAuth access token, ID token, and account ID into an isolated memory-only tmpfs home on ${alert.machineName}. Refresh tokens and permanent API keys are never sent.`
-                  : `Opt-in temporary grant (local account): seals only your short-lived Claude OAuth access token into memory on ${alert.machineName} with zero remote files. Refresh tokens and permanent API keys are never sent.`}
+                  ? `Sends ${alert.machineName} a sign-in of yours that ends by itself: the short-lived Codex access token, ID token, and account ID, kept in memory there and never on its disk. Refresh tokens and permanent API keys are never sent.`
+                  : `Sends ${alert.machineName} a sign-in of yours that ends by itself: the short-lived Claude access token, kept in memory there and never on its disk. Refresh tokens and permanent API keys are never sent.`}
               </p>
               <div className="mt-2 flex flex-wrap gap-1.5">
-                <Button size="sm" variant="outline" onClick={() => void confirmLendToken()}>
+                <Button size="sm" variant="secondary" onClick={() => void confirmLendToken()}>
                   <KeyRound /> Confirm temporary token
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => setShowLendConfirm(false)}>
@@ -284,14 +285,14 @@ function PairedMachineAuthRow({
               </div>
             </div>
           )}
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
             {busy ? (
               <Button size="sm" variant="ghost" onClick={cancelSignIn}>
                 Cancel sign-in
               </Button>
             ) : (
               <>
-                <Button size="sm" variant="outline" onClick={() => void startRelaySignIn()}>
+                <Button size="sm" variant="secondary" onClick={() => void startRelaySignIn()}>
                   Sign in from this computer
                 </Button>
                 {(alert.cli === "claude" || alert.cli === "codex") && !showLendConfirm && (

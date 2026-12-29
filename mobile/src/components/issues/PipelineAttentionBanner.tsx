@@ -90,7 +90,7 @@ export function PipelineAttentionBanner({ pipeline, scopeKey = "pipeline", autho
       : attention.tone === "failed"
         ? palette.danger
         : palette.warning;
-  const bg = paletteTint(toneColor, "1A") ?? palette.card;
+  const bg = "transparent";
   const border = paletteTint(toneColor, "52") ?? palette.border;
   const Icon = attention.tone === "add" ? GitMerge : CircleAlert;
 
@@ -114,7 +114,7 @@ export function PipelineAttentionBanner({ pipeline, scopeKey = "pipeline", autho
                   testID="pipeline-attention-pr"
                   hitSlop={8}
                   onPress={() => openSafeExternalUrlWithConfirmation(attention.pr!.url)}
-                  style={({ pressed }) => [styles.prLink, { opacity: pressed ? 0.65 : 1 }]}
+                  style={({ pressed }) => [styles.prLink, { transform: [{ scale: pressed ? 0.97 : 1 }] }]}
                 >
                   <Text style={[styles.prText, { color: palette.muted }]}>PR #{attention.pr.number}</Text>
                   <ExternalLink size={11} color={palette.muted} strokeWidth={2.1} />
@@ -132,7 +132,7 @@ export function PipelineAttentionBanner({ pipeline, scopeKey = "pipeline", autho
               onPress={onOpenDetails}
               style={({ pressed }) => [
                 styles.detailsButton,
-                { borderColor: border, backgroundColor: palette.card, opacity: pressed ? 0.72 : 1 },
+                { borderColor: border, backgroundColor: palette.card, transform: [{ scale: pressed ? 0.97 : 1 }] },
               ]}
             >
               <Text style={[styles.detailsText, { color: palette.ink }]}>Details</Text>
@@ -147,7 +147,7 @@ export function PipelineAttentionBanner({ pipeline, scopeKey = "pipeline", autho
               onPress={() => dismissMobilePipelineAttention(dismissKey)}
               style={({ pressed }) => [
                 styles.dismissButton,
-                { opacity: pressed ? 0.6 : 1 },
+                { transform: [{ scale: pressed ? 0.97 : 1 }] },
               ]}
             >
               <X size={14} color={palette.muted} strokeWidth={2.2} />
@@ -191,7 +191,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   label: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   prLink: {
@@ -201,12 +201,12 @@ const styles = StyleSheet.create({
   },
   prText: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "500",
   },
   detail: {
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   detailsButton: {
     alignSelf: "flex-start",

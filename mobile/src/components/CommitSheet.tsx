@@ -243,7 +243,7 @@ export function CommitSheet({
                 </Text>
               </View>
             </View>
-            <Pressable
+            <Pressable hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel="Close commit sheet"
               onPress={handleClose}
@@ -278,7 +278,7 @@ export function CommitSheet({
                   {visibleChips.map((file) => (
                     <View
                       key={file.path}
-                      style={[styles.fileChip, { backgroundColor: palette.card, borderColor: palette.border }]}
+                      style={[styles.fileChip]}
                     >
                       <Text numberOfLines={1} style={[styles.fileChipText, { color: palette.muted }]}>
                         {fileBasename(file.path)}
@@ -286,7 +286,7 @@ export function CommitSheet({
                     </View>
                   ))}
                   {extraChipCount > 0 ? (
-                    <View style={[styles.fileChip, { backgroundColor: palette.card, borderColor: palette.border }]}>
+                    <View style={[styles.fileChip]}>
                       <Text style={[styles.fileChipText, { color: palette.faint }]}>
                         +{extraChipCount} more
                       </Text>
@@ -302,7 +302,7 @@ export function CommitSheet({
 
             <View style={styles.fieldGroup}>
               <View style={styles.fieldHeader}>
-                <Text style={[styles.fieldLabel, { color: palette.muted }]}>SUMMARY</Text>
+                <Text style={[styles.fieldLabel, { color: palette.muted }]}>Summary</Text>
                 <Text
                   style={[
                     styles.charCount,
@@ -336,7 +336,7 @@ export function CommitSheet({
             </View>
 
             <View style={styles.fieldGroup}>
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>DESCRIPTION (OPTIONAL)</Text>
+              <Text style={[styles.fieldLabel, { color: palette.muted }]}>Description (optional)</Text>
               <TextInput
                 accessibilityLabel="Commit description"
                 value={description}
@@ -483,8 +483,8 @@ const styles = StyleSheet.create({
   overlay: { flex: 1, justifyContent: "flex-end" },
   scrim: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0, 0, 0, 0.58)" },
   sheet: {
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingTop: 10,
@@ -496,7 +496,7 @@ const styles = StyleSheet.create({
   headerMeta: { flex: 1, minWidth: 0 },
   title: { fontSize: 17, fontWeight: "600" },
   branchRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 3 },
-  branchText: { fontSize: 12.5, fontFamily: MONO_FONT, flexShrink: 1 },
+  branchText: { fontSize: 13, fontFamily: MONO_FONT, flexShrink: 1 },
   closeButton: {
     width: 32,
     height: 32,
@@ -513,38 +513,32 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   stagedHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  stagedCount: { fontSize: 12.5, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  stagedCount: { fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] },
   statsRow: { flexDirection: "row", gap: 6 },
   statPill: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontFamily: MONO_FONT,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 5,
+    borderRadius: 8,
     overflow: "hidden",
   },
   chipsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  fileChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 7,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: "100%",
-  },
-  fileChipText: { fontSize: 11.5, fontFamily: MONO_FONT },
-  emptyStagedText: { fontSize: 12.5 },
+  fileChip: { maxWidth: "100%" },
+  fileChipText: { fontSize: 12, fontFamily: MONO_FONT },
+  emptyStagedText: { fontSize: 13 },
   fieldGroup: { gap: 6 },
   fieldHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  fieldLabel: { fontSize: 11.5, fontWeight: "600", letterSpacing: 0.6 },
-  charCount: { fontSize: 11.5, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
+  fieldLabel: { fontSize: 12, fontWeight: "600" },
+  charCount: { fontSize: 12, fontFamily: MONO_FONT, fontVariant: ["tabular-nums"] },
   summaryInput: {
     paddingHorizontal: 14,
     paddingVertical: 11,
     borderRadius: 12,
     borderWidth: 1.5,
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: "500",
   },
   descInput: {
@@ -552,14 +546,14 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
-    fontSize: 13.5,
+    fontSize: 13,
     lineHeight: 19,
     minHeight: 68,
     textAlignVertical: "top",
   },
   errorCard: {
     padding: 12,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: 1,
     flexDirection: "row",
     alignItems: "flex-start",
@@ -579,7 +573,7 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
-    fontSize: 13.5,
+    fontSize: 13,
   },
   footer: { flexDirection: "row", alignItems: "center", gap: 10, paddingTop: 4 },
   cancelButton: {

@@ -71,7 +71,7 @@ export default function OrchestratorRunScreen() {
   const stateTone = stateMeta ? toneColors(palette, stateMeta.tone) : null;
 
   const headerTitle = run
-    ? `${shortRunLabel(run.id)} · ${detail.awaitingApproval ? "Plan Gate" : "Piece Steering"}`
+    ? `${shortRunLabel(run.id)} · ${detail.awaitingApproval ? "Plan" : "Pieces"}`
     : shortRunLabel(params.runId || "Run");
 
   const summary = detail.pieceSummary;
@@ -95,7 +95,7 @@ export default function OrchestratorRunScreen() {
   const primaryStateLabel =
     !detail.awaitingApproval && summary.needsAttention > 0
       ? `${summary.needsAttention} needs you`
-      : stateMeta?.label ?? "Orchestrator Run";
+      : stateMeta?.label ?? "Run";
 
   const refreshControl = (
     <RefreshControl
@@ -176,7 +176,7 @@ export default function OrchestratorRunScreen() {
         {run?.lead?.sessionId ? (
           <GlassIconButton
             testID="run-open-lead-session"
-            label="View lead session"
+            label="Open the main agent"
             size={40}
             icon={<FileText size={17} color={palette.ink} strokeWidth={2} />}
             onPress={() => handleOpenWorkerSession(run.lead.sessionId, run.lead.tabId)}
@@ -197,14 +197,14 @@ export default function OrchestratorRunScreen() {
         <View style={styles.center}>
           <EmptyState
             busy
-            title="Loading orchestrator run"
-            detail="Syncing proposed plan, piece DAG, and worker status."
+            title="Loading run"
+            detail="Syncing proposed plan, pieces and agent status."
           />
         </View>
       ) : !detail.supported ? (
         <View style={styles.center} testID="run-unsupported-state">
           <EmptyState
-            title="Orchestrator runs unavailable"
+            title="Runs unavailable"
             detail={SWARM_ORCHESTRATION_UNAVAILABLE_MESSAGE}
           />
         </View>
@@ -217,7 +217,7 @@ export default function OrchestratorRunScreen() {
         <View style={styles.center}>
           <EmptyState
             title="Run not found"
-            detail="This orchestrator run is no longer available on this computer."
+            detail="This run is no longer available on this computer."
           />
         </View>
       ) : detail.awaitingApproval ? (
@@ -281,11 +281,11 @@ const styles = StyleSheet.create({
     borderRadius: 3.5,
   },
   stateText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   subText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontVariant: ["tabular-nums"],
     flexShrink: 1,
   },

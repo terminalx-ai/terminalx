@@ -4,6 +4,7 @@ import { openExternalWebUrl } from "@/lib/externalUrl";
 import { LogoLinear } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/controls";
 import { errorMessage, issues as issuesApi, LINEAR_STATUS_EVENT, type LinearStatus } from "@/lib/api";
 
 const LINEAR_KEYS_URL = "https://linear.app/settings/account/security";
@@ -69,29 +70,29 @@ export function ConnectLinear({ onConnected }: { onConnected: () => void }) {
     }
   };
   return (
-    <div className="flex flex-col items-center gap-2 px-6 pb-5 pt-4 text-center" data-testid="connect-linear">
+    <div className="flex flex-col items-center gap-2 px-6 py-10 text-center" data-testid="connect-linear">
       <LogoLinear className="size-7 text-foreground" aria-hidden />
-      <p className="text-sm font-medium text-foreground">Connect Linear</p>
-      <p className="max-w-[36ch] text-xs leading-relaxed text-muted-foreground">Start sessions from your Linear issues. Connect with OAuth or a personal API key.</p>
+      <p className="text-base font-medium text-foreground">Connect Linear</p>
+      <p className="max-w-[36ch] text-sm text-muted-foreground">Start sessions from your Linear issues. You sign in in your browser.</p>
       {entering ? (
         <form
-          className="mt-1 flex w-full max-w-sm flex-col gap-2"
+          className="mt-3 flex w-full max-w-sm flex-col gap-2"
           onSubmit={(e) => {
             e.preventDefault();
             void connect();
           }}
         >
-          <input
+          <TextField
             autoFocus
             type="password"
             aria-label="Linear API key"
             value={key}
             onChange={(e) => setKey(e.target.value)}
             placeholder="lin_api_…"
-            className="h-8 w-full rounded-md bg-well px-2.5 font-mono text-xs outline-none ring-1 ring-hairline placeholder:text-faint focus:ring-ring/60"
+            className="font-mono"
           />
           <div className="flex items-center justify-between gap-2">
-            <button type="button" className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onClick={() => void openExternalWebUrl(LINEAR_KEYS_URL).catch(() => {})}>
+            <button type="button" className="rounded text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45" onClick={() => void openExternalWebUrl(LINEAR_KEYS_URL).catch(() => {})}>
               Create a key in Linear
             </button>
             <Button size="sm" type="submit" disabled={!key.trim() || saving}>
@@ -106,18 +107,12 @@ export function ConnectLinear({ onConnected }: { onConnected: () => void }) {
           )}
         </form>
       ) : (
-        <div className="mt-1 flex flex-col items-center gap-2">
+        <div className="mt-3 flex flex-col items-center gap-2">
           <Button size="sm" className="gap-1.5" disabled={saving} onClick={() => void startOAuth()}>
             {(saving || connectingOAuth) ? <ProcessingMark size="icon" tone="current" decorative /> : <LogoLinear aria-hidden />}
             {connectingOAuth ? "Waiting for Linear…" : "Connect Linear"}
           </Button>
-          <button
-            type="button"
-            className="text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 hover:text-foreground"
-            onClick={() => setEntering(true)}
-          >
-            Use an API key instead
-          </button>
+          <Button size="sm" variant="ghost" onClick={() => setEntering(true)}>Use an API key instead</Button>
           {error && (
             <p role="alert" className="text-xs text-destructive">
               {error}

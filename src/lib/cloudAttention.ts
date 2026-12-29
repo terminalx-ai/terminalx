@@ -42,7 +42,7 @@ export interface CloudAttention {
 }
 
 /** What is kept and what is lost once the machine is gone; the delete dialog says the same of saved conversations. */
-const MACHINE_GONE_INSTRUCTIONS = "Resuming cannot bring it back. Its files, and anything that was running on it, went with the machine. Conversations saved before it stopped can still be opened here until you delete the workspace. Delete the workspace, or create a new one for the same project.";
+const MACHINE_GONE_INSTRUCTIONS = "Waking it cannot bring it back. Its files, and anything that was running on it, went with the machine. Conversations saved before it stopped can still be opened here until you delete the VM. Delete the VM, or create a new one for the same project.";
 
 /** Local catalog evidence; saved with the row, never sent as authority to a runtime. */
 type ObservedItem = CloudWorkspaceListItem & {
@@ -174,16 +174,16 @@ const openSession = (instructions: string) => recovery("open-session", "Open ses
 
 function launchRecovery(code: string, input: CloudAttentionInput): CloudRecovery {
   if (agentLoginFailure(code)) {
-    return recovery("open-agent-logins", "Open Agent logins", "Open Settings → Organizations → this workspace's organization → Agent logins. An owner or admin can repair the agent login. Then open the session and start the agent; adding a login does not send the failed first prompt.");
+    return recovery("open-agent-logins", "Open Agent logins", "Open Settings → Organizations → this VM's organization → Agent logins. An owner or admin can repair the agent login. Then open the session and start the agent; adding a login does not send the failed first prompt.");
   }
-  if (code === "repository-access-denied") return recovery("check-github-access", "Check GitHub access", "Open this workspace's organization in Settings → Organizations and check that its GitHub connection can access the repository. Then open the session to check the checkout before starting the agent.");
+  if (code === "repository-access-denied") return recovery("check-github-access", "Check GitHub access", "Open this VM's organization in Settings → Organizations and check that its GitHub connection can access the repository. Then open the session to check the checkout before starting the agent.");
   if (["runtime-interrupted", "runtime-storage-replaced", "launch-intent-unavailable", "runtime-unsupported"].includes(code)) {
     return input.canRetryFirstTask
       ? recovery("retry-first-task", "Retry first task", "Check the session first: the prompt may already have been sent. Use the supported first-task retry only after confirming it is safe to send again.")
       : openSession("Open the session to start the agent yourself. Check whether the first prompt was sent before sending it again.");
   }
   const instructions: Record<string, string> = {
-    "agent-unavailable": "Open the session and install or choose an agent available in the workspace image, then start it yourself.",
+    "agent-unavailable": "Open the session and install or choose an agent available in the VM image, then start it yourself.",
     "repository-clone-failed": "Open the session and inspect the repository clone error. Repair the checkout before starting the agent.",
     "repository-branch-not-found": "Open the session and choose an existing base branch before starting the agent.",
     "repository-clone-timed-out": "Open the session and check network access and the checkout before retrying the clone.",
@@ -193,7 +193,7 @@ function launchRecovery(code: string, input: CloudAttentionInput): CloudRecovery
     "repository-sync-failed": "Open the session and repair the repository checkout before starting the agent.",
     "branch-create-failed": "Open the session and inspect the repository and work branch before starting the agent.",
     "agent-start-failed": "Open the session and inspect the agent startup error before starting it yourself.",
-    "agent-model-unavailable": "Open the session and choose a model listed by the workspace's agent CLI, then start the agent.",
+    "agent-model-unavailable": "Open the session and choose a model listed by the VM's agent CLI, then start the agent.",
     "payload-invalid": "Open the session and choose supported agent settings before starting the agent yourself.",
     "launch-expired": "Open the session and start the agent with your prompt. The expired first prompt cannot be recovered automatically.",
   };
@@ -204,8 +204,8 @@ function machineGoneAttention(message: string): CloudAttention {
   return {
     code: "cloud_workspace_machine_gone",
     message,
-    recovery: recovery("delete-workspace", "Delete workspace", MACHINE_GONE_INSTRUCTIONS),
-    alternatives: [recovery("create-workspace", "Create new workspace", "Create a new workspace for the same project after reviewing the provider and spend confirmation. This one stays until you delete it.")],
+    recovery: recovery("delete-workspace", "Delete VM", MACHINE_GONE_INSTRUCTIONS),
+    alternatives: [recovery("create-workspace", "Create new VM", "Create a new VM for the same project after reviewing the provider and spend confirmation. This one stays until you delete it.")],
   };
 }
 
@@ -225,8 +225,8 @@ export function resolveCloudAttention(item: CloudWorkspaceListItem, input: Cloud
   if (machineGone(null, workspace)) return machineGoneAttention(MACHINE_GONE_MESSAGE);
   if (input.connection === "updateRequired" && deletion(item) !== "failed") return {
     code: "runtime-update-required",
-    message: "The app and workspace runtime versions are incompatible. Update TerminalX before reconnecting.",
-    recovery: recovery("update-runtime", "Update runtime", "Update TerminalX to a version compatible with the workspace runtime, then reconnect to this workspace."),
+    message: "The app and VM runtime versions are incompatible. Update TerminalX before reconnecting.",
+    recovery: recovery("update-runtime", "Update runtime", "Update TerminalX to a version compatible with the VM runtime, then reconnect to this VM."),
   };
   const failedLaunch = launchFailed(item);
   const launchNeedsAttention = failedLaunch && launchFailureStands(item, input);
@@ -239,15 +239,15 @@ export function resolveCloudAttention(item: CloudWorkspaceListItem, input: Cloud
     const code = operation.errorCode ?? "cloud_workspace_operation_failed";
     let next: CloudRecovery;
     if (machineGone(operation)) return machineGoneAttention(workspaceFailureText(item, operation));
-    if (code === PROVISIONING_TIMEOUT_CODE) next = recovery("create-workspace", "Create workspace again", "The timed-out machine was deleted. Create a new workspace after reviewing the provider and spend confirmation.");
+    if (code === PROVISIONING_TIMEOUT_CODE) next = recovery("create-workspace", "Create VM again", "The timed-out machine was deleted. Create a new VM after reviewing the provider and spend confirmation.");
     else if (operation.action === "delete" && !deleteFailure(operation, workspace.provider).retry) next = recovery("contact-provider", "Contact provider support", workspaceFailureText(item, operation));
-    else if (code === "provider_permanent_delete_unavailable") next = recovery("contact-provider", "Contact provider support", "This provider connection cannot delete the workspace permanently. Check the resource in the provider's console or contact its support to finish removing it; retrying this unsupported action will not help.");
+    else if (code === "provider_permanent_delete_unavailable") next = recovery("contact-provider", "Contact provider support", "This provider connection cannot delete the VM permanently. Check the resource in the provider's console or contact its support to finish removing it; retrying this unsupported action will not help.");
     else if (agentLoginFailure(code)) next = launchRecovery(code, input);
     // A provider TerminalX provides (PRO-452) has no connection of the organization's to repair.
     else if ((code === "cloud_provider_credential_invalid" || code === "cloud_provider_connection_attention_required") && cloudProviderIsPlatform(workspace.provider)) next = recovery("contact-provider", "Contact TerminalX support", `${cloudProviderLabel(workspace.provider)} is provided by TerminalX, so there is no provider key for the organization to repair. Retry the failed action later; if it keeps failing, contact TerminalX support.`);
     else if (code === "cloud_provider_credential_invalid" || code === "cloud_provider_connection_attention_required") next = recovery("open-provider-settings", "Check provider connection", "An owner or admin can repair this organization's provider connection in Settings, then retry the failed action.");
-    else if (operation.action) next = { ...recovery("retry-operation", operation.action === "delete" ? "Retry delete" : `Retry ${operation.action}`, "Review the failure and retry through the workspace's lifecycle action, including its permission checks and confirmations."), operationAction: operation.action };
-    else next = recovery("create-workspace", "Create workspace again", "Review the provisioning failure and provider connection before creating a workspace again. Check the provider for any resources left by the failed attempt.");
+    else if (operation.action) next = { ...recovery("retry-operation", `Retry ${operation.action === "resume" ? "wake" : operation.action === "suspend" ? "stop" : operation.action}`, "Review the failure and retry through the VM's lifecycle action, including its permission checks and confirmations."), operationAction: operation.action };
+    else next = recovery("create-workspace", "Create VM again", "Review the provisioning failure and provider connection before creating a VM again. Check the provider for any resources left by the failed attempt.");
     return { code, message: agentLoginFailure(code) ? createErrorMessage(code) : workspaceFailureText(item, operation), recovery: next };
   }
   if (launchNeedsAttention) {
@@ -260,8 +260,8 @@ export function resolveCloudAttention(item: CloudWorkspaceListItem, input: Cloud
   const staleLaunchAttention = !launchNeedsAttention && (item as ObservedItem).resolvedLaunchAttention === launchFailureKey(item);
   if (workspace.state === "attention-required" && !staleLaunchAttention) return {
     code: "cloud_workspace_attention_required",
-    message: "The workspace needs attention. Open it to inspect its runtime and provider state.",
-    recovery: openSession("Open the workspace to inspect its runtime and provider state. If it cannot connect, an owner or admin can check the organization's provider connection in Settings."),
+    message: "The VM needs attention. Open it to inspect its runtime and provider state.",
+    recovery: openSession("Open the VM to inspect its runtime and provider state. If it cannot connect, an owner or admin can check the organization's provider connection in Settings."),
   };
   return null;
 }

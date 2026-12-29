@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { Bot, Check, Circle, CircleCheck, CircleX, Copy, FolderGit2, Pencil, RotateCcw, Square } from "@/icons";
+import { Bot, Check, CircleAlert, FolderGit2, Pencil, RotateCcw, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { CopySwap } from "@/components/ui/CopySwap";
+import { Notice, StateWord } from "@/components/ui/page";
+import { NoAccessNote } from "@/components/ui/SurfaceState";
 import { OnyxSelect } from "@/components/ui/select";
 import { api, type CloudWorkspaceProviderId, type CloudWorkspaceSetup } from "@/lib/api";
 import { listedProviders } from "@/lib/hiddenProviders";
@@ -14,13 +17,14 @@ import { EnvironmentRecipes } from "@/components/settings/EnvironmentRecipes";
 import { organizationGithubApp } from "@/lib/organizationGithubApp";
 import {
   BUILD_STAGES,
+  buildFailure,
+  buildTimeLeft,
   changeLabel,
   cleanDefinition,
   compareDefinitions,
   definitionProblem,
   emptyDefinition,
   environmentErrorMessage,
-  failureOutcome,
   failureSummary,
   isBuilding,
   organizationEnvironment,
@@ -36,14 +40,13 @@ import {
 } from "@/lib/organizationEnvironment";
 import { configErrorMessage, envToText, parseEnvText, workspaceConfig, type OrganizationConfigView } from "@/lib/workspaceConfig";
 import { cn } from "@/lib/cn";
-import { FieldLabel, PrimaryButton, StepActions, StepError, StepPage, useLeaveGuard } from "./FlowLayout";
+import { FieldLabel, PrimaryButton, StepActions, StepError, StepFold, StepPage, useLeaveGuard } from "./FlowLayout";
 import { LeaveWithoutBuildingDialog } from "./LeaveWithoutBuildingDialog";
 import type { StepProps } from "./stepProps";
 import { copyText } from "@/lib/clipboard";
 
 const BUILD_POLL_MS = 5000;
 const STAGES = BUILD_STAGES;
-const LOG_TAIL = 4;
 /** How much of a failed build's log goes to the agent asked to fix it. */
 const FIX_LOG_LINES = 60;
 
@@ -148,27 +151,32 @@ function stageName(stage: (typeof STAGES)[number], version: EnvironmentVersion):
   return stageLabel(stage);
 }
 
-function StateChip({ version }: { version: EnvironmentVersion }) {
-  const tone =
-    version.state === "succeeded"
-      ? "border-add/30 bg-add/10 text-add"
-      : version.state === "failed"
-        ? "border-destructive/30 bg-destructive/10 text-destructive"
-        : isBuilding(version)
-          ? "border-warning/30 bg-warning/10 text-warning"
-          : "border-hairline bg-well text-muted-foreground";
-  const label = version.state === "running" ? "Building" : version.state === "queued" ? "Waiting" : version.state === "succeeded" ? (version.publication === "published" ? "Active" : "Built") : version.state === "failed" ? "Failed" : version.state === "canceled" ? "Canceled" : version.state;
+function CopyLog({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
   return (
-    <span className={cn("inline-flex h-5 items-center gap-1 rounded-[5px] border px-1.5 text-xs", tone)}>
-      {isBuilding(version) && <ProcessingMark tone="current" decorative className="size-3" />}
-      {label}
-    </span>
+    <Button size="icon-xs" variant="ghost" className="absolute top-2 right-2" aria-label="Copy logs" onClick={() => void copyText(text).then(() => setCopied(true), () => undefined)}>
+      <CopySwap copied={copied} />
+    </Button>
   );
 }
 
-/** The right column of 12.05: the shown version's stages, its time and its log; a failed one as 14.15's card. */
+/** Where a build failed, as a person would say it: never the service's own code. */
+function failureText(version: EnvironmentVersion, active: EnvironmentVersion | null): string {
+  const phase = stageLabel(version.failurePhase ?? version.stage).toLowerCase();
+  const { line } = buildFailure(version);
+  const where = line !== null ? `, at line ${line}` : "";
+  return `It stopped while ${phase}${where}. ${active ? `New VMs keep starting from version ${active.number}.` : "New VMs keep starting from the provider's base image."}`;
+}
+
+/** How the build stands: what failed and the one thing to do about it, or how far it is. Its stages and log are folded. */
 function BuildPanel({
   version,
+  versions,
   detail,
   detailError,
   active,
@@ -179,6 +187,7 @@ function BuildPanel({
   onFix,
 }: {
   version: EnvironmentVersion | null;
+  versions: readonly EnvironmentVersion[];
   /** The shown version read on its own, with its log. */
   detail: EnvironmentVersion | null;
   detailError: string | null;
@@ -192,7 +201,6 @@ function BuildPanel({
 }) {
   const building = Boolean(version && isBuilding(version));
   const now = useNow(building);
-  const [copied, setCopied] = useState(false);
   const log = useRef<HTMLPreElement>(null);
   const shown = detail && version && detail.id === version.id ? detail : null;
   const text = logText(shown);
@@ -200,141 +208,88 @@ function BuildPanel({
     const node = log.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [text]);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
 
-  if (!version) {
-    return (
-      <div className="rounded-xl border border-hairline bg-card p-4" data-testid="cloud-setup-build-panel">
-        <div className="text-xs font-medium">Nothing is built yet</div>
-        <p className="mt-1 text-xs leading-[19px] text-muted-foreground">
-          No version has been built for this organization. Until one is, new workspaces start from the provider's base image and clone their repositories as they start.
-        </p>
-      </div>
-    );
-  }
+  if (!version) return null;
 
-  const copy = () => void copyText(text).then(() => setCopied(true), () => undefined);
-  const failed = version.state === "failed";
+  const read = shown ?? version;
   const lines = shown?.logs ?? [];
-  const logBody = !canManage ? null : shown === null ? (
-    detailError ? (
-      <p className="px-4 py-3 text-xs text-destructive">{detailError}</p>
-    ) : (
-      <p className="flex items-center gap-2 px-4 py-3 text-xs text-muted-foreground">
-        <ProcessingMark tone="current" decorative className="size-3.5" /> Loading the log…
-      </p>
-    )
-  ) : lines.length ? (
-    <pre ref={log} className="max-h-[260px] min-h-[120px] overflow-auto px-4 py-3 font-mono text-xs leading-[18px] whitespace-pre-wrap break-words">
-      {lines.map((entry, index) => (
-        <div key={index}>
-          <span className="text-faint">[{clock(entry.occurredAt)}]</span> {entry.content}
-        </div>
-      ))}
-    </pre>
-  ) : (
-    <p className="px-4 py-3 text-xs text-muted-foreground">{building ? "The builder has not written to the log yet." : "This version has no log."}</p>
-  );
+  const lastLine = lines.flatMap((entry) => entry.content.split("\n")).filter((line) => line.trim()).at(-1);
+  const marks = stageMarks(version);
+  const done = marks.filter((mark) => mark === "done").length;
+  const took = elapsed(version, now);
 
   return (
-    <div className="overflow-hidden rounded-xl border border-hairline bg-card" data-testid="cloud-setup-build-panel">
-      {failed ? (
-        <div className="border-b border-destructive/30 bg-destructive/5 p-4" role="alert">
-          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="flex items-center gap-1.5 text-xs font-medium">
-              <CircleX className="size-4 text-destructive" aria-hidden /> Build v{version.number} failed
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {[elapsed(version, now) && `after ${elapsed(version, now)}`, failureSummary(shown ?? version)].filter(Boolean).join(" · ")}
-            </span>
-          </div>
-          {/* The log's last lines, then what exited and what stays in use; never the internal error code (14.15). */}
-          <div className="mt-3 rounded-md bg-well px-3 py-2 font-mono text-xs leading-[18px]">
-            {lines
-              .flatMap((entry) => entry.content.split("\n"))
-              .filter((line) => line.trim())
-              .slice(-LOG_TAIL)
-              .map((line, index) => (
-                <div key={index} className="break-words text-muted-foreground">
-                  {line}
-                </div>
-              ))}
-            <div className="break-words text-destructive">{failureOutcome(shown ?? version, active)}</div>
-          </div>
+    <div className="mb-8" data-testid="cloud-setup-build-panel">
+      {version.state === "failed" ? (
+        <div role="alert" data-tone="failed" className="tx-notice rounded-xl px-4 py-3">
+          <p className="flex items-center gap-2 text-sm font-medium"><CircleAlert className="size-4 shrink-0 text-destructive" aria-hidden /> The last build failed</p>
+          <p className="mt-1 text-xs text-muted-foreground">{failureText(read, active)}</p>
+          {lastLine && <p className="mt-2 font-mono text-xs break-words text-foreground">{lastLine}</p>}
           {canManage && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button size="sm" disabled={Boolean(busy)} onClick={() => onRetry(version)}>
-                <RotateCcw /> Restart build
-              </Button>
-              {onFix && (
-                <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => onFix(version)}>
-                  <Bot /> Fix with an agent
-                </Button>
-              )}
-              <Button size="sm" variant="outline" disabled={!text} onClick={copy}>
-                {copied ? <Check /> : <Copy />} Copy logs
-              </Button>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {onFix && <Button size="sm" variant="secondary" disabled={Boolean(busy)} onClick={() => onFix(version)}><Bot /> Fix with an agent</Button>}
+              <Button size="sm" variant={onFix ? "ghost" : "secondary"} disabled={Boolean(busy)} onClick={() => onRetry(version)}><RotateCcw /> Build again</Button>
             </div>
           )}
         </div>
+      ) : building ? (
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <StateWord tone="working" live className="text-sm">{version.state === "queued" ? "Waiting to build" : stageName(version.stage as (typeof STAGES)[number], version)}</StateWord>
+            <span className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+              {[took, version.state === "running" && buildTimeLeft(version, versions, now)].filter(Boolean).join(" · ")}
+              {canManage && (
+                <Button size="xs" variant="ghost" busy={busy === `cancel:${version.id}`} disabled={Boolean(busy) && busy !== `cancel:${version.id}`} onClick={() => onCancel(version)}>Cancel build</Button>
+              )}
+            </span>
+          </div>
+          {/* Whole stages that are done, never an animation that only looks like progress. */}
+          <div className="mt-2 h-1 overflow-hidden rounded-full bg-(--control)" role="progressbar" aria-label="Stages done" aria-valuemin={0} aria-valuemax={STAGES.length} aria-valuenow={done}>
+            <div className="h-full rounded-full bg-info transition-[width] duration-200" style={{ width: `${(done / STAGES.length) * 100}%` }} />
+          </div>
+        </div>
       ) : (
-        <div className="p-4">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-medium">Version {version.number}</span>
-            <StateChip version={version} />
-            <span className="ml-auto text-xs text-muted-foreground tabular-nums">{elapsed(version, now)}</span>
-          </div>
-          <div className="mt-3 h-1 overflow-hidden rounded-full bg-well" aria-hidden>
-            <div
-              className={cn("h-full rounded-full", version.state === "succeeded" ? "bg-add" : version.state === "canceled" ? "bg-faint" : "bg-warning")}
-              style={{ width: `${(stageMarks(version).filter((mark) => mark === "done").length / STAGES.length) * 100}%` }}
-            />
-          </div>
-          <ol className="mt-3 grid gap-1" aria-label={`Stages of version ${version.number}`}>
+        <StateWord tone={version.state === "succeeded" ? "done" : "neutral"} className="text-sm">
+          {version.state === "canceled" ? `The last build was canceled. ${active ? `New VMs start from version ${active.number}.` : ""}`
+            : version.publication === "published" ? `New VMs start from version ${version.number}`
+            : active ? `Version ${version.number} is built. New VMs start from version ${active.number}` : `Version ${version.number} is built, and not in use yet`}
+        </StateWord>
+      )}
+      {(canManage || building) && (
+        <div className="mt-3"><StepFold title="Build log" answer={!building && took ? `version ${version.number}, ${took}` : `version ${version.number}`} data-testid="cloud-setup-build-log">
+          <ol className="grid gap-1.5" aria-label={`Stages of version ${version.number}`}>
             {STAGES.map((stage, index) => {
-              const mark = stageMarks(version)[index]!;
+              const mark = marks[index]!;
               return (
-                <li key={stage} className={cn("flex h-7 items-center gap-2.5 text-xs", mark === "pending" ? "text-faint" : "text-foreground")}>
-                  {mark === "done" ? (
-                    <CircleCheck className="size-4 text-add" aria-label="done" />
-                  ) : mark === "current" ? (
-                    <ProcessingMark state="processing" tone="info" label="running" className="size-4" />
-                  ) : mark === "canceled" ? (
-                    <Square className="size-3.5 text-muted-foreground" aria-label="canceled" />
-                  ) : (
-                    <Circle className="size-4 text-faint" strokeDasharray="3 3" aria-label="not started" />
-                  )}
+                <li key={stage} className={cn("flex items-center gap-2.5 text-xs", mark === "pending" ? "text-faint" : "text-foreground")}>
+                  <span className="grid size-4 shrink-0 place-items-center">
+                    {mark === "done" ? <Check className="size-3.5 text-success" aria-label="done" />
+                      : mark === "current" ? <ProcessingMark state="processing" tone="info" label="running" className="size-4" />
+                      : mark === "failed" ? <X className="size-3.5 text-destructive" aria-label="failed" />
+                      : <span className="size-1.5 rounded-full bg-faint" role="img" aria-label={mark === "canceled" ? "canceled" : "not started"} />}
+                  </span>
                   {stageName(stage, version)}
                 </li>
               );
             })}
           </ol>
-          {version.state === "succeeded" && version.publication !== "published" && (
-            <p className="mt-2 text-xs text-muted-foreground">{active ? `Version ${active.number} is the active one.` : "Built, and not published."}</p>
-          )}
-        </div>
-      )}
-      {canManage && (
-        <>
-          <div className="flex items-center gap-3 border-t border-hairline px-4 py-2">
-            <span className="text-xs text-muted-foreground">Build log</span>
-            {!failed && (
-              <Button size="xs" variant="ghost" className="ml-auto text-xs" disabled={!text} onClick={copy}>
-                {copied ? <Check /> : <Copy />} Copy logs
-              </Button>
-            )}
-            {building && (
-              <Button size="xs" variant="ghost" className={cn("text-xs text-destructive hover:text-destructive", failed && "ml-auto")} disabled={Boolean(busy)} onClick={() => onCancel(version)}>
-                {busy === `cancel:${version.id}` ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />} Cancel build
-              </Button>
-            )}
-          </div>
-          <div className="border-t border-hairline bg-well">{logBody}</div>
-        </>
+          {canManage && (shown === null ? (
+            detailError
+              ? <Notice tone="failed" className="mt-3">{detailError}</Notice>
+              : <p className="tx-late mt-3 flex items-center gap-2 text-xs text-muted-foreground"><ProcessingMark tone="current" decorative className="size-3.5" /> Loading the log…</p>
+          ) : lines.length ? (
+            <div className="relative mt-3">
+              <pre ref={log} className="max-h-[260px] overflow-auto rounded-xl bg-well py-3 ps-4 pe-12 font-mono text-xs leading-[18px] whitespace-pre-wrap break-words scrollbar-thin">
+                {lines.map((entry, index) => (
+                  <div key={index}><span className="text-faint">[{clock(entry.occurredAt)}]</span> {entry.content}</div>
+                ))}
+              </pre>
+              <CopyLog text={text} />
+            </div>
+          ) : (
+            <p className="mt-3 text-xs text-muted-foreground">{building ? "Nothing is in the log yet." : "This build left no log."}</p>
+          ))}
+        </StepFold></div>
       )}
     </div>
   );
@@ -395,7 +350,7 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
       );
       if (!alive.current) return;
       setDraft(null);
-      setNotice("Saved. New workspaces get these variables when they are created; no build is needed.");
+      setNotice("Saved. New VMs get these variables when they are created; no build is needed.");
       await load();
     } catch (failure) {
       if (!alive.current) return;
@@ -425,28 +380,21 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
   const entries = Object.entries(view?.organization.env ?? {});
   const editable = Boolean(view?.canEdit) && !disabled;
   return (
-    <section className="mt-6" aria-label="Shared environment variables">
-      {/* One line: the label, its hint (cut short when narrow), then the actions at the right (14.15). */}
-      <div className="mb-1.5 flex min-w-0 items-center gap-1">
-        <span className="shrink-0 text-xs font-medium whitespace-nowrap">Shared environment variables</span>
-        <span className="min-w-0 truncate text-xs text-muted-foreground">· applied when a workspace is created</span>
+    <StepFold title="Shared variables" answer={!view ? undefined : entries.length ? `${entries.length} set for every VM` : "none"} data-testid="cloud-setup-shared-variables">
+      <section aria-label="Shared environment variables">
+      <div className="mb-2 flex min-w-0 flex-wrap items-center gap-1">
+        <span className="min-w-0 flex-1 text-xs text-muted-foreground">Given to each new VM as it is created. No build is needed.</span>
         {editable && (
-          <span className="ml-auto flex shrink-0 gap-1">
+          <span className="flex shrink-0 gap-1">
             <input ref={file} type="file" accept=".env,text/plain" className="hidden" onChange={(event) => void importFile(event)} />
-            <Button size="xs" variant="ghost" className="text-xs" onClick={() => file.current?.click()}>
-              Import .env
-            </Button>
-            {draft === null && (
-              <Button size="xs" variant="ghost" className="text-xs" onClick={() => setDraft(envToText(view?.organization.env ?? {}))}>
-                Edit
-              </Button>
-            )}
+            <Button size="xs" variant="ghost" onClick={() => file.current?.click()}>Import .env</Button>
+            {draft === null && <Button size="xs" variant="ghost" onClick={() => setDraft(envToText(view?.organization.env ?? {}))}>Edit</Button>}
           </span>
         )}
       </div>
       {!view ? (
         loading ? (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading the shared variables…
           </p>
         ) : (
@@ -461,7 +409,7 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
         <>
           <textarea
             aria-label="Shared environment variables, one NAME=value per line"
-            className="min-h-24 w-full rounded-lg border border-hairline bg-card px-3 py-2 font-mono text-xs leading-5 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
+            className="tx-field min-h-24 w-full rounded-[10px] bg-transparent px-3 py-2 font-mono text-xs leading-5 outline-none"
             rows={Math.max(3, draft.split("\n").length + 1)}
             spellCheck={false}
             value={draft}
@@ -469,8 +417,8 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
             onChange={(event) => setDraft(event.target.value)}
           />
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button size="sm" disabled={saving || !parsed || "error" in parsed} onClick={() => void save()}>
-              {saving && <ProcessingMark size="icon" tone="current" decorative />} Save variables
+            <Button size="sm" variant="secondary" busy={saving} disabled={!parsed || "error" in parsed} onClick={() => void save()}>
+              Save variables
             </Button>
             <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(null)}>
               Cancel
@@ -483,9 +431,9 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
           </div>
         </>
       ) : entries.length ? (
-        <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card">
+        <ul className="flex flex-col gap-1.5">
           {entries.map(([name, value]) => (
-            <li key={name} className="grid grid-cols-[minmax(0,180px)_minmax(0,1fr)] items-center gap-4 px-3 py-2 font-mono text-xs">
+            <li key={name} className="grid grid-cols-[minmax(0,180px)_minmax(0,1fr)] items-center gap-4 font-mono text-xs">
               <span className="truncate">{name}</span>
               <span className="truncate text-muted-foreground">{value}</span>
             </li>
@@ -496,7 +444,8 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
       )}
       {view && error && <p className="mt-2 text-xs text-destructive">{error}</p>}
       {notice && draft === null && <p className="mt-2 text-xs text-muted-foreground">{notice}</p>}
-    </section>
+      </section>
+    </StepFold>
   );
 }
 
@@ -773,6 +722,7 @@ export function EnvironmentStep(props: StepProps) {
     status && status.supported ? (
       <BuildPanel
         version={shownVersion}
+        versions={status.versions}
         detail={detail}
         detailError={detailError}
         active={activeVersion}
@@ -786,7 +736,7 @@ export function EnvironmentStep(props: StepProps) {
   // The agent run outlives this step; coming back to it shows it again.
   const fixPanel =
     status && status.supported && status.canManage && recipes && provider && (fixing || (preparation.kind !== "none" && preparation.provider === provider.id)) ? (
-      <section className="mt-4 rounded-xl border border-hairline bg-card p-4" aria-label="Fix with an agent" data-testid="cloud-setup-fix-with-agent">
+      <section className="mb-8" aria-label="Fix with an agent" data-testid="cloud-setup-fix-with-agent">
         <ConfigureEnvironmentWithAgent key={fixPresses} status={status} organizationId={organization.id} failure={fixing} autoBegin={fixing !== null} onSaved={() => void load(provider.id)} />
         {recipes.length > 0 && (
           <EnvironmentRecipes
@@ -808,57 +758,48 @@ export function EnvironmentStep(props: StepProps) {
   const sources = setup && setup !== "failed" ? setup.sources : [];
   const sourceId = sources.some((source) => source.id === record.machine?.sourceId) ? record.machine!.sourceId! : setup && setup !== "failed" ? setup.defaults.sourceId : "";
   const disabled = Boolean(busy);
+  const scripted = draft.repositories.filter((repository) => repository.setup.some((step) => step.script.trim())).length;
 
   let body: ReactNode;
   let actions: ReactNode;
   if (provider === undefined || (provider && !status && loading)) {
     body = (
-      <p className="flex items-center gap-2 text-xs text-muted-foreground">
+      <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
         <ProcessingMark tone="current" decorative className="size-4" /> Loading the environment…
       </p>
     );
     actions = null;
   } else if (!provider || !status) {
     body = error ? (
-      <div className="flex items-center gap-2">
-        <p className="text-xs text-destructive" role="alert">{error}</p>
-        <Button size="sm" variant="outline" onClick={() => (provider ? void load(provider.id) : void loadProviders())}>
-          Try again
-        </Button>
-      </div>
+      <Notice tone="failed" title="The environment could not be read" action={<Button size="sm" variant="secondary" onClick={() => (provider ? void load(provider.id) : void loadProviders())}>Try again</Button>}>{error}</Notice>
     ) : (
-      <p className="text-xs text-muted-foreground">Connect a compute provider in the Compute step to build an environment. Workspaces need one to start at all.</p>
+      <Notice title="Choose where agents run first">This step prepares those machines. Go back to Compute, or go on and do both later from Settings.</Notice>
     );
-    actions = <PrimaryButton onClick={onContinue}>Continue</PrimaryButton>;
+    actions = <PrimaryButton onClick={() => onContinue()}>Continue</PrimaryButton>;
   } else if (!status.supported) {
     body = (
-      <p className="text-xs text-muted-foreground" role="status">
-        {name} cannot build environment images yet. Workspaces on {name} clone their repositories when they start, so there is nothing to build here.
-      </p>
+      <Notice title="Nothing to do here">{name} prepares each VM as it starts and clones its repositories then.</Notice>
     );
-    actions = <PrimaryButton onClick={onContinue}>Continue</PrimaryButton>;
+    actions = <PrimaryButton onClick={() => onContinue()}>Continue</PrimaryButton>;
   } else if (!status.canManage) {
     body = (
-      <p className="text-xs text-muted-foreground" role="status">
+      <NoAccessNote>
         Only organization owners and admins set up the environment and build its versions.{" "}
-        {activeVersion ? `New workspaces start from version ${activeVersion.number}.` : "No version is built yet, so new workspaces start from the provider's base image."}
-      </p>
+        {activeVersion ? `New VMs start from version ${activeVersion.number}.` : "No version is built yet, so new VMs start from the provider's base image."}
+      </NoAccessNote>
     );
-    actions = <PrimaryButton onClick={onContinue}>Continue</PrimaryButton>;
+    actions = <PrimaryButton onClick={() => onContinue()}>Continue</PrimaryButton>;
   } else {
     const confirmedRetry = confirming?.startsWith("retry:") ? status.versions.find((version) => `retry:${version.id}` === confirming) : undefined;
     const needsBuild = template ? dirty || status.rebuildRequired : dirty;
     body = (
       <>
-        <div className="mb-1.5 flex items-baseline justify-between">
-          <FieldLabel htmlFor="cloud-setup-install-script" hint="runs once per version, as root">
-            Machine install script
-          </FieldLabel>
-          <span className="text-xs text-muted-foreground">{template ? `Revision ${template.revision}` : "Not saved yet"}</span>
-        </div>
+        <FieldLabel htmlFor="cloud-setup-install-script" hint="runs as root, once for each build">
+          Install script
+        </FieldLabel>
         <textarea
           id="cloud-setup-install-script"
-          className="w-full rounded-lg border border-hairline bg-card px-3.5 py-3 font-mono text-xs leading-5 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60"
+          className="tx-field w-full rounded-[10px] bg-transparent px-3.5 py-3 font-mono text-xs leading-5 outline-none placeholder:text-faint disabled:opacity-60"
           rows={Math.max(5, draft.installScript.split("\n").length + 1)}
           spellCheck={false}
           placeholder="# Tools every repository needs, for example: apt-get install -y postgresql-client"
@@ -869,42 +810,16 @@ export function EnvironmentStep(props: StepProps) {
             edit((current) => ({ ...current, installScript }));
           }}
         />
-        {setup === "failed" ? (
-          <div className="mt-2 flex items-center gap-2">
-            <p className="text-xs text-muted-foreground">TerminalX could not read {name}'s base images.</p>
-            <Button size="xs" variant="ghost" onClick={() => void loadSetup(provider.id)}>
-              Retry
-            </Button>
-          </div>
-        ) : setup && sources.length > 1 ? (
-          <div className="mt-3 flex items-center gap-3 text-xs">
-            <span className="font-medium">Base image</span>
-            <OnyxSelect
-              aria-label="Base image"
-              variant="pill"
-              className="h-8 min-w-36 rounded-md bg-card px-2 text-xs"
-              value={sourceId}
-              onValueChange={(next) => chooseSource(next)}
-              options={sources.map((source) => ({
-                value: source.id,
-                label: source.label,
-              }))}
-            />
-            {sources.find((source) => source.id === sourceId)?.description && (
-              <span className="min-w-0 truncate text-xs text-muted-foreground">{sources.find((source) => source.id === sourceId)!.description}</span>
-            )}
-          </div>
-        ) : setup && sources.length === 1 ? (
-          <p className="mt-3 text-xs">
-            <span className="font-medium">Base image</span> <span className="text-muted-foreground">· {sources[0]!.label}</span>
-            {sources[0]!.description && <span className="text-muted-foreground"> · {sources[0]!.description}</span>}
-          </p>
+        {outdated ? (
+          <p className="mt-2 text-xs text-destructive">Someone changed the environment while you were editing. Discard your changes to load theirs.</p>
+        ) : problem ? (
+          <p className="mt-2 text-xs text-destructive">{problem}</p>
+        ) : !dirty && status.rebuildRequired && !building && status.pendingChanges.length > 0 ? (
+          <p className="mt-2 text-xs text-warning">Not built yet: {status.pendingChanges.map(changeLabel).join(", ")}.</p>
         ) : null}
 
-        <div className="mt-6 mb-1.5 text-xs">
-          <span className="font-medium">Repository setup</span>
-          <span className="text-muted-foreground"> · runs inside each clone, kept apart from the machine script</span>
-        </div>
+        <div className="mt-6 flex flex-col gap-1">
+        <StepFold title="Setup in each repository" answer={chosenError ? "could not be read" : !chosen ? undefined : draft.repositories.length === 0 ? "no repository chosen" : scripted === 0 ? "none needed so far" : `${scripted} of ${draft.repositories.length} with a command`} data-testid="cloud-setup-repositories">
         {chosenError ? (
           <div className="flex items-center gap-2">
             <p className="text-xs text-destructive">{chosenError}</p>
@@ -917,16 +832,16 @@ export function EnvironmentStep(props: StepProps) {
             <ProcessingMark tone="current" decorative className="size-3.5" /> Reading the chosen repositories…
           </p>
         ) : draft.repositories.length === 0 && dropped.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No repository is chosen in the GitHub step, so none is cloned into the image. Choose repositories there to build them in.</p>
+          <p className="text-xs text-muted-foreground">No repository is chosen in the GitHub step, so none is prepared here.</p>
         ) : (
-          <ul className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-card" aria-label="Repository setup">
+          <ul className="flex flex-col divide-y divide-hairline" aria-label="Repository setup">
             {draft.repositories.map((repository) => {
               const key = keyOf(repository);
               const fixed = singleScript(savedByKey.get(key)) === null;
               const script = repository.setup[0]?.script ?? "";
               const inputId = `cloud-setup-repository-${key.replace(/[^a-z0-9]/g, "-")}`;
               return (
-                <li key={key} className="flex items-start gap-3 px-3 py-2.5">
+                <li key={key} className="flex items-start gap-3 py-2">
                   <FolderGit2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
                   <span className="w-[150px] shrink-0 truncate pt-px font-mono text-xs" title={`${repository.owner}/${repository.name} on ${repository.defaultBranch || "an unknown branch"}`}>
                     {repository.name}
@@ -965,7 +880,7 @@ export function EnvironmentStep(props: StepProps) {
               );
             })}
             {dropped.map((repository) => (
-              <li key={keyOf(repository)} className="flex items-center gap-3 px-3 py-2.5 text-faint">
+              <li key={keyOf(repository)} className="flex items-center gap-3 py-2 text-faint">
                 <FolderGit2 className="size-4 shrink-0" aria-hidden />
                 <span className="w-[150px] shrink-0 truncate font-mono text-xs line-through">{repository.name}</span>
                 <span className="min-w-0 flex-1 text-xs">No longer chosen in the GitHub step. Removed from the environment when you save.</span>
@@ -974,20 +889,24 @@ export function EnvironmentStep(props: StepProps) {
           </ul>
         )}
 
+        </StepFold>
         <SharedVariables disabled={disabled} onDirtyChange={setSharedVarsDirty} />
-
-        <p className="mt-4 text-xs text-muted-foreground">
-          Saving makes a new revision; it builds nothing. Edits after this build show as unbuilt changes until you build again.
-        </p>
-        {outdated ? (
-          <p className="mt-2 text-xs text-destructive">
-            The environment was changed since you started editing (it is now revision {template?.revision ?? 0}). Discard your changes to load it.
-          </p>
-        ) : problem ? (
-          <p className="mt-2 text-xs text-destructive">{problem}</p>
-        ) : !dirty && status.rebuildRequired && !building && status.pendingChanges.length > 0 ? (
-          <p className="mt-2 text-xs text-warning">Not built yet: {status.pendingChanges.map(changeLabel).join(", ")}.</p>
-        ) : null}
+        {(setup === "failed" || sources.length > 0) && (
+          <StepFold title="Base image" answer={setup === "failed" ? "could not be read" : sources.find((source) => source.id === sourceId)?.label} data-testid="cloud-setup-base-image">
+            {setup === "failed" ? (
+              <Notice action={<Button size="sm" variant="secondary" onClick={() => void loadSetup(provider.id)}>Try again</Button>}>TerminalX could not read {name}'s base images. The build uses the one chosen before.</Notice>
+            ) : (
+              <>
+                {sources.length > 1 && (
+                  <OnyxSelect aria-label="Base image" className="h-9 w-full max-w-72 px-3 text-sm" value={sourceId} onValueChange={(next) => chooseSource(next)}
+                    options={sources.map((source) => ({ value: source.id, label: source.label }))} />
+                )}
+                <p className="mt-1.5 text-xs text-muted-foreground">{sources.find((source) => source.id === sourceId)?.description ?? `The only one ${name} offers.`}</p>
+              </>
+            )}
+          </StepFold>
+        )}
+        </div>
       </>
     );
     actions =
@@ -996,17 +915,17 @@ export function EnvironmentStep(props: StepProps) {
           <PrimaryButton busy={busy === "build" || busy === confirming} disabled={disabled} onClick={() => (confirmedRetry ? retry(confirmedRetry) : build())}>
             Start build
           </PrimaryButton>
-          <Button variant="ghost" className="h-9 text-xs" disabled={disabled} onClick={() => setConfirming(null)}>
+          <Button variant="ghost" className="h-9" disabled={disabled} onClick={() => setConfirming(null)}>
             Cancel
           </Button>
           <span className="basis-full text-xs text-muted-foreground">
-            {confirmedRetry ? `Build version ${confirmedRetry.number}'s template again as a new version. ` : ""}
+            {confirmedRetry ? `Build version ${confirmedRetry.number}'s template again. ` : ""}
             {spendNote}
           </span>
         </>
       ) : building && !dirty ? (
         <>
-          <PrimaryButton onClick={onContinue}>Continue while it builds</PrimaryButton>
+          <PrimaryButton onClick={() => onContinue()}>Continue while it builds</PrimaryButton>
           <span className="text-xs text-muted-foreground">
             You can invite people now. They can start sessions once version {buildingVersion?.number ?? shownVersion?.number} is ready.
           </span>
@@ -1017,18 +936,18 @@ export function EnvironmentStep(props: StepProps) {
             {dirty ? "Save and build" : "Build"}
           </PrimaryButton>
           {dirty && (
-            <Button variant="ghost" className="h-9 text-xs" disabled={disabled} onClick={() => setEdits(null)}>
+            <Button variant="ghost" className="h-9" disabled={disabled} onClick={() => setEdits(null)}>
               Discard changes
             </Button>
           )}
-          <Button variant="outline" className="h-9 text-xs" disabled={disabled} onClick={onContinue}>
+          <Button variant="ghost" className="h-9" disabled={disabled} onClick={() => onContinue({ later: true })}>
             Continue without building
           </Button>
           {building && <span className="text-xs text-muted-foreground">A build is running. Your changes can be saved and built once it ends.</span>}
         </>
       ) : (
         <>
-          <PrimaryButton onClick={onContinue}>Continue</PrimaryButton>
+          <PrimaryButton onClick={() => onContinue()}>Continue</PrimaryButton>
           {!template && <span className="text-xs text-muted-foreground">Add an install script, or choose repositories in the GitHub step, to build a version.</span>}
         </>
       );
@@ -1036,18 +955,11 @@ export function EnvironmentStep(props: StepProps) {
 
   return (
     <StepPage
-      title="Build the environment"
-      description="A version is a snapshot of the machine with your tools installed and repositories cloned. New workspaces start from the active version in seconds."
-      wide
-      aside={
-        panel && (
-          <>
-            {panel}
-            {fixPanel}
-          </>
-        )
-      }
+      title="What should every machine have installed?"
+      description="TerminalX installs it once and keeps a copy, so each new VM starts ready in seconds. Leave it empty if the standard tools are enough."
     >
+      {panel}
+      {fixPanel}
       {body}
       <StepError>{status ? error : null}</StepError>
       {actions && <StepActions>{actions}</StepActions>}

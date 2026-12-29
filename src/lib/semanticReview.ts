@@ -409,9 +409,6 @@ export async function postSemanticReviewInlineComment(
 /** Maximum byte budget for inline PR review comments (mirrors backend 16 KiB limit). */
 export const MAX_INLINE_PR_COMMENT_BYTES = 16 * 1024;
 
-/** Tooltip shown when Comment on PR is disabled because no active PR context is available. */
-export const PR_COMMENT_DISABLED_TOOLTIP = "Open an active PR to post inline review comments";
-
 const utf8Encoder = new TextEncoder();
 
 /** Return the exact UTF-8 byte length of an inline PR review comment draft. */
@@ -582,9 +579,9 @@ export function formatFindingInlineCommentDraft(finding: ReviewFinding): string 
         : "Info";
   const categoryLabel =
     finding.category === "resourceLeak"
-      ? "Resource Leak"
+      ? "Resource leak"
       : finding.category === "errorHandling"
-        ? "Error Handling"
+        ? "Error handling"
         : finding.category.charAt(0).toUpperCase() + finding.category.slice(1);
 
   const lines: string[] = [

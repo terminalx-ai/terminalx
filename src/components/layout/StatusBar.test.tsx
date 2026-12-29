@@ -332,7 +332,7 @@ describe("status bar usage", () => {
   it("opens the full stats view from the usage popover footer", () => {
     render(<StatusBar onOpenUsageDetails={openStats} />);
     fireEvent.click(screen.getByRole("button", { name: /Claude 5h 12% used/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Open Stats & Usage" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open usage" }));
     expect(openStats).toHaveBeenCalledOnce();
   });
 
@@ -1019,6 +1019,19 @@ describe("status bar usage", () => {
   });
 });
 
+it("keeps the agent count in a sidebar too narrow for its word", async () => {
+  const { SidebarStatus } = await import("./StatusBar");
+  statusState.settings.resources = true;
+  statusState.resources.agentCount = 3;
+  render(<TooltipProvider><SidebarStatus /></TooltipProvider>);
+  const button = screen.getByRole("button", { name: /3 live agents/ });
+  expect(button.textContent).toBe("3 agents");
+  const hides = (element: Element | null) => /@max-\[250px\]\/sidebar-footer:hidden/.test(element?.getAttribute("class") ?? "");
+  // Only the word goes; the button and its number stay.
+  expect(hides(within(button).getByText(/agents/, { selector: "span span" }))).toBe(true);
+  for (let element: Element | null = button; element; element = element.parentElement) expect(hides(element)).toBe(false);
+});
+
 it("removes stale resource counts and kill rows on disconnect, then restores a fresh snapshot", () => {
   statusState.settings.resources = true;
   statusState.resources.agentCount = 7;
@@ -1245,8 +1258,8 @@ it("uses calm chrome styling, elevated opaque popovers, and a success pill for k
   expect(bar.className).toContain("text-xs");
 
   const awake = screen.getByTestId("status-keeping-awake");
-  expect(awake.className).toContain("tx-status-pill");
-  expect(awake.className).toContain("tx-pill-success");
+  // A state is a word with a dot, not a filled badge.
+  expect(awake.className).not.toContain("tx-status-pill");
   expect(awake.textContent).toContain("Keeping awake");
 
   openResources();

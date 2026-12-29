@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox, TextField } from "@/components/ui/controls";
+import { StateWord } from "@/components/ui/page";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogScrollArea, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage, pty } from "@/lib/api";
 import { closeAgentHandoff, closeCloseTabs, closeRenameTab, useDialogs, type TabRequest } from "@/lib/dialogs";
@@ -72,8 +74,8 @@ function RenameTabDialog({ session, request, onClose }: { session: SessionEntry;
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent width="max-w-[26rem]" onEscapeKeyDown={(e) => e.stopPropagation()}>
         <DialogHeader>
-          <DialogTitle className="text-base font-semibold">Rename tab</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground">Your own title for this tab. “Reset title” in its menu takes it away again.</DialogDescription>
+          <DialogTitle>Rename tab</DialogTitle>
+          <DialogDescription>Your own title for this tab. “Reset title” in its menu takes it away again.</DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(e) => {
@@ -81,13 +83,12 @@ function RenameTabDialog({ session, request, onClose }: { session: SessionEntry;
             void save();
           }}
         >
-          <input
+          <TextField
             ref={input}
             aria-label="Tab title"
             value={title}
             maxLength={120}
             onChange={(e) => setTitle(e.target.value)}
-            className="w-full rounded-md border border-border bg-well px-2.5 py-1.5 text-sm outline-none focus:border-ring"
           />
           {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
           <DialogFooter>
@@ -152,8 +153,8 @@ function CloseTabsDialog({ session, request, onClose }: { session: SessionEntry;
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent width="max-w-[30rem]" layout="pinned" onEscapeKeyDown={(e) => e.stopPropagation()}>
         <DialogHeader>
-          <DialogTitle className="text-base font-semibold">{closing.length ? `Close ${count(closing.length)}?` : BULK_CLOSE_LABEL[request.action]}</DialogTitle>
-          <DialogDescription className="text-xs text-muted-foreground" data-testid="close-tabs-summary">
+          <DialogTitle>{closing.length ? `Close ${count(closing.length)}?` : BULK_CLOSE_LABEL[request.action]}</DialogTitle>
+          <DialogDescription data-testid="close-tabs-summary">
             {closing.length
               ? `“${BULK_CLOSE_LABEL[request.action]}” closes ${count(closing.length)} of this workspace${several ? ", across its sessions" : ""}. Conversations are kept and can be reopened; nothing is deleted from disk.`
               : pinned
@@ -163,17 +164,17 @@ function CloseTabsDialog({ session, request, onClose }: { session: SessionEntry;
         </DialogHeader>
         {busy.length > 0 && (
           <>
-            <p className="mb-1.5 shrink-0 text-xs font-medium text-warning">{busy.length === 1 ? "One of them has something going on:" : `${busy.length} of them have something going on:`}</p>
+            <p className="mb-1 shrink-0 text-xs font-medium text-muted-foreground">{busy.length === 1 ? "One of them has something going on:" : `${busy.length} of them have something going on:`}</p>
             <DialogScrollArea aria-label="Tabs with something going on" className="max-h-56 min-h-8">
               <ul className="flex flex-col gap-0.5" data-testid="close-tabs-busy">
                 {busy.map(({ tab, reasons }) => (
-                  <li key={tab.key} className="flex min-w-0 items-center gap-2 rounded-md bg-veil-card px-2 py-1 text-xs">
+                  <li key={tab.key} className="flex min-w-0 items-center gap-2 py-1 text-sm">
                     <TabIcon tab={tab} />
                     <span className="min-w-0 flex-1 truncate">
                       {peerLabel(tab, row.layout, harnessName)}
                       {sessionOf(tab) ? <span className="text-faint"> · {sessionOf(tab)}</span> : null}
                     </span>
-                    <span className="shrink-0 text-warning">{reasons.join(", ")}</span>
+                    <StateWord tone="attention" className="shrink-0">{reasons.join(", ")}</StateWord>
                   </li>
                 ))}
               </ul>
@@ -181,10 +182,9 @@ function CloseTabsDialog({ session, request, onClose }: { session: SessionEntry;
           </>
         )}
         {pinned > 0 && (
-          <label className="mt-3 flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-            <input type="checkbox" checked={withPinned} onChange={(event) => setWithPinned(event.target.checked)} />
+          <Checkbox checked={withPinned} onChange={setWithPinned} label={`Also close ${pinned === 1 ? "the pinned tab" : `the ${pinned} pinned tabs`} in range`} className="mt-3 gap-2">
             Also close {pinned === 1 ? "the pinned tab" : `the ${pinned} pinned tabs`} in range
-          </label>
+          </Checkbox>
         )}
         <DialogFooter>
           <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
@@ -193,7 +193,7 @@ function CloseTabsDialog({ session, request, onClose }: { session: SessionEntry;
               Close idle ones only ({idle.length})
             </Button>
           )}
-          <Button type="button" variant={busy.length ? "destructive" : "default"} disabled={working || !closing.length} onClick={() => void close(closing)}>
+          <Button type="button" variant={busy.length ? "danger" : "default"} disabled={working || !closing.length} onClick={() => void close(closing)}>
             Close {count(closing.length)}
           </Button>
         </DialogFooter>

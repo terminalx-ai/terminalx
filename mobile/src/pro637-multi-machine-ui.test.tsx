@@ -631,7 +631,7 @@ beforeEach(() => {
       throw new Error("CRITICAL INVARIANT VIOLATION: unified dashboard must never wake/open cloud session passively");
     }),
     resume: vi.fn(() => {
-      throw new Error("CRITICAL INVARIANT VIOLATION: unified dashboard must never passively resume stopped cloud workspace");
+      throw new Error("CRITICAL INVARIANT VIOLATION: unified dashboard must never passively resume stopped cloud VM");
     }),
   };
 
@@ -657,7 +657,7 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
 
     expect(byTestId("machine-switcher")).not.toBeNull();
     expect(byTestId("machine-switcher-pool-badge")?.textContent).toContain("Pool 2/3 online");
-    expect(byTestId("switch-to-all")?.textContent).toContain("All machines & Cloud");
+    expect(byTestId("switch-to-all")?.textContent).toContain("All machines and cloud");
     expect(byTestId("switch-to-all")?.textContent).toContain("2 cloud (0 auto-woken)");
 
     // Select "All machines & Cloud"
@@ -666,7 +666,7 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
 
     // Re-render in unified mode
     await render(<SessionsScreen />);
-    expect(byTestId("unified-switcher-trigger")?.textContent).toContain("All machines & Cloud");
+    expect(byTestId("unified-switcher-trigger")?.textContent).toContain("All machines and cloud");
     expect(byTestId("unified-dashboard-list")).not.toBeNull();
 
     // Open switcher again while in "all" mode -> shows live telemetry strip
@@ -677,6 +677,7 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
   it("offers a computer picker before selecting sessions from All machines & Cloud", async () => {
     setupApp({ dashboardMode: "all" });
     await render(<SessionsScreen />);
+    await clickTestId("sessions-menu");
     expect(byTestId("select-sessions")).toBeNull();
     await clickTestId("bulk-choose-machine");
     expect(byTestId("machine-switcher")).not.toBeNull();
@@ -719,7 +720,8 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
     await clickTestId("retry-host-host-gpu-box");
     expect(mocks.app.reconnectHost).toHaveBeenCalledWith("host-gpu-box");
 
-    // Toggle to By Machine / Project grouping
+    // Toggle to By machine / project grouping
+    await clickTestId("sessions-menu");
     await clickTestId("group-by-machine");
     const machineSections = [...container.querySelectorAll("[data-section]")].map((el) =>
       el.getAttribute("data-section"),
@@ -728,7 +730,8 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
     expect(machineSections).toContain("host:host-prod-runner");
     expect(machineSections).toContain("cloud:org-1");
 
-    // Toggle back to By Status
+    // Toggle back to By status
+    await clickTestId("sessions-menu");
     await clickTestId("group-by-status");
     const statusSections = [...container.querySelectorAll("[data-section]")].map((el) =>
       el.getAttribute("data-section"),
@@ -757,6 +760,7 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
     setupApp({ dashboardMode: "all", hasIssuesPipeline: true });
     await render(<SessionsScreen />);
 
+    await clickTestId("sessions-menu");
     expect(byTestId("sessions-issues-button")).not.toBeNull();
     await clickTestId("sessions-issues-button");
     expect(mocks.push).toHaveBeenCalledWith("/issues");
@@ -764,6 +768,8 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
     // Older host without issuesPipeline hides the shortcut
     setupApp({ dashboardMode: "host", hasIssuesPipeline: false });
     await render(<SessionsScreen key="no-issues" />);
+    await clickTestId("sessions-menu");
+    expect(byTestId("filter-all")).not.toBeNull();
     expect(byTestId("sessions-issues-button")).toBeNull();
   });
 
@@ -802,8 +808,9 @@ describe("PRO-637 SSH Fleet & Workspace Transfer Controls (37.02, 37.03)", () =>
 
     expect(api.sshFleetList).toHaveBeenCalledWith({ includeDiscovered: true });
     expect(byTestId("ssh-fleet-section")).not.toBeNull();
-    expect(byTestId("ssh-fleet-tunnels-bar")?.textContent).toContain("1 live tunnel");
-    expect(byTestId("ssh-fleet-tunnels-bar")?.textContent).toContain("14ms");
+    // Folded until it is asked for: these are machines of the machine, not the phone's own.
+    expect(byTestId("ssh-fleet-health-host-prod-runner")).toBeNull();
+    await clickTestId("ssh-fleet-toggle");
 
     // Paired SSH fleet machine health & latency badges
     expect(byTestId("ssh-fleet-health-host-prod-runner")?.textContent).toContain("Healthy · 14ms");
@@ -924,6 +931,7 @@ describe("PRO-637 SSH Fleet & Workspace Transfer Controls (37.02, 37.03)", () =>
   it("opens server QR pairing when tapping Pair on a discovered ~/.ssh/config host", async () => {
     setupApp({ hasMultiMachineTransfer: true, canDrive: true });
     await render(<MachinesScreen />);
+    await clickTestId("ssh-fleet-toggle");
     await clickTestId("pair-ssh-host-ml-train-h100");
     expect(byTestId("pairing-scanner")).not.toBeNull();
   });

@@ -130,6 +130,16 @@ describe("GrokBuildAgentsSection", () => {
     });
   });
 
+  it("says only that loading failed, not that no key is connected, and tries again", async () => {
+    vi.spyOn(api, "grokBuildProvider").mockRejectedValueOnce({ code: "cloud_workspace_unavailable" });
+    render(<GrokBuildAgentsSection organizationId="org-1" enabled />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not reach the TerminalX cloud service");
+    expect(screen.queryByTestId("grok-build-not-connected")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.getByTestId("grok-build-agent-row-gbagent_mac1")).toBeTruthy());
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("opens agent detail showing artifacts, PR link, and follow-up submission", async () => {
     const followUpSpy = vi.spyOn(api, "grokBuildSendFollowUp").mockResolvedValue({
       agent: { ...MACOS_AGENT, status: "running", latestRunId: "run-2" },

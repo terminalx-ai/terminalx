@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { openFold } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
 vi.mock("@/components/ui/tooltip", () => ({
@@ -44,8 +45,6 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 const mount = () => render(<SettingsPage initialTab="organizations" onBack={vi.fn()} />);
-/** The open page, without the menu beside it. */
-const page = () => document.querySelector<HTMLElement>('[data-search-page="organizations"]')!;
 
 describe("organization Settings", () => {
   it.each([false, true])("opens the full-window setup to create an organization, whatever the person belongs to (existing organizations: %s)", (existing) => {
@@ -54,11 +53,9 @@ describe("organization Settings", () => {
     const stop = onOpenCloudSetup((target) => opened.push(target));
     mount();
     expect(screen.queryByText("You do not belong to any organizations yet.") === null).toBe(existing);
-    fireEvent.click(within(page()).getByRole("button", { name: "Create organization" }));
-    // The switcher's Create organization button opens the same setup.
-    fireEvent.click(within(screen.getByRole("group", { name: "Organization switcher" })).getByRole("button", { name: "Create organization" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create organization" }));
     stop();
-    expect(opened).toEqual([{ kind: "create" }, { kind: "create" }]);
+    expect(opened).toEqual([{ kind: "create" }]);
     expect(api.organizationCreate).not.toHaveBeenCalled();
   });
 
@@ -86,8 +83,8 @@ describe("organization Settings", () => {
   it("lists names, roles, running state, and Show in sidebar switches; Local has no hide switch", () => {
     mount();
     expect(screen.getByRole("heading", { name: "Organizations" })).toBeTruthy();
-    expect(screen.getByText("owner · No running workspaces")).toBeTruthy();
-    expect(screen.getByText("member · No running workspaces")).toBeTruthy();
+    expect(screen.getByText("owner · No running VMs")).toBeTruthy();
+    expect(screen.getByText("member · No running VMs")).toBeTruthy();
     expect(screen.queryByRole("switch", { name: /Local/ })).toBeNull();
     fireEvent.click(screen.getByRole("switch", { name: "Show Beta in sidebar" }));
     expect(getPrefs().hiddenOrganizations).toEqual(["b"]);
@@ -100,6 +97,7 @@ describe("organization Settings", () => {
   it("defaults One to the default org, offers every org including hidden ones, and restores hide choices on All", () => {
     setPrefs({ hiddenOrganizations: ["a", "b"] });
     mount();
+    openFold("What the sidebar shows");
     const choices = within(screen.getByRole("radiogroup", { name: "Organizations in sidebar" }));
     fireEvent.click(choices.getByRole("radio", { name: "One organization" }));
     expect(getPrefs()).toMatchObject({ organizationDisplay: "one", selectedOrganization: "a" });
@@ -122,10 +120,10 @@ describe("organization Settings", () => {
     try {
       mocks.ask.mockResolvedValue(false);
       mount();
-      expect(screen.getByText("member · 2 running workspaces")).toBeTruthy();
+      expect(screen.getByText("member · 2 running VMs")).toBeTruthy();
       fireEvent.click(screen.getByRole("switch", { name: "Show Beta in sidebar" }));
       await waitFor(() => expect(mocks.ask).toHaveBeenCalledTimes(1));
-      expect(mocks.ask.mock.calls[0][0]).toMatchObject({ title: "Hide Beta?", body: expect.stringMatching(/2 running workspaces.*keep running and costing money/), action: "Hide organization" });
+      expect(mocks.ask.mock.calls[0][0]).toMatchObject({ title: "Hide Beta?", body: expect.stringMatching(/2 running VMs.*keep running and costing money/), action: "Hide organization" });
       expect(getPrefs().hiddenOrganizations).toEqual([]);
       mocks.ask.mockResolvedValue(true);
       fireEvent.click(screen.getByRole("switch", { name: "Show Beta in sidebar" }));
@@ -137,25 +135,18 @@ describe("organization Settings", () => {
   });
 });
 
-describe("Organizations in Account Settings", () => {
+describe("Organizations in the menu", () => {
   const nav = () => within(screen.getByRole("navigation", { name: "Settings sections" }));
-  const openOrganizations = () => {
-    fireEvent.click(nav().getByRole("button", { name: "Account" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Organizations" }));
+  /** The menu's list of organizations, opened if it is closed. */
+  const orgList = () => {
+    const toggle = within(nav().getByRole("group", { name: "Organizations" })).getByRole("button", { name: "Organizations" });
+    if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+    return within(document.getElementById("settings-organizations-list")!);
   };
-  const switcherTrigger = () => screen.getByTestId("organization-switcher-trigger");
-  const openSwitcher = () => {
-    fireEvent.click(switcherTrigger());
-    return within(screen.getByRole("listbox", { name: "Organizations" }));
-  };
-  const selectOrganizationFromDropdown = (name: RegExp | string) => {
-    const listbox = openSwitcher();
-    fireEvent.click(listbox.getByRole("option", { name }));
-  };
+  const choose = (name: RegExp | string) => fireEvent.click(orgList().getByRole("button", { name }));
   const sidebarOrgs = () => within(nav().getByRole("group", { name: "Organizations" }));
   const pagesOf = (name: string) => within(screen.getByRole("group", { name: `${name} settings` })).getAllByRole("button").map((button) => button.textContent);
   const shown = () => document.querySelector<HTMLElement>("[data-testid=organization-settings]");
-  const breadcrumb = () => screen.getByRole("navigation", { name: "Breadcrumb" }).textContent;
   beforeEach(() => {
     takeOrganizationRequest();
     takeAgentLoginsRequest("a");
@@ -163,56 +154,27 @@ describe("Organizations in Account Settings", () => {
     Element.prototype.scrollIntoView = vi.fn();
   });
 
-  it("shows a dropdown selector for organizations and role-allowed pages under Organizations", () => {
+  it("shows one organization's pages, those its role allows, in the menu's order", () => {
     render(<SettingsPage onBack={vi.fn()} />);
-    openOrganizations();
-    expect(switcherTrigger().textContent).toContain("All organizations");
-    expect(switcherTrigger().textContent).toContain("2");
-    const listbox = openSwitcher();
-    expect(listbox.getAllByRole("option").map((option) => option.textContent)).toEqual(["All organizations", "AAcmeOwner", "BBetaMember"]);
-    fireEvent.click(listbox.getByRole("option", { name: /^A?Acme/ }));
-    expect(switcherTrigger().getAttribute("data-organization")).toBe("a");
-    expect(switcherTrigger().textContent).toContain("Acme");
-    expect(switcherTrigger().textContent).toContain("Owner");
-    expect(pagesOf("Acme")).toEqual(["General", "Members", "Cloud compute", "Agent logins", "Model access", "GitHub", "Workspace settings", "Environment", "Diagnostics"]);
+    choose(/Acme/);
+    expect(pagesOf("Acme")).toEqual(["General", "Members", "GitHub", "Environment", "VMs", "Compute", "Agent logins", "Model access", "Diagnostics"]);
     expect(shown()?.dataset).toMatchObject({ organization: "a", organizationPage: "general" });
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("General");
     expect(screen.getByText("Acme · you are an owner")).toBeTruthy();
-    expect(breadcrumb()).toBe("OrganizationsAcmeGeneral");
     fireEvent.click(within(screen.getByRole("group", { name: "Acme settings" })).getByRole("button", { name: "GitHub" }));
     expect(shown()?.dataset.organizationPage).toBe("github");
-    expect(breadcrumb()).toBe("OrganizationsAcmeGitHub");
-    selectOrganizationFromDropdown(/^B?Beta/);
+    choose(/Beta/);
     expect(screen.queryByRole("group", { name: "Acme settings" })).toBeNull();
     expect(pagesOf("Beta")).toEqual(["General", "Agent logins", "Model access"]);
-  });
-
-  it("filters large organization lists inside the dropdown and selects a matching organization", () => {
-    mocks.status = {
-      ...mocks.status,
-      organizations: Array.from({ length: 8 }, (_, index) => ({
-        id: `org-${index + 1}`,
-        name: index === 6 ? "Totem Cloud" : `Workspace Org ${index + 1}`,
-        role: index === 6 ? "admin" : "owner",
-        isPersonal: false,
-        cloud: { enabled: true, flags: {} },
-      })),
-    };
-    render(<SettingsPage initialTab="organizations" onBack={vi.fn()} />);
-    fireEvent.click(switcherTrigger());
-    const filter = screen.getByRole("textbox", { name: "Filter organizations" });
-    fireEvent.change(filter, { target: { value: "totem" } });
-    const listbox = within(screen.getByRole("listbox", { name: "Organizations" }));
-    expect(listbox.getAllByRole("option")).toHaveLength(1);
-    fireEvent.click(listbox.getByRole("option", { name: /Totem Cloud/ }));
-    expect(shown()?.dataset).toMatchObject({ organization: "org-7", organizationPage: "general" });
-    expect(switcherTrigger().textContent).toContain("Totem Cloud");
+    // The menu is the one way to switch: no second list of the same organizations on the page.
+    expect(screen.queryByRole("listbox", { name: "Organizations" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).toBeNull();
   });
 
   it("shows collapsible Organizations below Projects in the left sidebar and navigates directly", () => {
     render(<SettingsPage onBack={vi.fn()} />);
     const groups = nav().getAllByRole("group").map((group) => document.getElementById(group.getAttribute("aria-labelledby")!)?.textContent);
-    expect(groups).toEqual(["Settings", "Projects", "Organizations", "Not in Project"]);
+    expect(groups).toEqual(["For you", "Agents", "App", "Projects", "Organizations"]);
 
     const toggle = sidebarOrgs().getByRole("button", { name: "Organizations" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
@@ -231,23 +193,10 @@ describe("Organizations in Account Settings", () => {
     expect(within(list).getByRole("button", { name: /Beta/ }).getAttribute("aria-current")).toBe("page");
     expect(within(list).getByRole("button", { name: /Beta/ }).getAttribute("aria-pressed")).toBe("true");
     expect(nav().getByRole("button", { name: "Account" }).getAttribute("aria-current")).toBeNull();
-    expect(switcherTrigger().getAttribute("data-organization")).toBe("b");
 
     fireEvent.click(within(list).getByRole("button", { name: "All organizations" }));
     expect(shown()).toBeNull();
     expect(within(list).getByRole("button", { name: "All organizations" }).getAttribute("aria-current")).toBe("page");
-    expect(switcherTrigger().getAttribute("data-organization")).toBe("all");
-  });
-
-  it("closes the organization dropdown on Escape without dismissing Settings", () => {
-    const onBack = vi.fn();
-    render(<SettingsPage initialTab="organizations" onBack={onBack} />);
-    fireEvent.click(switcherTrigger());
-    const listbox = screen.getByRole("listbox", { name: "Organizations" });
-    expect(listbox).toBeTruthy();
-    fireEvent.keyDown(listbox, { key: "Escape" });
-    expect(screen.queryByRole("listbox", { name: "Organizations" })).toBeNull();
-    expect(onBack).not.toHaveBeenCalled();
   });
 
   it("shows a direct Organizations item in the left sidebar when the user has no memberships", () => {
@@ -262,41 +211,39 @@ describe("Organizations in Account Settings", () => {
 
   it("leads with All organizations, the list with each one's Show in sidebar switch", () => {
     render(<SettingsPage onBack={vi.fn()} />);
-    openOrganizations();
-    selectOrganizationFromDropdown(/^A?Acme/);
-    selectOrganizationFromDropdown("All organizations");
+    choose(/Acme/);
+    choose("All organizations");
     expect(shown()).toBeNull();
-    expect(switcherTrigger().getAttribute("data-organization")).toBe("all");
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Organizations");
+    openFold("What the sidebar shows");
     expect(screen.getByRole("radiogroup", { name: "Organizations in sidebar" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Show Beta in sidebar" })).toBeTruthy();
   });
 
   it("offers a member no search results for the pages their menu leaves out", () => {
     render(<SettingsPage initialTab="organizations" onBack={vi.fn()} />);
-    selectOrganizationFromDropdown(/^B?Beta/);
+    choose(/Beta/);
     fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
     const search = screen.getByRole("combobox", { name: "Search settings" });
-    for (const [query, id] of [["members", "organizations.members"], ["github", "organizations.github"], ["compute limits", "organizations.compute"], ["workspace settings", "organizations.workspace"]]) {
+    for (const [query, id] of [["members", "organizations.members"], ["github", "organizations.github"], ["compute limits", "organizations.compute"], ["VM settings", "organizations.workspace"]]) {
       fireEvent.change(search, { target: { value: query } });
       expect(document.getElementById(`settings-result-${id}`)).toBeNull();
     }
     fireEvent.change(search, { target: { value: "model access" } });
     expect(document.getElementById("settings-result-organizations.agentRoutes")).toBeTruthy();
     fireEvent.change(search, { target: { value: "" } });
-    selectOrganizationFromDropdown(/^A?Acme/);
+    choose(/Acme/);
     fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });
     const acmeSearch = screen.getByRole("combobox", { name: "Search settings" });
-    for (const [query, id] of [["members", "organizations.members"], ["github", "organizations.github"], ["compute limits", "organizations.compute"], ["workspace settings", "organizations.workspace"]]) {
+    for (const [query, id] of [["members", "organizations.members"], ["github", "organizations.github"], ["compute limits", "organizations.compute"], ["VM settings", "organizations.workspace"]]) {
       fireEvent.change(acmeSearch, { target: { value: query } });
       expect(document.getElementById(`settings-result-${id}`)).toBeTruthy();
     }
   });
 
-  it("returns cleanly to Account when switching tabs and resets on remount", () => {
+  it("goes on to another page and opens on General the next time", () => {
     const view = render(<SettingsPage onBack={vi.fn()} />);
-    openOrganizations();
-    selectOrganizationFromDropdown(/^A?Acme/);
+    choose(/Acme/);
     expect(shown()?.dataset.organization).toBe("a");
     fireEvent.click(nav().getByRole("button", { name: "Appearance" }));
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Appearance");
@@ -311,7 +258,6 @@ describe("Organizations in Account Settings", () => {
     expect(sidebarOrgs().getByRole("button", { name: "Organizations" }).getAttribute("aria-expanded")).toBe("true");
     expect(sidebarOrgs().getByRole("button", { name: /Beta/ }).getAttribute("aria-current")).toBe("page");
     expect(sidebarOrgs().getByRole("button", { name: /Beta/ }).getAttribute("aria-pressed")).toBe("true");
-    expect(switcherTrigger().getAttribute("data-organization")).toBe("b");
     expect(shown()?.dataset).toMatchObject({ organization: "b", organizationPage: "agentLogins" });
     expect(within(screen.getByRole("group", { name: "Beta settings" })).getByRole("button", { name: "Agent logins" }).getAttribute("aria-current")).toBe("page");
     fireEvent.click(nav().getByRole("button", { name: "General" }));
@@ -338,9 +284,8 @@ describe("Organizations in Account Settings", () => {
   it("opens a row link, or a search result, on the organization already open, else the active one", () => {
     const view = render(<SettingsPage initialTab="organizations.github" openRequest={1} onBack={vi.fn()} />);
     expect(shown()?.dataset).toMatchObject({ organization: "a", organizationPage: "github" });
-    expect(switcherTrigger().getAttribute("data-organization")).toBe("a");
     expect(sidebarOrgs().getByRole("button", { name: /Acme/ }).getAttribute("aria-pressed")).toBe("true");
-    selectOrganizationFromDropdown(/^B?Beta/);
+    choose(/Beta/);
     view.rerender(<SettingsPage initialTab="organizations.agentRoutes" openRequest={2} onBack={vi.fn()} />);
     expect(shown()?.dataset).toMatchObject({ organization: "b", organizationPage: "modelAccess" });
     fireEvent.keyDown(document.body, { key: "f", metaKey: isMac, ctrlKey: !isMac });

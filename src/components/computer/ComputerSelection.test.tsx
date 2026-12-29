@@ -55,10 +55,10 @@ it("retains a missing target without displaying or attaching its replacement", a
 
 it("requires an exact macOS capability check before attachment and never shows the Linux viewer", async () => {
   show(); await select(mac);
-  expect(screen.getByText(/Desktop attachment stays in the background/)).toBeTruthy();
+  expect(screen.getByText(/It stays in the background/)).toBeTruthy();
   expect(screen.queryByTestId("viewer")).toBeNull();
   expect((screen.getByRole("button", { name: "Attach desktop tools to this tab" }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Check macOS desktop tools" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check the desktop" }));
   await screen.findByText("Guest route verified");
   fireEvent.click(screen.getByRole("button", { name: "Attach desktop tools to this tab" }));
   await screen.findByText(/This tab's desktop attachment: macOS/);
@@ -84,5 +84,5 @@ it("disables Linux guest-task selection and retains a replaced macOS generation"
   render(<EnvironmentPicker entries={inventory.entries} value={selected} capability="guestTask" onChange={vi.fn()} />);
   expect((screen.getByRole("option", { name: /Linux/ }) as HTMLOptionElement).disabled).toBe(true);
   expect((screen.getByLabelText("Environment") as HTMLSelectElement).value).toBe(computerKey(selected));
-  expect(screen.getByRole("option", { name: /Selected environment unavailable/ })).toBeTruthy();
+  expect(screen.getByRole("option", { name: /The one you chose is gone/ })).toBeTruthy();
 });

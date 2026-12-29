@@ -1,16 +1,14 @@
 import { useState } from "react";
-import { GitMerge, Trash2, Undo2, X } from "@/icons";
+import { GitMerge, Trash2, Undo2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { cn } from "@/lib/cn";
 import { errorMessage } from "@/lib/api";
 import { branchOutcome, dismissMergedNotice, holdMergedWorkspace, mergedDue, restoreMergedRemoval, useMergedCleanup, type MergedNotice } from "@/lib/mergedCleanup";
 
 /** How many notices are shown at once; the rest are in Settings → Storage. */
 const SHOWN = 3;
-/** A notice's card. It floats over the conversation on the opaque popover ground. */
-const NOTICE = "pointer-events-auto rounded-xl bg-popover p-3 text-sm text-card-foreground shadow-surface hairline animate-fade-in";
-
 function NoticeCard({ notice }: { notice: MergedNotice }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,41 +34,28 @@ function NoticeCard({ notice }: { notice: MergedNotice }) {
       : `The workspace ${status.name} and its branch will be deleted ${mergedDue(status)}.`;
   const long = body.length > 140;
   return (
-    <aside role="status" aria-busy={busy} data-testid="merged-notice" className={NOTICE}>
-      <div className="flex items-start gap-2.5">
-        <Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-merged" />
-        <div className="min-w-0 flex-1">
-          <div className="truncate font-medium">{notes ? `Brought back ${status.name}` : removed ? `Deleted workspace ${status.name}` : `Pull request #${status.pr.number} merged`}</div>
-          <div className={cn("text-xs leading-relaxed break-words text-muted-foreground", long && !details && "line-clamp-2")}>{body}</div>
-          {error ? (
-            <div role="alert" className="mt-1 text-xs text-destructive">
-              {error}
-            </div>
-          ) : null}
-          {notes ? null : (
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              {removed ? (
-                <Button size="sm" variant="secondary" disabled={busy} onClick={() => act(() => restoreMergedRemoval(notice.hostId, notice.id).then((restored) => restored.notes))}>
-                  {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Undo2 aria-hidden />} Undo
-                </Button>
-              ) : (
-                <Button size="sm" variant="secondary" disabled={busy} onClick={() => act(() => holdMergedWorkspace(notice.hostId, status.path, true))}>
-                  {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Keep workspace
-                </Button>
-              )}
-              {long && (
-                <Button size="sm" variant="ghost" className="text-muted-foreground" aria-expanded={details} onClick={() => setDetails(!details)}>
-                  {details ? "Less" : "Details"}
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
-        <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => dismissMergedNotice(notice.id)}>
-          <X />
-        </Button>
-      </div>
-    </aside>
+    <CornerNotice
+      data-testid="merged-notice"
+      lead={<Icon aria-hidden className="mt-0.5 size-4 shrink-0 text-merged" />}
+      title={notes ? `Brought back ${status.name}` : removed ? `Deleted workspace ${status.name}` : `Pull request #${status.pr.number} merged`}
+      error={error}
+      busy={busy}
+      onDismiss={() => dismissMergedNotice(notice.id)}
+      actions={notes ? null : <>
+        {removed ? (
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => act(() => restoreMergedRemoval(notice.hostId, notice.id).then((restored) => restored.notes))}>
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Undo2 aria-hidden />} Undo
+          </Button>
+        ) : (
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => act(() => holdMergedWorkspace(notice.hostId, status.path, true))}>
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Keep workspace
+          </Button>
+        )}
+        {long && <Button size="sm" variant="ghost" aria-expanded={details} onClick={() => setDetails(!details)}>{details ? "Less" : "Details"}</Button>}
+      </>}
+    >
+      <span className={cn("block", long && !details && "line-clamp-2")}>{body}</span>
+    </CornerNotice>
   );
 }
 
@@ -87,9 +72,7 @@ export function MergedCleanupNotices() {
   return (
     <>
       {more > 0 ? (
-        <div role="status" className="pointer-events-auto rounded-lg bg-popover px-3 py-1.5 text-xs text-muted-foreground shadow-surface hairline">
-          {more} more {more === 1 ? "workspace" : "workspaces"}; see Settings → Storage.
-        </div>
+        <CornerNotice compact icon={GitMerge} title={`${more} more ${more === 1 ? "workspace" : "workspaces"}; see Settings → Storage.`} />
       ) : null}
       {shown.map((notice) => (
         <NoticeCard key={notice.id} notice={notice} />

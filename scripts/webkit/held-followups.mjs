@@ -104,7 +104,7 @@ try {
     await goal.getByRole("button", { name: "Pause" }).waitFor();
     await goal.getByRole("button", { name: "Edit" }).waitFor();
     assert.equal(await page.getByTestId("steered-note").filter({ visible: true }).first().innerText(), "Sent mid-turn · Codex reads it at its next tool call");
-    assert.match(await tray.innerText(), /Queued Messages[\s\S]*3[\s\S]*Sends after agent finishes working/);
+    assert.match(await tray.innerText(), /Queued messages[\s\S]*3[\s\S]*Sends after agent finishes working/);
     const rowHeights = await tray.locator("li:not([aria-hidden])").evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height));
     assert.deepEqual(rowHeights.map((h) => h <= 37), [true, true, true], JSON.stringify(rowHeights));
     await tray.getByLabel("Edit follow-up 2", { exact: true }).click();

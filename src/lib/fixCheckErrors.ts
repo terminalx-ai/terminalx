@@ -106,7 +106,7 @@ export function failingPr(rows: readonly SessionPr[], url?: string): PullRequest
   const identity = url === undefined ? undefined : prIdentity(url);
   const candidates = rows.flatMap((row) => row.pr?.state === "OPEN" && (row.current || !row.association?.linked) && actionsRuns(row.pr, true).length
     && (identity === undefined || prIdentity(row.pr.url) === identity) ? [row.pr] : []);
-  if (candidates.length > 1) throw new Error("Several pull requests have failing checks. Use Fix errors on the pull request you want in the Branch tab.");
+  if (candidates.length > 1) throw new Error("Several pull requests have failing checks. Use the fix button on the pull request you want in the Checks tab.");
   return candidates[0];
 }
 

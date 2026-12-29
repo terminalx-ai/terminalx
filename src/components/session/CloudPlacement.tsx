@@ -125,7 +125,7 @@ export function useCloudPlacement({
   const quotaReason = (orgId: string) => {
     const quota = catalog.orgs[orgId]?.quota;
     return atLimit(quota?.running) ? runningLimitMessage(orgId, catalog)
-      : atLimit(quota?.total ?? quota) ? "The organization has reached its cloud workspace limit." : null;
+      : atLimit(quota?.total ?? quota) ? "The organization has reached its cloud VM limit." : null;
   };
   const preflightReason = (project: CloudProject | null) => {
     if (!project) return null;

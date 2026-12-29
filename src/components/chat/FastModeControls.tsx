@@ -76,7 +76,7 @@ export function FastModeMenuRow({
             aria-hidden
             data-testid="fast-mode-state"
             className={cn(
-              "inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors",
+              "inline-flex h-4 w-7 shrink-0 items-center rounded-[8px] p-0.5 transition-colors",
               effectiveOn ? "justify-end bg-accent" : "justify-start bg-veil-strong",
               !supported && "opacity-40",
             )}
@@ -181,7 +181,7 @@ export function FastModeNoticeBar({
     <div
       role="status"
       data-testid="fast-mode-notice"
-      className="mb-2 flex items-center gap-2 rounded-lg border border-warning/35 bg-[color-mix(in_oklab,var(--color-composer)_90%,var(--color-warning)_10%)] px-3 py-1.5 text-xs text-warning shadow-surface"
+      className="mb-2 flex items-center gap-2 rounded-lg border border-warning/35 px-3 py-1.5 text-xs text-warning"
     >
       <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 flex-1 text-foreground/90">

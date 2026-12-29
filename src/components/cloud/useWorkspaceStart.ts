@@ -85,10 +85,10 @@ export function useWorkspaceStart(
 
   const mine = state.key === key ? state : null;
   const lastFailed = !!item && resumeFailed(item);
-  const label = waiting === "stopped" ? (mayStart && item ? (lastFailed ? "Try again" : "Start workspace") : null) : slow ? "Try again" : null;
+  const label = waiting === "stopped" ? (mayStart && item ? (lastFailed ? "Try again" : "Wake VM") : null) : slow ? "Try again" : null;
   const failed = waiting === "stopped" && lastFailed && item?.latestOperation ? `The last start failed. ${operationFailureText(item.latestOperation)}` : null;
   return {
-    action: label ? { label, busyLabel: waiting === "stopped" ? "Starting workspace…" : "Trying again…", run } : null,
+    action: label ? { label, busyLabel: waiting === "stopped" ? "Waking VM…" : "Trying again…", run } : null,
     busy: !!mine?.busy,
     note: waiting ? (mine?.error ?? (mine?.busy ? null : failed)) : null,
     // Only while that wait goes on: a later one starts with nothing said.

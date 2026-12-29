@@ -1,6 +1,10 @@
 import "@testing-library/dom";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { answerConfirm, pendingConfirm } from "@/lib/confirm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/components/ui/tooltip", () => ({
+  WithTooltip: ({ children }: { children: import("react").ReactNode }) => children,
+}));
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -32,6 +36,9 @@ vi.mock("@/icons", () =>
   ),
 );
 
+const remote = vi.hoisted(() => ({ machine: [] as unknown[], cloud: [] as unknown[] }));
+vi.mock("@/lib/machineCatalog", async (original) => ({ ...(await original<typeof import("@/lib/machineCatalog")>()), useAllMachineSessions: () => remote.machine }));
+vi.mock("@/lib/cloudDashboard", async (original) => ({ ...(await original<typeof import("@/lib/cloudDashboard")>()), useCloudDashboard: () => remote.cloud }));
 import { buildSwarmRunChain, LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import type { SwarmBoardEvent, SwarmSnapshot, SwarmSummary } from "@/lib/swarmClient";
 import { resetSwarmSessionCache } from "@/lib/swarmCommand";
@@ -250,7 +257,7 @@ describe("LiveSwarmBoard", () => {
     });
 
     mocks.invoke.mockResolvedValueOnce(initialSnapshot);
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     await waitFor(() => {
       expect(screen.getByTestId("swarm-board-view")).toBeTruthy();
@@ -325,7 +332,7 @@ describe("LiveSwarmBoard", () => {
       mocks.eventHandler?.({ payload: overviewEvent });
     });
 
-    expect(screen.getByTestId("swarm-overview-revision").textContent).toContain("rev #2");
+    expect(screen.getByTestId("swarm-overview-updated").title).toContain("revision 2");
     expect(screen.getByTestId("swarm-overview-task-t1").textContent).toContain("Wire LiveSwarmBoard");
 
     // Switch to Members tab, expand worker-ui row, and invoke Switch Model + Kill IPC
@@ -351,8 +358,10 @@ describe("LiveSwarmBoard", () => {
       });
     });
 
-    // Kill worker via IPC
+    // Stopping an agent is asked first, then done.
     fireEvent.click(screen.getByTestId("swarm-kill-worker-btn-worker-ui"));
+    await waitFor(() => expect(pendingConfirm()?.request.title).toBe("Stop @worker-ui?"));
+    await act(async () => answerConfirm(pendingConfirm()!.id, "action"));
     await waitFor(() => {
       expect(mocks.invoke).toHaveBeenCalledWith("swarm_kill_worker", {
         swarmId: "swarm-live-42",
@@ -404,7 +413,7 @@ describe("LiveSwarmBoard", () => {
     try {
       render(<LiveSwarmBoard swarmId="swarm-live-42" />);
       const thread = await screen.findByTestId("swarm-overview-thread-th-ok");
-      expect(thread.textContent).toContain("waiting for your go");
+      expect(thread.textContent).toContain("Waiting for your go");
 
       // The thread is on screen a moment before React's effects have run, and only they give the store's subscription
       // the workers just read. A change made in between is seen when they run, not within `act`.
@@ -413,9 +422,28 @@ describe("LiveSwarmBoard", () => {
       await waitFor(() => expect(said()).toContain("Needs you"));
 
       act(() => patchTab("sess-ask", "tab-ask", { status: "in_progress" }));
-      await waitFor(() => expect(said()).toContain("waiting for your go"));
+      await waitFor(() => expect(said()).toContain("Waiting for your go"));
     } finally {
       removeSessions(["sess-ask"]);
+    }
+  });
+
+  it.each([
+    ["machine", { source: "live" }, true],
+    ["machine", { source: "cache" }, false],
+    ["cloud", { connected: true }, true],
+    ["cloud", { connected: false }, false],
+  ] as const)("says that a worker on a %s (%o) waits for an answer: %s", async (where, known, said) => {
+    const snapshot = { ...initialSnapshot, workers: [initialSnapshot.workers[0], { ...initialSnapshot.workers[0], id: "m-far", name: "far", state: "working", machineTarget: { kind: "machine", hostId: "m1" }, sessionId: "r-s", tabId: "r-t" }] };
+    mocks.invoke.mockImplementation(async (cmd: string) => (cmd === "swarm_get_snapshot" ? snapshot : null));
+    remote[where] = [{ sessionId: "r-s", tabs: [{ tabId: "r-t", status: "waiting" }], ...known }];
+    try {
+      render(<LiveSwarmBoard swarmId="swarm-live-42" initialTab="members" />);
+      const row = await screen.findByTestId("swarm-member-row-far");
+      expect(within(row).queryByText("Needs you") !== null).toBe(said);
+      expect(within(screen.getByTestId("swarm-member-row-coordinator")).queryByText("Needs you")).toBeNull();
+    } finally {
+      remote[where] = [];
     }
   });
 
@@ -550,8 +578,8 @@ describe("LiveSwarmBoard", () => {
     });
 
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Task 2: Billing Sync");
-    expect(screen.getByTestId("swarm-run-option-swarm-run-2").textContent).toContain("Task 2 (Live)");
-    expect(screen.getByTestId("swarm-run-option-swarm-run-1").textContent).toContain("Task 1 (Superseded)");
+    expect(screen.getByTestId("swarm-run-option-swarm-run-2").textContent).toContain("Run 2, live");
+    expect(screen.getByTestId("swarm-run-option-swarm-run-1").textContent).toContain("Run 1, earlier");
     expect(screen.queryByTestId("swarm-run-option-swarm-unrelated")).toBeNull();
     expect(screen.queryByTestId("swarm-jump-to-latest")).toBeNull();
 
@@ -562,7 +590,7 @@ describe("LiveSwarmBoard", () => {
       expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Task 1: Auth Setup");
     });
     expect(screen.getByTestId("swarm-board-view").getAttribute("data-readonly")).toBe("true");
-    expect(screen.getByTestId("swarm-live-indicator").textContent).toContain("Read-only");
+    expect(screen.getByTestId("swarm-live-indicator").textContent).toContain("Earlier run");
     expect(screen.getByTestId("swarm-jump-to-latest")).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("swarm-tab-board"));
@@ -654,9 +682,9 @@ describe("LiveSwarmBoard", () => {
       expect(screen.getByTestId("swarm-run-history-bar")).toBeTruthy();
     });
     expect(screen.getByTestId("swarm-board-view").getAttribute("data-readonly")).toBe("true");
-    expect(screen.getByTestId("swarm-run-option-swarm-t3").textContent).toContain("Task 3 (Live)");
-    expect(screen.getByTestId("swarm-run-option-swarm-t2").textContent).toContain("Task 2 (Superseded)");
-    expect(screen.getByTestId("swarm-run-option-swarm-t1").textContent).toContain("Task 1 (Superseded)");
+    expect(screen.getByTestId("swarm-run-option-swarm-t3").textContent).toContain("Run 3, live");
+    expect(screen.getByTestId("swarm-run-option-swarm-t2").textContent).toContain("Run 2, earlier");
+    expect(screen.getByTestId("swarm-run-option-swarm-t1").textContent).toContain("Run 1, earlier");
 
     fireEvent.click(screen.getByTestId("swarm-jump-to-latest"));
     await waitFor(() => {
@@ -716,8 +744,8 @@ describe("buildSwarmRunChain", () => {
         rpcClient={capableRpc as never}
       />,
     );
-    expect(await screen.findByText("No live swarm running")).toBeTruthy();
-    expect(screen.queryByText("Swarm runs from Local PC sessions")).toBeNull();
+    expect(await screen.findByText("No team at work")).toBeTruthy();
+    expect(screen.queryByText("Teams start on this computer")).toBeNull();
 
     const unsupportedRpc = {
       ...capableRpc,
@@ -730,7 +758,7 @@ describe("buildSwarmRunChain", () => {
         rpcClient={unsupportedRpc as never}
       />,
     );
-    expect(screen.getByText("Swarm runs from Local PC sessions")).toBeTruthy();
+    expect(screen.getByText("Teams start on this computer")).toBeTruthy();
   });
 
   it("resolves active remote swarm bound to the remote session when swarm/1 client is provided", async () => {

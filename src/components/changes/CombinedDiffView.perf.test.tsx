@@ -66,7 +66,8 @@ describe("Combined review viewport bounds", () => {
     intersect(chunks.at(-1)!, true);
     expect(container.querySelectorAll("[data-diff-line-type]")).toHaveLength(COMBINED_LINE_CHUNK);
     expect(screen.getByText("huge.ts line 4000")).toBeTruthy();
-    fireEvent.click(screen.getByRole("radio", { name: "Split" }));
+    fireEvent.pointerDown(screen.getByTestId("combined-view-options"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Side by side" }));
     expect(container.querySelectorAll('[data-split-side="new"]')).toHaveLength(COMBINED_LINE_CHUNK);
     expect(container.querySelectorAll('[data-split-side="old"]')).toHaveLength(COMBINED_LINE_CHUNK);
   });

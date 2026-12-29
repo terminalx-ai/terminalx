@@ -152,7 +152,7 @@ export default function SwarmScreen() {
       ]
         .filter(Boolean)
         .join(" · ")
-    : machineLabel ?? "Live Swarm";
+    : machineLabel ?? "Live team";
 
   const refreshControl = (
     <RefreshControl
@@ -171,7 +171,7 @@ export default function SwarmScreen() {
 
   return (
     <View style={[styles.page, { backgroundColor: palette.page }]} testID="swarm-screen">
-      <Stack.Screen options={{ title: swarm?.title || "Swarm", headerShown: false }} />
+      <Stack.Screen options={{ title: swarm?.title || "Team", headerShown: false }} />
 
       {/* Sticky Swarm Header */}
       <View
@@ -194,7 +194,7 @@ export default function SwarmScreen() {
               maxFontSizeMultiplier={BAR_TITLE_MAX_SCALE}
               style={[styles.headerTitle, { color: palette.ink }]}
             >
-              {swarm?.title || "Swarm"}
+              {swarm?.title || "Team"}
             </Text>
             <View style={styles.headerSubRow}>
               <View style={[styles.liveDot, { backgroundColor: palette.success }]} />
@@ -207,14 +207,14 @@ export default function SwarmScreen() {
           </View>
 
           {activeTab === "members" && board.canDrive && board.supported ? (
-            <Pressable
+            <Pressable hitSlop={3}
               testID="swarm-header-add-worker"
               accessibilityRole="button"
-              accessibilityLabel="Add worker"
+              accessibilityLabel="Add agent"
               onPress={() => setAddSheetOpen(true)}
               style={({ pressed }) => [
                 styles.addHeaderBtn,
-                { backgroundColor: palette.accent, opacity: pressed ? 0.78 : 1 },
+                { backgroundColor: palette.accent, transform: [{ scale: pressed ? 0.97 : 1 }] },
               ]}
             >
               <UserPlus size={15} color={palette.accentInk} strokeWidth={2.2} />
@@ -223,7 +223,7 @@ export default function SwarmScreen() {
           ) : board.canDrive && swarm ? (
             <GlassIconButton
               testID="swarm-header-actions"
-              label="Rename swarm"
+              label="Rename team"
               size={40}
               icon={<MoreHorizontal size={19} color={palette.ink} strokeWidth={2} />}
               onPress={handleOpenRename}
@@ -231,7 +231,7 @@ export default function SwarmScreen() {
           ) : (
             <GlassIconButton
               testID="swarm-header-refresh"
-              label="Refresh swarm"
+              label="Refresh team"
               size={40}
               icon={<RefreshCw size={17} color={palette.ink} strokeWidth={2} />}
               onPress={() => { void handleRefresh(); }}
@@ -247,7 +247,7 @@ export default function SwarmScreen() {
           {tabs.map((tab) => {
             const selected = activeTab === tab.key;
             return (
-              <Pressable
+              <Pressable hitSlop={1}
                 key={tab.key}
                 testID={`swarm-tab-${tab.key}`}
                 accessibilityRole="tab"
@@ -268,11 +268,10 @@ export default function SwarmScreen() {
                   >
                     {tab.label}
                   </Text>
-                  {tab.count !== undefined ? (
+                  {tab.count !== undefined && tab.count > 0 ? (
                     <View
                       style={[
                         styles.tabBadge,
-                        { backgroundColor: selected ? accentTone.bg : palette.raised },
                       ]}
                     >
                       <Text
@@ -303,27 +302,27 @@ export default function SwarmScreen() {
         <View style={styles.center}>
           <EmptyState
             busy
-            title="Loading live swarm"
+            title="Loading live team"
             detail="Syncing overview, roster, and board feed from this computer."
           />
         </View>
       ) : !board.supported ? (
         <View style={styles.center} testID="swarm-unsupported-state">
           <EmptyState
-            title="Swarm orchestration unavailable"
+            title="Teams unavailable"
             detail={SWARM_ORCHESTRATION_UNAVAILABLE_MESSAGE}
           />
         </View>
       ) : board.error && !swarm ? (
         <View style={styles.center}>
-          <EmptyState title="Could not load swarm" detail={board.error} />
+          <EmptyState title="Could not load team" detail={board.error} />
           <Button label="Retry" onPress={() => { void board.refresh(); }} />
         </View>
       ) : !swarm ? (
         <View style={styles.center}>
           <EmptyState
-            title="No active swarm"
-            detail="Start a /swarm session on this computer to follow work groups, board @mentions, and workers here."
+            title="No active team"
+            detail="Start a /swarm session on this computer to follow work groups, board @mentions, and agents here."
           />
         </View>
       ) : activeTab === "overview" ? (
@@ -379,7 +378,7 @@ export default function SwarmScreen() {
         />
       )}
 
-      {/* Rename Swarm Title Sheet */}
+      {/* Rename swarm Title Sheet */}
       <Modal
         visible={renameOpen}
         transparent statusBarTranslucent
@@ -403,9 +402,9 @@ export default function SwarmScreen() {
             <View style={styles.sheetHeader}>
               <View style={styles.sheetTitleRow}>
                 <Pencil size={16} color={palette.accent} strokeWidth={2} />
-                <Text style={[styles.sheetTitle, { color: palette.ink }]}>Rename Swarm</Text>
+                <Text style={[styles.sheetTitle, { color: palette.ink }]}>Rename team</Text>
               </View>
-              <Pressable
+              <Pressable hitSlop={7}
                 accessibilityRole="button"
                 accessibilityLabel="Close"
                 onPress={() => setRenameOpen(false)}
@@ -416,10 +415,10 @@ export default function SwarmScreen() {
             </View>
             <TextInput
               testID="swarm-rename-input"
-              accessibilityLabel="Swarm title"
+              accessibilityLabel="Team title"
               value={titleDraft}
               onChangeText={setTitleDraft}
-              placeholder="Swarm title"
+              placeholder="Team title"
               placeholderTextColor={palette.faint}
               style={[
                 styles.input,
@@ -433,7 +432,7 @@ export default function SwarmScreen() {
             ) : null}
             <Button
               testID="swarm-rename-save"
-              label={board.mutating ? "Saving…" : "Save Title"}
+              label={board.mutating ? "Saving…" : "Save title"}
               disabled={!titleDraft.trim() || board.mutating}
               onPress={() => { void handleSaveTitle(); }}
             />
@@ -477,25 +476,25 @@ const styles = StyleSheet.create({
     borderRadius: 3.5,
   },
   liveLabel: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   headerSubText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontVariant: ["tabular-nums"],
     flexShrink: 1,
   },
   addHeaderBtn: {
     height: 38,
     paddingHorizontal: 13,
-    borderRadius: 999,
+    borderRadius: 10,
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
     flexShrink: 0,
   },
   addHeaderText: {
-    fontSize: 13.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   tabBar: {
@@ -516,15 +515,11 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   tabLabel: {
-    fontSize: 13.5,
+    fontSize: 13,
   },
-  tabBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 999,
-  },
+  tabBadge: {  },
   tabBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
@@ -546,8 +541,8 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.48)",
   },
   sheet: {
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     paddingHorizontal: 18,
     paddingTop: 10,
     gap: 12,
@@ -569,8 +564,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   sheetTitle: {
-    fontSize: 16.5,
-    fontWeight: "700",
+    fontSize: 17,
+    fontWeight: "600",
   },
   closeCircle: {
     width: 30,
@@ -587,6 +582,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   errorText: {
-    fontSize: 12.5,
+    fontSize: 13,
   },
 });

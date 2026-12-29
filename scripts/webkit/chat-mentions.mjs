@@ -136,7 +136,7 @@ try {
           buttons: [...notice.querySelectorAll("button")].map((b) => b.textContent.trim() || b.getAttribute("aria-label")),
           buttonsInside: [...notice.querySelectorAll("button")].every((b) => inside(b, notice)),
           body: notice.querySelector("[data-testid=mention-notice-body]").textContent,
-          title: notice.querySelector("p").textContent,
+          title: notice.querySelector('[id$="-title"]').textContent,
         },
         overflow: document.documentElement.scrollWidth > innerWidth + 1,
       };
@@ -160,7 +160,7 @@ try {
     }
     assert.equal(r.notice.title, "Aisha Khan mentioned you");
     assert(r.notice.body.startsWith("Session overview table · “@Paresh can you check"), r.notice.body);
-    assert.deepEqual(r.notice.buttons, ["Dismiss mention", "Open", "Mark as read"]);
+    assert.deepEqual(r.notice.buttons, ["Open", "Mark as read", "Dismiss mention"]);
     assert(r.notice.buttonsInside, `${mode}: notice buttons inside`);
     assert(!r.overflow, `${mode}: no horizontal overflow`);
     console.log(`ok chat mentions in ${mode}: @ menu People/Files, chips 22px with 16px avatars, 14.07 warning, notice`);

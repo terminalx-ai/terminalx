@@ -72,7 +72,7 @@ export function ConflictBanner({
               Abort this {operation} and restore pre-merge state?
             </Text>
             <View style={styles.actionsRow}>
-              <Pressable
+              <Pressable hitSlop={3}
                 accessibilityRole="button"
                 accessibilityLabel="Cancel abort merge"
                 disabled={busy}
@@ -81,7 +81,7 @@ export function ConflictBanner({
               >
                 <Text style={[styles.secondaryBtnText, { color: palette.ink }]}>Cancel</Text>
               </Pressable>
-              <Pressable
+              <Pressable hitSlop={3}
                 accessibilityRole="button"
                 accessibilityLabel="Confirm abort merge"
                 disabled={busy}
@@ -91,7 +91,7 @@ export function ConflictBanner({
                 }}
                 style={[styles.dangerBtn, { backgroundColor: palette.danger, opacity: busy ? 0.6 : 1 }]}
               >
-                <RotateCcw size={14} color="#ffffff" />
+                <RotateCcw size={14} color={palette.page} />
                 <Text style={styles.dangerBtnText}>Confirm abort</Text>
               </Pressable>
             </View>
@@ -99,7 +99,7 @@ export function ConflictBanner({
         ) : (
           <View style={styles.actionsRow}>
             {onAbortMerge ? (
-              <Pressable
+              <Pressable hitSlop={3}
                 accessibilityRole="button"
                 accessibilityLabel="Abort merge"
                 disabled={busy}
@@ -118,7 +118,7 @@ export function ConflictBanner({
               </Pressable>
             ) : null}
             {onResolveWithAgent ? (
-              <Pressable
+              <Pressable hitSlop={3}
                 accessibilityRole="button"
                 accessibilityLabel="Ask agent to resolve conflicts"
                 disabled={busy}
@@ -160,7 +160,7 @@ const styles = StyleSheet.create({
   iconWrap: {
     width: 30,
     height: 30,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -171,7 +171,7 @@ const styles = StyleSheet.create({
   },
   title: {
     fontSize: 13,
-    fontWeight: "700",
+    fontWeight: "600",
   },
   subtitle: {
     fontSize: 12,
@@ -195,7 +195,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   secondaryBtnText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   primaryBtn: {
@@ -210,7 +210,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   primaryBtnText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   dangerBtn: {
@@ -226,7 +226,7 @@ const styles = StyleSheet.create({
   },
   dangerBtnText: {
     color: "#ffffff",
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   confirmBox: {
@@ -236,11 +236,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   confirmText: {
-    fontSize: 12.5,
+    fontSize: 13,
     lineHeight: 18,
   },
   viewerNote: {
-    fontSize: 11.5,
+    fontSize: 12,
     lineHeight: 16,
   },
 });

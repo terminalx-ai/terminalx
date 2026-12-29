@@ -93,9 +93,9 @@ export function cloudStartSteps(
   if (progress) {
     const recorded = new Map(progress.steps.map((step) => [step.key, step]));
     const checklist = [
-      ["preflight", "Check workspace requirements", null],
+      ["preflight", "Check VM requirements", null],
       ["machine-allocation", steps[0].label, steps[0].detail],
-      ["runtime-installation", "Install the workspace runtime", null],
+      ["runtime-installation", "Install the VM runtime", null],
       ["relay-connection", steps[2].label, steps[2].detail],
       ["repository-clone", steps[3].label, steps[3].detail],
     ] as const;
@@ -147,7 +147,7 @@ export function cloudStartSteps(
         duration: resumeTimers?.stages[1] != null ? formatHms(resumeTimers.stages[1]) : null,
         state: relayDone ? "done" : wakeDone ? "current" : "waiting",
       },
-      { label: "Restore workspace session", detail: null, duration: resumeTimers?.stages[2] != null ? formatHms(resumeTimers.stages[2]) : null, state: relayDone ? "current" : "waiting" },
+      { label: "Restore VM session", detail: null, duration: resumeTimers?.stages[2] != null ? formatHms(resumeTimers.stages[2]) : null, state: relayDone ? "current" : "waiting" },
     ];
   }
   const stageTimers = typeof now === "number"
@@ -174,8 +174,8 @@ export function cloudStartSteps(
 }
 
 const START_MILESTONES = new Map([
-  ["credentials-installing", "Installing workspace credentials"],
-  ["credentials-ready", "Workspace credentials ready"],
+  ["credentials-installing", "Installing VM credentials"],
+  ["credentials-ready", "VM credentials ready"],
   ["repository-cloning", "Cloning repositories"],
   ["repository-ready", "Repositories ready"],
   ["repository-clone-failed", "Repository clone failed"],
@@ -183,18 +183,18 @@ const START_MILESTONES = new Map([
 
 const START_STAGES = new Map([
   ["queued", "Start queued"],
-  ["preflight", "Checking workspace requirements"],
+  ["preflight", "Checking VM requirements"],
   ["creating-machine", "Allocating the cloud machine"],
-  ["bootstrapping", "Installing the workspace runtime"],
+  ["bootstrapping", "Installing the VM runtime"],
   ["connecting-relay", "Connecting through Relay"],
-  ["ready", "Workspace ready"],
-  ["cleanup", "Releasing workspace resources"],
+  ["ready", "VM ready"],
+  ["cleanup", "Releasing VM resources"],
 ]);
 
 export function cloudStartEventLabel({ milestone, state, stage }: CloudWorkspaceStartProgress["events"][number]) {
   if (milestone) return START_MILESTONES.get(milestone) ?? null;
-  if (state === "failed") return "Workspace start failed";
-  if (state === "cancel-requested") return "Canceling workspace start";
-  if (state === "canceled") return "Workspace start canceled";
+  if (state === "failed") return "VM start failed";
+  if (state === "cancel-requested") return "Canceling VM start";
+  if (state === "canceled") return "VM start canceled";
   return START_STAGES.get(stage) ?? null;
 }

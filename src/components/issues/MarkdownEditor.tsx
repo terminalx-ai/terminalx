@@ -84,7 +84,7 @@ export function MarkdownEditor({
   );
 
   return (
-    <div className={cn("flex min-w-0 flex-col rounded-lg bg-well hairline", (disabled || readOnly) && "opacity-70", className)}>
+    <div className={cn("flex min-w-0 flex-col rounded-[12px] tx-field", (disabled || readOnly) && "opacity-70", className)}>
       <div role="tablist" aria-label={`${label} mode`} className="flex items-center gap-0.5 px-1.5 pt-1.5">
         {tab("write", "Write")}
         {tab("preview", "Preview")}
@@ -113,7 +113,7 @@ export function MarkdownEditor({
                 onCancel();
               }
             }}
-            className="block w-full resize-none bg-transparent text-xs leading-relaxed outline-none placeholder:text-faint scrollbar-thin"
+            className="block w-full resize-none bg-transparent text-sm leading-relaxed outline-none placeholder:text-faint scrollbar-thin"
           />
         ) : value.trim() ? (
           <div className="max-h-80 min-h-16 overflow-y-auto scrollbar-thin">

@@ -103,6 +103,20 @@ describe("notifications off in macOS", () => {
     expect(renderHook(() => unknown.card.useNotificationsOff()).result.current).toBeNull();
   });
 
+  it("says what notifications are for when macOS has yet to ask, and goes with either answer", async () => {
+    mocks.permission = "ask";
+    const { notify, card } = await boot();
+    notify.noteStatusChange(session, tab, "in_progress", "waiting");
+    await settle();
+    const { renderHook, act } = await import("@testing-library/react");
+    const { result } = renderHook(() => card.useNotificationsOff());
+    expect(result.current).toMatchObject({ sessionId: "s1", asking: true });
+    window.dispatchEvent(new Event("blur"));
+    mocks.permission = "denied";
+    await act(async () => { window.dispatchEvent(new Event("focus")); await settle(); });
+    expect(result.current).toBeNull();
+  });
+
   it("only asks for a session that needs the reader, not one that finished", async () => {
     const { notify } = await boot();
     notify.noteStatusChange(session, tab, "in_progress", "completed");

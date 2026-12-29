@@ -108,8 +108,9 @@ it("can resume the same attempt when GitHub leaves an installed account on its s
   api.repositories.mockResolvedValue({ installation, repositories: [], missing: [], truncated: false });
   api.attempt.mockResolvedValue({ attemptId: "att_1", state: "connected", installation, browserOpened: false });
   await screen.findByRole("radio", { name: /^personal/ });
-  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  expect(onContinue).toHaveBeenCalledOnce();
+  // Connected, with no repository chosen: going on leaves the step for later.
+  fireEvent.click(screen.getByRole("button", { name: "Do this later" }));
+  expect(onContinue).toHaveBeenCalledExactlyOnceWith({ later: true });
 });
 
 describe("connect attempt clocks", () => {

@@ -89,11 +89,11 @@ it("shows timings, operations with retry hints, restart decisions, connections a
   expect(operation.textContent).toContain("2 attempts");
   // Nothing is said about private workspaces when none was left out.
   expect(screen.queryByTestId("diagnostics-private-note")).toBeNull();
-  expect(operation.textContent).toContain("Stopped by TerminalX while the workspace needed attention (cloud_provider_credential_invalid).");
+  expect(operation.textContent).toContain("Stopped by TerminalX while the VM needed attention (cloud_provider_credential_invalid).");
   // The closes asked for are the default organization's, like the report.
   expect(api.cloudConnectionDiagnostics).toHaveBeenCalledWith(null);
 
-  expect(screen.getByLabelText("Workspace connections").textContent).toContain("1 ready · 2 waiting · 3 expired");
+  expect(screen.getByLabelText("VM connections").textContent).toContain("1 ready · 2 waiting · 3 expired");
   const legend = screen.getByLabelText("Relay close reasons");
   expect(legend.textContent).toContain("stale_generation");
   expect(legend.textContent).toContain("Update TerminalX");
@@ -170,7 +170,7 @@ it("reports on and exports the organization it was opened for, marking the works
   expect(api.cloudConnectionDiagnostics).toHaveBeenCalledWith("org_2");
   expect(api.cloudConnectionDiagnostics).toHaveBeenCalledTimes(1);
   expect(operations.map((row) => row.hasAttribute("data-current"))).toEqual([false, true]);
-  const workspaces = within(screen.getByLabelText("Workspace connections")).getAllByRole("listitem");
+  const workspaces = within(screen.getByLabelText("VM connections")).getAllByRole("listitem");
   expect(workspaces.map((row) => row.hasAttribute("data-current"))).toEqual([false, true]);
   // Inside a dialog the frame's own title is the dialog's.
   expect(screen.queryByText("Cloud diagnostics")).toBeNull();
@@ -182,12 +182,12 @@ it("reports on and exports the organization it was opened for, marking the works
 it("says how many private workspaces the report leaves out, and explains a rate limit", async () => {
   vi.mocked(api.cloudDiagnostics).mockResolvedValue({ ...diagnostics(), privateWorkspacesNotShown: 3 });
   const view = render(<OrganizationDiagnostics contextRevision="rev-1" />);
-  expect((await screen.findByTestId("diagnostics-private-note")).textContent).toContain("3 private workspaces are not shown");
+  expect((await screen.findByTestId("diagnostics-private-note")).textContent).toContain("3 private VMs are not shown");
   view.unmount();
 
   vi.mocked(api.cloudDiagnostics).mockResolvedValue({ ...diagnostics(), privateWorkspacesNotShown: 1 });
   const one = render(<OrganizationDiagnostics contextRevision="rev-1" />);
-  expect((await screen.findByTestId("diagnostics-private-note")).textContent).toContain("1 private workspace is not shown");
+  expect((await screen.findByTestId("diagnostics-private-note")).textContent).toContain("1 private VM is not shown");
   one.unmount();
 
   vi.mocked(api.cloudDiagnostics).mockRejectedValue({ code: "cloud_workspace_rate_limited", status: 429 });

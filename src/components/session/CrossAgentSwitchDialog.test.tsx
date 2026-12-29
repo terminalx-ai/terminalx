@@ -140,7 +140,7 @@ describe("CrossAgentSwitchDialog (P6)", () => {
       />,
     );
     const newTabBtn = screen.getByTestId("cross-agent-new-tab");
-    expect(newTabBtn.textContent).toContain("Waking the workspace…");
+    expect(newTabBtn.textContent).toContain("Waking the VM…");
     expect((newTabBtn as HTMLButtonElement).disabled).toBe(true);
 
     rerender(

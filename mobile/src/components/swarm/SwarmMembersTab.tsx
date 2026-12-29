@@ -35,6 +35,7 @@ import type {
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Button, EmptyState } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
+import { openable, useMemberPlace } from "./member-place";
 import { initialsOf, memberStateMeta, shortModelName, toneColors } from "./swarm-format";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
@@ -63,7 +64,7 @@ export interface SwarmMembersTabProps {
 /**
  * Swarm Members Roster & Action Sheets (Superdesign 39.02b):
  * - Coordinator card + Workers roster covering working / waiting / blocked / stopped / done / killed
- * - Driver Switch Model sheet, Add Worker sheet, and Kill Worker confirmation dialog
+ * - Driver Switch model sheet, Add Worker sheet, and Kill worker confirmation dialog
  */
 export function SwarmMembersTab({
   members,
@@ -97,6 +98,7 @@ export function SwarmMembersTab({
   const [killTarget, setKillTarget] = useState<SanitizedSwarmMember | null>(null);
   const [killError, setKillError] = useState<string | null>(null);
 
+  const placeOf = useMemberPlace(members);
   const { coordinators, workers } = useMemo(() => {
     const coords: SanitizedSwarmMember[] = [];
     const rest: SanitizedSwarmMember[] = [];
@@ -197,7 +199,6 @@ export function SwarmMembersTab({
       <View
         style={[
           styles.stateBadge,
-          { backgroundColor: tone.bg, borderColor: tone.border },
         ]}
       >
         {member.state === "working" ? (
@@ -206,6 +207,14 @@ export function SwarmMembersTab({
         <Text style={[styles.stateBadgeText, { color: tone.fg }]}>{meta.label}</Text>
       </View>
     );
+  };
+
+  // On a line of its own, so that a long model or slice never cuts it off.
+  const renderPlace = (member: SanitizedSwarmMember) => {
+    const place = placeOf(member);
+    return place ? (
+      <Text testID={`swarm-place-${member.name}`} style={[styles.memberMeta, { color: palette.muted }]} numberOfLines={2}>{place}</Text>
+    ) : null;
   };
 
   return (
@@ -218,8 +227,8 @@ export function SwarmMembersTab({
         {/* Coordinator Section */}
         {coordinators.length > 0 ? (
           <View style={styles.section}>
-            <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-              COORDINATOR · {coordinators.length}
+            <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+              Main agent · {coordinators.length}
             </Text>
             {coordinators.map((coord) => (
               <View
@@ -246,20 +255,20 @@ export function SwarmMembersTab({
                   </View>
                   <Text style={[styles.memberMeta, { color: palette.muted }]} numberOfLines={1}>
                     {shortModelName(coord.model)} · {coord.workspaceMode}
-                    {coord.machineTarget?.label ? ` · ${coord.machineTarget.label}` : ""}
                   </Text>
+                  {renderPlace(coord)}
                 </View>
-                <Pressable
+                <Pressable hitSlop={5}
                   testID={`swarm-inspect-${coord.name}`}
                   accessibilityRole="button"
                   accessibilityLabel={`Inspect ${coord.name}`}
-                  onPress={() => onInspectMember(coord)}
+                  onPress={() => onInspectMember(openable(coord))}
                   style={({ pressed }) => [
                     styles.inspectChip,
                     {
                       backgroundColor: palette.raised,
                       borderColor: palette.border,
-                      opacity: pressed ? 0.72 : 1,
+                      transform: [{ scale: pressed ? 0.97 : 1 }],
                     },
                   ]}
                 >
@@ -273,22 +282,22 @@ export function SwarmMembersTab({
         {/* Workers Section */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
-            <Text style={[styles.sectionTitle, { color: palette.muted }]}>
-              WORKERS · {workers.length}
+            <Text style={[styles.sectionTitle, { color: palette.ink }]}>
+              Agents · {workers.length}
             </Text>
             {canDrive ? (
-              <Pressable
+              <Pressable hitSlop={7}
                 testID="swarm-add-worker-inline"
                 accessibilityRole="button"
-                accessibilityLabel="Add worker"
+                accessibilityLabel="Add agent"
                 onPress={onOpenAddSheet}
                 style={({ pressed }) => [
                   styles.addInlineBtn,
-                  { backgroundColor: accentTone.bg, borderColor: accentTone.border, opacity: pressed ? 0.75 : 1 },
+                  { backgroundColor: accentTone.bg, borderColor: accentTone.border, transform: [{ scale: pressed ? 0.97 : 1 }] },
                 ]}
               >
                 <UserPlus size={13} color={accentTone.fg} strokeWidth={2.2} />
-                <Text style={[styles.addInlineText, { color: accentTone.fg }]}>Add worker</Text>
+                <Text style={[styles.addInlineText, { color: accentTone.fg }]}>Add agent</Text>
               </Pressable>
             ) : null}
           </View>
@@ -296,8 +305,8 @@ export function SwarmMembersTab({
           {workers.length === 0 ? (
             <View style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}>
               <EmptyState
-                title="No workers yet"
-                detail="Spawn a worker to run tasks in parallel on this swarm."
+                title="No agents yet"
+                detail="Add an agent to work on tasks in parallel."
               />
             </View>
           ) : (
@@ -327,7 +336,7 @@ export function SwarmMembersTab({
                   >
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={`${worker.name}, ${meta.label}`}
+                      accessibilityLabel={[worker.name, meta.label, isKilled ? null : placeOf(worker)].filter(Boolean).join(", ")}
                       accessibilityState={{ expanded: isExpanded }}
                       disabled={isKilled}
                       onPress={() => setExpandedName((curr) => (curr === worker.name ? null : worker.name))}
@@ -370,6 +379,7 @@ export function SwarmMembersTab({
                               ? `${shortModelName(worker.model)} · Mention to revive`
                               : subline}
                         </Text>
+                        {isKilled ? null : renderPlace(worker)}
                       </View>
 
                       {!isKilled ? (
@@ -381,11 +391,11 @@ export function SwarmMembersTab({
                       ) : null}
                     </Pressable>
 
-                    {/* Quick Switch Model shortcut for waiting workers or full expanded action row */}
+                    {/* Quick Switch model shortcut for waiting workers or full expanded action row */}
                     {isExpanded ? (
                       <View style={styles.actionGrid}>
                         {canDrive ? (
-                          <Pressable
+                          <Pressable hitSlop={3}
                             testID={`swarm-switch-model-${worker.name}`}
                             accessibilityRole="button"
                             accessibilityLabel={`Switch model for ${worker.name}`}
@@ -395,7 +405,7 @@ export function SwarmMembersTab({
                               {
                                 backgroundColor: palette.raised,
                                 borderColor: palette.border,
-                                opacity: pressed ? 0.72 : 1,
+                                transform: [{ scale: pressed ? 0.97 : 1 }],
                               },
                             ]}
                           >
@@ -404,17 +414,17 @@ export function SwarmMembersTab({
                           </Pressable>
                         ) : null}
 
-                        <Pressable
+                        <Pressable hitSlop={3}
                           testID={`swarm-inspect-${worker.name}`}
                           accessibilityRole="button"
                           accessibilityLabel={`Inspect ${worker.name}`}
-                          onPress={() => onInspectMember(worker)}
+                          onPress={() => onInspectMember(openable(worker))}
                           style={({ pressed }) => [
                             styles.actionBtn,
                             {
                               backgroundColor: palette.raised,
                               borderColor: palette.border,
-                              opacity: pressed ? 0.72 : 1,
+                              transform: [{ scale: pressed ? 0.97 : 1 }],
                             },
                           ]}
                         >
@@ -423,7 +433,7 @@ export function SwarmMembersTab({
                         </Pressable>
 
                         {canDrive ? (
-                          <Pressable
+                          <Pressable hitSlop={3}
                             testID={`swarm-kill-worker-${worker.name}`}
                             accessibilityRole="button"
                             accessibilityLabel={`Kill ${worker.name}`}
@@ -436,7 +446,7 @@ export function SwarmMembersTab({
                               {
                                 backgroundColor: dangerTone.bg,
                                 borderColor: dangerTone.border,
-                                opacity: pressed ? 0.72 : 1,
+                                transform: [{ scale: pressed ? 0.97 : 1 }],
                               },
                             ]}
                           >
@@ -454,7 +464,7 @@ export function SwarmMembersTab({
         </View>
       </ScrollView>
 
-      {/* Switch Model Bottom Sheet */}
+      {/* Switch model Bottom Sheet */}
       <Modal
         visible={switchTarget !== null}
         transparent statusBarTranslucent
@@ -477,13 +487,13 @@ export function SwarmMembersTab({
             <View style={[styles.grabber, { backgroundColor: palette.border }]} />
             <View style={styles.sheetHeader}>
               <View style={styles.sheetHeaderTitles}>
-                <Text style={[styles.sheetTitle, { color: palette.ink }]}>Switch Model</Text>
+                <Text style={[styles.sheetTitle, { color: palette.ink }]}>Switch model</Text>
                 <Text style={[styles.sheetSubtitle, { color: palette.muted }]}>
                   Keeps conversation history and resumes work
                 </Text>
               </View>
               {switchTarget ? (
-                <View style={[styles.handleBadge, { backgroundColor: palette.raised }]}>
+                <View style={[styles.handleBadge]}>
                   <Text style={[styles.handleBadgeText, { color: palette.accent }]}>
                     @{switchTarget.name}
                   </Text>
@@ -522,7 +532,7 @@ export function SwarmMembersTab({
                     {isSelected ? (
                       <Check size={17} color={palette.accent} strokeWidth={2.4} />
                     ) : isCurrent ? (
-                      <View style={[styles.activeTag, { backgroundColor: palette.card }]}>
+                      <View style={[styles.activeTag]}>
                         <Text style={[styles.activeTagText, { color: palette.muted }]}>Active</Text>
                       </View>
                     ) : null}
@@ -575,22 +585,22 @@ export function SwarmMembersTab({
         onRequestClose={onCloseAddSheet}
       >
         <Pressable
-          accessibilityLabel="Close add worker sheet"
+          accessibilityLabel="Close add agent sheet"
           style={styles.backdrop}
           onPress={onCloseAddSheet}
         />
-        <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={{ maxHeight: "90%" }}>
+        <KeyboardAvoidingView behavior={keyboardAvoidingBehavior()} style={styles.sheetKeyboardWrap}>
           <View
             testID="swarm-add-worker-sheet"
             style={[
               styles.sheet,
-              { maxHeight: "88%", backgroundColor: palette.card, paddingBottom: Math.max(insets.bottom, 16) + 8 },
+              { backgroundColor: palette.card, maxHeight: "88%", paddingBottom: Math.max(insets.bottom, 16) + 8 },
             ]}
           >
             <View style={[styles.grabber, { backgroundColor: palette.border }]} />
             <View style={styles.sheetHeader}>
-              <Text style={[styles.sheetTitle, { color: palette.ink }]}>Add Swarm Worker</Text>
-              <Pressable
+              <Text style={[styles.sheetTitle, { color: palette.ink }]}>Add an agent</Text>
+              <Pressable hitSlop={7}
                 accessibilityRole="button"
                 accessibilityLabel="Close"
                 onPress={onCloseAddSheet}
@@ -599,11 +609,10 @@ export function SwarmMembersTab({
                 <X size={15} color={palette.muted} strokeWidth={2.2} />
               </Pressable>
             </View>
-
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 12 }}>
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.addFormContent}>
 
             <View style={styles.fieldGroup}>
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>ROSTER HANDLE</Text>
+              <Text style={[styles.fieldLabel, { color: palette.muted }]}>Roster handle</Text>
               <TextInput
                 testID="swarm-add-worker-name"
                 accessibilityLabel="Roster handle"
@@ -622,12 +631,12 @@ export function SwarmMembersTab({
             </View>
 
             <View style={styles.fieldGroup}>
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>WORKSPACE MODE</Text>
+              <Text style={[styles.fieldLabel, { color: palette.muted }]}>Workspace mode</Text>
               <View style={[styles.segmented, { backgroundColor: palette.raised }]}>
                 {WORKSPACE_MODES.map((mode) => {
                   const selected = newWorkspaceMode === mode;
                   return (
-                    <Pressable
+                    <Pressable hitSlop={5}
                       key={mode}
                       testID={`swarm-workspace-mode-${mode}`}
                       accessibilityRole="button"
@@ -636,7 +645,7 @@ export function SwarmMembersTab({
                       style={[
                         styles.segmentBtn,
                         selected && {
-                          backgroundColor: palette.card,
+                          backgroundColor: palette.thumb,
                           borderColor: palette.border,
                           borderWidth: StyleSheet.hairlineWidth,
                         },
@@ -657,13 +666,13 @@ export function SwarmMembersTab({
             </View>
 
             <View style={styles.fieldGroup}>
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>MODEL (OPTIONAL)</Text>
+              <Text style={[styles.fieldLabel, { color: palette.muted }]}>Model (optional)</Text>
               <TextInput
                 testID="swarm-add-worker-model"
-                accessibilityLabel="Worker model"
+                accessibilityLabel="Other agents’ model"
                 value={newModel}
                 onChangeText={setNewModel}
-                placeholder="Inherit coordinator model"
+                placeholder="Same as the main agent"
                 placeholderTextColor={palette.faint}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -675,14 +684,14 @@ export function SwarmMembersTab({
             </View>
 
             <View style={styles.fieldGroup}>
-              <Text style={[styles.fieldLabel, { color: palette.muted }]}>BRIEF (POSTED TO BOARD)</Text>
+              <Text style={[styles.fieldLabel, { color: palette.muted }]}>Brief (posted to board)</Text>
               <TextInput
                 testID="swarm-add-worker-brief"
-                accessibilityLabel="Worker brief"
+                accessibilityLabel="Agent brief"
                 value={newBrief}
                 onChangeText={setNewBrief}
                 multiline
-                placeholder="Describe what this worker owns and what done looks like…"
+                placeholder="Describe what this agent owns and what done looks like…"
                 placeholderTextColor={palette.faint}
                 style={[
                   styles.input,
@@ -705,7 +714,7 @@ export function SwarmMembersTab({
                   ? "Spawning…"
                   : newName.trim()
                     ? `Spawn @${newName.trim().replace(/^@+/, "")}`
-                    : "Spawn Worker"
+                    : "Start agent"
               }
               icon={(color) => <Plus size={17} color={color} strokeWidth={2.4} />}
               disabled={!newName.trim() || !newBrief.trim() || mutating}
@@ -716,7 +725,7 @@ export function SwarmMembersTab({
         </KeyboardAvoidingView>
       </Modal>
 
-      {/* Kill Worker Confirmation Dialog */}
+      {/* Kill worker Confirmation Dialog */}
       <Modal
         visible={killTarget !== null}
         transparent statusBarTranslucent
@@ -740,8 +749,8 @@ export function SwarmMembersTab({
                   Kill @{killTarget?.name} permanently?
                 </Text>
                 <Text style={[styles.dialogBody, { color: palette.muted }]}>
-                  This ends the worker and deletes its {killTarget?.workspaceMode ?? "isolated"}{" "}
-                  worktree. Commit or merge any changes first—killed workers cannot be revived.
+                  This ends the agent and deletes its {killTarget?.workspaceMode ?? "isolated"}{" "}
+                  worktree. Commit or merge any changes first—an ended agent cannot be brought back.
                 </Text>
               </View>
             </View>
@@ -762,7 +771,7 @@ export function SwarmMembersTab({
               />
               <Button
                 testID="swarm-kill-worker-confirm"
-                label={mutating ? "Killing…" : "Kill Worker"}
+                label={mutating ? "Killing…" : "End agent"}
                 kind="danger"
                 style={styles.flexBtn}
                 disabled={mutating}
@@ -779,6 +788,8 @@ export function SwarmMembersTab({
 const styles = StyleSheet.create({
   container: { flex: 1 },
   scroll: { flex: 1 },
+  sheetKeyboardWrap: { maxHeight: "90%" },
+  addFormContent: { gap: 14, paddingBottom: 4 },
   content: { padding: 16, gap: 16, paddingBottom: 32 },
   section: { gap: 8 },
   sectionHeader: {
@@ -788,16 +799,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   sectionTitle: {
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: "600",
-    letterSpacing: 0.7,
     paddingHorizontal: 4,
   },
   addInlineBtn: {
     minHeight: 30,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 999,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
@@ -808,12 +818,12 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   card: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
   coordCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     padding: 14,
     flexDirection: "row",
@@ -821,7 +831,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   rosterCard: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -845,7 +855,7 @@ const styles = StyleSheet.create({
   },
   avatarText: {
     fontSize: 12,
-    fontWeight: "700",
+    fontWeight: "600",
   },
   memberBody: {
     flex: 1,
@@ -860,7 +870,7 @@ const styles = StyleSheet.create({
   },
   memberName: {
     fontFamily: MONO,
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: "600",
     flexShrink: 1,
   },
@@ -868,35 +878,29 @@ const styles = StyleSheet.create({
     textDecorationLine: "line-through",
   },
   memberMeta: {
-    fontSize: 12.5,
+    fontSize: 13,
   },
-  stateBadge: {
-    flexDirection: "row",
+  stateBadge: { flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+    gap: 5 },
   stateDot: {
     width: 5,
     height: 5,
     borderRadius: 2.5,
   },
   stateBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   inspectChip: {
     minHeight: 34,
     paddingHorizontal: 10,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
   inspectChipText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   actionGrid: {
@@ -915,7 +919,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   actionBtnText: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: "600",
   },
   backdrop: {
@@ -923,8 +927,8 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.48)",
   },
   sheet: {
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     paddingHorizontal: 18,
     paddingTop: 10,
     gap: 12,
@@ -947,17 +951,13 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   sheetTitle: {
-    fontSize: 16.5,
-    fontWeight: "700",
+    fontSize: 17,
+    fontWeight: "600",
   },
   sheetSubtitle: {
-    fontSize: 12.5,
+    fontSize: 13,
   },
-  handleBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 7,
-  },
+  handleBadge: {  },
   handleBadgeText: {
     fontFamily: MONO,
     fontSize: 12,
@@ -994,34 +994,29 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   modelOptionTitle: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
   },
   modelOptionDetail: {
-    fontSize: 11.5,
+    fontSize: 12,
   },
-  activeTag: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+  activeTag: {  },
   activeTagText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   fieldGroup: { gap: 5 },
   fieldLabel: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
-    letterSpacing: 0.6,
   },
   input: {
     minHeight: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 12,
     paddingVertical: 9,
-    fontSize: 14,
+    fontSize: 15,
   },
   monoInput: {
     fontFamily: MONO,
@@ -1034,7 +1029,7 @@ const styles = StyleSheet.create({
   segmented: {
     flexDirection: "row",
     padding: 3,
-    borderRadius: 11,
+    borderRadius: 12,
     gap: 4,
   },
   segmentBtn: {
@@ -1045,11 +1040,11 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   segmentText: {
-    fontSize: 12.5,
+    fontSize: 13,
   },
   errorText: {
-    fontSize: 12.5,
-    lineHeight: 17,
+    fontSize: 13,
+    lineHeight: 18,
   },
   dialogBackdrop: {
     flex: 1,
@@ -1082,8 +1077,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   dialogTitle: {
-    fontSize: 15.5,
-    fontWeight: "700",
+    fontSize: 15,
+    fontWeight: "600",
   },
   dialogBody: {
     fontSize: 13,

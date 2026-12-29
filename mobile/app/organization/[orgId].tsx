@@ -84,13 +84,13 @@ export default function OrganizationScreen() {
         <Text selectable style={[styles.name, { color: palette.ink }]}>{organization.name}</Text>
         <Text style={[styles.detail, { color: palette.muted }]}>{organization.isPersonal ? `Your personal organization · ${roleName(organization.role)}` : `Your role · ${roleName(organization.role)}`}</Text>
       </Card>
-      <SectionTitle>Cloud workspaces</SectionTitle>
+      <SectionTitle>Cloud VMs</SectionTitle>
       <Card>
         <SetupRow title="Compute" detail={computeDetail(setup)} onPress={open("compute")} />
         <SetupRow title="GitHub" detail={githubDetail(githubApi ? githubRead : null, setup)} onPress={openGithub} divided />
         <SetupRow title="Agent logins" detail={loginsDetail(setup)} onPress={open("agents")} divided />
       </Card>
-      <Text style={[styles.note, styles.under, { color: palette.muted }]}>Owners and admins manage these. Members use them when they launch a workspace.</Text>
+      <Text style={[styles.note, styles.under, { color: palette.muted }]}>Owners and admins manage these. Members use them when they launch a VM.</Text>
 
       {/* PRO-643 Organization Members & Ownership Transfer (capability-gated) */}
       {canManageMembers ? (
@@ -442,7 +442,7 @@ function OrganizationMembersSection({
             {(["member", "admin"] as const).map((role) => {
               const selected = inviteRole === role;
               return (
-                <Pressable
+                <Pressable hitSlop={2}
                   key={role}
                   testID={`org-invite-role-${role}`}
                   accessibilityRole="button"
@@ -527,7 +527,7 @@ function OrganizationMembersSection({
 
                   {canEditMember ? (
                     <View style={styles.memberActions}>
-                      <Pressable
+                      <Pressable hitSlop={6}
                         testID={`org-member-role-btn-${member.userId}`}
                         accessibilityRole="button"
                         accessibilityLabel={`Change role for ${display}, currently ${roleName(member.role)}`}
@@ -545,7 +545,7 @@ function OrganizationMembersSection({
                           {roleName(member.role)}
                         </Text>
                       </Pressable>
-                      <Pressable
+                      <Pressable hitSlop={6}
                         testID={`org-member-remove-btn-${member.userId}`}
                         accessibilityRole="button"
                         accessibilityLabel={`Remove ${display}`}
@@ -565,7 +565,7 @@ function OrganizationMembersSection({
                       </Pressable>
                     </View>
                   ) : (
-                    <View style={[styles.roleBadge, { backgroundColor: palette.raised }]}>
+                    <View style={[styles.roleBadge]}>
                       <Text style={[styles.rolePillText, { color: palette.muted }]}>
                         {roleName(member.role)}
                       </Text>
@@ -846,7 +846,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  roleLabel: { fontSize: 14, fontWeight: "600" },
+  roleLabel: { fontSize: 15, fontWeight: "600" },
   memberRowWrap: { paddingHorizontal: 14, paddingVertical: 12, gap: 10 },
   memberRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   avatar: {
@@ -856,7 +856,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  avatarText: { fontSize: 13, fontWeight: "700" },
+  avatarText: { fontSize: 13, fontWeight: "600" },
   memberActions: { flexDirection: "row", alignItems: "center", gap: 6 },
   rolePillBtn: {
     minHeight: 32,
@@ -865,12 +865,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     justifyContent: "center",
   },
-  roleBadge: {
-    minHeight: 28,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    justifyContent: "center",
-  },
+  roleBadge: { justifyContent: "center" },
   rolePillText: { fontSize: 12, fontWeight: "600" },
   removeIconBtn: {
     width: 32,

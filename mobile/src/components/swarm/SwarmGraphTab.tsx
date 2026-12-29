@@ -21,6 +21,7 @@ import type {
 } from "@mobile/data/host-api";
 import { EmptyState } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
+import { openable, useMemberPlace, worksElsewhere } from "./member-place";
 import {
   buildMentionEdges,
   buildSwarmDagStages,
@@ -82,6 +83,7 @@ export function SwarmGraphTab({
     [mentionEdges],
   );
 
+  const placeOf = useMemberPlace(members);
   const memberByName = useMemo(() => {
     const map = new Map<string, SanitizedSwarmMember>();
     for (const m of members) map.set(m.name, m);
@@ -147,7 +149,7 @@ export function SwarmGraphTab({
           ).map(({ key, label, icon: Icon }) => {
             const active = subMode === key;
             return (
-              <Pressable
+              <Pressable hitSlop={5}
                 key={key}
                 testID={`swarm-graph-mode-${key}`}
                 accessibilityRole="button"
@@ -156,9 +158,7 @@ export function SwarmGraphTab({
                 style={[
                   styles.segmentBtn,
                   active && {
-                    backgroundColor: palette.card,
-                    borderColor: palette.border,
-                    borderWidth: StyleSheet.hairlineWidth,
+                    backgroundColor: palette.thumb,
                   },
                 ]}
               >
@@ -178,7 +178,7 @@ export function SwarmGraphTab({
 
         {/* Compact Replay Scrubber */}
         <View style={[styles.scrubber, { backgroundColor: palette.card, borderColor: palette.border }]}>
-          <Pressable
+          <Pressable hitSlop={8}
             testID="swarm-scrubber-prev"
             accessibilityRole="button"
             accessibilityLabel="Previous sequence step"
@@ -186,7 +186,7 @@ export function SwarmGraphTab({
             onPress={() => stepScrub(-1)}
             style={({ pressed }) => [
               styles.scrubStepBtn,
-              { backgroundColor: palette.raised, opacity: effectiveSeq <= 1 ? 0.4 : pressed ? 0.7 : 1 },
+              { backgroundColor: palette.raised, opacity: effectiveSeq <= 1 ? 0.4 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
             ]}
           >
             <ChevronLeft size={14} color={palette.ink} strokeWidth={2.2} />
@@ -201,7 +201,7 @@ export function SwarmGraphTab({
             />
           </View>
 
-          <Pressable
+          <Pressable hitSlop={8}
             testID="swarm-scrubber-next"
             accessibilityRole="button"
             accessibilityLabel="Next sequence step"
@@ -209,7 +209,7 @@ export function SwarmGraphTab({
             onPress={() => stepScrub(1)}
             style={({ pressed }) => [
               styles.scrubStepBtn,
-              { backgroundColor: palette.raised, opacity: isLive ? 0.4 : pressed ? 0.7 : 1 },
+              { backgroundColor: palette.raised, opacity: isLive ? 0.4 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
             ]}
           >
             <ChevronRight size={14} color={palette.ink} strokeWidth={2.2} />
@@ -244,7 +244,7 @@ export function SwarmGraphTab({
           stages.length === 0 ? (
             <EmptyState
               title="No dependency graph yet"
-              detail="As tasks and workers are added to this swarm, their dependency stages appear here."
+              detail="As tasks and agents are added to this team, their dependency stages appear here."
             />
           ) : (
             stages.map((stage, stageIdx) => {
@@ -262,7 +262,7 @@ export function SwarmGraphTab({
 
                   <View style={styles.stageHeader}>
                     <Text style={[styles.stageTitle, { color: palette.muted }]}>
-                      STAGE {stage.stage}
+                      Stage {stage.stage}
                     </Text>
                     <Text
                       style={[
@@ -296,7 +296,7 @@ export function SwarmGraphTab({
                             backgroundColor: isSelected ? palette.selected : palette.card,
                             borderColor: isSelected ? palette.accent : palette.border,
                             borderWidth: isSelected ? 1.5 : StyleSheet.hairlineWidth,
-                            opacity: pressed ? 0.84 : 1,
+                            transform: [{ scale: pressed ? 0.97 : 1 }],
                           },
                         ]}
                       >
@@ -346,8 +346,8 @@ export function SwarmGraphTab({
                   title={subMode === "mentions" ? "No @mention edges yet" : "No handoffs recorded yet"}
                   detail={
                     subMode === "mentions"
-                      ? "Board @mentions between swarm members appear here as directed edges."
-                      : "Completed updates and handoffs between workers appear here."
+                      ? "Board @mentions between team members appear here as directed edges."
+                      : "Completed updates and handoffs between agents appear here."
                   }
                 />
               );
@@ -369,7 +369,7 @@ export function SwarmGraphTab({
                     {
                       backgroundColor: targetSelected ? palette.selected : palette.card,
                       borderColor: targetSelected ? palette.accent : palette.border,
-                      opacity: pressed ? 0.84 : 1,
+                      transform: [{ scale: pressed ? 0.97 : 1 }],
                     },
                   ]}
                 >
@@ -377,7 +377,7 @@ export function SwarmGraphTab({
                     <Text style={[styles.ownerMono, { color: palette.ink }]}>
                       @{edge.from} → <Text style={{ color: palette.accent }}>@{edge.to}</Text>
                     </Text>
-                    <View style={[styles.countPill, { backgroundColor: accentTone.bg }]}>
+                    <View style={[styles.countPill]}>
                       <Text style={[styles.countPillText, { color: accentTone.fg }]}>
                         {edge.count}× · #{edge.latestSeq}
                       </Text>
@@ -412,7 +412,7 @@ export function SwarmGraphTab({
                 <Text style={[styles.inspectorName, { color: palette.ink }]}>
                   @{selectedMember.name}
                 </Text>
-                <View style={[styles.stateBadge, { backgroundColor: selectedTone.bg }]}>
+                <View style={[styles.stateBadge]}>
                   <Text style={[styles.stateBadgeText, { color: selectedTone.fg }]}>
                     {selectedMeta.label}
                   </Text>
@@ -421,6 +421,11 @@ export function SwarmGraphTab({
               <Text style={[styles.inspectorSlice, { color: palette.muted }]} numberOfLines={1}>
                 Owns: {selectedMember.ownedSlice || selectedMember.workspaceMode}
               </Text>
+              {placeOf(selectedMember) ? (
+                <Text style={[styles.inspectorSlice, { color: palette.muted }]} numberOfLines={2}>
+                  {placeOf(selectedMember)}
+                </Text>
+              ) : null}
             </View>
             <Text style={[styles.inspectorModel, { color: palette.muted }]}>
               {shortModelName(selectedMember.model)}
@@ -428,7 +433,7 @@ export function SwarmGraphTab({
           </View>
 
           <View style={styles.inspectorActions}>
-            <Pressable
+            <Pressable hitSlop={1}
               testID="swarm-graph-message-worker"
               accessibilityRole="button"
               accessibilityLabel={`Message ${selectedMember.name} on board`}
@@ -439,7 +444,7 @@ export function SwarmGraphTab({
                   backgroundColor: palette.raised,
                   borderColor: palette.border,
                   borderWidth: StyleSheet.hairlineWidth,
-                  opacity: pressed ? 0.75 : 1,
+                  transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
@@ -447,22 +452,22 @@ export function SwarmGraphTab({
               <Text style={[styles.inspectorBtnText, { color: palette.ink }]}>Message</Text>
             </Pressable>
 
-            <Pressable
+            <Pressable hitSlop={1}
               testID="swarm-graph-open-session"
               accessibilityRole="button"
-              accessibilityLabel={`Open session for ${selectedMember.name}`}
-              onPress={() => onInspectMember(selectedMember)}
+              accessibilityLabel={worksElsewhere(selectedMember) ? `See messages of ${selectedMember.name}` : `Open session for ${selectedMember.name}`}
+              onPress={() => onInspectMember(openable(selectedMember))}
               style={({ pressed }) => [
                 styles.inspectorBtn,
                 {
                   backgroundColor: palette.accent,
-                  opacity: pressed ? 0.78 : 1,
+                  transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
-              <ExternalLink size={15} color={palette.accentInk} strokeWidth={2.2} />
+              {worksElsewhere(selectedMember) ? null : <ExternalLink size={15} color={palette.accentInk} strokeWidth={2.2} />}
               <Text style={[styles.inspectorBtnText, { color: palette.accentInk }]}>
-                Open Session
+                {worksElsewhere(selectedMember) ? "See messages" : "Open session"}
               </Text>
             </Pressable>
           </View>
@@ -483,7 +488,7 @@ const styles = StyleSheet.create({
   segmented: {
     flexDirection: "row",
     padding: 3,
-    borderRadius: 11,
+    borderRadius: 12,
     gap: 4,
   },
   segmentBtn: {
@@ -526,7 +531,7 @@ const styles = StyleSheet.create({
   },
   scrubLabel: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
@@ -546,7 +551,7 @@ const styles = StyleSheet.create({
   },
   connectorText: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
   },
   stageHeader: {
     flexDirection: "row",
@@ -555,17 +560,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   stageTitle: {
-    fontSize: 11.5,
-    fontWeight: "700",
-    letterSpacing: 0.7,
+    fontSize: 12,
+    fontWeight: "600",
   },
   stageMeta: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
   nodeCard: {
-    borderRadius: 15,
+    borderRadius: 14,
     padding: 13,
     flexDirection: "row",
     alignItems: "center",
@@ -585,7 +589,7 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   nodeTitle: {
-    fontSize: 14.5,
+    fontSize: 15,
     fontWeight: "600",
   },
   nodeMetaRow: {
@@ -619,18 +623,14 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  countPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+  countPill: {  },
   countPillText: {
     fontFamily: MONO,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   edgeExcerpt: {
-    fontSize: 12.5,
+    fontSize: 13,
     lineHeight: 18,
   },
   inspector: {
@@ -657,25 +657,21 @@ const styles = StyleSheet.create({
   },
   inspectorName: {
     fontFamily: MONO,
-    fontSize: 14,
-    fontWeight: "700",
+    fontSize: 15,
+    fontWeight: "600",
   },
   inspectorSlice: {
     fontFamily: MONO,
-    fontSize: 11.5,
+    fontSize: 12,
   },
   inspectorModel: {
     fontSize: 12,
     fontWeight: "500",
     flexShrink: 0,
   },
-  stateBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-  },
+  stateBadge: {  },
   stateBadgeText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
   inspectorActions: {
@@ -685,14 +681,14 @@ const styles = StyleSheet.create({
   inspectorBtn: {
     flex: 1,
     minHeight: 42,
-    borderRadius: 11,
+    borderRadius: 12,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
   },
   inspectorBtnText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: "600",
   },
 });

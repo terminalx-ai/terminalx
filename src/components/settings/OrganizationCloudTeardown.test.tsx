@@ -45,17 +45,17 @@ describe("OrganizationCloudTeardown", () => {
   it("shows how many workspaces it takes, private ones included, and sends nothing until the name is typed", async () => {
     mocked.cloudTeardownRequest.mockResolvedValue(teardown());
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
     // The safer choice is the one preselected.
     expect((screen.getByRole("radio", { name: /Archive everything/ }) as HTMLInputElement).checked).toBe(true);
-    const confirm = button("Archive every workspace");
+    const confirm = button("Archive every VM");
     typeName("Acme");
     // Not before the server's count is on screen.
     expect(confirm.disabled).toBe(true);
     const count = await screen.findByTestId("cloud-teardown-count");
     expect(mocked.cloudTeardownPreview).toHaveBeenCalledWith("org-1");
     expect(count.textContent).toBe(
-      "This takes every cloud workspace of Acme: 7 cloud workspaces, including 3 private ones that belong to other people and may not appear in your own list. 2 are already archived.",
+      "This takes every cloud VM of Acme: 7 cloud VMs, including 3 private ones that belong to other people and may not appear in your own list. 2 are already archived.",
     );
     expect(confirm.disabled).toBe(false);
     typeName("acme");
@@ -68,53 +68,53 @@ describe("OrganizationCloudTeardown", () => {
 
     const status = await screen.findByTestId("cloud-teardown-status");
     expect(status.getAttribute("data-disposition")).toBe("archive");
-    expect(status.textContent).toMatch(/every workspace is archived, and deleted on .* \(in 29 days\)/);
-    expect(status.textContent).toMatch(/Nobody in the organization can create, resume or unarchive.*cannot be cancelled/);
+    expect(status.textContent).toMatch(/every VM is archived, and deleted on .* \(in 29 days\)/);
+    expect(status.textContent).toMatch(/Nobody in the organization can create, wake or unarchive.*cannot be cancelled/);
     expect(screen.getAllByTestId("cloud-teardown-remaining")).toHaveLength(1);
     expect(screen.queryByTestId("cloud-teardown-confirm")).toBeNull();
   });
 
   it("words the count for one workspace, none private, and for an organization with none", () => {
-    expect(teardownPreviewText(counts({ workspaces: 1, othersPrivateWorkspaces: 0, archivedWorkspaces: 0 }), "Acme")).toBe("This takes every cloud workspace of Acme: 1 cloud workspace.");
-    expect(teardownPreviewText(counts({ workspaces: 2, othersPrivateWorkspaces: 1, archivedWorkspaces: 1 }), "Acme")).toMatch(/2 cloud workspaces, including 1 private one that belongs to other people.*1 is already archived/);
-    expect(teardownPreviewText(counts({ workspaces: 0, othersPrivateWorkspaces: 0, archivedWorkspaces: 0 }), "Acme")).toMatch(/has no cloud workspaces now/);
+    expect(teardownPreviewText(counts({ workspaces: 1, othersPrivateWorkspaces: 0, archivedWorkspaces: 0 }), "Acme")).toBe("This takes every cloud VM of Acme: 1 cloud VM.");
+    expect(teardownPreviewText(counts({ workspaces: 2, othersPrivateWorkspaces: 1, archivedWorkspaces: 1 }), "Acme")).toMatch(/2 cloud VMs, including 1 private one that belongs to other people.*1 is already archived/);
+    expect(teardownPreviewText(counts({ workspaces: 0, othersPrivateWorkspaces: 0, archivedWorkspaces: 0 }), "Acme")).toMatch(/has no cloud VMs now/);
   });
 
   it("cannot be started when the count cannot be read", async () => {
     mocked.cloudTeardownPreview.mockRejectedValue({ code: "cloud_workspace_unavailable" });
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/number of workspaces this would take could not be read.*cannot be started from here/);
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/number of VMs this would take could not be read.*cannot be started from here/);
     typeName("Acme");
-    expect(button("Archive every workspace").disabled).toBe(true);
+    expect(button("Archive every VM").disabled).toBe(true);
     expect(mocked.cloudTeardownRequest).not.toHaveBeenCalled();
   });
 
   it("a confirmation opened for one organization is void once the active organization changes", async () => {
     const shown = mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
     await screen.findByTestId("cloud-teardown-count");
     typeName("Acme");
-    expect(button("Archive every workspace").disabled).toBe(false);
+    expect(button("Archive every VM").disabled).toBe(false);
     // The active organization changes (another window, a switch in Settings): the page re-renders for it.
     mocked.cloudTeardownPreview.mockResolvedValue(counts({ organizationId: "org-2", workspaces: 40 }));
     shown.rerender(view({ contextRevision: "rev-2", organizationId: "org-2", organizationName: "Beta" }));
     await waitFor(() => expect(screen.queryByTestId("cloud-teardown-confirm")).toBeNull());
     expect(mocked.cloudTeardownRequest).not.toHaveBeenCalled();
     // Starting again asks about, and names, the organization now active; the name typed before is gone.
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
-    expect((await screen.findByTestId("cloud-teardown-count")).textContent).toMatch(/every cloud workspace of Beta: 40 cloud workspaces/);
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
+    expect((await screen.findByTestId("cloud-teardown-count")).textContent).toMatch(/every cloud VM of Beta: 40 cloud VMs/);
     expect((screen.getByLabelText("Organization name") as HTMLInputElement).value).toBe("");
-    expect(button("Archive every workspace").disabled).toBe(true);
+    expect(button("Archive every VM").disabled).toBe(true);
   });
 
   it("says nothing was sent when the native side refuses for a changed context, before the page has re-rendered", async () => {
     mocked.cloudTeardownRequest.mockRejectedValue({ code: "account_context_changed" });
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
     await screen.findByTestId("cloud-teardown-count");
     typeName("Acme");
-    fireEvent.click(button("Archive every workspace"));
+    fireEvent.click(button("Archive every VM"));
     expect((await screen.findByRole("alert")).textContent).toMatch(/active organization changed after this was opened, so nothing was sent/);
     // What was sent named the organization the confirmation was for.
     expect(mocked.cloudTeardownRequest).toHaveBeenCalledWith("org-1", "rev-1", "archive", CONFIRMED);
@@ -123,7 +123,7 @@ describe("OrganizationCloudTeardown", () => {
   it("shows counts only for the organization the confirmation names", async () => {
     mocked.cloudTeardownPreview.mockResolvedValue(counts({ organizationId: "org-2" }));
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/active organization changed/);
     expect(screen.queryByTestId("cloud-teardown-count")).toBeNull();
   });
@@ -131,14 +131,14 @@ describe("OrganizationCloudTeardown", () => {
   it("deletes everything now only after the same confirmation, and offers nothing more once it runs", async () => {
     mocked.cloudTeardownRequest.mockResolvedValue(teardown({ disposition: "destroy", retentionDeadline: Date.now() }));
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
     await screen.findByTestId("cloud-teardown-count");
     fireEvent.click(screen.getByRole("radio", { name: /Delete everything now/ }));
     typeName("Acme");
-    fireEvent.click(button("Delete every workspace"));
+    fireEvent.click(button("Delete every VM"));
     await waitFor(() => expect(mocked.cloudTeardownRequest).toHaveBeenCalledWith("org-1", "rev-1", "destroy", CONFIRMED));
-    expect((await screen.findByTestId("cloud-teardown-status")).textContent).toMatch(/every workspace is being deleted/);
-    expect(screen.queryByRole("button", { name: /Shut down cloud workspaces|Delete everything now/ })).toBeNull();
+    expect((await screen.findByTestId("cloud-teardown-status")).textContent).toMatch(/every VM is being deleted/);
+    expect(screen.queryByRole("button", { name: /Shut down cloud VMs|Delete everything now/ })).toBeNull();
   });
 
   it("a pending archive can only be escalated to deleting now", async () => {
@@ -147,11 +147,11 @@ describe("OrganizationCloudTeardown", () => {
     mount();
     fireEvent.click(await screen.findByRole("button", { name: "Delete everything now…" }));
     expect(screen.queryByRole("radio")).toBeNull();
-    expect(screen.getByTestId("cloud-teardown-confirm").textContent).toMatch(/deletes every archived workspace now instead of at the deadline/);
-    expect(button("Delete every workspace").disabled).toBe(true);
+    expect(screen.getByTestId("cloud-teardown-confirm").textContent).toMatch(/deletes every archived VM now instead of at the deadline/);
+    expect(button("Delete every VM").disabled).toBe(true);
     await screen.findByTestId("cloud-teardown-count");
     typeName("Acme");
-    fireEvent.click(button("Delete every workspace"));
+    fireEvent.click(button("Delete every VM"));
     await waitFor(() => expect(mocked.cloudTeardownRequest).toHaveBeenCalledWith("org-1", "rev-1", "destroy", CONFIRMED));
   });
 
@@ -172,11 +172,11 @@ describe("OrganizationCloudTeardown", () => {
     expect(screen.getByText("Boat · Earlier operation op-1: waiting")).toBeTruthy();
     // A kind or state this build does not know is shown as it comes, never hidden.
     expect(teardownResourceText(resource("x-1", { kind: "volume", state: "detached" }), 0)).toBe("Boat · volume x-1: detached");
-    expect(screen.getByText("Boat · Workspace ws-2: needs attention, cleanup unresolved")).toBeTruthy();
+    expect(screen.getByText("Boat · VM ws-2: needs attention, cleanup unresolved")).toBeTruthy();
     expect(screen.getByText("Boat · Session runtime rt-1: running")).toBeTruthy();
-    expect(screen.getByText(/removes workspaces only\. Session runtimes, runtime builds and build templates/)).toBeTruthy();
-    expect(screen.getByTestId("cloud-teardown-kept").textContent).toMatch(/1 released workspace is still listed because the provider kept it/);
-    expect(teardownResourceText(resource("ws-9", { deleteAfter: 5 * DAY }), 0)).toBe("Boat · Workspace ws-9: archived, deleted in 5 days");
+    expect(screen.getByText(/removes VMs only\. Session runtimes, runtime builds and build templates/)).toBeTruthy();
+    expect(screen.getByTestId("cloud-teardown-kept").textContent).toMatch(/1 released VM is still listed because the provider kept it/);
+    expect(teardownResourceText(resource("ws-9", { deleteAfter: 5 * DAY }), 0)).toBe("Boat · VM ws-9: archived, deleted in 5 days");
   });
 
   it("says when a shutdown finished, and that workspaces can be created again", async () => {
@@ -186,7 +186,7 @@ describe("OrganizationCloudTeardown", () => {
     expect(status.getAttribute("data-disposition")).toBe("completed");
     expect(status.textContent).toMatch(/nothing that blocks closing the organization remains.*can be created again/);
     expect(screen.queryByTestId("cloud-teardown-remaining")).toBeNull();
-    expect(button("Shut down cloud workspaces…")).toBeTruthy();
+    expect(button("Shut down cloud VMs…")).toBeTruthy();
   });
 
   it("asks nothing for a member, and offers nothing when the status cannot be read", async () => {
@@ -205,46 +205,46 @@ describe("OrganizationCloudTeardown", () => {
     mount();
     expect((await screen.findByRole("alert")).textContent).toMatch(/does not offer an organization-wide shutdown/);
     // Whether one is already running is not known: starting one is not offered.
-    expect(screen.queryByRole("button", { name: /Shut down cloud workspaces/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Shut down cloud VMs/ })).toBeNull();
   });
 
   it("an archive whose outcome is unknown never leaves an armed 'Delete every workspace' behind", async () => {
     // The archive did start; the answer was lost.
     mocked.cloudTeardownRequest.mockRejectedValue({ code: "cloud_workspace_request_outcome_unknown" });
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
     await screen.findByTestId("cloud-teardown-count");
     typeName("Acme");
     mocked.cloudTeardownStatus.mockResolvedValue(teardown());
-    fireEvent.click(button("Archive every workspace"));
+    fireEvent.click(button("Archive every VM"));
     expect((await screen.findByRole("alert")).textContent).toMatch(/may or may not have gone through/);
     // The status is read at once and shows the pending archive; the confirmation is gone, name and all.
     expect((await screen.findByTestId("cloud-teardown-status")).getAttribute("data-disposition")).toBe("archive");
     expect(screen.queryByTestId("cloud-teardown-confirm")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Delete every workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete every VM" })).toBeNull();
     expect(mocked.cloudTeardownRequest).toHaveBeenCalledTimes(1);
 
     // Deleting now is its own confirmation: a fresh count and a freshly typed name.
     fireEvent.click(button("Delete everything now…"));
     expect((screen.getByLabelText("Organization name") as HTMLInputElement).value).toBe("");
-    expect(button("Delete every workspace").disabled).toBe(true);
+    expect(button("Delete every VM").disabled).toBe(true);
     await screen.findByTestId("cloud-teardown-count");
-    expect(button("Delete every workspace").disabled).toBe(true);
+    expect(button("Delete every VM").disabled).toBe(true);
     expect(mocked.cloudTeardownRequest).toHaveBeenCalledTimes(1);
   });
 
   it("Refresh voids an open confirmation, whatever was typed into it", async () => {
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
     await screen.findByTestId("cloud-teardown-count");
     typeName("Acme");
-    expect(button("Archive every workspace").disabled).toBe(false);
+    expect(button("Archive every VM").disabled).toBe(false);
     // Meanwhile someone else started an archive: Refresh now reads it.
     mocked.cloudTeardownStatus.mockResolvedValue(teardown());
     fireEvent.click(button("Refresh shutdown status"));
     await screen.findByTestId("cloud-teardown-status");
     expect(screen.queryByTestId("cloud-teardown-confirm")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Delete every workspace" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete every VM" })).toBeNull();
     fireEvent.click(button("Delete everything now…"));
     expect((screen.getByLabelText("Organization name") as HTMLInputElement).value).toBe("");
     expect(mocked.cloudTeardownRequest).not.toHaveBeenCalled();
@@ -253,12 +253,12 @@ describe("OrganizationCloudTeardown", () => {
   it("a destroy whose outcome is unknown closes its confirmation and reads the truth", async () => {
     mocked.cloudTeardownRequest.mockRejectedValue({ code: "cloud_workspace_request_outcome_unknown" });
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
     await screen.findByTestId("cloud-teardown-count");
     fireEvent.click(screen.getByRole("radio", { name: /Delete everything now/ }));
     typeName("Acme");
     mocked.cloudTeardownStatus.mockResolvedValue(teardown({ disposition: "destroy" }));
-    fireEvent.click(button("Delete every workspace"));
+    fireEvent.click(button("Delete every VM"));
     expect((await screen.findByTestId("cloud-teardown-status")).textContent).toMatch(/being deleted/);
     expect(screen.getByRole("alert").textContent).toMatch(/may or may not have gone through/);
     expect(screen.queryByTestId("cloud-teardown-confirm")).toBeNull();
@@ -268,10 +268,10 @@ describe("OrganizationCloudTeardown", () => {
     let finish = (_: CloudTeardown) => {};
     mocked.cloudTeardownRequest.mockImplementation(() => new Promise<CloudTeardown>((resolve) => (finish = resolve)));
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
     await screen.findByTestId("cloud-teardown-count");
     typeName("Acme");
-    const confirm = button("Archive every workspace");
+    const confirm = button("Archive every VM");
     fireEvent.click(confirm);
     fireEvent.click(confirm);
     await waitFor(() => expect(confirm.disabled).toBe(true));
@@ -284,12 +284,12 @@ describe("OrganizationCloudTeardown", () => {
   it("says nothing was sent when the workspaces changed after the count was shown, and asks for a fresh confirmation", async () => {
     mocked.cloudTeardownRequest.mockRejectedValue({ code: "cloud_teardown_preview_changed" });
     mount();
-    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud workspaces…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Shut down cloud VMs…" }));
     await screen.findByTestId("cloud-teardown-count");
     typeName("Acme");
-    fireEvent.click(button("Archive every workspace"));
-    expect((await screen.findByRole("alert")).textContent).toMatch(/workspaces changed after the count was shown, so nothing was sent/);
+    fireEvent.click(button("Archive every VM"));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/VMs changed after the count was shown, so nothing was sent/);
     expect(screen.queryByTestId("cloud-teardown-confirm")).toBeNull();
-    expect(button("Shut down cloud workspaces…")).toBeTruthy();
+    expect(button("Shut down cloud VMs…")).toBeTruthy();
   });
 });

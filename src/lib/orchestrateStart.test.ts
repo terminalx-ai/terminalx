@@ -27,6 +27,6 @@ describe("Orchestrate (PRO-337)", () => {
   });
 
   it("says in its tooltip that the run asks first", () => {
-    expect(ORCHESTRATE_TITLE).toContain("waits for your Approve before any worker starts");
+    expect(ORCHESTRATE_TITLE).toContain("waits for your Approve before any agent starts");
   });
 });

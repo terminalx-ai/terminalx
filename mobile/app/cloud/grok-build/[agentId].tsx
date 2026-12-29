@@ -6,9 +6,10 @@ import * as WebBrowser from "expo-web-browser";
 import { CloudApiError } from "@mobile/cloud/api";
 import { useCloudCatalog } from "@mobile/cloud/CloudProvider";
 import type { CloudCatalog } from "@mobile/cloud/catalog";
+import { GrokBuildStatusWord } from "@mobile/ui/GrokBuildStatusWord";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Notice } from "@mobile/ui/Notice";
-import { Button, Card, EmptyState, Screen } from "@mobile/ui/primitives";
+import { Button, Card, EmptyState, Screen, SectionTitle } from "@mobile/ui/primitives";
 import { TextField } from "@mobile/ui/TextField";
 import { useTheme } from "@mobile/ui/theme";
 import {
@@ -16,7 +17,6 @@ import {
   grokBuildErrorMessage,
   grokBuildPlatformLabel,
   grokBuildRepoShortName,
-  grokBuildStatusLabel,
   isGrokBuildActiveStatus,
   isSafeHttpsUrl,
   type GrokBuildAgent,
@@ -30,7 +30,7 @@ export default function GrokBuildAgentDetailScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ title: "Grok Build Agent", headerLargeTitle: false }} />
+      <Stack.Screen options={{ title: "Grok Build agent", headerLargeTitle: false }} />
       {catalog && orgId && agentId ? (
         <AgentBody catalog={catalog} orgId={orgId} agentId={agentId} />
       ) : (
@@ -83,10 +83,16 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
   }, [active, load]);
 
   if (loading && !agent) {
-    return <EmptyState busy title="Loading agent" detail="Checking status on Grok Build." />;
+    return <EmptyState busy title="Loading agent" detail="Reading how it stands on Grok Build." />;
   }
   if (!agent) {
-    return <EmptyState title="Agent not found" detail={error ?? "Could not load this Grok Build agent."} />;
+    return (
+      <EmptyState
+        title="The agent could not be opened"
+        detail={error ?? "Grok Build did not answer."}
+        action={<Button label="Try again" kind="secondary" onPress={() => { setLoading(true); void load(); }} />}
+      />
+    );
   }
 
   const archived = agent.status === "archived";
@@ -127,7 +133,7 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
 
   const handleArchive = () => {
     if (busy) return;
-    Alert.alert("Archive agent?", "Archived agents can no longer receive follow-up runs.", [
+    Alert.alert("Archive this agent?", "It can no longer be given follow-ups. Its result and artifacts stay.", [
       { text: "Cancel", style: "cancel" },
       {
         text: "Archive",
@@ -176,86 +182,86 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
 
       <Card>
         <View style={styles.section}>
-          <Text style={[styles.title, { color: palette.ink }]}>
+          <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>
             {agent.name || grokBuildRepoShortName(agent.repository)}
           </Text>
+          <GrokBuildStatusWord status={agent.status} />
           <Text style={[styles.meta, { color: palette.muted }]}>
-            {grokBuildPlatformLabel(agent.platform)} · {grokBuildStatusLabel(agent.status)} · {grokBuildRepoShortName(agent.repository)}
+            {[grokBuildPlatformLabel(agent.platform), grokBuildRepoShortName(agent.repository), agent.pushedBranch].filter(Boolean).join(" · ")}
           </Text>
-          {agent.pushedBranch ? (
-            <Text style={[styles.meta, { color: palette.muted }]}>Branch: {agent.pushedBranch}</Text>
-          ) : null}
           <View style={styles.actions}>
             {isSafeHttpsUrl(agent.webUrl) ? (
-              <Button label="Open Cloud Desktop" onPress={() => void WebBrowser.openBrowserAsync(agent.webUrl)} />
+              <Button label="Open desktop" kind="secondary" onPress={() => void WebBrowser.openBrowserAsync(agent.webUrl)} />
             ) : null}
             {isSafeHttpsUrl(agent.prUrl) ? (
               <Button label="Open pull request" kind="secondary" onPress={() => void WebBrowser.openBrowserAsync(agent.prUrl!)} />
             ) : null}
             {agent.canManage && active ? (
-              <Button label="Cancel run" kind="secondary" disabled={busy !== null} onPress={() => void handleCancel()} />
-            ) : null}
-            {agent.canManage && !archived ? (
-              <Button label="Archive" kind="danger" disabled={busy !== null} onPress={handleArchive} />
+              <Button label="Cancel run" kind="plain" busy={busy === "cancel"} disabled={busy !== null} onPress={() => void handleCancel()} />
             ) : null}
           </View>
         </View>
       </Card>
 
-      {latestRun?.result ? (
-        <Card>
-          <View style={styles.section}>
-            <Text style={[styles.heading, { color: palette.ink }]}>Latest output</Text>
-            <Text style={[styles.body, { color: palette.ink }]}>{latestRun.result}</Text>
-          </View>
-        </Card>
+      {latestRun ? (
+        <>
+          <SectionTitle>Result</SectionTitle>
+          <Text selectable style={[styles.result, { color: latestRun.result ? palette.ink : palette.muted }]}>
+            {latestRun.result || (active ? "The result appears here when this run has finished." : "The agent left no summary of this run.")}
+          </Text>
+        </>
       ) : null}
 
-      <Card>
-        <View style={styles.section}>
-          <Text style={[styles.heading, { color: palette.ink }]}>Artifacts ({artifacts.length})</Text>
-          {artifacts.length === 0 ? (
-            <Text style={[styles.meta, { color: palette.muted }]}>No recordings or screenshots yet.</Text>
-          ) : (
-            artifacts.map((artifact) => (
-              <View key={artifact.path} style={styles.artifactRow}>
-                <View style={styles.artifactMeta}>
-                  <Text numberOfLines={2} ellipsizeMode="middle" style={[styles.body, { color: palette.ink }]}>
-                    {artifact.path}
-                  </Text>
-                  <Text style={[styles.meta, { color: palette.muted }]}>{formatArtifactBytes(artifact.sizeBytes)}</Text>
-                </View>
-                <Button
-                  label="Open"
-                  kind="secondary"
-                  size="small"
-                  disabled={busy !== null}
-                  onPress={() => void handleOpenArtifact(artifact.path)}
-                />
+      <SectionTitle>Artifacts</SectionTitle>
+      {artifacts.length === 0 ? (
+        <Text style={[styles.note, { color: palette.muted }]}>Recordings, screenshots and logs the agent saves appear here.</Text>
+      ) : (
+        <Card>
+          {artifacts.map((artifact, index) => (
+            <View
+              key={artifact.path}
+              style={[styles.artifactRow, index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: palette.border } : null]}
+            >
+              <View style={styles.artifactMeta}>
+                <Text numberOfLines={2} ellipsizeMode="middle" style={[styles.artifactPath, { color: palette.ink }]}>{artifact.path}</Text>
+                <Text style={[styles.meta, { color: palette.muted }]}>{formatArtifactBytes(artifact.sizeBytes)}</Text>
               </View>
-            ))
-          )}
-        </View>
-      </Card>
+              <Button
+                label="Open"
+                accessibilityLabel={`Open ${artifact.path}`}
+                kind="secondary"
+                size="small"
+                busy={busy === artifact.path}
+                disabled={busy !== null}
+                onPress={() => void handleOpenArtifact(artifact.path)}
+              />
+            </View>
+          ))}
+        </Card>
+      )}
 
       {agent.canManage && !archived ? (
-        <Card>
-          <View style={styles.section}>
+        <>
+          <View style={styles.followUp}>
             <TextField
-              label="Follow-up prompt"
-              placeholder={active ? "Wait for the current run to finish…" : "Send a follow-up task"}
+              label="Follow-up"
+              placeholder="What should it do next?"
+              helper={active ? "You can send a follow-up when this run has finished." : undefined}
               value={followUp}
               onChangeText={setFollowUp}
               disabled={active || busy !== null}
               multiline
             />
             <Button
-              label={busy === "followup" ? "Sending…" : "Send follow-up"}
+              label="Send"
+              accessibilityLabel="Send follow-up"
+              busy={busy === "followup"}
               disabled={active || !followUp.trim() || busy !== null}
               onPress={() => void handleFollowUp()}
             />
           </View>
-        </Card>
+          <Button label="Archive…" kind="danger" busy={busy === "archive"} disabled={busy !== null} onPress={handleArchive} style={styles.archive} />
+        </>
       ) : null}
       </Screen>
     </KeyboardAvoidingView>
@@ -264,12 +270,15 @@ function AgentBody({ catalog, orgId, agentId }: { catalog: CloudCatalog; orgId: 
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  section: { padding: 14, gap: 10 },
-  title: { fontSize: 17, fontWeight: "600" },
-  heading: { fontSize: 15, fontWeight: "600" },
-  body: { fontSize: 14, lineHeight: 20 },
-  meta: { fontSize: 13 },
-  actions: { gap: 8, marginTop: 4 },
-  artifactRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
-  artifactMeta: { flex: 1, minWidth: 0 },
+  section: { padding: 14, gap: 6 },
+  title: { fontSize: 17, lineHeight: 22, fontWeight: "600" },
+  result: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
+  note: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
+  meta: { fontSize: 13, lineHeight: 18 },
+  actions: { gap: 8, marginTop: 8 },
+  artifactRow: { minHeight: 56, paddingHorizontal: 14, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 10 },
+  artifactMeta: { flex: 1, minWidth: 0, gap: 1 },
+  artifactPath: { fontSize: 15, lineHeight: 20 },
+  followUp: { gap: 10, marginTop: 14 },
+  archive: { marginTop: 14 },
 });

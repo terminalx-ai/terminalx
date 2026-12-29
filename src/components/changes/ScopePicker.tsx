@@ -48,7 +48,7 @@ type Summary = { count: number; additions: number; deletions: number };
 const summary = (list: ChangedFile[]): Summary => ({ count: list.length, ...sumChanges(list) });
 
 function Heading({ children }: { children: React.ReactNode }) {
-  return <div className="px-2.5 pb-1 pt-2 text-2xs uppercase tracking-[.08em] text-faint">{children}</div>;
+  return <div className="px-2.5 pb-1 pt-2 text-xs text-faint">{children}</div>;
 }
 
 /** One choice: icon, name, a second line, optional shortcut, a check on the chosen one. */
@@ -60,7 +60,7 @@ function Option({ icon, name, detail, shortcut, chosen, onSelect, title, disable
       <span className="block truncate">{name}</span>
       {detail && <span className="mt-0.5 block truncate text-xs leading-4 text-faint">{detail}</span>}
     </span>
-    {shortcut && <span aria-hidden className="mt-[2px] shrink-0 font-sans text-2xs text-faint">{shortcut}</span>}
+    {shortcut && <span aria-hidden className="mt-[2px] shrink-0 font-sans text-xs text-faint">{shortcut}</span>}
     {chosen && <Check aria-hidden className="mt-[2px] size-3.5 shrink-0" />}
   </button>;
 }
@@ -165,7 +165,7 @@ export function ScopePicker({ source, choice, onChoose, checkpoints, showTurn, l
         <Heading>{commits?.length === 8 ? "Latest 8 commits" : "Commits"}</Heading>
         {choice.scope === "commit" && choice.commit && !commits?.some((commit) => commit.sha.startsWith(choice.commit!)) && <CommitOption sha={choice.commit} subject="" chosen onSelect={() => setOpen(false)} />}
         {commitsFailed ? <p className="px-2.5 py-1.5 text-xs text-faint">Could not load branch commits.</p>
-          : commits === null ? <p className="px-2.5 py-1.5 text-xs text-faint">Loading commits…</p>
+          : commits === null ? <p className="tx-late px-2.5 py-1.5 text-xs text-faint">Loading commits…</p>
           : commits.length === 0 ? <p className="px-2.5 py-1.5 text-xs text-faint">No commits ahead of {against}.</p>
           : commits.map((commit) => <CommitOption key={commit.sha} sha={commit.shortSha || short(commit.sha)} subject={commit.subject}
             chosen={choice.scope === "commit" && !!choice.commit && commit.sha.startsWith(choice.commit)} onSelect={() => pick({ ...choice, scope: "commit", commit: commit.sha })} />)}
@@ -236,7 +236,7 @@ function BranchOption({ name, detail, chosen, onSelect, mono, disabled }: { name
     className={cn("flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-xs outline-none hover:bg-veil-strong focus-visible:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50", chosen && "bg-selected")}>
     <GitBranch aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
     <span className={cn("min-w-0 truncate", mono && "font-mono text-xs")}>{name}</span>
-    {detail && <span className="ml-auto shrink-0 pl-2 text-2xs text-faint">{detail}</span>}
+    {detail && <span className="ml-auto shrink-0 pl-2 text-xs text-faint">{detail}</span>}
     {chosen && <Check aria-hidden className="size-3.5 shrink-0" />}
   </button>;
 }

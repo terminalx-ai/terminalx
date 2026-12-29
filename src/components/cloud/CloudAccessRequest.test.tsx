@@ -64,7 +64,7 @@ describe("the locked workspace access request", () => {
     fireEvent.click(screen.getByRole("button", { name: "Request access" }));
     expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
     const message = (screen.getByRole("textbox", { name: "Prepared access request" }) as HTMLTextAreaElement).value;
-    expect(message).toBe("Hi Aisha, could you share the TerminalX workspace “Project Snowcap” in Acme with me? Thanks!");
+    expect(message).toBe("Hi Aisha, could you share the TerminalX VM “Project Snowcap” in Acme with me? Thanks!");
     expect(mock.copy).toHaveBeenCalledWith(message);
     expect(screen.getByRole("status").textContent).toContain("Send it to Aisha or an admin of Acme");
     fireEvent.click(screen.getByRole("button", { name: "Back to Overview" }));

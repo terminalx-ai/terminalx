@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { secretStoreShort, secretStoreWord } from "@/lib/platform";
+import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
+import { secretStoreShort, secretStoreWord, thisComputer } from "@/lib/platform";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { Check, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, ExternalLink, Eye, EyeOff, KeyRound, RefreshCw, ServerCog, SquareTerminal, Terminal, Trash2 } from "@/icons";
+import { Check, ChevronRight, CircleCheck, ExternalLink, Eye, EyeOff, KeyRound, RefreshCw, ServerCog, SquareTerminal, Terminal, Trash2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
 import { AgentSetup } from "@/components/session/AgentSetup";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { FoldBody } from "@/components/ui/Fold";
+import { StateWord, type Tone } from "@/components/ui/page";
 import { useSettingsLeaveGuard } from "./settingsLeaveGuard";
 import { useAgentReadiness, type AgentReadiness } from "@/lib/agentReadiness";
 import { setupActive, useAgentSetupFlow, type AgentSetupFlow } from "@/lib/agentSetupFlow";
@@ -22,13 +24,14 @@ import type { HarnessInfo } from "@/types/session";
 import { addedAccounts, AgentAccountsSection, useAgentAccountsView } from "./AgentAccounts";
 import { PairedMachineAuthBanner } from "./PairedMachineAuthBanner";
 import { isRemoteAuthRelayCli } from "@/lib/remoteAuthRelay";
-import { AgentConfigFileRow, AgentExecutableRow, shortPath } from "./AgentExecutable";
+import { AgentConfigFileRow, AgentExecutableRow } from "./AgentExecutable";
 import { OpenCodeAgent } from "./OpenCodeAgent";
 import { VersionLine } from "./AgentVersionLine";
 import { AntigravityAgent } from "./AntigravityAgent";
 import { AcpRegistryButton, AddAcpAgentButton, CustomAgentDetails, isCustomAgent } from "./CustomAcpAgents";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { RegisteredSetting } from "./settingsRegistry";
+import { SettingsFold } from "./SettingsCard";
 
 const BADGES: Record<AgentReadiness["state"], string> = {
   missing: "Not installed",
@@ -93,141 +96,61 @@ function hostOf(url: string): string {
   try { return new URL(url).host; } catch { return url; }
 }
 
-/** The agents TerminalX runs on this Mac, one tab each: install, sign-in, and which login new tabs use (PRO-306). */
-export function AgentsPanel({ harnesses, checkRun, busy, onRecheck }: {
+/** Rows that are inside an agent's details, and the agent whose details hold them when a link names no agent. */
+const ROW_IN_DETAILS: Record<string, string | null> = { "agents.executable": null, "agents.settingsFile": null, "agents.opencodeProviders": "opencode" };
+
+/**
+ * The agents TerminalX runs on this computer: one line each, with its state and account, that opens to its sign-in,
+ * accounts and program (PRO-306). One is open at a time. Agents that are not here yet wait in a fold.
+ */
+export function AgentsPanel({ harnesses, checkRun, busy, onRecheck, row = null, rowAgent = null, openRequest = 0 }: {
   harnesses: HarnessInfo[];
   checkRun: number;
   busy: boolean;
   onRecheck: () => void;
+  /** The setting a link asked for: one inside an agent's details opens that agent. */
+  row?: string | null;
+  /** The agent that link was about, where it said one. */
+  rowAgent?: string | null;
+  openRequest?: number;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [readiness, setReadiness] = useState<Record<string, { value: AgentReadiness | null; checking: boolean; refresh: () => Promise<unknown> }>>({});
   const [logins, setLogins] = useState<Record<string, AgentLoginStatus | null>>({});
-  const [scrollEdge, setScrollEdge] = useState({ left: false, right: false });
-  const tabListRef = useRef<HTMLDivElement | null>(null);
   const heard = useCallback((id: string, value: AgentReadiness | null, checking: boolean, refresh: () => Promise<unknown>) => {
     setReadiness((before) => before[id]?.value === value && before[id]?.checking === checking && before[id]?.refresh === refresh ? before : { ...before, [id]: { value, checking, refresh } });
   }, []);
   const loginHeard = useCallback((id: string, status: AgentLoginStatus | null) => setLogins((before) => before[id] === status ? before : { ...before, [id]: status }), []);
   const customOn = useExperimentalSettings()?.customAgents === true;
-  const current = harnesses.find((harness) => harness.id === selected) ?? harnesses[0];
+  const here = harnesses.filter((harness) => harness.available || isCustomAgent(harness.id));
+  const elsewhere = harnesses.filter((harness) => !here.includes(harness));
 
-  const syncScrollEdge = useCallback(() => {
-    const el = tabListRef.current;
-    if (!el) return;
-    const left = el.scrollLeft > 2;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
-    setScrollEdge((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
-  }, []);
+  const wanted = row !== null && Object.hasOwn(ROW_IN_DETAILS, row) ? ROW_IN_DETAILS[row] ?? harnesses.find((harness) => harness.id === rowAgent)?.id ?? here[0]?.id ?? harnesses[0]?.id ?? null : null;
+  useEffect(() => { if (wanted) setSelected(wanted); }, [wanted, openRequest]);
 
-  useEffect(() => {
-    syncScrollEdge();
-    const frame = requestAnimationFrame(syncScrollEdge);
-    const el = tabListRef.current;
-    if (!el || typeof ResizeObserver === "undefined") {
-      return () => cancelAnimationFrame(frame);
-    }
-    const observer = new ResizeObserver(syncScrollEdge);
-    observer.observe(el);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [syncScrollEdge, harnesses.length]);
-
-  useEffect(() => {
-    const el = tabListRef.current;
-    if (!el) return;
-    const onWheel = (event: WheelEvent) => {
-      if (el.scrollWidth <= el.clientWidth + 1) return;
-      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      const canLeft = el.scrollLeft > 0;
-      const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-      if ((event.deltaY > 0 && canRight) || (event.deltaY < 0 && canLeft)) {
-        event.preventDefault();
-        el.scrollLeft += event.deltaY;
-      }
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, [harnesses.length]);
-
-  const scrollTabsBy = useCallback((delta: number) => {
-    const el = tabListRef.current;
-    if (!el) return;
-    el.scrollBy({ left: delta, behavior: "smooth" });
-  }, []);
-
-  const selectHarness = useCallback((id: string) => {
-    setSelected(id);
-    requestAnimationFrame(() => {
-      const btn = tabListRef.current?.querySelector<HTMLElement>(`[data-harness-tab="${CSS.escape(id)}"]`);
-      btn?.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: "smooth" });
-    });
-  }, []);
-
-  if (!current) return <p className="text-xs text-faint">Looking for agents…</p>;
-  const hasOverflow = scrollEdge.left || scrollEdge.right;
-  const maskStyle = scrollEdge.left && scrollEdge.right
-    ? { maskImage: "linear-gradient(to right, transparent, black 20px, black calc(100% - 20px), transparent)", WebkitMaskImage: "linear-gradient(to right, transparent, black 20px, black calc(100% - 20px), transparent)" }
-    : scrollEdge.right
-      ? { maskImage: "linear-gradient(to right, black calc(100% - 24px), transparent)", WebkitMaskImage: "linear-gradient(to right, black calc(100% - 24px), transparent)" }
-      : scrollEdge.left
-        ? { maskImage: "linear-gradient(to right, transparent, black 20px)", WebkitMaskImage: "linear-gradient(to right, transparent, black 20px)" }
-        : undefined;
+  if (!harnesses.length) return <p className="text-xs text-faint">Looking for agents…</p>;
+  const line = (harness: HarnessInfo) => <AgentLine key={harness.id} harness={harness} open={harness.id === selected} checkRun={checkRun}
+    readiness={readiness[harness.id]} login={logins[harness.id] ?? null} onLogin={loginHeard}
+    onToggle={() => setSelected((open) => open === harness.id ? null : harness.id)} />;
 
   return <div>
     {harnesses.map((harness) => <Probe key={`${harness.id}:${checkRun}`} id={harness.id} onChange={heard} />)}
-    <div className="mt-2 flex flex-wrap items-center justify-end gap-1">
-      <AcpRegistryButton onSelectBuiltIn={selectHarness} />
-      {customOn && <AddAcpAgentButton onAdded={selectHarness} />}
-      <Button size="xs" variant="ghost" className="text-xs" disabled={busy} onClick={onRecheck}>
-        {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Re-check
-      </Button>
-    </div>
-    <div className="mt-1 flex items-start gap-1 border-b border-hairline">
-      {hasOverflow && (
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Scroll agents left"
-          disabled={!scrollEdge.left}
-          className="mt-1.5 shrink-0 text-muted-foreground disabled:opacity-30"
-          onClick={() => scrollTabsBy(-240)}
-        >
-          <ChevronLeft className="size-3.5" />
-        </Button>
-      )}
-      <div
-        ref={tabListRef}
-        role="tablist"
-        aria-label="Agents"
-        onScroll={syncScrollEdge}
-        style={maskStyle}
-        className={cn(
-          "flex min-w-0 flex-1 items-center gap-5 overflow-x-auto overflow-y-hidden scrollbar-thin",
-          hasOverflow && "pb-1.5",
-        )}
-      >
-        {harnesses.map((harness) => <AgentTabButton key={harness.id} harness={harness} selected={harness.id === current.id}
-          readiness={readiness[harness.id]} login={logins[harness.id] ?? null} onSelect={() => selectHarness(harness.id)} />)}
+    <div className="mb-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+      <h3 className="text-xs font-medium text-foreground">{here.length ? `On ${thisComputer}` : "Install your first agent"}</h3>
+      <div className="flex flex-wrap items-center gap-1">
+        <AcpRegistryButton onSelectBuiltIn={setSelected} />
+        {customOn && <AddAcpAgentButton onAdded={setSelected} />}
+        <Button size="xs" variant="ghost" busy={busy} onClick={onRecheck}><RefreshCw /> Check again</Button>
       </div>
-      {hasOverflow && (
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Scroll agents right"
-          disabled={!scrollEdge.right}
-          className="mt-1.5 shrink-0 text-muted-foreground disabled:opacity-30"
-          onClick={() => scrollTabsBy(240)}
-        >
-          <ChevronRight className="size-3.5" />
-        </Button>
-      )}
     </div>
-    <div role="tabpanel" aria-label={current.name} key={current.id}>
-      <AgentTab harness={current} checkRun={checkRun} readiness={readiness[current.id]} onLogin={loginHeard} />
-    </div>
+    <ul aria-label="Agents" className="divide-y divide-hairline border-y border-hairline">{(here.length ? here : elsewhere).map(line)}</ul>
+    {here.length > 0 && elsewhere.length > 0 && <div className="mt-3">
+      <SettingsFold title="More agents to install" note={elsewhere.map((harness) => harness.name).join(", ")} open={moreOpen || elsewhere.some((harness) => harness.id === selected)}
+        onOpenChange={(next) => { setMoreOpen(next); if (!next && elsewhere.some((harness) => harness.id === selected)) setSelected(null); }}>
+        <ul aria-label="Agents to install" className="divide-y divide-hairline border-y border-hairline">{elsewhere.map(line)}</ul>
+      </SettingsFold>
+    </div>}
   </div>;
 }
 
@@ -238,26 +161,44 @@ function Probe({ id, onChange }: { id: string; onChange: (id: string, value: Age
   return null;
 }
 
-function AgentTabButton({ harness, selected, readiness, login, onSelect }: {
+/** An agent in one line, and its details under it. */
+function AgentLine({ harness, open, checkRun, readiness, login, onLogin, onToggle }: {
   harness: HarnessInfo;
-  selected: boolean;
-  readiness?: { value: AgentReadiness | null; checking: boolean };
+  open: boolean;
+  checkRun: number;
+  readiness?: { value: AgentReadiness | null; checking: boolean; refresh: () => Promise<unknown> };
   login: AgentLoginStatus | null;
-  onSelect: () => void;
+  onLogin: (id: string, status: AgentLoginStatus | null) => void;
+  onToggle: () => void;
 }) {
+  const panel = useId();
   const flow = useAgentSetupFlow(harness.id);
   const run = setupActive(flow) ? flow : null;
+  const value = readiness?.value ?? null;
   const usingKey = login?.mode === "api_key" && !!login.saved;
-  const ready = !run && (usingKey ? login.verified?.ok !== false && !login.problem : readiness?.value?.state === "ready");
+  const refused = usingKey && (login.verified?.ok === false || !!login.problem);
   const busy = readiness?.checking || run?.phase === "running" || run?.phase === "checking";
-  const state = run ? runBadge(run) : busy ? "Checking…" : usingKey ? "Using an API key" : (isCustomAgent(harness.id) ? CUSTOM_BADGES : BADGES)[readiness?.value?.state ?? "unknown"];
-  return <button type="button" role="tab" data-harness-tab={harness.id} aria-selected={selected} aria-label={`${harness.name}: ${state}`} title={state} onClick={onSelect}
-    className={cn("flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-      selected ? "border-accent font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
-    <AgentMark id={harness.id} className="size-3.5" decorative />
-    {harness.name}
-    {busy ? <ProcessingMark decorative className="size-3 text-faint" /> : ready ? <Check aria-hidden className="size-3 text-add" /> : <CircleAlert aria-hidden className="size-3 text-faint" />}
-  </button>;
+  const state = run ? runBadge(run) : busy ? "Checking…" : usingKey ? "Using an API key" : (isCustomAgent(harness.id) ? CUSTOM_BADGES : BADGES)[value?.state ?? "unknown"];
+  const tone: Tone = busy ? "working" : refused || (!usingKey && value?.state === "signed_out") ? "attention" : usingKey || value?.state === "ready" ? "done" : "neutral";
+  const account = value?.state === "ready" ? [subscriptionName(harness.id, value), value.account].filter(Boolean).join(" · ") : null;
+  return <li className="min-w-0">
+    <button type="button" data-harness-row={harness.id} aria-expanded={open} aria-controls={panel} aria-label={`${harness.name}: ${state}`} onClick={onToggle}
+      className="tx-row-opens -mx-2 flex w-[calc(100%+1rem)] min-w-0 items-center gap-3 rounded-lg px-2 py-2.5 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring/45">
+      <AgentMark id={harness.id} className="size-5 shrink-0" decorative />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-foreground">{harness.name}</span>
+        {account && <span className="block truncate text-xs text-muted-foreground">{account}</span>}
+      </span>
+      {/* Open, the details say it with its reason; saying it twice on one screen helps nobody. */}
+      {!open && <StateWord tone={tone} live={busy} className="shrink-0">{state}</StateWord>}
+      <ChevronRight aria-hidden className={cn("size-4 shrink-0 text-faint transition-transform duration-150 motion-reduce:transition-none", open && "rotate-90")} />
+    </button>
+    <FoldBody open={open} lazy className="-mx-1 px-1">
+      <div id={panel} role="region" aria-label={harness.name} className="pb-6 pt-1 @min-[480px]/settings:ps-8">
+        <AgentTab harness={harness} checkRun={checkRun} readiness={readiness} onLogin={onLogin} />
+      </div>
+    </FoldBody>
+  </li>;
 }
 
 function AgentTab({ harness, checkRun, readiness, onLogin }: {
@@ -287,7 +228,7 @@ function AgentTab({ harness, checkRun, readiness, onLogin }: {
   }
   if (takesApiKey(harness.id)) return <KeyedAgent harness={harness} checkRun={checkRun} readiness={value} checking={checking} refresh={readiness?.refresh} recheck={recheck} onLogin={onLogin} />;
   const custom = isCustomAgent(harness.id);
-  return <div className="mt-4 flex flex-col gap-5">
+  return <div className="mt-2 flex flex-col gap-5">
     <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
       <StatusLine dot={value?.state === "ready" ? "ok" : checking ? "busy" : "off"} onRefresh={recheck} refreshing={checking}>
         {checking ? "Checking…" : custom ? CUSTOM_BADGES[value?.state ?? "unknown"] : BADGES[value?.state ?? "unknown"]}
@@ -295,7 +236,6 @@ function AgentTab({ harness, checkRun, readiness, onLogin }: {
       {!custom && <Details rows={[
         ["Version", value?.version ? <VersionLine harness={harness.id} version={value.version} /> : null],
         ["Login", value?.state === "ready" ? (value.loginMethod ?? "Local login found") : null],
-        ["Executable", harness.path ? <Mono>{shortPath(harness.path)}</Mono> : null],
       ]} />}
     </div>
     {/* A custom ACP agent (Settings → Experimental): its own program, arguments and variables, with Edit and Remove. */}
@@ -315,8 +255,8 @@ const CONFIG_TITLES: Record<string, string> = { claude: "Claude settings file", 
 /** The program an agent runs as and its own settings file (PRO-157). A change re-checks the agent. */
 function AgentFiles({ harness, onChanged }: { harness: HarnessInfo; onChanged: () => void }) {
   return (
-    <section aria-label="Agent Setup & Executable" data-testid="agent-files">
-      <h3 className="mb-2 text-xs font-medium text-foreground">Agent Setup &amp; Executable</h3>
+    <section aria-label="Program and settings file" data-testid="agent-files">
+      <h4 className="mb-2 text-xs font-medium text-foreground">Program and settings file</h4>
       <div className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
         <RegisteredSetting setting="agents.executable" instance={harness.id}>
           <div><AgentExecutableRow harness={harness.id} agentName={harness.name} onChanged={onChanged} inCard /></div>
@@ -478,13 +418,13 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
     : own?.state === "signed_out" ? "None · sign in required" : null;
   const needsSetup = !usingKey && (own?.state === "missing" || own?.state === "signed_out" || own?.state === "unknown" || setupActive(flow));
 
-  return <div className="mt-4 flex flex-col gap-5">
+  return <div className="mt-2 flex flex-col gap-5">
     <section aria-label="Sign-in">
       {harness.id === "codex"
         ? <CodexChoice harness={harness} status={status} readiness={own} chosen={chosen} usingKey={usingKey} onChoose={(mode) => void choose(mode)} busy={busy}
             keyArea={<>{keyField}{shellNote}</>} onBaseUrl={async (url) => { const next = await act("mode", () => agentLogins.setBaseUrl(harness.id, url)); if (next) { login.take(next); if (next.saved) void verify(); } return !!next; }} />
         : <>
-          <h3 className="mb-2 text-xs font-medium text-foreground" id={`${harness.id}-sign-in`}>Sign-in</h3>
+          <h4 className="mb-2 text-xs font-medium text-foreground" id={`${harness.id}-sign-in`}>Sign-in</h4>
           <div role="radiogroup" aria-labelledby={`${harness.id}-sign-in`} className="grid grid-cols-2 gap-2.5">
             <ChoiceCard selected={chosen === "subscription"} icon={<SquareTerminal />} title={subscription.title} hint={subscription.hint} disabled={!!busy} onSelect={() => void choose("subscription")} />
             <ChoiceCard selected={chosen === "api_key"} icon={<KeyRound />} title="API key" hint={status?.variable ?? "ANTHROPIC_API_KEY"} disabled={!!busy} onSelect={() => void choose("api_key")} />
@@ -511,7 +451,6 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
           ...(harness.id === "codex" ? [] : [["Login", loginRow] as [string, ReactNode]]),
           ...(harness.id === "claude" && own?.organization ? [["Organization", own.organization] as [string, ReactNode]] : []),
           ...(harness.id === "codex" && status?.config ? [["Config", <Mono key="config">{status.config}</Mono>] as [string, ReactNode]] : []),
-          ["Executable", harness.path ? <Mono>{shortPath(harness.path)}</Mono> : null],
         ]} />
       </div>
       {needsSetup && <div className="mt-3"><AgentSetup harness={harness} value={own} checking={checking} onRefresh={recheck} headless /></div>}
@@ -632,7 +571,7 @@ function CodexChoice({ harness, status, readiness, chosen, usingKey, onChoose, b
   const account = readiness?.state === "ready" ? [readiness.account, plan].filter(Boolean).join(" · ") : readiness?.state === "signed_out" ? "Not signed in" : "";
   const verified = status?.mode === "api_key" && status.saved && status.verified?.ok;
   return <>
-    <h3 className="mb-2 text-xs font-medium text-foreground">Sign-in</h3>
+    <h4 className="mb-2 text-xs font-medium text-foreground">Sign-in</h4>
     <div role="radiogroup" aria-label={`${harness.name} sign-in`} className="overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
       <button type="button" role="radio" aria-checked={chosen === "subscription"} disabled={!!busy} onClick={() => onChoose("subscription")}
         className="flex h-11 w-full items-center gap-2.5 border-b border-hairline px-4 text-left text-xs transition-colors outline-none hover:bg-veil-raised/40 focus-visible:bg-veil-card">

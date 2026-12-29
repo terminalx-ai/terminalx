@@ -103,7 +103,7 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
     // Folded turn shows calm Worked for <duration> toggle above the reply and expands/collapses on Mod+Alt+O
     const fold = screen.getByTestId("turn-fold");
     expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(fold.textContent).toBe("Worked for 1m");
+    expect(fold.textContent).toBe("Worked for 1m1 command");
     expect(fold.lastElementChild?.tagName.toLowerCase()).toBe("svg");
     expect(screen.getByTestId("turn-footer").textContent).not.toContain("Worked");
 

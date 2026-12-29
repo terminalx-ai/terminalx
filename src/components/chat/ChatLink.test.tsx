@@ -89,7 +89,7 @@ describe("chat link actions", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(browser === "system" ? openUrl : openBrowserPage).toHaveBeenCalledTimes(2);
     expect(browser === "system" ? openBrowserPage : openUrl).not.toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "second" }).title).toContain(browser === "system" ? "TerminalX Browser" : "System Browser");
+    expect(screen.getByRole("link", { name: "second" }).title).toContain(browser === "system" ? "TerminalX browser" : "System browser");
 
     act(() => setPrefs({ linkBrowser: "ask" }));
     fireEvent.click(screen.getByRole("link", { name: "second" }));
@@ -143,8 +143,8 @@ describe("chat link actions", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     fireEvent.contextMenu(link);
-    expect(await screen.findByRole("menuitem", { name: "Open in TerminalX Browser" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open in System Browser" }));
+    expect(await screen.findByRole("menuitem", { name: "Open in TerminalX browser" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in System browser" }));
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     expect(openUrl).toHaveBeenCalledWith("https://example.test");
     expect(getPrefs().linkBrowser).toBe(linkBrowser);
@@ -213,7 +213,7 @@ describe("chat link actions", () => {
     it("opens a plain click only in the system browser and describes the primary action", async () => {
       render(<ChatLink href="https://example.test" context={context}>website</ChatLink>);
       const link = screen.getByRole("link", { name: "website" });
-      expect(link.title).toMatch(/^Open in System Browser; .+-click to open in TerminalX Browser$/);
+      expect(link.title).toMatch(/^Open in System browser; .+-click to open in TerminalX browser$/);
       const click = new MouseEvent("click", { bubbles: true, cancelable: true });
       fireEvent(link, click);
       expect(click.defaultPrevented).toBe(true);
@@ -233,11 +233,11 @@ describe("chat link actions", () => {
       render(<ChatLink href="https://example.test" context={context}>website</ChatLink>);
       fireEvent.contextMenu(screen.getByRole("link", { name: "website" }));
       expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
-        "Open in System Browser", "Open in TerminalX Browser", "Copy link",
+        "Open in System browser", "Open in TerminalX browser", "Copy link",
       ]);
       expect(openUrl).not.toHaveBeenCalled();
       expect(openBrowserPage).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole("menuitem", { name: "Open in TerminalX Browser" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Open in TerminalX browser" }));
       await waitFor(() => expect(openBrowserPage).toHaveBeenCalledExactlyOnceWith("/workspace", "https://example.test", { showInPanel: true }));
       expect(openUrl).not.toHaveBeenCalled();
       expect(getPrefs().linkBrowser).toBe("system");
@@ -247,7 +247,7 @@ describe("chat link actions", () => {
       render(<ChatLink href="https://example.test" context={context}>website</ChatLink>);
       act(() => setPrefs({ linkBrowser: "terminalx", linkBrowserChosen: true }));
       const link = screen.getByRole("link", { name: "website" });
-      expect(link.title).toMatch(/^Open in TerminalX Browser; .+-click to open in System Browser$/);
+      expect(link.title).toMatch(/^Open in TerminalX browser; .+-click to open in System browser$/);
 
       fireEvent.click(link);
       await waitFor(() => expect(openBrowserPage).toHaveBeenCalledExactlyOnceWith("/workspace", "https://example.test", { showInPanel: true }));
@@ -258,7 +258,7 @@ describe("chat link actions", () => {
 
       fireEvent.contextMenu(link);
       expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
-        "Open in TerminalX Browser", "Open in System Browser", "Copy link",
+        "Open in TerminalX browser", "Open in System browser", "Copy link",
       ]);
     });
 
@@ -267,7 +267,7 @@ describe("chat link actions", () => {
       render(<ChatLink href="https://example.test" context={context}>website</ChatLink>);
       fireEvent.contextMenu(screen.getByRole("link", { name: "website" }));
       expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
-        "Open in System Browser", "Copy link",
+        "Open in System browser", "Copy link",
       ]);
     });
 
@@ -284,7 +284,7 @@ describe("chat link actions", () => {
 
     rerender(<ChatLink href="/tmp/new.txt" context={context}>file</ChatLink>);
     resolveOld(local("/tmp/old.txt"));
-    await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Open in Right Sidebar" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Open in right panel" })).toBeNull());
 
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
@@ -335,9 +335,9 @@ describe("chat link actions", () => {
     vi.mocked(openUrl).mockRejectedValue(new Error("No registered browser"));
     render(<ChatLink href="https://example.test" context={context}>website</ChatLink>);
     fireEvent.contextMenu(screen.getByRole("link", { name: "website" }));
-    expect(await screen.findByRole("menuitem", { name: "Open in TerminalX Browser" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open in TerminalX browser" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open in System Browser" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in System browser" }));
     expect((await screen.findByRole("alert")).textContent).toContain("No registered browser");
   });
 });
@@ -374,7 +374,7 @@ describe("chat links open beside the chat", () => {
     vi.mocked(fs.inspectPath).mockResolvedValue(local("/tmp/notes.txt"));
     render(<ChatLink href="/tmp/notes.txt" context={context}>notes</ChatLink>);
     fireEvent.contextMenu(screen.getByRole("link", { name: "notes" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open in Right Sidebar" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open in right panel" }));
     expect(openPanelFile).toHaveBeenCalledWith("session", "/tmp", "notes.txt", undefined, "/workspace");
     expect(showPanelFile).toHaveBeenCalledWith("panel-file");
     expect(openFile).not.toHaveBeenCalled();
@@ -415,10 +415,10 @@ describe("chat links open beside the chat", () => {
       outsideWorkspace: true,
     });
     fireEvent.contextMenu(screen.getByRole("link", { name: "Outside notes" }));
-    expect(await screen.findByRole("menuitem", { name: "Open in Right Sidebar" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "Open in right panel" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Open with default application" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: /Reveal in / })).toBeTruthy();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Open in Right Sidebar" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in right panel" }));
     await waitFor(() => expect(fs.authorizeRead).toHaveBeenCalledWith("/Users/developer/Documents/Skydive/notes.md"));
     expect(screen.queryByRole("dialog")).toBeNull();
 

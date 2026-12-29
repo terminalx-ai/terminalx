@@ -57,7 +57,7 @@ describe("Add a machine: Headless server (screen 21.06)", () => {
     const { dialog } = openHeadless();
     expect(within(dialog).getByRole("tab", { name: "Headless server" }).getAttribute("aria-selected")).toBe("true");
     expect(within(dialog).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["On your account", "Pairing code", "Headless server"]);
-    expect(within(dialog).getByText(/^A server runs TerminalX without a window\. This computer reaches it through the TerminalX relay by default \(Relay-only mode — no inbound TCP port 6768 needed unless you choose Direct\/LAN or Tailscale hosting\)\.$/)).toBeTruthy();
+    expect(within(dialog).getByText("A server runs TerminalX without a window. This computer reaches it through the TerminalX relay, so it needs no open port.")).toBeTruthy();
 
     const steps = within(within(dialog).getByTestId("headless-server").querySelector("ol")!).getAllByRole("listitem");
     expect(steps.map((step) => step.querySelector(".font-medium")?.textContent)).toEqual(["Install TerminalX on the server", "Sign in and create a pairing code there", "Paste the code here"]);
@@ -69,7 +69,7 @@ describe("Add a machine: Headless server (screen 21.06)", () => {
     expect(within(steps[1]).getByText(PAIR_COMMAND).tagName).toBe("CODE");
     const step2Codes = [...steps[1].querySelectorAll("code")].map((el) => el.textContent);
     expect(step2Codes).toEqual([LOGIN_COMMAND, PAIR_COMMAND]);
-    expect(within(steps[1]).getByText("Run login first for Relay-only mode (default). Skip it only if you choose Direct/LAN or Tailscale hosting during pair.")).toBeTruthy();
+    expect(within(steps[1]).getByText("Skip the login only if you choose Direct/LAN or Tailscale hosting when it asks; that opens TCP port 6768.")).toBeTruthy();
     expect(field(dialog).placeholder).toBe("txm2.…");
 
     // The server's own values are placeholders; the asking line names this Mac by its real name.
@@ -87,9 +87,11 @@ describe("Add a machine: Headless server (screen 21.06)", () => {
       "✓Paresh’s MacBook Pro asks to operate this server. Fingerprint <fingerprint>.",
       "Allow? [y/N]",
     ]);
+    // What the server prints is there to check against, folded: the steps are what to do.
+    expect(within(dialog).queryByRole("region", { name: "On the server" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "What the server shows" }));
     expect(within(dialog).getByRole("region", { name: "On the server" })).toBeTruthy();
 
-    expect(within(dialog).getByText("Agents sign in on the server after pairing, from its machine page.")).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect((within(dialog).getByRole("button", { name: "Continue" }) as HTMLButtonElement).disabled).toBe(true);
     expect(mocks.invoke.mock.calls.map(([command]) => command).filter((command) => command !== "machines_account_list")).toEqual(["machine_name"]);
@@ -141,12 +143,16 @@ describe("Add a machine: Headless server (screen 21.06)", () => {
     fireEvent.click(go);
     await within(dialog).findByText("Waiting for approval on build-01…");
     expect(mocks.invoke).toHaveBeenCalledWith("machines_pair", { code: CODE, route: "relayAndNearby" });
+    // The steps give way to the comparison, made here against the server's own screen.
+    expect(within(dialog).getByLabelText("Fingerprint 3C1E·77A0·5B2D·E914")).toBeTruthy();
+    expect(within(dialog).getByText(/^If they match, answer y on build-01\./)).toBeTruthy();
     expect(field(dialog).readOnly).toBe(true);
     expect((within(dialog).getByRole("button", { name: "Continue" }) as HTMLButtonElement).disabled).toBe(true);
 
     await act(async () => pairAnswer.resolve({ paired: true, machine: pairedMachine({ machineId: "Qm9vdHN0cmFwX2lk", name: "build-01" }) }));
     expect(await within(dialog).findByText("Paired with build-01")).toBeTruthy();
     expect(onPaired).toHaveBeenCalledWith(expect.objectContaining({ machineId: "Qm9vdHN0cmFwX2lk" }));
+    expect(within(dialog).getByText(/Agents sign in there, on its page\./)).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Done" })).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "Continue" })).toBeNull();
   });

@@ -103,8 +103,8 @@ describe("before GitHub is connected", () => {
     const service = await repositories("admin");
     expect(service.sent("GET", "/github-app")).toHaveLength(1);
     expect(text("github-connect")).toBe("Connect GitHubChoose repositories from a list, private ones included.You finish on GitHub, in the browser, then come back here.Connect GitHubThe app is already installedFor a GitHub account that already has the TerminalX app, with nothing to change on GitHub. Confirm the organization on the TerminalX page in your browser.");
-    expect(page.container.textContent).toContain("Optional. Each repository is cloned before the workspace becomes available.");
-    expect(page.container.textContent).toContain("OR TYPE A URL");
+    expect(page.container.textContent).toContain("Optional. Each repository is cloned before the VM becomes available.");
+    expect(page.container.textContent).toContain("Or type a URL");
     expect(field("repository-url")).not.toBeNull();
     expect(disabled("use-repository")).toBe(true);
     expect(page.byId("no-repository")).not.toBeNull();
@@ -165,7 +165,7 @@ describe("connecting", () => {
     // The person installs the App and confirms on the TerminalX page; the page sends the browser back.
     service.github.finish("ghattempt_1", { connected: northwind });
     await endSheet(cameBack());
-    expect(text("github-outcome")).toBe("Connected northwind-labs. Choose which repositories cloud workspaces can use.");
+    expect(text("github-outcome")).toBe("Connected northwind-labs. Choose which repositories cloud VMs can use.");
     expect(page.container.textContent).toContain("Only owners and admins choose them. Every member can then pick from them at launch.");
     expect(page.byId("choose-repositories")).not.toBeNull();
     expect(page.byId("type-url")).not.toBeNull();
@@ -324,7 +324,8 @@ describe("connecting", () => {
     await act(async () => { githubReturn.arrived("ghattempt_1"); });
     await pass();
     expect(text("github-outcome")).toContain("GitHub sent the installation to an owner of the GitHub organization for approval");
-    expect(page.styleOf(page.byId("github-outcome")).borderColor).toContain(page.styleOf(page.byId("github-outcome")).backgroundColor.slice(0, 7));
+    // Waiting on someone else is amber, not a failure.
+    expect(page.byId("github-outcome")!.querySelector("[data-color]")!.getAttribute("data-color")).toBe("#f2b95a");
     expect(text("connect-again")).toBe("Connect again");
   });
 
@@ -398,12 +399,12 @@ describe("choosing for the organization", () => {
 
   it("says nothing is chosen yet, and opens the installation's list as GitHub has it", async () => {
     const service = await repositories("admin", (made) => made.github.connectInstallation());
-    expect(text("repositories-none-admin")).toBe("No repositories yetNo repositories are chosen yet. Choose the ones every workspace may clone.");
+    expect(text("repositories-none-admin")).toBe("No repositories yetNo repositories are chosen yet. Choose the ones every VM may clone.");
     await press("choose-repositories");
     expect(service.sent("GET", `/github-app/installations/${NORTHWIND}/repositories`)).toHaveLength(1);
     expect(page.container.textContent).toContain("Choose repositories");
-    expect(page.container.textContent).toContain("For every workspace");
-    expect(page.container.textContent).toContain("Pick the repositories cloud workspaces clone. Every workspace gets its own copy of each one.");
+    expect(page.container.textContent).toContain("For every VM");
+    expect(page.container.textContent).toContain("Pick the repositories cloud VMs clone. Every VM gets its own copy of each one.");
     expect(rows("organization-list")).toEqual([
       "northwind-labs/checkout, Private, main", "northwind-labs/api, Private, main", "northwind-labs/web, Public, main", "northwind-labs/infra, Private, production",
       "northwind-labs/mobile, Private, develop", "northwind-labs/docs, Public, main", "northwind-labs/design-tokens, Public, main",
@@ -549,7 +550,7 @@ describe("picking for a launch", () => {
 
   it("tells a member when nothing is chosen for workspaces yet", async () => {
     await repositories("member", (service) => service.github.connectInstallation());
-    expect(text("repositories-none-member")).toBe("No repositories yetNo repositories are chosen for cloud workspaces. An owner or admin chooses them.");
+    expect(text("repositories-none-member")).toBe("No repositories yetNo repositories are chosen for cloud VMs. An owner or admin chooses them.");
     expect(page.byId("choose-repositories")).toBeNull();
     expect(page.byId("type-url")).not.toBeNull();
   });
@@ -577,7 +578,7 @@ describe("picking for a launch", () => {
     expect(service.calls).toHaveLength(requests);
     expect(text("use-repositories")).toBe("Use 1 repository");
     await page.type(field("repository-search"), "billing");
-    expect(text("repositories-no-match")).toBe("No repositories match.Only the repositories chosen for this organization’s workspaces are listed.");
+    expect(text("repositories-no-match")).toBe("No repositories match.Only the repositories chosen for this organization’s VMs are listed.");
     expect(page.byId("type-url")).not.toBeNull();
   });
 
@@ -587,7 +588,7 @@ describe("picking for a launch", () => {
     expect(text("repositories-count")).toBe("Choose up to five5 of 5 chosen");
     expect(disabled("repository-northwind-labs/docs")).toBe(true);
     expect(page.styleOf(page.byId("repository-northwind-labs/docs")).opacity).toBe(0.5);
-    expect(text("repositories-full")).toBe("A workspace takes up to five repositories. Remove one to choose another.");
+    expect(text("repositories-full")).toBe("A VM takes up to five repositories. Remove one to choose another.");
     // A typed URL would be a sixth.
     expect(disabled("type-url")).toBe(true);
     await press("repository-northwind-labs/api");
@@ -612,7 +613,7 @@ describe("picking for a launch", () => {
       service.github.choose(["checkout", "api"]);
       service.github.state.repositories = service.github.state.repositories.map((repository) => ({ ...repository, state: "installation-suspended" }));
     });
-    expect(text("installation-suspended")).toBe("northwind-labs is suspended on GitHubThe installation is suspended on GitHub, so no workspace can reach its repositories until it is unsuspended.");
+    expect(text("installation-suspended")).toBe("northwind-labs is suspended on GitHubThe installation is suspended on GitHub, so no VM can reach its repositories until it is unsuspended.");
     expect(disabled("repository-northwind-labs/checkout")).toBe(true);
     // Nothing can be picked, so there is nothing to search or count.
     expect(page.byId("repository-search")).toBeNull();

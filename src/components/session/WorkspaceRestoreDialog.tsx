@@ -1,7 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { TextField } from "@/components/ui/controls";
+import { Facts } from "@/components/ui/page";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { closeWorkspaceRestore, useDialogs } from "@/lib/dialogs";
@@ -61,41 +63,39 @@ function Restore({ sessionId }: { sessionId: string }) {
   const short = preview?.commit.slice(0, 7) ?? "";
   return (
     <Dialog open onOpenChange={(open) => !open && !busy && closeWorkspaceRestore()}>
-      <DialogContent width="max-w-[520px]" showClose={!busy} className="gap-0 p-0">
+      <DialogContent width="max-w-[520px]" showClose={!busy}>
         <form
           onSubmit={(event) => {
             event.preventDefault();
             void restore();
           }}
         >
-          <div className="px-5 pt-5">
-            <DialogTitle className="text-base font-semibold">{preview?.needsBranch ? "Restore on a new branch?" : "Restore session?"}</DialogTitle>
-            <DialogDescription className="mt-1.5 text-xs text-muted-foreground">
+          <DialogHeader>
+            <DialogTitle>{preview?.needsBranch ? "Restore on a new branch?" : "Restore session?"}</DialogTitle>
+            <DialogDescription>
               {preview?.needsBranch
                 ? `${preview.needsBranch} TerminalX can put the worktree back at the commit it was archived at.`
                 : preview
-                  ? <>TerminalX puts the worktree back on <span className="font-mono text-xs">{preview.branch}</span> and reopens {preview.sessionIds.length === 1 ? "its conversation" : `its ${preview.sessionIds.length} conversations`} there.</>
+                  ? <>TerminalX puts the worktree back on <span className="font-mono">{preview.branch}</span> and reopens {preview.sessionIds.length === 1 ? "its conversation" : `its ${preview.sessionIds.length} conversations`} there.</>
                   : "TerminalX puts the worktree back at the commit it was archived at."}
             </DialogDescription>
-          </div>
-          {checking && <p className="mx-5 mt-4 flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Checking the saved workspace…</p>}
+          </DialogHeader>
+          {checking && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><ProcessingMark tone="current" decorative className="size-4" /> Checking the saved workspace…</p>}
           {preview && (
-            <dl className="mx-5 mt-4 grid grid-cols-[70px_minmax(0,1fr)] gap-y-1.5 rounded-lg bg-raised px-3 py-2.5 text-xs hairline">
-              <dt className="text-faint">Commit</dt>
-              <dd className="truncate font-mono" title={preview.commit}>{short}</dd>
-              <dt className="text-faint">Path</dt>
-              <dd className="truncate font-mono text-xs" title={preview.path}>{homeShort(preview.path, home)}</dd>
-              {!preview.needsBranch && preview.branch && <><dt className="text-faint">Branch</dt><dd className="truncate font-mono text-xs">{preview.branch}</dd></>}
-            </dl>
+            <Facts className="text-xs" facts={[
+              !preview.needsBranch && !!preview.branch && { label: "Branch", value: <span className="block truncate font-mono">{preview.branch}</span> },
+              { label: "Commit", value: <span className="font-mono" title={preview.commit}>{short}</span> },
+              { label: "Path", value: <span className="block truncate font-mono" title={preview.path}>{homeShort(preview.path, home)}</span> },
+            ]} />
           )}
-          {preview?.legacy && <p className="mx-5 mt-3 text-xs text-warning">No removal commit was saved by this older version. This restores the branch at its current commit.</p>}
+          {preview?.legacy && <p className="mt-3 text-xs text-warning">No removal commit was saved by this older version. This restores the branch at its current commit.</p>}
           {preview?.needsBranch && (
-            <div role="radiogroup" aria-label="Restore as" className="mx-5 mt-4 grid gap-2">
+            <div role="radiogroup" aria-label="Restore as" className="mt-4 grid gap-1">
               <Choice selected={mode === "branch"} onSelect={() => setMode("branch")} label="New branch" disabled={busy}>
                 {mode === "branch" && (
-                  <input
+                  <TextField
                     aria-label="New branch name"
-                    className="mt-1.5 h-8 w-full rounded-md border border-border bg-popover px-2.5 font-mono text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                    className="mt-1.5 font-mono"
                     value={branch}
                     onChange={(event) => setBranch(event.target.value)}
                     disabled={busy}
@@ -106,23 +106,19 @@ function Restore({ sessionId }: { sessionId: string }) {
                 )}
               </Choice>
               <Choice selected={mode === "detached"} onSelect={() => setMode("detached")} label={`Detached at ${short}`} disabled={busy}>
-                <div className="text-xs text-faint">Read-only. Good for checking something without a branch.</div>
+                <div className="text-xs text-muted-foreground">Read-only. Good for checking something without a branch.</div>
               </Choice>
             </div>
           )}
-          {preview && <p className="mx-5 mt-3 text-xs text-faint">Only committed files come back. Uncommitted changes and deleted conversations can't be recovered.</p>}
-          {error && <p role="alert" className="mx-5 mt-3 whitespace-pre-line text-sm text-destructive">{error}</p>}
-          <div className="mt-2 flex items-center gap-2 px-5 py-4">
-            <span className="text-xs text-faint">Tabs and terminals come back as they were.</span>
-            <div className="ml-auto flex gap-2">
-              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={closeWorkspaceRestore}>Cancel</Button>
-              {error && !preview && <Button type="button" variant="outline" size="sm" disabled={busy || checking} onClick={() => setAttempt((value) => value + 1)}>Check again</Button>}
-              <Button type="submit" variant="accent" size="sm" disabled={!ready} className="font-semibold">
-                {busy && <ProcessingMark size="icon" tone="current" decorative />} Restore session
-                <kbd aria-hidden className="rounded-[4px] border border-current/30 px-1 font-sans text-2xs opacity-80">↵</kbd>
-              </Button>
-            </div>
-          </div>
+          {preview && <p className="mt-4 text-xs text-muted-foreground">Tabs and terminals come back as they were. Only committed files do: uncommitted changes and deleted conversations can't be recovered.</p>}
+          {error && <p role="alert" className="mt-3 whitespace-pre-line text-sm text-destructive">{error}</p>}
+          <DialogFooter>
+            <Button type="button" variant="ghost" disabled={busy} onClick={closeWorkspaceRestore}>Cancel</Button>
+            {error && !preview && <Button type="button" variant="secondary" disabled={busy || checking} onClick={() => setAttempt((value) => value + 1)}>Check again</Button>}
+            <Button type="submit" disabled={!ready}>
+              {busy && <ProcessingMark size="icon" tone="current" decorative />} Restore session
+            </Button>
+          </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
@@ -145,13 +141,13 @@ function Choice({ selected, onSelect, label, disabled, children }: { selected: b
         onSelect();
       }}
       className={cn(
-        "flex cursor-default items-start gap-2.5 rounded-lg border p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-        selected ? "border-accent/50 bg-accent/5" : "border-border",
+        "-mx-2 flex cursor-default items-start gap-2.5 rounded-[10px] px-2 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+        !selected && !disabled && "hover:bg-(--control)",
       )}
     >
-      <span aria-hidden className={cn("mt-0.5 size-4 shrink-0 rounded-full", selected ? "border-[5px] border-accent" : "border border-border")} />
+      <span aria-hidden className={cn("mt-0.5 size-4 shrink-0 rounded-full", selected ? "border-[5px] border-accent" : "border border-muted-foreground/60")} />
       <div className="min-w-0 flex-1">
-        <div className={cn("text-xs", selected && "font-medium")}>{label}</div>
+        <div className={"text-sm font-medium"}>{label}</div>
         {children}
       </div>
     </div>

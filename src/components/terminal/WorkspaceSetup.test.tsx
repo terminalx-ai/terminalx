@@ -1,3 +1,4 @@
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceSetup } from "@/lib/workspaceSetup";
@@ -53,7 +54,7 @@ it("reads the retained log when its PTY is gone", async () => {
 });
 
 it("offers Show log and sends the attached log only after Ask agent to fix", async () => {
-  render(<WorkspaceSetupToasts />);
+  render(<TooltipProvider><WorkspaceSetupToasts /></TooltipProvider>);
   act(() => mocks.listeners.get("workspace_setup_changed")?.({ payload: run }));
   expect(screen.getByText("Setup failed")).toBeTruthy();
   expect(mocks.send).not.toHaveBeenCalled();
@@ -69,7 +70,7 @@ it("offers Show log and sends the attached log only after Ask agent to fix", asy
 
 it("reports a refused fix prompt and keeps the log available", async () => {
   mocks.send.mockRejectedValue(new Error("Agent is unavailable"));
-  render(<WorkspaceSetupToasts />);
+  render(<TooltipProvider><WorkspaceSetupToasts /></TooltipProvider>);
   act(() => mocks.listeners.get("workspace_setup_changed")?.({ payload: { ...run, paneId: "second" } }));
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Ask agent to fix" })));
   expect(screen.getByRole("alert").textContent).toContain("Agent is unavailable");

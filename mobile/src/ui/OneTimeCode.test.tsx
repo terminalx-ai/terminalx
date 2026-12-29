@@ -25,7 +25,7 @@ it("draws the code large and monospaced, selectable, with the time it has left",
   await page.show(<OneTimeCode code="K7QM-4TXP" expiresAt={NOW + 892_000} />);
   expect(code().textContent).toBe("K7QM-4TXP");
   expect(code().dataset.selectable).toBe("true");
-  expect(page.styleOf(code())).toMatchObject({ fontFamily: "Menlo", fontSize: 30, fontWeight: "500", letterSpacing: 4.2, textAlign: "center", borderRadius: 12, color: "#f4ecee", backgroundColor: "#20181b", borderColor: "#ffffff1a" });
+  expect(page.styleOf(code())).toMatchObject({ fontFamily: "Menlo", fontSize: 28, fontWeight: "500", letterSpacing: 4.2, textAlign: "center", borderRadius: 12, color: "#ffffff", backgroundColor: "#1a1a1a", borderColor: "#ffffff26" });
   expect(page.byText("One-time code")).not.toBeNull();
   expect(expiry()!.textContent).toBe("expires in 14:52");
   expect(page.styleOf(expiry()).fontVariant).toEqual(["tabular-nums"]);
@@ -47,7 +47,7 @@ it("counts down by the second and says once when the code has run out", async ()
   expect(expired).toHaveBeenCalledTimes(1);
   expect(expiry()).toBeNull();
   expect(copyButton()).toBeNull();
-  expect(page.styleOf(code())).toMatchObject({ textDecorationLine: "line-through", color: "#7a6a70" });
+  expect(page.styleOf(code())).toMatchObject({ textDecorationLine: "line-through", color: "#8c8c8c" });
   await pass(5_000);
   expect(expired).toHaveBeenCalledTimes(1);
 });
@@ -96,7 +96,7 @@ it("keeps a code that is no longer good in view, struck through, with nothing to
   const expired = vi.fn();
   await page.show(<OneTimeCode code="K7QM-4TXP" expiresAt={NOW + 600_000} spent onExpired={expired} />);
   expect(code().textContent).toBe("K7QM-4TXP");
-  expect(page.styleOf(code())).toMatchObject({ textDecorationLine: "line-through", color: "#7a6a70" });
+  expect(page.styleOf(code())).toMatchObject({ textDecorationLine: "line-through", color: "#8c8c8c" });
   expect(code().getAttribute("aria-label")).toBe("One-time code: K 7 Q M - 4 T X P, no longer valid");
   expect(expiry()).toBeNull();
   expect(copyButton()).toBeNull();
@@ -114,6 +114,6 @@ it("shows no countdown for a code that was given no deadline", async () => {
 it("takes the light palette", async () => {
   appearance.scheme = "light";
   await page.show(<OneTimeCode code="K7QM-4TXP" expiresAt={NOW + 60_000} />);
-  expect(page.styleOf(code())).toMatchObject({ color: "#29282b", backgroundColor: "#f2f0ec", borderColor: "#706d7035" });
-  expect(page.styleOf(expiry()).color).toBe("#706d70");
+  expect(page.styleOf(code())).toMatchObject({ color: "#0a0a0a", backgroundColor: "#f0f0f0", borderColor: "#0000001f" });
+  expect(page.styleOf(expiry()).color).toBe("#565656");
 });

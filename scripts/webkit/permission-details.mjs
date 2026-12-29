@@ -6,7 +6,7 @@ import { launch, open, openAgentTab, openConversation, serve } from "./harness.m
 
 const command = `printf 'keep  two spaces\\n'\n# ${"long-command-argument".repeat(35)}\npnpm vitest run src/components/session/RecoveryBanner.test.tsx`;
 // #775: why the card is up (the app's words) and what the agent says of the command, apart and both in view.
-const reason = "Claude Code's safety check wants approval for this command. Bypass permissions doesn't cover commands it can't verify.";
+const reason = "Claude Code's safety check wants approval for this command. Full access doesn't cover commands it can't verify.";
 const note = `Split the output into lines, ${"then count them ".repeat(12)}and print the total`;
 const server = await serve();
 const screenshots = process.env.WEBKIT_LAYOUT_SCREENSHOTS;
@@ -80,7 +80,7 @@ try {
     }
     const diff = page.getByTestId("permission-diff").filter({ visible: true });
     await diff.waitFor();
-    assert.equal(await page.getByTestId("permission-title").filter({ visible: true }).textContent(), "Edit 3 files");
+    assert.equal(await page.getByTestId("permission-title").filter({ visible: true }).textContent(), "Edit 3 files?");
     assert.deepEqual(await diff.getByTestId("permission-diff-path").allTextContents(), ["src/slug.js", "test/slug.test.js", longPath]);
     // Later files are folded to their header (PRO-382); open the long one.
     await diff.getByRole("button", { name: /test\/slug\.test\.js/ }).click();
@@ -147,7 +147,7 @@ try {
         folded: [...card.querySelectorAll("[data-testid=permission-diff-folded]")].map(f => f.textContent),
         directory: /Session directory/.test(card.textContent) };
     });
-    const ok = facts.oneLine && facts.header.startsWith("ApprovalEdit 2 files+25") && facts.meta?.includes(" · ") && facts.inline
+    const ok = facts.oneLine && facts.header.startsWith("ApprovalEdit 2 files?+25") && facts.meta?.includes(" · ") && facts.inline
       && Math.abs(facts.width[0] - facts.column[0]) <= 1 && Math.abs(facts.width[1] - facts.column[1]) <= 1
       && facts.buttons.map(b => b.text).join("|") === "Deny⌫|Allow for this session⌘⏎|Allow⏎" && facts.buttons.every((b, i, all) => i === 0 || all[i - 1].x < b.x)
       && facts.paths.every(size => size >= 12) && facts.numbers.join(",") === "1,2,3,4,5" && facts.folded.join() === "Show 20 lines"

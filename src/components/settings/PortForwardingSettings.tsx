@@ -171,7 +171,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
         setting="integrations.portForwardingOneAtATime"
         control={
           <Switch
-            aria-label="One workspace at a time"
+            aria-label="One VM at a time"
             checked={config.oneWorkspaceAtATime}
             disabled={busy}
             onCheckedChange={(oneWorkspaceAtATime) => void persist({ ...config, oneWorkspaceAtATime })}
@@ -183,7 +183,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
         setting="integrations.portForwardingStrategy"
         control={
           <Segmented<PortForwardingStrategy>
-            aria-label="Local port strategy"
+            aria-label="Which port to use here"
             value={config.strategy}
             disabled={busy}
             onChange={(strategy) => void persist({ ...config, strategy })}
@@ -203,7 +203,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
               <input
                 type="text"
                 inputMode="numeric"
-                aria-label="Local port range start"
+                aria-label="Your range, first port"
                 value={rangeFrom}
                 disabled={busy}
                 onChange={(event) => {
@@ -221,7 +221,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
               <input
                 type="text"
                 inputMode="numeric"
-                aria-label="Local port range end"
+                aria-label="Your range, last port"
                 value={rangeTo}
                 disabled={busy}
                 onChange={(event) => {
@@ -237,7 +237,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
               />
             </div>
             {rangeError && (
-              <span role="alert" className="text-2xs text-destructive">
+              <span role="alert" className="text-xs text-destructive">
                 {rangeError}
               </span>
             )}
@@ -255,7 +255,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
           {config.fixedMappings.length > 0 && (
             <div className="mt-2.5 overflow-hidden rounded-lg border border-hairline">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-hairline bg-well/60 text-2xs uppercase tracking-wide text-faint">
+                <thead className="border-b border-hairline bg-well/60 text-xs text-faint">
                   <tr>
                     <th className="px-2.5 py-1.5 font-medium">Remote</th>
                     <th className="px-2.5 py-1.5 font-medium">Local</th>
@@ -309,7 +309,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
                 className="h-8 w-32 rounded-md border border-hairline bg-well px-2 font-mono text-xs outline-none placeholder:font-sans placeholder:text-faint focus-visible:border-ring"
               />
               {mappingErrors.remote && (
-                <span role="alert" className="text-2xs text-destructive">
+                <span role="alert" className="text-xs text-destructive">
                   {mappingErrors.remote}
                 </span>
               )}
@@ -330,7 +330,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
                 className="h-8 w-32 rounded-md border border-hairline bg-well px-2 font-mono text-xs outline-none placeholder:font-sans placeholder:text-faint focus-visible:border-ring"
               />
               {mappingErrors.local && (
-                <span role="alert" className="text-2xs text-destructive">
+                <span role="alert" className="text-xs text-destructive">
                   {mappingErrors.local}
                 </span>
               )}

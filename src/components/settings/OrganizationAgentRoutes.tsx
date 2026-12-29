@@ -125,7 +125,7 @@ export function OrganizationAgentRoutes({
         text: line
           ? `${line.text}${line.warn ? " Saved anyway, as you chose." : ""}`
           : template.mode === "user-managed"
-            ? "Saved. It is user managed: a workspace checks it when it gets the route or starts the agent."
+            ? "Saved. It is user managed: a VM checks it when it gets the route or starts the agent."
             : "Saved. The stored credential was kept.",
         warn: !!line?.warn,
       });
@@ -159,15 +159,15 @@ export function OrganizationAgentRoutes({
           {loading ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />}
         </Button>
       </div>
-      <p className="mt-1 text-2xs leading-relaxed text-muted-foreground">
-        How the agents in cloud workspaces you create in {organization} reach their model. By default they use the organization's agent logins,
+      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+        How the agents in cloud VMs you create in {organization} reach their model. By default they use the organization's agent logins,
         managed by TerminalX. You can instead use your own endpoint with a credential you store, or a credential helper you manage in the
-        workspace. Other members never see your setup. A stored credential reaches only workspaces you create that nobody else drives; a
-        credential helper also runs for everyone who drives a workspace you share, and their sessions get whatever it prints.
+        VM. Other members never see your setup. A stored credential reaches only VMs you create that nobody else drives; a
+        credential helper also runs for everyone who drives a VM you share, and their sessions get whatever it prints.
       </p>
 
       {loading && !data ? (
-        <p role="status" className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+        <p role="status" className="tx-late mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
           <ProcessingMark tone="current" decorative className="size-3.5" /> Loading your model access…
         </p>
       ) : (
@@ -221,7 +221,7 @@ export function OrganizationAgentRoutes({
                       )}
                       {route.mode === "custom-endpoint" && (
                         <div className="text-muted-foreground">
-                          Your stored credential reaches only workspaces you create that nobody else can drive. A workspace that received it can't be
+                          Your stored credential reaches only VMs you create that nobody else can drive. A VM that received it can't be
                           opened to the organization or shared with Can send until it restarts.
                         </div>
                       )}
@@ -254,8 +254,8 @@ export function OrganizationAgentRoutes({
                     <div className="mt-2 space-y-1.5 rounded-md border border-hairline bg-background p-2" data-testid="agent-route-confirm-remove">
                       <p>
                         Switch {name} back to {organization}'s login? Your route{route.credentialStored ? " and its stored credential are" : " is"} deleted.
-                        New sessions in your workspaces use the organization's login; running sessions keep what they started with until restarted
-                        {route.credentialStored ? ", and a workspace that received the credential stays unshareable until it restarts" : ""}.
+                        New sessions in your VMs use the organization's login; running sessions keep what they started with until restarted
+                        {route.credentialStored ? ", and a VM that received the credential stays unshareable until it restarts" : ""}.
                       </p>
                       <div className="flex gap-1.5">
                         <Button size="xs" disabled={busy} onClick={() => void remove(agent as AgentRouteAgent)}>
@@ -412,15 +412,15 @@ function RouteEditor({
           {entering && (
             <label className="flex items-start gap-2">
               <input type="checkbox" checked={edit.saveUnchecked} disabled={busy} onChange={(event) => onChange({ ...edit, saveUnchecked: event.target.checked })} />
-              <span>Save even if {thisComputer}'s check fails: an endpoint may answer only the cloud, or serve a model it doesn't list. The workspace checks it again.</span>
+              <span>Save even if {thisComputer}'s check fails: an endpoint may answer only the cloud, or serve a model it doesn't list. The VM checks it again.</span>
             </label>
           )}
         </div>
       ) : (
         <p className="text-muted-foreground" data-testid="agent-route-user-managed">
-          User managed: the helper must be in the workspace, and TerminalX never sees what it prints. In a workspace you share, everyone who
+          User managed: the helper must be in the VM, and TerminalX never sees what it prints. In a VM you share, everyone who
           drives it runs through your helper too and gets what it prints, so don't point it at a credential only you should use. It stays
-          labeled user managed until a workspace runs it and the endpoint accepts its credential.
+          labeled user managed until a VM runs it and the endpoint accepts its credential.
         </p>
       )}
       {entering && !hasSecureDialog && <p role="note" className="text-warning">{SECURE_DIALOG_OFF}</p>}

@@ -90,8 +90,13 @@ afterEach(() => {
   cleanup();
 });
 
+const pick = (label: string, option: string) => {
+  fireEvent.click(screen.getByRole("combobox", { name: label }));
+  fireEvent.click(screen.getByRole("option", { name: option }));
+};
+
 describe("QuotaPaceView", () => {
-  it("switches 6h / 24h / 7d ranges and renders 1.0x dashed sparkline, empty-before-reset pill, and pacing advisor", () => {
+  it("says which limit does not last, draws its pace against the one that lasts, and offers to slow it down", () => {
     const onRangeChange = vi.fn();
     const onAskManagerToPace = vi.fn();
     const { container } = render(
@@ -107,24 +112,24 @@ describe("QuotaPaceView", () => {
       />,
     );
 
-    expect(screen.getByText("Reserve 5%")).toBeTruthy();
+    expect(screen.getByText(/with 5% kept back/)).toBeTruthy();
     expect(screen.getByTestId("quota-window-claude-7d").textContent).toContain("4.1×");
-    expect(screen.getByTestId("quota-window-claude-7d").textContent).toContain("39h / 117h");
-    expect(screen.getByTestId("quota-window-agy-claude-7d").textContent).toContain("headroom");
+    expect(screen.getByTestId("quota-window-claude-7d").textContent).toMatch(/Empty in/);
+    expect(screen.getByTestId("quota-window-agy-claude-7d").textContent).toContain("Room to spare");
     // Dashed 1.0x reference line in sparkline SVGs
     expect(container.querySelectorAll('line[stroke-dasharray="3 3"]').length).toBeGreaterThanOrEqual(2);
 
-    fireEvent.click(screen.getByRole("button", { name: "24 h" }));
+    fireEvent.click(screen.getByRole("radio", { name: "24 hours" }));
     expect(onRangeChange).toHaveBeenCalledWith("24h");
-    fireEvent.click(screen.getByRole("button", { name: "7 d" }));
+    fireEvent.click(screen.getByRole("radio", { name: "7 days" }));
     expect(onRangeChange).toHaveBeenCalledWith("7d");
 
     expect(screen.getByTestId("quota-advisor-callout")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Ask manager to pace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ask the manager to slow it down" }));
     expect(onAskManagerToPace).toHaveBeenCalledOnce();
   });
 
-  it("sorts the attribution table and opens workstream detail when clicking an attributed workstream", () => {
+  it("orders what uses the limits and opens the workstream behind a row", () => {
     const onSelectWorkstream = vi.fn();
     render(
       <QuotaPaceView
@@ -143,13 +148,12 @@ describe("QuotaPaceView", () => {
       screen.getAllByTestId(/^quota-attr-row-/).map((el) => el.getAttribute("data-testid"));
     expect(getOrder()).toEqual(["quota-attr-row-attr-1", "quota-attr-row-attr-2"]);
 
-    // Click Est. cost twice to toggle desc -> asc
-    fireEvent.click(screen.getByRole("button", { name: /Est\. cost/ }));
+    pick("Order", "Highest cost first");
     expect(getOrder()).toEqual(["quota-attr-row-attr-1", "quota-attr-row-attr-2"]);
-    fireEvent.click(screen.getByRole("button", { name: /Est\. cost/ }));
+    pick("Order", "By name");
     expect(getOrder()).toEqual(["quota-attr-row-attr-2", "quota-attr-row-attr-1"]);
 
-    // 6-bar hourly sparkbar SVG present on each attribution row
+    // The last six hours are drawn on each row
     const firstRow = screen.getByTestId("quota-attr-row-attr-1");
     expect(firstRow.querySelectorAll("svg rect")).toHaveLength(6);
 
@@ -199,12 +203,12 @@ describe("QuotaPaceView", () => {
         onAskManagerToPace={vi.fn()}
       />,
     );
-    expect(screen.getByRole("alert").textContent).toContain("Backend usage tracker offline");
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByText("Backend usage tracker offline")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRefresh).toHaveBeenCalledOnce();
   });
 
-  it("renders exhausted and over-reserve (xBudget: null) accounts as error states, never as 0.0x or on pace", () => {
+  it("says that a used-up account and one into its reserve are just that, and never that they last", () => {
     const snap: QuotaPaceSnapshot = {
       generatedAt: new Date().toISOString(),
       range: "6h",
@@ -262,11 +266,11 @@ describe("QuotaPaceView", () => {
         onAskManagerToPace={vi.fn()}
       />,
     );
-    expect(screen.getByTestId("quota-window-claude-7d").textContent).toContain("exhausted");
-    expect(screen.getByTestId("quota-window-codex-7d").textContent).toContain("over reserve");
-    expect(screen.getByTestId("quota-window-codex-7d").textContent).not.toContain("on pace");
+    expect(screen.getByTestId("quota-window-claude-7d").textContent).toContain("Used up");
+    expect(screen.getByTestId("quota-window-codex-7d").textContent).toContain("Into the reserve");
+    expect(screen.getByTestId("quota-window-codex-7d").textContent).not.toContain("Lasts");
     const callout = screen.getByTestId("quota-advisor-callout");
-    expect(callout.textContent).toContain("exhausted");
+    expect(callout.textContent).toContain("Claude Code is used up");
     expect(callout.textContent).not.toContain("0.0×");
   });
 });

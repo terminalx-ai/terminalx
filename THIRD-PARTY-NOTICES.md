@@ -21,6 +21,7 @@ Settings → Transcription and linked to its Hugging Face model card.
 
 - [TerminalX Legacy app artwork (MIT)](#terminalx-legacy-app-artwork-mit)
 - [Geist, Geist Mono, and iA Writer Mono (SIL OFL-1.1)](#geist-geist-mono-and-ia-writer-mono-sil-ofl-11)
+- [Schibsted Grotesk (SIL OFL-1.1)](#schibsted-grotesk-sil-ofl-11)
 - [Symbols Nerd Font Mono (MIT)](#symbols-nerd-font-mono-mit)
 - [Orca (MIT)](#orca-mit)
 - [MonoCode (MIT)](#monocode-mit)
@@ -189,6 +190,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
 ---
+
+## Schibsted Grotesk (SIL OFL-1.1)
+
+Copyright 2023 The Schibsted-Grotesk Project Authors (https://github.com/schibsted/schibsted-grotesk)
+
+The interface face, in `src/assets/fonts`. Punctuation was taken out of its tabular figures feature. The full
+licence is in `src/assets/fonts/SchibstedGrotesk-OFL.txt`; it is the same SIL Open Font License 1.1 printed above.
 
 ## Symbols Nerd Font Mono (MIT)
 

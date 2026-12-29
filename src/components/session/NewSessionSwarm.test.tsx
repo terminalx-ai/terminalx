@@ -267,7 +267,7 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
 
     fireEvent.change(box, { target: { value: "/", selectionStart: 1 } });
     const slashOption = await screen.findByRole("option", { name: /\/swarm/ });
-    expect(slashOption.textContent).toContain("Launch a multi-agent swarm board for a goal");
+    expect(slashOption.textContent).toContain("Start a team of agents on a goal");
 
     fireEvent.change(box, { target: { value: "/sw", selectionStart: 3 } });
     const filteredOption = await screen.findByRole("option", { name: /\/swarm/ });
@@ -285,7 +285,7 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
 
     fireEvent.click(screen.getByTestId("new-session-add-context"));
     const opt = await screen.findByTestId("new-session-option-swarm");
-    expect(opt.getAttribute("aria-checked")).toBe("false");
+    expect(opt.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(opt);
 
     // Toolbar button stays removed even after Swarm mode is toggled ON
@@ -295,7 +295,7 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
     // Reopening + menu shows Swarm mode checked
     fireEvent.click(screen.getByTestId("new-session-add-context"));
     const activeOpt = await screen.findByTestId("new-session-option-swarm");
-    expect(activeOpt.getAttribute("aria-checked")).toBe("true");
+    expect(activeOpt.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("validates bare /swarm and invalid --workers with an inline alert while preserving the draft", async () => {
@@ -329,9 +329,9 @@ describe("NewSessionView /swarm slash command & bootstrap", () => {
   });
 
   it.each([
-    ["/swarm --workers 2 fix non-test related CI build on main", "fix non-test related CI build on main"],
+    ["/swarm --workers 2 fix non-test related CI build on main", "Fix non-test related CI build on main"],
     ['/swarm --title "Release readiness" Audit the logs', "Audit the logs"],
-    [`/swarm ${"x".repeat(70)}`, "x".repeat(60)],
+    [`/swarm ${"x".repeat(70)}`, `X${"x".repeat(59)}`],
   ])("uses the same initial and saved session title for %s", async (command, title) => {
     const begin = vi.fn();
     const host = vi.spyOn(optimisticSession, "getOptimisticSessionHost").mockReturnValue({

@@ -16,7 +16,7 @@ const extra = `
   stub.answers["plugin:app|identifier"] = "com.terminalx.next";
   stub.answers["plugin:opener|open_url"] = ({ url }) => { window.__OPENED__.push(url); };
   stub.answers.dictation_start = () => {
-    setTimeout(() => stub.emit("dictation", { kind: "error", settings: "microphone", message: "Dictation needs it. Turn TerminalX on in System Settings › Privacy & Security › Microphone, then press the dictation shortcut again." }), 0);
+    setTimeout(() => stub.emit("dictation", { kind: "error", settings: "microphone", message: "Dictation needs it. Turn TerminalX on in System Settings → Privacy & Security → Microphone, then press the dictation shortcut again." }), 0);
   };
 `;
 /** The in-app notices in the window's notice column, top right (#1499). */
@@ -134,13 +134,14 @@ try {
       assert.equal(await card.count(), 0, `"Not now" holds for the run ${where}`);
       console.log(`ok ${where}: "Not now" holds for the run`);
 
-      // The microphone row above the composer. In narrow composers (PRO-208), Dictate folds into More composer actions;
+      // The microphone row above the composer. In narrow composers (PRO-208), Dictate folds into the + menu, under its More line;
       // under CSS documentElement.style.zoom > 1 WebKit's Radix Popper coords shift off-viewport, so trigger via ⇧⌘D there.
       const dictateButton = page.getByRole("button", { name: "Dictate" }).filter({ visible: true }).first();
       if (await dictateButton.count()) {
         await dictateButton.click();
       } else if (zoom === 1) {
         await page.getByTestId("composer-options-menu").filter({ visible: true }).first().click();
+        await page.getByTestId("composer-plus-more").click();
         await page.getByTestId("composer-overflow-dictate").click();
       } else {
         await page.locator("[data-composer]:visible").first().click();
@@ -151,7 +152,7 @@ try {
       await painted(page);
       const text = await mic.innerText();
       assert.match(text, /Microphone access is off for TerminalX/);
-      assert.match(text, /Dictation needs it\. Turn TerminalX on in System Settings › Privacy & Security › Microphone, then press ⇧⌘D again\./);
+      assert.match(text, /Dictation needs it\. Turn TerminalX on in System Settings → Privacy & Security → Microphone, then press ⇧⌘D again\./);
       const row = await placed(page, "[data-dictation-error]", { composer: "[data-composer-box]" });
       assert.ok(row.contained && row.onTop && row.buttonsInside && row.textFits && row.overlaps.length === 0 && !row.overflow, `microphone row ${where}: ${JSON.stringify(row)}`);
       await mic.getByRole("button", { name: "Open System Settings" }).click();

@@ -148,7 +148,7 @@ describe("Settings → Machines (screen 21.02)", () => {
     await waitFor(() => expect(thisMac.textContent).toBe("Shown to other computers as Paresh’s MacBook Pro · fingerprint 72CD·6E84"));
     expect(screen.getByRole("button", { name: "Rename" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /pairing code/ })).toBeNull();
-    expect(screen.getByText("Computers this computer can operate. Each one appears as a section in the sidebar.")).toBeTruthy();
+    expect(screen.getByText("Where work can run besides this computer. Each one is a section in the sidebar.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add a machine" })).toBeTruthy();
     const computers = screen.getByRole("list", { name: "Computers that can operate this computer" });
     expect(computers.textContent).toContain("Paresh’s MacBook Air");
@@ -189,7 +189,7 @@ describe("Settings → Machines (screen 21.02)", () => {
     openMenu(within(studio).getByRole("button", { name: "More for Studio" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Remove from this computer…" }));
     const dialog = await screen.findByRole("dialog", { name: "Remove Studio?" });
-    expect(dialog.textContent).toContain("Sessions on Studio stay there and keep running. Nothing on Studio is changed or deleted.");
+    expect(dialog.textContent).toContain("Its sessions stay there and keep running. Nothing on it is changed or deleted.");
     expect(mocks.invoke).not.toHaveBeenCalledWith("machines_remove", expect.anything());
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("machines_remove", { machineId: STUDIO }));

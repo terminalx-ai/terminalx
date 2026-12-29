@@ -1,4 +1,5 @@
 import "@testing-library/dom";
+import { openFolds } from "@/test/settingsFold";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("@/icons", () => new Proxy({}, { has: () => true, get: (_, prop) => (prop === "then" || typeof prop === "symbol" ? undefined : prop === "__esModule" ? true : (props: Record<string, unknown>) => <svg {...props} />) }));
@@ -31,8 +32,15 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+/** Wait for the words to be read, then open the page's folds. */
+async function opened() {
+  await screen.findByRole("button", { name: "Add term" });
+  openFolds();
+}
+
 it("saves a scoped dictionary spelling through the local store", async () => {
   render(<TranscriptionPersonalization />);
+  await opened();
   fireEvent.click(await screen.findByRole("button", { name: "Add term" }));
   fireEvent.change(screen.getByLabelText("Written term"), { target: { value: "TerminalX" } });
   fireEvent.change(screen.getByLabelText("Sounds like (one spelling per line)"), { target: { value: "terminal ex" } });
@@ -44,7 +52,8 @@ it("saves a scoped dictionary spelling through the local store", async () => {
 
 it("keeps failed saves visible and leaves the last saved setting intact", async () => {
   render(<TranscriptionPersonalization />);
-  const control = await screen.findByRole("switch", { name: "Use context from TerminalX" });
+  await opened();
+  const control = await screen.findByRole("switch", { name: "Listen for words from your work" });
   mocks.invoke.mockRejectedValueOnce(new Error("Store unavailable"));
   fireEvent.click(control);
   expect((await screen.findByRole("alert")).textContent).toContain("Store unavailable");
@@ -53,6 +62,7 @@ it("keeps failed saves visible and leaves the last saved setting intact", async 
 
 it("starts real dictation and displays only diagnostic-target events", async () => {
   const { unmount } = render(<TranscriptionPersonalization />);
+  await opened();
   const start = await screen.findByRole("button", { name: "Start test" });
   await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(start);
@@ -70,12 +80,13 @@ it("starts real dictation and displays only diagnostic-target events", async () 
 
 it("only reads project names with context enabled and passes them to the diagnostic", async () => {
   render(<TranscriptionPersonalization />);
-  fireEvent.change(await screen.findByLabelText("Test project"), { target: { value: "/project" } });
+  await opened();
+  fireEvent.change(await screen.findByLabelText("As if in"), { target: { value: "/project" } });
   expect(mocks.invoke).not.toHaveBeenCalledWith("transcription_project_terms", expect.anything());
   mocks.invoke.mockImplementation(async (command, args) => command === "transcription_project_terms" ? ["TranscriptionTab.tsx"] : command === "transcription_personalization_save" ? args.data : initial());
-  fireEvent.click(screen.getByRole("switch", { name: "Use context from TerminalX" }));
-  await waitFor(() => expect(screen.getByRole("switch", { name: "Use context from TerminalX" }).getAttribute("aria-checked")).toBe("true"));
-  fireEvent.click(screen.getByRole("switch", { name: "Project file names and branch" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Listen for words from your work" }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "Listen for words from your work" }).getAttribute("aria-checked")).toBe("true"));
+  fireEvent.click(screen.getByRole("switch", { name: "File names and branch" }));
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("transcription_project_terms", { cwd: "/project" }));
   const start = screen.getByRole("button", { name: "Start test" });
   await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
@@ -85,13 +96,14 @@ it("only reads project names with context enabled and passes them to the diagnos
 
 it("clears diagnostic content on reset and ignores delayed results", async () => {
   render(<TranscriptionPersonalization />);
+  await opened();
   const start = await screen.findByRole("button", { name: "Start test" });
   await waitFor(() => expect((start as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(start);
   const payload = { raw: "old recording", finalText: "old result", biasTerms: [], engine: "Apple", target: "transcription-test" };
   act(() => diagnostic({ payload }));
   expect(screen.getByText("old recording")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Reset all personalisation data" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete all words and turn everything off…" }));
   fireEvent.click(screen.getByRole("button", { name: "Reset everything" }));
   await waitFor(() => expect(screen.queryByText("old recording")).toBeNull());
   act(() => diagnostic({ payload }));
@@ -100,13 +112,14 @@ it("clears diagnostic content on reset and ignores delayed results", async () =>
 
 it("reloads after a revision conflict without losing the entry being edited", async () => {
   render(<TranscriptionPersonalization />);
+  await opened();
   fireEvent.click(await screen.findByRole("button", { name: "Add term" }));
   fireEvent.change(screen.getByLabelText("Written term"), { target: { value: "TerminalX" } });
   mocks.invoke.mockRejectedValueOnce(new Error("Personalization changed; reload before saving"));
   fireEvent.click(screen.getByRole("button", { name: "Save entry" }));
   await screen.findByRole("alert");
   mocks.invoke.mockResolvedValueOnce({ ...initial(), revision: 2 });
-  fireEvent.click(screen.getByRole("button", { name: "Reload settings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Read them again" }));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect((screen.getByLabelText("Written term") as HTMLTextAreaElement).value).toBe("TerminalX");
   fireEvent.click(screen.getByRole("button", { name: "Save entry" }));
@@ -116,7 +129,8 @@ it("reloads after a revision conflict without losing the entry being edited", as
 it("imports entries against the current store revision instead of the exported revision", async () => {
   mocks.invoke.mockResolvedValueOnce({ ...initial(), revision: 5 });
   const { container } = render(<TranscriptionPersonalization />);
-  await screen.findByRole("button", { name: "Import JSON" });
+  await opened();
+  await screen.findByRole("button", { name: "Import…" });
   const file = new File(["{}"], "personalization.json", { type: "application/json" });
   Object.defineProperty(file, "text", { value: async () => JSON.stringify({ ...initial(), revision: 20 }) });
   fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
@@ -126,7 +140,8 @@ it("imports entries against the current store revision instead of the exported r
 it("does not write an export when the native save dialog is cancelled", async () => {
   mocks.save.mockResolvedValueOnce(null);
   render(<TranscriptionPersonalization />);
-  fireEvent.click(await screen.findByRole("button", { name: "Export JSON" }));
+  await opened();
+  fireEvent.click(await screen.findByRole("button", { name: "Export…" }));
   await waitFor(() => expect(mocks.save).toHaveBeenCalled());
   expect(mocks.invoke).not.toHaveBeenCalledWith("transcription_personalization_export", expect.anything());
 });
@@ -134,14 +149,16 @@ it("does not write an export when the native save dialog is cancelled", async ()
 it("exports to the path chosen in the native save dialog", async () => {
   mocks.save.mockResolvedValueOnce("/tmp/chosen-transcription.json");
   render(<TranscriptionPersonalization />);
-  fireEvent.click(await screen.findByRole("button", { name: "Export JSON" }));
+  await opened();
+  fireEvent.click(await screen.findByRole("button", { name: "Export…" }));
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("transcription_personalization_export", { path: "/tmp/chosen-transcription.json" }));
 });
 
 it("shows native export errors and makes retry available", async () => {
   mocks.save.mockResolvedValueOnce("/tmp/chosen-transcription.json");
   render(<TranscriptionPersonalization />);
-  const button = await screen.findByRole("button", { name: "Export JSON" });
+  await opened();
+  const button = await screen.findByRole("button", { name: "Export…" });
   mocks.invoke.mockRejectedValueOnce(new Error("Export destination is not writable"));
   fireEvent.click(button);
   expect((await screen.findByRole("alert")).textContent).toContain("Export destination is not writable");
@@ -165,19 +182,20 @@ it("loads project code symbols when enabled and forwards them with identifier re
     return initial();
   });
   render(<TranscriptionPersonalization />);
+  await opened();
   expect((await screen.findByTestId("hex-integration-status")).textContent).toContain("Hex is not installed");
 
-  fireEvent.change(screen.getByLabelText("Test project"), { target: { value: "/project" } });
-  fireEvent.click(screen.getByRole("switch", { name: "Use context from TerminalX" }));
-  await waitFor(() => expect(screen.getByRole("switch", { name: "Use context from TerminalX" }).getAttribute("aria-checked")).toBe("true"));
-  fireEvent.click(screen.getByRole("switch", { name: "Project file names and branch" }));
+  fireEvent.change(screen.getByLabelText("As if in"), { target: { value: "/project" } });
+  fireEvent.click(screen.getByRole("switch", { name: "Listen for words from your work" }));
+  await waitFor(() => expect(screen.getByRole("switch", { name: "Listen for words from your work" }).getAttribute("aria-checked")).toBe("true"));
+  fireEvent.click(screen.getByRole("switch", { name: "File names and branch" }));
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("transcription_project_terms", { cwd: "/project" }));
   expect(mocks.invoke).not.toHaveBeenCalledWith("transcription_project_symbols", expect.anything());
 
-  fireEvent.click(screen.getByRole("switch", { name: "Project code symbols" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Names in your code" }));
   await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("transcription_project_symbols", { cwd: "/project" }));
 
-  fireEvent.click(screen.getByRole("switch", { name: "Identifier and filename repair" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Fix file and code names" }));
   await waitFor(() =>
     expect(mocks.invoke).toHaveBeenLastCalledWith(
       "transcription_personalization_save",
@@ -185,7 +203,7 @@ it("loads project code symbols when enabled and forwards them with identifier re
     ),
   );
 
-  fireEvent.click(screen.getByRole("switch", { name: "Use local Hex integration when installed" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Use the Hex app" }));
   await waitFor(() =>
     expect(mocks.invoke).toHaveBeenCalledWith(
       "transcription_personalization_save",

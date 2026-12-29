@@ -140,10 +140,10 @@ export function normalizeLocalAutomation(auto: SanitizedAutomation): UnifiedAuto
 
   if (auto.issueTrigger) {
     triggerKind = "github";
-    triggerLabel = `GitHub Issue (${auto.issueTrigger.repo})`;
+    triggerLabel = `GitHub issue (${auto.issueTrigger.repo})`;
   } else if (auto.eventTrigger?.source.kind === "githubIssue") {
     triggerKind = "github";
-    triggerLabel = `GitHub Issue (${auto.eventTrigger.source.repo})`;
+    triggerLabel = `GitHub issue (${auto.eventTrigger.source.repo})`;
   } else if (auto.eventTrigger?.source.kind === "githubPullRequest") {
     triggerKind = "github";
     triggerLabel = `GitHub PR (${auto.eventTrigger.source.repo})`;
@@ -151,7 +151,7 @@ export function normalizeLocalAutomation(auto: SanitizedAutomation): UnifiedAuto
     triggerKind = "linear";
     triggerLabel = auto.eventTrigger.source.teamName
       ? `Linear (${auto.eventTrigger.source.teamName})`
-      : "Linear Issue";
+      : "Linear issue";
   } else if (auto.eventTrigger?.source.kind === "jiraIssue") {
     triggerKind = "jira";
     triggerLabel = `Jira (${auto.eventTrigger.source.projectKey})`;

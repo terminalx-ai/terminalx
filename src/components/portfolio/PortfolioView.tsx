@@ -1,18 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  ArrowUpRight,
-  CheckCircle2,
-  CircleDashed,
-  Disc,
-  Gauge,
-  History,
-  Layers,
-  LayoutList,
-  RefreshCw,
-  X,
-} from "@/icons";
+import { EllipsisVertical } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/controls";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
+import { Notice, Page, PageHeader } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
-import { cn } from "@/lib/cn";
 import { refreshLocalSections, useLocalSections } from "@/lib/localSections";
 import { getSessionStore, setSelectedPortfolioWorkstreamId, useSessionStore } from "@/lib/sessions";
 import {
@@ -102,11 +94,6 @@ export function PortfolioView() {
     [allWorkstreamRows, selectedWorkstreamId],
   );
 
-  const activeCount = useMemo(
-    () => allWorkstreamRows.filter((w) => w.effectiveState === "running" || w.configuredState === "active").length,
-    [allWorkstreamRows],
-  );
-
   const portfolioManagerId = reports.state.portfolioManagerSessionId ?? null;
   const hasLivePortfolioManager = useMemo(
     () => Boolean(portfolioManagerId && unifiedSessions.some((s) => s.id === portfolioManagerId && !s.archived)),
@@ -170,178 +157,62 @@ export function PortfolioView() {
     [unifiedSessions, store.sessions],
   );
 
-  const overBudget = (quota.snapshot?.overBudgetCount ?? 0) > 0;
+  const tight = (quota.snapshot?.windows ?? []).filter((window) => window.status === "exhausted" || window.status === "over" || (window.xBudget ?? 0) > 1);
+  const running = allWorkstreamRows.filter((row) => row.effectiveState === "running").length;
+  const waiting = allWorkstreamRows.reduce((sum, row) => sum + row.needsAttentionCount, 0);
   const lastUpdated = quota.snapshot?.generatedAt ?? reports.updatedAt;
 
+  if (activeTab === "detail" && selectedWorkstream) {
+    return (
+      <div className="contents" data-testid="portfolio-view">
+        <WorkstreamDetailView workstream={selectedWorkstream} allSessions={unifiedSessions} onBack={() => switchTab("workstreams")} onRefresh={handleRefreshAll} />
+      </div>
+    );
+  }
+  const tab = activeTab === "detail" ? "workstreams" : activeTab;
+  const standing = allWorkstreamRows.length === 0 ? "Bodies of work that several sessions share, in the order that matters to you." : [
+    `${running === 0 ? "Nothing is" : running === 1 ? "1 workstream is" : `${running} workstreams are`} running`,
+    waiting > 0 && `${waiting} ${waiting === 1 ? "session waits" : "sessions wait"} for you`,
+  ].filter(Boolean).join(", ") + ".";
+
   return (
-    <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-shell text-foreground" data-testid="portfolio-view">
-      {/* Internal Portfolio Left Sub-Rail */}
-      <nav
-        aria-label="Portfolio navigation"
-        className="flex w-[210px] shrink-0 flex-col border-r border-hairline bg-frame"
-      >
-        <div className="flex h-[52px] shrink-0 items-center gap-2 border-b border-hairline px-3.5">
-          <Layers className="size-4 text-foreground" aria-hidden />
-          <span className="text-sm font-semibold text-foreground">Portfolio</span>
-          <span className="ml-auto rounded bg-veil-raised px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
-            {activeCount} active
-          </span>
-        </div>
-
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-2.5">
-          <div className="px-2 pb-1 text-3xs font-semibold uppercase tracking-wider text-faint">Views</div>
-          <div className="mb-4 flex flex-col gap-0.5">
-            <button
-              type="button"
-              aria-current={activeTab === "workstreams" ? "page" : undefined}
-              onClick={() => switchTab("workstreams")}
-              className={cn(
-                "flex h-8 items-center gap-2 rounded-lg px-2.5 text-xs transition-colors",
-                activeTab === "workstreams"
-                  ? "bg-selected font-medium text-foreground"
-                  : "text-secondary-foreground hover:bg-surface-hover hover:text-foreground",
-              )}
-            >
-              <LayoutList className="size-3.5 text-muted-foreground" />
-              <span>Workstreams</span>
-            </button>
-
-            <button
-              type="button"
-              aria-current={activeTab === "quota" ? "page" : undefined}
-              onClick={() => switchTab("quota")}
-              className={cn(
-                "flex h-8 items-center gap-2 rounded-lg px-2.5 text-xs transition-colors",
-                activeTab === "quota"
-                  ? "bg-selected font-medium text-foreground"
-                  : "text-secondary-foreground hover:bg-surface-hover hover:text-foreground",
-              )}
-            >
-              <Gauge className="size-3.5 text-muted-foreground" />
-              <span>Quota &amp; pace</span>
-              {overBudget && (
-                <span
-                  aria-label="Over budget"
-                  data-testid="rail-quota-alert-dot"
-                  className="ml-auto size-2 rounded-full bg-destructive"
-                />
-              )}
-            </button>
-
-            <button
-              type="button"
-              aria-current={activeTab === "changelog" ? "page" : undefined}
-              onClick={() => switchTab("changelog")}
-              className={cn(
-                "flex h-8 items-center gap-2 rounded-lg px-2.5 text-xs transition-colors",
-                activeTab === "changelog"
-                  ? "bg-selected font-medium text-foreground"
-                  : "text-secondary-foreground hover:bg-surface-hover hover:text-foreground",
-              )}
-            >
-              <History className="size-3.5 text-muted-foreground" />
-              <span>Changelog</span>
-              {changelog.entries.length > 0 && (
-                <span className="ml-auto font-mono text-2xs text-faint">{changelog.entries.length}</span>
-              )}
-            </button>
-          </div>
-
-          <div className="px-2 pb-1 text-3xs font-semibold uppercase tracking-wider text-faint">Workstreams</div>
-          <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto scrollbar-thin">
-            {allWorkstreamRows.length === 0 ? (
-              <div className="px-2.5 py-2 text-2xs text-faint">No workstreams</div>
-            ) : (
-              allWorkstreamRows.map((ws) => {
-                const selected = activeTab === "detail" && selectedWorkstreamId === ws.id;
-                const running = ws.effectiveState === "running";
-                const completed = ws.effectiveState === "completed";
-                return (
-                  <button
-                    key={ws.id}
-                    type="button"
-                    aria-current={selected ? "page" : undefined}
-                    onClick={() => selectWorkstream(ws.id)}
-                    className={cn(
-                      "flex h-7 shrink-0 items-center gap-2 rounded-md px-2.5 text-xs transition-colors",
-                      selected
-                        ? "bg-selected font-medium text-foreground"
-                        : running
-                          ? "text-foreground hover:bg-surface-hover"
-                          : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
-                    )}
-                  >
-                    {running ? (
-                      <Disc className="size-3.5 shrink-0 text-add" aria-hidden />
-                    ) : completed ? (
-                      <CheckCircle2 className="size-3.5 shrink-0 text-info" aria-hidden />
-                    ) : (
-                      <CircleDashed className="size-3.5 shrink-0 text-faint" aria-hidden />
-                    )}
-                    <span className="min-w-0 flex-1 truncate text-left">{ws.name}</span>
-                    <span className="ml-auto font-mono text-2xs text-faint">{ws.rank}</span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-
-          {/* Pinned Bottom Ask Manager + Refresh */}
-          <div className="mt-2 shrink-0 border-t border-hairline pt-3">
-            <button
-              type="button"
-              disabled={askingManager}
-              onClick={() => void handleAskManager()}
+    <div className="contents" data-testid="portfolio-view">
+      <Page>
+        <PageHeader
+          title="Portfolio"
+          lead={standing}
+          actions={<>
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label="More for the portfolio"><EllipsisVertical /></Button></DropdownMenuTrigger>
+              <DropdownMenuContent align="end"><DropdownMenuItem onSelect={handleRefreshAll}>Refresh{lastUpdated ? ` (read ${formatRelativeTime(lastUpdated)})` : ""}</DropdownMenuItem></DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              variant={tab === "workstreams" && allWorkstreamRows.length > 0 ? "accent" : "secondary"}
               data-testid="portfolio-ask-manager"
-              className="flex h-8 w-full items-center gap-2 rounded-lg border border-border bg-veil-raised px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-hover disabled:opacity-50"
+              busy={askingManager}
+              title={hasLivePortfolioManager ? undefined : "Starts a session that knows your workstreams and keeps them in order"}
+              onClick={() => void handleAskManager()}
             >
-              <ArrowUpRight className="size-3.5 shrink-0 text-primary" />
-              <span className="truncate">
-                {askingManager
-                  ? "Starting manager…"
-                  : hasLivePortfolioManager
-                    ? "Ask the manager"
-                    : "Ask the manager"}
-              </span>
-            </button>
-            {!hasLivePortfolioManager && (
-              <div className="mt-1 px-1 text-3xs text-faint">Creates a briefed Portfolio Manager thread</div>
-            )}
-            {managerError && (
-              <div
-                role="alert"
-                data-testid="portfolio-manager-error"
-                className="mt-2 flex items-start gap-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-2xs text-destructive"
-              >
-                <span className="min-w-0 flex-1 break-words">{managerError}</span>
-                <button
-                  type="button"
-                  aria-label="Dismiss manager error"
-                  onClick={() => setManagerError(null)}
-                  className="shrink-0 rounded-sm p-0.5 text-destructive/80 hover:text-destructive"
-                >
-                  <X className="size-3" />
-                </button>
-              </div>
-            )}
-            <div className="mt-2 flex items-center justify-between px-1 text-2xs text-faint">
-              <span>Updated {lastUpdated ? formatRelativeTime(lastUpdated) : "just now"}</span>
-              <button
-                type="button"
-                onClick={handleRefreshAll}
-                className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
-              >
-                <RefreshCw className="size-3" />
-                <span>Refresh</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </nav>
+              {hasLivePortfolioManager ? "Open the manager" : "Start a manager"}
+            </Button>
+          </>}
+        >
+          <Segmented<"workstreams" | "quota" | "changelog">
+            aria-label="Portfolio views"
+            className="self-start"
+            value={tab}
+            onChange={switchTab}
+            options={[
+              { value: "workstreams", label: "Workstreams" },
+              { value: "quota", "aria-label": "Limits", label: <span className="inline-flex items-center gap-1.5">Limits{tight.length > 0 && <span data-testid="rail-quota-alert-dot" role="img" aria-label="Runs out early" className="size-1.5 rounded-full bg-destructive" />}</span> },
+              { value: "changelog", label: "History" },
+            ]}
+          />
+        </PageHeader>
 
-      {/* Main Content Canvas */}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-shell">
-        {activeTab === "quota" ? (
+        {managerError && <div data-testid="portfolio-manager-error"><Notice tone="failed" title="Couldn’t reach the manager" onDismiss={() => setManagerError(null)}>{managerError}</Notice></div>}
+
+        {tab === "quota" ? (
           <QuotaPaceView
             range={quotaRange}
             onRangeChange={setQuotaRange}
@@ -352,7 +223,7 @@ export function PortfolioView() {
             onSelectWorkstream={selectWorkstream}
             onAskManagerToPace={(prompt) => void handleAskManager(prompt)}
           />
-        ) : activeTab === "changelog" ? (
+        ) : tab === "changelog" ? (
           <PortfolioChangelog
             entries={changelog.entries}
             loading={changelog.loading}
@@ -365,13 +236,6 @@ export function PortfolioView() {
             onSelectWorkstream={selectWorkstream}
             onRefresh={handleRefreshAll}
           />
-        ) : activeTab === "detail" && selectedWorkstream ? (
-          <WorkstreamDetailView
-            workstream={selectedWorkstream}
-            allSessions={unifiedSessions}
-            onBack={() => switchTab("workstreams")}
-            onRefresh={handleRefreshAll}
-          />
         ) : (
           <PortfolioOverview
             rows={filteredWorkstreamRows}
@@ -379,14 +243,12 @@ export function PortfolioView() {
             hostFilter={hostFilter}
             onHostFilterChange={setHostFilter}
             quotaSnapshot={quota.snapshot}
-            updatedAt={lastUpdated}
             onSelectWorkstream={selectWorkstream}
             onOpenQuotaPace={() => switchTab("quota")}
-            onAskManager={() => void handleAskManager()}
             onRefresh={handleRefreshAll}
           />
         )}
-      </main>
+      </Page>
     </div>
   );
 }

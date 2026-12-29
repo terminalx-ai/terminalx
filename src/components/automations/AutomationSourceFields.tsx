@@ -157,7 +157,7 @@ export function RunsPerDayField({ value, onChange }: { value: number | undefined
           }}
         />
       </label>
-      <div className={`self-end pb-2 text-2xs leading-snug ${valid ? "text-faint" : "text-destructive"}`} role={valid ? undefined : "alert"}>
+      <div className={`self-end pb-2 text-xs leading-snug ${valid ? "text-faint" : "text-destructive"}`} role={valid ? undefined : "alert"}>
         {valid
           ? `In any 24 hours, across everything it wakes on; empty is ${RUNS_PER_DAY}. Past that, what it reads waits until a run leaves the day.`
           : `Runs a day is a whole number from 1 to ${MAX_RUNS_PER_DAY}, or empty for ${RUNS_PER_DAY}.`}
@@ -311,8 +311,8 @@ export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty
         <div className="mt-1">What matches when the trigger starts is the baseline; anything that comes to match later starts one run, once ever.</div>
         {source.kind === "githubPullRequest" && <div className="mt-1">One pull request starts at most 4 runs an hour and 12 a day; past that its events wait their turn.</div>}
       </div>
-      <div className="col-span-2 rounded-xl border border-hairline bg-well/80 p-2.5" aria-label="Matching now">
-        <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-2xs text-muted-foreground">
+      <div className="col-span-2 tx-notice rounded-xl p-2.5" aria-label="Matching now">
+        <div className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 font-medium">
             {previewing && <ProcessingMark decorative className="size-3 text-muted-foreground" />}
             {previewing ? "Checking matches…" : `${preview.length} matching ${noun}${preview.length === 1 ? "" : "s"} now`}
@@ -331,7 +331,7 @@ export function AutomationSourceFields({ projectPath, trigger, onChange, forDuty
               >
                 <span className="shrink-0 font-mono text-muted-foreground">{match.identifier}</span>
                 <span className="min-w-0 flex-1 truncate text-foreground">{match.title}</span>
-                <span className="max-w-[42%] shrink truncate text-2xs text-faint">{match.detail}</span>
+                <span className="max-w-[42%] shrink truncate text-xs text-faint">{match.detail}</span>
                 <ExternalLink className="size-3 shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
               </button>
             ))}
@@ -393,7 +393,7 @@ function LinearFields({ projectPath, source, onChange, report = true }: { projec
             ...teams.map((team) => ({ value: team.id, label: team.name })),
           ]}
         />
-        {teamsError && <span className="text-2xs font-normal text-destructive">{teamsError}</span>}
+        {teamsError && <span className="text-xs font-normal text-destructive">{teamsError}</span>}
       </div>
       <div className={AUTOMATION_LABEL}>
         <span>State</span>
@@ -496,7 +496,7 @@ function PullRequestFields({ projectPath, source, onChange }: { projectPath: str
           />
         </label>
         {source.repo.trim().length > 0 && !isValidGithubRepo(source.repo) && (
-          <span className="text-2xs font-normal text-destructive">Enter repository as owner/name.</span>
+          <span className="text-xs font-normal text-destructive">Enter repository as owner/name.</span>
         )}
       </div>
       <label className={AUTOMATION_LABEL}>
@@ -517,7 +517,7 @@ function PullRequestFields({ projectPath, source, onChange }: { projectPath: str
           </Checkbox>
         ))}
         {source.events.length === 0 && (
-          <div className="w-full text-2xs text-destructive">Select at least one pull request event.</div>
+          <div className="w-full text-xs text-destructive">Select at least one pull request event.</div>
         )}
       </fieldset>
       <label className={AUTOMATION_LABEL}>
@@ -544,7 +544,7 @@ function PullRequestFields({ projectPath, source, onChange }: { projectPath: str
       <label className={AUTOMATION_TOGGLE_ROW}>
         <span className="min-w-0">
           <span className="block font-medium text-foreground">Also wake on pull requests from forks</span>
-          <span className="text-faint">Anyone can open one, and the run works on their code in the Permissions mode chosen above. Off by default: only branches of this repository wake a run. Those are pushed by people with write access, or by bots such as Dependabot and Renovate; filter by author to leave bots out.</span>
+          <span className="text-faint">Anyone can open one, and the run works on their code in the permission mode chosen above. Off by default: only branches of this repository wake a run. Those are pushed by people with write access, or by bots such as Dependabot and Renovate; filter by author to leave bots out.</span>
         </span>
         <Switch aria-label="Also wake on pull requests from forks" checked={!!source.fromForks} onCheckedChange={(fromForks) => onChange({ fromForks })} />
       </label>
@@ -570,7 +570,7 @@ function IssueEventCheckboxes({
     onChange(next.length > 0 ? next : ["created"]);
   };
   return (
-    <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 rounded-xl border border-hairline bg-well/60 px-3 py-2.5 text-xs">
+    <fieldset className="col-span-2 flex flex-wrap gap-x-4 gap-y-2 py-1 text-xs">
       <legend className={AUTOMATION_SECTION_TITLE}>Issue events</legend>
       {ISSUE_EVENTS.map((event) => (
         <Checkbox

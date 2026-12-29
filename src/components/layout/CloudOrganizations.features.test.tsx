@@ -228,7 +228,7 @@ describe("personal named sections", () => {
     await typeName("Active");
     expect(sectionNames()).toEqual(["Active"]);
     expect(mine()).toEqual([{ id: expect.any(String), name: "Active", projects: [] }]);
-    expect(within(section("Active")).getByTestId("cloud-section-empty").textContent).toContain("Drag a workspace here");
+    expect(within(section("Active")).getByTestId("cloud-section-empty").textContent).toContain("Drag a VM here");
     expectNoAttachOrResume();
   });
 
@@ -307,13 +307,13 @@ describe("personal named sections", () => {
     mocks.api.cloudCatalogFeed.mockResolvedValue({ viewerUserId: "me", changed: true, cursor: "1", reset: true, organizations: [{ orgId: ORG, workspaces: rows, quota: null }], deletedWorkspaceIds: [] });
     await act(async () => { await catalog.refreshCloudFeed(); });
     mount();
-    expect(workspacesIn(section("My workspaces"))).toEqual(["owned"]);
+    expect(workspacesIn(section("My VMs"))).toEqual(["owned"]);
     expect(workspacesIn(section("Shared with me"))).toEqual(["administered", "shared"]);
-    expect(within(section("My workspaces")).getByLabelText("1 workspaces").textContent).toBe("1");
-    expect(within(section("Shared with me")).getByLabelText("2 workspaces").textContent).toBe("2");
+    expect(within(section("My VMs")).getByLabelText("1 VMs").textContent).toBe("1");
+    expect(within(section("Shared with me")).getByLabelText("2 VMs").textContent).toBe("2");
     expect(screen.getByRole("region", { name: "Following" }).textContent).toContain("shared");
     expect(screen.getByRole("group", { name: "unknown" })).toBeTruthy();
-    const menu = await openMenu("Menu for section My workspaces");
+    const menu = await openMenu("Menu for section My VMs");
     expect(within(menu).getByRole("menuitem", { name: "Rename section" }).getAttribute("aria-disabled")).toBe("true");
     expect(within(menu).getByRole("menuitem", { name: "Delete section" }).getAttribute("aria-disabled")).toBe("true");
     expect(within(menu).getByText("Built-in sections can't be deleted")).toBeTruthy();
@@ -466,10 +466,10 @@ describe("workspace lifecycle menus", () => {
     expect(groups.map((group) => group.getAttribute("data-workspace"))).toEqual(["fix-login", "perf-sweep"]);
     expect(within(groups[1]).getByTestId("cloud-workspace-row-state").textContent).toBe("Stopped");
     const menu = await openMenu("Actions for perf-sweep");
-    expect(items(menu)).toEqual(["Resume", "Archive… (stops compute, deleted after 30 days)", "Delete…"]);
+    expect(items(menu)).toEqual(["Wake", "Archive… (stops compute, deleted after 30 days)", "Delete…"]);
     expect(mocks.api.cloudWorkspaceResume).not.toHaveBeenCalled();
     mocks.api.cloudWorkspaceResume.mockResolvedValue({ workspace: { ...item("perf-sweep", { repositories: [acmeApi] }).workspace, state: "suspended" }, operation: { id: "op", state: "running", action: "resume" } });
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Resume" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Wake" }));
     await waitFor(() => expect(mocks.api.cloudWorkspaceResume).toHaveBeenCalledWith("perf-sweep", ORG));
     // Its submenu in the project's menu offers the same.
     const projectMenu = await openMenu("Project menu for acme/api");
@@ -491,17 +491,17 @@ describe("workspace lifecycle menus", () => {
     mount();
     expect(within(project("acme/web")).queryByTestId("cloud-workspace-empty")).toBeNull();
     let menu = await openMenu("Project menu for acme/web");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Open workspace" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Open VM" }));
     expect(sessions.getSessionStore().selectedCloudWorkspace).toBe(`cloud:${ORG}:site`);
     // A stopped workspace of a project with several: from its submenu, and it is not resumed.
     menu = await openMenu("Project menu for acme/api");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "perf-sweep" }));
     const submenu = (await screen.findAllByRole("menu")).at(-1)!;
-    fireEvent.click(within(submenu).getByRole("menuitem", { name: "Open workspace" }));
+    fireEvent.click(within(submenu).getByRole("menuitem", { name: "Open VM" }));
     expect(sessions.getSessionStore().selectedCloudWorkspace).toBe(`cloud:${ORG}:perf-sweep`);
     for (const name of ["acme/boot", "acme/broken"]) {
       menu = await openMenu(`Project menu for ${name}`);
-      expect(within(menu).queryByRole("menuitem", { name: "Open workspace" })).toBeNull();
+      expect(within(menu).queryByRole("menuitem", { name: "Open VM" })).toBeNull();
       fireEvent.keyDown(menu, { key: "Escape" });
     }
     expectNoAttachOrResume();
@@ -514,7 +514,7 @@ describe("workspace lifecycle menus", () => {
     mount();
     const menu = await openMenu("Project menu for acme/api");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "perf-sweep" }));
-    fireEvent.click(within((await screen.findAllByRole("menu")).at(-1)!).getByRole("menuitem", { name: "Open workspace" }));
+    fireEvent.click(within((await screen.findAllByRole("menu")).at(-1)!).getByRole("menuitem", { name: "Open VM" }));
     const key = sessions.getSessionStore().selectedCloudWorkspace!;
     expect(key).toBe(`cloud:${ORG}:perf-sweep`);
     render(<CloudWorkspaceMain workspaceKey={key} sidebarOpen onToggleSidebar={() => undefined} />);
@@ -533,7 +533,7 @@ describe("workspace lifecycle menus", () => {
     mocks.api.cloudWorkspaces.mockResolvedValue({ workspaces: [] });
     mount();
     const archived = screen.getByTestId("cloud-node-archived");
-    fireEvent.click(within(archived).getByRole("button", { name: "Archived workspaces (1)" }));
+    fireEvent.click(within(archived).getByRole("button", { name: "Archived VMs (1)" }));
     expect(within(archived).getByTestId("cloud-archived-note").textContent).toContain("Storage keeps billing");
     expect(within(archived).getByTestId("cloud-archive-deadline").textContent).toMatch(/^Deleted automatically on .* \(in 1[12] days\)\.$/);
     const menu = await openMenu("Actions for old");
@@ -548,11 +548,11 @@ describe("workspace lifecycle menus", () => {
     mocks.api.cloudWorkspaces.mockResolvedValue({ workspaces: [] });
     mount();
     let menu = await openMenu("Menu for Acme");
-    expect(items(menu)).toEqual(["Refresh cloud workspaces", "New section", "New cloud workspace…", "Organization settings…", "Hide organization"]);
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "New cloud workspace…" }));
+    expect(items(menu)).toEqual(["Refresh cloud VMs", "New section", "New cloud VM…", "Organization settings…", "Hide organization"]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "New cloud VM…" }));
     expect(openNewWorkspace).toHaveBeenCalledTimes(1);
     menu = await openMenu("Menu for Acme");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: "Refresh cloud workspaces" }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Refresh cloud VMs" }));
     await waitFor(() => expect(mocks.api.cloudWorkspaces).toHaveBeenCalled());
     menu = await openMenu("Menu for Beta");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Hide organization" }));
@@ -628,7 +628,7 @@ describe("workspace lifecycle menus", () => {
     expect(within(sessionRow(`cloud:${ORG}:site:s2`)).queryByRole("button", { name: /Session menu/ })).toBeNull();
     const menu = await openMenu("Session menu for Fix login redirect");
     // Splitting only divides the window, so an old runtime's session offers it too.
-    expect(items(menu)).toEqual(["Rename", "Pin", "Split Right", "Split Down", "Copy name", "Copy session ID", "Archive", "Delete session…"]);
+    expect(items(menu)).toEqual(["Rename", "Pin", "Open in a split on the right", "Open in a split below", "Copy name", "Copy session ID", "Archive", "Delete session…"]);
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename" }));
     expect(within(sessionRow(`cloud:${ORG}:fix-login:s1`)).getByRole("textbox", { name: "Session name" })).toBeTruthy();
   });

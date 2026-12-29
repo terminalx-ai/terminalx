@@ -17,7 +17,7 @@ export interface SideQuestionSheetProps {
 }
 
 /**
- * Ephemeral non-mutating Side Question bottom drawer (`sideQuestion.ask` / `cancel`)
+ * Ephemeral non-mutating Side question bottom drawer (`sideQuestion.ask` / `cancel`)
  * (PRO-631 `31.02`). Never mutates or interrupts the main conversation thread.
  */
 export function SideQuestionSheet({ visible, controller, onClose }: SideQuestionSheetProps) {
@@ -58,10 +58,10 @@ export function SideQuestionSheet({ visible, controller, onClose }: SideQuestion
           <View style={styles.headerRow}>
             <View style={styles.titleRow}>
               <MessageCircleQuestion size={17} color={palette.accent} />
-              <Text style={[styles.title, { color: palette.ink }]}>Side Question</Text>
+              <Text style={[styles.title, { color: palette.ink }]}>Side question</Text>
             </View>
             {controller.messages.length > 0 ? (
-              <Pressable
+              <Pressable hitSlop={7}
                 accessibilityRole="button"
                 accessibilityLabel="Clear side questions"
                 onPress={controller.clear}
@@ -124,11 +124,11 @@ export function SideQuestionSheet({ visible, controller, onClose }: SideQuestion
             {asking ? (
               <View style={[styles.askingRow, { backgroundColor: palette.raised, borderColor: palette.border }]}>
                 <Text style={[styles.askingText, { color: palette.muted }]}>Thinking with read-only context…</Text>
-                <Pressable
+                <Pressable hitSlop={8}
                   accessibilityRole="button"
                   accessibilityLabel="Stop side question"
                   onPress={() => void controller.cancel()}
-                  style={[styles.stopBtn, { backgroundColor: `${palette.danger}22`, borderColor: `${palette.danger}44` }]}
+                  style={[styles.stopBtn, { borderColor: `${palette.danger}44` }]}
                 >
                   <Square size={11} color={palette.danger} fill={palette.danger} />
                   <Text style={[styles.stopText, { color: palette.danger }]}>Stop</Text>
@@ -155,7 +155,7 @@ export function SideQuestionSheet({ visible, controller, onClose }: SideQuestion
                 placeholderTextColor={palette.faint}
                 style={[styles.input, { color: palette.ink }]}
               />
-              <Pressable
+              <Pressable hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel="Send side question"
                 disabled={!canSend}
@@ -174,12 +174,12 @@ export function SideQuestionSheet({ visible, controller, onClose }: SideQuestion
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.48)" },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 10, gap: 10, maxHeight: "84%" },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, paddingHorizontal: 20, paddingTop: 10, gap: 10, maxHeight: "84%" },
   grabber: { alignSelf: "center", width: 36, height: 5, borderRadius: 3 },
   headerRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   title: { fontSize: 17, fontWeight: "600" },
-  clearBtn: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 10, borderRadius: 9, borderWidth: StyleSheet.hairlineWidth },
+  clearBtn: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 10, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth },
   clearText: { fontSize: 12, fontWeight: "600" },
   ephemeralBanner: { borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 6 },
   ephemeralText: { fontSize: 12 },
@@ -189,18 +189,18 @@ const styles = StyleSheet.create({
   bubble: { borderRadius: 14, paddingHorizontal: 12, paddingVertical: 9, gap: 6 },
   userBubble: { alignSelf: "flex-end", maxWidth: "85%" },
   assistantBubble: { alignSelf: "stretch", borderWidth: StyleSheet.hairlineWidth },
-  bubbleText: { fontSize: 14, lineHeight: 20 },
+  bubbleText: { fontSize: 15, lineHeight: 20 },
   answerFoot: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  answerMeta: { fontSize: 11 },
+  answerMeta: { fontSize: 12 },
   copyBtn: { flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 2 },
-  copyText: { fontSize: 11, fontWeight: "600" },
+  copyText: { fontSize: 12, fontWeight: "600" },
   askingRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 9 },
   askingText: { fontSize: 13 },
   stopBtn: { flexDirection: "row", alignItems: "center", gap: 5, minHeight: 28, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 9 },
   stopText: { fontSize: 12, fontWeight: "600" },
   error: { fontSize: 12, lineHeight: 17 },
   readOnlyNote: { fontSize: 12, lineHeight: 17, paddingVertical: 6 },
-  composerRow: { flexDirection: "row", alignItems: "flex-end", gap: 8, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, paddingLeft: 12, paddingRight: 8, paddingVertical: 6 },
+  composerRow: { flexDirection: "row", alignItems: "flex-end", gap: 8, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, paddingLeft: 12, paddingRight: 8, paddingVertical: 6 },
   input: { flex: 1, minHeight: 34, maxHeight: 100, fontSize: 15, paddingVertical: 6 },
   sendBtn: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
 });

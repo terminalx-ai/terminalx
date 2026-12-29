@@ -61,14 +61,14 @@ const prior = { id: "p", projectPath: "/repo", author: { sessionId: "author", ta
 
 async function startWithEverySwitchOff(launchSession: SessionEntry) {
   render(<ContinuationDialog session={launchSession} source={source} onClose={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(false));
   for (const name of ["Merge when green", "Resolve conflicts automatically"]) {
     const toggle = inMore().getByRole("switch", { name });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-checked")).toBe("false");
   }
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
 }
 
 // A pipeline the runtime still binds to this session is handed on in place, so it
@@ -149,8 +149,8 @@ it("starts nothing for the new session before the reader writes there, with ever
     return null;
   });
   render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(pendingHandoff("next")).toBeTruthy());
   releaseHandoff("next");
   expect(mocks.send).not.toHaveBeenCalled();
@@ -165,9 +165,9 @@ it("takes what a person had chosen for the chat along to the session that contin
     return null;
   });
   render(<ContinuationDialog session={{ ...session, autoPr: { autoMerge: false } }} source={source} onClose={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(false));
   // Shown off, and left alone.
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(pendingHandoff("next")).toBeTruthy());
   releaseHandoff("next");
   expect(mocks.invoke).toHaveBeenCalledWith("set_session_auto_pr", { sessionId: "fresh", choice: { autoMerge: false } });
@@ -180,8 +180,8 @@ it("does not take a run that only stands by for one that is bound here", async (
     return null;
   });
   render(<ContinuationDialog session={session} source={source} onClose={vi.fn()} />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(pendingHandoff("next")).toBeTruthy());
   releaseHandoff("next");
   expect(mocks.add).not.toHaveBeenCalled();
@@ -208,12 +208,12 @@ it("defaults same-project handoff to a new worktree when the checkout is reserve
 
   // Turning off the new worktree toggle blocks starting in the reserved checkout instead of opening a broken tab.
   fireEvent.click(toggle);
-  expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(true);
 
   // Turning it back on creates a fresh worktree session instead of reusing the reserved checkout.
   fireEvent.click(toggle);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Start New Session" }).hasAttribute("disabled")).toBe(false));
-  fireEvent.click(screen.getByRole("button", { name: "Start New Session" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Start session" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(pendingHandoff("next-wt")).toBeTruthy());
   releaseHandoff("next-wt");
   expect(mocks.add).not.toHaveBeenCalled();

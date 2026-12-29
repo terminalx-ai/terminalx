@@ -4685,6 +4685,7 @@ impl SessionManager {
         )
     }
 
+    #[cfg(unix)]
     pub(crate) fn take_structured_accumulated_text(
         &self,
         session_id: &str,
@@ -4695,6 +4696,7 @@ impl SessionManager {
         guard.clone()
     }
 
+    #[cfg(unix)]
     pub(crate) fn restore_structured_accumulated_text(
         &self,
         session_id: &str,
@@ -4719,6 +4721,7 @@ impl SessionManager {
     }
 
     /// Build the event callback and [`StructuredSessionConfig`] for a
+    #[cfg(unix)]
     pub(crate) fn structured_event_callback(
         &self,
         rt_arc: &Arc<Mutex<TabRuntime>>,

@@ -118,7 +118,7 @@ const AUTOMATION_CREATE_ARGS: &[&str] = &[
 ];
 
 /// Tools that start, prompt, rename, organize or archive sessions. They are offered only
-/// while Settings › Experimental › "Let agents start and prompt sessions" is
+/// while Settings → Experimental → "Let agents start and prompt sessions" is
 /// on (`agent_session_tools_mcp`). Like the listing tools, each is one control
 /// command sent under its own name with only the arguments named here, so the
 /// app holds it to the rules it holds `terminalx sessions create` and the rest
@@ -1789,7 +1789,7 @@ pub fn handle_json_value_with_mode(
                         return Some(jsonrpc_error(
                             id,
                             -32602,
-                            format!("Tool {name} is not enabled in this tab: turn on Settings › Experimental › Portfolio & workstreams first."),
+                            format!("Tool {name} is not enabled in this tab: turn on Settings → Experimental → Portfolio & workstreams first."),
                         ));
                     }
                     let effective_session_tools = session_tools || executor.bot_session_tools_authorized();
@@ -1797,7 +1797,7 @@ pub fn handle_json_value_with_mode(
                         return Some(jsonrpc_error(
                             id,
                             -32602,
-                            format!("Tool {name} is not enabled in this tab: it needs Settings › Experimental › Let agents start and prompt sessions on, in an agent tab TerminalX started after it was turned on."),
+                            format!("Tool {name} is not enabled in this tab: it needs Settings → Experimental → Let agents start and prompt sessions on, in an agent tab TerminalX started after it was turned on."),
                         ));
                     }
                     if !TOOL_NAMES.contains(&name) && !is_session_tool(name) {

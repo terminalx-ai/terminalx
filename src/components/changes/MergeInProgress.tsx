@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { primeSharedPrompts, withActionPrompt } from "@/lib/sharedSetups";
-import { GitMerge, Info, Sparkles, X } from "@/icons";
+import { GitMerge, Info } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -46,7 +46,7 @@ function some(paths: string[]): string {
 }
 
 function Heading({ children }: { children: React.ReactNode }) {
-  return <h3 className="px-3 pb-1 pt-3 text-2xs font-medium uppercase tracking-[.08em] text-faint">{children}</h3>;
+  return <h3 className="px-3 pb-1 pt-3 text-xs font-medium text-faint">{children}</h3>;
 }
 
 /** A row of the merge's lists: badge, name, directory, and what is on the right. Clickable when it opens something. */
@@ -70,7 +70,7 @@ function FileRows({ files, onOpenFile }: { files: ChangedFile[]; onOpenFile?: (f
   return <div className="flex flex-col">{files.map((file) => {
     const status = LETTER[file.status];
     return <Row key={file.path} path={file.path} title={`${status.word} · ${file.path}`} onOpen={onOpenFile && (() => onOpenFile(file))}
-      badge={<span className={cn("w-3 shrink-0 font-mono text-2xs", status.tone)} aria-label={status.word}>{status.letter}</span>}
+      badge={<span className={cn("w-3 shrink-0 font-mono text-xs", status.tone)} aria-label={status.word}>{status.letter}</span>}
       trailing={<span className="font-mono text-xs tabular-nums">
         {file.additions > 0 && <span className="text-add">+{file.additions}</span>}{" "}
         {file.deletions > 0 && <span className="text-destructive">−{file.deletions}</span>}
@@ -143,7 +143,7 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
   const base = groups.find((group) => group.key === "base")?.files ?? [];
 
   return <div className="text-xs">
-    <section aria-label="Merge in progress" className="mx-3 mt-2 grid gap-1.5 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2.5">
+    <section aria-label="Merge in progress" className="mx-3 mt-2 tx-notice grid gap-1.5 rounded-xl px-4 py-3" data-tone="attention">
       <div className="flex items-center gap-2">
         <GitMerge className="size-3.5 shrink-0 text-warning" aria-hidden />
         <span className="text-xs font-medium text-foreground">Merge in progress</span>
@@ -153,15 +153,15 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
         ? resolvesHere ? "Resolve the conflicts and stage them to commit the merge, or ask the agent to do it." : "Resolve the conflicts and stage them to commit the merge."
         : "Every conflict is resolved. Commit the merge to finish it."}</p>
       {error && <div role="alert" className="rounded bg-destructive/10 px-2 py-1 text-destructive">{error}</div>}
-      {sent && <div role="status" className="rounded bg-well px-2 py-1 text-muted-foreground">{sent}</div>}
+      {sent && <div role="status" className="text-muted-foreground">{sent}</div>}
       {(canAct || (resolvesHere && conflicts > 0)) && <div className="mt-1 flex flex-wrap gap-2">
         {conflicts > 0 && resolvesHere && <Button size="sm" disabled={!!busy || !!ask.unavailable} title={ask.unavailable ?? undefined} onClick={() => void askToResolve()}>
-          {busy === "agent" ? <ProcessingMark size="icon" tone="current" decorative /> : <Sparkles />} Ask the agent to resolve
+          {busy === "agent" ? <ProcessingMark size="icon" tone="current" decorative /> : null}Ask the agent to resolve
         </Button>}
         {canAct && (conflicts === 0 || !resolvesHere) && <Button size="sm" variant={conflicts === 0 ? "default" : "outline"} className="border" disabled={conflicts > 0 || !!busy} onClick={() => void act("commit", () => source.commitMerge!(merge))}>
           {busy === "commit" ? <ProcessingMark size="icon" tone="current" decorative /> : <GitMerge />} Commit merge
         </Button>}
-        {canAct && <Button size="sm" variant="outline" className="border" disabled={!!busy} onClick={() => setConfirming(true)}><X /> Abort merge…</Button>}
+        {canAct && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setConfirming(true)}>Abort merge…</Button>}
       </div>}
       {conflicts > 0 && resolvesHere && ask.unavailable && <p className="text-xs text-faint">{ask.unavailable}</p>}
     </section>
@@ -171,7 +171,7 @@ export function MergeInProgress({ source, merge, files, sessionId, onChanged, on
       <div className="flex flex-col">{merge.conflicted.map((path) => {
         const n = merge.conflictCounts[path] ?? 0;
         return <Row key={path} path={path} title={`Unresolved · ${path}`} onOpen={onOpenConflict && (() => onOpenConflict(path))} current={!!onOpenConflict && openPath === path}
-          badge={<span className="w-3 shrink-0 font-mono text-2xs text-destructive" aria-label="Unresolved">U</span>}
+          badge={<span className="w-3 shrink-0 font-mono text-xs text-destructive" aria-label="Unresolved">U</span>}
           trailing={<span className="text-xs text-warning">{n > 0 ? count(n, "conflict", "conflicts") : "Whole file"}</span>} />;
       })}</div>
     </section>}

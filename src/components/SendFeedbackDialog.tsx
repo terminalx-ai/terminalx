@@ -3,7 +3,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Paperclip, Send, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/controls";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
 import { showError } from "@/lib/errorToasts";
 import { openExternalWebUrl } from "@/lib/externalUrl";
@@ -13,7 +14,7 @@ import {
   sendLocalFeedback,
   type FeedbackAttachment,
 } from "@/lib/localDiagnostics";
-import { profile } from "@/lib/platform";
+import { profile, thisComputer } from "@/lib/platform";
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -30,7 +31,7 @@ function readFileAsBase64(file: File): Promise<string> {
 
 /**
  * In-app Send feedback dialog (PRO-142, `⌘⌥F`), reachable from
- * Settings › About › Help and the Help menu.
+ * Settings → About → Help and the Help menu.
  */
 export function SendFeedbackDialog() {
   const [open, setOpen] = useState(false);
@@ -122,41 +123,26 @@ export function SendFeedbackDialog() {
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!busy) { if (!next) resetAndClose(); else setOpen(true); } }}>
-      <DialogContent className="max-w-lg" data-testid="send-feedback-dialog">
+      <DialogContent data-testid="send-feedback-dialog">
         <DialogHeader>
           <DialogTitle>Send feedback</DialogTitle>
-          <DialogDescription>
-            Share a bug report or suggestion for TerminalX {version ? `v${version}` : ""} on {profile.osName}.
-          </DialogDescription>
+          <DialogDescription>A bug, or something that would make TerminalX better. Goes with your version: <span data-testid="feedback-version">TerminalX {version || "…"} on {profile.osName}</span>.</DialogDescription>
         </DialogHeader>
-
-        <div className="flex flex-col gap-3 text-xs">
-          <div className="flex items-center justify-between rounded-md bg-well px-2.5 py-1.5 text-2xs text-muted-foreground">
-            <span>Version</span>
-            <span className="font-mono text-foreground" data-testid="feedback-version">
-              TerminalX {version || "…"} · {profile.osName}
-            </span>
-          </div>
-
-          <label className="flex flex-col gap-1">
-            <span className="font-medium text-foreground">Message</span>
+        <div className="flex flex-col gap-4 text-xs">
+          <div className="tx-field rounded-[12px]">
             <textarea
+              autoFocus
               aria-label="Message"
               value={message}
               onChange={(event) => setMessage(event.target.value)}
-              rows={5}
+              onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && message.trim() && !busy) { event.preventDefault(); void handleSubmit(); } }}
+              rows={6}
               maxLength={8000}
               disabled={busy}
-              placeholder="What happened, what did you expect, or what would make TerminalX better?"
-              className="w-full resize-y rounded-md border border-border bg-well px-2.5 py-2 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring"
+              placeholder="What happened, and what did you expect?"
+              className="block w-full resize-y bg-transparent px-3 py-2.5 text-sm text-foreground outline-none placeholder:text-faint"
             />
-          </label>
-
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-foreground">
-                Attach images · up to {MAX_FEEDBACK_ATTACHMENTS} ({attachments.length}/{MAX_FEEDBACK_ATTACHMENTS})
-              </span>
+            <div className="flex flex-wrap items-center gap-1.5 px-2 pb-2">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -166,71 +152,38 @@ export function SendFeedbackDialog() {
                 className="hidden"
                 onChange={(event) => void handleFilesSelected(event)}
               />
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={busy || attachments.length >= MAX_FEEDBACK_ATTACHMENTS}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Paperclip className="size-3" /> Attach images
+              <Button type="button" size="xs" variant="ghost" title={`Attach images · up to ${MAX_FEEDBACK_ATTACHMENTS}`} disabled={busy || attachments.length >= MAX_FEEDBACK_ATTACHMENTS} onClick={() => fileInputRef.current?.click()}>
+                <Paperclip /> Attach images
               </Button>
+              {attachments.length > 0 && (
+                <ul className="contents" aria-label="Attached images">
+                  {attachments.map((item, index) => (
+                    <li key={`${item.name}:${index}`}>
+                      <button type="button" aria-label={`Remove ${item.name}`} title={`Remove ${item.name}`} disabled={busy} onClick={() => removeAttachment(index)} className="tx-control tx-pressable inline-flex h-6.5 max-w-44 items-center gap-1 rounded-[8px] ps-2.5 pe-1.5 text-xs text-foreground">
+                        <span className="truncate">{item.name}</span><X aria-hidden className="size-3 shrink-0 text-faint" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {attachments.length > 0 && <span className="ms-auto pe-1 tabular-nums text-faint">{attachments.length} of {MAX_FEEDBACK_ATTACHMENTS}</span>}
             </div>
-            {attachments.length > 0 && (
-              <ul className="flex flex-wrap gap-1.5" aria-label="Attached images">
-                {attachments.map((item, index) => (
-                  <li
-                    key={`${item.name}:${index}`}
-                    className="inline-flex max-w-full items-center gap-1 rounded-md border border-hairline bg-well px-2 py-1 text-2xs"
-                  >
-                    <span className="max-w-44 truncate">{item.name}</span>
-                    <button
-                      type="button"
-                      aria-label={`Remove ${item.name}`}
-                      disabled={busy}
-                      onClick={() => removeAttachment(index)}
-                      className="text-faint hover:text-foreground"
-                    >
-                      <X className="size-3" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
           </div>
-
-          <label className="flex items-start gap-2 rounded-md border border-hairline bg-well/50 p-2.5">
-            <input
-              type="checkbox"
-              checked={includeLogs}
-              disabled={busy}
-              onChange={(event) => setIncludeLogs(event.target.checked)}
-              className="mt-0.5"
-            />
-            <span className="min-w-0">
+          <Checkbox checked={includeLogs} disabled={busy} onChange={setIncludeLogs} label="Include recent logs" className="items-start gap-2.5">
+            <span className="-mt-0.5 min-w-0">
               <span className="block font-medium text-foreground">Include recent logs</span>
-              <span className="block text-2xs text-muted-foreground">
-                Adds a redacted summary of recent app log errors and versions. API keys, tokens, and sensitive environment variables are stripped before leaving this computer.
-              </span>
+              A summary of recent errors. Keys, tokens and secret variables are taken out before it leaves {thisComputer}.
             </span>
-          </label>
-
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
-
-          <div className="flex justify-end gap-2 pt-1">
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={resetAndClose}>
-              Cancel
-            </Button>
-            <Button type="button" size="sm" disabled={busy || !message.trim()} onClick={() => void handleSubmit()}>
-              {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Send />}
-              Send feedback
-            </Button>
-          </div>
+          </Checkbox>
+          {error && <p role="alert" className="text-destructive">{error}</p>}
         </div>
+        <DialogFooter>
+          <Button type="button" variant="ghost" disabled={busy} onClick={resetAndClose}>Cancel</Button>
+          <Button type="button" disabled={busy || !message.trim()} onClick={() => void handleSubmit()}>
+            {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Send />}
+            Send feedback
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

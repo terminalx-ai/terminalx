@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { ArchiveFailure, CleanupStep } from "@terminalx/portable/workspace";
 import { ArchiveTerminal } from "@/components/terminal/ArchiveTerminal";
 import { Button } from "@/components/ui/button";
+import { Notice, StateWord } from "@/components/ui/page";
 import { useArchiveTerminal } from "@/lib/archiveScript";
 import { errorMessage } from "@/lib/api";
 import { retryArchiveFailures } from "@/lib/cleanupRun";
@@ -91,9 +92,9 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
             aria-valuemax={sum.total}
             aria-valuenow={sum.done}
             aria-valuetext={`${sum.done} of ${plural(sum.total, "worktree", "worktrees")} done`}
-            className="h-1.5 overflow-hidden rounded-full bg-well"
+            className="h-1 overflow-hidden rounded-full bg-(--hairline-strong)"
           >
-            <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${sum.total ? (sum.done / sum.total) * 100 : 0}%` }} />
+            <div className="h-full rounded-full bg-info transition-[width] duration-300" style={{ width: `${sum.total ? (sum.done / sum.total) * 100 : 0}%` }} />
           </div>
           <div role="status" className="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs">
             <span className="text-foreground">
@@ -104,15 +105,15 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
               {sum.removed} removed · {sum.skipped} skipped · {sum.failed} failed
             </span>
           </div>
-          <div aria-label="Being cleaned up now" className="mt-2 flex min-h-9 items-start gap-2 rounded-lg bg-well px-3 py-2 text-xs">
-            <ProcessingMark decorative className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+          <div aria-label="Being cleaned up now" className="mt-3 flex min-h-9 items-start gap-2.5 text-xs">
+            <ProcessingMark tone="info" decorative className="mt-0.5 size-4 shrink-0" />
             {run.stopping && !current ? (
               <span className="text-muted-foreground">Stopping…</span>
             ) : current ? (
               <>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline gap-2">
-                    <span className="truncate text-foreground">{current.name}</span>
+                    <span className="truncate text-sm text-foreground">{current.name}</span>
                     <span className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
                       {current.hostKind === "cloud" ? <Cloud aria-hidden className="size-3" /> : <Monitor aria-hidden className="size-3" />}
                       on {current.hostName}
@@ -133,16 +134,15 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
           )}
         </div>
       ) : (
-        <p role="status" className="mb-2 shrink-0 text-xs text-foreground">
+        <p role="status" className="mb-3 shrink-0 text-sm text-foreground">
           {resultText(sum)}
         </p>
       )}
       {(running && archivePane || log) && <ArchiveTerminal pane={log?.pane ?? archivePane!} output={log?.log} />}
-      {!running && failures.length > 0 && <div className="mb-2 space-y-2 text-xs">
-        <p>{failures.length} archive script{failures.length === 1 ? "" : "s"} failed. Remove these workspaces anyway?</p>
-        <Button variant="destructive" size="xs" disabled={retrying} onClick={() => void retry()}>{retrying ? "Checking…" : "Remove failed workspaces anyway"}</Button>
-        {error && <p role="alert">{error}</p>}
-      </div>}
+      {!running && failures.length > 0 && <Notice tone="attention" className="mb-3 shrink-0" title={`${failures.length} archive script${failures.length === 1 ? "" : "s"} failed`} action={<Button variant="destructive" size="sm" disabled={retrying} onClick={() => void retry()}>{retrying ? "Checking…" : "Remove failed workspaces anyway"}</Button>}>
+        <p>Those workspaces were kept. Removing them anyway skips the script.</p>
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+      </Notice>}
       <DialogScrollArea
         ref={list}
         aria-label="Results, scrollable"
@@ -151,20 +151,20 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
           follow.current = area.scrollHeight - area.scrollTop - area.clientHeight < 32;
         }}
       >
-        {running && run.outcomes.length === 0 && <p className="rounded-lg bg-well px-3 py-2 text-2xs text-muted-foreground">Each worktree is listed here as soon as it is done.</p>}
-        <ul aria-label="Results" className="flex flex-col divide-y divide-hairline rounded-lg bg-well">
+        {running && run.outcomes.length === 0 && <p className="py-2 text-xs text-muted-foreground">Each worktree is listed here as soon as it is done.</p>}
+        <ul aria-label="Results" className="flex flex-col divide-y divide-hairline">
           {run.outcomes.map((outcome) => {
             const key = candidateKey(outcome.hostId, outcome.path);
             const row = item(key);
             const good = outcome.outcome === "removed" || outcome.outcome === "alreadyRemoved";
             return (
-              <li key={key} className="px-3 py-2">
+              <li key={key} className="py-2">
                 <div className="flex items-baseline gap-2">
-                  <span className={`shrink-0 text-xs ${good ? "text-foreground" : outcome.outcome === "skipped" ? "text-warning" : "text-destructive"}`}>{OUTCOME_LABEL[outcome.outcome]}</span>
-                  <span className="truncate text-xs text-foreground">{row?.name ?? outcome.path}</span>
+                  <span className="truncate text-sm text-foreground">{row?.name ?? outcome.path}</span>
                   {row && <span className="shrink-0 text-2xs text-muted-foreground">on {row.hostName}</span>}
+                  <StateWord tone={good ? "done" : outcome.outcome === "skipped" ? "attention" : "failed"} className="ml-auto shrink-0">{OUTCOME_LABEL[outcome.outcome]}</StateWord>
                   {outcome.freedBytes > 0 && (
-                    <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">
+                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                       {outcome.freedEstimated ? "about " : ""}
                       {formatSize(outcome.freedBytes)}
                     </span>
@@ -172,7 +172,7 @@ export function CleanupRunView({ run }: { run: CleanupRun }) {
                 </div>
                 {outcome.reason && <div className="text-2xs text-muted-foreground">{outcome.reason}</div>}
                 {outcome.archiveFailure?.detail && !outcome.archiveFailure.timedOut && <div className="wrap-anywhere text-2xs text-muted-foreground">It printed “{outcome.archiveFailure.detail}”.</div>}
-                {outcome.hostId === "local" && outcome.archiveFailure && <Button variant="outline" size="xs" onClick={() => setLog(outcome.archiveFailure!)}>Open log</Button>}
+                {outcome.hostId === "local" && outcome.archiveFailure && <Button variant="secondary" size="xs" className="mt-1" onClick={() => setLog(outcome.archiveFailure!)}>Open log</Button>}
                 {good && (
                   <div className="text-2xs text-muted-foreground">
                     {[

@@ -4,15 +4,8 @@
  * Shows `{reviewedCount} / {totalCount} reviewed` progress bar + "Hide reviewed files" toggle.
  */
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { CheckCircle2, Eye, EyeOff } from "lucide-react-native";
 import type { ReviewedProgress } from "../../data/use-diff-review";
 import { useTheme } from "../../ui/theme";
-import { MONO_FONT } from "../CodeView";
-
-function tint(color: string | undefined, alphaHex: string): string | undefined {
-  if (!color) return undefined;
-  return /^#[0-9a-fA-F]{6}$/.test(color) ? `${color}${alphaHex}` : color;
-}
 
 export interface ReviewedFilesHeaderProps {
   progress: ReviewedProgress;
@@ -33,37 +26,25 @@ export function ReviewedFilesHeader({
   return (
     <View
       accessibilityLabel="Reviewed files progress"
-      style={[styles.card, { backgroundColor: palette.card, borderColor: palette.border }]}
+      style={styles.card}
     >
       <View style={styles.topRow}>
         <View style={styles.countGroup}>
-          <CheckCircle2 size={15} color={allDone ? palette.success : palette.accent} />
           <Text style={[styles.countLabel, { color: palette.ink }]}>
-            {progress.reviewedCount} / {progress.totalCount} reviewed
+            {allDone ? "All reviewed" : `${progress.reviewedCount} of ${progress.totalCount} reviewed`}
           </Text>
-          <Text style={[styles.percentText, { color: palette.muted }]}>({progress.percent}%)</Text>
         </View>
 
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Hide reviewed files"
+          accessibilityLabel={hideReviewed ? "Show reviewed files" : "Hide reviewed files"}
           accessibilityState={{ selected: hideReviewed }}
           onPress={onToggleHideReviewed}
-          style={[
-            styles.togglePill,
-            {
-              backgroundColor: hideReviewed ? tint(palette.accent, "22") : palette.raised,
-              borderColor: hideReviewed ? palette.accent : palette.border,
-            },
-          ]}
+          hitSlop={8}
+          style={styles.togglePill}
         >
-          {hideReviewed ? (
-            <EyeOff size={12} color={palette.accent} />
-          ) : (
-            <Eye size={12} color={palette.muted} />
-          )}
-          <Text style={[styles.toggleText, { color: hideReviewed ? palette.accent : palette.ink }]}>
-            Hide reviewed files
+          <Text style={[styles.toggleText, { color: palette.link }]}>
+            {hideReviewed ? "Show reviewed files" : "Hide reviewed files"}
           </Text>
         </Pressable>
       </View>
@@ -84,15 +65,7 @@ export function ReviewedFilesHeader({
 }
 
 const styles = StyleSheet.create({
-  card: {
-    marginHorizontal: 14,
-    marginTop: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: 13,
-    borderWidth: StyleSheet.hairlineWidth,
-    gap: 8,
-  },
+  card: { marginHorizontal: 16, marginTop: 12, gap: 8 },
   topRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -106,26 +79,13 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   countLabel: {
-    fontSize: 12.5,
-    fontWeight: "700",
+    fontSize: 15,
+    fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
-  percentText: {
-    fontSize: 11.5,
-    fontFamily: MONO_FONT,
-    fontVariant: ["tabular-nums"],
-  },
-  togglePill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 8,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+  togglePill: { minHeight: 28, justifyContent: "center" },
   toggleText: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
   },
   track: {

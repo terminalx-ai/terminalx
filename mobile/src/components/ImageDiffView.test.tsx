@@ -113,7 +113,7 @@ describe("ImageDiffView & DiffViewer image diff support (PRO-627)", () => {
     expect(isImagePath("README")).toBe(false);
   });
 
-  it("loads before/after images via git.mediaContent and switches between Side by side, Before / After, and Overlay", async () => {
+  it("loads before/after images via git.mediaContent and switches between Side by side, Before / after, and Overlay", async () => {
     const loadMedia = vi.fn(async (_path: string, tree?: string | null) => {
       if (tree === "HEAD") return { data: "AQIDBA==", mime: "image/png" };
       return { data: "AQIDBAUGBwg=", mime: "image/png" };
@@ -141,12 +141,12 @@ describe("ImageDiffView & DiffViewer image diff support (PRO-627)", () => {
     expect(container.textContent).toContain("Before · HEAD");
     expect(container.textContent).toContain("After · Working");
 
-    // Quick toggle to Before / After
-    await act(async () => button("Show Before")!.click());
+    // Quick toggle to Before / after
+    await act(async () => button("Show before")!.click());
     expect(container.querySelectorAll("img")).toHaveLength(1);
     expect(container.querySelector('img[alt="Before image"]')).not.toBeNull();
 
-    await act(async () => button("Show After")!.click());
+    await act(async () => button("Show after")!.click());
     expect(container.querySelector('img[alt="After image"]')).not.toBeNull();
 
     // Switch to Overlay

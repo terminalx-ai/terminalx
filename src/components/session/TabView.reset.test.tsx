@@ -65,6 +65,23 @@ it("shows the transcript notice for a tab forked from an earlier turn (PRO-236)"
   expect(within(notice).getByTestId("forked-from").textContent).toBe("Forked from Fix duplicate permission cards · turn 2");
 });
 
+it.each([undefined, "structuredStdio", "experimentalCodexStdio"])("forks from a turn whatever the chat runs over (%s)", async (transport) => {
+  mocks.invoke.mockImplementation((command: string, args?: { sessionId: string; tabId: string }) => {
+    const event = (seq: number, payload: object) => ({ id: `e${seq}`, sessionId: args?.sessionId, tabId: args?.tabId, harness: "claude", seq, ts: "2026-12-28T10:00:00Z", payload });
+    if (command === "load_tab_events") return Promise.resolve([
+      event(1, { type: "user_message", text: "List the files", images: [], queued: false }),
+      event(2, { type: "assistant_text", text: "Two files." }),
+      event(3, { type: "turn_completed", status: "ok" }),
+    ]);
+    return Promise.resolve(command.startsWith("list_") ? [] : null);
+  });
+  open({ transport, resetBackupId: undefined });
+  const trigger = await screen.findByRole("button", { name: "Turn actions" });
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: /^Fork to new tab/ }));
+  await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("fork_turn", { sessionId: session.id, tabId: session.tabs[0].id, endSeq: 3, into: "tab" }));
+});
+
 it("words the notice for one file and for a reset saved by an older version", () => {
   const tab = { id: "t", harness: "claude", status: "idle", created: "", modified: "" } as TabEntry;
   expect(resetNotice({ ...tab, resetTurn: 4, resetFilesRestored: 1 } as TabEntry)).toBe("Reset to turn 4 · 1 file restored");
@@ -218,7 +235,7 @@ it("inline edit with file changes opens Confirm Edit & Rewind modal, then rewind
   fireEvent.click(screen.getByTestId("inline-edit-save"));
 
   const dialog = await screen.findByRole("dialog");
-  expect(dialog.textContent).toContain("Confirm Edit & Rewind");
+  expect(dialog.textContent).toContain("Rewind to edit?");
   expect(dialog.textContent).toContain("plan.json");
   fireEvent.click(within(dialog).getByTestId("reset-confirm-button"));
 
@@ -274,7 +291,7 @@ it("Confirm Undo (beforeTurn) restores Turn N's prompt text into an empty compos
   render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>);
   fireEvent.click(await screen.findByTestId("prompt-undo"));
   const dialog = await screen.findByRole("dialog");
-  await waitFor(() => expect(dialog.textContent).toContain("This undo action will not make any code changes."));
+  await waitFor(() => expect(dialog.textContent).toContain("The chat goes back to this message. No file changes."));
   fireEvent.click(within(dialog).getByTestId("reset-confirm-button"));
 
   await waitFor(() =>
@@ -340,7 +357,7 @@ it("never rewinds silently when the file preview fails or files can't be reverte
     fireEvent.click(screen.getByTestId("inline-edit-save"));
 
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toContain("Confirm Edit & Rewind");
+    expect(dialog.textContent).toContain("Rewind to edit?");
     if (failure === "preview") {
       await waitFor(() => expect(within(dialog).getByTestId("reset-preview-failed").textContent).toMatch(/couldn.t check/i));
     } else {

@@ -113,7 +113,7 @@ describe("a bot's Home tab, beside its work (PRO-477, 23.01)", () => {
     fireEvent.click(within(screen.getByTestId("bot-suggestion")).getByTestId("bot-suggestion-dismiss"));
     await waitFor(() => expect(screen.queryAllByTestId("bot-suggestion")).toHaveLength(0));
     expect(mocks.invoke).toHaveBeenCalledWith("bot_suggestion_dismiss", { id: "b1", number: 1 });
-    expect(screen.getByText("No suggestions waiting.")).toBeTruthy();
+    expect(screen.getByText("None waiting.")).toBeTruthy();
   });
 
   it("says a Start the bot was not told of, and a Start that failed", async () => {
@@ -156,7 +156,7 @@ describe("a bot's Home tab, beside its work (PRO-477, 23.01)", () => {
     mocks.invoke.mockImplementation(() => Promise.reject(new Error("the runtime is busy")));
     render(<BotHomeAside bot={atlas} />);
     expect((await screen.findByRole("alert")).textContent).toContain("Couldn't read Atlas's suggestions: the runtime is busy");
-    expect(screen.queryByText("No suggestions waiting.")).toBeNull();
+    expect(screen.queryByText("None waiting.")).toBeNull();
   });
 });
 

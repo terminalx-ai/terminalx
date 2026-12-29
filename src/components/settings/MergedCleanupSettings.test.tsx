@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { openFolds } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MergedRemovalView, MergedStatus } from "@terminalx/portable/workspace";
 import type { HeadBranchSetting, MergedCleanupSettings as Settings } from "@/lib/api";
@@ -53,11 +54,11 @@ let statuses: MergedStatus[];
 
 const calls = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
 const toggle = (name: string) => screen.getByRole("switch", { name });
-const projectRow = (name: string) => within(screen.getByRole("list", { name: "Projects" })).getByText(name).closest("li") as HTMLElement;
+const projectRow = (name: string) => (openFolds(), within(screen.getByRole("list", { name: "Projects" })).getByText(name).closest("li") as HTMLElement);
 
 async function show() {
   render(<MergedCleanupSettings />);
-  await waitFor(() => expect(toggle("Delete the workspace when its pull request is merged").hasAttribute("disabled")).toBe(false));
+  await waitFor(() => expect(toggle("Delete a workspace once its pull request is merged").hasAttribute("disabled")).toBe(false));
 }
 
 beforeEach(() => {
@@ -123,9 +124,9 @@ describe("the setting", () => {
 
   it("is off until it is turned on, and what depends on it waits for that", async () => {
     await show();
-    const main = toggle("Delete the workspace when its pull request is merged");
+    const main = toggle("Delete a workspace once its pull request is merged");
     expect(main.getAttribute("aria-checked")).toBe("false");
-    expect(toggle("Also delete its conversations").hasAttribute("disabled")).toBe(true);
+    expect(toggle("Also delete its chats").hasAttribute("disabled")).toBe(true);
     expect(within(screen.getByRole("radiogroup", { name: "Wait before deleting" })).getAllByRole("radio").every((radio) => radio.hasAttribute("disabled"))).toBe(true);
     // Nothing was run to show the page, and nothing is asked of GitHub for a project it is off for.
     expect(calls("merged_cleanup_sweep")).toEqual([]);
@@ -135,7 +136,7 @@ describe("the setting", () => {
     await waitFor(() => expect(main.getAttribute("aria-checked")).toBe("true"));
     expect(calls("set_merged_cleanup_settings")).toEqual([{ patch: { enabled: true } }]);
 
-    const conversations = toggle("Also delete its conversations");
+    const conversations = toggle("Also delete its chats");
     expect(conversations.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(conversations);
     await waitFor(() => expect(conversations.getAttribute("aria-checked")).toBe("true"));
@@ -149,6 +150,7 @@ describe("the setting", () => {
 
   it("lets each Git project and cloud workspace answer for itself, or follow the default", async () => {
     await show();
+    openFolds();
     // Folders have no pull requests, and an archived project is not cleaned.
     expect(within(screen.getByRole("list", { name: "Projects" })).getAllByRole("listitem").map((row) => row.querySelector("div.truncate")?.textContent)).toEqual(["App", "Site", "api"]);
     const choices = (name: string) => within(within(projectRow(name)).getByRole("radiogroup")).getAllByRole("radio");
@@ -161,7 +163,7 @@ describe("the setting", () => {
     fireEvent.click(choices("api")[1]);
     await waitFor(() => expect(choices("api")[1].getAttribute("aria-checked")).toBe("true"));
     // A cloud workspace's passes run only while it is connected, and that is said.
-    expect(projectRow("api").textContent).toContain("Runs while the workspace is connected.");
+    expect(projectRow("api").textContent).toContain("Runs while the VM is connected.");
     fireEvent.click(choices("App")[0]);
     await waitFor(() => expect(choices("App")[0].getAttribute("aria-checked")).toBe("true"));
     expect(calls("set_merged_cleanup_settings")).toEqual([
@@ -183,9 +185,9 @@ describe("the setting", () => {
   it("says why a change was not saved", async () => {
     saveFails = "The settings file could not be written.";
     await show();
-    fireEvent.click(toggle("Delete the workspace when its pull request is merged"));
+    fireEvent.click(toggle("Delete a workspace once its pull request is merged"));
     expect((await screen.findByRole("alert")).textContent).toBe("The settings file could not be written.");
-    expect(toggle("Delete the workspace when its pull request is merged").getAttribute("aria-checked")).toBe("false");
+    expect(toggle("Delete a workspace once its pull request is merged").getAttribute("aria-checked")).toBe("false");
   });
 });
 
@@ -289,7 +291,7 @@ describe("repository settings entry (PRO-123)", () => {
     const group = await screen.findByRole("radiogroup", { name: "Delete merged workspaces of App" });
     await waitFor(() => expect(group.getAttribute("aria-disabled")).toBeNull());
     expect(screen.queryByRole("radiogroup", { name: "Delete merged workspaces of Site" })).toBeNull();
-    expect(screen.queryByRole("switch", { name: "Delete the workspace when its pull request is merged" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Delete a workspace once its pull request is merged" })).toBeNull();
     fireEvent.click(within(group).getByRole("radio", { name: "On" }));
     await waitFor(() => expect(settings.projects).toEqual({ "/repos/app": true }));
     expect(settings.enabled).toBe(false);

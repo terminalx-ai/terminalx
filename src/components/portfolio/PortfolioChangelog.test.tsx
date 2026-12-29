@@ -126,8 +126,15 @@ afterEach(() => {
   cleanup();
 });
 
+/** Opens a menu by the keyboard, presses one of its choices and waits until it has closed. */
+const choose = async (trigger: HTMLElement, option: string) => {
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.click(await screen.findByRole("menuitemradio", { name: option }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+};
+
 describe("PortfolioChangelog", () => {
-  it("renders kind filter chips, workstream filter, actor deep-links, and workstream jump links", () => {
+  it("narrows by what changed and by workstream, and opens the session and the workstream behind a change", async () => {
     const onKindFilterChange = vi.fn();
     const onWorkstreamFilterChange = vi.fn();
     const onSelectWorkstream = vi.fn();
@@ -152,26 +159,27 @@ describe("PortfolioChangelog", () => {
     expect(screen.getByTestId("changelog-entry-e-2")).toBeTruthy();
     expect(screen.getByTestId("changelog-entry-e-3")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Quota rebalances" }));
+    const filter = screen.getByRole("button", { name: "Filter" });
+    await choose(filter, "Limits");
     expect(onKindFilterChange).toHaveBeenCalledWith("quota_rebalance");
-    fireEvent.click(screen.getByRole("button", { name: "Priorities" }));
+    await choose(filter, "Priorities");
     expect(onKindFilterChange).toHaveBeenCalledWith("priority_change");
-    fireEvent.click(screen.getByRole("button", { name: "Milestones" }));
+    await choose(filter, "Milestones");
     expect(onKindFilterChange).toHaveBeenCalledWith("milestone_done");
-    fireEvent.click(screen.getByRole("button", { name: "Sidebar edits" }));
+    await choose(filter, "Sidebar changes");
     expect(onKindFilterChange).toHaveBeenCalledWith("sidebar_edit");
 
-    fireEvent.change(screen.getByTestId("changelog-workstream-filter"), { target: { value: "ws-schema" } });
+    await choose(filter, "Schema v3");
     expect(onWorkstreamFilterChange).toHaveBeenCalledWith("ws-schema");
 
-    fireEvent.click(screen.getByRole("button", { name: "Portfolio Manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Portfolio Manager that did this" }));
     expect(mocks.selectSession).toHaveBeenCalledWith("pm-1");
 
-    fireEvent.click(screen.getAllByRole("button", { name: /View Schema v3/ })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Completed Wave 2 wiring" }));
     expect(onSelectWorkstream).toHaveBeenCalledWith("ws-schema");
   });
 
-  it("reverts sidebar_edit entries with 1-click Revert sidebar edit and handles revert errors", async () => {
+  it("takes a change to the sidebar back where it stands, and offers that for nothing else", async () => {
     const onRefresh = vi.fn();
     render(
       <PortfolioChangelog
@@ -188,7 +196,7 @@ describe("PortfolioChangelog", () => {
       />,
     );
 
-    // Only revertible sidebar_edit entry has the Revert button
+    // Only revertible sidebar_edit entry can be taken back
     expect(screen.queryByTestId("revert-sidebar-edit-e-1")).toBeNull();
     const revertBtn = screen.getByTestId("revert-sidebar-edit-e-2");
     fireEvent.click(revertBtn);
@@ -198,7 +206,7 @@ describe("PortfolioChangelog", () => {
         edit: { kind: "revert", editId: "undo-77" },
       }),
     );
-    expect(revertBtn.textContent).toContain("Reverted");
+    expect(revertBtn.textContent).toBe("Undone");
     expect((revertBtn as HTMLButtonElement).disabled).toBe(true);
     expect(onRefresh).toHaveBeenCalledOnce();
   });
@@ -236,7 +244,7 @@ describe("PortfolioChangelog", () => {
       />,
     );
     expect(screen.getByRole("alert").textContent).toContain("Changelog read failed");
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRefresh).toHaveBeenCalledOnce();
   });
 });

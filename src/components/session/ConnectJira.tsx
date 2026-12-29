@@ -2,6 +2,7 @@ import { useState } from "react";
 import { LogoJira } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { TextField } from "@/components/ui/controls";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { errorMessage, issues as issuesApi, type JiraStatus } from "@/lib/api";
 
@@ -65,7 +66,6 @@ export function JiraConnectForm({ onConnected, autoFocus = false }: { onConnecte
     }
   };
 
-  const field = "h-8 w-full rounded-md bg-well px-2.5 text-xs outline-none ring-1 ring-hairline placeholder:text-faint focus:ring-ring/60";
   const shown = error ?? (tried ? problem : null);
   return (
     <form
@@ -76,11 +76,11 @@ export function JiraConnectForm({ onConnected, autoFocus = false }: { onConnecte
         void connect();
       }}
     >
-      <input autoFocus={autoFocus} aria-label="Jira site" value={site} onChange={(e) => setSite(e.target.value)} placeholder="https://your-domain.atlassian.net" spellCheck={false} className={field} />
-      <input type="email" aria-label="Jira e-mail" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" spellCheck={false} className={field} />
-      <input type="password" aria-label="Jira API token" value={token} onChange={(e) => setToken(e.target.value)} placeholder="API token" spellCheck={false} className={`${field} font-mono`} />
+      <TextField autoFocus={autoFocus} aria-label="Jira site" value={site} onChange={(e) => setSite(e.target.value)} placeholder="https://your-domain.atlassian.net" spellCheck={false} />
+      <TextField type="email" aria-label="Jira e-mail" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" spellCheck={false} />
+      <TextField type="password" aria-label="Jira API token" value={token} onChange={(e) => setToken(e.target.value)} placeholder="API token" spellCheck={false} className="font-mono" />
       <div className="flex items-center justify-between gap-2">
-        <button type="button" className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onClick={() => void openExternalWebUrl(JIRA_TOKENS_URL).catch(() => {})}>
+        <button type="button" className="rounded text-xs text-muted-foreground underline decoration-hairline-strong underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45" onClick={() => void openExternalWebUrl(JIRA_TOKENS_URL).catch(() => {})}>
           Create a token in Atlassian
         </button>
         <Button size="sm" type="submit" disabled={saving || (tried && !!problem)}>
@@ -100,11 +100,11 @@ export function JiraConnectForm({ onConnected, autoFocus = false }: { onConnecte
 /** Jira is on but not connected: the Issues page asks for the site, e-mail and token. */
 export function ConnectJira({ onConnected }: { onConnected: (status: JiraStatus) => void }) {
   return (
-    <div className="flex flex-col items-center gap-2 px-6 pb-5 pt-4 text-center" data-testid="connect-jira">
+    <div className="flex flex-col items-center gap-2 px-6 py-10 text-center" data-testid="connect-jira">
       <LogoJira className="size-7 text-foreground" aria-hidden />
-      <p className="text-sm font-medium text-foreground">Connect Jira</p>
-      <p className="max-w-[40ch] text-xs leading-relaxed text-muted-foreground">View, create, edit, and start sessions from your Jira Cloud issues.</p>
-      <JiraConnectForm onConnected={onConnected} autoFocus />
+      <p className="text-base font-medium text-foreground">Connect Jira</p>
+      <p className="max-w-[40ch] text-sm text-muted-foreground">See, edit and create your Jira Cloud issues, and start sessions from them.</p>
+      <div className="mt-3 flex w-full justify-center"><JiraConnectForm onConnected={onConnected} autoFocus /></div>
     </div>
   );
 }

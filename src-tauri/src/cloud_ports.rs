@@ -186,7 +186,7 @@ pub enum PortStrategy {
     Range,
 }
 
-/// Resolved port-forwarding policy from Settings › Connections › Port forwarding.
+/// Resolved port-forwarding policy from Settings → Connections → Port forwarding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortForwardingPolicy {
     pub strategy: PortStrategy,

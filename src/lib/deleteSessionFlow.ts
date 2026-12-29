@@ -27,7 +27,7 @@ export async function confirmDeleteSession(session: SessionEntry) {
     // the removal does. If it cannot say, the workspace is left alone.
     workspace = await api.soleWorkspaceOf(session.id).catch(() => null);
   }
-  const title = `Delete "${session.title}"?`;
+  const title = `Delete “${session.title}”?`;
   const base = `Its transcript and attachments are removed.\n\n${CONVERSATION_DELETION}`;
   if (isQuickChat(session)) {
     // A quick chat's scratch folder goes with it. Files in it are named
@@ -94,7 +94,7 @@ export async function confirmDeleteSessions(sessions: SessionEntry[], options: {
   const workspaces = sessions.some((session) => session.worktreeName && !session.worktreeRemoved) ? " Their workspaces stay on disk." : "";
   const single = sessions.length === 1;
   const yes = await confirmInApp({
-    title: single ? `Delete "${sessions[0].title}"?` : `Delete ${sessions.length} sessions?`,
+    title: single ? `Delete “${sessions[0].title}”?` : `Delete ${sessions.length} sessions?`,
     body: `${single ? "Its transcript and attachments are removed." : "Their transcripts and attachments are removed."}${workspaces}\n\n${CONVERSATION_DELETION}${scratch.text}`,
     action: scratch.files > 0 ? single ? "Delete chat and files" : `Delete ${sessions.length} and files` : single ? "Delete" : `Delete ${sessions.length}`,
     destructive: true,

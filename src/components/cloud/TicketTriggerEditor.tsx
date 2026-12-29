@@ -33,7 +33,7 @@ export function TicketTriggerEditor({ value, repositories, error, onChange }: {
   const others = value.filters.map((filter, at) => ({ filter, at })).filter(({ at }) => at !== labelAt);
 
   return (
-    <fieldset className="flex min-w-0 flex-col gap-3 rounded-xl border border-hairline bg-well/60 p-3.5 text-xs" aria-label="Ticket trigger">
+    <fieldset className="flex min-w-0 flex-col gap-3 text-xs" aria-label="Ticket trigger">
       <div className="grid grid-cols-1 gap-3 @[420px]:grid-cols-2">
         <div className={AUTOMATION_LABEL}>
           <span>Repository</span>
@@ -53,7 +53,7 @@ export function TicketTriggerEditor({ value, repositories, error, onChange }: {
           />
         </label>
       </div>
-      <p id={`${id}-rule`} className="text-2xs leading-relaxed text-muted-foreground">{TICKET_LABEL_RULE}</p>
+      <p id={`${id}-rule`} className="text-xs leading-relaxed text-muted-foreground">{TICKET_LABEL_RULE}</p>
 
       <div className="flex flex-col gap-2 border-t border-hairline pt-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -63,9 +63,9 @@ export function TicketTriggerEditor({ value, repositories, error, onChange }: {
             <Plus /> Add filter
           </Button>
         </div>
-        {others.length > 0 && <p className="text-2xs leading-relaxed text-muted-foreground">All of them must match as well. Upper and lower case do not matter.</p>}
+        {others.length > 0 && <p className="text-xs leading-relaxed text-muted-foreground">All of them must match as well. Upper and lower case do not matter.</p>}
         {others.map(({ filter, at }, row) => (
-          <div key={at} className="grid grid-cols-1 gap-1.5 rounded-lg border border-hairline bg-card/60 p-2 @[440px]:grid-cols-[minmax(0,7.5rem)_minmax(0,5.5rem)_minmax(0,1fr)_auto] @[440px]:items-center">
+          <div key={at} className="grid grid-cols-1 gap-1.5 @[440px]:grid-cols-[minmax(0,7.5rem)_minmax(0,5.5rem)_minmax(0,1fr)_auto] @[440px]:items-center">
             <OnyxSelect aria-label={`Filter ${row + 1} field`} className="h-8 text-xs" value={filter.field}
               onValueChange={(field) => change(at, { field: field as CloudScheduleGithubFilter["field"] })}
               options={withSaved([{ value: "label", label: "Label" }, { value: "author", label: "Author" }], filter.field)} />
@@ -82,7 +82,7 @@ export function TicketTriggerEditor({ value, repositories, error, onChange }: {
         ))}
       </div>
 
-      {error && <p role="status" className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-2xs text-destructive">{error}</p>}
+      {error && <p role="status" className="text-xs text-destructive">{error}</p>}
     </fieldset>
   );
 }

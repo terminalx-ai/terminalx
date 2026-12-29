@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCloudPaletteProjects,
+  buildMachinePaletteSessions,
+  buildMachinePaletteSessionTabs,
   buildPaletteIndex,
   movePaletteSelection,
   orderPaletteItems,
@@ -13,6 +15,7 @@ import {
   parseSmartInput,
   searchPaletteIndex,
   withCloudProjects,
+  withCloudSessions,
 } from "./commandPalette";
 import type { HarnessInfo, Project, SessionEntry, Workspace } from "@/types/session";
 
@@ -196,6 +199,25 @@ describe("palette keyboard navigation", () => {
     expect(movePaletteSelection(1, 3, "Home")).toBe(0);
     expect(movePaletteSelection(1, 3, "End")).toBe(2);
     expect(movePaletteSelection(0, 0, "ArrowDown")).toBe(-1);
+  });
+});
+
+describe("sessions on paired machines in the palette", () => {
+  const remote = { key: "machine:m1:p1:r1", title: "Tidy the build", projectKey: "machine:m1:p1", projectName: "api", machineName: "Studio", branch: "chore/build", worktreeName: null, modified: "2026-09-04T00:00:00Z", archived: false, tabs: [{ tabId: "rt", title: "Speed it up", harness: "codex", status: "idle" as const }] };
+
+  it("names the machine in the second line, and finds each by title, branch or machine", () => {
+    const rows = buildMachinePaletteSessions([remote], harnesses);
+    expect(rows.map((item) => [item.primary, item.secondary, item.machineKey, item.cloudKey])).toEqual([["Tidy the build", "api · chore/build · Studio · Codex", remote.key, undefined]]);
+    const index = withCloudSessions(buildPaletteIndex(sessions, projects, {}, harnesses), rows, buildMachinePaletteSessionTabs([remote], harnesses));
+    for (const query of ["tidy", "chore/build", "studio"]) expect(searchPaletteIndex(index, query).sessions[0]?.item.machineKey, query).toBe(remote.key);
+    expect(searchPaletteIndex(index, "speed it up").tabs?.[0]?.item).toMatchObject({ machineKey: remote.key, tabId: "rt" });
+  });
+
+  it("leaves archived ones out, and the index as it was with none", () => {
+    expect(buildMachinePaletteSessions([{ ...remote, archived: true }], harnesses)).toEqual([]);
+    expect(buildMachinePaletteSessionTabs([{ ...remote, archived: true }], harnesses)).toEqual([]);
+    const index = buildPaletteIndex(sessions, projects, {}, harnesses);
+    expect(withCloudSessions(index, buildMachinePaletteSessions([], harnesses), [])).toBe(index);
   });
 });
 

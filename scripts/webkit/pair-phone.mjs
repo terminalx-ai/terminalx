@@ -42,6 +42,8 @@ const fixture = `(() => {
       createdAt: "2026-10-01T09:00:00Z", lastSeenAt: "2026-11-03T18:20:00Z", fingerprint: "C04E·5B17·9A2F·13C8", lastSeenTransport: "direct" },
   ];
   let status = {
+    // Without it no code can be made, and the dialog offers the switch instead.
+    remoteControl: true,
     relay: { phase: "connected", message: null, attempt: 0 },
     host: null,
     devices,
@@ -83,10 +85,7 @@ function measure(page) {
     };
     const out = { viewport: { width: innerWidth, height: innerHeight } };
     if (dialog) {
-      const grid = dialog.querySelector(":scope > div.grid");
-      const [left, right] = grid ? [...grid.children] : [];
       out.dialog = { ...box(dialog), scrollWidth: dialog.scrollWidth, clientWidth: dialog.clientWidth };
-      out.columns = left && right ? { left: box(left), right: box(right) } : null;
       // Every element that holds text of its own, with the smallest size used.
       const texts = [...dialog.querySelectorAll("*")].filter((el) => shown(el) && !el.classList.contains("sr-only") && [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
       out.smallText = texts.filter((el) => parseFloat(getComputedStyle(el).fontSize) < 10.5).map((el) => `${el.tagName}:${el.textContent.trim().slice(0, 30)}:${getComputedStyle(el).fontSize}`);
@@ -94,19 +93,18 @@ function measure(page) {
       out.clipped = texts
         .filter((el) => !el.classList.contains("truncate") && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).overflow !== "visible")
         .map((el) => el.textContent.trim().slice(0, 40));
-      // Each column's content stays inside its column.
-      const outside = (column, root) =>
-        root
-          ? [...root.querySelectorAll("button, [role=radio], [role=switch], p, li, img, [data-testid]")]
-              .filter(shown)
-              .filter((el) => {
-                const r = el.getBoundingClientRect();
-                return r.left < column.left - 0.5 || r.right > column.right + 0.5;
-              })
-              .map((el) => `${el.tagName}:${el.textContent.trim().slice(0, 30)}`)
-          : [];
-      out.outside = out.columns ? [...outside(out.columns.left, left), ...outside(out.columns.right, right)] : ["no columns"];
-      const controls = [...dialog.querySelectorAll("button, [role=switch]")].filter(shown);
+      // A folded part keeps its size in the layout; only what is open counts.
+      const open = (el) => shown(el) && !el.closest("[inert]");
+      out.outside = [...dialog.querySelectorAll("button, [role=radio], [role=switch], p, li, img, [data-testid]")]
+        .filter(open)
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.left < out.dialog.left - 0.5 || r.right > out.dialog.right + 0.5;
+        })
+        .map((el) => `${el.tagName}:${el.textContent.trim().slice(0, 30)}`);
+      // One question at a time: how much of the dialog is a solid button.
+      out.solid = [...dialog.querySelectorAll("button.bg-accent, button.bg-primary")].filter(open).map((el) => el.textContent.trim());
+      const controls = [...dialog.querySelectorAll("button, [role=switch]")].filter(open);
       out.overlaps = [];
       for (let a = 0; a < controls.length; a++)
         for (let b = a + 1; b < controls.length; b++) {
@@ -127,15 +125,12 @@ function measure(page) {
         // Every line of it inside its own box: a 64-bit fingerprint must not spill out at the smallest size.
         fits: el.scrollWidth <= el.clientWidth + 1,
       }));
-      out.rows = [...dialog.querySelectorAll('[data-testid="paired-device"]')].map((row) => Math.round(row.getBoundingClientRect().height));
       out.headerTitle = dialog.querySelector("h2")?.textContent ?? null;
       out.qr = !!dialog.querySelector('img[alt="TerminalX phone pairing QR code"]');
       out.text = dialog.textContent;
     }
     const code = document.querySelector('[data-testid="pairing-code"]');
     if (code) out.code = box(code);
-    const path = document.querySelector('[role="radiogroup"][aria-label="How the phone reaches this Mac"]');
-    if (path) out.path = { ...box(path), column: box(path.parentElement) };
     return out;
   });
 }
@@ -143,18 +138,16 @@ function measure(page) {
 function commonChecks(m) {
   const vw = m.viewport.width;
   return {
-    "the dialog is at most 700 px wide and inside the window": !!m.dialog && m.dialog.width <= 700.5 && m.dialog.left >= 0 && m.dialog.right <= vw && m.dialog.top >= 0 && m.dialog.bottom <= m.viewport.height + 0.5,
+    "the dialog is at most 440 px wide and inside the window": !!m.dialog && m.dialog.width <= 440.5 && m.dialog.left >= 0 && m.dialog.right <= vw && m.dialog.top >= 0 && m.dialog.bottom <= m.viewport.height + 0.5,
     "the dialog does not scroll sideways": !!m.dialog && m.dialog.scrollWidth <= m.dialog.clientWidth + 1,
-    "a 250 px left column beside the right one": !!m.columns && Math.abs(m.columns.left.width - 250) < 1 && m.columns.right.left >= m.columns.left.right - 0.5,
-    "everything stays inside its column": m.outside.length === 0,
+    "everything stays inside the dialog": m.outside.length === 0,
+    "at most one solid button": m.solid.length <= 1,
     "no control overlaps another": m.overlaps.length === 0,
     "no text is under 10.5 px": m.smallText.length === 0,
     "no text is cut short": m.clipped.length === 0,
-    "paired device rows are 56 px": m.rows.length === 2 && m.rows.every((h) => h === 56),
-    "fingerprints are mono": m.fingerprints.length >= 2 && m.fingerprints.every((f) => f.mono),
+    "fingerprints are mono": m.fingerprints.every((f) => f.mono),
     "fingerprints fit their boxes": m.fingerprints.every((f) => f.fits),
-    "the code is 228 px square": !m.code || (Math.abs(m.code.width - 228) < 1 && Math.abs(m.code.height - 228) < 1),
-    "the path picker spans its column": !m.path || Math.abs(m.path.width - (m.path.column.width - 40)) < 1.5,
+    "the code is 248 px square": !m.code || (Math.abs(m.code.width - 248) < 1 && Math.abs(m.code.height - 248) < 1),
   };
 }
 
@@ -253,9 +246,13 @@ try {
       await palette.getByRole("option", { name: /^Pair a phone…/ }).click();
       const dialog = page.getByRole("dialog", { name: "Pair a phone" });
       await dialog.getByAltText("TerminalX phone pairing QR code").waitFor();
+      await dialog.getByRole("button", { name: /^Paired phones/ }).click();
       const connectedRow = dialog.getByTestId("paired-device").filter({ hasText: "Paresh’s iPhone" });
       await connectedRow.getByRole("button", { name: "Disconnect Paresh’s iPhone", exact: true }).waitFor();
       await connectedRow.getByRole("button", { name: "Revoke Paresh’s iPhone", exact: true }).waitFor();
+      await settle(page);
+      await snap("paired-phones");
+      await dialog.getByRole("button", { name: /^Paired phones/ }).click();
       await settle(page);
 
       // 1. A live Relay code.
@@ -264,19 +261,21 @@ try {
       failed += report(`${name}, live code`, {
         ...commonChecks(m),
         "opened from the command palette, titled Pair a phone": m.headerTitle === "Pair a phone",
-        "the QR, Expires in m:ss and Generate a new code show": m.qr && /Expires in \d:\d\d/.test(m.text) && m.text.includes("Generate a new code"),
-        "Relay is ready": m.text.includes("Relay is ready"),
+        "the QR, Expires in m:ss and New code show": m.qr && /Expires in \d:\d\d/.test(m.text) && m.text.includes("New code"),
+        "nothing is said about a Relay that works": !/Relay is/.test(m.text),
       }, m);
 
       // 2. A phone scanned it and waits for approval.
       await page.evaluate(() => window.__PAIRING__.set({ pendingApproval: { requestId: "req-1", deviceId: "phone-9", fingerprint: "CEF4·2468·FE26·9E4B", transport: "relay", requestedAt: Date.now(), expiresAt: Date.now() + 118000 } }));
-      await dialog.getByRole("group", { name: "Approve this phone" }).waitFor();
+      // The dialog asks its question in its title now.
+      const asking = page.getByRole("dialog", { name: "Is this your phone?" });
+      await asking.getByRole("group", { name: "Approve this phone" }).waitFor();
       m = await measure(page);
       await snap("approval");
       failed += report(`${name}, approval`, {
         ...commonChecks(m),
         "the waiting phone's fingerprint is shown, mono, with Approve and Decline": m.fingerprints.some((f) => f.text === "CEF4·2468·FE26·9E4B" && f.mono) && m.text.includes("Approve") && m.text.includes("Decline"),
-        "the QR is gone while a phone waits": !m.qr,
+        "the question is all there is": !m.qr && !m.text.includes("Paired phones") && !m.text.includes("Connection"),
       }, m);
 
       // 3. Declined, then the code ran out: it cannot be scanned.
@@ -294,8 +293,8 @@ try {
       await dialog.getByText(RELAY_DOWN).waitFor();
       m = await measure(page);
       await snap("relay-down");
-      const relayDown = { ...commonChecks(m), "the Relay problem shows instead of Relay is ready": !m.text.includes("Relay is ready") };
-      await dialog.getByRole("radio", { name: "Only this network" }).click();
+      const relayDown = { ...commonChecks(m), "the way on is offered beside the problem": m.text.includes("Use this network") };
+      await dialog.getByRole("button", { name: "Use this network" }).click();
       await dialog.getByAltText("TerminalX phone pairing QR code").waitFor();
       await settle(page);
       m = await measure(page);

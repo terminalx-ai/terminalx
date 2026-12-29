@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { thisComputer } from "@/lib/platform";
 import { ChevronDown, ChevronUp } from "@/icons";
 import { Button } from "@/components/ui/button";
-import { Segmented, SettingRow, Switch } from "@/components/ui/controls";
+import { Checkbox, Segmented, SettingRow, Switch } from "@/components/ui/controls";
+import { StateWord } from "@/components/ui/page";
 import {
   agentAccounts,
   AUTO_SWITCH_MAX_THRESHOLD,
@@ -98,7 +99,7 @@ export function AgentAutoSwitch({ harness, agentName, view, onView }: {
     if (value !== setting.threshold) void save({ threshold: value });
   };
 
-  return <section aria-labelledby={`${harness}-auto-switch`} className="mt-4 rounded-lg border border-hairline px-3 py-1">
+  return <section aria-labelledby={`${harness}-auto-switch`} className="mt-4">
     <SettingRow id={`${harness}-auto-switch`} label="Switch accounts automatically"
       description={`When the account a ${agentName} tab runs on reaches the threshold, continue on another account that has room. Tabs switch between turns; a tab that hits its limit mid-turn continues on its own.`}
       control={<Switch aria-label="Switch accounts automatically" checked={setting.enabled} disabled={busy} onCheckedChange={(enabled) => void save({ enabled })} />} />
@@ -111,17 +112,18 @@ export function AgentAutoSwitch({ harness, agentName, view, onView }: {
             className="w-28 accent-(--color-accent)" />
           <span className="w-10 text-right text-xs tabular-nums">{threshold}%</span>
         </div>} />
-      <div className="py-2">
-        <div className="text-xs font-medium" id={`${harness}-auto-switch-accounts`}>Accounts to use</div>
+      <div className="border-b border-hairline-strong py-3.5">
+        <div className="text-sm font-medium" id={`${harness}-auto-switch-accounts`}>Accounts to use</div>
         <p className="text-xs text-muted-foreground">Checked accounts may be switched onto, first to last in this order. Others never are.</p>
-        <ul aria-labelledby={`${harness}-auto-switch-accounts`} className="mt-2 rounded-md border border-hairline">
+        <ul aria-labelledby={`${harness}-auto-switch-accounts`} className="mt-1.5">
           {auto.accounts.map((account, index) => (
-            <li key={account.id} className="flex items-center gap-2 border-b border-hairline px-2 py-1.5 text-xs last:border-b-0">
-              <input type="checkbox" aria-label={`Use ${account.label}`} checked={account.use} disabled={busy}
-                onChange={(e) => void save({}, auto.accounts.map((other) => other.id === account.id ? { ...other, use: e.target.checked } : other))} />
-              <span className="min-w-0 flex-1 truncate" title={account.label}>{account.label}</span>
+            <li key={account.id} className="flex min-h-9 items-center gap-2.5 text-sm">
+              <Checkbox label={`Use ${account.label}`} checked={account.use} disabled={busy} className="min-w-0 flex-1 gap-2.5 text-sm text-foreground"
+                onChange={(use) => void save({}, auto.accounts.map((other) => other.id === account.id ? { ...other, use } : other))}>
+                <span className="min-w-0 truncate" title={account.label}>{account.label}</span>
+              </Checkbox>
               {account.kind === "apiKey" && <span className="shrink-0 text-xs text-faint">{API_KEY_NOTE}</span>}
-              {!account.signedIn && <span className="shrink-0 text-xs text-faint">sign in again</span>}
+              {!account.signedIn && <StateWord tone="attention" className="shrink-0">Sign in again</StateWord>}
               <Button size="icon-xs" variant="ghost" aria-label={`Move ${account.label} up`} disabled={busy || index === 0}
                 onClick={() => void save({}, moved(auto.accounts, index, -1))}><ChevronUp /></Button>
               <Button size="icon-xs" variant="ghost" aria-label={`Move ${account.label} down`} disabled={busy || index === auto.accounts.length - 1}
@@ -158,8 +160,8 @@ export function SwitchLog({ harness }: { harness: AgentAccountAgent }) {
     return () => { live = false; };
   }, [harness]);
   const shown = entries ? (all ? entries : entries.slice(0, SHOWN)) : [];
-  return <div className="py-2">
-    <div className="text-xs font-medium" id={`${harness}-switch-log`}>Switch log</div>
+  return <div className="py-3.5">
+    <div className="text-sm font-medium" id={`${harness}-switch-log`}>Switch log</div>
     <p className="text-xs text-muted-foreground">The last 30 days, on {thisComputer}.</p>
     {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
     {entries && !entries.length && <p className="mt-1 text-xs text-faint">No switches yet.</p>}

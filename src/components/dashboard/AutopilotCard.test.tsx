@@ -89,11 +89,10 @@ it("asks in the status's words only while a tab waits", () => {
   expect(askingFor({ tabs: [{ status: "waiting" }], rowStatus: { tabs: [{ status: "waiting", activity: "review_plan" }] } })).toBe("Review plan");
 });
 
-it("leaves an ordinary chat's card as it was", () => {
-  const { container } = local(null);
-  expect(container.textContent).toContain("YouDo the ticket");
-  expect(container.textContent).toContain("Claude CodeDone, all green");
-  expect(container.querySelector("[data-session-status]")).toBeTruthy();
+it("gives an ordinary chat one line: what it said last, without who said it", () => {
+  const { container } = local(null, { tabs: [{ ...session.tabs[0], status: "in_progress" }] });
+  expect(container.textContent).toContain("Done, all green");
+  expect(container.textContent).not.toContain("Do the ticket");
   expect(screen.queryByTestId("pipeline-chip")).toBeNull();
 });
 
@@ -105,13 +104,13 @@ it("shows a sleeping cloud workspace's run as it was last read, and says when", 
   const place = { orgId: "o", workspaceId: "w", projectKey: "cloud:o:p", repository: "orchard/api", readAt };
   const { container } = render(<CloudAgentCard session={{ ...cloud, pipeline: pipelineSummary(run({ cloud: true, place })) }} column="needs" {...rest} />);
   expect(chip().textContent).toBe("Ready to merge");
-  expect(container.textContent).toContain("orchard-api · Asleep");
+  expect(container.textContent).toContain("Cloud, asleep");
   expect(container.textContent).toContain("#389");
   expect(screen.getByTitle(/roles-vm/).title).toContain(`Last read ${new Date(readAt).toLocaleString()}`);
   cleanup();
   const plain = render(<CloudAgentCard session={cloud} column="done" {...rest} />).container;
-  expect(plain.textContent).toContain("Workspace stopped");
-  expect(plain.textContent).toContain("roles-vm");
+  expect(plain.textContent).toContain("VM stopped");
+  expect(plain.querySelector("[title*=roles-vm]")).toBeTruthy();
 });
 
 it("draws a run on a paired machine's card, and leaves the card without one as it was", () => {

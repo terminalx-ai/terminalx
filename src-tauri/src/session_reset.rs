@@ -447,7 +447,19 @@ pub(crate) fn fork_conversation(entry: &index::SessionEntry, tab: &TabEntry, end
     anyhow::ensure!(!events[..=end].iter().any(|event| future_prompts.contains(&event.seq)),
         "This turn has a prompt queued for a later turn. Choose a turn without queued follow-ups.");
     let source = read(&native_path(entry, tab)?)?;
-    let native = duplicate(&tab.harness, &source, tab.provider_session_id.as_deref().context("This tab has no saved agent conversation yet.")?, provider, Some(&answer))?;
+    let parent = tab.provider_session_id.as_deref().context("This tab has no saved agent conversation yet.")?;
+    let native = if tab.transport == index::AgentTransport::Pty {
+        duplicate(&tab.harness, &source, parent, provider, Some(&answer))?
+    } else {
+        // Such a chat's log is written as the agent streams, with the time each event arrived here and not the one in
+        // the agent's transcript. The turn is found as a reset finds it: by its answer, or by the prompt after it. With
+        // no turn after it, the transcript is the conversation up to here, even where two turns gave the same answer.
+        let later = events[end + 1..].iter().any(|event| event.subagent.is_none()
+            && matches!(event.payload, Payload::UserMessage { .. } | Payload::TurnStarted { .. }));
+        let cut = later.then(|| anchor_for_retained(&events[..=end], &events[end + 1..]));
+        duplicate_for_reset(&tab.harness, &source, parent, provider, cut.as_ref())
+            .context("This turn could not be found in the agent's own transcript. Nothing was copied.")?
+    };
     Ok((native, events[..=end].to_vec()))
 }
 

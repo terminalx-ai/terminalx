@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
-import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button, type ButtonProps } from "@/components/ui/button";
+import { Notice, Section } from "@/components/ui/page";
 import { cn } from "@/lib/cn";
 
 /**
@@ -26,26 +26,8 @@ export function useLeaveGuard(guard: LeaveGuard | null): void {
   }, [active, register]);
 }
 
-/** A step's page: its heading and copy, its body, and the column on the right (12.01–12.06). */
-export function StepPage({
-  eyebrow,
-  title,
-  description,
-  aside,
-  asideLabel,
-  wide = false,
-  children,
-}: {
-  eyebrow?: string;
-  title: string;
-  description: ReactNode;
-  aside?: ReactNode;
-  /** The small capitals over the right column ("Preview · how your team appears"). */
-  asideLabel?: string;
-  /** The Environment step uses the whole width for its build panel (12.05). */
-  wide?: boolean;
-  children: ReactNode;
-}) {
+/** A step's page: one question, why it is asked, and what answers it, in one column. */
+export function StepPage({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const node = heading.current;
@@ -56,37 +38,22 @@ export function StepPage({
     node.focus({ preventScroll: true });
   }, [title]);
   return (
-    <div
-      className={cn(
-        "mx-auto flex w-full min-w-0 flex-col gap-8",
-        aside ? (wide ? "max-w-[1120px] xl:flex-row xl:items-start xl:gap-12" : "max-w-[1020px] xl:flex-row xl:items-start xl:gap-12") : "max-w-[740px]",
-      )}
-    >
-      <section className={cn("min-w-0", aside ? (wide ? "flex-1 max-w-[640px]" : "flex-1 max-w-[660px]") : "w-full")} aria-labelledby="cloud-setup-step-title">
-        {eyebrow && <div className="text-xs text-muted-foreground">{eyebrow}</div>}
-        <h1 id="cloud-setup-step-title" ref={heading} tabIndex={-1} className={cn("text-2xl leading-8 font-semibold tracking-[-0.01em] outline-none", eyebrow && "mt-1")}>
-          {title}
-        </h1>
-        <div className="mt-1.5 text-sm leading-[21px] text-muted-foreground">{description}</div>
-        <div className="mt-7">{children}</div>
-      </section>
-      {aside && (
-        <aside className={cn("min-w-0 shrink-0", wide ? "w-full xl:w-[440px] xl:pt-[60px]" : "w-full xl:w-[300px] xl:pt-[68px]")} aria-label={asideLabel}>
-          {asideLabel && <div className="mb-3 text-2xs font-medium tracking-[0.08em] text-faint uppercase">{asideLabel}</div>}
-          {aside}
-        </aside>
-      )}
-    </div>
+    <section className="mx-auto w-full min-w-0 max-w-2xl" aria-labelledby="cloud-setup-step-title">
+      <h1 id="cloud-setup-step-title" ref={heading} tabIndex={-1} className="text-2xl leading-8 font-semibold tracking-tight outline-none">
+        {title}
+      </h1>
+      <p className="mt-1.5 max-w-[60ch] text-sm text-muted-foreground">{description}</p>
+      <div className="mt-8">{children}</div>
+    </section>
   );
 }
 
 /** The step's main button: Enter presses it from anywhere in the step that is not a field or another control. */
 export function PrimaryButton({ busy = false, children, className, ...props }: ButtonProps & { busy?: boolean }) {
   return (
-    <Button data-cloud-setup-primary="" className={cn("h-9 px-3 text-xs", className)} {...props}>
-      {busy && <ProcessingMark size="icon" tone="current" decorative />}
+    <Button data-cloud-setup-primary="" busy={busy} className={cn("h-9 px-4", className)} {...props}>
       {children}
-      <kbd aria-hidden className="ml-1 rounded border border-current/25 px-1 text-xs leading-4 opacity-70">
+      <kbd aria-hidden className="ml-0.5 font-sans text-xs opacity-60">
         ↵
       </kbd>
     </Button>
@@ -96,7 +63,7 @@ export function PrimaryButton({ busy = false, children, className, ...props }: B
 /** The row under a step: its main button and a line about what it does. */
 export function StepActions({ children, note }: { children: ReactNode; note?: ReactNode }) {
   return (
-    <div className="mt-8 flex flex-wrap items-center gap-3 border-t border-hairline/60 pt-5">
+    <div className="mt-10 flex flex-wrap items-center gap-x-3 gap-y-2">
       {children}
       {note && <span className="text-xs text-muted-foreground">{note}</span>}
     </div>
@@ -112,11 +79,16 @@ export function FieldLabel({ children, htmlFor, hint }: { children: ReactNode; h
   );
 }
 
-export function StepError({ children }: { children: ReactNode }) {
+/** What went wrong in this step, above nothing else that is red. */
+export function StepError({ children, action }: { children: ReactNode; action?: ReactNode }) {
   if (!children) return null;
-  return (
-    <p role="alert" className="mt-3 text-xs text-destructive">
-      {children}
-    </p>
-  );
+  return <Notice tone="failed" className="mt-4" action={action}>{children}</Notice>;
 }
+
+/** A part of a step that has a good answer already: closed, it says that answer; open, it lets someone change it. */
+export function StepFold({ title, answer, defaultOpen, children, ...props }: { title: string; answer?: ReactNode; defaultOpen?: boolean; children: ReactNode; "data-testid"?: string }) {
+  return <Section fold title={title} note={answer} defaultOpen={defaultOpen} {...props}>{children}</Section>;
+}
+
+/** The look of every place to type in the setup. */
+export const FIELD_CLASS = "tx-field h-9 max-w-full rounded-[10px] bg-transparent px-3 text-sm outline-none placeholder:text-faint disabled:opacity-60";

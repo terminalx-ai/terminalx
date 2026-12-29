@@ -18,7 +18,7 @@ describe("idle windows in words (PRO-410)", () => {
   });
 
   it("explains a cap only when it takes Never away", () => {
-    expect(idleSuspendCapNote(30, [5, 10, 15, 30])).toBe("Your organization stops idle workspaces after at most 30 minutes, so Never is not offered.");
+    expect(idleSuspendCapNote(30, [5, 10, 15, 30])).toBe("Your organization stops idle VMs after at most 30 minutes, so Never is not offered.");
     expect(idleSuspendCapNote(null, [5, 0])).toBeNull();
     expect(idleSuspendCapNote(undefined, [5])).toBeNull();
     expect(idleSuspendCapNote(30, [5, 0])).toBeNull();

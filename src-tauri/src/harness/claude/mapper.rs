@@ -155,9 +155,9 @@ pub fn build_options(suggestions: &[Value]) -> Vec<PermissionOption> {
 /// 2.1.319 ask about zsh's `"${(@f)$(…)}"` as a possible dangerous removal).
 pub fn safety_check_reason(tool_name: &str) -> &'static str {
     if tool_name == "Bash" {
-        "Claude Code's safety check wants approval for this command. Bypass permissions doesn't cover commands it can't verify."
+        "Claude Code's safety check wants approval for this command. Full access doesn't cover commands it can't verify."
     } else {
-        "Claude Code's safety check wants approval for this. Bypass permissions doesn't cover what it guards."
+        "Claude Code's safety check wants approval for this. Full access doesn't cover what it guards."
     }
 }
 
@@ -206,7 +206,7 @@ pub fn mode_label(mode: &str) -> &'static str {
         "auto" => "Auto",
         "acceptEdits" => "Accept edits",
         "dontAsk" => "Don't ask",
-        "bypassPermissions" => "Bypass permissions",
+        "bypassPermissions" => "Full access",
         _ => "Auto",
     }
 }

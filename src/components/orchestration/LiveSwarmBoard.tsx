@@ -4,8 +4,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CircleAlert, RotateCw } from "@/icons";
-import { Button } from "@/components/ui/button";
+import { Blank } from "@/components/ui/page";
+import { SurfaceState } from "@/components/ui/SurfaceState";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import {
   SwarmBoardView,
@@ -14,10 +14,12 @@ import {
   type SwarmMessageDraft,
   type SwarmRunHistoryItem,
 } from "@/components/orchestration/SwarmBoardView";
-import { SwarmMascotAvatar } from "@/components/orchestration/SwarmHiveGraph";
 import { cn } from "@/lib/cn";
 import type { WorkspaceTarget } from "@/lib/api";
 import type { SwarmWorker } from "@/lib/swarmBoard";
+import { normalizeHandle } from "@/lib/swarmBoard";
+import { useCloudDashboard } from "@/lib/cloudDashboard";
+import { useAllMachineSessions } from "@/lib/machineCatalog";
 import { useSessionSelector } from "@/lib/sessions";
 import {
   listSwarms,
@@ -76,6 +78,16 @@ export function swarmAwaitsPerson(
     return !!session?.tabs.some((tab) => tab.status === "waiting" && (!tabId || tab.id === tabId));
   };
   return waiting(leadSessionId) || workers.some((worker) => waiting(worker.sessionId, worker.tabId));
+}
+
+/** The sessions other devices are known to have now. What was only saved of one says nothing about a wait. */
+function useRemoteSessions(): Parameters<typeof swarmAwaitsPerson>[0] {
+  const machines = useAllMachineSessions();
+  const cloud = useCloudDashboard();
+  return useMemo(() => [
+    ...machines.filter((row) => row.source === "live").map((row) => ({ id: row.sessionId, tabs: row.tabs.map((tab) => ({ id: tab.tabId, status: tab.status })) })),
+    ...cloud.filter((row) => row.connected).map((row) => ({ id: row.sessionId, tabs: row.tabs.map((tab) => ({ id: tab.tabId, status: tab.status })) })),
+  ], [machines, cloud]);
 }
 
 /**
@@ -351,9 +363,19 @@ export function LiveSwarmBoard({
   const session = useSessionSelector((store) =>
     sessionId ? store.sessions.find((item) => item.id === sessionId) : undefined,
   );
-  const questionPending = useSessionSelector((store) =>
+  const remoteSessions = useRemoteSessions();
+  // One string, so that the store's other changes draw nothing again.
+  const waitingHere = useSessionSelector((store) =>
+    (workers ?? []).filter((worker) => worker.tabId && swarmAwaitsPerson(store.sessions, [worker])).map((worker) => normalizeHandle(worker.name)).join(" "),
+  );
+  const waitingHandles = useMemo(() => new Set([
+    ...waitingHere.split(" ").filter(Boolean),
+    ...(workers ?? []).filter((worker) => worker.tabId && worker.state !== "killed" && swarmAwaitsPerson(remoteSessions, [worker])).map((worker) => normalizeHandle(worker.name)),
+  ]), [waitingHere, workers, remoteSessions]);
+  const questionHere = useSessionSelector((store) =>
     swarmAwaitsPerson(store.sessions, workers ?? [], sessionId),
   );
+  const questionPending = questionHere || waitingHandles.size > 0;
   const orchestratorSettings = useCachedOrchestratorSettings(!!state && !remoteOptions);
   const stickyScopeKey =
     parsedCloudSession?.sessionId ?? parsedMachineSession?.sessionId ?? sessionId;
@@ -367,81 +389,34 @@ export function LiveSwarmBoard({
   if (!effectiveSwarmId && !resolving && !probingRemoteSwarm) {
     const showLocalOnlyHint = isRemoteSession && !remoteSwarmSupported;
     return (
-      <div
-        data-testid="live-swarm-empty"
-        className={cn(
-          "flex h-full items-center justify-center rounded-xl border border-dashed border-hairline bg-card/60 p-8 text-center",
-          className,
+      <div data-testid="live-swarm-empty" className={cn("flex h-full items-center justify-center", className)}>
+        {showLocalOnlyHint ? (
+          <Blank title="Teams start on this computer">
+            Start one in a session on this computer. Its agents can still work on a cloud machine, with{" "}
+            <code className="whitespace-nowrap font-mono text-xs text-foreground">--target cloud-vm:&lt;name&gt;</code>.
+          </Blank>
+        ) : (
+          <Blank title="No team at work">
+            Write <code className="whitespace-nowrap font-mono text-xs text-foreground">/swarm &lt;goal&gt;</code> in the chat, and the main agent splits the goal between agents. What they do shows up here.
+          </Blank>
         )}
-      >
-        <div className="flex max-w-sm flex-col items-center gap-2.5">
-          <SwarmMascotAvatar isCoordinator size={36} />
-          <div className="space-y-1">
-            <p className="text-sm font-medium text-foreground">
-              {showLocalOnlyHint ? "Swarm runs from Local PC sessions" : "No live swarm running"}
-            </p>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {showLocalOnlyHint ? (
-                <>
-                  Multi-agent Swarms coordinate from your local desktop runtime. Start a swarm in a Local PC session and target a Cloud VM with{" "}
-                  <code className="mx-0.5 whitespace-nowrap rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground">
-                    --target cloud-vm:&lt;name&gt;
-                  </code>
-                  .
-                </>
-              ) : (
-                <>
-                  Start a swarm with{" "}
-                  <code className="mx-0.5 rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs text-foreground">
-                    /swarm &lt;goal&gt;
-                  </code>{" "}
-                  to open the live board.
-                </>
-              )}
-            </p>
-          </div>
-        </div>
       </div>
     );
   }
 
   if ((resolving || loading || probingRemoteSwarm) && !state) {
     return (
-      <div
-        data-testid="live-swarm-loading"
-        className={cn(
-          "flex h-full items-center justify-center rounded-xl border border-hairline bg-card p-8 text-xs text-muted-foreground shadow-card",
-          className,
-        )}
-      >
-        <div className="flex items-center gap-2.5 rounded-lg border border-hairline bg-well/60 px-3.5 py-2">
-          <StatusPinwheel state="working" decorative />
-          <span>Connecting to live swarm board…</span>
-        </div>
+      <div data-testid="live-swarm-loading" className={cn("flex h-full items-center justify-center gap-2.5 p-8 text-xs text-muted-foreground", className)}>
+        <StatusPinwheel state="working" decorative />
+        <span>Reading what the team does…</span>
       </div>
     );
   }
 
   if (error && !state) {
     return (
-      <div
-        data-testid="live-swarm-error"
-        className={cn(
-          "flex h-full flex-col items-center justify-center gap-3 rounded-xl border border-destructive/30 bg-card p-8 text-center shadow-card",
-          className,
-        )}
-      >
-        <span className="flex size-9 items-center justify-center rounded-lg border border-destructive/30 bg-destructive/10 text-destructive">
-          <CircleAlert aria-hidden className="size-4" />
-        </span>
-        <div className="max-w-sm space-y-1">
-          <p className="text-xs font-semibold text-foreground">Unable to connect to swarm board</p>
-          <p className="text-xs text-destructive">{error}</p>
-        </div>
-        <Button size="xs" variant="outline" onClick={() => void refresh()}>
-          <RotateCw aria-hidden />
-          Retry
-        </Button>
+      <div data-testid="live-swarm-error" className={cn("flex h-full items-center justify-center", className)}>
+        <SurfaceState status="error" title="The team could not be read" description={`${error} Its agents are not affected.`} action={{ label: "Try again", onAction: () => void refresh() }} />
       </div>
     );
   }
@@ -521,6 +496,7 @@ export function LiveSwarmBoard({
       hideExpandToggle={hideExpandToggle}
       inlineWorkerInspector={inlineWorkerInspector}
       questionPending={questionPending}
+      waitingHandles={waitingHandles}
       defaultWorkspaceMode={effectiveSwarm.workspaceMode}
       defaultWorkerAgent={effectiveSwarm.workerAgent}
       defaultWorkerModel={effectiveSwarm.workerModel}

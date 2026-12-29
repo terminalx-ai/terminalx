@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CircleCheck, TriangleAlert } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/controls";
+import { Notice, StateWord } from "@/components/ui/page";
 import { OnyxSelect } from "@/components/ui/select";
 import { api, errorMessage, type CloudProviderConnection, type CloudProviderSummary, type CloudWorkspaceProviderId, type CloudWorkspaceSetup } from "@/lib/api";
 import { refreshAccount } from "@/lib/account";
@@ -13,7 +13,7 @@ import { PLATFORM_PROVIDER_NOTE, cloudProviderBilled, cloudProviderIcon, cloudPr
 import { formatMicros } from "@/lib/organizationCompute";
 import { cn } from "@/lib/cn";
 import { providerActionMessage } from "@/components/settings/ProviderControls";
-import { FieldLabel, PrimaryButton, StepActions, StepError, StepPage } from "./FlowLayout";
+import { FieldLabel, FIELD_CLASS, PrimaryButton, StepActions, StepError, StepFold, StepPage } from "./FlowLayout";
 import type { StepProps } from "./stepProps";
 import { hasSecureDialog, SECURE_DIALOG_OFF } from "@/lib/platform";
 
@@ -46,6 +46,15 @@ function setupMessage(failure: unknown): string {
 
 function storedColor(color: string | null | undefined): ComputerColor {
   return COMPUTER_COLORS.find((item) => item.id === color)?.id ?? COMPUTER_COLORS[0].id;
+}
+
+/** The dot of a choice of which only one holds. */
+function RadioMark({ on }: { on: boolean }) {
+  return (
+    <span aria-hidden className={cn("mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border", on ? "border-foreground bg-foreground" : "border-muted-foreground/50")}>
+      {on && <span className="size-1.5 rounded-full bg-background" />}
+    </span>
+  );
 }
 
 /**
@@ -253,7 +262,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
       setReload((count) => count + 1);
       // Allowed for the organization, and still not offered: the server is not taking new machines there.
       if (found && pausedProviders(found).some((other) => other.id === provider.id))
-        setError(`New machines are allowed for ${organization.name}, but ${provider.displayName} isn't offered for new workspaces right now. Check again later.`);
+        setError(`New machines are allowed for ${organization.name}, but ${provider.displayName} isn't offered for new VMs right now. Check again later.`);
       else setNotice("New machines are allowed again.");
     } catch (failure) {
       if (mounted.current) setError(providerActionMessage(failure));
@@ -268,7 +277,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
   const goOn = async (saveIdentity: boolean) => {
     if (busy) return;
     if (!saveIdentity || !identityChanged) {
-      latest.current.onContinue();
+      latest.current.onContinue({ later: !connected });
       return;
     }
     if (!nameValid) return;
@@ -277,7 +286,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
     try {
       await saveComputerIdentity(organization.id, contextRevision, name, color);
       await refreshAccount();
-      latest.current.onContinue();
+      latest.current.onContinue({ later: !connected });
     } catch (failure) {
       if (mounted.current) setSaveError(errorMessage(failure));
     } finally {
@@ -291,74 +300,58 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
 
   return (
     <StepPage
-      title="Choose compute"
+      title="Where should agents run?"
       description={
         platform && provider
-          ? `${cloudProviderLabel(provider)} runs cloud workspaces on machines TerminalX provides: there is no provider account to connect. TerminalX starts, sleeps and removes them.`
-          : "Cloud workspaces run on machines in your own provider account. TerminalX starts, sleeps and removes them; the provider bills you directly."
+          ? `${cloudProviderLabel(provider)} runs cloud VMs on machines TerminalX provides, so there is no account to connect. TerminalX starts, sleeps and removes them.`
+          : "Cloud VMs run on machines in your own provider account. TerminalX starts, sleeps and removes them; the provider bills you directly."
       }
     >
       {providers === null ? (
         providersError ? (
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-destructive">{providersError}</span>
-            <Button size="sm" variant="outline" onClick={() => void loadProviders()}>
-              Try again
-            </Button>
-          </div>
+          <Notice tone="failed" title="The providers could not be read" action={<Button size="sm" variant="secondary" onClick={() => void loadProviders()}>Try again</Button>}>{providersError}</Notice>
         ) : (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
+          <div className="tx-late flex items-center gap-2 text-xs text-muted-foreground" role="status">
             <ProcessingMark tone="current" decorative className="size-3.5" /> Loading compute providers…
           </div>
         )
       ) : providers.length === 0 ? (
-        <p className="rounded-xl border border-hairline bg-card p-4 text-xs text-muted-foreground">No compute provider is offered to {organization.name} right now. You can go on and connect one later from Settings.</p>
+        <Notice title={`No provider is offered to ${organization.name} right now`}>Go on, and connect one later from Settings.</Notice>
       ) : (
-        <div role="radiogroup" aria-label="Compute provider" className="grid grid-cols-3 gap-3 max-lg:grid-cols-1">
+        <div role="radiogroup" aria-label="Compute provider" className="-mx-3 flex flex-col">
           {providers.map((item) => {
             const current = item.id === selected;
             const itemCopy = item.descriptor;
             const Icon = cloudProviderIcon(item);
             const state =
               item.availability === "disabled-for-create"
-                ? { label: "New machines paused", tone: "text-warning" }
+                ? { label: "New machines paused" }
                 : item.connection?.state === "attention-required" || item.availability === "attention-required"
-                  ? { label: "Needs attention", tone: "text-warning" }
+                  ? { label: "Needs attention" }
                   : null;
             return (
               <label
                 key={item.id}
                 data-testid={`cloud-setup-provider-${item.id}`}
                 className={cn(
-                  "flex cursor-pointer flex-col gap-2 rounded-xl border p-4 transition-colors has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring/40",
-                  current
-                    ? "border-accent/70 bg-accent/[0.06] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_22%,transparent)]"
-                    : "border-hairline bg-card hover:border-border-control hover:bg-veil-raised",
+                  "flex cursor-pointer items-start gap-3 rounded-lg px-3 py-2.5 has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring/45",
+                  current ? "bg-(--control)" : "hover:bg-(--control)",
                 )}
               >
                 <input type="radio" name="cloud-setup-provider" className="sr-only" checked={current} onChange={() => choose(item.id)} />
-                <span className="flex items-center gap-2">
-                  <Icon className={cn("size-4 shrink-0", current ? "text-accent" : "text-muted-foreground")} />
-                  <span className="min-w-0 truncate text-xs font-medium">{cloudProviderLabel(item)}</span>
-                  <span aria-hidden className={cn("ml-auto grid size-4 shrink-0 place-items-center rounded-full border", current ? "border-accent" : "border-hairline")}>
-                    {current && <span className="size-2 rounded-full bg-accent" />}
+                <RadioMark on={current} />
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-x-2">
+                    <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="text-sm font-medium">{cloudProviderLabel(item)}</span>
+                    {cloudProviderIsPlatform(item) && (
+                      <span className="text-xs text-muted-foreground" data-testid={`cloud-setup-managed-badge-${item.id}`}>Managed · No cloud account needed</span>
+                    )}
+                    {state && <StateWord tone="attention">{state.label}</StateWord>}
                   </span>
+                  {itemCopy && <span className="mt-0.5 block text-xs text-muted-foreground">{itemCopy.description}</span>}
                 </span>
-                {cloudProviderIsPlatform(item) && (
-                  <span className="inline-flex w-fit items-center rounded bg-add/15 px-1.5 py-0.5 text-2xs font-medium text-add" data-testid={`cloud-setup-managed-badge-${item.id}`}>
-                    Managed · No cloud account needed
-                  </span>
-                )}
-                {itemCopy && <span className="text-xs leading-[17px] text-muted-foreground">{itemCopy.description}</span>}
-                <span className="mt-auto flex flex-wrap items-center gap-x-2 pt-1 text-xs">
-                  {itemCopy && <span className="text-faint">{itemCopy.billing}</span>}
-                  {state && (
-                    <span className={cn("flex items-center gap-1", state.tone)}>
-                      <TriangleAlert className="size-3" />
-                      {state.label}
-                    </span>
-                  )}
-                </span>
+                {itemCopy && <span className="mt-0.5 shrink-0 text-xs text-faint max-sm:hidden">{itemCopy.billing}</span>}
               </label>
             );
           })}
@@ -367,10 +360,9 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
 
       {provider && (
         <>
-          <div className="mt-5 grid grid-cols-[1fr_220px] gap-3.5 max-sm:grid-cols-1">
-            <div className="min-w-0">
+          <div className="mt-8">
               <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-xs font-medium">{platform ? "Connection" : copy?.credentialFields.map((field) => field.label).join(" · ") || `${cloudProviderLabel(provider)} API token`}</span>
+                <span className="text-sm font-medium">{platform ? "Connection" : copy?.credentialFields.map((field) => field.label).join(" · ") || `${cloudProviderLabel(provider)} API token`}</span>
                 {/* Replacing the key is a link on the field's own line, not a row of its own (12.03). A platform provider has no key to replace. */}
                 {!platform && manage && connection && !entering && !disconnecting && (
                   <button type="button" className="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-60" disabled={Boolean(busy)} onClick={() => setReplacing(true)}>
@@ -378,19 +370,15 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                   </button>
                 )}
               </div>
-              <div className="flex h-9 min-w-0 items-center gap-2 rounded-md border border-hairline bg-card px-3 text-xs" data-testid="cloud-setup-provider-connection">
+              <div className="flex min-h-7 min-w-0 items-center gap-2 text-sm" data-testid="cloud-setup-provider-connection">
                 {platform ? (
                   // The connected row without a key: there is none to show, replace or remove.
                   <>
                     <span className="truncate text-muted-foreground">{PLATFORM_PROVIDER_NOTE} · no key to connect</span>
                     {connected ? (
-                      <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-add">
-                        <CircleCheck className="size-3.5" /> Ready
-                      </span>
+                      <StateWord tone="done" className="ml-auto">Ready</StateWord>
                     ) : (
-                      <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-warning">
-                        <TriangleAlert className="size-3.5" /> Needs attention
-                      </span>
+                      <StateWord tone="attention" className="ml-auto">Needs attention</StateWord>
                     )}
                   </>
                 ) : detailLoading && !connection ? (
@@ -399,19 +387,14 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                   </span>
                 ) : connection && connection.state !== "not-connected" ? (
                   <>
-                    <span className="truncate font-mono">
-                      {"•".repeat(20)}
+                    <span className="truncate font-mono text-xs text-muted-foreground">
+                      {"•".repeat(12)}
                       {connection.credentialFingerprint?.slice(-4) ?? ""}
                     </span>
                     {connected ? (
-                      <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-add">
-                        <CircleCheck className="size-3.5" />
-                        Valid{connection.providerAccount ? ` · ${connection.providerAccount}` : ""}
-                      </span>
+                      <StateWord tone="done" className="ml-auto">Valid{connection.providerAccount ? ` · ${connection.providerAccount}` : ""}</StateWord>
                     ) : (
-                      <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-warning">
-                        <TriangleAlert className="size-3.5" /> Needs attention
-                      </span>
+                      <StateWord tone="attention" className="ml-auto">Needs attention</StateWord>
                     )}
                   </>
                 ) : (
@@ -422,29 +405,10 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 copy?.credentialFields
                   .filter((field) => field.helpUrl?.startsWith("https://"))
                   .map((field) => (
-                    <button key={field.name} type="button" className="mt-1.5 inline-block text-xs text-accent hover:underline" onClick={() => void openExternalWebUrl(field.helpUrl!).catch(() => undefined)}>
+                    <button key={field.name} type="button" className="mt-1 inline-block text-xs text-link hover:underline" onClick={() => void openExternalWebUrl(field.helpUrl!).catch(() => undefined)}>
                       Where to get the {field.label}
                     </button>
                   ))}
-            </div>
-            <div>
-              <FieldLabel htmlFor="cloud-setup-region">Region</FieldLabel>
-              <OnyxSelect
-                id="cloud-setup-region"
-                aria-label="Region"
-                className="h-9 rounded-md bg-card px-2.5 text-xs"
-                disabled={!offered || provider.capabilities.locationSelection === "automatic" || busy === "save"}
-                value={locationId ?? ""}
-                placeholder={connected ? "Loading…" : platform ? "Unavailable" : "After connecting"}
-                onValueChange={(next) =>
-                  onRecord({ ...record, machine: { ...(machine ?? { provider: provider.id }), provider: provider.id, locationId: next, ...(machineClassId ? { machineClassId } : {}) } })
-                }
-                options={(offered?.locations ?? []).map((location) => ({
-                  value: location.id,
-                  label: location.label.toLowerCase().includes(location.id.toLowerCase()) ? location.label : `${location.label} · ${location.id}`,
-                }))}
-              />
-            </div>
           </div>
 
           {disconnecting && (
@@ -458,17 +422,11 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
             </p>
           )}
           {paused && (
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" role="status" data-testid="cloud-setup-provider-paused">
-              <span className="text-warning">New machines are paused on {provider.displayName}.</span>
-              <span className="text-muted-foreground">
-                {manage ? "Existing workspaces keep running; nobody can create a new one here until you allow it." : "An organization owner or administrator can allow new machines again."}
-              </span>
-              {manage && (
-                <Button size="sm" variant="outline" disabled={Boolean(busy)} onClick={() => void allow()}>
-                  {busy === "allow" && <ProcessingMark size="icon" tone="current" decorative />}
-                  Allow new machines
-                </Button>
-              )}
+            <div className="mt-3" data-testid="cloud-setup-provider-paused">
+              <Notice tone="attention" title={`New machines are paused on ${provider.displayName}.`}
+                action={manage && <Button size="sm" variant="secondary" busy={busy === "allow"} disabled={Boolean(busy) && busy !== "allow"} onClick={() => void allow()}>Allow new machines</Button>}>
+                {manage ? "Existing VMs keep running; nobody can create a new one here until you allow it." : "An organization owner or administrator can allow new machines again."}
+              </Notice>
             </div>
           )}
           {connection && !manage && (
@@ -477,14 +435,14 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
             </p>
           )}
           {entering && connection && (
-            <div className="mt-3 rounded-xl border border-hairline bg-raised p-4" data-testid="cloud-setup-provider-connect">
-              <p className="text-xs leading-[19px] text-muted-foreground">
+            <div className="mt-3" data-testid="cloud-setup-provider-connect">
+              <p className="text-xs text-muted-foreground">
                 A secure system dialog asks for the key, so it never passes through this window. It is saved only after {provider.displayName} accepts it
                 {connection.state !== "not-connected" ? ", and only for the same provider account" : ""}.
               </p>
               {!hasSecureDialog && (
                 <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <p role="note" className="text-xs leading-[19px] text-warning">{SECURE_DIALOG_OFF}</p>
+                  <p role="note" className="text-xs text-warning">{SECURE_DIALOG_OFF}</p>
                   <Button
                     type="button"
                     size="xs"
@@ -500,20 +458,18 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 disabled={busy === "connect"}
                 onChange={setConsented}
                 label={`I understand ${provider.displayName} bills ${organization.name}'s provider account directly`}
-                className="mt-2.5 items-start gap-2 text-xs leading-[19px] text-foreground [&>span:first-child]:mt-[3px]"
+                className="mt-2.5 items-start gap-2 text-xs text-foreground [&>span:first-child]:mt-[3px]"
               >
                 <span>
-                  I understand {provider.displayName} bills {organization.name}'s provider account directly, and that everyone in {organization.name} can start workspaces with this connection.
+                  I understand {provider.displayName} bills {organization.name}'s provider account directly, and that everyone in {organization.name} can start VMs with this connection.
                 </span>
               </Checkbox>
               <div className="mt-3 flex gap-2">
-                <Button size="sm" disabled={!consented || Boolean(busy) || !hasSecureDialog} onClick={() => void connect()}>
-                  {busy === "connect" && <ProcessingMark size="icon" tone="current" decorative />}
+                <Button variant="secondary" busy={busy === "connect"} disabled={!consented || (Boolean(busy) && busy !== "connect") || !hasSecureDialog} onClick={() => void connect()}>
                   {connection.state === "not-connected" ? `Connect ${provider.displayName}` : "Enter the new key"}
                 </Button>
                 {replacing && (
                   <Button
-                    size="sm"
                     variant="ghost"
                     disabled={busy === "connect"}
                     onClick={() => {
@@ -534,22 +490,21 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
             </p>
           )}
 
-          <div className="mt-5 mb-2 text-xs font-medium">
+          {(connected || setupError) && <div className="mt-8 mb-1 text-sm font-medium">
             Machine size
-            {offered && <span className="font-normal text-faint"> · {offered.pricing === "provider-rate" ? `prices from ${provider.displayName}` : "estimated prices"}</span>}
-          </div>
+            {offered && <span className="text-xs font-normal text-faint"> · {offered.pricing === "provider-rate" ? `prices from ${provider.displayName}` : "estimated prices"}</span>}
+          </div>}
           {offered ? (
             offered.machineClasses.length ? (
-              <div role="radiogroup" aria-label="Machine size" className="overflow-hidden rounded-lg border border-hairline bg-card">
-                {offered.machineClasses.map((item, index) => {
+              <div role="radiogroup" aria-label="Machine size" className="-mx-3 flex flex-col">
+                {offered.machineClasses.map((item) => {
                   const current = item.id === machineClassId;
                   return (
                     <label
                       key={item.id}
                       className={cn(
-                        "flex h-10 cursor-pointer items-center gap-3 px-3 has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring/40 has-[input:focus-visible]:ring-inset",
-                        index > 0 && "border-t border-hairline",
-                        current ? "bg-selected" : "hover:bg-veil-raised",
+                        "flex min-h-10 cursor-pointer items-center gap-3 rounded-lg px-3 has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring/45",
+                        current ? "bg-(--control)" : "hover:bg-(--control)",
                       )}
                     >
                       <input
@@ -560,17 +515,13 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                         disabled={busy === "save"}
                         onChange={() => onRecord({ ...record, machine: { ...(machine ?? { provider: provider.id }), provider: provider.id, ...(locationId ? { locationId } : {}), machineClassId: item.id } })}
                       />
-                      <span aria-hidden className={cn("grid size-4 shrink-0 place-items-center rounded-full border", current ? "border-accent" : "border-hairline")}>
-                        {current && <span className="size-2 rounded-full bg-accent" />}
+                      <RadioMark on={current} />
+                      <span className="min-w-0 flex-1 truncate text-sm">
+                        <span className="font-medium">{item.label}</span>
+                        <span className="ms-2 text-xs text-muted-foreground">{item.vcpu} vCPU · {gigabytes(item.memoryMiB)} · {item.diskGiB} GB disk</span>
                       </span>
-                      <span className="w-[64px] shrink-0 truncate font-mono text-xs">{item.label}</span>
-                      <span className="min-w-0 truncate text-xs text-muted-foreground">
-                        {item.vcpu} vCPU · {gigabytes(item.memoryMiB)} · {item.diskGiB} GB
-                      </span>
-                      {item.id === offered.defaults.machineClassId && (
-                        <span className="inline-flex h-5 shrink-0 items-center rounded bg-accent/15 px-1.5 text-xs whitespace-nowrap text-accent">Recommended</span>
-                      )}
-                      <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
+                      {item.id === offered.defaults.machineClassId && <span className="shrink-0 text-xs text-muted-foreground">Recommended</span>}
+                      <span className="w-28 shrink-0 text-end text-xs text-muted-foreground tabular-nums">
                         {item.activeHourlyMicros === null ? "price unavailable" : `${hourly(item.activeHourlyMicros, offered.currency)} / h`}
                       </span>
                     </label>
@@ -578,38 +529,54 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                 })}
               </div>
             ) : (
-              <p className="rounded-lg border border-hairline bg-card px-3 py-2.5 text-xs text-muted-foreground">{provider.displayName} offers no machine sizes right now.</p>
+              <p className="text-sm text-muted-foreground">{provider.displayName} offers no machine sizes right now.</p>
             )
           ) : (
-            <div className="rounded-lg border border-dashed border-hairline px-3 py-3 text-xs text-muted-foreground">
+            <div className="mt-1 text-xs text-muted-foreground">
               {setupError ? (
-                <span className="flex flex-wrap items-center gap-2">
-                  <span className="text-destructive">{setupError}</span>
-                  <Button size="xs" variant="outline" onClick={() => setReload((count) => count + 1)}>
-                    Try again
-                  </Button>
-                </span>
+                <Notice tone="failed" title="Regions and sizes could not be read" action={<Button size="sm" variant="secondary" onClick={() => setReload((count) => count + 1)}>Try again</Button>}>{setupError}</Notice>
               ) : connected ? (
                 <span className="flex items-center gap-2">
                   <ProcessingMark tone="current" decorative className="size-3.5" /> Loading {provider.displayName}'s regions and machine sizes…
                 </span>
-              ) : platform ? (
-                `Regions, machine sizes and prices show here once ${provider.displayName} is available again.`
-              ) : (
-                `Regions, machine sizes and ${provider.displayName}'s prices show here once it is connected.`
-              )}
+              ) : null}
             </div>
           )}
         </>
       )}
 
-      <div className="mt-5 flex flex-wrap items-end gap-4">
+      <div className="mt-6">
+        <StepFold
+          title="Region and name"
+          answer={[offered?.locations.find((location) => location.id === locationId)?.label, name || initialName].filter(Boolean).join(" · ")}
+        >
+        {provider && (
+            <div>
+              <FieldLabel htmlFor="cloud-setup-region">Region</FieldLabel>
+              <OnyxSelect
+                id="cloud-setup-region"
+                aria-label="Region"
+                className="h-9 w-full max-w-72 px-3 text-sm"
+                disabled={!offered || provider.capabilities.locationSelection === "automatic" || busy === "save"}
+                value={locationId ?? ""}
+                placeholder={connected ? "Loading…" : platform ? "Unavailable" : "After connecting"}
+                onValueChange={(next) =>
+                  onRecord({ ...record, machine: { ...(machine ?? { provider: provider.id }), provider: provider.id, locationId: next, ...(machineClassId ? { machineClassId } : {}) } })
+                }
+                options={(offered?.locations ?? []).map((location) => ({
+                  value: location.id,
+                  label: location.label.toLowerCase().includes(location.id.toLowerCase()) ? location.label : `${location.label} · ${location.id}`,
+                }))}
+              />
+            </div>
+        )}
+      <div className="mt-4 flex flex-wrap items-end gap-4">
         <div>
           <FieldLabel htmlFor="cloud-setup-computer-name">Computer name and colour</FieldLabel>
           <div className="flex items-center gap-3">
             <input
               id="cloud-setup-computer-name"
-              className="h-9 w-[180px] rounded-md border border-hairline bg-card px-3 font-mono text-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:opacity-60 aria-invalid:border-destructive"
+              className={`${FIELD_CLASS} w-[180px]`}
               value={name}
               maxLength={40}
               spellCheck={false}
@@ -632,7 +599,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                     key={item.id}
                     title={item.label}
                     className={cn(
-                      "grid size-6 place-items-center rounded-full border-2 has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring/40",
+                      "grid size-6 place-items-center rounded-[11px] border-2 has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring/40",
                       current ? "border-foreground" : "border-transparent",
                       canEdit ? "cursor-pointer" : "cursor-default",
                     )}
@@ -649,16 +616,16 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                         setSaveError(null);
                       }}
                     />
-                    <span aria-hidden className="size-[18px] rounded-full" style={{ background: item.css }} />
+                    <span aria-hidden className="size-[18px] rounded-[11px]" style={{ background: item.css }} />
                   </label>
                 );
               })}
             </div>
           </div>
         </div>
-        <div className="ml-auto flex h-9 items-center gap-2 rounded-md border border-hairline bg-raised px-3 text-xs" data-testid="cloud-setup-computer-chip">
+        <div className="flex h-9 items-center gap-2 text-xs" data-testid="cloud-setup-computer-chip">
           <span className="text-faint">Shows as</span>
-          <span className="flex h-6 items-center gap-1.5 rounded-md px-2 font-mono text-xs" style={{ background: `color-mix(in oklab, ${shownCss} 15%, transparent)`, color: shownCss }}>
+          <span className="flex h-6 items-center gap-1.5 rounded-md px-2 text-xs" style={{ background: `color-mix(in oklab, ${shownCss} 15%, transparent)`, color: shownCss }}>
             <span aria-hidden className="size-2 rounded-full" style={{ background: shownCss }} />
             {name || initialName}
           </span>
@@ -670,28 +637,25 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
           {!canEdit ? `Owners and admins of ${organization.name} choose the computer's name and colour.` : NAME_RULE}
         </p>
       )}
+        </StepFold>
+      </div>
 
       {((idleMinutes > 0 && provider?.capabilities.suspend) || billed) && (
         <p className="mt-3 text-xs leading-[18px] text-faint">
-          {idleMinutes > 0 && provider?.capabilities.suspend ? `Idle workspaces sleep after ${idleMinutes} minutes. ` : ""}
+          {idleMinutes > 0 && provider?.capabilities.suspend ? `Idle VMs sleep after ${idleMinutes} minutes. ` : ""}
           {billed ? "Stopped disks and snapshots keep charging until they're deleted, and provider bills can arrive late." : ""}
         </p>
       )}
 
-      <StepActions note={platform ? "Choosing compute doesn't create a machine" : "Connecting a token doesn't create a machine"}>
-        <PrimaryButton busy={busy === "save"} disabled={Boolean(busy) || (identityChanged && !nameValid)} onClick={() => void goOn(true)}>
-          Continue
+      <StepActions note={platform ? "Choosing this doesn't create a machine" : "Connecting a key doesn't create a machine"}>
+        <PrimaryButton busy={busy === "save"} disabled={(Boolean(busy) && busy !== "save") || (identityChanged && !nameValid)} onClick={() => void goOn(true)}>
+          {connected || !providers ? "Continue" : "Do this later"}
         </PrimaryButton>
       </StepActions>
       {saveError && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <p role="alert" className="text-xs text-destructive">
-            The name and colour were not saved: {saveError}
-          </p>
-          <Button size="xs" variant="ghost" disabled={Boolean(busy)} onClick={() => void goOn(false)}>
-            Go on without saving them
-          </Button>
-        </div>
+        <StepError action={<Button size="sm" variant="secondary" disabled={Boolean(busy)} onClick={() => void goOn(false)}>Go on without saving them</Button>}>
+          The name and colour were not saved: {saveError}
+        </StepError>
       )}
     </StepPage>
   );

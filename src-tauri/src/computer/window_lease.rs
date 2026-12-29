@@ -521,6 +521,8 @@ mod fallback_registry {
 pub struct WindowLease {
     window_id: String,
     path: PathBuf,
+    /// Holds the `flock(2)` lock. Elsewhere the lease is a row in `fallback_registry`.
+    #[cfg(unix)]
     file: File,
     metadata: LeaseMetadata,
 }
@@ -560,6 +562,7 @@ impl WindowLease {
                     return Ok(Self {
                         window_id: safe_id,
                         path,
+                        #[cfg(unix)]
                         file,
                         metadata: desired_meta,
                     });
@@ -572,6 +575,7 @@ impl WindowLease {
                     let remaining = config.wait_timeout.saturating_sub(started.elapsed());
                     std::thread::sleep(poll.min(remaining));
                 }
+                #[cfg(unix)]
                 Err(TryLockErr::Io(err)) => {
                     return Err(ComputerError::accessibility(format!(
                         "acquire window lease for '{safe_id}': {err}"
@@ -613,6 +617,7 @@ impl Drop for WindowLease {
 
 enum TryLockErr {
     Busy(Option<LeaseMetadata>),
+    #[cfg(unix)]
     Io(std::io::Error),
 }
 

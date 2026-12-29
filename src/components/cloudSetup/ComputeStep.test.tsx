@@ -104,8 +104,8 @@ describe("a provider TerminalX provides", () => {
     expect(connectionRow().textContent).toContain("Ready");
     expect(connectionRow().textContent).not.toContain("Not connected");
     expect(connectionRow().textContent).not.toContain("•");
-    expect(screen.getByText(/TerminalX Cloud runs cloud workspaces on machines TerminalX provides/)).toBeTruthy();
-    expect(screen.getByText("Choosing compute doesn't create a machine")).toBeTruthy();
+    expect(screen.getByText(/TerminalX Cloud runs cloud VMs on machines TerminalX provides/)).toBeTruthy();
+    expect(screen.getByText("Choosing this doesn't create a machine")).toBeTruthy();
 
     // No connect step, and nothing about a key.
     expect(screen.queryByTestId("cloud-setup-provider-connect")).toBeNull();
@@ -140,7 +140,7 @@ describe("a provider TerminalX provides", () => {
     expect(connectionRow().textContent).toContain("1234");
     expect(connectionRow().textContent).toContain("Valid");
     expect(screen.getByText(/machines in your own provider account/)).toBeTruthy();
-    expect(screen.getByText("Connecting a token doesn't create a machine")).toBeTruthy();
+    expect(screen.getByText("Connecting a key doesn't create a machine")).toBeTruthy();
     expect(api.cloudProvider).toHaveBeenCalledTimes(1);
     expect(api.cloudProvider).toHaveBeenCalledWith("hetzner");
 

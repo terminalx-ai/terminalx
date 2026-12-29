@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { openFolds } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AppearanceTab } from "./SettingsSections";
 import { getPrefs, setPrefs } from "@/lib/prefs";
@@ -16,6 +17,7 @@ describe("PRO-168 Appearance code themes and Tufte markdown style", () => {
 
   it("offers all 9 code themes grouped into Dark and Light and updates the live preview", () => {
     render(<AppearanceTab />);
+    openFolds();
     const select = screen.getByLabelText("Code theme") as HTMLSelectElement;
     const options = [...select.querySelectorAll("option")].map((opt) => opt.value);
     expect(options).toEqual([
@@ -38,7 +40,8 @@ describe("PRO-168 Appearance code themes and Tufte markdown style", () => {
 
   it("switches Markdown style between Default and Tufte with a live preview", () => {
     render(<AppearanceTab />);
-    const group = screen.getByRole("radiogroup", { name: "Markdown style" });
+    openFolds();
+    const group = screen.getByRole("radiogroup", { name: "Markdown files" });
     const defaultRadio = within(group).getByRole("radio", { name: /Default/ });
     const tufteRadio = within(group).getByRole("radio", { name: /Tufte/ });
 

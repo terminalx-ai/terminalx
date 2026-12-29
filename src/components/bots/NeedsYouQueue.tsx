@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { ChevronDown, CircleAlert } from "@/icons";
 import type { Bot } from "@/types/bots";
 import type { NeedsYou } from "@/types/botItems";
+import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/page";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { olderRuntime, refreshNeedsYou, useNeedsYou } from "@/lib/botItems";
-import { cn } from "@/lib/cn";
 import { useLocalRuntime } from "@/lib/localRuntime";
 import { NeedsYouRow, UndeliveredNotes } from "./NeedsYou";
 
@@ -29,37 +29,38 @@ function NeedsYouError({ error }: { error: string }) {
   const [restartFailure, setRestartFailure] = useState<{ for: string; message: string } | null>(null);
   if (restartFailure?.for === error) {
     return (
-      <p role="alert" className="mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs break-words text-destructive">
+      <p role="alert" className="tx-notice rounded-xl px-4 py-3 text-xs break-words text-destructive" data-tone="failed">
         {restartFailure.message}
       </p>
     );
   }
   if (olderRuntime(error) && state?.state === "connected") {
     const offer = `runtime_restart_required:${state.epoch}: The TerminalX runtime running is older than this app and keeps no work lists, so what needs you cannot be read. Restart runtime starts the app's own.`;
-    return <MachineHostError error={offer} className="mb-2 rounded-md bg-destructive/10 px-3 py-2" onRestarted={refreshNeedsYou} onFailed={(message) => setRestartFailure({ for: error, message })} />;
+    return <MachineHostError error={offer} className="tx-notice rounded-xl px-4 py-3" onRestarted={refreshNeedsYou} onFailed={(message) => setRestartFailure({ for: error, message })} />;
   }
   return (
-    <p role="alert" className="mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs break-words text-destructive" data-testid="bots-needs-you-error">
+    <p role="alert" className="tx-notice rounded-xl px-4 py-3 text-xs break-words text-destructive" data-tone="failed" data-testid="bots-needs-you-error">
       Couldn't read what needs you: {error}
     </p>
   );
 }
 
+/** How many questions show before the rest wait behind "Show n more". */
+const LIMIT = 3;
+
 /**
- * The Bots page's Needs you queue (V2.1 Inbox-Zero bar, SuperDesign 45.04): hidden completely when nothing needs
- * attention and there are no errors or undelivered notes. In `slim` mode, shows the top pending question with
- * 1-click recommended answer + `Open chat →` and an expandable overflow toggle when more than one question waits.
+ * What waits for the person, across every bot: the first thing on the Bots page, answered on its own line. It is not
+ * there when nothing waits and nothing went wrong. It is drawn as the shared `NeedsYou` is; its rows are its own,
+ * because a one-press answer is offered only for a question and an answer the row shows whole.
  */
 export function NeedsYouQueue({
   bots,
   needs,
   error = null,
-  slim = false,
 }: {
   bots: Bot[];
   needs: NeedsYou | null;
   error?: string | null;
-  slim?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const storeNeeds = useNeedsYou();
@@ -71,64 +72,38 @@ export function NeedsYouQueue({
     .filter((value) => value.bot);
   const undelivered = (needs?.undelivered ?? storeNeeds?.undelivered ?? []).filter((entry) => bots.some((bot) => bot.id === entry.botId));
 
-  // Inbox-zero: render nothing when 0 questions, 0 errors, 0 unread, and 0 undelivered notes.
   if (entries.length === 0 && !error && unread.length === 0 && undelivered.length === 0) {
     return null;
   }
 
-  const visibleEntries = slim && !expanded ? entries.slice(0, 1) : entries;
+  // One more than the limit is simply shown: "Show 1 more" would take the room of the row it hides.
+  const visibleEntries = expanded || entries.length <= LIMIT + 1 ? entries : entries.slice(0, LIMIT);
   const hiddenCount = entries.length - visibleEntries.length;
 
   return (
-    <section aria-labelledby="bots-needs-you" data-testid="bots-needs-you">
-      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-        <h2 id="bots-needs-you" className="inline-flex items-center gap-1.5 text-2xs font-medium uppercase tracking-[.08em] text-warning">
-          <CircleAlert className="size-3.5 shrink-0" />
-          Needs you
-          {entries.length > 0 && (
-            <span className="rounded-full bg-warning/15 px-1.5 py-px font-mono text-2xs font-semibold tabular-nums text-warning">
-              {entries.length}
-            </span>
-          )}
-        </h2>
-        <div className="flex items-center gap-3">
-          {entries.length > 0 && <p className="text-xs text-faint">Answer here, or open to read first.</p>}
-          {slim && entries.length > 1 && (
-            <button
-              type="button"
-              onClick={() => setExpanded((value) => !value)}
-              aria-expanded={expanded}
-              className="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-warning outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/40"
-              data-testid="bots-needs-you-expand"
-            >
-              {expanded ? "Show less" : `+${hiddenCount} more`}
-              <ChevronDown className={cn("size-3 transition-transform", expanded && "rotate-180")} />
-            </button>
-          )}
-        </div>
-      </div>
+    <section aria-labelledby="bots-needs-you" className="flex min-w-0 flex-col gap-2" data-testid="bots-needs-you">
       {error && <NeedsYouError error={error} />}
       {unread.map(({ bot, error }) => (
-        <p key={bot!.id} role="alert" className="mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs break-words text-destructive" data-testid="bots-needs-you-unread">
-          Couldn't read {bot!.name}'s work list, so its questions are not shown: {error}
-        </p>
+        <Notice key={bot!.id} tone="failed"><span data-testid="bots-needs-you-unread">Couldn't read {bot!.name}'s work list, so its questions are not shown: {error}</span></Notice>
       ))}
-      <div className="mb-2 empty:hidden"><UndeliveredNotes bots={bots} botId={null} /></div>
-      {!error && visibleEntries.length > 0 && (
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-warning/35 bg-card">
-          {visibleEntries.map((entry) => {
-            const bot = bots.find((value) => value.id === entry.botId)!;
-            return (
-              <NeedsYouRow
-                key={entry.kind === "item" ? `${entry.botId}#${entry.item.number}` : entry.requestId}
-                bot={bot}
-                entry={entry}
-                openLabel={slim ? "Open chat →" : "Open"}
-              />
-            );
-          })}
+      <UndeliveredNotes bots={bots} botId={null} />
+      {!error && visibleEntries.length > 0 ? (
+        <div className="tx-needs-you min-w-0 rounded-xl">
+          <h2 id="bots-needs-you" className="flex items-center gap-2 px-4 pt-3 pb-1 text-xs font-medium text-warning">
+            <span aria-hidden className="size-1.5 rounded-full bg-warning" />Needs you
+            {entries.length > 1 && <span className="tabular-nums">{entries.length}</span>}
+          </h2>
+          <div className="px-1 pb-1">
+            {visibleEntries.map((entry) => {
+              const bot = bots.find((value) => value.id === entry.botId)!;
+              return <NeedsYouRow key={entry.kind === "item" ? `${entry.botId}#${entry.item.number}` : entry.requestId} bot={bot} entry={entry} />;
+            })}
+          </div>
+          {hiddenCount > 0 && (
+            <Button variant="ghost" size="sm" className="mx-1.5 mb-1.5" aria-expanded={false} onClick={() => setExpanded(true)} data-testid="bots-needs-you-expand">Show {hiddenCount} more</Button>
+          )}
         </div>
-      )}
+      ) : <h2 id="bots-needs-you" className="sr-only">Needs you</h2>}
     </section>
   );
 }

@@ -8,7 +8,7 @@ import type { DutyInput, DutyReportsTo, DutyState, DutyWake, DutyWakeSource, Qui
  * A bot's duties (PRO-471). A duty is an ordinary automation that names its bot (`automation.bot`), so the duties and
  * their runs arrive with the automations (`automations_changed`, `automation_run`). These calls change them, each
  * through the window's own route: what gives the bot more (adding, editing, running or switching a duty on, quiet
- * hours) carries a person's proof. Every one is refused while Settings → Experimental → Bots is off.
+ * hours) carries a person's proof. Every one is refused while Settings → Bots is off.
  */
 export const dutiesApi = {
   /** The bot's quiet hours, each duty's note, and the home its first checks run in. */

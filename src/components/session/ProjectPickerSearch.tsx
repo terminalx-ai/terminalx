@@ -50,7 +50,7 @@ export function ProjectPickerSearch({
   return (
     <div className="sticky top-0 z-10 -mx-1.5 -mt-1.5 mb-1 bg-popover px-1.5 pb-1 pt-1.5">
       <div className="relative flex items-center">
-        <Search aria-hidden className="pointer-events-none absolute left-2 size-3 text-faint" />
+        <Search aria-hidden className="pointer-events-none absolute left-2.5 size-4 text-faint" />
         <input
           ref={inputRef}
           type="text"
@@ -72,7 +72,7 @@ export function ProjectPickerSearch({
               onEnter();
             }
           }}
-          className="h-7 w-full rounded-md bg-well pl-7 pr-6 text-xs text-foreground placeholder:text-faint outline-none focus:ring-1 focus:ring-ring/60"
+          className="tx-field h-8 w-full rounded-[10px] bg-transparent pl-8 pr-7 text-sm text-foreground outline-none placeholder:text-faint"
         />
         {query && (
           <button

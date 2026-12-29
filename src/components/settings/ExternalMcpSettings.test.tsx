@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { openFolds } from "@/test/settingsFold";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExternalMcpClientSnippets, ExternalMcpStatusView } from "@/lib/externalMcp";
 import { ExternalMcpSettings } from "./ExternalMcpSettings";
@@ -132,7 +133,8 @@ afterEach(() => {
 describe("ExternalMcpSettings", () => {
   it("starts off with safe defaults (read-only on, paired machines and cloud off)", async () => {
     render(<ExternalMcpSettings />);
-    await screen.findByText("External MCP Server");
+    openFolds();
+    await screen.findAllByRole("switch");
     expect(screen.getByText("Off")).toBeTruthy();
 
     const switches = screen.getAllByRole("switch");
@@ -145,20 +147,46 @@ describe("ExternalMcpSettings", () => {
 
   it("enables the server, starts the HTTPS tunnel, and generates a 6-digit Consent PIN", async () => {
     render(<ExternalMcpSettings />);
-    await screen.findByText("External MCP Server");
+    openFolds();
+    await screen.findAllByRole("switch");
 
     const switches = screen.getAllByRole("switch");
     fireEvent.click(switches[0]);
-    await waitFor(() => expect(screen.getByText("Running · 127.0.0.1:7742")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("On at 127.0.0.1:7742")).toBeTruthy());
 
-    fireEvent.click(screen.getByRole("button", { name: /Start HTTPS Tunnel/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Get a public address" }));
     await waitFor(() =>
       expect(screen.getByText("https://quiet-raccoon.trycloudflare.com/mcp")).toBeTruthy(),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Generate Consent PIN/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Make a code" }));
     const pinEl = await screen.findByTestId("external-mcp-consent-pin");
     expect(pinEl.textContent).toBe("482 910");
+  });
+
+  it("says who can reach it with and without a public address, and that the token works as well as a code", async () => {
+    const said = () => document.querySelector('[data-testid="external-mcp"]')!.textContent!;
+    const local = "Only this computer can reach it, until it has a public address.";
+    const open = "Anyone who has the public address can try to connect while this is on.";
+    render(<ExternalMcpSettings />);
+    openFolds();
+    fireEvent.click((await screen.findAllByRole("switch"))[0]);
+    await screen.findByText("On at 127.0.0.1:7742");
+    expect(said()).toContain(local);
+    expect(said()).toContain("a one-time code from this window the first time, or the token.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Get a public address" }));
+    await waitFor(() => expect(said()).toContain(open));
+    expect(said()).not.toContain(local);
+    expect(said()).toContain("a one-time code from this window the first time, or the token.");
+    cleanup();
+
+    // An address of the person's own, without the tunnel.
+    currentStatus = makeStatus({ running: true, effectiveUrl: "https://mcp.example.com/mcp", settings: { ...makeStatus().settings, enabled: true, publicUrl: "https://mcp.example.com" } });
+    render(<ExternalMcpSettings />);
+    openFolds();
+    await waitFor(() => expect(said()).toContain(open));
+    expect(said()).not.toContain(local);
   });
 
   it("displays authorized clients and revokes them on click", async () => {
@@ -198,29 +226,32 @@ describe("ExternalMcpSettings", () => {
     });
 
     render(<ExternalMcpSettings />);
+    openFolds();
+    await screen.findAllByRole("switch");
     await screen.findByText("ChatGPT");
     expect(screen.getByText("mcp:read")).toBeTruthy();
 
     // Open audit log and verify denied cross-machine attempt renders client name and valid time.
-    fireEvent.click(screen.getByRole("button", { name: /Recent External MCP Activity/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^What they did/ }));
     expect(screen.getByText("machines_manage")).toBeTruthy();
     expect(screen.getByText("Denied")).toBeTruthy();
     expect(screen.queryByText("Invalid Date")).toBeNull();
 
     // Revoke client.
-    fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() =>
-      expect(screen.getByText("No external OAuth clients are authorized yet.")).toBeTruthy(),
+      expect(screen.getByText("None yet.")).toBeTruthy(),
     );
     expect(calls).toContainEqual(["external_mcp_revoke_client", { clientId: "client-chatgpt" }]);
   });
 
   it("only requests the static Bearer token on explicit Copy Bearer Token click and copies via native copy_text", async () => {
     render(<ExternalMcpSettings />);
-    await screen.findByText("External MCP Server");
+    openFolds();
+    await screen.findAllByRole("switch");
 
     expect(calls.some(([cmd]) => cmd === "external_mcp_client_config")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: /Copy Bearer Token/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy token" }));
     await waitFor(() =>
       expect(calls).toContainEqual(["external_mcp_client_config", { includeToken: true }]),
     );
@@ -228,21 +259,22 @@ describe("ExternalMcpSettings", () => {
       expect(calls).toContainEqual(["copy_text", { text: "secret-token-value-1234567890123456" }]),
     );
     const status = await screen.findByRole("status");
-    expect(status.textContent).toContain("Copied static Bearer token to clipboard.");
+    expect(status.textContent).toContain("Copied the token.");
 
     // Copy URL also routes through copy_text.
-    fireEvent.click(screen.getByRole("button", { name: /Copy URL/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
     await waitFor(() =>
       expect(calls).toContainEqual(["copy_text", { text: "http://127.0.0.1:7742/mcp" }]),
     );
     await waitFor(() =>
-      expect(screen.getByRole("status").textContent).toContain("Copied MCP URL to clipboard."),
+      expect(screen.getByRole("status").textContent).toContain("Copied the address."),
     );
   });
 
   it("clears previous notice and surfaces an alert when clipboard copy fails", async () => {
     render(<ExternalMcpSettings />);
-    await screen.findByText("External MCP Server");
+    openFolds();
+    await screen.findAllByRole("switch");
 
     invoke.mockImplementationOnce(async (command: string, args?: Record<string, unknown>) => {
       calls.push([command, args]);
@@ -250,7 +282,7 @@ describe("ExternalMcpSettings", () => {
       return currentStatus;
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Copy URL/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Could not copy to clipboard:");
     expect(screen.queryByRole("status")).toBeNull();

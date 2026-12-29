@@ -16,11 +16,11 @@ import { useLargeText } from "@mobile/ui/text-size";
 import { useTheme } from "@mobile/ui/theme";
 
 export const ORGANIZATION_TEXT = {
-  belongs: "Cloud workspaces, the compute they run on and the agent logins they use belong to an organization.",
+  belongs: "Cloud VMs, the compute they run on and the agent logins they use belong to an organization.",
   choose: "Choose the organization to set up.",
   personal: "Just you. A personal organization cannot have members.",
   create: "Create an organization",
-  createDetail: "For a team: invite people later and share workspaces with them.",
+  createDetail: "For a team: invite people later and share VMs with them.",
   elsewhere: "To create an organization for a team, use the TerminalX desktop app or the web console. Your account service does not take it from the phone yet.",
   member: "an owner or admin sets it up",
   connected: "compute connected",
@@ -121,7 +121,7 @@ export default function SetupOrganizationScreen() {
         {/* An account with no organization yet has none to carry on with: it creates one. */}
         {selected ? <Button label={continueLabel(selected)} onPress={carryOn} /> : creates ? <Button label={ORGANIZATION_TEXT.create} onPress={create} /> : null}
       </View>
-    </View> : <EmptyState title="Sign in to set up cloud workspaces" detail="Sign in to see your organizations." />}
+    </View> : <EmptyState title="Sign in to set up cloud VMs" detail="Sign in to see your organizations." />}
   </>;
 }
 

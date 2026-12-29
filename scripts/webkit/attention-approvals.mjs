@@ -263,7 +263,7 @@ try {
     const modeButton = page.locator('main [role="tabpanel"]:not([aria-hidden="true"]) [data-testid="permission-mode"]').first();
     await modeButton.focus();
     await page.keyboard.press("Enter");
-    await page.getByRole("menuitemradio", { name: /^Bypass\b/ }).focus();
+    await page.getByRole("menuitemradio", { name: /^Full access/ }).focus();
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog");
     await dialog.waitFor();
@@ -275,7 +275,7 @@ try {
     assert.ok(await cancel.evaluate(el => el === document.activeElement));
     await cancel.scrollIntoViewIfNeeded();
     await unobscured(cancel, "confirmation Cancel");
-    await unobscured(dialog.getByRole("button", { name: "Bypass permissions", exact: true }), "confirmation action");
+    await unobscured(dialog.getByRole("button", { name: "Full access", exact: true }), "confirmation action");
     await page.keyboard.press(process.platform === "darwin" ? "Alt+Tab" : "Tab");
     assert.ok(await dialog.evaluate(el => el.contains(document.activeElement)), "focus stays inside the modal");
     await cancel.click();

@@ -51,9 +51,11 @@ export function ReadingAloudBar({ sessionId, tabId }: { sessionId: string; tabId
         <span className="font-medium">
           {state.status === "loading" ? "Starting speech…" : "Reading aloud"}
         </span>
-        <span className="tabular-nums text-muted-foreground" data-testid="reading-aloud-time">
-          {formatSpeechTime(elapsed)} / {formatSpeechTime(state.estimatedSeconds)}
-        </span>
+        {state.status === "playing" && (
+          <span className="tabular-nums text-muted-foreground" data-testid="reading-aloud-time">
+            {formatSpeechTime(elapsed)} / {formatSpeechTime(state.estimatedSeconds)}
+          </span>
+        )}
         <Button
           size="xs"
           variant="ghost"

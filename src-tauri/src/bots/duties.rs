@@ -1182,8 +1182,44 @@ pub(crate) fn local_timezone() -> String {
     std::fs::read_link("/etc/localtime")
         .ok()
         .and_then(|target| target.to_string_lossy().split("zoneinfo/").nth(1).map(str::to_owned))
+        .or_else(system_timezone)
         .filter(|name| known(name))
         .unwrap_or_else(|| "UTC".into())
+}
+
+/// Elsewhere `/etc/localtime` is all there is to ask.
+#[cfg(not(windows))]
+fn system_timezone() -> Option<String> {
+    None
+}
+
+/// Windows keeps its own names for time zones. The ICU library that comes with
+/// it (since Windows 10 1903) says the IANA name of the one that is set.
+#[cfg(windows)]
+fn system_timezone() -> Option<String> {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    /// `int32_t f(UChar *result, int32_t capacity, UErrorCode *status)`
+    type NameOfZone = unsafe extern "C" fn(*mut u16, i32, *mut i32) -> i32;
+    let library: Vec<u16> = "icu.dll\0".encode_utf16().collect();
+    // SAFETY: the name ends in a NUL, and only the system's own folder is searched.
+    let icu = unsafe { LoadLibraryExW(library.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if icu.is_null() {
+        return None;
+    }
+    // The first reads the zone anew; an older ICU has only the second, which keeps the one it read first.
+    [c"ucal_getHostTimeZone", c"ucal_getDefaultTimeZone"].into_iter().find_map(|function| {
+        let mut name = [0u16; 128];
+        // Above zero is a failure, below it a warning.
+        let mut status = 0i32;
+        // SAFETY: both functions have the signature above and write at most `name.len()` units. The library stays loaded.
+        let length = unsafe {
+            let address = GetProcAddress(icu, function.as_ptr().cast())?;
+            let name_of_zone = std::mem::transmute::<unsafe extern "system" fn() -> isize, NameOfZone>(address);
+            name_of_zone(name.as_mut_ptr(), name.len() as i32, &mut status)
+        };
+        let name = name.get(..usize::try_from(length).ok()?)?;
+        (status <= 0 && !name.is_empty()).then(|| String::from_utf16_lossy(name))
+    })
 }
 
 /// At hire: each of the role template's duties that wakes on a schedule or

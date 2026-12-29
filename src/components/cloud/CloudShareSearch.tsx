@@ -53,9 +53,9 @@ export function CloudShareSearch({ orgId, organization, contextRevision, people,
       data-cloud-share-search-open={open && !disabled ? "" : undefined}
       className="flex min-w-0 flex-col gap-1.5"
     >
-      <label className="flex min-w-0 items-center gap-2 rounded-md border border-hairline px-3 py-2 focus-within:border-ring focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50">
-        <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <input type="search" className="min-w-0 flex-1 bg-transparent text-sm outline-none" aria-label={label}
+      <label className="tx-field flex h-9 min-w-0 items-center gap-2 rounded-[11px] px-3">
+        <Search className="size-4 shrink-0 text-faint" aria-hidden />
+        <input type="search" className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint" aria-label={label}
           placeholder={label} maxLength={120} value={query} disabled={disabled}
           onFocus={() => setOpen(true)} onChange={(event) => { setQuery(event.target.value); setOpen(true); }} />
       </label>
@@ -106,17 +106,17 @@ function SearchResults({ query, orgId, organization, contextRevision, people, sh
   }));
   const matches = [...people, ...groups];
   return (
-    <div className="max-h-48 overflow-y-auto rounded-md border border-hairline" role="region" aria-label="People and groups matching the search">
-      {matches.length > 0 && <ul className="divide-y divide-hairline">
+    <div className="tx-notice max-h-56 overflow-y-auto rounded-xl p-1 text-xs scrollbar-thin" role="region" aria-label="People and groups matching the search">
+      {matches.length > 0 && <ul>
         {matches.map((row) => {
           const added = shared.has(shareRowKey(row));
           return <li key={shareRowKey(row)}>
-            <button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-left outline-none hover:bg-well focus-visible:bg-well focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:text-muted-foreground" disabled={added} onClick={() => onSelect(row)}>
+            <button type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:text-muted-foreground disabled:hover:bg-transparent" disabled={added} onClick={() => onSelect(row)}>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm">{row.name}</span>
                 {row.detail && <span className="block truncate text-muted-foreground">{row.detail}</span>}
               </span>
-              {added && <span>Already added</span>}
+              {added && <span className="shrink-0">Already added</span>}
             </button>
           </li>;
         })}
@@ -124,11 +124,11 @@ function SearchResults({ query, orgId, organization, contextRevision, people, sh
       {loading && <p className="px-3 py-2 text-muted-foreground" role="status">Searching groups…</p>}
       {failed && <div className="flex items-center justify-between gap-2 px-3 py-2" role="alert">
         Could not load groups.
-        <Button size="sm" variant="outline" onClick={() => { setFailed(false); setLoading(true); setAttempt((count) => count + 1); }}>Retry search</Button>
+        <Button size="sm" variant="secondary" onClick={() => { setFailed(false); setLoading(true); setAttempt((count) => count + 1); }}>Retry search</Button>
       </div>}
       {!loading && !failed && page?.nextCursor && <Button size="sm" variant="ghost" className="m-1" onClick={() => { setLoading(true); setPagination({ query, cursor: page.nextCursor }); }}>More groups</Button>}
       {!loading && !failed && matches.length === 0 && <p className="px-3 py-2 text-muted-foreground">
-        No one matches the search. You can add members and groups of {organization}.
+        No one matches “{query.trim()}”. Only members and groups of {organization} can be added.
       </p>}
     </div>
   );

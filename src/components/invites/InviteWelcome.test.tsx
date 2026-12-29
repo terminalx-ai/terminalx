@@ -127,7 +127,7 @@ it("keeps the card open with a short reason when accepting is refused", async ()
 
 it("points to Model access for an own model route", async () => {
   render(<InviteWelcome invite={invite} onClose={() => undefined} />);
-  fireEvent.click(screen.getByRole("button", { name: "use my own model route" }));
+  fireEvent.click(screen.getByRole("button", { name: "Use my own model route" }));
   expect(screen.getByText(/Settings → Orbit Labs → Model access/)).toBeTruthy();
 });
 

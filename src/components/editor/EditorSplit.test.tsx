@@ -231,17 +231,15 @@ it("shares persisted diff options, file wrapping and exact-text copying with the
   vi.mocked(api.fileContentsAt).mockResolvedValue({ before: "  const x = 1;\n", after: "const x=1;\n" });
   openDiff("split", "/workspace", "options.ts", { scope: "turn", range: { base: "before", head: "after" } });
   const first = render(<TooltipProvider><EditorSplit sessionId="split" active /></TooltipProvider>);
-  await screen.findByRole("button", { name: "Copy file contents" });
-  // The button commits with the diff; CodeMirror is built in DiffPane's effect after it.
   await waitFor(() => expect(first.container.querySelector(".cm-changedLine")).not.toBeNull());
   fireEvent.click(within(openViewOptions()).getByRole("menuitemcheckbox", { name: "Hide whitespace changes" }));
   expect(first.container.querySelector(".cm-changedLine")).toBeNull();
   fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Wrap lines" }));
   expect(first.container.querySelector(".cm-lineWrapping")).toBeNull();
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
-  fireEvent.click(screen.getByRole("radio", { name: "Split" }));
+  fireEvent.click(within(openViewOptions()).getByRole("menuitemradio", { name: "Side by side" }));
   expect(first.container.querySelectorAll(".cm-content")).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", { name: "Copy file contents" }));
+  fireEvent.click(within(openViewOptions()).getByRole("menuitem", { name: "Copy file contents" }));
   await screen.findByText("Copied file");
   expect(copyText).toHaveBeenCalledWith("const x=1;\n");
   expect(api.fileContentsAt).toHaveBeenCalledTimes(1);
@@ -252,10 +250,10 @@ it("shares persisted diff options, file wrapping and exact-text copying with the
   fireEvent.click(screen.getByRole("radio", { name: "Diff" }));
   first.unmount();
   const second = render(<TooltipProvider><EditorSplit sessionId="split" active /></TooltipProvider>);
-  await screen.findByRole("button", { name: "Copy file contents" });
-  expect(screen.getByRole("radio", { name: "Split" }).getAttribute("aria-checked")).toBe("true");
-  expect(within(openViewOptions()).getByRole("menuitemcheckbox", { name: "Hide whitespace changes" }).getAttribute("aria-checked")).toBe("true");
   await waitFor(() => expect(second.container.querySelectorAll(".cm-content")).toHaveLength(2));
+  const menu = openViewOptions();
+  expect(within(menu).getByRole("menuitemradio", { name: "Side by side" }).getAttribute("aria-checked")).toBe("true");
+  expect(within(menu).getByRole("menuitemcheckbox", { name: "Hide whitespace changes" }).getAttribute("aria-checked")).toBe("true");
   expect(second.container.querySelector(".cm-lineWrapping")).toBeNull();
 });
 
@@ -264,7 +262,7 @@ it("discards a live comparison from the centre diff header and refreshes it, but
   vi.mocked(api.reviewRange).mockResolvedValue({ base: "merge-base", head: "fresh", target: "main" });
   const id = openDiff("split", "/workspace", "live.ts", { scope: "all", range: { base: "merge-base", head: "snapshot" }, target: "main" });
   const view = render(<TooltipProvider><EditorSplit sessionId="split" active /></TooltipProvider>);
-  await screen.findByRole("button", { name: "Copy file contents" });
+  await waitFor(() => expect(view.container.querySelector(".cm-content")).not.toBeNull());
   fireEvent.click(within(openViewOptions()).getByRole("menuitem", { name: "Discard changes to live.ts" }));
   expect(git.discard).not.toHaveBeenCalled();
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Discard" }));

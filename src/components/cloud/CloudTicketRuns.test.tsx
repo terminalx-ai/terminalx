@@ -138,14 +138,14 @@ describe("an automation that tickets start", () => {
   it("shows its tickets, its spend against its cap, and that model usage is not in it", async () => {
     openDialog();
     const row = await screen.findByTestId(`cloud-schedule-${ID}`);
-    expect(row.textContent).toContain("A ticket is ready · A VM per ticket");
+    expect(row.textContent).toMatch(/When a ticket is ready.*A VM per ticket/s);
     const summary = within(row).getByTestId("ticket-automation-summary").textContent;
     expect(summary).toContain("1 needs you · 1 working · 3 asleep · 4 queued");
     expect(summary).toContain("€1.25 of €5.00 in the last 24 hours");
     expect(summary).not.toContain("cap reached");
     // What a cost leaves out is said once for the page; the limits are there to open.
     expect(document.body.textContent!.match(/Storage and model usage are not included/g)).toHaveLength(1);
-    expect(within(row).getByTestId("ticket-limits").hasAttribute("open")).toBe(false);
+    expect(within(row).getByTestId("ticket-limits").getAttribute("data-state")).toBe("closed");
     // The figures of a timer say nothing about tickets.
     expect(row.textContent).not.toMatch(/720|24 runs|forks/);
     expect(row.textContent).toContain("at most 2 VMs awake at once");
@@ -170,7 +170,7 @@ describe("an automation that tickets start", () => {
     listed = ticketAutomation({ spend: { currency: "EUR", last24hMicros: 5_100_000, monthMicros: 9_000_000, dailyCapMicros: 5_000_000 } });
     openDialog();
     const summary = await screen.findByTestId("ticket-automation-summary");
-    expect(within(summary).getByText("Daily cap reached").className).toContain("tx-pill-waiting");
+    expect(within(summary).getByText("Daily cap reached").parentElement!.className).toContain("text-warning");
     expect(summary.textContent).toContain("Nothing new starts and no sleeping VM is woken by itself");
   });
 });
@@ -209,17 +209,17 @@ describe("the tickets", () => {
     expect(asks.textContent).toContain("Which port should it use?");
     expect(asks.textContent).toContain("Awake 45 min · €0.09");
     // The next step for each phase. A sleeping VM is not woken by a look: the workspace opens stopped.
-    expect(asks.textContent).toContain("After opening, Start workspace wakes the VM; machine time counts again.");
-    expect(list.textContent).not.toContain("Workspace ID");
+    expect(asks.textContent).toContain("After opening, Wake VM wakes the VM; machine time counts again.");
+    expect(list.textContent).not.toContain("VM ID");
     fireEvent.click(within(asks).getByRole("button", { name: /Open and answer/ }));
     expect(mocks.openRun).toHaveBeenCalledOnce();
     const ready = screen.getByTestId("automation-run-ready");
-    expect(within(ready).getAllByRole("button").map((button) => button.textContent)).toEqual(expect.arrayContaining(["Open pull request ", "Open run workspace "]));
+    expect(within(ready).getAllByRole("button").map((button) => button.textContent)).toEqual(expect.arrayContaining(["Open pull request ", "Open run VM "]));
     fireEvent.click(within(ready).getByRole("button", { name: /Open pull request$/ }));
     expect(mocks.openUrl).toHaveBeenLastCalledWith("https://github.com/acme/app/pull/41");
 
     const asleep = screen.getByTestId("automation-run-asleep");
-    expect(within(asleep).getByText("Asleep").className).toContain("tx-pill-neutral");
+    expect(within(asleep).getByText("Asleep").parentElement!.className).toContain("text-muted-foreground");
     expect(asleep.textContent).toContain("Its VM is asleep, no machine time is counted.");
     fireEvent.click(within(asleep).getByRole("button", { name: "Open pull request #40 on GitHub" }));
     expect(mocks.openUrl).toHaveBeenCalledWith("https://github.com/acme/app/pull/40");
@@ -233,13 +233,13 @@ describe("the tickets", () => {
 
     const over = screen.getByTestId("automation-run-over");
     expect(within(over).queryByRole("button", { name: /Stop|Start/ })).toBeNull();
-    expect(within(over).getByRole("button", { name: /Open run workspace/ })).toBeTruthy();
+    expect(within(over).getByRole("button", { name: /Open run VM/ })).toBeTruthy();
   });
 
   it("shows a phase and a reason of a newer server in plain words, without alarm, and can still stop it", async () => {
     runs = [run("r1", { phase: "rehearsing-merge", waitReason: "moon-phase", needs: "astrologer" })];
     const list = await showTickets();
-    expect(within(list).getByText("Rehearsing merge").className).toContain("tx-pill-neutral");
+    expect(within(list).getByText("Rehearsing merge").parentElement!.className).toContain("text-muted-foreground");
     expect(list.textContent).toContain("Waiting: moon phase.");
     expect(within(list).getByRole("button", { name: "Stop #12" })).toBeTruthy();
   });
@@ -255,7 +255,7 @@ describe("the tickets", () => {
     const failed = screen.getByTestId("automation-run-failed");
     expect(failed.textContent).toMatch(/Work that was not pushed is still on this VM until Dec 28.*, then in the archive\./);
     expect(failed.textContent).toContain("2 more events on this ticket started nothing");
-    expect(within(failed).getByRole("button", { name: /Open run workspace/ })).toBeTruthy();
+    expect(within(failed).getByRole("button", { name: /Open run VM/ })).toBeTruthy();
     for (const id of ["merged", "gone"]) expect(screen.getByTestId(`automation-run-${id}`).textContent).not.toContain("not pushed");
     expect(document.body.textContent).not.toContain("archival not observed");
   });
@@ -336,7 +336,7 @@ describe("the tickets", () => {
     mocks.startNow.mockRejectedValueOnce({ code: "cloud_workspace_quota_exceeded" });
     fireEvent.click(screen.getByRole("button", { name: "Start #12 now" }));
     fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Start now" }));
-    expect(await screen.findByText(/no room for another workspace/)).toBeTruthy();
+    expect(await screen.findByText(/no room for another VM/)).toBeTruthy();
     expect(document.body.textContent).not.toContain("scheduled tasks as allowed");
   });
 
@@ -425,8 +425,8 @@ describe("setting one up", () => {
     const trigger = screen.getByRole("group", { name: "Ticket trigger" });
     expect(trigger.textContent).toContain("only if a member of the repository wrote it or a member adds the label");
     const reach = screen.getByRole("group", { name: "What a ticket's agent can reach" });
-    expect(reach.textContent).toMatch(/writes to this repository alone.*can use the workspace's secrets, except GitHub tokens and private keys.*can push to the default branch, whoever merges/);
-    expect(screen.queryByRole("combobox", { name: "Workspace mode" })).toBeNull();
+    expect(reach.textContent).toMatch(/writes to this repository alone.*can use the VM's secrets, except GitHub tokens and private keys.*can push to the default branch, whoever merges/);
+    expect(screen.queryByRole("combobox", { name: "VM mode" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "After a run" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: /forks/ })).toBeNull();
     expect(screen.getByTestId("ticket-cleanup").textContent).toMatch(/Merged or closed: archived at once.*Everything else: kept 3 days/);
@@ -453,13 +453,13 @@ describe("setting one up", () => {
     });
   });
 
-  it("starts in Bypass permissions, warns about Accept edits, and offers no mode that cannot work", async () => {
+  it("starts in Full access, warns about Accept edits, and offers no mode that cannot work", async () => {
     await newTicketForm();
     const mode = () => screen.getByRole("combobox", { name: "Permission mode" });
-    expect(mode().textContent).toContain("Bypass permissions");
-    expect(screen.getByTestId("cloud-schedule-mode-note").textContent).toContain("Bypass permissions runs edits and commands without asking inside the ticket's VM.");
+    expect(mode().textContent).toContain("Full access");
+    expect(screen.getByTestId("cloud-schedule-mode-note").textContent).toContain("Full access runs edits and commands without asking inside the ticket's VM.");
     fireEvent.click(mode());
-    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Auto", "Accept edits", "Bypass permissions"]);
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Auto", "Accept edits", "Full access"]);
     fireEvent.click(screen.getByRole("option", { name: "Accept edits" }));
     expect(screen.getByRole("note").textContent).toBe("The agent asks before it runs commands, so most tickets will stop and wait for you.");
     // The timer's own choice comes back with it.

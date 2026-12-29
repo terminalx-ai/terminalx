@@ -21,7 +21,7 @@ pub fn recovery_for(code: &str) -> Option<String> {
         "browser_no_tab" => "Open a tab with terminalx tab create --url <url> --json.",
         "browser_stale_ref" => "Run terminalx snapshot --json and retry with fresh refs.",
         "browser_tab_not_found" => "Run terminalx tab list --json before switching, closing or targeting a page.",
-        "browser_unavailable" => "Install the browser runtime from TerminalX → Settings → General, then retry.",
+        "browser_unavailable" => "Install the browser runtime from TerminalX → Settings → Browser and links, then retry.",
         "browser_timeout" => "Retry once; if it repeats, run terminalx tab list --json to confirm the page is still open.",
         "browser_profile_not_found" => "Run terminalx tab profile list --json and use a listed id.",
         "browser_no_workspace" => "Run from a TerminalX session, or pass --worktree <selector> or --page <id>.",

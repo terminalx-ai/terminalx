@@ -57,14 +57,14 @@ const openMenu = () => {
   return screen.getByRole("menu");
 };
 
-it("lists the four items in order, in Preview and in Source", async () => {
+it("lists its items in order, in Preview and in Source", async () => {
   const { entry } = await mount("README.md");
   for (const mode of ["preview", "source"] as const) {
     act(() => setViewMode(entry.id, mode));
     const menu = openMenu();
     expect(within(menu).getByText("View options")).toBeTruthy();
     const items = [...menu.querySelectorAll("[role^=menuitem]")].map((item) => item.textContent?.trim());
-    expect(items).toEqual(["Wrap lines", "Show whitespace", expect.stringMatching(/^Copy file contents.+C$/), "Download"]);
+    expect(items).toEqual(["Wrap lines", "Show whitespace", expect.stringMatching(/^Copy file contents.+C$/), "Download", revealInFileManager]);
     fireEvent.keyDown(menu, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   }
@@ -111,7 +111,7 @@ it("copies the whole file when only its start is shown", async () => {
   vi.mocked(fs.readText).mockResolvedValue({ content: "start", binary: false, truncated: true, mtimeMs: 1, size: 9_000_000 });
   vi.mocked(fs.readWholeText).mockResolvedValue("start and the rest");
   await mount("big.log");
-  fireEvent.click(screen.getByRole("button", { name: "Copy file contents" }));
+  fireEvent.click(within(openMenu()).getByRole("menuitem", { name: /Copy file contents/ }));
   await waitFor(() => expect(copyText).toHaveBeenCalledWith("start and the rest"));
   expect(fs.readWholeText).toHaveBeenCalledWith("/workspace/big.log");
 });
@@ -119,7 +119,7 @@ it("copies the whole file when only its start is shown", async () => {
 it("says so when a copy fails", async () => {
   vi.mocked(copyText).mockRejectedValueOnce(new Error("pasteboard busy"));
   await mount();
-  fireEvent.click(screen.getByRole("button", { name: "Copy file contents" }));
+  fireEvent.click(within(openMenu()).getByRole("menuitem", { name: /Copy file contents/ }));
   expect(await screen.findByText(/Could not copy the file: .*pasteboard busy/)).toBeTruthy();
 });
 
@@ -132,14 +132,14 @@ it("downloads a local file byte for byte, or its unsaved buffer, to the chosen p
   expect(await screen.findByText("Saved a copy to /Users/me/Downloads/notes.txt")).toBeTruthy();
 
   act(() => view(container).dispatch({ changes: { from: 0, insert: "draft " } }));
-  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Download" }));
   await waitFor(() => expect(fs.exportFile).toHaveBeenLastCalledWith("/Users/me/Downloads/notes.txt", { content: `draft ${TEXT}` }));
 });
 
 it("writes nothing when the save dialog is cancelled", async () => {
   vi.mocked(save).mockResolvedValue(null);
   await mount();
-  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Download" }));
   await waitFor(() => expect(save).toHaveBeenCalled());
   expect(fs.exportFile).not.toHaveBeenCalled();
 });
@@ -160,20 +160,21 @@ it("downloads a cloud workspace's file as its text", async () => {
   try {
     vi.mocked(save).mockResolvedValue("/Users/me/Downloads/main.rs");
     await mount("src/main.rs", `cloud://${key}`, key);
-    expect(screen.queryByRole("button", { name: revealInFileManager })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Download" }));
+    expect(within(openMenu()).queryByRole("menuitem", { name: revealInFileManager })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "Download" }));
     await waitFor(() => expect(fs.exportFile).toHaveBeenCalledWith("/Users/me/Downloads/main.rs", { content: "remote text\n" }));
   } finally {
     unregister();
   }
 });
 
-it("leaves Copy and Download to the menu at the side panel's default width, so the file's name fits", async () => {
-  await mount("docs/scripts.md");
-  // The panel starts 400 px wide (prefs.ts): the buttons come in only where the breadcrumb has room beside them.
-  for (const name of ["Copy file contents", "Download"]) {
-    const from = Number(/@min-\[(\d+)px\]\/editor-toolbar:inline-flex/.exec(screen.getByRole("button", { name, hidden: true }).className)?.[1]);
-    expect(from).toBe(480);
-    expect(from).toBeGreaterThan(400);
-  }
+it("keeps the toolbar to the file, its views and one menu, and shows Save only with something to save", async () => {
+  const { container } = await mount("docs/scripts.md");
+  for (const name of ["Copy file contents", "Download", revealInFileManager, "Save"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Source" }));
+  await waitFor(() => expect(container.querySelector(".cm-editor")).not.toBeNull());
+  act(() => view(container).dispatch({ changes: { from: 0, insert: "new " } }));
+  expect(await screen.findByRole("button", { name: "Save" })).toBeTruthy();
 });

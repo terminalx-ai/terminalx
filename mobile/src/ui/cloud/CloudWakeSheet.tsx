@@ -138,7 +138,7 @@ export function CloudWakeSheet({
             <View
               style={[
                 styles.powerIcon,
-                { backgroundColor: `${palette.accent}24`, borderColor: `${palette.accent}55` },
+                { backgroundColor: palette.selected, borderColor: `${palette.accent}55` },
               ]}
             >
               <Power size={20} color={palette.accent} />
@@ -146,9 +146,9 @@ export function CloudWakeSheet({
             <View style={styles.headerCopy}>
               <View style={styles.titleRow}>
                 <Text accessibilityRole="header" style={[styles.title, { color: palette.ink }]}>
-                  Start this workspace?
+                  Wake this VM?
                 </Text>
-                <View style={[styles.stoppedPill, { backgroundColor: `${palette.warning}24` }]}>
+                <View style={[styles.stoppedPill]}>
                   <Text style={[styles.stoppedPillText, { color: palette.warning }]}>Stopped</Text>
                 </View>
               </View>
@@ -200,7 +200,7 @@ export function CloudWakeSheet({
               <Pressable
                 testID="cloud-wake-confirm"
                 accessibilityRole="button"
-                accessibilityLabel={waking ? "Starting workspace" : confirmLabel}
+                accessibilityLabel={waking ? "Waking VM" : confirmLabel}
                 accessibilityState={{ disabled: waking }}
                 disabled={waking}
                 onPress={onConfirm}
@@ -208,13 +208,13 @@ export function CloudWakeSheet({
                   styles.primaryButton,
                   {
                     backgroundColor: palette.accent,
-                    opacity: waking ? 0.55 : pressed ? 0.8 : 1,
+                    opacity: waking ? 0.55 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                   },
                 ]}
               >
                 <Play size={16} color={palette.accentInk} />
                 <Text style={[styles.primaryButtonText, { color: palette.accentInk }]}>
-                  {waking ? "Starting workspace…" : confirmLabel}
+                  {waking ? "Waking VM…" : confirmLabel}
                 </Text>
               </Pressable>
             ) : null}
@@ -230,7 +230,7 @@ export function CloudWakeSheet({
                 {
                   backgroundColor: palette.raised,
                   borderColor: palette.border,
-                  opacity: waking ? 0.5 : pressed ? 0.8 : 1,
+                  opacity: waking ? 0.5 : 1, transform: [{ scale: pressed ? 0.97 : 1 }],
                 },
               ]}
             >
@@ -251,8 +251,8 @@ const styles = StyleSheet.create({
   scrim: { flex: 1 },
   sheet: {
     maxHeight: "88%",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingTop: 10,
@@ -265,7 +265,7 @@ const styles = StyleSheet.create({
   powerIcon: {
     width: 42,
     height: 42,
-    borderRadius: 13,
+    borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",
@@ -273,11 +273,11 @@ const styles = StyleSheet.create({
   headerCopy: { flex: 1, minWidth: 0, gap: 4 },
   titleRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
   title: { fontSize: 17, fontWeight: "600", lineHeight: 22 },
-  stoppedPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
-  stoppedPillText: { fontSize: 11, fontWeight: "600", lineHeight: 15 },
-  description: { fontSize: 14, lineHeight: 20 },
+  stoppedPill: {  },
+  stoppedPillText: { fontSize: 12, fontWeight: "600", lineHeight: 16 },
+  description: { fontSize: 15, lineHeight: 20 },
   card: {
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
     overflow: "hidden",
   },
@@ -323,5 +323,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  secondaryButtonText: { fontSize: 14, fontWeight: "600", textAlign: "center" },
+  secondaryButtonText: { fontSize: 15, fontWeight: "600", textAlign: "center" },
 });

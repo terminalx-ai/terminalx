@@ -5,7 +5,7 @@ export type ThemeId = "den" | "slate" | "moss" | "ember";
 export type Mode = "system" | "light" | "dark";
 export type ResolvedMode = "light" | "dark";
 export type AccentId = "default" | "amber" | "blue" | "emerald" | "coral" | "violet" | "teal" | "rose";
-export type AccentSwatchId = Exclude<AccentId, "default">;
+export type AccentSwatchId = Exclude<AccentId, "default"> | "ink";
 export type ColourVisionMode = "default" | "red-green" | "blue-yellow";
 
 export const COLOUR_VISION_MODES: readonly { id: ColourVisionMode; label: string; hint?: string }[] = [
@@ -32,6 +32,9 @@ export interface AccentInfo {
   swatchLight: string;
 }
 
+/** The black and white of a theme without a colour of its own. It is only ever that theme's default, so it is never stored. */
+export const INK_ACCENT: AccentInfo = { id: "ink", name: "Black and white", swatchDark: "oklch(1 0 0)", swatchLight: "oklch(0 0 0)" };
+
 export const ACCENTS: readonly AccentInfo[] = [
   { id: "amber", name: "Amber", swatchDark: "oklch(0.78 0.13 70)", swatchLight: "oklch(0.47 0.14 65)" },
   { id: "blue", name: "Blue", swatchDark: "oklch(0.75 0.13 250)", swatchLight: "oklch(0.46 0.15 250)" },
@@ -44,7 +47,7 @@ export const ACCENTS: readonly AccentInfo[] = [
 
 /** Each theme's built-in accent colour, marked as its default in Appearance › Accent. */
 export const THEME_DEFAULT_ACCENT: Record<ThemeId, AccentSwatchId> = {
-  den: "amber",
+  den: "ink",
   slate: "blue",
   moss: "emerald",
   ember: "coral",

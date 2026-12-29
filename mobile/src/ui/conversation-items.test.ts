@@ -41,7 +41,7 @@ describe("one row per message sent to the agent (#541)", () => {
 });
 
 it("keeps one native board action with the last related update and hides old launch instructions", () => {
-  const link = "[Open Swarm](terminalx://swarm/swarm-42)";
+  const link = "[Open swarm](terminalx://swarm/swarm-42)";
   const launch = turn(`You are @coordinator for swarm swarm-42 (Example). ${link}\n\nGoal: Review work\nAlso check backups\n\nVerify the restore.\n\nLaunch configuration:\n- Target worker count: 2\n\nCoordinator policy:\n6. ${link}`);
   launch.work = [{ kind: "text", key: "a6", seq: 6, text: `One. ${link}\n\nTwo. ${link}` }];
   const followUp = { ...turn("Continue"), key: "t7", work: [{ kind: "text" as const, key: "a8", seq: 8, text: `Done. ${link}` }] };

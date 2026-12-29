@@ -3,7 +3,7 @@
 // (`pnpm build` first). Never enables native production transport.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { LEGACY_SIDEBAR_SCRIPT, launch, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, serve, sidebar, pressInSubmenu } from "./harness.mjs";
 
 const fixture = (await Promise.all(["tauri-stub.js", "cloud-runtime-stub.js", "local-sharing-stub.js", "dashboard-stub.js"].map((file) => readFile(new URL(file, import.meta.url), "utf8")))).join("\n");
 const server = await serve();
@@ -54,13 +54,23 @@ async function sidebarShown(page, shown) {
     await page.locator('[data-testid="panel-presence"][data-side="left"]').waitFor({ state: "detached" });
   }
 }
-// PRO-385: Table/Board moved from the header into the Display menu (02.15).
-// The choice is saved, so a second visit may already show the table.
+// List, board or table: the switch beside the search. The choice is saved, so a second visit may already show the table.
 async function showTable(page) {
-  await page.getByRole("button", { name: "Display", exact: true }).click();
-  await page.getByRole("menu").getByRole("button", { name: "Table", exact: true }).click();
-  await page.keyboard.press("Escape");
+  await page.getByRole("radio", { name: "Table", exact: true }).click();
   await page.getByRole("table", { name: "Sessions" }).waitFor();
+}
+/** The one Filter button, opened on one of its lines. */
+async function openFilter(page, line) {
+  await page.getByRole("button", { name: /^Filter(?:, \d+ on)?$/ }).click();
+  await page.getByRole("menuitem", { name: new RegExp(`^${line}`) }).click();
+  const panel = page.getByRole("menu").last();
+  await panel.locator('[role^="menuitem"]').first().waitFor();
+  await reachable(panel, `${line}: its choices fit the window`);
+  return panel;
+}
+async function closeMenus(page) {
+  for (let i = 0; i < 3 && await page.getByRole("menu").count(); i++) { await page.keyboard.press("Escape"); await page.waitForTimeout(150); }
+  await page.getByRole("menu").first().waitFor({ state: "detached" });
 }
 async function menu(page, trigger) {
   await reachable(trigger, "menu trigger");
@@ -82,23 +92,30 @@ async function sameRows(page, expected, ordered = false) {
   assert.deepEqual(ordered ? actual : actual.sort(), ordered ? expected : [...expected].sort());
 }
 async function viewCounts(page, counts) {
-  const views = page.getByRole("navigation", { name: "Views", exact: true });
+  const panel = await openFilter(page, "People");
   for (const [name, count] of Object.entries(counts)) {
-    const button = views.getByRole("button", { name: new RegExp(`^${name}\\s*${count}$`) });
-    try { await button.waitFor(); }
+    const item = panel.getByRole("menuitemradio", { name: new RegExp(`^${name}\\s*${count}$`) });
+    try { await item.waitFor(); }
     catch (error) {
-      console.error("Views diagnostic", { expected: `${name} ${count}`, actual: await views.innerText(), aria: await views.ariaSnapshot(),
+      console.error("Views diagnostic", { expected: `${name} ${count}`, actual: await panel.innerText(),
         fixture: await page.evaluate(() => ({ viewer: window.__PW_TEAM__?.viewer, calls: window.__PW_TEAM__?.calls })) });
       throw error;
     }
-    assert.equal(await button.isEnabled(), true, `${name}: supported authorized projection`);
-    await reachable(button, `${name}: view is usable`);
   }
+  await closeMenus(page);
+}
+/** A view nobody can answer now is not offered. */
+async function viewAbsent(page, name) {
+  const panel = await openFilter(page, "People");
+  await panel.getByRole("menuitemradio", { name: /^Everyone/ }).waitFor();
+  await panel.getByRole("menuitemradio", { name: new RegExp(`^${name}`) }).waitFor({ state: "detached" });
+  await closeMenus(page);
 }
 async function chooseView(page, name, expected) {
-  const button = page.getByRole("navigation", { name: "Views", exact: true }).getByRole("button", { name: new RegExp(`^${name}\\s*\\d+$`) });
-  await button.click();
-  assert.equal(await button.getAttribute("aria-pressed"), "true");
+  const panel = await openFilter(page, "People");
+  await pressInSubmenu(page, panel.getByRole("menuitemradio", { name: new RegExp(`^${name}\\s*\\d+$`) }));
+  await page.getByRole("menu").first().waitFor({ state: "detached" });
+  assert.equal(await page.getByRole("button", { name: `Remove filter: ${name}`, exact: true }).count(), name === "Everyone" ? 0 : 1);
   await sameRows(page, expected);
 }
 async function fresh(width, options = {}) {
@@ -122,8 +139,7 @@ async function fresh(width, options = {}) {
   await sidebar(page);
   await page.getByRole("button", { name: /^Overview/ }).click();
   await sidebarShown(page, false);
-  // PRO-385: a toolbar row replaced the "Agents" heading; its search field marks the Overview.
-  await page.getByRole("textbox", { name: "Search sessions" }).waitFor();
+  await page.getByRole("searchbox", { name: "Search sessions" }).waitFor();
   await showTable(page);
   await sameRows(page, names);
   await viewCounts(page, { Everyone: 4, Mine: 2, "Shared with me": 1, "Active now": 1, ...(!options.followReassignHeld && { Following: 1 }) });
@@ -154,30 +170,26 @@ try {
       await chooseView(page, "Following", ["Shared task"]);
       await chooseView(page, "Active now", ["Shared task"]);
       await chooseView(page, "Everyone", names);
-      let panel = await menu(page, page.getByRole("button", { name: "By Anyone", exact: true }));
-      await panel.getByRole("textbox", { name: "Filter people", exact: true }).fill("Bob");
-      assert.equal(await panel.getByRole("menuitemcheckbox").count(), 1, "By search narrows real people");
-      await panel.getByRole("menuitemcheckbox", { name: "Bob", exact: true }).click();
-      await panel.getByRole("textbox", { name: "Filter people", exact: true }).fill("");
-      await panel.getByRole("menuitemcheckbox", { name: "You", exact: true }).click();
+      let panel = await openFilter(page, "People");
+      await pressInSubmenu(page, panel.getByRole("menuitemcheckbox", { name: "Bob", exact: true }));
+      await pressInSubmenu(page, panel.getByRole("menuitemcheckbox", { name: "You", exact: true }));
       assert.equal(await panel.getByRole("menuitemcheckbox", { name: "Bob", exact: true }).getAttribute("aria-checked"), "true");
       assert.equal(await panel.getByRole("menuitemcheckbox", { name: "You", exact: true }).getAttribute("aria-checked"), "true");
-      await page.keyboard.press("Escape");
+      await closeMenus(page);
       await sameRows(page, ["Local task", "Owned task", "Shared task"]);
       await viewCounts(page, { Everyone: 3, Mine: 2, "Shared with me": 1, Following: 1, "Active now": 1 });
       assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("terminalx.overview.by.v1:account-a:org-a"))), ["u-bob", "u-me"]);
-      panel = await menu(page, page.getByRole("button", { name: "By 2 people", exact: true }));
-      await panel.getByRole("menuitem", { name: "Anyone", exact: true }).click();
+      await page.getByRole("button", { name: "Remove filter: By 2 people", exact: true }).click();
       await sameRows(page, names);
       assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("terminalx.overview.by.v1:account-a:org-a"))), []);
-      await page.getByRole("textbox", { name: "Search sessions" }).fill("Shared task");
+      await page.getByRole("searchbox", { name: "Search sessions" }).fill("Shared task");
       await viewCounts(page, { Everyone: 1, Mine: 0, "Shared with me": 1, Following: 1, "Active now": 1 });
       await sameRows(page, ["Shared task"]);
       await page.getByRole("button", { name: "Clear search", exact: true }).click();
 
-      panel = await menu(page, page.getByRole("button", { name: /^Filter(?:, \d+ on)?$/ }));
-      await panel.getByRole("menuitemcheckbox", { name: "Working", exact: true }).click();
-      await page.keyboard.press("Escape");
+      panel = await openFilter(page, "Status");
+      await pressInSubmenu(page, panel.getByRole("menuitemcheckbox", { name: "Working", exact: true }));
+      await closeMenus(page);
       await sameRows(page, ["Organization task"]);
       await viewCounts(page, { Everyone: 1, Mine: 0, "Shared with me": 0, Following: 0, "Active now": 0 });
       panel = await menu(page, page.getByRole("button", { name: /^Filter(?:, \d+ on)?$/ }));
@@ -189,12 +201,13 @@ try {
         ["Status", ["Owned task", "Organization task", "Shared task", "Local task"]],
         ["Last active", ["Shared task", "Local task", "Owned task", "Organization task"]],
       ]) {
-        // PRO-385: the sort chip picks the column and the direction apart, and the
-        // Last active column is headed "Active".
-        panel = await menu(page, page.getByRole("button", { name: /^Sort: / }));
-        await panel.getByRole("menuitemradio", { name: label, exact: true }).click();
-        panel = await menu(page, page.getByRole("button", { name: `Sort: ${label}`, exact: true }));
-        await panel.getByRole("menuitemradio", { name: label === "Last active" ? "Descending" : "Ascending", exact: true }).click();
+        // The column and the direction are chosen apart, and the Last active column is headed "Active".
+        for (const choice of [label, label === "Last active" ? "Descending" : "Ascending"]) {
+          await menu(page, page.getByRole("button", { name: "Columns", exact: true }));
+          await page.getByRole("menuitem", { name: /^Sort by/ }).click();
+          await pressInSubmenu(page, page.getByRole("menuitemradio", { name: choice, exact: true }));
+          await page.getByRole("menu").first().waitFor({ state: "detached" });
+        }
         await sameRows(page, order, true);
         const header = page.getByRole("columnheader", { name: label === "Last active" ? "Active" : label, exact: true });
         assert.equal(await header.getAttribute("aria-sort"), label === "Last active" ? "descending" : "ascending");
@@ -207,7 +220,7 @@ try {
           await sameRows(page, ["Owned task", "Local task", "Shared task", "Organization task"], true);
           // PRO-385 hides Created by default: show it to count the row's times, then put it back.
           for (const shown of [true, false]) {
-            panel = await menu(page, page.getByRole("button", { name: "Display", exact: true }));
+            panel = await menu(page, page.getByRole("button", { name: "Columns", exact: true }));
             await panel.getByRole("menuitemcheckbox", { name: "Created", exact: true }).click();
             await page.keyboard.press("Escape");
             await page.getByRole("columnheader", { name: "Created", exact: true }).waitFor({ state: shown ? "attached" : "detached" });
@@ -215,11 +228,11 @@ try {
           }
         }
       }
-      panel = await menu(page, page.getByRole("button", { name: "Display", exact: true }));
+      panel = await menu(page, page.getByRole("button", { name: "Columns", exact: true }));
       await panel.getByRole("menuitemcheckbox", { name: "Owner", exact: true }).click();
       await page.keyboard.press("Escape");
       assert.equal(await page.getByRole("columnheader", { name: "Owner", exact: true }).count(), 0);
-      panel = await menu(page, page.getByRole("button", { name: "Display", exact: true }));
+      panel = await menu(page, page.getByRole("button", { name: "Columns", exact: true }));
       assert.equal(await panel.getByRole("menuitemcheckbox", { name: "Owner", exact: true }).getAttribute("aria-checked"), "false");
       await panel.getByRole("menuitemcheckbox", { name: "Owner", exact: true }).click();
       await page.keyboard.press("Escape");
@@ -247,12 +260,11 @@ try {
         await page.evaluate((mode) => { window.__PW_TEAM__.presence = mode; window.__PW_TEAM__.event("workspace.presence-changed"); }, mode);
         if (mode === "expired") {
           await viewCounts(page, { Everyone: 4, Mine: 2, "Shared with me": 1, Following: 1, "Active now": 0 });
-          await page.getByText("No one online", { exact: true }).first().waitFor();
+          // Nobody there is no news: the header says nothing.
+          await page.locator('main header [aria-label="Active now"]').waitFor({ state: "detached" });
         } else {
-          const active = page.getByRole("navigation", { name: "Views", exact: true }).getByRole("button", { name: /^Active now\s*—$/ });
-          await active.waitFor();
-          assert.equal(await active.isDisabled(), true);
-          await page.getByText("Presence unavailable", { exact: true }).first().waitFor();
+          await viewAbsent(page, "Active now");
+          assert.equal(await page.locator("main").getByText("Presence unavailable", { exact: true }).count(), 0, "what is not known is left out of the page");
         }
         const owner = rows(page).filter({ hasText: "Shared task" }).getByRole("button", { name: "View profile: Bob", exact: true });
         await owner.scrollIntoViewIfNeeded();
@@ -262,7 +274,7 @@ try {
         assert.doesNotMatch(await profile.textContent(), /last seen|\d+\s*(seconds?|minutes?|hours?) ago/i);
         await page.keyboard.press("Escape");
       }
-      console.log(`ok team overview ${width}px: authorized rows/counts, By, sort/Display, avatars and presence states`);
+      console.log(`ok team overview ${width}px: authorized rows/counts, people, sort and columns, avatars and presence states`);
     } finally { await page.close(); }
   }
 
@@ -310,7 +322,7 @@ try {
       await dialog.getByRole("textbox", { name: "Note to the new owner", exact: true }).fill("Private handover note & plain text");
       await reachable(dialog.getByRole("button", { name: "Reassign", exact: true }), "reassign submit");
       await dialog.getByRole("button", { name: "Reassign", exact: true }).click();
-      await dialog.getByRole("alert").filter({ hasText: "The workspace is busy or a schedule restriction prevents reassignment." }).waitFor();
+      await dialog.getByRole("alert").filter({ hasText: "The VM is busy or a schedule restriction prevents reassignment." }).waitFor();
       const attempts = () => page.evaluate(() => window.__PW_TEAM__.calls.filter((c) => c.command === "cloud_workspace_reassign"));
       assert.equal((await attempts()).length, 1, "no automatic refusal retry");
       await dialog.getByRole("button", { name: "Retry same attempt", exact: true }).click();
@@ -419,7 +431,7 @@ try {
         assert.equal(await page.getByRole("button", { name: "Dismiss reassignment", exact: true }).count(), 0,
           eventsOnly ? "PRO-125 keeps incoming reassignment held for this organization" : "non-target cannot see private note");
         if (eventsOnly) {
-          assert.equal(await page.getByRole("navigation", { name: "Views", exact: true }).getByRole("button", { name: /^Following/ }).isDisabled(), true);
+          await viewAbsent(page, "Following");
           await sidebarShown(page, true);
           assert.equal(await page.getByRole("region", { name: "Following", exact: true }).count(), 0);
         }

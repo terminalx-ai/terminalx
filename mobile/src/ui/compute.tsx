@@ -61,5 +61,5 @@ export function TitleWithOrganization({ title, organization }: { title: string; 
 const styles = StyleSheet.create({
   title: { alignItems: "center", maxWidth: 220 },
   name: { fontSize: 17, fontWeight: "600" },
-  organization: { fontSize: 12, lineHeight: 15 },
+  organization: { fontSize: 12, lineHeight: 16 },
 });

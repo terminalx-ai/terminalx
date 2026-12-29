@@ -1,7 +1,8 @@
-import { useEffect, type ReactNode } from "react";
-import { AlertCircle, CheckCircle2, X } from "@/icons";
+import { useEffect } from "react";
+import { AlertCircle, CheckCircle2 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { CornerNotice } from "@/components/ui/CornerNotice";
 import { freedText } from "@/components/cleanup/CleanupRunView";
 import { archiveFailureTitle, useArchiveTerminal } from "@/lib/archiveScript";
 import { clearCleanupRun, summarize, useCleanupRun, type CleanupRun } from "@/lib/cleanupRun";
@@ -48,52 +49,24 @@ function Card({ label, progress, indeterminate, title, detail, problems, open, o
     return () => window.clearTimeout(timer);
   }, [finishedClean, onDismiss]);
 
-  let icon: ReactNode;
-  if (progress) icon = <Ring {...progress} />;
-  else if (indeterminate) icon = <ProcessingMark size="icon" tone="current" decorative className="size-5 shrink-0" />;
-  else if (problems) icon = <AlertCircle aria-hidden className="size-5 shrink-0 text-warning" />;
-  else icon = <CheckCircle2 aria-hidden className="size-5 shrink-0 text-add" />;
-
   return (
-    <section
-      aria-label={label}
-      data-cleanup-indicator
+    <CornerNotice
+      role="region"
+      label={label}
+      data-cleanup-indicator=""
+      compact
+      className="w-auto"
+      lead={progress ? <Ring {...progress} /> : indeterminate ? <ProcessingMark size="icon" tone="info" decorative className="size-4 shrink-0" /> : undefined}
+      icon={problems ? AlertCircle : CheckCircle2}
+      tone={problems ? "attention" : "done"}
+      title={<span role="status" className="block truncate">{title}</span>}
       // The whole card opens it for the mouse; the button is the same action for the keyboard.
-      onClick={onOpen}
-      className={`pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl bg-popover px-3 py-2.5 text-sm shadow-surface hairline animate-fade-in ${onOpen ? "cursor-pointer" : ""}`}
+      onPress={onOpen}
+      onDismiss={running ? undefined : onDismiss}
+      actions={open && onOpen && <Button variant="secondary" size="xs" onClick={onOpen}>{open}</Button>}
     >
-      {icon}
-      <div role="status" className="min-w-0 flex-1">
-        <div className="truncate font-medium">{title}</div>
-        {detail && <div className="truncate text-xs tabular-nums text-muted-foreground">{detail}</div>}
-      </div>
-      {open && onOpen && (
-        <Button
-          variant="secondary"
-          size="xs"
-          className="shrink-0"
-          onClick={(event) => {
-            event.stopPropagation();
-            onOpen();
-          }}
-        >
-          {open}
-        </Button>
-      )}
-      {!running && (
-        <button
-          type="button"
-          aria-label="Dismiss"
-          onClick={(event) => {
-            event.stopPropagation();
-            onDismiss();
-          }}
-          className="shrink-0 rounded-sm p-0.5 text-faint hover:bg-veil-strong hover:text-foreground"
-        >
-          <X className="size-3.5" />
-        </button>
-      )}
-    </section>
+      {detail && <span className="block truncate tabular-nums">{detail}</span>}
+    </CornerNotice>
   );
 }
 

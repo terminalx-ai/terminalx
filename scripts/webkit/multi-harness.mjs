@@ -161,11 +161,11 @@ try {
 
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("main", { name: "Settings", exact: true });
-  await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Agents", exact: true }).click();
-  await page.getByRole("tablist", { name: "Agents" }).waitFor();
+  await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Agents and models", exact: true }).click();
+  await page.getByRole("list", { name: "Agents", exact: true }).waitFor();
 
   // 1. Antigravity tab -> official antigravity.google website sign-in + models + usage
-  await page.getByRole("tab", { name: /Antigravity/ }).click();
+  await page.locator('[data-harness-row="antigravity"]').click();
   await page.getByText(/Installed · 1\.5\.22/).waitFor();
   await page.getByRole("button", { name: /^Sign in on antigravity\.google$/i }).click();
   await page.getByRole("button", { name: /Open antigravity\.google sign-in/i }).waitFor();
@@ -197,7 +197,7 @@ try {
   }, l2);
 
   // 3. OpenCode tab -> OpenRouter credit usage
-  await page.getByRole("tab", { name: /OpenCode/ }).click();
+  await page.locator('[data-harness-row="opencode"]').click();
   await page.getByText(/Used \$4\.82 · Remaining \$45\.18/).waitFor();
   await page.waitForTimeout(200);
   await page.screenshot({ path: `${shots}/03-opencode-openrouter.png` });

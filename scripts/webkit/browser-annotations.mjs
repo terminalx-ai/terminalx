@@ -213,7 +213,7 @@ try {
   const paneBox = await view.boundingBox();
   const moreBox = await more.boundingBox();
   assert(paneBox && moreBox && moreBox.x + moreBox.width <= paneBox.x + paneBox.width, "More must fit in a 500px workspace pane");
-  for (const label of ["Inspect", "Notes", "Console"]) {
+  for (const label of ["Notes"]) {
     assert(await toolbar.getByText(label, { exact: true }).isHidden(), `${label} collapses to an icon`);
   }
   await more.click();

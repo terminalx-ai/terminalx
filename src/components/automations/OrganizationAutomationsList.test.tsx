@@ -1,6 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { TICKETS_REFRESH_MS } from "@/lib/ticketRefresh";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AutomationRowModel } from "./AutomationList";
 import { OrganizationAutomationsList } from "./OrganizationAutomationsList";
 
 const { cloudAutomations, pauseAll, readEdit, copyText, runNow, confirm, showError, opened, authority, catalog } = vi.hoisted(() => ({
@@ -57,13 +59,9 @@ const cloudRow = {
   creator: { userId: "user-1", displayName: "Sam" },
 };
 
-const props = {
-  organizationId: "org-a",
-  listVersion: 0,
-  locals: [{ id: "local-1", name: "Local check", trigger: "Every day", paused: false }],
-  localLoading: false,
-  onSelectLocal: vi.fn(),
-};
+const localOpened = vi.fn();
+const localRow: AutomationRowModel = { key: "local-1", name: "Local check", lead: null, note: "Every day · web", off: null, attention: false, kind: "schedule", where: "local", order: 1, onOpen: localOpened };
+const props = { organizationId: "org-a", listVersion: 0, locals: [localRow], localLoading: false, empty: <p>Nothing yet</p> };
 
 afterEach(() => {
   cleanup();
@@ -80,20 +78,49 @@ async function pick(row: string, item: string) {
 }
 
 describe("Organization automations list", () => {
-  it("shows both sources in All and filters rows by source", async () => {
+  it("lists this computer's and the cloud's together, and says of each where it runs", async () => {
     cloudAutomations.mockResolvedValue({ schedules: [cloudRow] });
     render(<OrganizationAutomationsList {...props} />);
-    await screen.findByText("Sam");
+    expect(await screen.findByText("Webhook · by Sam")).toBeTruthy();
     expect(cloudAutomations).toHaveBeenCalledWith(null, "org-a");
-    expect(screen.getByRole("columnheader", { name: "Trigger" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("radio", { name: "This computer" }));
-    expect(screen.queryByText("Cloud check")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Local check" }));
-    expect(props.onSelectLocal).toHaveBeenCalledWith("local-1");
-    fireEvent.click(screen.getByRole("radio", { name: "Cloud" }));
-    expect(screen.queryByText("Local check")).toBeNull();
+    expect(localOpened).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "Cloud check" }));
     expect(opened).toHaveBeenCalledWith(expect.objectContaining({ orgId: "org-a", workspaceId: "workspace-1" }));
+  });
+
+  it("puts a cloud automation whose last run failed before the ones that work, unless it is paused", async () => {
+    const failed = { id: "r", scheduledFor: 1, trigger: "schedule", state: "failed" };
+    cloudAutomations.mockResolvedValue({ schedules: [{ ...cloudRow, lastRun: failed }, { ...cloudRow, id: "s2", name: "Paused check", state: "paused", lastRun: failed }] });
+    render(<OrganizationAutomationsList {...props} />);
+    const names = (list: string) => within(screen.getByRole("list", { name: list })).getAllByTestId("automation-row").map((row) => row.getAttribute("data-automation-card"));
+    await screen.findByText("Cloud check");
+    expect(names("Needs a look")).toEqual(["cloud:schedule-1"]);
+    expect(names("On")).toEqual(["local-1"]);
+    expect(names("Off")).toEqual(["cloud:s2"]);
+  });
+
+  it("says what to do first when there is nothing on either side", async () => {
+    cloudAutomations.mockResolvedValue({ schedules: [] });
+    render(<OrganizationAutomationsList {...props} locals={[]} />);
+    expect(await screen.findByText("Nothing yet")).toBeTruthy();
+  });
+
+  it("refreshes an empty organization list to show its first cloud automation", async () => {
+    cloudAutomations.mockResolvedValueOnce({ schedules: [] }).mockResolvedValue({ schedules: [cloudRow] });
+    function RefreshableList() {
+      const [listVersion, setListVersion] = useState(0);
+      return <OrganizationAutomationsList {...props} locals={[]} listVersion={listVersion}
+        actions={<button onClick={() => setListVersion((version) => version + 1)}>Refresh automations</button>} />;
+    }
+    render(<RefreshableList />);
+    await screen.findByText("Nothing yet");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh automations" }));
+    expect(await screen.findByRole("button", { name: "Cloud check" })).toBeTruthy();
+    expect(cloudAutomations).toHaveBeenCalledTimes(2);
+    expect(cloudAutomations).toHaveBeenLastCalledWith(null, "org-a");
+    expect(screen.queryByText("Nothing yet")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Refresh automations" })).toHaveLength(1);
   });
 
   it("confirms spend and reuses the request key when the first result is lost", async () => {
@@ -151,83 +178,49 @@ describe("Organization automations list", () => {
     expect(cloudAutomations).toHaveBeenCalledTimes(1);
   });
 
-  it("filters organization rows by search query and active/paused status with reset", async () => {
-    cloudAutomations.mockResolvedValue({
-      schedules: [
-        cloudRow,
-        { ...cloudRow, id: "schedule-2", name: "Paused nightly", state: "paused" },
-      ],
-    });
-    render(<OrganizationAutomationsList {...props} />);
+  it("narrows a long list to the cloud and to what is off", async () => {
+    cloudAutomations.mockResolvedValue({ schedules: [cloudRow, { ...cloudRow, id: "schedule-2", name: "Paused nightly", state: "paused" }] });
+    render(<OrganizationAutomationsList {...props} locals={Array.from({ length: 7 }, (_, index) => ({ ...localRow, key: `local-${index}`, name: `Local ${index}` }))} />);
     await screen.findByText("Paused nightly");
+    const filter = async (option: string) => {
+      fireEvent.keyDown(screen.getByRole("button", { name: "Filter" }), { key: "ArrowDown" });
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: option }));
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    };
 
-    fireEvent.click(screen.getByRole("radio", { name: "Paused" }));
+    await filter("The cloud");
+    expect(screen.queryByText("Local 0")).toBeNull();
+    expect(screen.getByText("Cloud check")).toBeTruthy();
+    await filter("Only off");
     expect(screen.getByText("Paused nightly")).toBeTruthy();
     expect(screen.queryByText("Cloud check")).toBeNull();
-
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Filter organization automations by status" })).getByRole("radio", { name: "All" }));
-    const search = screen.getByRole("searchbox", { name: "Search organization automations" });
-    fireEvent.change(search, { target: { value: "nothing-matches" } });
-    expect(screen.getByText("No matching automations")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    expect(screen.getByText("Local 0")).toBeTruthy();
     expect(screen.getByText("Cloud check")).toBeTruthy();
-    expect(screen.getByText("Local check")).toBeTruthy();
   });
 
-  it("surfaces local row lastRun pills and actions, resolves cloud workspace names, and supports Pause all in org", async () => {
+  it("names the cloud workspace, and pauses all of the cloud's after asking", async () => {
     catalog.orgs["org-a"] = {
       workspaces: [{ workspace: { id: "workspace-1", name: "Production API", orgId: "org-a", state: "ready" } }],
     };
     cloudAutomations.mockResolvedValue({ schedules: [cloudRow] });
     pauseAll.mockResolvedValue({ paused: 2 });
-    const onRunNow = vi.fn();
-    const onEdit = vi.fn();
-    const onDuplicate = vi.fn();
-    const onToggleEnabled = vi.fn();
-    const onDelete = vi.fn();
-
-    render(
-      <OrganizationAutomationsList
-        {...props}
-        locals={[
-          {
-            id: "local-1",
-            name: "Local check",
-            trigger: "Every day",
-            paused: false,
-            lastRun: { label: "Completed", at: "5m ago", tone: "tx-pill-success" },
-            onRunNow,
-            onEdit,
-            onDuplicate,
-            onToggleEnabled,
-            onDelete,
-          },
-        ]}
-      />,
-    );
-
-    await screen.findByText("Production API");
-    expect(screen.getByText("Completed")).toBeTruthy();
-
-    // Clicking Cloud row opens schedules dialog with resolved workspace name
+    render(<OrganizationAutomationsList {...props} />);
+    await screen.findByText("Webhook · Production API · by Sam");
     fireEvent.click(screen.getByRole("button", { name: "Cloud check" }));
-    expect(opened).toHaveBeenCalledWith({ orgId: "org-a", workspaceId: "workspace-1", name: "Production API" });
+    expect(opened).toHaveBeenCalledWith({ orgId: "org-a", workspaceId: "workspace-1", name: "Production API", onChanged: expect.any(Function) });
 
-    // Local row menu actions fire callbacks
-    await pick("Local check", "Run now");
-    expect(onRunNow).toHaveBeenCalledOnce();
-    await pick("Local check", "Duplicate");
-    expect(onDuplicate).toHaveBeenCalledOnce();
-    await pick("Local check", "Pause");
-    expect(onToggleEnabled).toHaveBeenCalledOnce();
-    await pick("Local check", "Delete");
-    expect(onDelete).toHaveBeenCalledOnce();
-
-    // Org-level Pause all confirmation
-    fireEvent.click(screen.getByRole("button", { name: /Pause all in org/ }));
-    const confirmBox = screen.getByTestId("org-pause-all-confirm");
-    fireEvent.click(within(confirmBox).getByRole("button", { name: "Pause all" }));
+    const pause = async () => {
+      fireEvent.keyDown(screen.getByRole("button", { name: "More for all automations" }), { key: "ArrowDown" });
+      fireEvent.click(await screen.findByRole("menuitem", { name: /Pause all cloud automations/ }));
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    };
+    confirm.mockResolvedValueOnce(false);
+    await pause();
+    await act(async () => {});
+    expect(pauseAll).not.toHaveBeenCalled();
+    confirm.mockResolvedValueOnce(true);
+    await pause();
     await screen.findByText("Paused 2 cloud automations in the organization.");
     expect(pauseAll).toHaveBeenCalledWith("org-a");
   });
@@ -241,7 +234,7 @@ describe("Organization automations list", () => {
       lastRun: { id: "r1", scheduledFor: 1, trigger: "github", state: "failed" },
     }] });
     render(<OrganizationAutomationsList {...props} />);
-    const row = (await screen.findByText("Ready tickets")).closest("tr")!;
+    const row = (await screen.findByText("Ready tickets")).closest("li")!;
     expect(row.textContent).toContain("A ticket is ready");
     expect(row.textContent).toContain("1 needs you · 2 working · 1 asleep");
     expect(row.textContent).toContain("€5.00 of €5.00 in the last 24 hours");
@@ -260,14 +253,14 @@ describe("Organization automations list", () => {
       const ofTickets = (working: number) => ({ schedules: [{ ...cloudRow, name: "Ready tickets", webhookTrigger: null, githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [] }, tickets: { working, asleep: 0, needsYou: 0, queued: 0 } }] });
       cloudAutomations.mockResolvedValue(ofTickets(0));
       const list = render(<OrganizationAutomationsList {...props} />);
-      expect((await screen.findByText("Ready tickets")).closest("tr")!.textContent).toContain("No tickets at work");
+      expect((await screen.findByText("Ready tickets")).closest("li")!.textContent).toContain("No tickets at work");
       cloudAutomations.mockResolvedValue(ofTickets(1));
       await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
-      expect(screen.getByText("Ready tickets").closest("tr")!.textContent).toContain("1 working");
+      expect(screen.getByText("Ready tickets").closest("li")!.textContent).toContain("1 working");
       // A look that fails leaves what was read.
       cloudAutomations.mockRejectedValueOnce(new Error("offline"));
       await act(async () => { await vi.advanceTimersByTimeAsync(TICKETS_REFRESH_MS); });
-      expect(screen.getByText("Ready tickets").closest("tr")!.textContent).toContain("1 working");
+      expect(screen.getByText("Ready tickets").closest("li")!.textContent).toContain("1 working");
       list.unmount();
 
       cloudAutomations.mockClear();
@@ -282,7 +275,7 @@ describe("Organization automations list", () => {
   it("shows a ticket automation's last run where the server says nothing about its tickets", async () => {
     cloudAutomations.mockResolvedValue({ schedules: [{ ...cloudRow, name: "Ready tickets", webhookTrigger: null, githubTrigger: { repositoryId: "row-1", event: "issueReady", filters: [] }, lastRun: { id: "r1", scheduledFor: 1, trigger: "github", state: "completed" } }] });
     render(<OrganizationAutomationsList {...props} />);
-    const row = (await screen.findByText("Ready tickets")).closest("tr")!;
-    expect(within(row).getByText("Completed")).toBeTruthy();
+    const row = (await screen.findByText("Ready tickets")).closest("li")!;
+    expect(within(row).getByText(/^Completed/)).toBeTruthy();
   });
 });

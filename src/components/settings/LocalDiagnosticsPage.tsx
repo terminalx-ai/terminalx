@@ -34,7 +34,7 @@ function StatusIcon({ status }: { status: string }) {
 }
 
 /**
- * Settings › About › Diagnostics (PRO-142).
+ * Settings → About → Diagnostics (PRO-142).
  *
  * Displays fast local facts (app version/build, OS, agent binaries with paths
  * and `--version` or `"not found"`, control socket path/state, TerminalX home,
@@ -192,8 +192,8 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
         <>
           <section aria-label="Local facts" className="rounded-lg border border-hairline bg-well/50 p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
-              <h4 className="text-xs font-medium uppercase tracking-wide text-faint">Local facts</h4>
-              <span className="text-2xs tabular-nums text-faint">Loaded in {report.elapsedMs} ms</span>
+              <h4 className="text-xs font-medium text-faint">Local facts</h4>
+              <span className="text-xs tabular-nums text-faint">Loaded in {report.elapsedMs} ms</span>
             </div>
             <dl className="grid grid-cols-[minmax(8rem,auto)_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs">
               <dt className="text-muted-foreground">App version</dt>
@@ -221,18 +221,18 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
           </section>
 
           <section aria-label="Agent binaries" className="rounded-lg border border-hairline bg-well/50 p-3">
-            <h4 className="mb-2 text-xs font-medium uppercase tracking-wide text-faint">Agent binaries</h4>
+            <h4 className="mb-2 text-xs font-medium text-faint">Agent binaries</h4>
             {report.agents.length > 0 ? (
               <ul className="flex flex-col divide-y divide-hairline text-xs">
                 {report.agents.map((agent) => (
                   <li key={agent.id} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-1.5 first:pt-0 last:pb-0">
                     <div className="flex min-w-0 items-baseline gap-2">
                       <span className="font-medium text-foreground">{agent.name}</span>
-                      <span className={cn("text-2xs font-medium", statusTone(agent.status))}>
+                      <span className={cn("text-xs font-medium", statusTone(agent.status))}>
                         {agent.status === "found" ? (agent.version ?? "found") : "not found"}
                       </span>
                     </div>
-                    <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground">
+                    <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
                       {agent.path ?? `\`${agent.binary}\` not found`}
                     </span>
                   </li>
@@ -244,7 +244,7 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
           </section>
 
           <section aria-label="Health checks" className="flex flex-col gap-3">
-            <h4 className="text-xs font-medium uppercase tracking-wide text-faint">Health checks</h4>
+            <h4 className="text-xs font-medium text-faint">Health checks</h4>
             <div className="grid gap-3 md:grid-cols-2">
               {report.healthChecks.map((group) => (
                 <div key={group.id} data-testid={`health-group-${group.id}`} className="rounded-lg border border-hairline bg-well/50 p-3">
@@ -259,10 +259,10 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-baseline gap-x-1.5">
                               <span className="font-medium text-foreground">{check.label}</span>
-                              <span className={cn("text-2xs", statusTone(check.status))}>{check.summary}</span>
+                              <span className={cn("text-xs", statusTone(check.status))}>{check.summary}</span>
                             </div>
                             {check.detail && (
-                              <div className="mt-0.5 break-all text-2xs text-muted-foreground">{check.detail}</div>
+                              <div className="mt-0.5 break-all text-xs text-muted-foreground">{check.detail}</div>
                             )}
                           </div>
                         </div>
@@ -286,15 +286,15 @@ export function LocalDiagnosticsPage({ onBack }: { onBack?: () => void }) {
 
           <section aria-label="Recent app log errors" className="rounded-lg border border-hairline bg-well/50 p-3">
             <div className="mb-2 flex items-center justify-between gap-2">
-              <h4 className="text-xs font-medium uppercase tracking-wide text-faint">
+              <h4 className="text-xs font-medium text-faint">
                 Recent app log errors ({report.recentErrors.length} / 50)
               </h4>
             </div>
             {report.recentErrors.length > 0 ? (
-              <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto font-mono text-2xs">
+              <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto font-mono text-xs">
                 {report.recentErrors.map((entry, index) => (
                   <li key={`${entry.source}:${index}`} className="rounded bg-background/60 px-2 py-1 break-all">
-                    <span className={cn("mr-1.5 uppercase", entry.level === "error" ? "text-destructive" : "text-warning")}>
+                    <span className={cn("mr-1.5", entry.level === "error" ? "text-destructive" : "text-warning")}>
                       [{entry.source}:{entry.level}]
                     </span>
                     <span className="text-foreground">{entry.message}</span>

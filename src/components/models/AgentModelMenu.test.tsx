@@ -92,15 +92,28 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("AgentModelMenu (P8 + P7 + P6)", () => {
-  it("renders sections in the same order with one Favourites section and empty hint", () => {
+  it("reads downwards from the agent to the effort, and has no Favourites until there is one", () => {
     renderMenu();
     const menu = screen.getByRole("menu");
-    const sections = [...menu.querySelectorAll("[data-picker-section]")].map((el) => el.getAttribute("data-picker-section"));
-    expect(sections).toEqual(["search", "favourites", "agent", "model", "effort", "fast"]);
-    expect(screen.getByText("Star a model to pin it here")).toBeTruthy();
+    const sections = () => [...menu.querySelectorAll("[data-picker-section]")].map((el) => el.getAttribute("data-picker-section"));
+    expect(sections()).toEqual(["search", "agent", "model", "effort", "fast"]);
+    // The star on a model's row is where a favourite is made.
+    fireEvent.click(screen.getByRole("button", { name: "Star Opus 5.5" }));
+    expect(sections()).toEqual(["search", "favourites", "agent", "model", "effort", "fast"]);
     expect(screen.getByRole("button", { name: "Add current model to favourites" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Edit favourites" })).toBeTruthy();
-    expect(menu.textContent).not.toMatch(/Favorites|Quick Slots|All providers/);
+  });
+
+  it("folds fixed versions away behind one row, and shows them without closing the menu", () => {
+    const alias = { ...CLAUDE_MODELS[0], id: "opus", label: "Opus", alias: true };
+    const fixed = ["claude-opus-5-5", "claude-opus-5-0", "claude-opus-4-6"].map((id) => ({ ...CLAUDE_MODELS[0], id, label: id, alias: false }));
+    const { onClose, onPickModel } = renderMenu({ models: [alias, ...fixed], current: { provider: "claude", model: "opus", effort: "high", fast: false } });
+    const pane = within(screen.getByTestId("model-picker-model"));
+    expect(pane.getAllByRole("menuitemradio").map((row) => row.textContent)).toHaveLength(1);
+    fireEvent.click(pane.getByRole("menuitem", { name: "Other versions (3)" }));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(pane.getByRole("menuitemradio", { name: /^claude-opus-4-6/ }));
+    expect(onPickModel).toHaveBeenCalledWith("claude-opus-4-6");
   });
 
   it("pins current model via +, renders brand marks and new-tab indicator for other agents in running context", () => {
@@ -211,16 +224,16 @@ describe("AgentModelMenu (P8 + P7 + P6)", () => {
     expect(onSwitch).not.toHaveBeenCalled();
   });
 
-  it("renders a 3-pane layout where clicking another agent in the left rail previews its models and opens in a new tab in running context", () => {
+  it("shows the agents, their models and the effort at once, where clicking another agent previews its models and opens in a new tab in running context", () => {
     const { onPickAgent, onSwitch, onClose, onPickEffort, onToggleFast } = renderMenu({ context: "running" });
 
-    // All 3 panes are rendered side by side immediately without nested submenus.
-    expect(screen.getByTestId("model-picker-three-pane")).toBeTruthy();
+    // Everything is there at once, without nested submenus.
+    expect(screen.getByTestId("model-picker-panes")).toBeTruthy();
     const modelPane = screen.getByTestId("model-picker-model");
     expect(within(modelPane).getByRole("menuitemradio", { name: "Opus 5.5" })).toBeTruthy();
     expect(within(modelPane).getByRole("menuitemradio", { name: "Sonnet 5.5" })).toBeTruthy();
 
-    // Effort and Fast live in the right pane and can be clicked directly.
+    // Effort and Fast are under the models and can be clicked directly.
     const effortPane = screen.getByTestId("model-picker-effort");
     fireEvent.click(within(effortPane).getByRole("menuitemradio", { name: "Medium" }));
     expect(onPickEffort).toHaveBeenCalledWith("medium");
@@ -228,7 +241,7 @@ describe("AgentModelMenu (P8 + P7 + P6)", () => {
     fireEvent.click(screen.getByTestId("model-picker-fast-mode"));
     expect(onToggleFast).toHaveBeenCalledWith(true);
 
-    // Clicking Codex in the left rail previews Codex models without calling onPickAgent or closing.
+    // Clicking Codex in the row of agents previews Codex models without calling onPickAgent or closing.
     fireEvent.click(screen.getByTestId("model-picker-agent-codex"));
     expect(onPickAgent).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
@@ -248,14 +261,14 @@ describe("AgentModelMenu (P8 + P7 + P6)", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("switches agent directly from the left rail in new-session context without closing the menu", () => {
+  it("switches agent directly from the row of agents in new-session context without closing the menu", () => {
     const { onPickAgent, onClose } = renderMenu({ context: "new", onToggleFast: undefined });
     fireEvent.click(screen.getByTestId("model-picker-agent-antigravity"));
     expect(onPickAgent).toHaveBeenCalledWith("antigravity");
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("only lists Claude, Codex, ChatGPT, and Antigravity in the left rail and search results", () => {
+  it("only lists Claude, Codex, ChatGPT, and Antigravity in the row of agents and search results", () => {
     renderMenu({
       context: "new",
       agents: [

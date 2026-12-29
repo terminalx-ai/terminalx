@@ -39,7 +39,7 @@ export function ComputerSelection({ context, active, children }: {
     finally { setBusy(false); }
   }
   if (unreadable) return <div className="flex h-full flex-col">
-    <p role="status" className="border-b border-hairline p-3 text-xs text-muted-foreground">This tab's computer choice could not be read ({unreadable}), so its agent gets the Local VM, as before computers could be chosen.</p>
+    <p role="status" className="border-b border-hairline p-3 text-xs text-muted-foreground">This tab's computer choice could not be read ({unreadable}), so its agent gets the local VM, as before computers could be chosen.</p>
     <div className="min-h-0 flex-1">{children(null)}</div>
   </div>;
   return <div className="flex h-full flex-col">

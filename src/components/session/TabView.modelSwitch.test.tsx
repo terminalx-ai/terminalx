@@ -197,9 +197,11 @@ describe("TabView model switches main's picker requests (P6, G22)", () => {
     render(<Harness />);
     await composer();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "fix teh prompt" } });
-    const button = await screen.findByTestId("ai-editor");
-    expect(button.getAttribute("title") ?? "").not.toMatch(/Claude Code tabs/);
-    expect(button.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(screen.getByTestId("composer-options-menu"));
+    fireEvent.click(await screen.findByTestId("composer-plus-more"));
+    const button = screen.getByTestId("composer-overflow-ai-editor") as HTMLButtonElement;
+    expect(button.title).not.toMatch(/Claude Code tabs/);
+    expect(button.disabled).toBe(false);
   });
 
   it("replaces an empty remote tab in place with another agent's favourite (P6)", async () => {

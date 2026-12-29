@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Star, Zap } from "lucide-react-native";
+import { Check, Star, Zap } from "lucide-react-native";
 import { BYPASS_MODE, PERMISSION_MODES, bypassEffect, effortChoices, EFFORT_LABEL, modelForTab, type ModelInfo } from "@terminalx/portable/agentSettings";
 import type { ContextMode } from "@terminalx/portable/continuation";
 import type { AgentEvent } from "@terminalx/portable/events";
@@ -269,7 +269,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
     const apply = () => void act(async () => done(await app.api.setMode(sessionId, tabId, mode)));
     if (mode !== BYPASS_MODE) return apply();
     const { flag, effect } = bypassEffect(tab.harness);
-    Alert.alert("Bypass permissions?", `${effect}\n\n${flag}`, [{ text: "Cancel", style: "cancel" }, { text: "Bypass", style: "destructive", onPress: apply }]);
+    Alert.alert("Full access?", `${effect}\n\n${flag}`, [{ text: "Cancel", style: "cancel" }, { text: "Use full access", style: "destructive", onPress: apply }]);
   };
 
   const interrupt = () => void act(async () => done(await app.api.interrupt(sessionId, tabId)));
@@ -327,15 +327,15 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
             <View style={styles.fastLabelGroup}>
               <Zap size={16} color={fastEnabled ? palette.accent : palette.muted} />
               <View style={styles.flex}>
-                <Text style={[styles.fastTitle, { color: palette.ink }]}>Claude Fast Mode</Text>
+                <Text style={[styles.fastTitle, { color: palette.ink }]}>Fast mode</Text>
                 <Text style={[styles.message, { color: palette.muted }]}>
                   {tab.fastModeNotice ?? (fastPending ? "Switching after current turn…" : fastEnabled ? "Fast responses enabled" : "Standard response speed")}
                 </Text>
               </View>
             </View>
-            <Pressable
+            <Pressable hitSlop={6}
               accessibilityRole="switch"
-              accessibilityLabel="Claude Fast Mode"
+              accessibilityLabel="Fast mode"
               accessibilityState={{ checked: fastEnabled, disabled: locked || !canMutateExtras || extras.busy }}
               disabled={locked || !canMutateExtras || extras.busy}
               onPress={() => { setPickerKind(null); toggleFastMode(); }}
@@ -360,7 +360,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
             <View style={styles.loadoutsHeader}>
               <View style={styles.loadoutsTitleRow}>
                 <Star size={13} color={palette.accent} />
-                <Text style={[styles.loadoutsTitle, { color: palette.muted }]}>FAVOURITE LOADOUTS</Text>
+                <Text style={[styles.loadoutsTitle, { color: palette.muted }]}>Favourite loadouts</Text>
               </View>
               <Text style={[styles.message, { color: palette.faint }]}>{extras.filledSlots.length} pinned</Text>
             </View>
@@ -426,7 +426,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
     {settings.effort ? <Chip label={settings.effort.label} disabled={locked} onPress={settings.effort.open} /> : null}
     {fastModeSetting ? (
       <Chip
-        label={fastModeSetting.enabled ? "Fast: On" : "Fast"}
+        label={fastModeSetting.enabled ? "Fast: on" : "Fast"}
         disabled={fastModeSetting.disabled}
         onPress={fastModeSetting.toggle}
       />
@@ -499,12 +499,16 @@ function ChoiceSheet({ picker, onClose }: { picker: { title: string; choices: Ch
   return <Modal visible={!!picker} transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
     <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={onClose} />
     <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
-      <Text style={[styles.title, { color: palette.ink }]}>{picker?.title}</Text>
+      <View style={[styles.grabber, { backgroundColor: palette.faint }]} />
+      <Text accessibilityRole="header" style={[styles.sheetTitle, { color: palette.ink }]}>{picker?.title}</Text>
       <ScrollView style={styles.list}>
         {picker?.header}
-        {picker?.choices.map((choice) => <Pressable key={choice.key} accessibilityRole="button" accessibilityLabel={choice.label} accessibilityState={{ selected: !!choice.current }} onPress={() => { onClose(); choice.onSelect(); }} style={[styles.choice, choice.current && { backgroundColor: palette.selected }]}>
-          <Text style={{ color: palette.ink, fontWeight: choice.current ? "600" : "400" }}>{choice.label}{choice.pending ? "  · switching…" : ""}</Text>
-          {choice.hint ? <Text style={[styles.message, { color: palette.muted }]}>{choice.hint}</Text> : null}
+        {picker?.choices.map((choice) => <Pressable key={choice.key} accessibilityRole="button" accessibilityLabel={choice.label} accessibilityState={{ selected: !!choice.current }} onPress={() => { onClose(); choice.onSelect(); }} style={({ pressed }) => [styles.choice, pressed && { backgroundColor: palette.selected }]}>
+          <View style={styles.flex}>
+            <Text style={[styles.choiceLabel, { color: palette.ink }]}>{choice.label}{choice.pending ? "  · switching…" : ""}</Text>
+            {choice.hint ? <Text style={[styles.choiceHint, { color: palette.muted }]}>{choice.hint}</Text> : null}
+          </View>
+          {choice.current ? <Check size={18} color={palette.ink} strokeWidth={2.2} /> : null}
         </Pressable>)}
       </ScrollView>
     </View>
@@ -523,14 +527,15 @@ function ContinueSheet({ tab, models, onClose, onStart }: { tab: TabControls; mo
   const efforts = effortChoices(model, settings.effort);
   const row = (label: string, options: { key: string; label: string; selected: boolean; onPress(): void }[]) => <View style={styles.field}>
     <Text style={[styles.message, { color: palette.muted }]}>{label}</Text>
-    <View style={styles.actions}>{options.map((option) => <Pressable key={option.key} accessibilityRole="button" accessibilityState={{ selected: option.selected }} onPress={option.onPress} style={[styles.sheetChip, styles.outlined, { borderColor: palette.border }, option.selected && { backgroundColor: palette.selected }]}>
-      <Text style={{ color: palette.ink, fontSize: 13 }}>{option.label}</Text>
+    <View style={styles.actions}>{options.map((option) => <Pressable key={option.key} accessibilityRole="button" accessibilityState={{ selected: option.selected }} onPress={option.onPress} style={[styles.sheetChip, { backgroundColor: option.selected ? palette.accent : palette.raised }]}>
+      <Text style={{ color: option.selected ? palette.accentInk : palette.ink, fontSize: 15 }}>{option.label}</Text>
     </Pressable>)}</View>
   </View>;
   return <Modal visible transparent statusBarTranslucent animationType="slide" onRequestClose={onClose}>
     <Pressable accessibilityLabel="Close" style={styles.backdrop} onPress={onClose} />
     <View accessibilityViewIsModal onAccessibilityEscape={onClose} style={[styles.sheet, { backgroundColor: palette.card, paddingBottom: insets.bottom + 16 }]}>
-      <Text style={[styles.title, { color: palette.ink }]}>Continue in new session</Text>
+      <View style={[styles.grabber, { backgroundColor: palette.faint }]} />
+      <Text accessibilityRole="header" style={[styles.sheetTitle, { color: palette.ink }]}>Continue in new session</Text>
       <ScrollView style={styles.list}>
         {row("Agent", harnesses.map((harness) => ({ key: harness, label: harness, selected: harness === settings.harness, onPress: () => setSettings({ harness, model: harness === tab.harness ? tab.model : "", effort: null, permissionMode: settings.permissionMode }) })))}
         {own.length ? row("Model", own.map((choice) => ({ key: choice.id, label: choice.label, selected: choice.id === model?.id, onPress: () => setSettings({ ...settings, model: choice.id, effort: null }) }))) : null}
@@ -551,31 +556,34 @@ const styles = StyleSheet.create({
   feedbackCard: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingVertical: 8 },
   chip: { minHeight: 32, justifyContent: "center", borderRadius: 14, paddingHorizontal: 9, paddingVertical: 6, maxWidth: 180 },
   sheetChip: { minHeight: 44, justifyContent: "center", borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8, maxWidth: 220 },
-  outlined: { borderWidth: StyleSheet.hairlineWidth },
   disabled: { opacity: 0.4 },
-  note: { fontSize: 12, lineHeight: 16 },
-  recovery: { borderWidth: StyleSheet.hairlineWidth, padding: 12, gap: 6 },
-  title: { fontSize: 14, fontWeight: "600" },
-  message: { fontSize: 12, lineHeight: 17 },
+  note: { fontSize: 13, lineHeight: 18 },
+  recovery: { padding: 16, gap: 6 },
+  title: { fontSize: 15, fontWeight: "600" },
+  message: { fontSize: 13, lineHeight: 18 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.3)" },
-  sheet: { padding: 16, gap: 10, maxHeight: "70%", borderTopLeftRadius: 14, borderTopRightRadius: 14 },
+  backdrop: { flex: 1, backgroundColor: "#00000080" },
+  sheet: { paddingHorizontal: 16, paddingTop: 8, gap: 10, maxHeight: "76%", borderTopLeftRadius: 18, borderTopRightRadius: 18, borderTopWidth: StyleSheet.hairlineWidth, borderColor: "#80808040" },
+  grabber: { alignSelf: "center", width: 36, height: 4, borderRadius: 2, opacity: 0.6, marginBottom: 2 },
+  sheetTitle: { fontSize: 17, lineHeight: 22, fontWeight: "600", paddingHorizontal: 8 },
   list: { flexGrow: 0 },
-  choice: { minHeight: 44, justifyContent: "center", paddingVertical: 10, paddingHorizontal: 8, borderRadius: 8 },
+  choice: { minHeight: 48, flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 9, paddingHorizontal: 8, borderRadius: 12 },
+  choiceLabel: { fontSize: 16, lineHeight: 21 },
+  choiceHint: { fontSize: 13, lineHeight: 18, marginTop: 1 },
   field: { gap: 4, marginBottom: 8 },
   extrasSection: { gap: 10, marginBottom: 10 },
   fastRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 10 },
   fastLabelGroup: { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
-  fastTitle: { fontSize: 14, fontWeight: "600" },
-  fastToggle: { minWidth: 50, minHeight: 32, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center", paddingHorizontal: 10 },
-  fastToggleText: { fontSize: 12, fontWeight: "700" },
+  fastTitle: { fontSize: 15, fontWeight: "600" },
+  fastToggle: { minWidth: 50, minHeight: 32, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center", paddingHorizontal: 10 },
+  fastToggleText: { fontSize: 12, fontWeight: "600" },
   loadoutsWrap: { gap: 6 },
   loadoutsHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   loadoutsTitleRow: { flexDirection: "row", alignItems: "center", gap: 5 },
-  loadoutsTitle: { fontSize: 11, fontWeight: "700", letterSpacing: 0.6 },
+  loadoutsTitle: { fontSize: 12, fontWeight: "600" },
   loadoutGrid: { gap: 6 },
-  loadoutChip: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 7 },
-  loadoutSlotNum: { fontSize: 12, fontWeight: "700", minWidth: 22 },
+  loadoutChip: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingVertical: 7 },
+  loadoutSlotNum: { fontSize: 12, fontWeight: "600", minWidth: 22 },
   loadoutModel: { fontSize: 13, fontWeight: "600" },
-  loadoutMeta: { fontSize: 11 },
+  loadoutMeta: { fontSize: 12 },
 });

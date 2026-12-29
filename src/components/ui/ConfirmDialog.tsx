@@ -1,11 +1,21 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Button } from "./button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./dialog";
 import { answerConfirm, chooseInApp, usePendingConfirm, type ConfirmAnswer, type ConfirmRequest } from "@/lib/confirm";
-import { useHotkey, useShortcut } from "@/lib/hotkeys";
+import { openOverlays, useHotkey, useShortcut } from "@/lib/hotkeys";
 import { cn } from "@/lib/cn";
+
+/** Part of composing text (an input method): the key is the field's, never the card's. */
+const composing = (event: KeyboardEvent) => event.isComposing || event.keyCode === 229;
+
+/** Whether a menu, list or dialog was opened from `card` or over it: layers are added to the page in the order they open. */
+function coveredByAnother(card: Element | null): boolean {
+  if (!card) return false;
+  return [...openOverlays(), ...document.querySelectorAll("[data-radix-popper-content-wrapper]")]
+    .some((layer) => !!(card.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING));
+}
 
 /**
  * The app's confirmation card (design 17.01): the question, what happens,
@@ -32,6 +42,20 @@ export function ConfirmDialog({ open, title, children, action, cancel = "Cancel"
 }) {
   const actionButton = useRef<HTMLButtonElement | null>(null);
   const cancelButton = useRef<HTMLButtonElement | null>(null);
+  const card = useRef<HTMLDivElement | null>(null);
+  // Escape is the card's as soon as it is drawn. Radix hands the key over in a later effect, and until then the form
+  // behind still listens on the document: listening on the window, before the paint, comes ahead of it.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || composing(event) || coveredByAnother(card.current)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!busy) onCancel();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, busy, onCancel]);
   // PRO-134: confirm the dialog from the keyboard with ⌘↵ (and any custom Confirm dialog binding).
   const confirmActive = open && !busy;
   useHotkey("mod+enter", onAction, { enabled: confirmActive, global: true });
@@ -41,11 +65,13 @@ export function ConfirmDialog({ open, title, children, action, cancel = "Cancel"
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
       <DialogContent
+        ref={card}
         role="alertdialog"
         data-confirm-dialog
         showClose={false}
         width={long ? "max-w-[30rem]" : "max-w-[22rem]"}
         className="p-5"
+        onEscapeKeyDown={(event) => { if (composing(event)) event.preventDefault(); }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           (destructive ? cancelButton : actionButton).current?.focus();

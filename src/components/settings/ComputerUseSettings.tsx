@@ -1,4 +1,4 @@
-import { RegisteredSetting } from "./settingsRegistry";
+import { RegisteredSetting, RowDetail } from "./settingsRegistry";
 import { useEffect, useState } from "react";
 import { Check } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -9,19 +9,19 @@ const COMPUTER_PERMISSIONS: { id: ComputerPermissionId; label: string; descripti
   {
     id: "accessibility",
     label: "Accessibility",
-    description: "Lets agents read app windows as accessibility trees and press, type, scroll, and drag in them.",
+    description: "To read windows, and to press, type and scroll in them.",
   },
   {
     id: "screenshots",
     label: "Screen Recording",
-    description: "Lets agents capture a screenshot of the window they are working in.",
+    description: "To see the window they work in.",
   },
 ];
 
 /**
  * Computer use permissions belong to the bundled "TerminalX Computer Use Helper"
  * helper app, not to TerminalX itself, so an agent shell needs no grants of
- * its own. Each Grant button opens the macOS prompt through that helper; the
+ * its own. Each Allow button opens the macOS prompt through that helper; the
  * status re-polls while a prompt is open so the row flips without a restart.
  */
 export function ComputerUseRows() {
@@ -102,15 +102,14 @@ export function ComputerUseRows() {
   return (
     <div className="flex flex-col" data-testid="computer-use-settings">
       <RegisteredSetting setting="general.computerUse"
-        stacked
         description={
           unavailable
-            ? `The TerminalX Computer Use Helper app is missing (${unavailable}). Reinstall TerminalX to restore desktop automation for agents.`
-            : "Agents drive desktop apps through terminalx computer … using the bundled TerminalX Computer Use Helper, which holds these permissions so shells never need them. TerminalX itself should not be listed under Accessibility or Screen Recording in System Settings: remove it if it is, or every program an agent runs has those permissions too."
+            ? `The TerminalX Computer Use Helper is missing (${unavailable}). Install TerminalX again so agents can use your apps.`
+            : <>Allow these two for “TerminalX Computer Use Helper”.<RowDetail text="Only the helper needs them, never TerminalX itself. If TerminalX is listed under Accessibility or Screen Recording in System Settings, remove it there: otherwise every program an agent runs has those permissions too." /></>
         }
         control={
           !unavailable && status ? (
-            <Button size="xs" variant="ghost" className="rounded-full" disabled={busy !== null} onClick={() => void reset()}>
+            <Button size="xs" variant="ghost" disabled={busy !== null} onClick={() => void reset()}>
               {busy === "reset" ? <ProcessingMark size="icon" tone="current" decorative /> : null}
               Reset permissions
             </Button>
@@ -123,7 +122,7 @@ export function ComputerUseRows() {
             const state = status?.permissions.find((p) => p.id === permission.id)?.status ?? null;
             const granted = state === "granted";
             return (
-              <div key={permission.id} className="flex items-center justify-between gap-4 border-l border-hairline py-1 pl-3">
+              <div key={permission.id} className="flex items-center justify-between gap-4 py-1 ps-4">
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-foreground">{permission.label}</div>
                   <div className="text-xs leading-relaxed text-muted-foreground">{permission.description}</div>
@@ -131,13 +130,13 @@ export function ComputerUseRows() {
                 <Button
                   size="sm"
                   variant="outline"
-                  className="shrink-0 rounded-full"
+                  className="shrink-0"
                   disabled={granted || busy !== null || !status}
                   onClick={() => void grant(permission.id)}
-                  aria-label={granted ? `${permission.label} granted` : `Grant ${permission.label}`}
+                  aria-label={granted ? `${permission.label} allowed` : `Allow ${permission.label}`}
                 >
                   {busy === permission.id ? <ProcessingMark size="icon" tone="current" decorative /> : granted ? <Check /> : null}
-                  {granted ? "Granted" : state === null ? "Checking…" : "Grant…"}
+                  {granted ? "Allowed" : state === null ? "Checking…" : "Allow…"}
                 </Button>
               </div>
             );
@@ -148,7 +147,7 @@ export function ComputerUseRows() {
         <div className="mx-4 mb-3.5 rounded-lg border border-hairline bg-well px-3 py-2 text-xs leading-relaxed text-muted-foreground" role="note" data-testid="computer-use-upgrade-note">
           {explainNewHelper && (
             <p>
-              <span className="font-medium text-foreground">If you allowed computer use in an earlier TerminalX:</span> its helper was replaced for security by "TerminalX Computer Use Helper", which only answers TerminalX itself. macOS treats it as a new app, so grant both permissions to it here once more.
+              <span className="font-medium text-foreground">If you allowed computer use in an earlier TerminalX:</span> its helper was replaced for security by "TerminalX Computer Use Helper", which only answers TerminalX itself. macOS treats it as a new app, so allow both for it here once more.
               {legacy?.removed ? " The old helper's permission has been removed." : ""}
             </p>
           )}

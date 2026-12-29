@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Lock, X } from "@/icons";
+import { X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { InlineError, NoAccessNote, SkeletonRows } from "@/components/ui/SurfaceState";
 import { Switch } from "@/components/ui/controls";
@@ -220,7 +220,7 @@ export function CloudShareEditor({
         setRefreshRequired(true);
         await refresh();
         if (current()) setError(code === "cloud_workspace_access_revision_conflict"
-          ? "Workspace access changed. Review the current General access before saving again."
+          ? "VM access changed. Review the current General access before saving again."
           : code === "cloud_workspace_general_access_unavailable" ? "General access is unavailable for this organization."
             : shareErrorMessage(e, name));
       } finally {
@@ -269,7 +269,7 @@ export function CloudShareEditor({
         if (!current() || !canRequest()) return;
         if (codeOf(e) === "cloud_workspace_not_found") {
           setListed(null);
-          setError("You no longer have access to this workspace.");
+          setError("You no longer have access to this VM.");
         } else {
           setError("Refresh access before making more changes.");
         }
@@ -285,18 +285,18 @@ export function CloudShareEditor({
         (typeof e === "object" && e !== null && "retryWithSameIdempotencyKey" in e && e.retryWithSameIdempotencyKey)) {
         setAttempt(batch);
         setError(code === "cloud_workspace_groups_unavailable"
-          ? "Workspace group sharing is unavailable. Retry the same changes when it returns."
+          ? "VM group sharing is unavailable. Retry the same changes when it returns."
           : "The server did not confirm whether these changes were saved. Retry the same changes to check.");
         return;
       }
       setAttempt(null);
       if (code === "cloud_workspace_access_revision_conflict") {
         setRefreshRequired(true);
-        setError("Workspace access changed while you were editing. Refresh access and review your changes before saving.");
+        setError("VM access changed while you were editing. Refresh access and review your changes before saving.");
       } else if (code === "account_context_changed" || code === "cloud_workspace_groups_unavailable" || code === "cloud_workspace_share_forbidden" || code === "cloud_workspace_not_found" || code === "idempotency_key_reused") {
         setRefreshRequired(true);
-        setError(code === "cloud_workspace_share_forbidden" ? "You no longer have permission to manage access to this workspace."
-          : code === "cloud_workspace_groups_unavailable" ? "Workspace group sharing is unavailable. Refresh access when it returns."
+        setError(code === "cloud_workspace_share_forbidden" ? "You no longer have permission to manage access to this VM."
+          : code === "cloud_workspace_groups_unavailable" ? "VM group sharing is unavailable. Refresh access when it returns."
           : shareErrorMessage(e));
       } else {
         setError(shareErrorMessage(e));
@@ -318,7 +318,7 @@ export function CloudShareEditor({
         return access;
       }
       setAccess("unknown");
-      setError("The server did not confirm the workspace’s visibility. Check visibility before changing access.");
+      setError("The server did not confirm the VM’s visibility. Check visibility before changing access.");
       return "unknown";
     }
   };
@@ -337,7 +337,7 @@ export function CloudShareEditor({
     } catch {
       if (!current() || !canRequest()) return;
     }
-    setError("Could not confirm the workspace’s visibility.");
+    setError("Could not confirm the VM’s visibility.");
   };
 
   const save = () => {
@@ -367,7 +367,7 @@ export function CloudShareEditor({
         if (remaining.length && !remaining.some((edit) => edit.needsChoice) && next.you.canManageShares) await apply(next, buildShareRequest(next.accessRevision, remaining));
       } catch (e) {
         if (!current() || !canRequest()) return;
-        setError(`The workspace is visible. Refresh access before saving (${codeOf(e)}).`);
+        setError(`The VM is visible. Refresh access before saving (${codeOf(e)}).`);
       }
     });
   };
@@ -385,12 +385,12 @@ export function CloudShareEditor({
     });
   };
 
-  const selectClass = "h-7 max-w-full rounded-lg px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring/50";
+  const selectClass = "h-8 max-w-full rounded-[10px] px-2.5 text-xs focus-visible:ring-2 focus-visible:ring-ring/50";
   if (showingLegacy) return fallback;
-  const title = paused ? "Workspace access" : (listed ? manage : canManage) ? `Share ${name}` : "Who has access";
+  const title = paused ? "VM access" : (listed ? manage : canManage) ? `Share ${name}` : "Who has access";
   const pendingLabel = `${pending.length} unsaved ${pending.length === 1 ? "change" : "changes"}`;
   const activeConfirmation = paused && confirm !== "discard" ? null : confirm;
-  const confirmationTitle = activeConfirmation === "discard" ? "Discard access changes?" : activeConfirmation === "visible" ? "Make workspace visible and save?" : "Make workspace private?";
+  const confirmationTitle = activeConfirmation === "discard" ? "Discard access changes?" : activeConfirmation === "visible" ? "Make VM visible and save?" : "Make VM private?";
   // One Save: people changes when any are staged, otherwise a General access choice. The two never wait
   // together, because General access is locked while people changes are staged.
   const generalPending = !dirty && !!generalChoice && generalChoice !== generalAccess?.mode;
@@ -420,24 +420,21 @@ export function CloudShareEditor({
     >
       <DialogHeader>
         <div className="flex items-start justify-between gap-2 pr-6">
-          <DialogTitle className="min-w-0 break-words text-base font-semibold">{title}</DialogTitle>
-          <div className="flex shrink-0 items-center gap-2">
-            {webUrl && <CopyShareLinkButton url={webUrl} />}
-            {!paused && (manage || attempt) && <Button size="sm" className="shrink-0" disabled={cannotSave} onClick={generalPending ? saveGeneralAccess : save}>{attempt ? "Retry save" : "Save"}</Button>}
-          </div>
+          <DialogTitle className="min-w-0 break-words text-base font-semibold tracking-tight">{title}</DialogTitle>
+          {webUrl && <CopyShareLinkButton url={webUrl} />}
         </div>
-        <DialogDescription className="text-xs text-muted-foreground">{privacy ? "Sharing is paused while data privacy mode is on."
-          : paused ? "Workspace group sharing is paused until it is available again."
+        <DialogDescription className="text-sm text-muted-foreground">{privacy ? "Sharing is paused while data privacy mode is on."
+          : paused ? "VM group sharing is paused until it is available again."
           : "People with access see agent tabs, terminals, files and Git. Drivers can also send to agents."}
           {!paused && offerAdmin && " Admins also manage who has access."}</DialogDescription>
       </DialogHeader>
 
-      {paused ? <DialogScrollArea aria-label="Workspace access status" className="flex min-w-0 flex-col gap-2 text-xs">
+      {paused ? <DialogScrollArea aria-label="VM access status" className="flex min-w-0 flex-col gap-2 text-xs">
         {working && <p role="status">Waiting for the current request to finish.</p>}
         {dirty && <p className="text-warning" aria-live="polite">{attempt ? "Save outcome unknown" : pendingLabel}</p>}
         {feedback}
       </DialogScrollArea> : <>
-        <DialogScrollArea aria-label="Workspace access" className="flex min-w-0 flex-col gap-3 text-xs" data-testid="cloud-share-editor">
+        <DialogScrollArea aria-label="VM access" className="flex min-w-0 flex-col gap-5 text-xs" data-testid="cloud-share-editor">
           {!listed && !error && <div role="status" aria-label="Loading access"><SkeletonRows rows={3} avatar /></div>}
           {listed && <>
             {mayEdit && <CloudShareSearch {...{ orgId, organization, contextRevision, people, shared }}
@@ -449,14 +446,14 @@ export function CloudShareEditor({
               {yourAccessShort(listed.you, orgRole ?? self?.role ?? null, creator)}
             </p>
             {rows.length > 0 ? <>
-              <h3 className="font-medium">People with access</h3>
-              <ul className="divide-y divide-hairline rounded-md border border-hairline" aria-label="People with access">
+              <h3 className="text-sm font-medium">People with access</h3>
+              <ul className="-mt-2" aria-label="People with access">
                 {rows.map((row) => {
                   const key = shareRowKey(row);
                   const edit = byKey.get(key);
                   const saved = savedByKey.get(key);
                   const removed = edit?.op === "remove";
-                  return <li key={key} className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2" data-testid="cloud-share-row">
+                  return <li key={key} className="flex min-w-0 flex-wrap items-center gap-2 py-2" data-testid="cloud-share-row">
                     {profiles && row.subject.type === "user" && <MemberProfile className="size-7" member={members.find((member) => member.userId === row.subject.id)
                       ?? { userId: row.subject.id, email: row.detail ?? row.name, displayName: row.detail ? row.name : undefined, role: "" }} />}
                     <div className="min-w-0 flex-[1_1_8rem]" title={row.name}>
@@ -466,10 +463,10 @@ export function CloudShareEditor({
                     <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                       {mayEdit && edit?.needsChoice && saved ? <>
                         <p className="w-full text-warning">Access changed while you were editing.</p>
-                        <Button size="sm" variant="outline" disabled={locked} onClick={() => stage(row)}>
+                        <Button size="sm" variant="secondary" disabled={locked} onClick={() => stage(row)}>
                           Keep current: {shareRoleLabel(saved.role)}{saved.canApprove ? ", can approve" : ", approval off"}
                         </Button>
-                        <Button size="sm" variant="outline" disabled={locked} onClick={() => stage(row, "put")}>
+                        <Button size="sm" variant="secondary" disabled={locked} onClick={() => stage(row, "put")}>
                           Use my change: {shareRoleLabel(row.role)}{row.canApprove ? ", can approve" : ", approval off"}
                         </Button>
                       </> : mayEdit && removed ? <>
@@ -510,7 +507,7 @@ export function CloudShareEditor({
                 })}
               </ul>
             </> : <p className="text-muted-foreground">
-              {access === "private" ? "Only the creator can see this private workspace." : "No people or groups have been added. Organization admins and the creator already have access."}
+              {access === "private" ? "Only the creator can see this private VM." : "No people or groups have been added. Organization admins and the creator already have access."}
             </p>}
             {!manage && <NoAccessNote>Only admins and the creator can change who has access.</NoAccessNote>}
             {generalAccess && (
@@ -518,31 +515,35 @@ export function CloudShareEditor({
                 everyone={`Everyone at ${organization}`} editable={!!generalRevision} disabled={locked || dirty}
                 onChoose={(mode) => setGeneralDraft(generalRevision ? { mode, revision: generalRevision } : undefined)} />
             )}
-            {access === "organization" && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-3 text-muted-foreground">
-              <span>{becameVisible ? "Workspace is now visible in the organization’s sidebar." : "Visible in the organization’s sidebar."}</span>
-              {canChangeVisibility && <Button size="sm" variant="outline" disabled={locked || dirty} onClick={() => setConfirm("private")}>
-                <Lock className="size-3.5" /> Make private again
+            {access === "organization" && <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground">
+              <span>{becameVisible ? "VM is now visible in the organization’s sidebar." : "Visible in the organization’s sidebar."}</span>
+              {canChangeVisibility && <Button size="sm" variant="ghost" disabled={locked || dirty} onClick={() => setConfirm("private")}>
+                Make private again
               </Button>}
             </div>}
             {access === "private" && !canChangeVisibility && <p className="text-muted-foreground">{VISIBILITY_ADMIN_REASON}.</p>}
           </>}
           {feedback}
-          {access === "unknown" && <Button size="sm" variant="outline" disabled={working} onClick={() => void run(checkVisibility)}>Check visibility</Button>}
-          {access !== "unknown" && !attempt && (refreshRequired || (!listed && error)) && <Button size="sm" variant="outline" disabled={working} onClick={() => void run(refresh)}>Refresh access</Button>}
+          {access === "unknown" && <Button size="sm" variant="secondary" disabled={working} onClick={() => void run(checkVisibility)}>Check visibility</Button>}
+          {access !== "unknown" && !attempt && (refreshRequired || (!listed && error)) && <Button size="sm" variant="secondary" disabled={working} onClick={() => void run(refresh)}>Refresh access</Button>}
         </DialogScrollArea>
-        {manage && dirty && <p className="mt-3 shrink-0 border-t border-hairline pt-3 text-xs text-warning" aria-live="polite">
-          {attempt ? "Save outcome unknown" : pending.length > 128 ? "Save up to 128 changes at a time." : `${pendingLabel} · nothing changes until you press Save`}
-        </p>}
+        {/* Only once there is something to save: it says what waits, beside the button that does it. */}
+        {(manage || attempt) && (dirty || generalPending || attempt) && <div className="tx-unfold mt-4 flex shrink-0 flex-wrap items-center justify-end gap-3">
+          <p className="me-auto text-xs text-muted-foreground" aria-live="polite">
+            {attempt ? "Save outcome unknown" : generalPending ? "Not saved yet" : pending.length > 128 ? "Save up to 128 changes at a time." : `${pendingLabel} · nothing changes until you press Save`}
+          </p>
+          <Button variant="accent" busy={working} disabled={!working && cannotSave} onClick={generalPending ? saveGeneralAccess : save}>{attempt ? "Retry save" : "Save"}</Button>
+        </div>}
       </>}
 
       {activeConfirmation && <Dialog open onOpenChange={(open) => { if (!open) setConfirm(null); }}>
         <DialogContent showClose={false} width="max-w-[28rem]">
           <DialogHeader>
-            <DialogTitle className="text-base font-semibold">{confirmationTitle}</DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
+            <DialogTitle className="text-base font-semibold tracking-tight">{confirmationTitle}</DialogTitle>
+            <DialogDescription className="text-sm text-muted-foreground">
               {activeConfirmation === "discard" ? attempt ? "The save may have reached the server. Closing ends this retry." : "Your unsaved changes will be lost."
-                : activeConfirmation === "visible" ? "The workspace will appear in every member’s sidebar. The people and groups you add, the creator and organization admins can open it."
-                : "Making the workspace private revokes all people and group grants and closes their connections. Only its creator will still see it."}
+                : activeConfirmation === "visible" ? "The VM will appear in every member’s sidebar. The people and groups you add, the creator and organization admins can open it."
+                : "Making the VM private revokes all people and group grants and closes their connections. Only its creator will still see it."}
             </DialogDescription>
           </DialogHeader>
           {activeConfirmation === "discard" && !privacy && <ul className="max-h-36 list-disc space-y-1 overflow-y-auto break-words pl-5 text-sm">

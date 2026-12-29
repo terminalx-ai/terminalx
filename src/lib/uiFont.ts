@@ -2,14 +2,14 @@ import { useSyncExternalStore } from "react";
 
 /** Appearance › Font: the typeface of the interface (code keeps its own font). Stored per computer. */
 export const UI_FONTS = [
-  { id: "inter", label: "Inter", stack: '"Inter Variable", "Inter", "Plus Jakarta Sans", "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif' },
-  { id: "geist", label: "Geist Sans", stack: '"Geist Variable", "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif' },
+  { id: "schibsted", label: "Schibsted Grotesk", stack: '"Schibsted Grotesk", "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif' },
+  { id: "geist", label: "Geist Sans", stack: '"Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif' },
   { id: "system", label: "System UI", stack: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' },
 ] as const;
 
 export type UiFontId = (typeof UI_FONTS)[number]["id"];
 
-export const DEFAULT_UI_FONT: UiFontId = "inter";
+export const DEFAULT_UI_FONT: UiFontId = "schibsted";
 export const UI_FONT_STORAGE_KEY = "raccoon.uiFont";
 
 export function coerceUiFont(value: unknown): UiFontId {

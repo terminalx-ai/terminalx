@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronRight, Copy } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { WithTooltip } from "@/components/ui/tooltip";
+import { CopySwap } from "@/components/ui/CopySwap";
+import { ChevronRight } from "@/icons";
 import { StatusPinwheel } from "@/components/ui/StatusPinwheel";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -66,7 +69,7 @@ export function CancelledBackgroundTaskRow({
           <span {...headerSection} className="min-w-0 truncate">
             <span className="font-medium text-muted-foreground">Cancelled</span>
             <span aria-hidden className="mx-1 text-faint">·</span>
-            <span className="font-mono text-2xs text-foreground/85">{item.label}</span>
+            <span className="font-mono text-foreground/85">{item.label}</span>
           </span>
         </button>
         {item.ts && <MessageTime ts={item.ts} inline />}
@@ -74,7 +77,7 @@ export function CancelledBackgroundTaskRow({
       {open && (
         <div
           data-testid={`cancelled-background-task-card-${item.taskId}`}
-          className="mt-1.5 overflow-hidden rounded-xl border border-hairline bg-surface-subtle/75"
+          className="mt-1.5 overflow-hidden rounded-xl hairline tx-unfold"
         >
           <div
             data-testid={`cancelled-background-task-command-${item.taskId}`}
@@ -94,34 +97,27 @@ export function CancelledBackgroundTaskRow({
               <span className="font-mono text-xs text-faint" data-testid={`cancelled-background-task-status-${item.taskId}`}>
                 cancelled
               </span>
-              <button
-                type="button"
-                aria-label={copied ? "Copied" : "Copy command and output"}
-                title={copied ? "Copied" : "Copy command and output"}
-                onClick={() => void copyText(copyPayload).then(() => setCopied(true), () => {})}
-                disabled={!copyPayload}
-                className="flex size-5 items-center justify-center rounded text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-40"
-              >
-                {copied ? <Check className="size-3" /> : <Copy className="size-3" />}
-              </button>
+              <WithTooltip label={copied ? "Copied" : "Copy command and output"}><Button variant="ghost" size="icon-xs" aria-label={copied ? "Copied" : "Copy command and output"} disabled={!copyPayload} onClick={() => void copyText(copyPayload).then(() => setCopied(true), () => {})}>
+                <CopySwap copied={copied} />
+              </Button></WithTooltip>
             </div>
           </div>
           <div className="border-t border-hairline">
             <pre
               data-testid={`cancelled-background-task-output-${item.taskId}`}
-              className="max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin bg-well/60 px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
+              className="max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
             >
               {output ? (
                 <span {...outputSection} data-chat-search-tool>
                   <LinkedText text={output} context={linkContext} />
                 </span>
               ) : (
-                <span className="font-sans text-faint">No output captured before cancellation.</span>
+                <span className="font-sans text-faint">It had printed nothing when it was cancelled.</span>
               )}
             </pre>
             {item.outputFile && (
-              <div className="truncate border-t border-hairline/60 bg-surface-subtle/40 px-3 py-1 font-mono text-2xs text-faint" title={item.outputFile}>
-                log: {item.outputFile}
+              <div className="truncate border-t border-hairline px-3 py-1.5 text-xs text-faint" title={item.outputFile}>
+                Full log: <span className="font-mono">{item.outputFile}</span>
               </div>
             )}
           </div>

@@ -186,7 +186,7 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
                 : cloud.comingUp
                   ? `${cloud.workspaceName} is starting. Terminals open once it runs.`
                 : cloud.asleep
-                  ? "This workspace is stopped. Start it or send a message to open a terminal."
+                  ? "This VM is stopped. Wake it or send a message to open a terminal."
                   : `Terminals open once ${cloud.workspaceName} is connected.`}
             </p>
           )}
@@ -199,7 +199,7 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
                     ? "Loading terminals…"
                     : canCreate
                       ? "No terminals open yet."
-                      : "No terminals open in this workspace (view-only access)."}
+                      : "No terminals open in this VM (view-only access)."}
               </span>
               {canCreate && (
                 <Button size="xs" variant="secondary" disabled={starting} onClick={() => void add()}>

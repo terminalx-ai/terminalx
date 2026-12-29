@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   openUrl: vi.fn(),
   showPanelTab: vi.fn(),
   branchSnapshot: null as BranchSnapshot | null,
+  account: null as object | null,
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
@@ -60,6 +61,7 @@ beforeEach(async () => {
     if (command === "list_projects") return { projects: [{ path: "/alpha", name: "Alpha", kind: "git" }], lastSelected: "/alpha" };
     if (command === "list_sessions") return [makeSession()];
     if (command === "branch_step_refresh") return mocks.branchSnapshot;
+    if (command === "account_status" && mocks.account) return mocks.account;
     if (command === "pr_check_authority") return { token: "auth-1" };
     if (command === "local_sections") return { revision: 1, sections: [] };
     if (command === "list_workspaces" || command === "list_harnesses" || command === "session_summaries") return [];
@@ -88,7 +90,22 @@ function openActionsTab(onOpenSettings = vi.fn()) {
   return { onOpenChange, onOpenSettings, input: screen.getByLabelText("Command palette search") as HTMLInputElement };
 }
 
+/** Read the account again, as the app does after a sign-in or a sign-out. */
+async function account(state: "signed-in" | "signed-out") {
+  const { refreshAccount } = await import("@/lib/account");
+  mocks.account = { state, identity: null, expiresAt: null, lastError: null };
+  await act(refreshAccount);
+}
+
 describe("PRO-201: context-aware session actions and app entries", () => {
+  it("leaves Copy link out while signed out, since a session is shared from an account", async () => {
+    await account("signed-out");
+    openActionsTab();
+    const group = await screen.findByRole("group", { name: /^This session/ });
+    expect(within(group).getByRole("option", { name: /^Archive session/ })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /^Copy (a )?link/ })).toBeNull();
+  });
+
   it("shows Create PR and hides Merge PR / Mark ready / Fix checks when session has no PR", async () => {
     mocks.branchSnapshot = {
       revision: 1,
@@ -103,6 +120,7 @@ describe("PRO-201: context-aware session actions and app entries", () => {
       pr: null,
       behindUpstream: false,
     };
+    await account("signed-in");
     openActionsTab();
 
     const group = await screen.findByRole("group", { name: /^This session/ });

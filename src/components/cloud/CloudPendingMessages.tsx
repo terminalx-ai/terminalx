@@ -21,13 +21,13 @@ import type { AgentEvent } from "@/types/events";
 
 const STATE_TEXT: Record<string, string> = {
   unsent: "Not sent yet — will retry",
-  queued: "Queued for the workspace",
+  queued: "Queued for the VM",
   leased: "Delivering to the agent",
   applied: "Delivered",
   rejected: "Not delivered",
   cancelled: "Cancelled",
   "outcome-unknown": "May not have been sent",
-  expired: "Not sent: expired before reaching the workspace",
+  expired: "Not sent: expired before reaching the VM",
 };
 
 /**
@@ -37,12 +37,12 @@ const STATE_TEXT: Record<string, string> = {
  */
 const REJECTED_TEXT: Record<string, string> = {
   // The API takes no new commands for a workspace that needs attention or is not running (#1582).
-  cloud_workspace_agent_command_not_runnable: "Not delivered: the workspace can't take commands while it needs attention or isn't running",
-  cloud_workspace_not_found: "Not delivered: the workspace is gone",
+  cloud_workspace_agent_command_not_runnable: "Not delivered: the VM can't take commands while it needs attention or isn't running",
+  cloud_workspace_not_found: "Not delivered: the VM is gone",
   // Cloud mailbox rejects messages over 48 KB as `payload-invalid` (S12).
-  "payload-invalid": "Not delivered: this message is too long for a cloud workspace (48 KB limit). Attach it as a file instead.",
+  "payload-invalid": "Not delivered: this message is too long for a cloud VM (48 KB limit). Attach it as a file instead.",
 };
-const REJECTED_FALLBACK = "Not delivered: the workspace refused it";
+const REJECTED_FALLBACK = "Not delivered: the VM refused it";
 
 /** A command's state, in words; a refusal because of sharing says whose turn it is. */
 export function outboxStateText(entry: OutboxEntry, nameOf: (userId: string | null | undefined) => string): string {
@@ -52,7 +52,7 @@ export function outboxStateText(entry: OutboxEntry, nameOf: (userId: string | nu
   }
   if (entry.state === "rejected" && entry.category === "access-revoked") return "Not sent: your access changed";
   // The runtime could not write its record of the command (a full disk, most often), so it did not touch the agent.
-  if (entry.state === "rejected" && entry.category === "receipt-store-failed") return "Not sent: the workspace could not record it (its disk may be full)";
+  if (entry.state === "rejected" && entry.category === "receipt-store-failed") return "Not sent: the VM could not record it (its disk may be full)";
   const refused = entry.state === "rejected" ? inputRefusalText(entry.category, entry.receipt) : null;
   if (refused) return refused;
   if (entry.state === "rejected") return (entry.category && REJECTED_TEXT[entry.category]) || (entry.category ? REJECTED_FALLBACK : STATE_TEXT.rejected);

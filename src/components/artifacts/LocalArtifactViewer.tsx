@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { AtSign, Code, ExternalLink, Eye, FolderOpen, ShieldCheck } from "@/icons";
+import { AtSign, Code, ExternalLink, Eye, FolderOpen } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { OnyxSelect } from "@/components/ui/select";
@@ -124,13 +124,7 @@ export function LocalArtifactViewer({
           {title}
         </span>
 
-        <span
-          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-add/30 bg-add/10 px-1.5 py-0.5 text-2xs font-medium text-add"
-          data-testid="artifact-sandboxed-badge"
-        >
-          <ShieldCheck className="size-3" />
-          Sandboxed
-        </span>
+        <span className="shrink-0 text-xs text-faint" data-testid="artifact-sandboxed-badge">Sandboxed</span>
 
         {versions.length > 0 ? (
           <OnyxSelect
@@ -139,20 +133,20 @@ export function LocalArtifactViewer({
             value={String(shownVersion)}
             onValueChange={(next) => setSelectedVersion(Number(next))}
             data-testid="artifact-version-select"
-            className="h-6 px-2 font-mono text-2xs"
+            className="h-6 px-2 font-mono text-xs"
             options={versions.map((ver) => ({
               value: String(ver.version),
               label: `v${ver.version} · ${formatArtifactTime(ver.createdAt)}`,
             }))}
           />
         ) : (
-          <span className="rounded-full border border-hairline bg-well px-2 py-0.5 font-mono text-2xs text-muted-foreground">
+          <span className="rounded-[6px] border border-hairline bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground">
             v{shownVersion}
           </span>
         )}
 
         {content && (
-          <span className="shrink-0 text-2xs text-faint">
+          <span className="shrink-0 text-xs text-faint">
             {formatArtifactBytes(content.sizeBytes)}
           </span>
         )}
@@ -177,8 +171,8 @@ export function LocalArtifactViewer({
                 },
                 {
                   value: "source",
-                  "aria-label": "JSON Source",
-                  title: "JSON Source",
+                  "aria-label": "JSON source",
+                  title: "JSON source",
                   label: (
                     <>
                       <Code aria-hidden className="size-3" />
@@ -229,7 +223,7 @@ export function LocalArtifactViewer({
             {error}
           </div>
         ) : !content ? (
-          <div className="p-6 text-xs text-muted-foreground">Loading artifact…</div>
+          <div className="tx-late p-6 text-xs text-muted-foreground">Loading artifact…</div>
         ) : content.kind === "html" && content.text != null ? (
           <iframe
             title={title}
@@ -245,7 +239,7 @@ export function LocalArtifactViewer({
               src={dataUrl}
               alt={title}
               data-testid="local-artifact-image"
-              className="max-h-full max-w-full rounded-lg border border-hairline object-contain shadow-sm"
+              className="max-h-full max-w-full rounded-lg border border-hairline object-contain"
             />
           </div>
         ) : content.kind === "video" && dataUrl ? (
@@ -261,7 +255,7 @@ export function LocalArtifactViewer({
           </div>
         ) : content.kind === "pdf" && content.dataBase64 ? (
           <div data-testid="local-artifact-pdf" className="flex h-full w-full flex-col">
-            <Suspense fallback={<div className="p-6 text-xs text-muted-foreground">Loading PDF…</div>}>
+            <Suspense fallback={<div className="tx-late p-6 text-xs text-muted-foreground">Loading PDF…</div>}>
               <PdfSurface data={content.dataBase64} name={title} />
             </Suspense>
           </div>

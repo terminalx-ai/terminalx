@@ -109,7 +109,7 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }),
 }));
 vi.mock("@mobile/ui/PairingScanner", () => ({ PairingScanner: () => <div /> }));
-vi.mock("@mobile/ui/Spinner", () => ({ Spinner: () => <span data-testid="spinner" /> }));
+vi.mock("@mobile/ui/Spinner", async (actual) => ({ ...await actual<typeof import("@mobile/ui/Spinner")>(), Spinner: () => <span data-testid="spinner" /> }));
 vi.mock("@mobile/pairing/account", () => ({ accountHostIdentityMatches: () => true }));
 vi.mock("@mobile/ui/glass", () => ({
   GlassIconButton: ({ label, onPress, testID }: any) => (
@@ -385,7 +385,7 @@ const SAMPLE_SNAPSHOT: VisualSnapshotResult = {
   inlineLimitBytes: 1024 * 1024,
   dataBase64: "AQIDBA==",
   availableTargets: [
-    { source: "browser", targetId: "browser-tab-1", label: "Built-in Browser", hasFrame: true },
+    { source: "browser", targetId: "browser-tab-1", label: "built-in browser", hasFrame: true },
     { source: "simulator", targetId: "sim-iphone-16", label: "iPhone 16 Pro", hasFrame: true },
   ],
   reason: null,
@@ -830,7 +830,7 @@ describe("PRO-643: Previews & Remote Visual Snapshot Sheet", () => {
 
     expect(byId("preview-port-port-cloud-3000")).not.toBeNull();
     expect(byId("preview-port-open-port-cloud-3000")).not.toBeNull();
-    // Non-HTTP tcp:// port must NOT offer Open in Browser, and path must be sanitized
+    // Non-HTTP tcp:// port must NOT offer Open in browser, and path must be sanitized
     expect(byId("preview-port-open-port-tcp-5432")).toBeNull();
     expect(container.textContent).not.toContain("/usr/local/bin/");
 

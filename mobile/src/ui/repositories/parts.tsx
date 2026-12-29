@@ -76,7 +76,7 @@ export function BranchSheet({ repository, onDone, onRemove, onClose }: { reposit
 
 const styles = StyleSheet.create({
   lede: { fontSize: 15, lineHeight: 21, marginHorizontal: 4 },
-  smallLede: { fontSize: 14, lineHeight: 20, marginHorizontal: 4 },
+  smallLede: { fontSize: 15, lineHeight: 20, marginHorizontal: 4 },
   help: { fontSize: 13, lineHeight: 18, marginHorizontal: 4 },
   count: { flexDirection: "row", justifyContent: "space-between", gap: 12 },
   number: { fontVariant: ["tabular-nums"] },
@@ -85,7 +85,7 @@ const styles = StyleSheet.create({
   off: { opacity: 0.5 },
   fill: { flex: 1 },
   backdrop: { backgroundColor: "#00000080" },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 10 },
+  sheet: { borderTopLeftRadius: 18, borderTopRightRadius: 18, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 10 },
   handleTarget: { alignSelf: "center", minWidth: 88, minHeight: 44, marginTop: -10, marginBottom: -8, alignItems: "center", justifyContent: "center" },
   handle: { width: 40, height: 4, borderRadius: 2, opacity: 0.6 },
   title: { fontSize: 17, fontWeight: "600", lineHeight: 22, paddingHorizontal: 4 },

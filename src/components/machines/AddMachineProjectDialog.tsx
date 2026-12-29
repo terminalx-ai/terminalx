@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { FolderPlus, Info, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import type { MachineClone, MachineFolder, MachineProject, WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { CLONE_POLL_MS, cloneDestination, cloneEndText, cloneProgressText, folderSummary } from "@/lib/machineProjects";
@@ -38,7 +37,7 @@ export function AddMachineProjectDialog({
   const tabRefs = useRef<Record<AddTab, HTMLButtonElement | null>>({ folder: null, clone: null });
   const where = machine.hasWindow === false ? "the server" : machine.name;
   const tabs: { value: AddTab; label: string }[] = [
-    { value: "folder", label: `Folder on ${machine.name}` },
+    { value: "folder", label: "Folder already there" },
     { value: "clone", label: "Clone from GitHub" },
   ];
   const close = () => {
@@ -59,21 +58,13 @@ export function AddMachineProjectDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && close()}>
-      <DialogContent width="max-w-[600px]" showClose={false} className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto scrollbar-thin p-0" data-testid="add-machine-project">
-        <header className="flex min-h-14 items-center gap-2.5 border-b border-hairline px-5 py-2.5">
-          <FolderPlus className="size-[17px] shrink-0 text-muted-foreground" aria-hidden />
-          <div className="min-w-0 leading-4">
-            <DialogTitle className="truncate text-sm font-semibold">Add a project on {machine.name}</DialogTitle>
-            <DialogDescription className="mt-0.5 truncate text-xs text-faint">Pick a folder that is already on {where}, or clone a repository there</DialogDescription>
-          </div>
-          <DialogClose asChild>
-            <Button variant="ghost" size="icon-xs" aria-label="Close" className="ml-auto text-faint">
-              <X />
-            </Button>
-          </DialogClose>
-        </header>
-        <div className="px-5 pt-4">
-          <div role="tablist" aria-label="How to add the project" className="inline-flex max-w-full rounded-md border border-hairline bg-raised p-0.5" onKeyDown={onTabKey}>
+      <DialogContent width="max-w-[560px]" data-testid="add-machine-project">
+        <DialogHeader>
+          <DialogTitle className="truncate pe-8 text-base font-semibold">Add a project on {machine.name}</DialogTitle>
+          <DialogDescription className="text-xs text-muted-foreground">New sessions make their worktrees next to it, on {where}. Only folder names are read, and only while you browse.</DialogDescription>
+        </DialogHeader>
+        <div>
+          <div role="tablist" aria-label="How to add the project" className="inline-flex max-w-full gap-0.5 rounded-[10px] bg-(--control) p-0.5" onKeyDown={onTabKey}>
             {tabs.map((t) => (
               <button
                 key={t.value}
@@ -89,18 +80,18 @@ export function AddMachineProjectDialog({
                 disabled={cloning && tab !== t.value}
                 onClick={() => setTab(t.value)}
                 className={cn(
-                  "flex h-7 items-center whitespace-nowrap rounded-[5px] px-3 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50",
-                  tab === t.value ? "bg-selected text-foreground" : "text-muted-foreground hover:text-foreground",
+                  "flex h-6.5 min-w-0 items-center rounded-[8px] px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:opacity-50",
+                  tab === t.value ? "bg-(--surface-thumb) text-foreground shadow-button" : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {t.label}
+                <span className="truncate">{t.label}</span>
               </button>
             ))}
           </div>
         </div>
         <div role="tabpanel" id={`add-machine-project-panel-${tab}`} aria-labelledby={`add-machine-project-tab-${tab}`}>
           {tab === "folder" ? (
-            <FolderTab machine={machine} client={client} where={where} onClose={close} onAdded={added} startAt={browsed} onListed={setBrowsed} />
+            <FolderTab machine={machine} client={client} onClose={close} onAdded={added} startAt={browsed} onListed={setBrowsed} />
           ) : (
             <CloneTab machine={machine} client={client} onClose={close} onAdded={added} onCloning={setCloning} stopRef={stopClone} startAt={browsed} onListed={setBrowsed} />
           )}
@@ -114,7 +105,6 @@ export function AddMachineProjectDialog({
 function FolderTab({
   machine,
   client,
-  where,
   onClose,
   onAdded,
   startAt,
@@ -122,7 +112,6 @@ function FolderTab({
 }: {
   machine: PairedMachine;
   client: WorkspaceRpcClient;
-  where: string;
   onClose: () => void;
   onAdded: (project: MachineProject) => void;
   startAt?: string;
@@ -145,7 +134,7 @@ function FolderTab({
   };
   return (
     <>
-      <div className="grid gap-3 px-5 pb-4 pt-3">
+      <div className="grid gap-4 pt-4">
         <MachineFolderBrowser
           folders={folders}
           selected={chosen?.path ?? null}
@@ -157,17 +146,13 @@ function FolderTab({
           machineName={machine.name}
           disabled={busy}
         />
-        <p className="flex items-start gap-2 text-xs leading-[18px] text-faint">
-          <Info className="mt-px size-3.5 shrink-0" aria-hidden />
-          <span>Only folders are listed, and only while you browse. New sessions make their worktrees next to the project on {where}.</span>
-        </p>
         {error && (
           <p role="alert" className="text-xs text-destructive">
             {error}
           </p>
         )}
       </div>
-      <footer className="flex min-h-14 flex-wrap items-center gap-3 border-t border-hairline px-5 py-2.5">
+      <DialogFooter className="flex-nowrap items-center">
         <div className="min-w-0 flex-1" data-testid="add-machine-project-choice" aria-live="polite">
           {chosen ? (
             <>
@@ -180,13 +165,11 @@ function FolderTab({
             <div className="text-xs text-muted-foreground">Choose a folder to add.</div>
           )}
         </div>
-        <Button variant="outline" size="sm" disabled={busy} onClick={onClose}>
+        <Button variant="ghost" disabled={busy} onClick={onClose}>
           Cancel
         </Button>
-        <Button size="sm" disabled={!chosen || busy} onClick={() => void add()}>
-          {busy ? <ProcessingMark size="icon" tone="current" decorative /> : null} Add project
-        </Button>
-      </footer>
+        <Button busy={busy} disabled={!chosen} onClick={() => void add()}>Add project</Button>
+      </DialogFooter>
     </>
   );
 }
@@ -315,7 +298,7 @@ function CloneTab({
 
   return (
     <>
-      <div className="grid gap-3 px-5 pb-4 pt-3">
+      <div className="grid gap-4 pt-4">
         <div className="grid gap-1.5">
           <label htmlFor="machine-clone-repository" className="text-xs font-medium">
             Repository
@@ -335,7 +318,7 @@ function CloneTab({
             onKeyDown={(event) => {
               if (event.key === "Enter" && destination && !running) void start();
             }}
-            className="h-9 w-full min-w-0 rounded-lg border border-hairline-strong bg-well px-3 font-mono text-xs outline-none transition-colors placeholder:font-sans placeholder:text-faint focus-visible:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60"
+            className="tx-field h-8 w-full min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-xs outline-none placeholder:font-sans placeholder:text-faint disabled:opacity-60"
           />
           <p className="text-xs text-faint">Cloned with {machine.name}’s own Git sign-in.</p>
         </div>
@@ -352,14 +335,14 @@ function CloneTab({
               <span className="min-w-0 truncate">{cloneProgressText(clone)}</span>
             </div>
             <div
-              className="h-1 overflow-hidden rounded-full bg-well"
+              className="h-1 overflow-hidden rounded-full bg-(--control)"
               role="progressbar"
               aria-label="Clone progress"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={typeof clone.percent === "number" ? Math.round(clone.percent) : undefined}
             >
-              <div className="h-full rounded-full bg-muted-foreground/70 transition-[width]" style={{ width: `${Math.max(2, Math.min(100, clone.percent ?? 0))}%` }} />
+              <div className="h-full rounded-full bg-info transition-[width]" style={{ width: `${Math.max(2, Math.min(100, clone.percent ?? 0))}%` }} />
             </div>
           </div>
         )}
@@ -369,7 +352,7 @@ function CloneTab({
           </p>
         )}
       </div>
-      <footer className="flex min-h-14 flex-wrap items-center gap-3 border-t border-hairline px-5 py-2.5">
+      <DialogFooter className="flex-nowrap items-center">
         <div className="min-w-0 flex-1" data-testid="add-machine-project-choice" aria-live="polite">
           {destination ? (
             <>
@@ -382,13 +365,11 @@ function CloneTab({
             <div className="text-xs text-muted-foreground">Type a repository to clone.</div>
           )}
         </div>
-        <Button variant="outline" size="sm" disabled={starting} onClick={() => (clone?.state === "cloning" ? void cancel() : onClose())}>
+        <Button variant="ghost" disabled={starting} onClick={() => (clone?.state === "cloning" ? void cancel() : onClose())}>
           Cancel
         </Button>
-        <Button size="sm" disabled={!destination || running} onClick={() => void start()}>
-          {running ? <ProcessingMark size="icon" tone="current" decorative /> : null} Clone
-        </Button>
-      </footer>
+        <Button busy={running} disabled={!destination} onClick={() => void start()}>Clone</Button>
+      </DialogFooter>
     </>
   );
 }

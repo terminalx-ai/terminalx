@@ -1,5 +1,6 @@
-import { ExternalLink, FileCode2, FolderOpen, Eye } from "@/icons";
+import { FileCode2 } from "@/icons";
 import { Button } from "@/components/ui/button";
+import { showError } from "@/lib/errorToasts";
 import { openArtifactTab } from "@/lib/editors";
 import { formatArtifactBytes, localArtifactsApi } from "@/lib/localArtifacts";
 import type { ToolCardProps } from "./types";
@@ -28,71 +29,24 @@ export function ArtifactPublishedCard({ call, sessionId: propSessionId, cwd }: T
 
   const canAct = !!sessionId && !!slug;
 
+  const run = (action: () => Promise<unknown>, failed: string) => void Promise.resolve(action()).catch((error) => showError(failed, error));
+
   return (
-    <div
-      className="my-2.5 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle"
-      data-testid="artifact-published-card"
-    >
-      <div className="flex items-center gap-2 border-b border-border-subtle px-3.5 py-2">
-        <FileCode2 className="size-3.5 shrink-0 text-accent" />
-        <span className="text-xs font-medium text-foreground">Artifact published</span>
-        <span
-          className="rounded bg-veil-strong px-1.5 py-0.5 font-mono text-3xs text-muted-foreground tabular-nums"
-          data-testid="artifact-card-version"
-        >
-          v{version}
-        </span>
-        {sizeLabel && <span className="ml-auto text-2xs text-faint">{sizeLabel}</span>}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-xs font-medium text-foreground" data-testid="artifact-card-title">
-            {title}
-          </div>
-          {input.path && (
-            <div className="truncate font-mono text-2xs text-muted-foreground" title={input.path}>
-              {input.path}
-            </div>
-          )}
+    <div className="my-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl py-2.5 pr-2.5 pl-4 hairline" data-testid="artifact-published-card">
+      <FileCode2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1 basis-48">
+        <div className="truncate text-sm font-medium text-foreground" data-testid="artifact-card-title" title={input.path}>{title}</div>
+        <div className="truncate text-xs text-muted-foreground">
+          Artifact published · <span data-testid="artifact-card-version">v{version}</span>{sizeLabel && ` · ${sizeLabel}`}
         </div>
-
+      </div>
+      {canAct && (
         <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="secondary"
-            size="xs"
-            disabled={!canAct}
-            onClick={() => openArtifactTab(sessionId, cwd ?? "", { slug, title, version })}
-            data-testid="artifact-card-open"
-          >
-            <Eye className="size-3" />
-            Open
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={!canAct}
-            onClick={() => void localArtifactsApi.openInBrowser(sessionId, slug, version)}
-            data-testid="artifact-card-open-browser"
-          >
-            <ExternalLink className="size-3" />
-            Open in browser
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={!canAct}
-            onClick={() => void localArtifactsApi.revealFile(sessionId, slug, version)}
-            data-testid="artifact-card-reveal"
-          >
-            <FolderOpen className="size-3" />
-            Reveal file
-          </Button>
+          <Button variant="ghost" size="sm" onClick={() => run(() => localArtifactsApi.revealFile(sessionId, slug, version), "Couldn't show the file")} data-testid="artifact-card-reveal">Show file</Button>
+          <Button variant="ghost" size="sm" onClick={() => run(() => localArtifactsApi.openInBrowser(sessionId, slug, version), "Couldn't open the artifact in the browser")} data-testid="artifact-card-open-browser">Open in browser</Button>
+          <Button variant="secondary" size="sm" onClick={() => openArtifactTab(sessionId, cwd ?? "", { slug, title, version })} data-testid="artifact-card-open">Open</Button>
         </div>
-      </div>
+      )}
     </div>
   );
 }

@@ -62,10 +62,10 @@ export function useFileChange(root: string | undefined, rel: string, active: boo
 }
 
 const STATUS: Record<ChangedFile["status"], { letter: string; word: string; tone: string }> = {
-  added: { letter: "A", word: "Added", tone: "bg-add/15 text-add" },
-  modified: { letter: "M", word: "Modified", tone: "bg-warning/15 text-warning" },
-  deleted: { letter: "D", word: "Deleted", tone: "bg-destructive/15 text-destructive" },
-  renamed: { letter: "R", word: "Renamed", tone: "bg-info/15 text-info" },
+  added: { letter: "A", word: "Added", tone: "text-add" },
+  modified: { letter: "M", word: "Modified", tone: "text-warning" },
+  deleted: { letter: "D", word: "Deleted", tone: "text-destructive" },
+  renamed: { letter: "R", word: "Renamed", tone: "text-info" },
 };
 
 /** A changed file's git status and line counts beside its path: "A +41", "M +3 −2". An unchanged file has none. */
@@ -76,7 +76,7 @@ export function FileStatusBadge({ change }: { change: FileChange | null }) {
   const said = [status.word, change.additions > 0 && `${change.additions} added`, change.deletions > 0 && `${change.deletions} removed`].filter(Boolean).join(", ");
   return (
     // In a toolbar too narrow for it, the badge goes before the controls are crushed.
-    <span className={cn("hidden h-5 shrink-0 items-center gap-1 rounded-full px-1.5 font-mono text-2xs tabular-nums @min-[360px]/editor-toolbar:flex", status.tone)} title={said} aria-label={said} data-testid="file-status" data-status={change.status}>
+    <span className={cn("hidden h-5 shrink-0 items-center gap-1 font-mono text-xs tabular-nums @min-[360px]/editor-toolbar:flex", status.tone)} title={said} aria-label={said} data-testid="file-status" data-status={change.status}>
       <span>{status.letter}</span>
       {counts.map((count) => <span key={count}>{count}</span>)}
     </span>

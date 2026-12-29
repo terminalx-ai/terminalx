@@ -148,10 +148,10 @@ describe("user preference files", () => {
       : original(command, args));
     const { AgentIdleSettings } = await import("../components/settings/AgentIdleSettings");
     render(<AgentIdleSettings />);
-    await waitFor(() => expect(screen.getByRole("radio", { name: "1 hour" }).getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Stop idle agents after" }).selectedOptions[0].textContent).toBe("1 hour"));
     minutes = 30;
     await act(async () => mocks.listeners.get("settings_file_changed")!());
-    await waitFor(() => expect(screen.getByRole("radio", { name: "30 min" }).getAttribute("aria-checked")).toBe("true"));
+    await waitFor(() => expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Stop idle agents after" }).selectedOptions[0].textContent).toBe("30 min"));
   });
 
   it("reloads recovery recording after a file edit without writing the setting", async () => {
@@ -166,7 +166,7 @@ describe("user preference files", () => {
     });
     const { RecoveryIncidentSettings } = await import("../components/settings/RecoveryIncidentSettings");
     render(<RecoveryIncidentSettings />);
-    const toggle = screen.getByRole("switch", { name: "Record recovery incidents" });
+    const toggle = screen.getByRole("switch", { name: "Keep a log of false warnings" });
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
     enabled = false;
     await act(async () => mocks.listeners.get("settings_file_changed")!());
@@ -256,8 +256,8 @@ describe("user preference files", () => {
     await settings.bootSettingsFile();
     render(<SettingsFileRow />);
     expect(screen.getByText(file.path)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Create settings file" }));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Create settings file" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Create file" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Create file" })).toBeNull());
     expect(screen.getByText("Reloads when edited")).toBeTruthy();
   });
 

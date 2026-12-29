@@ -14,9 +14,9 @@ const toggle = () => page.container.querySelector("[role='switch']") as HTMLInpu
 
 it("draws the sentence beside a switch that is off, in a card", async () => {
   await page.show(<ConsentRow testID="consent" text={SENTENCE} value={false} onValueChange={() => undefined} />);
-  expect(page.styleOf(page.byText(SENTENCE))).toMatchObject({ fontSize: 14, lineHeight: 21, color: "#f4ecee" });
+  expect(page.styleOf(page.byText(SENTENCE))).toMatchObject({ fontSize: 15, lineHeight: 21, color: "#ffffff" });
   expect(toggle().checked).toBe(false);
-  expect(page.styleOf(page.byId("consent"))).toMatchObject({ borderRadius: 16, backgroundColor: "#171113", borderColor: "#ffffff1a" });
+  expect(page.styleOf(page.byId("consent"))).toMatchObject({ borderRadius: 14, backgroundColor: "#000000", borderColor: "#ffffff26" });
 });
 
 it("names the switch with the whole sentence, said once", async () => {
@@ -44,11 +44,11 @@ it("locks while a request is under way", async () => {
   expect(change).not.toHaveBeenCalled();
 });
 
-it("fills the track with the accent when on and the selected grey when off, in dark and in light", async () => {
+it("fills the track with the accent when on and grey when off, in dark and in light", async () => {
   await page.show(<ConsentRow text={SENTENCE} value onValueChange={() => undefined} />);
-  expect(JSON.parse(toggle().dataset.track!)).toEqual({ false: "#2f2327", true: "#e7806d" });
+  expect(JSON.parse(toggle().dataset.track!)).toEqual({ false: "#8c8c8c", true: "#f0907e" });
   appearance.scheme = "light";
   await page.show(<ConsentRow text={SENTENCE} value={false} onValueChange={() => undefined} />);
-  expect(JSON.parse(toggle().dataset.track!)).toEqual({ false: "#e5e1da", true: "#a96f27" });
-  expect(page.styleOf(page.byText(SENTENCE)).color).toBe("#29282b");
+  expect(JSON.parse(toggle().dataset.track!)).toEqual({ false: "#707070", true: "#0a0a0a" });
+  expect(page.styleOf(page.byText(SENTENCE)).color).toBe("#0a0a0a");
 });

@@ -12,33 +12,36 @@ const page = stage();
 const box = () => page.byId("notice")!;
 
 it.each([
-  ["warning", "CircleAlert", "#d6a744", "#d6a74452", "#d6a7440f", "alert"],
-  ["danger", "CircleAlert", "#db695f", "#db695f57", "#db695f12", "alert"],
-  ["success", "CircleCheck", "#55b979", "#55b9794d", "#55b9790f", null],
-] as const)("draws a %s notice with its mark, tint and ink text", async (tone, mark, color, border, fill, role) => {
+  ["warning", "CircleAlert", "#f2b95a", "#f2b95a66", "alert"],
+  ["danger", "CircleAlert", "#ff7a7a", "#ff7a7a66", "alert"],
+  ["success", "CircleCheck", "#62d991", "#ffffff26", null],
+] as const)("draws a %s notice with its mark and ink text, framed and not filled", async (tone, mark, color, border, role) => {
   await page.show(<Notice testID="notice" tone={tone} text="The code expired. Start device login again." />);
-  expect(page.styleOf(box())).toMatchObject({ borderColor: border, backgroundColor: fill, borderRadius: 12, borderWidth: 1 });
+  expect(page.styleOf(box())).toMatchObject({ borderColor: border, borderRadius: 12, borderWidth: 1 });
+  // A fill says a thing can be pressed; a notice cannot.
+  expect(page.styleOf(box()).backgroundColor).toBeUndefined();
   expect(page.icon(mark)!.getAttribute("data-color")).toBe(color);
-  expect(page.styleOf(page.byText("The code expired. Start device login again."))).toMatchObject({ color: "#f4ecee", fontSize: 13, lineHeight: 19 });
+  expect(page.styleOf(page.byText("The code expired. Start device login again."))).toMatchObject({ color: "#ffffff", fontSize: 13, lineHeight: 19 });
   expect(box().getAttribute("role")).toBe(role);
 });
 
-it("draws an info notice quietly: the raised fill, a hairline, muted words, and not as an alert", async () => {
+it("draws an info notice quietly: a hairline, muted words, and not as an alert", async () => {
   await page.show(<Notice testID="notice" tone="info" text="Sign-in canceled. Nothing was saved." />);
-  expect(page.styleOf(box())).toMatchObject({ borderColor: "#ffffff1a", backgroundColor: "#20181b" });
-  expect(page.icon("Info")!.getAttribute("data-color")).toBe("#ab9aa0");
-  expect(page.styleOf(page.byText("Sign-in canceled. Nothing was saved.")).color).toBe("#ab9aa0");
+  expect(page.styleOf(box())).toMatchObject({ borderColor: "#ffffff26" });
+  expect(page.styleOf(box()).backgroundColor).toBeUndefined();
+  expect(page.icon("Info")!.getAttribute("data-color")).toBe("#ababab");
+  expect(page.styleOf(page.byText("Sign-in canceled. Nothing was saved.")).color).toBe("#ababab");
   expect(box().getAttribute("role")).toBeNull();
 });
 
-it("uses WCAG AA darker status colours and takes the light palette's ink and fill in light", async () => {
+it("uses WCAG AA darker status colours and takes the light palette's ink in light", async () => {
   appearance.scheme = "light";
   await page.show(<Notice testID="notice" tone="danger" text="Device login failed. Start it again." />);
-  expect(page.styleOf(box())).toMatchObject({ borderColor: "#991b1b57", backgroundColor: "#991b1b12" });
-  expect(page.styleOf(page.byText("Device login failed. Start it again.")).color).toBe("#29282b");
+  expect(page.styleOf(box())).toMatchObject({ borderColor: "#991b1b66" });
+  expect(page.styleOf(page.byText("Device login failed. Start it again.")).color).toBe("#0a0a0a");
   await page.show(<Notice testID="notice" tone="info" text="Owners and admins manage agent logins." />);
-  expect(page.styleOf(box())).toMatchObject({ borderColor: "#706d7035", backgroundColor: "#f2f0ec" });
-  expect(page.styleOf(page.byText("Owners and admins manage agent logins.")).color).toBe("#706d70");
+  expect(page.styleOf(box())).toMatchObject({ borderColor: "#0000001f" });
+  expect(page.styleOf(page.byText("Owners and admins manage agent logins.")).color).toBe("#565656");
 });
 
 it("lists every failed check under a heading", async () => {
@@ -51,11 +54,11 @@ it("lists every failed check under a heading", async () => {
 it("draws the caller's mark in the tone's colour, and one small action under the words", async () => {
   const retry = vi.fn();
   await page.show(<Notice testID="notice" tone="warning" text="Offline." icon={(color) => <i data-testid="own-mark" data-color={color} />} action={{ label: "Try again", onPress: retry }} />);
-  expect(page.byId("own-mark")!.getAttribute("data-color")).toBe("#d6a744");
+  expect(page.byId("own-mark")!.getAttribute("data-color")).toBe("#f2b95a");
   expect(page.icon("CircleAlert")).toBeNull();
   const button = page.container.querySelector("[role='button']")!;
   expect(button.textContent).toBe("Try again");
-  expect(page.styleOf(button)).toMatchObject({ minHeight: 40, backgroundColor: "#20181b" });
+  expect(page.styleOf(button)).toMatchObject({ minHeight: 36, backgroundColor: "#1a1a1a" });
   await page.press(button);
   expect(retry).toHaveBeenCalledTimes(1);
   await page.show(<Notice testID="notice" tone="warning" text="Offline." action={{ label: "Try again", onPress: retry, disabled: true }} />);

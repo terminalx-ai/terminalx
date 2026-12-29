@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { copyText } from "@/lib/clipboard";
 import {
   Activity,
-  ArrowLeft,
   BookOpen,
   Bot as BotIcon,
   Brain,
   Building2,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock,
   ExternalLink,
@@ -20,7 +20,6 @@ import {
   Plug,
   Plus,
   Search,
-  Share2,
   Shield,
   SmileyHappy,
   Trash2,
@@ -34,7 +33,7 @@ import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { AgentMark } from "@/components/AgentMark";
 import { ChatAppDialog, chatAppRow } from "@/components/bots/BotChatApps";
 import { BOT_AVATARS, BotMascotAvatar, setBotAvatarId, useBotAvatarId } from "@/components/bots/BotMascotAvatar";
-import { accessLabel } from "@/components/bots/botLabels";
+import { ACCESS_NAMES, ASKS_OUTWARD_NOTE, accessLabel } from "@/components/bots/botLabels";
 import { usePlaceName } from "@/components/bots/useBotPlace";
 import { supportsFastMode } from "@/components/chat/FastModeControls";
 import { MachineHostError } from "@/components/machines/MachineHostError";
@@ -48,13 +47,14 @@ import { useBotChannels } from "@/lib/botChannels";
 import { useChatApps } from "@/lib/botChatApps";
 import { dutiesApi, dutiesOf } from "@/lib/botDuties";
 import { botMemoryApi } from "@/lib/botMemory";
+import { isMemoryNote } from "@/components/bots/memoryNotes";
 import { deleteBot, getBotStore, pauseBot, resumeBot, updateBot, useBotStore } from "@/lib/bots";
 import { readBotPrefs, writeBotPrefs, type BotLocalPrefs } from "@/lib/botPrefs";
 import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { mcp, type McpServerRow } from "@/lib/mcpServers";
 import { EFFORT_LABEL, prettyModelId, refreshModels, useModels } from "@/lib/models";
-import { familyNow, thisComputer } from "@/lib/platform";
+import { ThisComputer, thisComputer } from "@/lib/platform";
 import { useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { BotMention, BotPost } from "@/types/botChannels";
@@ -69,9 +69,11 @@ import {
   writeBotConnectedApps,
   type BotConnectedAppsState,
 } from "./AddBotAppsModal";
+import { RunsOn, WhoCanAsk } from "@/components/bots/BotSettings";
 import { BotAppLogo } from "./BotAppLogo";
 
-type SubPage =
+/** The parts of a bot's settings that have a page of their own; null is the list of them. */
+export type BotSettingsPart =
   | null
   | "agent"
   | "permissions"
@@ -175,9 +177,9 @@ const STALE_OPTIONS = [
 ];
 
 const ACCESS_CHOICES: { value: BotAccess; label: string; note: string }[] = [
-  { value: "full", label: "Full access", note: "Runs commands, edits files, and opens PRs without asking." },
-  { value: "askOutward", label: "Asks before acting outside", note: "Works locally; asks before pushing, commenting, or messaging." },
-  { value: "readReport", label: "Read & report", note: "Reads code and writes reports only." },
+  { value: "full", label: ACCESS_NAMES.full, note: "Runs commands, edits files, and opens PRs without asking." },
+  { value: "askOutward", label: ACCESS_NAMES.askOutward, note: ASKS_OUTWARD_NOTE },
+  { value: "readReport", label: ACCESS_NAMES.readReport, note: "Reads code and writes reports only." },
 ];
 
 function readComposioKey(): string {
@@ -187,13 +189,6 @@ function readComposioKey(): string {
   } catch {
     return "";
   }
-}
-
-function localHostLabel(): string {
-  const family = familyNow();
-  if (family === "windows") return "Local Windows";
-  if (family === "macos") return "Local Mac";
-  return "Local Linux";
 }
 
 function ComposioLogo() {
@@ -216,14 +211,18 @@ function ComposioLogo() {
  */
 export function BotDetailSettings({
   bot,
+  part = null,
   onBack,
   onOpenChat,
   onManageHosts,
   onOpenMcp,
 }: {
   bot: Bot;
+  /** The part to open at, for a way in that asked about one thing. */
+  part?: BotSettingsPart;
   onBack: () => void;
-  onOpenChat: (botId: string) => void;
+  /** Left out where the bot's chat is already behind this. */
+  onOpenChat?: (botId: string) => void;
   onOpenRoleMemory?: (botId: string) => void;
   onOpenSetup?: (botId: string) => void;
   onManageHosts?: () => void;
@@ -239,7 +238,7 @@ export function BotDetailSettings({
   const avatarId = useBotAvatarId(bot.id, bot.roleTemplateId);
   const placeName = usePlaceName(bot.runsOn);
 
-  const [subPage, setSubPage] = useState<SubPage>(null);
+  const [subPage, setSubPage] = useState<BotSettingsPart>(part);
   const [chatAppDialog, setChatAppDialog] = useState<ChatAppService | null>(null);
   const [ghStatus, setGhStatus] = useState<"checking" | "connected" | "not-connected" | "unknown">("checking");
   const [linearStatus, setLinearStatus] = useState<{ state: "checking" | "connected" | "not-connected" | "unknown"; viewer?: string | null }>({ state: "checking" });
@@ -322,7 +321,7 @@ export function BotDetailSettings({
   const [newSkillInput, setNewSkillInput] = useState("");
 
   useEffect(() => {
-    setSubPage(null);
+    setSubPage(part);
     setChatAppDialog(null);
     setPrefs(readBotPrefs(bot.id));
     setAppsState(readBotConnectedApps(bot.id));
@@ -454,7 +453,7 @@ export function BotDetailSettings({
     (bot.harness === "claude" ? "Claude Code" : bot.harness);
 
   const agentDisplay = bot.model ? `${harnessName} · ${prettyModelId(bot.model)}` : harnessName;
-  const computerDisplay = bot.runsOn === "thisMac" ? localHostLabel() : placeName;
+  const computerDisplay = bot.runsOn === "thisMac" ? ThisComputer : placeName;
 
   const botDuties = useMemo(() => dutiesOf(automations, bot.id), [automations, bot.id]);
   const template = useMemo(
@@ -640,30 +639,9 @@ export function BotDetailSettings({
   };
 
   const renderSubPageHeader = (title: string) => (
-    <div className="flex flex-col gap-2.5">
-      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <button type="button" onClick={onBack} className="hover:text-foreground">
-          {bot.name}
-        </button>
-        <span aria-hidden className="text-faint">/</span>
-        <button type="button" onClick={() => setSubPage(null)} className="hover:text-foreground">
-          Settings
-        </button>
-        <span aria-hidden className="text-faint">/</span>
-        <span className="font-medium text-foreground">{title}</span>
-      </div>
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={() => setSubPage(null)}
-          aria-label={`Back to ${bot.name} settings`}
-          className="grid size-8 shrink-0 place-items-center rounded-full border border-hairline bg-card/80 text-muted-foreground transition-colors hover:border-hairline-strong hover:bg-card hover:text-foreground"
-          data-testid="bot-subpage-back"
-        >
-          <ArrowLeft className="size-4" />
-        </button>
-        <h2 className="truncate text-xl font-semibold tracking-tight text-foreground">{title}</h2>
-      </div>
+    <div className="flex min-w-0 flex-col items-start gap-1">
+      <Button variant="ghost" size="sm" className="-ms-2.5" onClick={() => setSubPage(null)} aria-label={`Back to ${bot.name} settings`} data-testid="bot-subpage-back"><ChevronLeft aria-hidden /> Settings</Button>
+      <h2 className="max-w-full truncate text-xl font-semibold tracking-tight text-foreground">{title}</h2>
     </div>
   );
 
@@ -765,7 +743,7 @@ export function BotDetailSettings({
             error={error}
             onRestarted={() => setError(null)}
             onFailed={setError}
-            className="rounded-xl bg-destructive/10 px-4 py-3 text-xs"
+            className="rounded-xl bg-destructive/10 px-2 py-2 text-xs"
           />
         )}
 
@@ -795,7 +773,7 @@ export function BotDetailSettings({
                 <AgentMark id={bot.harness} brand className="size-4" decorative />
                 <span className="truncate text-sm font-medium text-foreground">{triggerLabel}</span>
                 {bot.effort && (
-                  <span className="shrink-0 rounded border border-hairline bg-card px-1.5 py-0.5 text-2xs text-muted-foreground">
+                  <span className="shrink-0 rounded border border-hairline bg-card px-1.5 py-0.5 text-xs text-muted-foreground">
                     {currentEffortLabel}
                   </span>
                 )}
@@ -902,7 +880,7 @@ export function BotDetailSettings({
                                 <AgentMark id={item.harness} brand className="size-3.5 shrink-0" decorative />
                                 <span className="truncate">{item.label}</span>
                               </span>
-                              <span className="flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
+                              <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
                                 <span>{item.harnessName}</span>
                                 {item.selected && <Check className="size-3.5 text-accent" />}
                               </span>
@@ -1011,7 +989,7 @@ export function BotDetailSettings({
               </div>
             )}
           </div>
-          <p className="mt-2.5 text-2xs text-faint">
+          <p className="mt-2.5 text-xs text-faint">
             Bots currently run on Claude Code, Codex, or Antigravity so they can receive their role, memory, and access rules.
           </p>
         </div>
@@ -1032,9 +1010,9 @@ export function BotDetailSettings({
           </p>
         </div>
 
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
+        <div className="-mx-2 flex flex-col">
           {/* Your MCP servers */}
-          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+          <div className="flex items-center justify-between gap-4 px-2 py-2">
             <div className="flex min-w-0 flex-1 items-center gap-3">
               <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-hairline bg-well text-muted-foreground">
                 <Plug className="size-4" />
@@ -1071,7 +1049,7 @@ export function BotDetailSettings({
             <button
               type="button"
               onClick={() => setComposioOpen((o) => !o)}
-              className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-surface-hover/40"
+              className="flex w-full items-center gap-3 px-2 py-2 text-left transition-colors hover:bg-surface-hover/40"
             >
               <ComposioLogo />
               <div className="min-w-0 flex-1">
@@ -1127,7 +1105,7 @@ export function BotDetailSettings({
             <button
               type="button"
               onClick={() => setHarnessToolsOpen((o) => !o)}
-              className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-surface-hover/40"
+              className="flex w-full items-center gap-3 px-2 py-2 text-left transition-colors hover:bg-surface-hover/40"
             >
               <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-hairline bg-well text-muted-foreground">
                 <Wrench className="size-4" />
@@ -1175,7 +1153,7 @@ export function BotDetailSettings({
 
           {/* Connected apps added to this bot */}
           {connectedCatalogItems.map((item) => (
-            <div key={item.id} className="flex items-center justify-between gap-3 px-4 py-3">
+            <div key={item.id} className="flex items-center justify-between gap-3 px-2 py-2">
               <div className="flex min-w-0 items-center gap-3">
                 <AppGlyphTile item={item} size="sm" added />
                 <div className="min-w-0">
@@ -1207,7 +1185,7 @@ export function BotDetailSettings({
           <button
             type="button"
             onClick={() => openAppsModal()}
-            className="flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-surface-hover/50"
+            className="flex w-full items-center gap-3 px-2 py-2 text-left transition-colors hover:bg-surface-hover/50"
             data-testid="bot-add-tool"
           >
             <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-hairline-strong text-muted-foreground">
@@ -1248,7 +1226,7 @@ export function BotDetailSettings({
           />
         )}
 
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
+        <div className="-mx-2 flex flex-col">
           {ACCESS_CHOICES.map((tier) => {
             const selected = bot.access === tier.value;
             return (
@@ -1258,18 +1236,13 @@ export function BotDetailSettings({
                 disabled={busy === "access"}
                 onClick={() => void runMutation("access", () => updateBot(bot.id, { access: tier.value }))}
                 className={cn(
-                  "flex w-full items-start justify-between gap-3 px-4 py-3.5 text-left transition-colors",
-                  selected ? "bg-veil-strong/60" : "hover:bg-surface-hover/50",
+                  "flex w-full items-start justify-between gap-3 rounded-lg px-2 py-2 text-left",
+                  selected ? "bg-(--control)" : "hover:bg-(--control)",
                 )}
               >
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-2 text-sm font-medium text-foreground">
                     <span>{tier.label}</span>
-                    {tier.value === "full" && (
-                      <span className="rounded border border-hairline bg-well px-1.5 py-px text-2xs font-normal text-muted-foreground">
-                        Default
-                      </span>
-                    )}
                   </span>
                   <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{tier.note}</span>
                 </span>
@@ -1289,27 +1262,16 @@ export function BotDetailSettings({
     const folderLabel = `~/.raccoon/bots/${bot.slug}`;
     return (
       <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-computer">
-        {renderSubPageHeader("Computer")}
+        {renderSubPageHeader("Runs on")}
         <p className="text-xs leading-relaxed text-muted-foreground">
           Where {bot.name} runs its conversations, memory files, and scheduled automations.
         </p>
 
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
-          <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-            <div className="flex min-w-0 items-center gap-3">
-              <Monitor className="size-4 shrink-0 text-muted-foreground" />
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-foreground">{computerDisplay}</p>
-                <p className="text-xs text-muted-foreground">Active host for this bot</p>
-              </div>
-            </div>
-            {onManageHosts && (
-              <Button variant="outline" size="xs" onClick={onManageHosts}>
-                Manage hosts
-              </Button>
-            )}
-          </div>
-          <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+        <RunsOn bot={bot} />
+        {onManageHosts && <Button variant="ghost" size="sm" className="-ms-2.5 self-start" onClick={onManageHosts}>Manage machines</Button>}
+
+        <div className="overflow-hidden rounded-xl">
+          <div className="flex items-center justify-between gap-3 px-2 py-2">
             <div className="flex min-w-0 items-center gap-3">
               <Folder className="size-4 shrink-0 text-muted-foreground" />
               <div className="min-w-0">
@@ -1344,7 +1306,7 @@ export function BotDetailSettings({
           {bot.name} periodically checks its projects, open items, and connected channels so nothing slips through.
         </p>
 
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
+        <div className="-mx-2 flex flex-col">
           <SwitchRow
             icon={<Eye className="size-4" />}
             label="Look around"
@@ -1354,14 +1316,14 @@ export function BotDetailSettings({
           />
           {prefs.lookAround && (
             <>
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="flex items-center justify-between gap-3 px-2 py-2">
                 <span className="text-sm font-medium text-foreground">Cadence</span>
                 <div className="relative">
                   <select
                     aria-label="Look around cadence"
                     value={prefs.lookAroundEvery}
                     onChange={(event) => updateLocal({ lookAroundEvery: event.target.value })}
-                    className="h-8 appearance-none rounded-lg border border-hairline-strong bg-well pl-3 pr-8 text-xs text-foreground outline-none focus:border-ring/60"
+                    className="tx-control h-8 max-w-56 appearance-none truncate rounded-[10px] pl-3 pr-8 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
                   >
                     {LOOK_AROUND_INTERVALS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -1372,7 +1334,7 @@ export function BotDetailSettings({
                   <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 </div>
               </div>
-              <div className="flex flex-col gap-2 px-4 py-3.5">
+              <div className="flex flex-col gap-2 px-2 py-2">
                 <label className="text-xs font-medium text-foreground">What to watch (optional)</label>
                 <input
                   type="text"
@@ -1382,7 +1344,7 @@ export function BotDetailSettings({
                   className="h-9 w-full rounded-lg border border-hairline-strong bg-well px-3 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring/60"
                 />
               </div>
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="flex items-center justify-between gap-3 px-2 py-2">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-foreground">Run now</p>
                   <p className="text-xs text-muted-foreground">
@@ -1422,7 +1384,7 @@ export function BotDetailSettings({
           Merge duplicates, flag changes, organize topics and move old notes to memory/archive.md. Only memory files change.
         </p>
 
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
+        <div className="-mx-2 flex flex-col">
           <SwitchRow
             icon={<Moon className="size-4" />}
             label="Memory upkeep"
@@ -1435,7 +1397,7 @@ export function BotDetailSettings({
           />
           {!bot.memoryOff && (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-2 py-2">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-foreground">Schedule</p>
                   <p className="text-xs text-muted-foreground">Uses this computer&apos;s clock.</p>
@@ -1448,7 +1410,7 @@ export function BotDetailSettings({
                       onChange={(event) =>
                         updateLocal({ memoryUpkeepEvery: event.target.value as "daily" | "weekly" })
                       }
-                      className="h-8 appearance-none rounded-lg border border-hairline-strong bg-well pl-3 pr-8 text-xs text-foreground outline-none focus:border-ring/60"
+                      className="tx-control h-8 max-w-56 appearance-none truncate rounded-[10px] pl-3 pr-8 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
                     >
                       <option value="daily">Every day</option>
                       <option value="weekly">Every week</option>
@@ -1461,7 +1423,7 @@ export function BotDetailSettings({
                       aria-label="Memory upkeep time"
                       value={prefs.memoryUpkeepAt}
                       onChange={(event) => updateLocal({ memoryUpkeepAt: event.target.value })}
-                      className="h-8 appearance-none rounded-lg border border-hairline-strong bg-well pl-3 pr-8 text-xs text-foreground outline-none focus:border-ring/60"
+                      className="tx-control h-8 max-w-56 appearance-none truncate rounded-[10px] pl-3 pr-8 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
                     >
                       {MEMORY_UPKEEP_TIMES.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -1473,7 +1435,7 @@ export function BotDetailSettings({
                   </div>
                 </div>
               </div>
-              <div className="flex items-center justify-between gap-3 px-4 py-3">
+              <div className="flex items-center justify-between gap-3 px-2 py-2">
                 <div className="min-w-0">
                   <p className="text-sm font-medium text-foreground">Last tidied</p>
                   <p className="text-xs text-muted-foreground">
@@ -1528,20 +1490,6 @@ export function BotDetailSettings({
       setNewAskerInput("");
       await runMutation("whoCanAsk", () => updateBot(bot.id, { whoCanAsk: [...askers, nextEntry] }));
     };
-    const askerDisplay = (entry: BotAsker) => {
-      if (entry.kind === "bot") {
-        return botStore.bots.find((b) => b.id === entry.id)?.name ?? entry.name ?? entry.id;
-      }
-      return entry.name || entry.email || (entry.github ? `@${entry.github}` : entry.id);
-    };
-    const askerSubtitle = (entry: BotAsker) => {
-      const parts = [
-        entry.email,
-        entry.github ? `@${entry.github}` : null,
-        entry.may === "askApprove" ? "Can ask & approve" : entry.may === "handOff" ? "Can hand off" : "Can ask",
-      ].filter(Boolean);
-      return parts.join(" · ");
-    };
     return (
       <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-whoCanAsk">
         {renderSubPageHeader("Who can ask")}
@@ -1570,60 +1518,27 @@ export function BotDetailSettings({
             value={newAskerInput}
             onChange={(event) => setNewAskerInput(event.target.value)}
             placeholder="Add email, @github handle, or teammate name…"
-            className="h-9 flex-1 rounded-xl border border-hairline-strong bg-well px-3.5 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring/60"
+            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
           />
           <Button
             type="submit"
             size="sm"
             disabled={!newAskerInput.trim() || busy === "whoCanAsk"}
-            className="bg-foreground text-background hover:bg-foreground/90"
+            
           >
             {busy === "whoCanAsk" ? <ProcessingMark size={14} tone="current" decorative /> : <Plus />} Add
           </Button>
         </form>
 
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
-          <div className="flex items-center justify-between gap-3 px-4 py-3">
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-foreground">You (Owner)</p>
-              <p className="text-xs text-muted-foreground">Always allowed</p>
-            </div>
-            <span className="rounded-full bg-veil px-2.5 py-0.5 text-2xs font-medium text-muted-foreground">
-              Owner
-            </span>
-          </div>
-          {askers.map((person) => {
-            const label = askerDisplay(person);
-            return (
-              <div key={`${person.kind}:${person.id}`} className="flex items-center justify-between gap-3 px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-foreground">{label}</p>
-                  <p className="truncate text-xs text-muted-foreground">{askerSubtitle(person)}</p>
-                </div>
-                <button
-                  type="button"
-                  aria-label={`Remove ${label}`}
-                  disabled={busy === "whoCanAsk"}
-                  onClick={() =>
-                    void runMutation("whoCanAsk", () =>
-                      updateBot(bot.id, { whoCanAsk: askers.filter((entry) => entry.id !== person.id) }),
-                    )
-                  }
-                  className="rounded p-1 text-faint hover:bg-surface-hover hover:text-destructive"
-                >
-                  <X className="size-3.5" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
+        {/* The list is saved against the bot as it is shown, so a change made elsewhere meanwhile is not undone. */}
+        <WhoCanAsk bot={bot} busy={busy === "whoCanAsk"} onChange={(whoCanAsk) => void runMutation("whoCanAsk", () => updateBot(bot.id, { whoCanAsk, ifModified: bot.modified }))} />
 
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-hairline bg-card/40 px-4 py-3">
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-hairline bg-card/40 px-2 py-2">
           <p className="text-xs text-muted-foreground">
             Want teammates to reach {bot.name} in Slack, GitHub, or Linear?
           </p>
           <Button variant="outline" size="xs" onClick={() => setSubPage("connectors")}>
-            Connectors
+            Apps
           </Button>
         </div>
       </div>
@@ -1655,14 +1570,14 @@ export function BotDetailSettings({
           />
         )}
 
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55" data-testid="bot-works-in">
-          <div className="flex items-center justify-between gap-3 px-4 py-3" data-testid="bot-works-in-personal">
+        <div className="-mx-2 flex flex-col" data-testid="bot-works-in">
+          <div className="flex items-center justify-between gap-3 px-2 py-2" data-testid="bot-works-in-personal">
             <div className="flex min-w-0 flex-1 items-start gap-3">
               <UserRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
               <div className="min-w-0">
                 <p className="flex items-center gap-2 text-sm font-medium text-foreground">
                   <span>Personal</span>
-                  <span className={cn("inline-flex items-center gap-1 text-2xs font-normal", isOn("personal") ? "text-add" : "text-faint")}>
+                  <span className={cn("inline-flex items-center gap-1 text-xs font-normal", isOn("personal") ? "text-add" : "text-faint")}>
                     <span aria-hidden className={cn("size-1.5 rounded-full", isOn("personal") ? "bg-add" : "bg-muted-foreground/40")} />
                     {isOn("personal") ? "On" : "Off"}
                   </span>
@@ -1682,13 +1597,13 @@ export function BotDetailSettings({
           {orgs.map((org) => {
             const active = isOn(org.id);
             return (
-              <div key={org.id} className="flex items-center justify-between gap-3 px-4 py-3" data-testid="bot-works-in-org">
+              <div key={org.id} className="flex items-center justify-between gap-3 px-2 py-2" data-testid="bot-works-in-org">
                 <div className="flex min-w-0 flex-1 items-start gap-3">
                   <Building2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                   <div className="min-w-0">
                     <p className="flex items-center gap-2 text-sm font-medium text-foreground">
                       <span className="truncate" title={organizationName(org)}>{organizationName(org)}</span>
-                      <span className={cn("inline-flex shrink-0 items-center gap-1 text-2xs font-normal", active ? "text-add" : "text-faint")}>
+                      <span className={cn("inline-flex shrink-0 items-center gap-1 text-xs font-normal", active ? "text-add" : "text-faint")}>
                         <span aria-hidden className={cn("size-1.5 rounded-full", active ? "bg-add" : "bg-muted-foreground/40")} />
                         {active ? "On" : "Off"}
                       </span>
@@ -1712,13 +1627,13 @@ export function BotDetailSettings({
           })}
 
           {unknownOrgs.map((place) => (
-            <div key={place} className="flex items-center justify-between gap-3 px-4 py-3" data-testid="bot-works-in-unknown">
+            <div key={place} className="flex items-center justify-between gap-3 px-2 py-2" data-testid="bot-works-in-unknown">
               <div className="flex min-w-0 flex-1 items-start gap-3">
                 <Building2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                 <div className="min-w-0">
                   <p className="flex items-center gap-2 text-sm font-medium text-foreground">
                     <span className="truncate" title={place}>{place}</span>
-                    <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-normal text-add">
+                    <span className="inline-flex shrink-0 items-center gap-1 text-xs font-normal text-add">
                       <span aria-hidden className="size-1.5 rounded-full bg-add" />
                       On
                     </span>
@@ -1741,7 +1656,7 @@ export function BotDetailSettings({
           ))}
         </div>
 
-        <p className="text-2xs leading-relaxed text-faint">
+        <p className="text-xs leading-relaxed text-faint">
           A bot always works somewhere — the last switch stays locked on. Turning an organization off keeps its people in Who can ask as inactive until you turn it back on.
         </p>
       </div>
@@ -1750,7 +1665,7 @@ export function BotDetailSettings({
 
   // -------------------- SUB-PAGE: CONNECTORS --------------------
   if (subPage === "connectors") {
-    const title = "Connectors";
+    const title = "Apps";
     const featuredApps = FEATURED_CONNECTOR_IDS.map((id) => BOT_APPS_CATALOG.find((item) => item.id === id)!).filter(Boolean);
     const activityRows = visibleActivityRows;
     const allowingAny = busy?.startsWith("allow:") ?? false;
@@ -1818,17 +1733,17 @@ export function BotDetailSettings({
               className="mt-1 inline-flex h-10 items-center gap-2 rounded-xl bg-foreground px-4 text-sm font-medium text-background transition-colors hover:bg-foreground/90"
               data-testid="bot-add-connector"
             >
-              <Plus className="size-4" /> Add a connector
+              <Plus className="size-4" /> Add an app
             </button>
           </div>
         ) : (
           <div className="flex flex-col gap-3">
-            <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
+            <div className="-mx-2 flex flex-col">
               {connectedCatalogItems.map((item) => {
                 const health = healthBadgeFor(item.id);
                 const failing = health?.tone === "error";
                 return (
-                  <div key={item.id} className={cn("flex items-center justify-between gap-3 px-4 py-3", failing && "bg-destructive/5")} data-testid={`bot-connector-row-${item.id}`}>
+                  <div key={item.id} className={cn("flex items-center justify-between gap-3 px-2 py-2", failing && "bg-destructive/5")} data-testid={`bot-connector-row-${item.id}`}>
                     <div className="flex min-w-0 items-center gap-3">
                       <AppGlyphTile item={item} size="sm" added />
                       <div className="min-w-0">
@@ -1837,7 +1752,7 @@ export function BotDetailSettings({
                           {health && (
                             <span
                               className={cn(
-                                "inline-flex shrink-0 items-center gap-1 text-2xs",
+                                "inline-flex shrink-0 items-center gap-1 text-xs",
                                 health.tone === "ok" ? "text-add" : health.tone === "error" ? "text-destructive" : "text-faint",
                               )}
                               data-testid={`bot-connector-health-${item.id}`}
@@ -1896,14 +1811,14 @@ export function BotDetailSettings({
                 const catalog = BOT_APPS_CATALOG.find((item) => item.id === svc.service);
                 const serviceLabel = catalog?.name ?? svc.service;
                 return (
-                  <div key={`chatapp:${svc.service}`} className={cn("flex items-center justify-between gap-3 px-4 py-3", failing && "bg-destructive/5")} data-testid={`bot-connector-row-${svc.service}`}>
+                  <div key={`chatapp:${svc.service}`} className={cn("flex items-center justify-between gap-3 px-2 py-2", failing && "bg-destructive/5")} data-testid={`bot-connector-row-${svc.service}`}>
                     <div className="flex min-w-0 items-center gap-3">
                       {catalog ? <AppGlyphTile item={catalog} size="sm" added /> : <BotAppLogo id={svc.service} name={serviceLabel} size="sm" added />}
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <p className="truncate text-sm font-medium text-foreground">{serviceLabel}</p>
                           <span
-                            className={cn("inline-flex shrink-0 items-center gap-1 text-2xs", failing ? "text-destructive" : row.on ? "text-add" : "text-faint")}
+                            className={cn("inline-flex shrink-0 items-center gap-1 text-xs", failing ? "text-destructive" : row.on ? "text-add" : "text-faint")}
                             data-testid={`bot-connector-health-${svc.service}`}
                           >
                             <span aria-hidden className={cn("size-1.5 rounded-full", failing ? "bg-destructive" : row.on ? "bg-add" : "bg-muted-foreground/40")} />
@@ -1925,7 +1840,7 @@ export function BotDetailSettings({
               })}
 
               {appsState.custom.map((server) => (
-                <div key={server.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                <div key={server.id} className="flex items-center justify-between gap-3 px-2 py-2">
                   <div className="flex min-w-0 items-center gap-3">
                     <BotAppLogo id="custom" name={server.name} size="sm" added />
                     <div className="min-w-0">
@@ -1960,7 +1875,7 @@ export function BotDetailSettings({
                 className="inline-flex h-9 items-center gap-2 rounded-xl bg-foreground px-3.5 text-xs font-medium text-background transition-colors hover:bg-foreground/90"
                 data-testid="bot-add-connector"
               >
-                <Plus className="size-3.5" /> Add a connector
+                <Plus className="size-3.5" /> Add an app
               </button>
             </div>
           </div>
@@ -1969,7 +1884,7 @@ export function BotDetailSettings({
         {activityRows.length > 0 && (
           <div className="flex flex-col gap-2" data-testid="bot-connector-activity">
             <h3 className="px-0.5 text-xs font-medium text-muted-foreground">Recent activity</h3>
-            <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
+            <div className="-mx-2 flex flex-col">
               {activityRows.map(({ mention, post }) => {
                 const thread = (mention ?? post)!.thread;
                 const label = connectorThreadLabel(thread);
@@ -1983,7 +1898,7 @@ export function BotDetailSettings({
                           <p className="truncate text-xs font-medium text-foreground" title={label}>
                             {label} · {CONNECTOR_POST_KIND[post.kind] ?? post.kind}
                           </p>
-                          <p className="truncate text-2xs text-faint">On your behalf · {relativeTime(post.at)}</p>
+                          <p className="truncate text-xs text-faint">On your behalf · {relativeTime(post.at)}</p>
                         </div>
                       </div>
                       {postUrl && (
@@ -2008,7 +1923,7 @@ export function BotDetailSettings({
                         <p className="truncate text-xs font-medium text-foreground" title={label}>
                           {label} · {CONNECTOR_MENTION_STATE[m.state] ?? m.state}
                         </p>
-                        <p className="truncate text-2xs text-muted-foreground">
+                        <p className="truncate text-xs text-muted-foreground">
                           {blocked || failed ? `${m.by} · ${m.why}` : `${m.by} mentioned ${botChannels?.handle ?? `@${bot.slug}`}`} · {relativeTime(m.at)}
                         </p>
                       </div>
@@ -2069,7 +1984,7 @@ export function BotDetailSettings({
     const dirty = memoryView !== null && soulText !== memoryView.role.text;
     return (
       <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-soul">
-        {renderSubPageHeader("Soul")}
+        {renderSubPageHeader("Role")}
         <p className="text-xs text-muted-foreground">
           Standing instructions that shape how {bot.name} thinks, communicates, and handles work.
         </p>
@@ -2078,7 +1993,7 @@ export function BotDetailSettings({
         {error && <p role="alert" className="rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">{error}</p>}
 
         {memoryLoading ? (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark size={14} tone="current" decorative /> Loading standing instructions…
           </p>
         ) : (
@@ -2088,8 +2003,8 @@ export function BotDetailSettings({
               onChange={(event) => setSoulText(event.target.value)}
               rows={14}
               spellCheck={false}
-              aria-label="Bot soul instructions"
-              className="min-h-[280px] w-full resize-y rounded-xl border border-hairline-strong bg-card/65 px-4 py-3 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-ring/60"
+              aria-label="What this bot is told to do"
+              className="min-h-[280px] w-full resize-y rounded-xl border border-hairline-strong bg-card/65 px-2 py-2 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-ring/60"
             />
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-muted-foreground">
@@ -2104,7 +2019,7 @@ export function BotDetailSettings({
                 <Button
                   size="sm"
                   disabled={!dirty || busy === "soul"}
-                  className="bg-foreground text-background hover:bg-foreground/90"
+                  
                   onClick={() => void handleSaveSoul()}
                 >
                   {busy === "soul" ? <ProcessingMark size={14} tone="current" decorative /> : null} Save
@@ -2120,7 +2035,8 @@ export function BotDetailSettings({
   // -------------------- SUB-PAGE: MEMORY --------------------
   if (subPage === "memory") {
     const botPlace = memoryView?.memory.places.find((place) => place.key === "bot") ?? memoryView?.memory.places[0] ?? null;
-    const botLines = botPlace?.lines ?? [];
+    // Each with its own place in the file: that is the line forgotten.
+    const botNotes = (botPlace?.lines ?? []).map((line, idx) => ({ line, idx })).filter(({ line }) => isMemoryNote(line));
     const placeKey = botPlace?.key ?? "bot";
     return (
       <div className="flex flex-col gap-5 pb-10" data-testid="bot-subpage-memory">
@@ -2143,12 +2059,12 @@ export function BotDetailSettings({
               }
             }}
             placeholder={`Teach ${bot.name} something to remember…`}
-            className="h-9 flex-1 rounded-xl border border-hairline-strong bg-well px-3.5 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring/60"
+            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
           />
           <Button
             size="sm"
             disabled={!newMemoryLine.trim() || busy === "memory-add"}
-            className="bg-foreground text-background hover:bg-foreground/90"
+            
             onClick={() => void handleAddMemory()}
           >
             {busy === "memory-add" ? <ProcessingMark size={14} tone="current" decorative /> : <Plus />} Add note
@@ -2156,17 +2072,17 @@ export function BotDetailSettings({
         </div>
 
         {memoryLoading ? (
-          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <p className="tx-late flex items-center gap-2 text-xs text-muted-foreground">
             <ProcessingMark size={14} tone="current" decorative /> Loading memory…
           </p>
-        ) : botLines.length === 0 ? (
+        ) : botNotes.length === 0 ? (
           <div className="rounded-xl border border-hairline bg-card/55 px-4 py-6 text-center text-xs text-muted-foreground">
             No saved memory notes yet.
           </div>
         ) : (
-          <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
-            {botLines.map((line, idx) => (
-              <div key={`${idx}:${line}`} className="flex items-start justify-between gap-3 px-4 py-3">
+          <div className="-mx-2 flex flex-col">
+            {botNotes.map(({ line, idx }) => (
+              <div key={`${idx}:${line}`} className="flex items-start justify-between gap-3 px-2 py-2">
                 <span className="min-w-0 flex-1 text-xs leading-relaxed text-foreground">{line}</span>
                 <button
                   type="button"
@@ -2210,12 +2126,12 @@ export function BotDetailSettings({
               }
             }}
             placeholder="Add a skill name (e.g. code-review)"
-            className="h-9 flex-1 rounded-xl border border-hairline-strong bg-well px-3.5 text-xs text-foreground outline-none placeholder:text-faint focus:border-ring/60"
+            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-sm text-foreground outline-none placeholder:text-faint"
           />
           <Button
             size="sm"
             disabled={!newSkillInput.trim()}
-            className="bg-foreground text-background hover:bg-foreground/90"
+            
             onClick={addSkill}
           >
             <Plus /> Add skill
@@ -2227,11 +2143,11 @@ export function BotDetailSettings({
             No skills assigned yet.
           </div>
         ) : (
-          <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
+          <div className="-mx-2 flex flex-col">
             {allSkills.map((skill) => {
               const removable = prefs.customSkills.includes(skill);
               return (
-                <div key={skill} className="flex items-center justify-between gap-3 px-4 py-3">
+                <div key={skill} className="flex items-center justify-between gap-3 px-2 py-2">
                   <span className="inline-flex items-center gap-2.5 text-sm font-medium text-foreground">
                     <BookOpen className="size-4 text-muted-foreground" />
                     <span>{skill}</span>
@@ -2245,7 +2161,7 @@ export function BotDetailSettings({
                       Remove
                     </button>
                   ) : (
-                    <span className="text-2xs text-faint">From role</span>
+                    <span className="text-xs text-faint">From role</span>
                   )}
                 </div>
               );
@@ -2259,34 +2175,9 @@ export function BotDetailSettings({
   // -------------------- MAIN BOT DETAIL SETTINGS --------------------
   return (
     <div className="flex flex-col gap-5 pb-10" data-testid="bot-detail-settings">
-      {/* Breadcrumb + Back heading */}
-      <div className="flex flex-col gap-2.5">
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <button
-            type="button"
-            onClick={onBack}
-            className="hover:text-foreground"
-            data-testid="bot-detail-breadcrumb-back"
-          >
-            {bot.name}
-          </button>
-          <span aria-hidden className="text-faint">/</span>
-          <span className="font-medium text-foreground">Settings</span>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="Back to Bots"
-            className="grid size-8 shrink-0 place-items-center rounded-full border border-hairline bg-card/80 text-muted-foreground transition-colors hover:border-hairline-strong hover:bg-card hover:text-foreground"
-            data-testid="bot-detail-back"
-          >
-            <ArrowLeft className="size-4" />
-          </button>
-          <h2 className="truncate text-xl font-semibold tracking-tight text-foreground">{bot.name}</h2>
-        </div>
-      </div>
+      {onOpenChat && (
+        <Button variant="ghost" size="sm" className="-ms-2.5 self-start" onClick={onBack} aria-label="Back to Bots" data-testid="bot-detail-back"><ChevronLeft aria-hidden /> Bots</Button>
+      )}
 
       {error && (
         <MachineHostError
@@ -2298,8 +2189,8 @@ export function BotDetailSettings({
       )}
 
       {/* Bot identity card */}
-      <div className="flex flex-col rounded-xl border border-hairline bg-card/65">
-        <div className="flex items-center gap-3.5 px-4 py-3">
+      <div className="flex flex-col">
+        <div className="flex items-center gap-3.5 px-2">
           <button
             type="button"
             onClick={() => setExpanded((cur) => (cur === "avatar" ? null : "avatar"))}
@@ -2338,7 +2229,7 @@ export function BotDetailSettings({
                   setEditingName(true);
                 }}
                 title="Click to rename"
-                className="block max-w-full truncate rounded px-0.5 text-left text-sm font-semibold text-foreground transition-colors hover:bg-veil"
+                className="block max-w-full truncate rounded px-0.5 text-left text-lg font-semibold text-foreground transition-colors hover:bg-(--control)"
                 data-testid="bot-rename-trigger"
               >
                 {bot.name}
@@ -2346,28 +2237,13 @@ export function BotDetailSettings({
             )}
             <p className="truncate text-xs text-muted-foreground">@{bot.slug}</p>
           </div>
-          <Button
-            variant="ghost"
-            size="xs"
-            className="text-muted-foreground hover:text-foreground"
-            onClick={() => onOpenChat(bot.id)}
-          >
-            <MessageSquare /> Open chat
-          </Button>
-          <button
-            type="button"
-            onClick={handleCopyShare}
-            aria-label="Share bot"
-            title={copiedShare ? "Copied @slug" : "Copy bot handle"}
-            className="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
-          >
-            {copiedShare ? <Check className="size-4 text-add" /> : <Share2 className="size-4" />}
-          </button>
+          <Button variant="ghost" size="sm" onClick={handleCopyShare} title={`Mention it as @${bot.slug}`}>{copiedShare ? <Check /> : null} {copiedShare ? "Copied" : "Copy handle"}</Button>
+          {onOpenChat && <Button variant="secondary" size="sm" onClick={() => onOpenChat(bot.id)}><MessageSquare /> Open chat</Button>}
         </div>
 
         {expanded === "avatar" && (
-          <div className="border-t border-hairline px-4 py-3">
-            <p className="mb-2 text-2xs font-medium uppercase tracking-[.06em] text-faint">Choose avatar</p>
+          <div className="tx-unfold px-2 pt-3">
+            <p className="mb-2 text-xs font-medium text-muted-foreground">Picture</p>
             <div className="flex flex-wrap gap-2">
               {BOT_AVATARS.map((item) => (
                 <button
@@ -2392,7 +2268,7 @@ export function BotDetailSettings({
       </div>
 
       {/* Agent section */}
-      <SectionGroup title="Agent">
+      <SectionGroup title="How it works">
         <ActionRow
           icon={<BotIcon className="size-4" />}
           label="Agent"
@@ -2404,21 +2280,14 @@ export function BotDetailSettings({
           icon={<Shield className="size-4" />}
           label="Permissions"
           value={
-            <span className="inline-flex items-center gap-1.5">
-              {bot.access === "full" && (
-                <span className="rounded border border-hairline bg-well px-1.5 py-px text-2xs text-muted-foreground">
-                  Default
-                </span>
-              )}
-              <span>{accessLabel(bot.access)}</span>
-            </span>
+            accessLabel(bot.access)
           }
           onClick={() => setSubPage("permissions")}
         />
 
         <ActionRow
           icon={<Monitor className="size-4" />}
-          label="Computer"
+          label="Runs on"
           value={computerDisplay}
           onClick={() => setSubPage("computer")}
         />
@@ -2432,19 +2301,15 @@ export function BotDetailSettings({
             void runMutation("active", () => (on ? resumeBot(bot.id) : pauseBot(bot.id, "app")))
           }
         />
-      </SectionGroup>
-
-      {/* Project section */}
-      <SectionGroup title="Project">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-2 py-2">
           <div className="flex min-w-0 flex-1 items-start gap-3">
             <span className="mt-0.5 shrink-0 text-muted-foreground">
               <Folder className="size-4" />
             </span>
             <div className="min-w-0">
-              <p className="text-sm font-medium text-foreground">Bound project</p>
+              <p className="text-sm text-foreground">Project</p>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Optional. Leave unset to keep this bot as a standalone folder bot.
+                The one it works on unless you say otherwise.
               </p>
             </div>
           </div>
@@ -2453,9 +2318,9 @@ export function BotDetailSettings({
               aria-label="Bound project"
               value={prefs.boundProject}
               onChange={(event) => updateLocal({ boundProject: event.target.value })}
-              className="h-8 appearance-none rounded-lg border border-hairline-strong bg-well pl-3 pr-8 text-xs text-foreground outline-none focus:border-ring/60"
+              className="tx-control h-8 max-w-56 appearance-none truncate rounded-[10px] pl-3 pr-8 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
             >
-              <option value="">None (standalone)</option>
+              <option value="">No project</option>
               {sessions.projects.map((project) => (
                 <option key={project.path} value={project.path}>
                   {project.name}
@@ -2468,7 +2333,7 @@ export function BotDetailSettings({
       </SectionGroup>
 
       {/* Schedule section */}
-      <SectionGroup title="Schedule">
+      <SectionGroup title="By itself">
         <SwitchRow
           icon={<Eye className="size-4" />}
           label="Look around"
@@ -2488,21 +2353,17 @@ export function BotDetailSettings({
             void runMutation("memory", () => updateBot(bot.id, { memoryOff: !on }))
           }
         />
-      </SectionGroup>
-
-      {/* Items section */}
-      <SectionGroup title="Items">
-        <div className="flex items-center justify-between gap-3 px-4 py-3">
-          <span className="inline-flex items-center gap-3 text-sm font-medium text-foreground">
+        <div className="flex items-center justify-between gap-3 px-2 py-2">
+          <span className="inline-flex items-center gap-3 text-sm text-foreground">
             <Clock className="size-4 text-muted-foreground" />
-            <span>Stale after</span>
+            <span>Call its work stale after</span>
           </span>
           <div className="relative shrink-0">
             <select
               aria-label="Stale after"
               value={prefs.staleAfter}
               onChange={(event) => updateLocal({ staleAfter: event.target.value })}
-              className="h-8 appearance-none rounded-lg border border-hairline-strong bg-well pl-3 pr-8 text-xs text-foreground outline-none focus:border-ring/60"
+              className="tx-control h-8 max-w-56 appearance-none truncate rounded-[10px] pl-3 pr-8 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
             >
               {STALE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -2516,22 +2377,22 @@ export function BotDetailSettings({
       </SectionGroup>
 
       {/* Soul and memory */}
-      <SectionGroup title="Soul and memory">
+      <SectionGroup title="What it knows">
         <ActionRow
           icon={<SmileyHappy className="size-4" />}
-          label="Soul"
+          label="Role"
           onClick={() => setSubPage("soul")}
         />
         <ActionRow
           icon={<Brain className="size-4" />}
           label="Memory"
-          value={bot.memoryOff ? "Off" : "1 file"}
+          value={bot.memoryOff ? "Off" : undefined}
           onClick={() => setSubPage("memory")}
         />
       </SectionGroup>
 
       {/* Access */}
-      <SectionGroup title="Access">
+      <SectionGroup title="Who and what it works with">
         {showOrganizations && (
           <ActionRow
             icon={<Building2 className="size-4" />}
@@ -2543,7 +2404,7 @@ export function BotDetailSettings({
         )}
         <ActionRow
           icon={<Plug className="size-4" />}
-          label="Connectors"
+          label="Apps"
           value={
             connectorIssuesCount > 0 ? (
               <span className="inline-flex items-center gap-1.5">
@@ -2582,16 +2443,6 @@ export function BotDetailSettings({
         />
       </SectionGroup>
 
-      {/* Standalone Sharing row */}
-      <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
-        <ActionRow
-          icon={<Share2 className="size-4" />}
-          label="Sharing"
-          value={copiedShare ? "Copied" : undefined}
-          onClick={handleCopyShare}
-        />
-      </div>
-
       {/* Notifications */}
       <SectionGroup title="Notifications">
         <SwitchRow
@@ -2623,7 +2474,7 @@ export function BotDetailSettings({
       {/* Delete bot */}
       <div className="pt-1">
         {expanded === "delete" ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-2 py-2">
             <span className="text-xs text-destructive">
               Delete <strong>{bot.name}</strong>? Its home folder moves to trash.
             </span>
@@ -2660,9 +2511,9 @@ export function BotDetailSettings({
 
 function SectionGroup({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="flex flex-col gap-2">
-      <h3 className="px-0.5 text-xs font-medium text-muted-foreground">{title}</h3>
-      <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-card/55">
+    <section className="flex flex-col gap-1">
+      <h3 className="px-2 text-xs font-medium text-muted-foreground">{title}</h3>
+      <div className="flex flex-col">
         {children}
       </div>
     </section>
@@ -2687,10 +2538,10 @@ function ActionRow({
       type="button"
       onClick={onClick}
       data-testid={testId}
-      className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-hover/60"
+      className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/45"
     >
       <span className="shrink-0 text-muted-foreground">{icon}</span>
-      <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-sm text-foreground">{label}</span>
       {value !== undefined && <span className="max-w-[55%] shrink-0 truncate text-xs text-muted-foreground">{value}</span>}
       <ChevronRight className="size-4 shrink-0 text-faint" />
     </button>
@@ -2717,7 +2568,7 @@ function SwitchRow({
   onCheckedChange: (next: boolean) => void;
 }) {
   return (
-    <div className={cn("flex items-center justify-between gap-4 px-4 py-3", onClick && "transition-colors hover:bg-surface-hover/60")}>
+    <div className={cn("flex items-center justify-between gap-4 rounded-lg px-2 py-2", onClick && "hover:bg-(--control)")}>
       {onClick ? (
         <button
           type="button"
@@ -2726,7 +2577,7 @@ function SwitchRow({
         >
           {icon && <span className="mt-0.5 shrink-0 text-muted-foreground">{icon}</span>}
           <div className="min-w-0">
-            <p className={cn("text-sm font-medium", disabled ? "text-muted-foreground" : "text-foreground")}>{label}</p>
+            <p className={cn("text-sm", disabled ? "text-muted-foreground" : "text-foreground")}>{label}</p>
             {subtitle && <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>}
           </div>
         </button>
@@ -2734,7 +2585,7 @@ function SwitchRow({
         <div className="flex min-w-0 flex-1 items-start gap-3">
           {icon && <span className="mt-0.5 shrink-0 text-muted-foreground">{icon}</span>}
           <div className="min-w-0">
-            <p className={cn("text-sm font-medium", disabled ? "text-muted-foreground" : "text-foreground")}>{label}</p>
+            <p className={cn("text-sm", disabled ? "text-muted-foreground" : "text-foreground")}>{label}</p>
             {subtitle && <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>}
           </div>
         </div>

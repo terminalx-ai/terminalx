@@ -80,7 +80,7 @@ describe("settings in the command palette", () => {
     expect(rows.map((row) => row.id)).toEqual(searchSettings("text size").slice(0, rows.length).map((match) => `palette:setting:${match.id}`));
     expect(rows[0].id).toBe("palette:setting:general.textSize");
     expect(rows[0].textContent).toContain("Text size");
-    expect(rows[0].textContent).toContain("General · Scales the transcript and composer.");
+    expect(rows[0].textContent).toContain(`Appearance · ${searchSettings("text size")[0].row.description}`);
     expect(rows[0].querySelector("mark")?.textContent).toBe("Text");
     // No section entry stands in for the row.
     expect(within(group).queryByRole("option", { name: /^General/ })).toBeNull();
@@ -145,11 +145,11 @@ describe("settings in the command palette", () => {
       await narrowToSettings(input);
       fireEvent.change(input, { target: { value: "orchestrator" } });
       expect(screen.queryByRole("option", { name: /^Orchestration runs/ })).toBeNull();
-      expect(screen.queryByRole("option", { name: /^Orchestrator/ })).toBeNull();
+      expect(screen.queryByRole("option", { name: /^Runs/ })).toBeNull();
       act(() => switches(true));
-      expect(await screen.findByRole("option", { name: /^Orchestrator/ })).toBeTruthy();
+      expect(await screen.findByRole("option", { name: /^Runs/ })).toBeTruthy();
       act(() => switches(false));
-      await waitFor(() => expect(screen.queryByRole("option", { name: /^Orchestrator/ })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("option", { name: /^Runs/ })).toBeNull());
     } finally {
       act(() => noteExperimentalSettings({ nativeCodex: false, sessionCost: false, orchestratorRuns: false }));
     }
@@ -162,7 +162,9 @@ describe("settings in the command palette", () => {
     const results = screen.getAllByRole("option");
     const pages = within(screen.getByRole("group", { name: "Settings pages" })).getAllByRole("option");
     // Orchestrator and Local VMs are behind their Experimental switches, which are off.
-    expect(pages).toHaveLength(24);
+    expect(pages).toHaveLength(26);
+    expect(pages.map((row) => row.id)).toContain("palette:settings-page:conversations");
+    expect(pages.map((row) => row.id)).toContain("palette:settings-page:browser");
     expect(pages.map((row) => row.id)).toContain("palette:settings-page:notifications");
     expect(pages.map((row) => row.id)).toContain("palette:settings-page:securitySandbox");
     expect(pages.map((row) => row.id)).toContain("palette:settings-page:swarm");
@@ -176,7 +178,7 @@ describe("settings in the command palette", () => {
     expect(results).toHaveLength(pages.length + 1);
     expect(results.map((row) => row.id)).not.toContain("palette:settings-page:orchestrator");
     expect(results.map((row) => row.id)).not.toContain("palette:settings-page:localVms");
-    expect(screen.getByRole("option", { name: /^Environment/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^Secrets and variables/ })).toBeTruthy();
     // PRO-131: the repository pages are titled Projects and the templates page Project templates; their ids are unchanged.
     expect(screen.getByRole("option", { name: /^Project templates/ }).id).toBe("palette:settings-page:projects");
     expect(screen.getByRole("option", { name: /^ProjectsProject paths/ }).textContent).toBe("ProjectsProject paths, preview URLs, files to copy, scripts, actions and workspace cleanup");
@@ -192,7 +194,7 @@ describe("settings in the command palette", () => {
     expect(input.getAttribute("aria-activedescendant")).toBe(results[0].id);
     fireEvent.keyDown(input, { key: "Enter" });
     // PRO-401: the pages are in design 07.05's order, General first.
-    expect(pages.slice(0, 11).map((row) => row.id.replace("palette:settings-page:", ""))).toEqual(["general", "account", "appearance", "shortcuts", "notifications", "integrations", "devices", "machines", "stats", "agents", "defaultModels"]);
+    expect(pages.slice(0, 11).map((row) => row.id.replace("palette:settings-page:", ""))).toEqual(["general", "account", "appearance", "shortcuts", "notifications", "integrations", "devices", "machines", "stats", "agents", "conversations"]);
     await waitFor(() => expect(onOpenSettings).toHaveBeenCalledWith("general"));
   });
 

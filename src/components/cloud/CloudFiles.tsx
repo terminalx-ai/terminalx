@@ -91,7 +91,7 @@ export function CloudFilesView({
           <Button size="xs" role="tab" aria-selected={panel === "search"} variant={panel === "search" ? "secondary" : "ghost"} onClick={() => setPanel("search")}>
             <Search className="size-3.5" /> Search
           </Button>
-          {readOnly && connected && <span className="ml-auto rounded-full border border-hairline bg-well px-1.5 py-0.5 text-3xs text-muted-foreground">read-only</span>}
+          {readOnly && connected && <span className="ml-auto rounded-[8px] border border-hairline bg-well px-1.5 py-0.5 text-xs text-muted-foreground">read-only</span>}
         </div>
         <div className={cn("min-h-0 flex-1", panel !== "files" && "hidden")}>
           <FileTreeView
@@ -111,7 +111,7 @@ export function CloudFilesView({
       <div className="@container/editor-host relative flex min-h-0 min-w-0 flex-1">
         {!open && (
           <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-            {connected ? "Open a file from the tree." : machine ? `Files appear once ${machine.name} is connected.` : "Files appear once the workspace is connected."}
+            {connected ? "Open a file from the tree." : machine ? `Files appear once ${machine.name} is connected.` : "Files appear once the VM is connected."}
           </div>
         )}
         <EditorSplit sessionId={workspaceKey} active={active} fill />
@@ -206,7 +206,7 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-search">
       <div className="flex shrink-0 items-center gap-1 border-b border-hairline px-2 py-1">
         <input
-          aria-label={machine ? `Search ${machine.name}` : "Search the workspace"}
+          aria-label={machine ? `Search ${machine.name}` : "Search the VM"}
           className="min-w-0 flex-1 rounded-md border border-hairline bg-well px-2 py-1 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/20"
           placeholder="Search"
           value={query}
@@ -222,7 +222,7 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
           <Regex />
         </SearchToggle>
       </div>
-      <div className="flex shrink-0 items-center gap-1 px-2 py-1 text-2xs text-faint" role="status">
+      <div className="flex shrink-0 items-center gap-1 px-2 py-1 text-xs text-faint" role="status">
         {busy && <ProcessingMark tone="current" decorative className="size-3" />}
         {error ? (
           <span className="text-destructive">{error}</span>

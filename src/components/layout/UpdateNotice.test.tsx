@@ -7,7 +7,7 @@ const runtime = vi.hoisted(() => ({ work: vi.fn(), planUpdate: vi.fn(), handOver
 const steps = vi.hoisted(() => [] as string[]);
 vi.mock("@/lib/nativeUpdater", () => ({ check: updater.check }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: updater.relaunch }));
-vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("@/components/ui/tooltip", () => ({ TooltipProvider: ({ children }: { children: React.ReactNode }) => children, WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), localRuntime: runtime }));
 
 import { UpdateButton, UpdateNotice } from "./UpdateNotice";
@@ -117,10 +117,10 @@ describe("the runtime the update comes with (#766)", () => {
     await act(async () => { fireEvent.click(screen.getByTestId("sidebar-update")); });
     const card = screen.getByRole("dialog", { name: "Update to TerminalX 9.9.9" });
     expect(card.textContent).toContain("Update to TerminalX 9.9.9");
-    expect(card.textContent).toContain("TerminalX can relaunch while this work continues.");
+    expect(card.textContent).toContain("They can go on through the update.");
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([turn, terminal]);
-    expect(card.textContent).toContain("Unfinished turns won’t resume automatically.");
-    expect(card.textContent).toContain("The background runtime updates automatically when the work finishes.");
+    expect(card.textContent).toContain("What was cut short does not resume by itself.");
+    expect(card.textContent).toContain("The runtime under this work updates by itself once the work ends.");
     expect(updater.install).not.toHaveBeenCalled();
     expect(screen.getByTestId("sidebar-update")).toBeTruthy();
 
@@ -147,7 +147,7 @@ describe("the runtime the update comes with (#766)", () => {
     runtime.work.mockResolvedValue({ epoch: "owner", work: ["Antigravity in “Fix login”, in the middle of a turn"], unkept: [shown], readAt: 1_000 });
     await found();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update and relaunch" })); });
-    expect(screen.getByTestId("update-choice").textContent).toContain("Stop work and update interrupts the listed work.");
+    expect(screen.getByTestId("update-choice").textContent).toContain("Everything updates now. What was cut short does not resume by itself.");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Keep work running" })); });
     await vi.waitFor(() => expect(updater.relaunch).toHaveBeenCalledOnce());
     expect(runtime.planUpdate).toHaveBeenCalledExactlyOnceWith("owner", false, null, []);

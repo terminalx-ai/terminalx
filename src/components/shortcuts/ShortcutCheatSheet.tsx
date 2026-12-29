@@ -2,16 +2,17 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { ChordCap, SHORTCUT_CARD, SHORTCUT_GROUP_TITLE } from "@/components/settings/Keycap";
+import { ChordCap, SHORTCUT_GROUP_TITLE } from "@/components/settings/Keycap";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useHotkey } from "@/lib/hotkeys";
+import { cn } from "@/lib/cn";
 import { filterShortcutsByQuery, groupShortcuts } from "@/lib/shortcutSearch";
 import { SHORTCUT_ACTIONS, actionAvailable, isCustomized, useKeymap } from "@/lib/shortcuts";
 
 /**
  * Read-only Keyboard shortcuts cheat sheet dialog (PRO-138, screens 09.18 / 09.36).
  * Opens from anywhere via ⌘⌥/, displays the user's current bindings grouped as in Settings,
- * filters by action or key name, and links to Settings › Keyboard shortcuts for rebinding.
+ * filters by action or key name, and links to Settings → Keyboard shortcuts for rebinding.
  */
 export function ShortcutCheatSheet({
   open,
@@ -25,11 +26,13 @@ export function ShortcutCheatSheet({
   const keymap = useKeymap();
   const switches = useExperimentalSettings();
   const [query, setQuery] = useState("");
+  const [all, setAll] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setQuery("");
+    setAll(false);
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => window.clearTimeout(timer);
   }, [open]);
@@ -53,9 +56,12 @@ export function ShortcutCheatSheet({
     () => SHORTCUT_ACTIONS.filter((action) => actionAvailable(action, switches)),
     [switches],
   );
+  const filtering = !!query.trim();
+  // One looks here for keys: what has none waits behind one press, and is found by searching.
+  const unset = visibleActions.filter((action) => !keymap[action.id]?.length).length;
   const filtered = useMemo(
-    () => filterShortcutsByQuery(visibleActions, keymap, query),
-    [visibleActions, keymap, query],
+    () => filterShortcutsByQuery(visibleActions, keymap, query).filter((action) => filtering || all || keymap[action.id]?.length),
+    [visibleActions, keymap, query, filtering, all],
   );
   const groups = useMemo(() => groupShortcuts(filtered), [filtered]);
   const customizedCount = useMemo(
@@ -63,7 +69,6 @@ export function ShortcutCheatSheet({
     [visibleActions, keymap],
   );
   const sheetBindings = keymap["app.shortcutCheatSheet"] ?? [];
-  const filtering = !!query.trim();
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -72,9 +77,9 @@ export function ShortcutCheatSheet({
         className="flex max-h-[80dvh] flex-col gap-0 overflow-hidden p-0"
         data-testid="shortcut-cheat-sheet"
       >
-        <div className="flex items-center justify-between gap-3 border-b border-hairline px-5 py-3.5 pr-11">
+        <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-2 pe-11">
           <div className="flex min-w-0 items-center gap-2.5">
-            <DialogTitle className="text-sm font-semibold">Keyboard shortcuts</DialogTitle>
+            <DialogTitle className="text-base font-semibold">Keyboard shortcuts</DialogTitle>
             {sheetBindings[0] && <ChordCap binding={sheetBindings[0]} />}
           </div>
           <DialogDescription className="sr-only">
@@ -82,8 +87,8 @@ export function ShortcutCheatSheet({
           </DialogDescription>
         </div>
 
-        <div className="border-b border-hairline px-5 py-2.5">
-          <div className="flex h-8 items-center gap-2 rounded-md bg-well px-2.5 hairline focus-within:ring-1 focus-within:ring-ring/40">
+        <div className="border-b border-hairline px-5 pt-1 pb-3">
+          <div className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-3">
             <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
             <input
               ref={inputRef}
@@ -102,7 +107,7 @@ export function ShortcutCheatSheet({
                 variant="ghost"
                 size="icon-sm"
                 aria-label="Clear filter"
-                className="-mr-1.5 size-6"
+                className="-me-1.5 size-6"
                 onClick={() => {
                   setQuery("");
                   inputRef.current?.focus();
@@ -121,21 +126,21 @@ export function ShortcutCheatSheet({
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 scrollbar-thin">
           {groups.length ? (
-            <div className="flex flex-col gap-4">
+            <div className="gap-10 sm:columns-2">
               {groups.map(({ group, actions }) => (
-                <section key={group} aria-label={`${group} shortcuts`}>
-                  <div className={SHORTCUT_GROUP_TITLE}>
+                <section key={group} className="mb-5" aria-label={`${group} shortcuts`}>
+                  <div className={cn(SHORTCUT_GROUP_TITLE, "break-after-avoid")}>
                     {group}
                     {filtering && <span className="ml-1.5 font-normal text-faint">· {actions.length}</span>}
                   </div>
-                  <ul className={SHORTCUT_CARD}>
+                  <ul>
                     {actions.map((action) => {
                       const bindings = keymap[action.id] ?? [];
                       return (
                         <li
                           key={action.id}
                           data-cheatsheet-shortcut={action.id}
-                          className="flex min-h-[34px] items-center justify-between gap-3 px-3 py-1 text-xs"
+                          className="flex min-h-8 break-inside-avoid items-center justify-between gap-3 text-sm"
                         >
                           <span className="min-w-0 flex-1 truncate">{action.label}</span>
                           <span className="flex shrink-0 items-center gap-1">
@@ -151,6 +156,7 @@ export function ShortcutCheatSheet({
                   </ul>
                 </section>
               ))}
+              {!filtering && !all && unset > 0 && <Button variant="ghost" size="sm" className="-ms-2.5" onClick={() => setAll(true)}>Show {unset} without a shortcut</Button>}
             </div>
           ) : (
             <div className="flex flex-col items-center gap-2 py-10 text-center" role="status" data-testid="cheatsheet-empty">
@@ -179,9 +185,9 @@ export function ShortcutCheatSheet({
               onOpenChange(false);
               onOpenSettings();
             }}
-            className="text-left underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="rounded text-start text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45"
           >
-            Change any of these in Settings › Keyboard shortcuts
+            Change any of these in Settings → Keyboard shortcuts
           </button>
           {customizedCount > 0 && (
             <span className="text-faint" data-testid="cheatsheet-customized">

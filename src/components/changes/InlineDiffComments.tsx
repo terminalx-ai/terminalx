@@ -1,5 +1,6 @@
+import { StateWord } from "@/components/ui/page";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, CheckCircle2, Copy, MessageSquare, MessageSquarePlus, Pencil, RotateCcw, Send, Trash2, X } from "@/icons";
+import { Check, Copy, MessageSquarePlus, Pencil, RotateCcw, Send, Trash2, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import {
@@ -159,7 +160,7 @@ export function LineRangeGutterButton({
         }
       }}
       className={cn(
-        "grid size-4 shrink-0 place-items-center rounded text-2xs outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
+        "grid size-4 shrink-0 place-items-center rounded text-xs outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/40",
         !reducedMotion && "transition-[opacity,background-color,color,transform] duration-100",
         selected
           ? "bg-accent text-accent-foreground opacity-100 shadow-button"
@@ -212,20 +213,20 @@ export function InlineCommentComposer({
     <div
       data-testid="inline-comment-composer"
       className={cn(
-        "mx-3 my-2.5 overflow-hidden rounded-xl border border-accent/45 bg-card font-sans shadow-[inset_0_0_0_0.5px_var(--card-edge,var(--hairline))]",
+        "mx-3 my-2.5 overflow-hidden rounded-xl border border-hairline-strong bg-background font-sans",
         className,
       )}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-hairline bg-well/65 px-3 py-1.5 text-2xs text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="shrink-0 rounded-full border border-accent/30 bg-accent/12 px-2 py-0.5 font-mono font-medium text-accent">
+          <span className="shrink-0 font-medium text-foreground tabular-nums">
             {formatLineRangeLabel(range)}
           </span>
           <span className="truncate font-mono text-muted-foreground" title={range.filePath}>
             {range.filePath}
           </span>
           {range.side === "old" && (
-            <span className="shrink-0 rounded-full bg-destructive/12 px-1.5 py-0.5 font-mono text-2xs text-destructive">
+            <span className="shrink-0 rounded-[8px] bg-destructive/12 px-1.5 py-0.5 font-mono text-xs text-destructive">
               before
             </span>
           )}
@@ -242,7 +243,7 @@ export function InlineCommentComposer({
 
       <div className="p-2.5">
         {codeExcerpt && (
-          <pre className="mb-2 max-h-24 overflow-auto rounded-md border border-hairline border-l-2 border-l-accent/60 bg-well/80 px-2.5 py-1.5 font-mono text-2xs text-muted-foreground scrollbar-thin">
+          <pre className="mb-2 max-h-24 overflow-auto rounded-md border border-hairline border-l-2 border-l-accent/60 bg-well/80 px-2.5 py-1.5 font-mono text-xs text-muted-foreground scrollbar-thin">
             {codeExcerpt}
           </pre>
         )}
@@ -267,10 +268,10 @@ export function InlineCommentComposer({
         />
 
         <div className="mt-2 flex items-center justify-between gap-2">
-          <span className="hidden text-2xs text-faint @[460px]:inline">
-            <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs">⌘/Ctrl+↵</kbd>{" "}
+          <span className="hidden text-xs text-faint @[460px]:inline">
+            <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-xs">⌘/Ctrl+↵</kbd>{" "}
             save ·{" "}
-            <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-2xs">Esc</kbd>{" "}
+            <kbd className="rounded border border-hairline bg-well px-1.5 py-0.5 font-mono text-xs">Esc</kbd>{" "}
             cancel
           </span>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -343,31 +344,24 @@ export function InlineCommentThreadCard({
         comment.resolved
           ? "border-hairline border-l-add/60 bg-well/55 opacity-80"
           : comment.sentAt !== undefined
-            ? "border-hairline-strong border-l-info bg-card shadow-surface"
-            : "border-hairline-strong border-l-accent bg-card shadow-surface",
+            ? "border-hairline-strong border-l-info bg-card"
+            : "border-hairline-strong border-l-accent bg-card",
         className,
       )}
     >
-      <div className="flex items-center gap-1.5 border-b border-hairline/70 bg-well/45 px-2.5 py-1.5 text-2xs text-muted-foreground">
-        <span className="shrink-0 rounded border border-hairline bg-background px-1.5 py-0.5 font-mono font-medium text-foreground">
+      <div className="flex items-center gap-1.5 border-b border-hairline px-2.5 py-1.5 text-xs text-muted-foreground">
+        <span className="shrink-0 font-medium text-foreground tabular-nums">
           {formatLineRangeLabel(comment)}
         </span>
         <span className="truncate font-mono text-faint" title={comment.filePath}>
           {comment.filePath}
         </span>
         {comment.resolved ? (
-          <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-add/25 bg-add/12 px-1.5 py-0.5 font-medium text-add">
-            <CheckCircle2 aria-hidden className="size-2.5" />
-            Resolved
-          </span>
+          <StateWord tone="done" className="shrink-0">Resolved</StateWord>
         ) : comment.sentAt !== undefined ? (
-          <span className="shrink-0 rounded border border-info/25 bg-info/12 px-1.5 py-0.5 font-medium text-info">
-            Sent to chat
-          </span>
+          <StateWord tone="neutral" className="shrink-0">Sent to chat</StateWord>
         ) : (
-          <span className="shrink-0 rounded border border-accent/25 bg-accent/10 px-1.5 py-0.5 font-medium text-accent">
-            Pending
-          </span>
+          <StateWord tone="attention" className="shrink-0">Pending</StateWord>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-focus-within/comment:opacity-100 group-hover/comment:opacity-100">
           <WithTooltip label={comment.resolved ? "Reopen comment" : "Resolve comment"}>
@@ -405,7 +399,7 @@ export function InlineCommentThreadCard({
 
       <div className="px-2.5 py-2">
         {comment.codeExcerpt && (
-          <pre className="mb-1.5 max-h-20 overflow-auto rounded-md border border-hairline bg-well/75 px-2 py-1 font-mono text-2xs text-muted-foreground scrollbar-thin">
+          <pre className="mb-1.5 max-h-20 overflow-auto rounded-md border border-hairline bg-well/75 px-2 py-1 font-mono text-xs text-muted-foreground scrollbar-thin">
             {comment.codeExcerpt}
           </pre>
         )}
@@ -470,19 +464,18 @@ export function PendingReviewCommentsBar({
     <div
       data-testid="pending-review-comments-bar"
       className={cn(
-        "flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline-strong bg-card/95 px-3 py-2 text-xs shadow-card backdrop-blur-xs",
+        "flex shrink-0 flex-wrap items-center gap-2 border-t border-hairline bg-background px-3 py-2 text-xs",
         className,
       )}
     >
       <div className="flex min-w-0 items-center gap-2">
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/12 px-2.5 py-0.5 font-medium text-foreground tabular-nums">
-          <MessageSquare aria-hidden className="size-3 shrink-0 text-accent" />
+        <span className="font-medium text-foreground tabular-nums">
           <span>
             {pending.length} pending review {pending.length === 1 ? "comment" : "comments"}
           </span>
         </span>
         {pendingFiles > 1 && (
-          <span className="hidden text-2xs text-muted-foreground tabular-nums @[460px]:inline">
+          <span className="hidden text-xs text-muted-foreground tabular-nums @[460px]:inline">
             across {pendingFiles} files
           </span>
         )}

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronDown, Globe, Play, RotateCw, X } from "@/icons";
+import { ChevronDown, Globe, Play, RotateCw } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { Band } from "@/components/ui/Band";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger, MenuShortcut } from "@/components/ui/menu";
 import { RepositoryIcon } from "@/components/ui/IconPicker";
@@ -330,25 +331,24 @@ export function RunRestartOffer({ session }: { session: Pick<Place, "id"> }) {
   const [busy, setBusy] = useState(false);
   if (!offer) return null;
   return (
-    <div className="flex items-center gap-2 border-b border-hairline px-3 py-1.5 text-xs" role="status" data-testid="run-restart-offer">
-      <span className="min-w-0 flex-1 truncate text-muted-foreground">
-        <span className="text-foreground">{offer.action.name}</span> is already running; its tab is shown.
-      </span>
-      <Button
-        size="xs"
-        variant="ghost"
-        disabled={busy}
-        onClick={() => {
-          setBusy(true);
-          void offer.restart().finally(() => setBusy(false));
-        }}
-      >
-        {busy ? <ProcessingMark tone="current" decorative className="size-3" /> : <RotateCw className="size-3" />}
-        Restart
-      </Button>
-      <Button size="xs" variant="ghost" aria-label="Dismiss" onClick={() => dismissRestartOffer(session.id)}>
-        <X className="size-3" />
-      </Button>
-    </div>
+    <Band
+      data-testid="run-restart-offer"
+      title={<>{offer.action.name}<span className="text-muted-foreground"> is already running; its tab is shown.</span></>}
+      action={
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void offer.restart().finally(() => setBusy(false));
+          }}
+        >
+          {busy ? <ProcessingMark tone="current" decorative className="size-3" /> : <RotateCw className="size-3" />}
+          Restart
+        </Button>
+      }
+      onDismiss={() => dismissRestartOffer(session.id)}
+    />
   );
 }

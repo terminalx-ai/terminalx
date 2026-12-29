@@ -7,7 +7,7 @@ import { CloudApiError, type CloudProvider } from "./api";
  */
 
 /** 25.03's words for the console's `computeSetupDescription`: what compute is, first, for someone who has never seen the console. */
-export const COMPUTE_INTRO = "Cloud workspaces run on machines in a provider account. Connecting checks and stores a key; it creates no machine and spends nothing.";
+export const COMPUTE_INTRO = "Cloud VMs run on machines in a provider account. Connecting checks and stores a key; it creates no machine and spends nothing.";
 /** The console's `computeSetupOwnerRequired`: who a member asks. */
 export const COMPUTE_OWNER_REQUIRED = "An organization owner or admin must connect compute. You can continue using this organization.";
 /** 25.03's words for the console's `cloudConnectBody`. The field's own Paste button says where the key goes; this says what becomes of it. */
@@ -16,7 +16,7 @@ export const KEY_HANDLING = "Sent once, encrypted at rest, and never shown again
 export const connectDisclosure = (provider: string) => `I understand ${provider} bills this organization directly and every admin here can launch machines with this key.`;
 /** The console's `cloudDisconnectTitle`, and its `cloudDisconnectBody` in 25.03's words. */
 export const disconnectTitle = (provider: string) => `Disconnect ${provider}?`;
-export const disconnectBody = (provider: string) => `Existing workspaces keep running. New ones cannot be launched on ${provider} until a key is connected again.`;
+export const disconnectBody = (provider: string) => `Existing VMs keep running. New ones cannot be launched on ${provider} until a key is connected again.`;
 
 /** Where the compute pages live, for the screens that lead to them. */
 export const computeHref = (orgId: string) => ({ pathname: "/cloud/compute", params: { orgId } }) as const;
@@ -118,7 +118,7 @@ export const CONNECT_OUTCOME_UNKNOWN = "The service did not answer, so it is not
 /** Why a disconnect was refused. `blocked` is the provider still holding workspaces, said as an alert of its own. */
 export function disconnectFailure(error: unknown, provider: string): { blocked: boolean; title?: string; text: string } {
   const refusal = error instanceof CloudApiError ? error.refusal : "unknown";
-  if (refusal === "provider-has-machines") return { blocked: true, title: `${provider} still holds workspaces`, text: `Delete this organization’s workspaces on ${provider} first, then disconnect. Nothing was changed.` };
+  if (refusal === "provider-has-machines") return { blocked: true, title: `${provider} still holds VMs`, text: `Delete this organization’s VMs on ${provider} first, then disconnect. Nothing was changed.` };
   if (error instanceof CloudApiError && error.reason === "network") return { blocked: false, text: "No connection. Nothing was changed. Try again when the phone is back online." };
   if (refusal === "provider-busy") return { blocked: false, text: `Another change to ${provider} is under way for this organization. Try again in a moment.` };
   if (refusal === "admin-required") return { blocked: false, text: "Only an organization owner or admin can disconnect compute." };

@@ -217,8 +217,8 @@ export function buildProviderDisconnectPlan(
   if (supportsArchive) {
     options.push({
       id: "archive",
-      label: "Archive workspaces before disconnecting",
-      summary: `Stop and archive active workspaces on ${providerLabel} for the organization's retention window before removing them.`,
+      label: "Archive VMs before disconnecting",
+      summary: `Stop and archive active VMs on ${providerLabel} for the organization's retention window before removing them.`,
       destructive: false,
       recommended: true,
     });

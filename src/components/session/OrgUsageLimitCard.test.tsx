@@ -27,10 +27,10 @@ describe("usage-limit card (PRO-200, design 17.13)", () => {
     const onSwitch = vi.fn();
     const handlers = banner({ harness: "codex", organization: "Acme Robotics", who: null, onSwitch }, at);
     expect(screen.getByText("Codex usage limit reached")).toBeTruthy();
-    expect(screen.getByTestId("org-usage-limit").textContent).toBe(`The Codex login Acme Robotics set for cloud workspaces is out of usage until ${clock(at)}. Ask an organization admin to raise it or switch logins.`);
+    expect(screen.getByTestId("org-usage-limit").textContent).toBe(`The Codex login Acme Robotics set for cloud VMs is out of usage until ${clock(at)}. Ask an organization admin to raise it or switch logins.`);
     expect(screen.queryByTestId("usage-limit-reset"), "the card's own words carry the time").toBeNull();
     fireEvent.click(screen.getByTestId("usage-limit-copy"));
-    expect(copyText).toHaveBeenCalledWith(`Codex in Acme Robotics’s cloud workspaces has reached its usage limit until ${clock(at)}. Could you raise the limit or switch the Codex login in Settings → Organizations → Acme Robotics → Agent logins?`);
+    expect(copyText).toHaveBeenCalledWith(`Codex in Acme Robotics’s cloud VMs has reached its usage limit until ${clock(at)}. Could you raise the limit or switch the Codex login in Settings → Organizations → Acme Robotics → Agent logins?`);
     await waitFor(() => expect(screen.getByTestId("usage-limit-copy").textContent).toBe("Copied"));
     expect(screen.getByTestId("usage-limit-switch").textContent).toBe("Switch to Claude Code");
     expect(screen.getByText("Switch opens a Claude Code tab that continues from this conversation.")).toBeTruthy();
@@ -48,7 +48,7 @@ describe("usage-limit card (PRO-200, design 17.13)", () => {
   it("after the reset says no stale time and offers to continue here", () => {
     const past = Date.now() - 60_000;
     const handlers = banner({ harness: "claude", organization: "Acme", who: null }, past);
-    expect(screen.getByTestId("org-usage-limit").textContent).toBe("The Claude Code login Acme set for cloud workspaces is out of usage. Ask an organization admin to raise it or switch logins.");
+    expect(screen.getByTestId("org-usage-limit").textContent).toBe("The Claude Code login Acme set for cloud VMs is out of usage. Ask an organization admin to raise it or switch logins.");
     fireEvent.click(screen.getByRole("button", { name: "Continue here" }));
     expect(handlers.onSendContinue).toHaveBeenCalled();
     expect(screen.queryByTestId("usage-limit-switch"), "no switch where the tab can't open another").toBeNull();
@@ -76,7 +76,7 @@ describe("usage-limit card (PRO-200, design 17.13)", () => {
     expect(loginOwner({ authKind: "bedrock", displayIdentity: "us-east-1 · us.anthropic.claude-opus-5-5" })).toBeNull();
     expect(loginOwner(undefined)).toBeNull();
     expect(usageLimitCardText({ agent: "Codex", organization: "Acme", resetsAt: null, who: "Ada Example" }).body)
-      .toBe("Ada Example’s login is out of Codex usage. It is the Codex login Acme set for cloud workspaces. Ask an organization admin to raise it or switch logins.");
+      .toBe("Ada Example’s login is out of Codex usage. It is the Codex login Acme set for cloud VMs. Ask an organization admin to raise it or switch logins.");
   });
 
   it("switches Claude Code to Codex and anything else to Claude Code", () => {

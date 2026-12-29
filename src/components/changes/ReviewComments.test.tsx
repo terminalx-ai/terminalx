@@ -61,7 +61,7 @@ for (const mode of ["unified", "split", "entire"] as const) {
     expect(within(inline).getByText("Reviewer")).toBeTruthy();
     expect(within(inline).getByText("Validate this range.")).toBeTruthy();
     expect(inline.parentElement?.previousElementSibling?.textContent).toContain("third");
-    fireEvent.click(screen.getByRole("button", { name: "Add all to chat (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add all to chat" }));
     expect(getDraft("review-tab")).toBe("foo.ts:1 (after)\n> first\n\nUser note\n\nfoo.ts:2-3 (after)\nReviewer agent: Reviewer\n> second\n> third\n\nValidate this range.");
     expect(comments.every((comment) => !comment.sent)).toBe(true);
   });
@@ -92,7 +92,7 @@ for (const mode of ["unified", "split"] as const) {
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
     await waitFor(() => expect(comments[0].note).toBe("Keep both lines"));
     setDraft("review-tab", "Existing request");
-    fireEvent.click(screen.getByRole("button", { name: "Add all to chat (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add all to chat" }));
     expect(getDraft("review-tab")).toBe("Existing request\n\na.ts:2-3 (before at aaaaaaaaaaaa)\n> old\n> removed\n\nKeep both lines");
     expect(comments[0].sent).toBe(false);
     const saved = await waitFor(() => { const article = document.querySelector<HTMLElement>(".diff-pane article"); expect(article).not.toBeNull(); return article!; });
@@ -130,8 +130,7 @@ it("keeps saved quotes and displays Outdated when the selected lines change", as
   fireEvent(window, new Event("focus"));
   await waitFor(() => expect(comments[0].outdated).toBe(true));
   expect(document.querySelector(".diff-pane article")).toBeNull();
-  const details = screen.getByText("All review comments").parentElement as HTMLDetailsElement;
-  details.open = true; fireEvent(details, new Event("toggle"));
+  fireEvent.click(screen.getByRole("button", { name: /review comment/, expanded: false }));
   expect(await screen.findByText("Outdated")).toBeTruthy();
   // The note is shown without a quote of its line (PRO-392).
   expect(screen.getByText("Rename")).toBeTruthy();
@@ -161,10 +160,7 @@ it("reconciles a disappeared file without opening it and retains its comment in 
   s.fileContentsAt = vi.fn(async () => ({ before: null, after: null }));
   render(<ReviewCommentsProvider source={s} tabId="review-tab"><p>No changed files</p></ReviewCommentsProvider>);
   await waitFor(() => expect(comments[0].outdated).toBe(true));
-  // The details element's actual open state governs rendering, as in the browser.
-  const details = screen.getByText("All review comments").parentElement as HTMLDetailsElement;
-  details.open = true;
-  fireEvent(details, new Event("toggle"));
+  fireEvent.click(screen.getByRole("button", { name: /review comment/, expanded: false }));
   expect(await screen.findByText("Keep this note")).toBeTruthy();
   expect(screen.getByText("Outdated")).toBeTruthy();
 });

@@ -61,8 +61,8 @@ export function CloudHeaderActions({ cloud, runMenuReason }: { cloud: CloudSessi
           size="sm"
           // As the local Share: a 20px icon, and a label sized to stand beside it.
           className={cn("gap-1.5 px-3 text-xs [&>svg]:size-5", YIELDS)}
-          aria-label="Share workspace…"
-          title={`Who can use the cloud workspace ${cloud.workspaceName}`}
+          aria-label="Share VM…"
+          title={`Who can use the cloud VM ${cloud.workspaceName}`}
           onClick={() => setSharing(true)}
           data-testid="cloud-share-button"
         >

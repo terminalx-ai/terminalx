@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Fold } from "@/components/ui/Fold";
 import { Check, FileText, X } from "@/icons";
 import { cn } from "@/lib/cn";
 import type { ChatLinkContext } from "@/lib/chatLinks";
@@ -63,7 +64,7 @@ export function StepResultRow({
         </span>
       </button>
       {open && (
-        <div className="mb-1 ml-7 mr-2 mt-0.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs" data-testid="step-result-details">
+        <div className="tx-unfold mb-1 ml-7 mr-2 mt-0.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs" data-testid="step-result-details">
           {result.intent && <Fact label="Goal"><LinkedText text={result.intent} context={linkContext} /></Fact>}
           <Fact label="Result">
             {result.error ? (
@@ -94,7 +95,7 @@ export function StepResultRow({
                 {result.filePath && linkContext ? (
                   <ChatLink href={result.filePath} context={linkContext} file title={result.file}>{result.file}</ChatLink>
                 ) : (
-                  <span className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-md bg-veil-raised px-2 text-xs font-medium text-foreground">
+                  <span className="inline-flex max-w-full items-center gap-1.5 text-foreground">
                     <FileText aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 truncate">{result.file}</span>
                   </span>
@@ -102,12 +103,9 @@ export function StepResultRow({
               </span>
             </Fact>
           )}
-          <details className="col-span-2 mt-0.5 min-w-0" data-testid="step-result-raw">
-            <summary className="w-fit cursor-pointer rounded text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40">
-              Show raw output
-            </summary>
+          <Fold lazy label="Show raw output" className="col-span-2 min-w-0" testId="step-result-raw">
             <FoldedJson json={result.raw} className="mt-1" />
-          </details>
+          </Fold>
         </div>
       )}
     </div>
@@ -149,7 +147,7 @@ export function FoldedJson({
     <div className={cn("min-w-0", className)}>
       <pre
         className={cn(
-          "max-h-[280px] overflow-auto scrollbar-thin rounded-xl bg-well/60 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+          "max-h-[280px] overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono hairline text-xs leading-relaxed whitespace-pre-wrap select-text",
           failed ? "text-destructive" : "text-muted-foreground",
         )}
         data-testid="folded-json"
@@ -160,7 +158,7 @@ export function FoldedJson({
         <button
           type="button"
           onClick={() => setAll((v) => !v)}
-          className="mt-0.5 rounded px-1 text-2xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="mt-0.5 rounded px-1 text-xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
         >
           {all ? "Show less" : `Show all ${lines.length} lines`}
         </button>

@@ -95,10 +95,10 @@ export function AttachmentPreview({ name, displayName, size, thumbnail, text, no
     <button
       type="button"
       aria-label={`Remove ${label}`}
-      className="absolute -top-1.5 -right-1.5 z-10 inline-flex size-[18px] items-center justify-center rounded-full border border-hairline bg-raised text-muted-foreground shadow-sm hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="absolute -top-1.5 -right-1.5 z-10 inline-flex tx-pressable size-5 items-center justify-center rounded-full bg-raised text-muted-foreground hairline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       onClick={(event: MouseEvent) => { event.stopPropagation(); onRemove(); }}
     >
-      <X className="size-[10px]" />
+      <X className="size-3" />
     </button>
   );
 
@@ -111,7 +111,7 @@ export function AttachmentPreview({ name, displayName, size, thumbnail, text, no
           <button
             type="button"
             aria-label={onView ? `View ${name}` : `Open ${name}`}
-            className="block size-16 cursor-zoom-in overflow-hidden rounded-lg border border-hairline bg-raised outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="block size-16 cursor-zoom-in overflow-hidden rounded-lg border border-hairline bg-raised outline-none transition-opacity hover:opacity-90 active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50"
             onClick={open}
           >
             {image}
@@ -120,11 +120,6 @@ export function AttachmentPreview({ name, displayName, size, thumbnail, text, no
           <span className="block size-16 overflow-hidden rounded-lg border border-hairline bg-raised">{image}</span>
         )}
         <span className="sr-only" data-testid="attachment-name">{name}</span>
-        {note && (
-          <span className="pointer-events-none absolute inset-x-0.5 bottom-0.5 truncate rounded bg-background/85 px-1 text-center text-3xs text-foreground" data-testid="attachment-note">
-            {note}
-          </span>
-        )}
         {remove}
       </span>
     );
@@ -134,16 +129,14 @@ export function AttachmentPreview({ name, displayName, size, thumbnail, text, no
   const body = (
     <>
       <span className="flex min-w-0 items-center gap-2">
-        <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-veil-raised">
-          <Glyph aria-hidden className="size-4 text-muted-foreground" />
-        </span>
+        <Glyph aria-hidden className="mx-1 size-4 shrink-0 text-muted-foreground" />
         <span className="flex min-w-0 flex-col text-left">
           <span className="truncate text-xs text-foreground" data-testid="attachment-name">{label}</span>
-          {meta && <span className="truncate text-2xs text-faint" data-testid="attachment-meta">{meta}</span>}
+          {meta && <span className="truncate text-xs text-muted-foreground" data-testid="attachment-meta">{meta}</span>}
         </span>
       </span>
       {text && (
-        <div className="mt-1.5 max-h-[3.5em] overflow-hidden whitespace-pre-wrap break-words line-clamp-3 font-mono text-2xs leading-[1.15] text-muted-foreground" data-testid="attachment-text" aria-hidden>
+        <div className="mt-1.5 line-clamp-3 overflow-hidden px-1 font-mono text-xs leading-4 break-words whitespace-pre-wrap text-faint" data-testid="attachment-text" aria-hidden>
           {text}
         </div>
       )}

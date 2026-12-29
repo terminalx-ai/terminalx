@@ -140,7 +140,7 @@ it("uses the runtime's typed image-unavailable result", () => {
   render(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: "Connected" }));
   act(() => fixture.fail?.({ code: "cloud_desktop_image_unavailable" }));
-  expect(screen.getByRole("status").textContent).toBe("Not available in this workspace image.");
+  expect(screen.getByRole("status").textContent).toBe("Not available in this VM image.");
   expect(screen.queryByTestId("fixture-vnc")).toBeNull();
 });
 
@@ -178,7 +178,7 @@ it("stops retrying the set-up when the workspace stops", () => {
     act(() => fixture.fail?.({ code: "cloud_desktop_setting_up" }));
     rerender(<CloudDesktopPane client={client} asleep control onReconnect={vi.fn()} />);
     act(() => { vi.advanceTimersByTime(30_000); });
-    expect(screen.getByRole("status").textContent).toBe("Workspace stopped");
+    expect(screen.getByRole("status").textContent).toBe("VM stopped");
     expect(screen.queryByTestId("fixture-vnc")).toBeNull();
   } finally {
     vi.useRealTimers();
@@ -189,7 +189,7 @@ it("explains a Chrome startup failure and offers to reconnect", () => {
   render(<CloudDesktopPane client={client} asleep={false} control onReconnect={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: "Connected" }));
   act(() => fixture.fail?.({ code: "cloud_desktop_chrome_start_failed" }));
-  expect(screen.getByRole("status").textContent).toBe("Chrome could not start in this workspace image.");
+  expect(screen.getByRole("status").textContent).toBe("Chrome could not start in this VM image.");
   fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
   expect(screen.getByRole("status").textContent).toBe("Connecting…");
 });
@@ -197,7 +197,7 @@ it("explains a Chrome startup failure and offers to reconnect", () => {
 it("shows a stopped workspace without opening VNC or offering to wake it", () => {
   const reconnect = vi.fn();
   render(<CloudDesktopPane client={client} asleep control onReconnect={reconnect} />);
-  expect(screen.getByRole("status").textContent).toBe("Workspace stopped");
+  expect(screen.getByRole("status").textContent).toBe("VM stopped");
   expect(screen.queryByTestId("fixture-vnc")).toBeNull();
   expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
   expect(reconnect).not.toHaveBeenCalled();
@@ -493,7 +493,7 @@ it("uploads valid dropped files to the workspace and rejects path traversal name
 
   expect(fixture.writeRemoteFile).toHaveBeenCalledTimes(1);
   expect(fixture.writeRemoteFile).toHaveBeenCalledWith(client, "demo.txt", expect.any(Uint8Array), undefined);
-  expect(screen.getByTestId("cloud-desktop-upload-notice").textContent).toContain("Uploaded demo.txt to workspace");
+  expect(screen.getByTestId("cloud-desktop-upload-notice").textContent).toContain("Uploaded demo.txt to VM");
 });
 
 it("offers an inline Start workspace button when stopped, shows the desktop controls, and keeps the last frame scrim during reconnect", () => {
@@ -501,8 +501,8 @@ it("offers an inline Start workspace button when stopped, shows the desktop cont
   const { rerender } = render(
     <CloudDesktopPane client={client} asleep control onReconnect={vi.fn()} onStartWorkspace={start} />,
   );
-  expect(screen.getByRole("status").textContent).toBe("Workspace stopped");
-  fireEvent.click(screen.getByRole("button", { name: "Start workspace" }));
+  expect(screen.getByRole("status").textContent).toBe("VM stopped");
+  fireEvent.click(screen.getByRole("button", { name: "Wake VM" }));
   expect(start).toHaveBeenCalledOnce();
 
   // Wake and receive a live frame: the controls and the telemetry popover show.
@@ -559,7 +559,7 @@ it("pauses interactive input on Shift+Escape and resets stale failure when clien
 
   // Trigger a failure on clientA, then switch to clientB -> failure resets cleanly
   act(() => fixture.fail?.({ code: "cloud_desktop_chrome_start_failed" }));
-  expect(screen.getByRole("status").textContent).toBe("Chrome could not start in this workspace image.");
+  expect(screen.getByRole("status").textContent).toBe("Chrome could not start in this VM image.");
 
   rerender(<CloudDesktopPane client={clientB} asleep={false} control onReconnect={vi.fn()} />);
   expect(screen.getByTestId("fixture-vnc")).toBeTruthy();
@@ -699,8 +699,8 @@ it("puts the stats away on Escape or a press outside them, and keeps them for a 
 it("says a workspace on its way back is starting, with another try only when it is given one, and why a start failed", () => {
   const retry = vi.fn();
   const { rerender } = render(<CloudDesktopPane client={client} asleep comingUp control onReconnect={vi.fn()} />);
-  expect(screen.getByRole("status").textContent).toBe("Starting workspace…");
-  expect(screen.queryByRole("button", { name: /Start workspace|Try again/ })).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("Waking VM…");
+  expect(screen.queryByRole("button", { name: /Wake VM|Try again/ })).toBeNull();
   rerender(<CloudDesktopPane client={client} asleep comingUp control onReconnect={vi.fn()} onStartWorkspace={retry} />);
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(retry).toHaveBeenCalledOnce();

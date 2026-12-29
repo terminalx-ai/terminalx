@@ -13,6 +13,7 @@ const SHOTS = process.env.MERGE_CONFLICTS_SHOTS ?? `${output}merge-conflicts`;
 const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { ConflictView } from '/src/components/changes/ConflictView.tsx';
 import { MergeInProgress } from '/src/components/changes/MergeInProgress.tsx';
 import { getEditors, openConflict } from '/src/lib/editors.ts';
@@ -76,7 +77,7 @@ function App() {
     </aside>
   </div>;
 }
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(<TooltipProvider><App /></TooltipProvider>);
 `;
 
 /** The app's Tauri bridge: the agent tab takes what is sent to it; any other command fails the check. */

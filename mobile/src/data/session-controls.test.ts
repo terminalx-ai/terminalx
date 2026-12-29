@@ -97,7 +97,7 @@ describe("the phone's session controls, as the desktop's", () => {
     const view = settingsView({ harness: "claude", model: "opus", effort: "xhigh", permissionMode: "", requestedEffort: "low", status: "in_progress" }, models);
     expect(view.models.map((model) => model.id)).toEqual(["opus"]);
     expect(view.efforts.map((effort) => [effort.id, effort.pending])).toEqual([["low", true], ["high", false], ["xhigh", false]]);
-    expect(view.modeName).toBe("Bypass permissions");
+    expect(view.modeName).toBe("Full access");
     expect(view.modes.find((mode) => mode.current)?.id).toBe("bypassPermissions");
     expect(view.modes.some((mode) => mode.pending)).toBe(false);
     expect(view.note).toBe("Switching to Low effort after this turn");

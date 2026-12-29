@@ -263,11 +263,11 @@ try {
       },
       assertFn: async (page) => {
         const uiFixerText = await page.locator('[data-testid="swarm-member-row-ui-fixer"]').textContent();
-        check(uiFixerText?.includes("same checkout"), `expected 'same checkout' on ui-fixer, got: ${uiFixerText}`);
+        check(uiFixerText?.includes("One shared folder"), `expected 'One shared folder' on ui-fixer, got: ${uiFixerText}`);
         const qaVerifierText = await page.locator('[data-testid="swarm-member-row-qa-verifier"]').textContent();
-        check(qaVerifierText?.includes("own branch worktree"), `expected 'own branch worktree' on qa-verifier, got: ${qaVerifierText}`);
+        check(qaVerifierText?.includes("Its own branch"), `expected 'Its own branch' on qa-verifier, got: ${qaVerifierText}`);
         const inheritBadge = await page.locator('[data-testid="swarm-worker-workspace-rust-sync"]').textContent();
-        check(inheritBadge?.trim() === "coordinator's checkout", `expected "coordinator's checkout" workspace badge, got: ${inheritBadge}`);
+        check(inheritBadge?.trim() === "The main agent’s folder", `expected "The main agent’s folder" workspace badge, got: ${inheritBadge}`);
       },
     },
     {
@@ -283,7 +283,7 @@ try {
         const select = page.locator('[data-testid="swarm-add-worker-workspace"]');
         const options = await select.locator("option").allTextContents();
         check(
-          options.join("|") === "coordinator's checkout|same checkout|own branch worktree",
+          options.join("|") === "The main agent’s folder|One shared folder|Its own branch",
           `expected updated workspace options, got: ${options.join("|")}`,
         );
       },

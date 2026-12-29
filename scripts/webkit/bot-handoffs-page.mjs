@@ -197,13 +197,13 @@ try {
       const setCase = (value) => page.evaluate((next) => { window.__HANDOFFS_CASE__ = next; }, value);
       const readAgain = () => page.evaluate(() => window.__PW_STUB__.emit("bot_handoffs_changed", { revision: 4 }));
 
-      // The way in from the Bots page: a Hand-offs button beside Calendar, with how many chains are open.
+      // The way in from the Bots page: Hand-offs beside Calendar on its switch, with how many chains are open.
       await openBotsPage(page);
       const main = page.locator("main");
-      const button = main.getByTestId("bots-handoffs-open");
+      const button = main.getByTestId("bots-tab-handoffs");
       await button.getByTestId("bots-handoffs-open-count").waitFor();
-      const [calendarBox, buttonBox] = await Promise.all([box(main.getByTestId("bots-calendar")), box(button)]);
-      const buttonText = `${await button.evaluate((element) => element.firstChild?.nextSibling?.textContent?.trim() ?? "")} ${await button.getByTestId("bots-handoffs-open-count").textContent()}`;
+      const [calendarBox, buttonBox] = await Promise.all([box(main.getByTestId("bots-tab-duties")), box(button)]);
+      const buttonText = `${await button.evaluate((element) => element.firstChild?.textContent?.trim() ?? "")} ${await button.getByTestId("bots-handoffs-open-count").textContent()}`;
       await shot("button");
       await button.click();
 
@@ -266,7 +266,7 @@ try {
         "the header says how deep the chain got": (await thread.getByTestId("bots-handoffs-depth").textContent())?.trim() === "3 of 3 deep · a chain stops at 3",
         "the one trust line": (await thread.getByTestId("bots-handoffs-trust").textContent())?.trim() === "Every step and message in this thread is a bot's words, not an approval.",
         "Stop is on the two open steps and no other": (await thread.getByTestId("bots-handoffs-stop").count()) === 2 && (await thread.locator("[data-number='1'] [data-testid=bots-handoffs-stop]").count()) === 1 && (await thread.locator("[data-number='4'] [data-testid=bots-handoffs-stop]").count()) === 1,
-        "the header counts the open chains and what waits for a paused bot": (await view.getByTestId("bots-handoffs-counts").textContent()) === "2 open1 waits for a paused bot",
+        "it says what waits for a paused bot": (await view.getByTestId("bots-handoffs-counts").textContent()) === "1 hand-off waits for a paused bot.",
         "no page errors": errors.length === 0,
       }, { problems, steps, listBox, threadBox, buttonText, errors, cutHere, cut: [...cut] });
       console.log(`     hand-offs page ${name}: page ${(await box(view)).width.toFixed(0)}px wide, ${folded ? "folded" : `list ${listBox.width.toFixed(0)}px`}, thread ${threadBox.width.toFixed(0)}px`);
@@ -319,15 +319,15 @@ try {
       await shot("empty");
       const [emptyBox, viewBox, textBox] = await Promise.all([box(empty), box(view), box(empty.locator("p"))]);
       failed += report(`hand-offs page, empty ${name}`, {
-        "No hand-offs yet, and what brings one": (await empty.getByRole("heading").textContent()) === "No hand-offs yet" && (await empty.locator("p").textContent())?.startsWith("When one bot hands work to another"),
+        "No hand-offs yet, and what brings one": (await empty.locator("p").textContent()) === "No hand-offs yet" && (await empty.textContent())?.includes("When one bot passes work to another"),
         "no button starts anything": (await empty.getByRole("button").count()) === 0,
         "its text is inside the page": textBox.left >= viewBox.left && textBox.right <= viewBox.right + 0.5 && emptyBox.bottom <= viewBox.bottom + 0.5,
       }, { emptyBox, viewBox, textBox });
 
       // 23.19: loading. The page is opened again while the read has not ended.
       await setCase("loading");
-      await view.getByTestId("bots-handoffs-back").click();
-      await main.getByTestId("bots-handoffs-open").click();
+      await main.getByTestId("bots-tab-team").click();
+      await main.getByTestId("bots-tab-handoffs").click();
       const reading = view.getByTestId("bots-handoffs-reading");
       await reading.waitFor();
       await shot("loading");

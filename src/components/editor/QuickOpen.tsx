@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Eye, EyeOff, FileX2, Search, TextSearch } from "@/icons";
+import { Button } from "@/components/ui/button";
+import { FileX2, Search } from "@/icons";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/tooltip";
 import { FileTypeIcon } from "@/components/files/FileTypeIcon";
@@ -283,7 +284,7 @@ export function QuickOpen({ sessionId, root, source, branch, initialOpen = false
           <ul ref={listRef} id={listId} className="max-h-[min(26rem,calc(100dvh-10rem))] overflow-auto p-1.5 scrollbar-thin" role="listbox" aria-label="Files">
             {rows.map((row) =>
               row.kind === "heading" ? (
-                <li key={`h:${row.label}`} role="presentation" className="px-2.5 pb-1 pt-2 text-2xs font-medium uppercase tracking-[.08em] text-faint">
+                <li key={`h:${row.label}`} role="presentation" className="px-2.5 pb-1 pt-2 text-xs font-medium text-faint">
                   {row.label}
                 </li>
               ) : (
@@ -360,11 +361,11 @@ function FileRow({ id, hit, change, selected, onHover, onOpen }: { id: string; h
               {change.deletions > 0 && <span className="text-destructive">−{change.deletions}</span>}
             </span>
           )}
-          <span className={cn("w-3 text-center font-mono text-2xs", mark?.tone)} title={mark?.word} aria-label={mark?.word}>
+          <span className={cn("w-3 text-center font-mono text-xs", mark?.tone)} title={mark?.word} aria-label={mark?.word}>
             {mark?.letter}
           </span>
           {selected && (
-            <span className="ml-1 flex items-center gap-1 text-2xs text-faint">
+            <span className="ml-1 flex items-center gap-1 text-xs text-faint">
               <Kbd>{keycaps("enter")[0]}</Kbd>
               <span>open</span>
               {change && (
@@ -402,29 +403,24 @@ function NoMatch({
   onToggleIgnored: () => void;
 }) {
   const where = branch ? `in ${branch}` : "in this worktree";
-  const action = "flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border-control bg-card px-3 text-xs font-medium text-muted-foreground shadow-hairline transition-colors hover:bg-veil-raised hover:text-foreground";
   return (
     <div className="p-2">
       <div className="py-9 text-center" role="status">
-        <div className="mx-auto grid size-10 place-items-center rounded-2xl bg-surface-subtle shadow-hairline">
-          <FileX2 className="size-[18px] text-muted-foreground" />
-        </div>
+        <FileX2 aria-hidden className="mx-auto size-5 text-faint" />
         <div className="mt-3 text-sm font-medium text-foreground">No files match “{query}”</div>
         <div className="mt-1 px-6 text-xs text-muted-foreground">
           File names and paths {where} were searched. {includeIgnored ? "Gitignored files were searched too." : "Gitignored files are skipped."}
           {searched?.truncated && ` Only the first ${fileWord(searched.files)} were searched; the rest of this worktree was not.`}
         </div>
         <div className="mt-4 flex justify-center gap-2">
-          <button type="button" className={action} onClick={onSearchInside}>
-            <TextSearch className="size-[13px]" />
+          <Button size="sm" variant="secondary" onClick={onSearchInside}>
             Search inside files
             {searchKeys.length > 0 && <Kbd className="ml-1">{cap(searchKeys)}</Kbd>}
-          </button>
+          </Button>
           {canIncludeIgnored && (
-            <button type="button" className={action} aria-pressed={includeIgnored} onClick={onToggleIgnored}>
-              {includeIgnored ? <EyeOff className="size-[13px]" /> : <Eye className="size-[13px]" />}
+            <Button size="sm" variant="ghost" aria-pressed={includeIgnored} onClick={onToggleIgnored}>
               {includeIgnored ? "Skip gitignored files" : "Include gitignored files"}
-            </button>
+            </Button>
           )}
         </div>
       </div>

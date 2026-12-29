@@ -139,11 +139,11 @@ export function toolVerb(name: string, done: boolean): string {
     web_search: ["Searching", "Searched"],
     webSearch: ["Searching", "Searched"],
     mcpToolCall: ["Running tool", "Ran tool"],
-    manage_swarm: ["Updating swarm", "Updated swarm"],
-    swarm: ["Updating swarm", "Updated swarm"],
+    manage_swarm: ["Updating the team", "Updated the team"],
+    swarm: ["Updating the team", "Updated the team"],
     post_message: ["Posting to board", "Posted to board"],
-    read_board: ["Reading swarm board", "Read swarm board"],
-    swarm_wait: ["Waiting on swarm board", "Waited on swarm board"],
+    read_board: ["Reading the team’s messages", "Read the team’s messages"],
+    swarm_wait: ["Waiting for the team", "Waited for the team"],
   };
   const t = table[name];
   if (t) return done ? t[1] : t[0];
@@ -199,14 +199,14 @@ export function humanizeStreamingTool(
     const actionMatch = /"action"\s*:\s*"([^"]+)"/.exec(partialJson);
     const action = actionMatch?.[1]?.toLowerCase() ?? "";
     const verbByAction: Record<string, string> = {
-      add: "Spawning worker",
-      kill: "Killing worker",
-      status: "Checking swarm status",
-      publish_overview: "Updating swarm overview",
-      model: "Switching swarm model",
-      title: "Titling swarm",
+      add: "Starting an agent",
+      kill: "Ending an agent",
+      status: "Checking on the team",
+      publish_overview: "Updating the team’s overview",
+      model: "Switching the team’s model",
+      title: "Naming the team",
     };
-    return { verb: verbByAction[action] ?? "Updating swarm", preview };
+    return { verb: verbByAction[action] ?? "Updating the team", preview };
   }
   return { verb: toolVerb(toolName, false), preview };
 }
@@ -680,7 +680,7 @@ export function GenericToolCallRow({ call, cwd, defaultOpen, linkContext, paused
           {rawInputJson && (
             <div className="mt-1 space-y-1">
               <div className="flex items-center gap-2 text-xs text-faint">
-                <span className="rounded-control bg-veil-raised px-1.5 py-0.5 font-mono uppercase">raw call</span>
+                <span className="rounded-control bg-veil-raised px-1.5 py-0.5 font-mono">raw call</span>
                 <span>This tool has no card yet, so its input and output are shown as sent.</span>
               </div>
               <pre className="max-h-48 overflow-auto scrollbar-thin rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground select-text">

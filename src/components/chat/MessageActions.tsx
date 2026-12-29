@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { Bookmark, Check, Copy, Link2, Pencil, Shrink, Square, Undo2, Unmute } from "@/icons";
+import { Bookmark, Check, Link2, Pencil, Shrink, Square, Undo2, Unmute } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { CopySwap } from "@/components/ui/CopySwap";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -240,9 +241,9 @@ export function PromptHoverActions({
       )}
     >
       {relativeTime && (
-        <span className="mr-1 select-none text-xs tabular-nums text-faint" data-testid="prompt-relative-time">
+        <time dateTime={messageTime(ts)?.iso} title={messageTime(ts)?.full} className="mr-1 select-none text-xs tabular-nums text-faint" data-testid="prompt-relative-time">
           {relativeTime}
-        </span>
+        </time>
       )}
       {(hasText || onCopy) && (
         <button
@@ -252,7 +253,7 @@ export function PromptHoverActions({
           onClick={() => void Promise.resolve(onCopy ? onCopy() : copyText(text)).then(() => setCopied(true), () => undefined)}
           className={btn}
         >
-          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+          <CopySwap copied={copied} />
         </button>
       )}
       {turnKey && turnLinkFor && (
@@ -410,7 +411,7 @@ function UndoActionButton({
             data-testid="prompt-undo-tooltip"
             data-placement={pos?.placement ?? "top"}
             style={pos ? { top: pos.top, left: pos.left } : { top: -9999, left: -9999 }}
-            className="pointer-events-none fixed z-(--z-tooltip) whitespace-nowrap rounded-full border border-border-control bg-popover px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-elevated animate-fade-in"
+            className="pointer-events-none fixed z-(--z-tooltip) whitespace-nowrap rounded-[8px] border border-border-control bg-popover px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-elevated animate-fade-in"
           >
             {label}
           </span>,

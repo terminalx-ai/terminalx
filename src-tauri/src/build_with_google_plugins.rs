@@ -8,13 +8,17 @@
 //! - HTTP and stdio MCP server entries in `~/.claude.json` and
 //!   `~/.codex/config.toml` (only inserting/removing entries matching our managed
 //!   specs so custom user MCP servers with the same name are preserved).
+//!
+//! `$CLAUDE_CONFIG_DIR` and `$CODEX_HOME` move these files, as they move the CLIs.
 
 #![cfg_attr(not(feature = "desktop"), allow(dead_code))]
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
+
+use crate::agent_configs::{claude_json_to_edit, codex_servers_to_edit, edit_codex_servers, kept_own_server, write_back, Homes, Managed};
 
 #[cfg(feature = "desktop")]
 type CmdResult<T> = std::result::Result<T, String>;
@@ -876,27 +880,25 @@ fn matches_claude_managed_entry(existing: &Value, spec: &BuildWithGoogleMcpSpec)
     }
 }
 
-fn sync_claude_mcp_entries(claude_json_path: &Path, enabled: &HashSet<&str>) -> Result<()> {
+fn sync_claude_mcp_entries(homes: &Homes, enabled: &HashSet<&str>) -> Result<Vec<String>> {
     let any_enabled = BUILD_WITH_GOOGLE_MCPS
         .iter()
         .any(|spec| enabled.contains(spec.plugin_name));
 
-    let mut root: Map<String, Value> = if claude_json_path.is_file() {
-        let raw = std::fs::read_to_string(claude_json_path)?;
-        serde_json::from_str(&raw).unwrap_or_default()
-    } else if !any_enabled {
-        return Ok(());
-    } else {
-        Map::new()
+    let mut root: Map<String, Value> = match claude_json_to_edit(homes)? {
+        Some(root) => root,
+        None if !any_enabled => return Ok(Vec::new()),
+        None => Map::new(),
     };
 
     let servers_val = root
         .entry("mcpServers".to_string())
         .or_insert_with(|| Value::Object(Map::new()));
     let Some(servers) = servers_val.as_object_mut() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
 
+    let mut kept = Vec::new();
     let mut changed = false;
     for spec in BUILD_WITH_GOOGLE_MCPS {
         let desired = claude_entry_for(spec);
@@ -904,6 +906,7 @@ fn sync_claude_mcp_entries(claude_json_path: &Path, enabled: &HashSet<&str>) -> 
             match servers.get(spec.server_name) {
                 Some(existing) if !matches_claude_managed_entry(existing, spec) => {
                     // Never clobber a custom user-defined MCP server with the same name.
+                    kept.push(kept_own_server(homes, &homes.claude_json, spec.server_name, "Claude Code"));
                     continue;
                 }
                 Some(existing) if existing == &desired => continue,
@@ -920,39 +923,17 @@ fn sync_claude_mcp_entries(claude_json_path: &Path, enabled: &HashSet<&str>) -> 
         }
     }
 
-    if !changed {
-        return Ok(());
+    if changed {
+        write_back(homes, &homes.claude_json, &serde_json::to_vec_pretty(&Value::Object(root))?)?;
     }
-    if let Some(parent) = claude_json_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let bytes = serde_json::to_vec_pretty(&Value::Object(root))?;
-    std::fs::write(claude_json_path, bytes)?;
-    Ok(())
+    Ok(kept)
 }
 
-fn codex_entry_for(spec: &BuildWithGoogleMcpSpec) -> toml::Table {
-    let mut table = toml::Table::new();
+fn codex_server_for(spec: &BuildWithGoogleMcpSpec) -> Managed {
     match spec.transport {
-        McpTransport::Http { url } => {
-            table.insert("url".to_string(), toml::Value::String(url.to_string()));
-        }
-        McpTransport::Stdio { command, args } => {
-            table.insert(
-                "command".to_string(),
-                toml::Value::String(command.to_string()),
-            );
-            table.insert(
-                "args".to_string(),
-                toml::Value::Array(
-                    args.iter()
-                        .map(|arg| toml::Value::String((*arg).to_string()))
-                        .collect(),
-                ),
-            );
-        }
+        McpTransport::Http { url } => Managed::Url { url: url.to_string(), bearer: None, headers: BTreeMap::new() },
+        McpTransport::Stdio { command, args } => Managed::Command { command: command.to_string(), args: args.iter().map(|arg| arg.to_string()).collect(), env: BTreeMap::new() },
     }
-    table
 }
 
 fn matches_codex_managed_entry(existing: &toml::Value, spec: &BuildWithGoogleMcpSpec) -> bool {
@@ -979,78 +960,48 @@ fn matches_codex_managed_entry(existing: &toml::Value, spec: &BuildWithGoogleMcp
     }
 }
 
-fn sync_codex_mcp_entries(codex_toml_path: &Path, enabled: &HashSet<&str>) -> Result<()> {
-    let any_enabled = BUILD_WITH_GOOGLE_MCPS
-        .iter()
-        .any(|spec| enabled.contains(spec.plugin_name));
-
-    let mut doc: toml::Table = if codex_toml_path.is_file() {
-        let raw = std::fs::read_to_string(codex_toml_path)?;
-        raw.parse::<toml::Table>().unwrap_or_default()
-    } else if !any_enabled {
-        return Ok(());
-    } else {
-        toml::Table::new()
-    };
-
-    let entry = doc
-        .entry("mcp_servers".to_string())
-        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    let Some(servers) = entry.as_table_mut() else {
-        return Ok(());
-    };
-
-    let mut changed = false;
+fn sync_codex_mcp_entries(homes: &Homes, enabled: &HashSet<&str>) -> Result<Vec<String>> {
+    let servers = codex_servers_to_edit(homes)?;
+    let mut kept = Vec::new();
+    let mut add = Vec::new();
+    let mut remove = BTreeSet::new();
     for spec in BUILD_WITH_GOOGLE_MCPS {
-        let desired = toml::Value::Table(codex_entry_for(spec));
-        if enabled.contains(spec.plugin_name) {
-            match servers.get(spec.server_name) {
-                Some(existing) if !matches_codex_managed_entry(existing, spec) => {
-                    // Never clobber a custom user-defined MCP server with the same name.
-                    continue;
-                }
-                Some(existing) if existing == &desired => continue,
-                _ => {
-                    servers.insert(spec.server_name.to_string(), desired);
-                    changed = true;
-                }
+        let ours = servers.get(spec.server_name).map(|existing| matches_codex_managed_entry(existing, spec));
+        match (enabled.contains(spec.plugin_name), ours) {
+            (true, None) => add.push((spec.server_name.to_string(), codex_server_for(spec))),
+            // Never clobber a custom user-defined MCP server with the same name.
+            (true, Some(false)) => kept.push(kept_own_server(homes, &homes.codex_toml(), spec.server_name, "Codex")),
+            (false, Some(true)) => {
+                remove.insert(spec.server_name.to_string());
             }
-        } else if let Some(existing) = servers.get(spec.server_name) {
-            if matches_codex_managed_entry(existing, spec) {
-                servers.remove(spec.server_name);
-                changed = true;
-            }
+            // Ours and there: whatever the person set on it stays.
+            (true, Some(true)) | (false, _) => {}
         }
     }
-
-    if !changed {
-        return Ok(());
-    }
-    if let Some(parent) = codex_toml_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let rendered = toml::to_string_pretty(&doc)?;
-    std::fs::write(codex_toml_path, rendered)?;
-    Ok(())
+    edit_codex_servers(homes, &add, &remove)?;
+    Ok(kept)
 }
 
 /// Synchronize managed Build with Google `SKILL.md` files and HTTP/stdio MCP entries
-/// for both Claude Code and Codex under `home`.
-pub fn sync_runtime_in(home: &Path, enabled_plugins: &[String]) -> Result<()> {
+/// for both Claude Code and Codex, in the folders `homes` names.
+/// Returns what the person should know: a server of their own that was kept in place of the plugin's.
+pub fn sync_runtime_in(homes: &Homes, enabled_plugins: &[String]) -> Result<Vec<String>> {
     let enabled: HashSet<&str> = enabled_plugins.iter().map(String::as_str).collect();
-    sync_skill_root(&home.join(".claude").join("skills"), &enabled)?;
-    sync_skill_root(&home.join(".codex").join("skills"), &enabled)?;
-    sync_claude_mcp_entries(&home.join(".claude.json"), &enabled)?;
-    sync_codex_mcp_entries(&home.join(".codex").join("config.toml"), &enabled)?;
-    Ok(())
+    // Both files are read before anything is written: one with a mistake in it stops here, with nothing half done.
+    claude_json_to_edit(homes)?;
+    codex_servers_to_edit(homes)?;
+    sync_skill_root(&homes.claude_dir.join("skills"), &enabled)?;
+    sync_skill_root(&homes.codex_dir.join("skills"), &enabled)?;
+    let mut kept = sync_claude_mcp_entries(homes, &enabled)?;
+    kept.extend(sync_codex_mcp_entries(homes, &enabled)?);
+    Ok(kept)
 }
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-pub async fn build_with_google_sync_runtime(enabled_plugins: Vec<String>) -> CmdResult<()> {
-    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
-        let home = dirs::home_dir().ok_or_else(|| anyhow!("Could not determine home directory."))?;
-        sync_runtime_in(&home, &enabled_plugins)
+pub async fn build_with_google_sync_runtime(enabled_plugins: Vec<String>) -> CmdResult<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>> {
+        sync_runtime_in(&Homes::current()?, &enabled_plugins)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1069,7 +1020,7 @@ mod tests {
         // Enable gemini-api (HTTP MCP + 5 skills), chrome-devtools (5 skills, no MCP),
         // dart-flutter (stdio MCP + 1 skill), robotics (2 skills), and google-home-developer (HTTP MCP + 1 skill).
         sync_runtime_in(
-            home,
+            &Homes::in_home(home),
             &[
                 "gemini-api".into(),
                 "chrome-devtools".into(),
@@ -1154,7 +1105,7 @@ mod tests {
         );
 
         // Disabling all removes managed skills and managed MCP entries cleanly.
-        sync_runtime_in(home, &[]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &[]).unwrap();
         assert!(!home.join(".claude/skills/gemini-api-dev/SKILL.md").exists());
         assert!(!home.join(".codex/skills/chrome-devtools/SKILL.md").exists());
         assert!(!home.join(".claude/skills/mujoco-playground/SKILL.md").exists());
@@ -1189,7 +1140,7 @@ mod tests {
 
         // Enable then disable firebase, gemini-api, and google-developer-knowledge.
         sync_runtime_in(
-            home,
+            &Homes::in_home(home),
             &[
                 "firebase".into(),
                 "gemini-api".into(),
@@ -1210,7 +1161,7 @@ mod tests {
         );
         assert!(claude_mid["mcpServers"].get("knowledge").is_some());
 
-        sync_runtime_in(home, &[]).unwrap();
+        sync_runtime_in(&Homes::in_home(home), &[]).unwrap();
         // User's skill and custom MCP server are still intact; only our managed knowledge MCP was removed.
         assert_eq!(
             std::fs::read_to_string(user_skill.join("SKILL.md")).unwrap(),
@@ -1224,5 +1175,102 @@ mod tests {
             "https://internal.corp/gemini-docs"
         );
         assert!(claude_after["mcpServers"].get("knowledge").is_none());
+    }
+
+    #[test]
+    fn writes_only_into_the_folders_that_are_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let claude = dir.path().join("claude-work");
+        let codex = dir.path().join("codex-work");
+        std::fs::create_dir_all(&home).unwrap();
+        let homes = Homes::at(home.clone(), Some(claude.clone()), Some(codex.clone()), dir.path().join("backups"));
+
+        sync_runtime_in(&homes, &["gemini-api".to_string()]).unwrap();
+        assert!(claude.join("skills/gemini-api-dev/SKILL.md").is_file());
+        assert!(codex.join("skills/gemini-api-dev/SKILL.md").is_file());
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(claude.join(".claude.json")).unwrap()).unwrap();
+        assert!(json["mcpServers"].get("gemini-api-docs").is_some());
+        let config: toml::Table = std::fs::read_to_string(codex.join("config.toml")).unwrap().parse().unwrap();
+        assert!(config["mcp_servers"].get("gemini-api-docs").is_some());
+
+        sync_runtime_in(&homes, &[]).unwrap();
+        assert!(!claude.join("skills/gemini-api-dev/SKILL.md").exists());
+        assert!(!codex.join("skills/gemini-api-dev/SKILL.md").exists());
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(claude.join(".claude.json")).unwrap()).unwrap();
+        assert!(json["mcpServers"].get("gemini-api-docs").is_none());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "the standard folders are left alone");
+    }
+
+    #[test]
+    fn a_settings_file_with_a_mistake_stops_the_sync_and_keeps_every_byte() {
+        let claude_broken = "{\"projects\": {\"mine\": 1},,}\n";
+        let codex_broken = "model = \"mine\"\n[mcp_servers\nkey = \"secret-value\"\n";
+        for (claude, codex, named) in [(claude_broken, "model = \"mine\"\n", ".claude.json"), ("{\"mine\": 1}\n", codex_broken, "config.toml")] {
+            let dir = tempfile::tempdir().unwrap();
+            let homes = Homes::in_home(dir.path());
+            std::fs::create_dir_all(&homes.codex_dir).unwrap();
+            std::fs::write(&homes.claude_json, claude).unwrap();
+            std::fs::write(homes.codex_toml(), codex).unwrap();
+
+            for plugins in [vec!["gemini-api".to_string()], Vec::new()] {
+                let error = format!("{:#}", sync_runtime_in(&homes, &plugins).unwrap_err());
+                assert!(error.contains(named) && error.contains("left as it is"), "{error}");
+                assert!(!error.contains("secret-value"), "{error}");
+            }
+            assert_eq!(std::fs::read_to_string(&homes.claude_json).unwrap(), claude);
+            assert_eq!(std::fs::read_to_string(homes.codex_toml()).unwrap(), codex);
+            assert!(!homes.claude_dir.join("skills").exists(), "nothing is half done");
+        }
+    }
+
+    #[test]
+    fn empty_settings_files_count_as_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let homes = Homes::in_home(dir.path());
+        std::fs::create_dir_all(&homes.codex_dir).unwrap();
+        std::fs::write(&homes.claude_json, "\n").unwrap();
+        std::fs::write(homes.codex_toml(), "").unwrap();
+        sync_runtime_in(&homes, &["gemini-api".to_string()]).unwrap();
+        assert!(std::fs::read_to_string(&homes.claude_json).unwrap().contains("mcpServers"));
+        assert!(std::fs::read_to_string(homes.codex_toml()).unwrap().contains("mcp_servers"));
+    }
+    #[test]
+    fn codex_settings_keep_their_order_and_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let homes = Homes::in_home(dir.path());
+        std::fs::create_dir_all(&homes.codex_dir).unwrap();
+        let mine = "# My settings\nmodel = \"mine\" # the good one\napproval_policy = \"on-request\"\n\n# Work\n[mcp_servers.zeta]\nurl = \"https://zeta.example/mcp\"\n\n# Home\n[mcp_servers.alpha]\ncommand = \"alpha\" # local\n\n[tui]\ntheme = \"night\"\n";
+        std::fs::write(homes.codex_toml(), mine).unwrap();
+
+        assert!(sync_runtime_in(&homes, &["gemini-api".to_string()]).unwrap().is_empty());
+        let with = std::fs::read_to_string(homes.codex_toml()).unwrap();
+        assert_eq!(codex_servers_to_edit(&homes).unwrap().len(), 3, "{with}");
+        let mut lines = with.lines();
+        for line in mine.lines().filter(|line| !line.is_empty()) {
+            assert!(lines.any(|each| each == line), "{line} is missing or moved in:\n{with}");
+        }
+
+        sync_runtime_in(&homes, &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(homes.codex_toml()).unwrap(), mine);
+    }
+
+    #[test]
+    fn a_persons_own_server_with_a_plugins_name_is_kept_and_they_are_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let homes = Homes::in_home(dir.path());
+        std::fs::create_dir_all(&homes.codex_dir).unwrap();
+        let name = BUILD_WITH_GOOGLE_MCPS.iter().find(|spec| spec.plugin_name == "gemini-api").unwrap().server_name;
+        let claude = format!("{{\"mcpServers\":{{\"{name}\":{{\"command\":\"mine\"}}}}}}");
+        let codex = format!("[mcp_servers.{name}]\ncommand = \"mine\"\n");
+        std::fs::write(&homes.claude_json, &claude).unwrap();
+        std::fs::write(homes.codex_toml(), &codex).unwrap();
+
+        let told = sync_runtime_in(&homes, &["gemini-api".to_string()]).unwrap();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(told.iter().all(|note| note.contains(name) && note.contains("yours was kept")), "{told:?}");
+        assert!(sync_runtime_in(&homes, &[]).unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&homes.claude_json).unwrap(), claude);
+        assert_eq!(std::fs::read_to_string(homes.codex_toml()).unwrap(), codex);
     }
 }

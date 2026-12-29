@@ -704,8 +704,8 @@ describe("PRO-639 Session Header Swarm & Run Pills", () => {
       expect(container.querySelector('[data-testid="session-run-pill"]')).not.toBeNull();
     });
 
-    expect(container.textContent).toContain("Swarm · 4 live");
-    expect(container.textContent).toContain("Run #14 · Plan gate");
+    expect(container.textContent).toContain("Team · 4 live");
+    expect(container.textContent).toContain("Run #14 · Needs plan approval");
 
     await clickByTestId("session-swarm-pill");
     expect(mocks.push).toHaveBeenCalledWith({
@@ -729,12 +729,12 @@ describe("PRO-639 Session Header Swarm & Run Pills", () => {
       expect(container.querySelector('[data-testid="session-swarm-pill"]')).not.toBeNull();
     });
 
-    expect(container.textContent).toContain("Swarm · Idle");
-    expect(container.textContent).not.toContain("Swarm · 1 live");
+    expect(container.textContent).toContain("Team · idle");
+    expect(container.textContent).not.toContain("Team · 1 live");
   });
 });
 
-describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
+describe("PRO-639 Live swarm Screen (/swarm/[sessionId])", () => {
   it("renders capability-gated message when host lacks swarmOrchestration", async () => {
     setupAppMock({ supported: false });
     mocks.params = { sessionId: "sess-main" };
@@ -759,7 +759,7 @@ describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
     expect(container.textContent).toContain("Phone RPC & Coalescing");
     expect(container.textContent).toContain("Mobile Data Hooks");
     expect(container.textContent).toContain("Superdesign Boards");
-    expect(container.textContent).toContain("ARTIFACT & SCREENSHOT TIMELINE");
+    expect(container.textContent).toContain("Artifact & screenshot timeline");
   });
 
   it("supports Board @mention composer, cursor pagination Load more, and viewer read-only gating", async () => {
@@ -803,7 +803,7 @@ describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
     expect(container.querySelector('[data-testid="swarm-board-composer-input"]')).toBeNull();
   });
 
-  it("supports Members roster states plus Driver Switch Model, Add Worker, and Kill Worker sheets", async () => {
+  it("supports Members roster states plus Driver Switch model, Add Worker, and Kill worker sheets", async () => {
     const api = setupAppMock({ supported: true, scope: "driver" });
     mocks.params = { sessionId: "sess-main", swarmId: "swarm-1", tab: "members" };
     await render(<SwarmScreen />);
@@ -818,7 +818,7 @@ describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
     expect(container.textContent).toContain("stopped");
     expect(container.textContent).toContain("killed");
 
-    // Expand worker row -> open Switch Model sheet -> switch to Claude Opus 4.6
+    // Expand worker row -> open Switch model sheet -> switch to Claude Opus 4.6
     const workerBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="swarm-member-p3-mobile-data"] button',
     )!;
@@ -859,7 +859,7 @@ describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
       );
     });
 
-    // Kill Worker confirmation dialog
+    // Kill worker confirmation dialog
     await clickByTestId("swarm-kill-worker-p3-mobile-data");
     await waitFor(() => {
       expect(container.querySelector('[data-testid="swarm-kill-worker-dialog"]')).not.toBeNull();
@@ -905,8 +905,78 @@ describe("PRO-639 Live Swarm Screen (/swarm/[sessionId])", () => {
   });
 });
 
-describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
-  it("renders Plan Approval Gate with pieces, file ownership slices, and Approve / Request Changes / Cancel controls", async () => {
+describe("team members on another machine", () => {
+  const elsewhere = () => [
+    makeMember("coordinator", "working"),
+    makeMember("p1-near", "working"),
+    makeMember("p2-studio", "working", { machineTarget: { kind: "machine", hostId: "machine:mach-7f3a" } }),
+    makeMember("p3-builder", "waiting", { machineTarget: { kind: "ssh", hostId: "mach-91c2", label: "mach-91c2" } }),
+    makeMember("p4-cloud", "stopped", { machineTarget: { kind: "cloud-vm", hostId: "vm-55e0", label: "Orders VM" } }),
+    makeMember("p5-unknown", "working", { machineTarget: { kind: "machine", hostId: "mach-gone" } }),
+  ];
+  const withFleet = (read: () => Promise<unknown>) => {
+    const api = setupAppMock({ members: elsewhere() });
+    const sshFleetList = vi.fn(read);
+    Object.assign(api, { hasMultiMachineTransfer: vi.fn(async () => true), sshFleetList });
+    return sshFleetList;
+  };
+  const named = async () => ({ pairedMachines: [{ machineId: "mach-7f3a", name: "Studio" }, { machineId: "mach-91c2", name: "Build box" }], tunnels: [], discoveredHosts: [] });
+  const show = async (tab: string) => {
+    mocks.params = { sessionId: "sess-main", swarmId: "swarm-1", tab };
+    await render(<SwarmScreen />);
+    await waitFor(() => { expect(container.querySelector(`[data-testid="swarm-${tab}-tab"]`)).not.toBeNull(); });
+  };
+  const member = (name: string) => container.querySelector(`[data-testid="swarm-member-${name}"]`)!;
+
+  it("names the machine of each, never by its id, and says nothing for those on this computer", async () => {
+    const sshFleetList = withFleet(named);
+    await show("members");
+    await waitFor(() => { expect(member("p2-studio").textContent).toContain("Machine · Studio"); });
+    expect(sshFleetList).toHaveBeenCalledWith({ includeDiscovered: false });
+    expect(member("p3-builder").textContent).toContain("SSH · Build box");
+    expect(member("p4-cloud").textContent).toContain("Cloud VM · Orders VM");
+    expect(member("p2-studio").querySelector("button")!.getAttribute("aria-label")).toContain("Machine · Studio");
+    expect(container.querySelector('[data-testid="swarm-place-p5-unknown"]')!.textContent).toBe("Machine");
+    for (const near of ["coordinator", "p1-near"]) expect(container.querySelector(`[data-testid="swarm-place-${near}"]`)).toBeNull();
+    expect(container.textContent).not.toMatch(/mach-|vm-55e0/);
+  });
+
+  it("still says what kind of machine it is when the names cannot be read", async () => {
+    withFleet(async () => { throw new Error("offline"); });
+    await show("members");
+    expect(container.querySelector('[data-testid="swarm-place-p2-studio"]')!.textContent).toBe("Machine");
+    expect(container.querySelector('[data-testid="swarm-place-p3-builder"]')!.textContent).toBe("SSH");
+    expect(container.textContent).not.toMatch(/mach-/);
+  });
+
+  it("shows its messages in place of a chat this computer does not have", async () => {
+    withFleet(named);
+    await show("members");
+    await act(async () => { member("p2-studio").querySelector<HTMLButtonElement>("button")!.click(); });
+    await clickByTestId("swarm-inspect-p2-studio");
+    expect(mocks.push).not.toHaveBeenCalled();
+    await waitFor(() => { expect(container.querySelector('[data-testid="swarm-board-tab"]')).not.toBeNull(); });
+  });
+
+  it("says in the graph where the chosen one works, and offers its messages", async () => {
+    const api = setupAppMock({ members: [
+      makeMember("coordinator", "working"),
+      makeMember("p2-studio", "working", { machineTarget: { kind: "machine", hostId: "mach-7f3a" } }),
+    ] });
+    Object.assign(api, { hasMultiMachineTransfer: vi.fn(async () => true), sshFleetList: vi.fn(named) });
+    await show("graph");
+    const inspector = () => container.querySelector('[data-testid="swarm-graph-inspector"]')!;
+    await waitFor(() => { expect(inspector().textContent).toContain("Machine · Studio"); });
+    expect(inspector().textContent).toContain("@p2-studio");
+    expect(inspector().textContent).not.toContain("Open session");
+    await clickByTestId("swarm-graph-open-session");
+    expect(mocks.push).not.toHaveBeenCalled();
+    await waitFor(() => { expect(container.querySelector('[data-testid="swarm-board-tab"]')).not.toBeNull(); });
+  });
+});
+
+describe("PRO-639 Orchestrator run Screen (/run/[runId])", () => {
+  it("renders Plan approval gate with pieces, file ownership slices, and Approve / Request changes / Cancel controls", async () => {
     const planRun = makeRun("awaitingApproval", [
       makePiece("P1", "queued", {
         title: "Phone RPC Swarm & Runs",
@@ -928,12 +998,12 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
       expect(container.querySelector('[data-testid="run-plan-approval-view"]')).not.toBeNull();
     });
 
-    expect(container.textContent).toContain("Plan Approval Gate");
+    expect(container.textContent).toContain("Start this plan?");
     expect(container.textContent).toContain("src-tauri/src/phone/rpc.rs");
     expect(container.textContent).toContain("Depends on P1");
     expect(container.textContent).toContain("large · Opus 4.6");
 
-    // Request Changes with feedback
+    // Request changes with feedback
     await clickByTestId("run-request-changes-btn");
     await waitFor(() => {
       expect(container.querySelector('[data-testid="run-request-changes-sheet"]')).not.toBeNull();
@@ -947,7 +1017,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
       });
     });
 
-    // Re-render awaitingApproval to verify Approve Plan & Cancel Run
+    // Re-render awaitingApproval to verify Approve Plan & Cancel run
     const api2 = setupAppMock({ supported: true, scope: "driver", runDetail: planRun });
     await render(<OrchestratorRunScreen />);
     await waitFor(() => {
@@ -973,7 +1043,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
     });
   });
 
-  it("renders Live Piece Steering with all status badges, worker transcript link, and Retry/Send Back/Take Over/Widen Scope/Merge controls", async () => {
+  it("renders Live Piece Steering with all status badges, worker transcript link, and Retry/Send back/Take over/Widen scope/Merge controls", async () => {
     const liveRun = makeRun("needsYou", [
       makePiece("P0", "done", { title: "Wire Contract Types" }),
       makePiece("P1", "verifying", { title: "Phone RPC Swarm" }),
@@ -995,7 +1065,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
     });
 
     // Verify all 7 status badges render
-    expect(container.textContent).toContain("needs_you");
+    expect(container.textContent).toContain("Needs you");
     expect(container.textContent).toContain("active");
     expect(container.textContent).toContain("review");
     expect(container.textContent).toContain("failed");
@@ -1010,7 +1080,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
       params: { sessionId: "worker-sess-P2", tabId: "worker-tab-P2", hostId: "mac-1" },
     });
 
-    // Widen Scope (pre-populated with outside path)
+    // Widen scope (pre-populated with outside path)
     await clickByTestId("run-piece-widen-P2");
     await waitFor(() => {
       expect(container.querySelector('[data-testid="run-widen-scope-sheet"]')).not.toBeNull();
@@ -1024,7 +1094,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
       });
     });
 
-    // Send Back with feedback
+    // Send back with feedback
     await clickByTestId("run-piece-sendback-P2");
     await waitFor(() => {
       expect(container.querySelector('[data-testid="run-sendback-sheet"]')).not.toBeNull();
@@ -1039,7 +1109,7 @@ describe("PRO-639 Orchestrator Run Screen (/run/[runId])", () => {
       });
     });
 
-    // Take Over & Retry
+    // Take over & Retry
     await clickByTestId("run-piece-takeover-P2");
     await waitFor(() => {
       expect(api.runsTakeOverPiece).toHaveBeenCalledWith({ runId: "run-14", pieceId: "P2" });

@@ -65,17 +65,17 @@ describe("scheduled tasks: what the dialog says", () => {
     // The server's bound: the limit, the wait for the workspace and the grace after it.
     const lines = costLines(estimate({ perRunMaxMinutes: 265, perRunMaxMicros: 530_000, monthlyMaxMicros: 15_900_000 }), 240);
     expect(lines[0]).toBe(
-      "Each run wakes this workspace and can keep it on for up to 265 minutes (starting it, the 240-minute limit, and ending the run): up to $0.53 at $0.12 an hour. The moment it takes to stop afterwards is not counted.",
+      "Each run wakes this VM and can keep it on for up to 265 minutes (starting it, the 240-minute limit, and ending the run): up to $0.53 at $0.12 an hour. The moment it takes to stop afterwards is not counted.",
     );
     expect(lines[1]).toBe("About 30 runs a month: up to $15.90 a month.");
     expect(lines[2]).toContain("At most 24 runs in any 24 hours.");
-    expect(lines[2]).toContain("running-workspace slots");
+    expect(lines[2]).toContain("running-VM slots");
   });
 
   it("does not call a figure an upper bound when the server priced the time limit alone", () => {
     const lines = costLines(estimate(), 240);
     expect(lines[0]).toBe(
-      "Each run wakes this workspace and costs about $0.48 (240 minutes at $0.12 an hour). Starting and stopping the workspace can add up to 25 minutes to a run, which is not in these figures.",
+      "Each run wakes this VM and costs about $0.48 (240 minutes at $0.12 an hour). Starting and stopping the VM can add up to 25 minutes to a run, which is not in these figures.",
     );
     expect(lines[1]).toBe("About 30 runs a month: about $14.40 a month.");
     expect(lines.slice(0, 2).join(" ")).not.toContain("up to $");
@@ -90,7 +90,7 @@ describe("scheduled tasks: what the dialog says", () => {
     expect(resumeBlocked({ state: "paused", pausedReason: "prompt-forbidden" })).toContain("different prompt");
     expect(resumeBlocked({ state: "paused", pausedReason: "needs-approval" }, true)).toContain("same permission request again");
     // A runtime that cannot take a run refuses every resume.
-    expect(resumeBlocked({ state: "paused", pausedReason: "by-user" }, false)).toContain("Resume the workspace once");
+    expect(resumeBlocked({ state: "paused", pausedReason: "by-user" }, false)).toContain("Wake the VM once");
   });
 
   it("says what a mode means with nobody watching", () => {
@@ -295,8 +295,8 @@ describe("accepted automation inputs and cost projection", () => {
     expect(lines).toContain("machine-month for every fresh run");
     expect(lines).toContain("24 runs/day and 720/month, not a delivery forecast");
     expect(lines).toContain("storage and model tokens are excluded");
-    expect(lines).not.toContain("wakes this workspace");
-    expect(runText({ state: "creating-workspace" })).toBe("Creating workspace");
+    expect(lines).not.toContain("wakes this VM");
+    expect(runText({ state: "creating-workspace" })).toBe("Creating VM");
   });
 });
 

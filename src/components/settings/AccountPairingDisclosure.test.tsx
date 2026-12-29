@@ -75,15 +75,15 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("account binding disclosure", () => {
-  it("keeps every directory field in a collapsed Advanced disclosure", async () => {
+  it("keeps every directory field in a closed disclosure that says what it holds", async () => {
     render(<AccountTab />);
 
-    const advanced = screen.getByText("Advanced");
+    const advanced = screen.getByText("What this computer shares with your account");
     const disclosure = advanced.closest("details")!;
     expect(disclosure.open).toBe(false);
     fireEvent.click(advanced);
     expect(disclosure.open).toBe(true);
-    for (const label of ["Host ID", "Public key", "Generation", "Display name", "Platform", "Environment", "Capability"]) {
+    for (const label of ["Host ID", "Public key", "Pairing number", "Display name", "Platform", "Environment", "Can do"]) {
       expect(within(disclosure).getByText(label)).toBeTruthy();
     }
     expect(screen.getByText("Display name").nextElementSibling?.textContent).toBe("Studio Mac");
@@ -94,7 +94,7 @@ describe("account binding disclosure", () => {
   it("shows and renames this Mac with Relay off", async () => {
     mocks.host = null;
     render(<AccountTab />);
-    expect(screen.queryByText("What this computer shares")).toBeNull();
+    expect(screen.queryByText("What this computer shares with your account")).toBeNull();
 
     const section = screen.getByTestId("machine-name-settings");
     const input = within(section).getByRole("textbox", { name: "This computer’s name" }) as HTMLInputElement;

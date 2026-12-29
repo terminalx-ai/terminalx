@@ -33,8 +33,8 @@ describe("how a connect attempt ended", () => {
   });
 
   it("says connected in the desktop's sentence, with the account's name", () => {
-    expect(connectOutcome({ state: "connected", installation: { id: "ghinst_1", accountLogin: "northwind-labs", state: "connected" } }, "poll")).toEqual({ connected: true, tone: "success", again: null, text: "Connected northwind-labs. Choose which repositories cloud workspaces can use." });
-    expect(connectOutcome({ state: "connected" }, "cancel")!.text).toBe("Connected the installation. Choose which repositories cloud workspaces can use.");
+    expect(connectOutcome({ state: "connected", installation: { id: "ghinst_1", accountLogin: "northwind-labs", state: "connected" } }, "poll")).toEqual({ connected: true, tone: "success", again: null, text: "Connected northwind-labs. Choose which repositories cloud VMs can use." });
+    expect(connectOutcome({ state: "connected" }, "cancel")!.text).toBe("Connected the installation. Choose which repositories cloud VMs can use.");
   });
 
   it("has the desktop's sentence for each failure, and offers to connect again", () => {
@@ -148,7 +148,7 @@ describe("the launch picker", () => {
 
   it("names each suspended installation whose repositories are in the set, once", () => {
     const set = app({ installations: [installation({ state: "suspended" }), installation({ id: "ghinst_2", accountLogin: "acme", state: "suspended" })], repositories: [chosen(1, "checkout", { state: "installation-suspended" }), chosen(2, "api", { state: "installation-suspended" })] });
-    expect(suspendedInstallations(set)).toEqual([{ id: "ghinst_1", title: "northwind-labs is suspended on GitHub", text: "The installation is suspended on GitHub, so no workspace can reach its repositories until it is unsuspended." }]);
+    expect(suspendedInstallations(set)).toEqual([{ id: "ghinst_1", title: "northwind-labs is suspended on GitHub", text: "The installation is suspended on GitHub, so no VM can reach its repositories until it is unsuspended." }]);
   });
 
   it("names the default branch an empty branch field clones, where it is known", () => {

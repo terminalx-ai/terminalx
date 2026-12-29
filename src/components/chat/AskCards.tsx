@@ -106,9 +106,10 @@ export function isSecretQuestion(q: Pick<Question, "question" | "header" | "secr
 const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; tone: "warning" | "info"; children: ReactNode; actions: ReactNode; aside?: ReactNode; warningNote?: ReactNode; note?: ReactNode; heading?: ReactNode; badge?: ReactNode; meta?: string | null; onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void }>(
   function AskShell({ icon, label, tone, children, actions, aside, warningNote, note, heading, badge, meta, onKeyDown }, ref) {
     const labelText = (
-      <span className={cn("tx-status-pill tx-pill-flat shrink-0 text-2xs uppercase tracking-wide", tone === "warning" ? "tx-pill-waiting" : "tx-pill-working")}>
+      // The mark says it needs you; the word is for a screen reader, since the question itself says what this is.
+      <span className={cn("inline-flex shrink-0 [&_svg]:size-4", tone === "warning" ? "text-warning" : "text-info")}>
         {icon}
-        {label}
+        <span className={heading ? "sr-only" : "ml-1.5 text-xs font-medium"}>{label}</span>
       </span>
     );
     return (
@@ -120,17 +121,17 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
         tabIndex={-1}
         data-ask-card
         onKeyDown={onKeyDown}
-        className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        className="animate-fade-in overflow-hidden rounded-[16px] border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         {heading ? (
           <>
-            <div className="flex min-w-0 flex-wrap items-center gap-2.5 px-4 py-2.5" data-testid="ask-header">
+            <div className="flex min-w-0 flex-wrap items-center gap-2 px-4 pb-2 pt-3.5" data-testid="ask-header">
               {labelText}
-              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm font-medium leading-snug text-foreground">{heading}</div>
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm font-semibold leading-snug text-foreground">{heading}</div>
               {badge}
               {meta && <span className="ml-auto min-w-0 shrink truncate pl-2 text-xs text-faint" title={meta} data-testid="ask-meta">{meta}</span>}
             </div>
-            <div className="divide-y divide-border-subtle border-t border-border-subtle empty:hidden">{children}</div>
+            <div className="empty:hidden">{children}</div>
           </>
         ) : (
           <>
@@ -141,7 +142,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
             <div className="px-4 pb-3.5 pt-2">{children}</div>
           </>
         )}
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle bg-veil-card px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5 px-4 pb-3.5 pt-2">
           {aside && <div className="mr-auto flex items-center gap-1.5">{aside}</div>}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5" data-ask-actions>{actions}</div>
         </div>
@@ -149,7 +150,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
           <p
             role="status"
             data-testid="expired-decision-note"
-            className="flex items-center gap-1.5 border-t border-warning/30 bg-warning/10 px-4 py-2 text-xs text-foreground"
+            className="flex items-center gap-1.5 border-t border-warning/30 px-4 py-2 text-xs text-foreground"
           >
             <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
             <span>{warningNote}</span>
@@ -163,7 +164,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
 
 /** The Return hint on a request's default action. */
 function EnterKey() {
-  return <Kbd className="ml-1.5 h-4 min-w-4 bg-black/15 text-2xs text-current">⏎</Kbd>;
+  return <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-2xs text-current opacity-60">⏎</Kbd>;
 }
 
 /** The option a request's Escape / Backspace answers: its first deny. */
@@ -285,7 +286,6 @@ export function PermissionCard({
   }, [takesKeys, busy, blocked, deny, secondOption, onAnswer]);
 
   const verb = verbFor(ask.toolName ?? "", files?.length);
-  const what = verb.charAt(0).toUpperCase() + verb.slice(1);
   const subagentLabel = ask.agentType?.trim() || ask.agentId?.trim() || null;
 
   if (isCloudBrowserAsk(ask)) return <CloudBrowserCard ask={ask} onAnswer={onAnswer} busy={busy} blockedReason={blockedReason} expiredNote={expiredNote} aside={aside} cardRef={ref} takesKeys={takesKeys} escKeys={escKeys} />;
@@ -297,7 +297,7 @@ export function PermissionCard({
       tone="warning"
       heading={
         <>
-          <span data-testid="permission-title">{what}</span>
+          <span data-testid="permission-title">{askQuestion(verb)}</span>
           {files && files.length > 1 && <Counts added={files.reduce((n, f) => n + f.added, 0)} removed={files.reduce((n, f) => n + f.removed, 0)} className="font-normal" />}
         </>
       }
@@ -314,7 +314,7 @@ export function PermissionCard({
         ) : null
       }
       meta={meta}
-      aside={aside ?? <span className="text-xs text-muted-foreground">The agent waits until you decide.</span>}
+      aside={aside}
       warningNote={expiredNote}
       note={blocked ? blockedReason : null}
       onKeyDown={(event) => {
@@ -332,7 +332,7 @@ export function PermissionCard({
             key={o.id}
             size="sm"
             // Blocked: the same quiet outline for every option, so Allow reads as off as Deny does.
-            variant={blocked || o.kind === "deny" ? "outline" : primary ? "accent" : "outline"}
+            variant={blocked || o.kind === "deny" ? "ghost" : primary ? "accent" : "outline"}
             disabled={busy || blocked}
             title={blockedReason ?? undefined}
             onClick={() => onAnswer(o.id)}
@@ -343,10 +343,10 @@ export function PermissionCard({
             {/* Return answers nothing for someone who may not answer. */}
             {primary && !blocked && <EnterKey />}
             {isSecond && !blocked && takesKeys && (
-              <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-2xs text-current">{secondHint}</Kbd>
+              <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-2xs text-current opacity-60">{secondHint}</Kbd>
             )}
             {isDeny && !blocked && takesKeys && (
-              <Kbd className="ml-1.5 h-4 min-w-4 px-1 text-2xs text-current">⌫</Kbd>
+              <Kbd className="ml-1 h-4 min-w-4 bg-transparent px-0 text-2xs text-current opacity-60">⌫</Kbd>
             )}
           </Button>
         );
@@ -357,7 +357,7 @@ export function PermissionCard({
       {(detail || workdir || agentNote || note) && (
         <div className="space-y-2 px-4 py-2.5">
           {detail && (
-            <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-control border border-border-subtle bg-well px-3 py-2 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
+            <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-[10px] bg-well px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
           )}
           {workdir && <p className="break-words text-xs text-muted-foreground">Working directory: <code>{workdir}</code></p>}
           {agentNote && (
@@ -393,7 +393,7 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
   const options = barOrder(ask.options ?? []);
   const primaryOption = options.find((t) => t.primary)?.option ?? null;
   const render = ({ option: o, primary }: (typeof options)[number]) => (
-    <Button key={o.id} size="sm" variant={blocked || o.kind === "deny" ? "outline" : primary ? "accent" : "outline"}
+    <Button key={o.id} size="sm" variant={blocked || o.kind === "deny" ? "ghost" : primary ? "accent" : "outline"}
       disabled={busy || blocked} title={blockedReason ?? undefined} onClick={() => onAnswer(o.id)} data-primary={primary || undefined}
       className={cn((blocked || o.kind === "deny") && "text-muted-foreground")}>
       {o.kind === "deny" ? "Deny" : "Allow for this browser session"}
@@ -446,6 +446,11 @@ function CloudBrowserCard({ ask, onAnswer, busy, blockedReason, expiredNote, asi
       </div>
     </AskShell>
   );
+}
+
+/** What the card asks, as a question: "Run a command?" */
+export function askQuestion(verb: string): string {
+  return `${verb.charAt(0).toUpperCase()}${verb.slice(1)}?`;
 }
 
 /** `files`: how many files an edit the card shows as a diff touches. */
@@ -996,7 +1001,7 @@ export function QuestionCard({
             {showError && (
               <div
                 role="alert"
-                className="mx-2.5 mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                className="mx-2.5 mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-destructive/30 px-3 py-2 text-xs text-destructive"
                 data-testid="question-send-error"
               >
                 <CircleAlert className="size-3.5 shrink-0" />
@@ -1036,7 +1041,7 @@ export function QuestionCard({
                   disabled={primaryDisabled}
                   title={primaryHint}
                   data-testid="question-primary-action"
-                  className={cn("rounded-full px-3.5", blocked && "text-muted-foreground")}
+                  className={cn("rounded-[6px] px-3.5", blocked && "text-muted-foreground")}
                 >
                   {hasNext ? "Continue" : "Answer"}
                   {!blocked && <Return className="size-3 opacity-80" aria-hidden />}
@@ -1048,7 +1053,7 @@ export function QuestionCard({
               <p
                 role="status"
                 data-testid="expired-decision-note"
-                className="flex items-center gap-1.5 border-t border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                className="flex items-center gap-1.5 border-t border-warning/30 px-3 py-2 text-xs text-foreground"
               >
                 <CircleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
                 <span>{expiredNote}</span>

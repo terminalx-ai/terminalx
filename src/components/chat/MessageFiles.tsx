@@ -167,13 +167,12 @@ function PastedMessageBlock({ file, readable }: { file: SentFile; readable: bool
 
   return (
     <div className="min-w-0 w-full" data-testid="pasted-text-block">
-      <div className={cn("relative min-w-0 w-full", clamped && "max-h-[150px] overflow-hidden")}>
+      <div // Faded with a mask, so it goes into whatever colour the message has.
+        className={cn("relative min-w-0 w-full", clamped && "max-h-[150px] overflow-hidden [mask-image:linear-gradient(to_top,transparent,black_2.5rem)]")}
+      >
         <div className="min-w-0 w-full whitespace-pre-wrap wrap-anywhere select-text text-sm leading-relaxed text-foreground">
           {content}
         </div>
-        {clamped && (
-          <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-raised via-raised/70 to-transparent" />
-        )}
       </div>
       {collapsible && (
         <button

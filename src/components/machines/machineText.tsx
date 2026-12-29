@@ -3,7 +3,7 @@ import { cn } from "@/lib/cn";
 import { platformFamily, profileFor } from "@/lib/platform";
 import type { MachineOs, MachineRouteKind } from "@/types/machines";
 
-export const sectionLabel = "text-xs font-medium uppercase tracking-[.08em] text-faint";
+export const sectionLabel = "text-xs font-medium text-faint";
 export const soft = "text-xs leading-[19px] text-muted-foreground";
 
 /** "CEF4·2468·FE26·9E4B" as two lines of two groups (owner decision 1, 2026-11-15). */
@@ -14,17 +14,16 @@ export function fingerprintLines(fingerprint: string): string[] {
   return [groups.slice(0, half).join("·"), groups.slice(half).join("·")];
 }
 
-/** The FINGERPRINT box both dialogs show: mono, two lines, and what to compare it with. */
+/** The fingerprint to compare, large enough to read across two screens, over the question it answers. */
 export function FingerprintBox({ fingerprint, caption, className }: { fingerprint: string; caption: string; className?: string }) {
   return (
-    <div className={cn("grid justify-items-center gap-1.5 rounded-xl border border-hairline bg-well px-4 py-3.5 text-center", className)} data-testid="machine-fingerprint">
-      <div className={sectionLabel}>Fingerprint</div>
-      <div className="grid font-mono text-xl leading-8 tracking-[.06em]" aria-label={`Fingerprint ${fingerprint}`}>
+    <div className={cn("grid justify-items-center gap-3 rounded-2xl bg-(--control) px-4 py-5 text-center", className)} data-testid="machine-fingerprint">
+      <div className="grid font-mono text-2xl leading-9 tracking-[.08em] text-foreground" aria-label={`Fingerprint ${fingerprint}`}>
         {fingerprintLines(fingerprint).map((line) => (
           <span key={line} aria-hidden>{line}</span>
         ))}
       </div>
-      <div className="text-xs text-muted-foreground">{caption}</div>
+      <div className="text-sm font-medium text-foreground">{caption}</div>
     </div>
   );
 }

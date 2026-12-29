@@ -306,7 +306,7 @@ export function IssueCommentComposer({
               Close with comment
             </Button>
           )}
-          <Button variant="accent" size="xs" disabled={empty || sending} onClick={() => void post(false)}>
+          <Button variant="secondary" size="xs" disabled={empty || sending} onClick={() => void post(false)}>
             {sending && <ProcessingMark size="icon" tone="current" decorative />}
             Comment
           </Button>

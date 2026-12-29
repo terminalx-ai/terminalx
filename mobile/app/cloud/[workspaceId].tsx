@@ -168,8 +168,8 @@ export function CloudWorkspaceDetailView({
   const [launchTab, setLaunchTab] = useState<string | null>(null);
   const launchId = params.operationId && past !== params.operationId ? params.operationId : listedLaunch && past !== listedLaunch ? listedLaunch : null;
   if (catalog && orgId && launchId && access !== "deleted") return <View style={[styles.page, { backgroundColor: palette.page }]}>
-    {isEmbedded ? null : <Stack.Screen options={{ title: params.title ?? "Workspace", headerShown: false }} />}
-    <LaunchProgress key={launchId} catalog={catalog} orgId={orgId} operationId={launchId} title={(listed ? workspaceTitle(snapshot, listed) : null) ?? params.title ?? "Workspace"}
+    {isEmbedded ? null : <Stack.Screen options={{ title: params.title ?? "VM", headerShown: false }} />}
+    <LaunchProgress key={launchId} catalog={catalog} orgId={orgId} operationId={launchId} title={(listed ? workspaceTitle(snapshot, listed) : null) ?? params.title ?? "VM"}
       onOpen={(tabId) => { setLaunchTab(tabId); setPast(launchId); }} onRetried={() => setPast(launchId)} onBack={() => { if (!isEmbedded) router.back(); else split.onToggleSidebar?.(); }}
       onDelete={(workspaceId) => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } })}
       // The canceled launch's first task is put back in the form.
@@ -178,12 +178,12 @@ export function CloudWorkspaceDetailView({
       onAgentLogins={() => router.push({ pathname: "/agent-logins", params: { orgId } })} />
   </View>;
   return <View style={[styles.page, { backgroundColor: palette.page }]}>
-    {isEmbedded ? null : <Stack.Screen options={{ title: (listed ? workspaceTitle(snapshot, listed) : null) ?? params.title ?? "Workspace" }} />}
-    {!catalog ? <EmptyState title="Workspace unavailable" detail="Sign in, then open it again from the Cloud tab." />
+    {isEmbedded ? null : <Stack.Screen options={{ title: (listed ? workspaceTitle(snapshot, listed) : null) ?? params.title ?? "VM" }} />}
+    {!catalog ? <EmptyState title="VM unavailable" detail="Sign in, then open it again from the Cloud tab." />
       // Access ended, also while this screen was open: the conversation goes at once, with the reason.
       : closed ? <EmptyState title={closed.title} detail={closed.detail} />
       : session && orgId ? <Workspace key={`${orgId}/${params.workspaceId}`} catalog={catalog} session={session} orgId={orgId} workspaceId={params.workspaceId} listedState={listed?.state ?? null} initialTabId={launchTab ?? params.tabId ?? null} isEmbedded={isEmbedded} />
-      : <EmptyState title="Checking access…" detail="Reading the list of workspaces from your account." busy />}
+      : <EmptyState title="Checking access…" detail="Reading the list of VMs from your account." busy />}
   </View>;
 }
 
@@ -223,7 +223,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
   const listing = useCatalogSnapshot(catalog);
   // The runtime's word on the role, else the list's while nothing is running.
   const roleNow: CloudRole | null = snapshot.role ?? listed?.you?.role ?? null;
-  const title = listed ? workspaceTitle(listing, listed) : "Workspace";
+  const title = listed ? workspaceTitle(listing, listed) : "VM";
   const sharing = listedState !== null && !unshared;
   // Stop, Start, Settings, Archive and Delete, for whoever the server lets do them (25.06, PRO-632), behind one more button beside Sharing.
   const orgEntry = listing.organizations.find((entry) => entry.organization.orgId === orgId) ?? null;
@@ -254,7 +254,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
   const [sheetText, setSheetText] = useConversationState(`cloud:${scope}:start-draft`, "");
   const [waking, setWaking] = useState(false);
   const [changesOpen, setChangesOpen] = useState(false);
-  // PRO-626: gate Changes / Files on negotiated `fs/1` or `git/1` so older runtimes degrade cleanly.
+  // PRO-626: gate Changes / files on negotiated `fs/1` or `git/1` so older runtimes degrade cleanly.
   const hasFiles = snapshot.capabilities?.hasFiles ?? false;
   const hasGit = snapshot.capabilities?.hasGit ?? false;
   const canInspectChanges = !unshared && live && !snapshot.checkingAccess && (hasFiles || hasGit);
@@ -318,7 +318,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     // Stopped: a new conversation starts it, which is billed, so it is asked first; then the sheet opens at once.
     Alert.alert(START_WORDS.startAsk, START_WORDS.startAskText, [
       { text: "Cancel", style: "cancel" },
-      { text: "Start", onPress: () => { wake(); setSheet({ kind, replaces }); } },
+      { text: "Wake", onPress: () => { wake(); setSheet({ kind, replaces }); } },
     ]);
   };
   const started = ({ tabId: opened, promptNotSent: notSent, text }: StartedTab) => {
@@ -367,10 +367,10 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     <View
       testID="cloud-view-toggle"
       accessibilityRole="tablist"
-      accessibilityLabel="Workspace view"
+      accessibilityLabel="VM view"
       style={[styles.viewToggle, { backgroundColor: palette.raised, borderColor: palette.border }]}
     >
-      <Pressable
+      <Pressable hitSlop={7}
         testID="cloud-view-chat"
         accessibilityRole="tab"
         accessibilityLabel="Chat"
@@ -384,7 +384,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
         </Text>
       </Pressable>
       {canToggleTerminal ? (
-        <Pressable
+        <Pressable hitSlop={7}
           testID="cloud-view-terminal"
           accessibilityRole="tab"
           accessibilityLabel="Terminal"
@@ -399,7 +399,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
         </Pressable>
       ) : null}
       {canToggleDesktop ? (
-        <Pressable
+        <Pressable hitSlop={7}
           testID="cloud-view-desktop"
           accessibilityRole="tab"
           accessibilityLabel="Desktop"
@@ -430,10 +430,10 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
             label="Terminal"
             size={40}
             icon={<SquareTerminal size={18} color={palette.ink} strokeWidth={1.9} />}
-            onPress={() => openWakeGate("Open live terminal", "Start workspace & open terminal", { openTerminal: true })}
+            onPress={() => openWakeGate("Open live terminal", "Wake VM & open terminal", { openTerminal: true })}
           />
         ) : null}
-        {canInspectChanges ? <GlassIconButton label="Changes / Files" size={40} icon={<FileDiff size={18} color={palette.ink} strokeWidth={1.9} />} onPress={() => setChangesOpen(true)} /> : null}
+        {canInspectChanges ? <GlassIconButton label="Changes / files" size={40} icon={<FileDiff size={18} color={palette.ink} strokeWidth={1.9} />} onPress={() => setChangesOpen(true)} /> : null}
         {sharing ? <GlassIconButton label="Sharing" size={40} icon={<Users size={19} color={palette.ink} strokeWidth={1.9} />} onPress={() => router.push({ pathname: "/cloud/shares", params: { orgId, workspaceId } })} /> : null}
         <WorkspaceActionsButton title={title} actions={allActions} message={actionsMessage} />
       </>} />
@@ -444,7 +444,7 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
     ) : null}
     {canInspectChanges ? <SessionChangesModal visible={changesOpen} title={title} client={session.client} initialTab={hasGit ? "changes" : "files"} onClose={() => setChangesOpen(false)} /> : null}
     {/* A warning says more than fits under the title, here, with what can be done about it. */}
-    {line.tone === "warn" ? <View accessibilityRole="summary" style={[styles.banner, { backgroundColor: `${palette.warning}18` }]}>
+    {line.tone === "warn" ? <View accessibilityRole="summary" style={[styles.banner, { backgroundColor: "transparent" }]}>
       <StatusDot color={palette.warning} />
       <Text style={[styles.bannerText, { color: palette.ink }]}>{line.text}</Text>
       {canReconnect ? <Pressable accessibilityRole="button" accessibilityLabel="Reconnect" hitSlop={6} onPress={() => { session.reconnect(); void catalog.refresh(); }} style={[styles.reconnect, { backgroundColor: palette.raised }]}><Text style={[styles.reconnectText, { color: palette.ink }]}>Reconnect</Text></Pressable> : null}
@@ -472,19 +472,19 @@ function Workspace({ catalog, session, orgId, workspaceId, listedState, initialT
           tabId={tabId}
           live={live}
           nameOf={nameOf}
-          onWouldWake={() => openWakeGate("Open live terminal", "Start workspace & open terminal", { openTerminal: true })}
+          onWouldWake={() => openWakeGate("Open live terminal", "Wake VM & open terminal", { openTerminal: true })}
         />
       )
       : tab ? <Conversation key={tab.tabId} catalog={catalog} session={session} scope={scope} orgId={orgId} workspaceId={workspaceId} tabId={tab.tabId} live={live} listedState={deleting ? "deleting" : listedState} stop={stop}
         goneHelp={goneHelp} promptNotSent={promptNotSent === tab.tabId}
         onRequestWake={(actionLabel, confirmLabel) => openWakeGate(actionLabel, confirmLabel)} />
       : <View style={styles.flex}>
-        <View style={[styles.flex, styles.centred]}>{deleting ? <EmptyState title="Deleting…" detail="Removing this workspace and its machine." busy />
+        <View style={[styles.flex, styles.centred]}>{deleting ? <EmptyState title="Deleting…" detail="Removing this VM and its machine." busy />
           : live || (manager && (stopped || waking) && !starting) ? <EmptyStart manager={manager} offer={live ? offer : "yes"} disabled={!!sheet || waking}
             onStart={() => openSheet("conversation")} onStop={PROVEN_BY_LIVE_CHECK.stopAndStartReplacesRuntime && stopAction ? stopAction.run : undefined} />
-          : stopped || starting || listedState === "attention-required" ? <EmptyState icon={(color) => <MessageSquareDashed size={34} color={color} strokeWidth={1.6} />} title="No conversation yet" detail={listedState === "attention-required" ? "Nothing has been saved in this workspace yet." : "Nothing was said in this workspace before it stopped."} />
-          : listedState === "archived" ? <EmptyState title="No conversation yet" detail="Nothing was saved in this workspace before it was archived." />
-          : <EmptyState title="Connecting…" detail="The conversation shows once this phone reaches the workspace." busy />}</View>
+          : stopped || starting || listedState === "attention-required" ? <EmptyState icon={(color) => <MessageSquareDashed size={34} color={color} strokeWidth={1.6} />} title="No conversation yet" detail={listedState === "attention-required" ? "Nothing has been saved in this VM yet." : "Nothing was said in this VM before it stopped."} />
+          : listedState === "archived" ? <EmptyState title="No conversation yet" detail="Nothing was saved in this VM before it was archived." />
+          : <EmptyState title="Connecting…" detail="The conversation shows once this phone reaches the VM." busy />}</View>
         {!deleting && startBarShown(listedState, starting, live, stop) ? <StartBar catalog={catalog} orgId={orgId} workspaceId={workspaceId} role={roleNow} creatorId={listed?.createdBy ?? null} starting={starting} /> : null}
       </View>}
     {sheet ? <StartAgentSheet kind={sheet.kind} session={session} snapshot={snapshot} sessionId={tab?.sessionId ?? null} from={tab && !tab.gone ? tab.settings : null} text={sheetText} onText={setSheetText}
@@ -539,7 +539,7 @@ function EmptyStart({ manager, offer, disabled, onStart, onStop }: { manager: bo
   if (!manager || offer === "no") return <EmptyState icon={icon} title={START_WORDS.emptyTitle} detail={START_WORDS.emptyOther} />;
   if (offer === "old") return <View testID="empty-old">
     <EmptyState icon={icon} title={START_WORDS.emptyTitle} detail={START_WORDS.old} />
-    {onStop ? <View style={styles.emptyAction}><Button label="Stop workspace" kind="secondary" onPress={onStop} /></View> : null}
+    {onStop ? <View style={styles.emptyAction}><Button label="Stop VM" kind="secondary" onPress={onStop} /></View> : null}
   </View>;
   return <View testID="empty-start">
     <EmptyState icon={icon} title={START_WORDS.emptyTitle} detail={START_WORDS.emptyManager} />
@@ -603,22 +603,22 @@ function StartBar({ catalog, orgId, workspaceId, role, creatorId, starting }: { 
     <Text style={[styles.startDetail, { color: palette.muted }]}>{MACHINE_GONE_TEXT} {MACHINE_GONE_KEPT}</Text>
     {mayStart
       ? <View style={[styles.goneActions, large && styles.goneActionsStacked]}>
-        <Button testID="machine-gone-delete" label="Delete workspace…" kind="secondary" size="small" onPress={() => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } })} />
-        <Button testID="machine-gone-new" label="New workspace" size="small" onPress={() => router.push({ pathname: "/cloud/new", params: repository ? { orgId, repository } : { orgId } })} />
+        <Button testID="machine-gone-delete" label="Delete VM…" kind="secondary" size="small" onPress={() => router.push({ pathname: "/cloud/delete", params: { orgId, workspaceId } })} />
+        <Button testID="machine-gone-new" label="New VM" size="small" onPress={() => router.push({ pathname: "/cloud/new", params: repository ? { orgId, repository } : { orgId } })} />
       </View>
       : <Text style={[styles.startDetail, { color: palette.muted }]}>{creatorId ? `${nameOf(creatorId)}, its creator, or an organization owner or admin` : "Its creator or an organization owner or admin"} can delete it.</Text>}
   </View>;
   if (stop) return <View testID="stop-bar" style={[styles.startBar, large && styles.goneBar, { backgroundColor: palette.card, borderColor: palette.border, marginBottom: bottomInset + 8 }]}>
     <View style={styles.flex}>
-      <Text style={[styles.startTitle, { color: palette.ink }]}>{stop === "stopping" ? "Stopping the workspace…" : "It did not stop"}</Text>
-      <Text style={[styles.startDetail, { color: palette.muted }]}>{stop === "stopping" ? "Saving the workspace, then suspending the machine." : `${failureCause({ errorCode: operation?.errorCode ?? undefined })} It may still be running, and billing.`}</Text>
+      <Text style={[styles.startTitle, { color: palette.ink }]}>{stop === "stopping" ? "Stopping the VM…" : "It did not stop"}</Text>
+      <Text style={[styles.startDetail, { color: palette.muted }]}>{stop === "stopping" ? "Saving the VM, then suspending the machine." : `${failureCause({ errorCode: operation?.errorCode ?? undefined })} It may still be running, and billing.`}</Text>
       {stopRefusal ? <Text accessibilityRole="alert" style={[styles.startDetail, { color: palette.danger }]}>{stopRefusal}</Text> : null}
     </View>
     {stop === "stopping" ? <Button label="Stopping…" kind="secondary" size="small" disabled /> : mayStart ? <Button label={asking ? "Stopping…" : "Retry stop"} size="small" disabled={asking} onPress={retryStop} /> : null}
   </View>;
-  const start = () => Alert.alert(retryResume ? "Retry resume?" : failure ? "Try starting again?" : "Start this workspace?", "It is billed to the organization while it runs.", [
+  const start = () => Alert.alert(retryResume ? "Try waking it again?" : failure ? "Try waking it again?" : "Wake this VM?", "It is billed to the organization while it runs.", [
     { text: "Cancel", style: "cancel" },
-    { text: retryResume ? "Retry resume" : failure ? "Try again" : "Start", onPress: () => {
+    { text: retryResume ? "Retry wake" : failure ? "Try again" : "Wake", onPress: () => {
       if (inFlight.current) return;
       inFlight.current = true;
       setAsking(true);
@@ -630,14 +630,14 @@ function StartBar({ catalog, orgId, workspaceId, role, creatorId, starting }: { 
       });
     } },
   ]);
-  const detail = changing ? (unconfirmed ? "The service has not confirmed yet, but the workspace is starting. The composer appears when it is running." : "The composer appears when it is running.")
-    : needsAttention ? (retryResume ? (mayStart ? `${attentionDetail(operation?.errorCode)} Retry resume, or open it on the desktop to see more.` : `${attentionDetail(operation?.errorCode)} ${creatorId ? `${nameOf(creatorId)}, its creator, or an organization owner or admin` : "Its creator or an organization owner or admin"} can retry resume.`) : "This workspace needs attention. Open it on the desktop to see how to recover.")
-    : mayStart ? "Start it to send a message." : whoCanStart(creatorId ? nameOf(creatorId) : null);
-  const label = changing ? "Starting…" : retryResume ? "Retry resume" : failure?.retry ? "Try again" : "Start";
+  const detail = changing ? (unconfirmed ? "The service has not confirmed yet, but the VM is starting. The composer appears when it is running." : "The composer appears when it is running.")
+    : needsAttention ? (retryResume ? (mayStart ? `${attentionDetail(operation?.errorCode)} Try waking it again, or open it on the desktop to see more.` : `${attentionDetail(operation?.errorCode)} ${creatorId ? `${nameOf(creatorId)}, its creator, or an organization owner or admin` : "Its creator or an organization owner or admin"} can try waking it again.`) : "This VM needs attention. Open it on the desktop to see how to recover.")
+    : mayStart ? "Wake it to send a message." : whoCanStart(creatorId ? nameOf(creatorId) : null);
+  const label = changing ? "Waking…" : retryResume ? "Retry wake" : failure?.retry ? "Try again" : "Wake";
   // In the composer's place, as a card like it (22.06).
   return <View testID="start-bar" style={[styles.startBar, large && styles.goneBar, { backgroundColor: palette.card, borderColor: palette.border, marginBottom: bottomInset + 8 }]}>
     <View style={styles.flex}>
-      <Text style={[styles.startTitle, { color: palette.ink }]}>{changing ? "Starting the workspace…" : needsAttention ? "This workspace needs attention" : failure ? "The workspace did not start" : "This workspace is stopped"}</Text>
+      <Text style={[styles.startTitle, { color: palette.ink }]}>{changing ? "Waking the VM…" : needsAttention ? "This VM needs attention" : failure ? "The VM did not start" : "This VM is stopped"}</Text>
       <Text style={[styles.startDetail, { color: palette.muted }]}>{detail}</Text>
       {/* A refusal is about the last Start: once the workspace starts after all (from elsewhere too), it is past. */}
       {failure && !changing ? <Text accessibilityRole="alert" style={[styles.startDetail, { color: palette.danger }]}>{failure.text}</Text> : null}
@@ -726,7 +726,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
     void readAloud.play(itemId, text);
   }, [readAloud]);
 
-  // OS Speech-to-Text Dictation (`useDictation` + `Waveform`, PRO-632, board 32.01).
+  // OS speech-to-Text Dictation (`useDictation` + `Waveform`, PRO-632, board 32.01).
   const typedBefore = useRef("");
   const dictation = useDictation((said) => {
     const next = typedBefore.current ? `${typedBefore.current} ${said}` : said;
@@ -812,9 +812,9 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
 
   /** The one question that comes before anything here starts a stopped workspace. */
   const confirmStart = (what: string, go: () => Promise<unknown>, done?: () => void) =>
-    Alert.alert("Start this workspace?", `It is stopped. ${what} starts it, and it is billed to the organization while it runs.`, [
+    Alert.alert("Wake this VM?", `It is stopped. ${what} starts it, and it is billed to the organization while it runs.`, [
       { text: "Cancel", style: "cancel" },
-      { text: "Start and send", onPress: () => void run(go, done) },
+      { text: "Wake and send", onPress: () => void run(go, done) },
     ]);
 
   const send = async () => {
@@ -827,14 +827,14 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
       const check = typeof session.validateOfflineAttachments === "function"
         ? session.validateOfflineAttachments(text, attachments)
         : offlineAttachmentSizeGuidance(text, attachments);
-      setAttachmentError(check.guidance ?? "Attachments require a running workspace.");
+      setAttachmentError(check.guidance ?? "Attachments require a running VM.");
       return;
     }
 
     if (attachments.length > 0) {
       const nonImages = attachments.filter((item) => !item.isImage);
       if (nonImages.length > 0 && !hasFileAttachments) {
-        setAttachmentError("This workspace runtime supports PNG, JPEG, GIF, and WebP image attachments.");
+        setAttachmentError("This VM runtime supports PNG, JPEG, GIF, and WebP image attachments.");
         return;
       }
       const images = toCloudImageAttachments(attachments);
@@ -854,7 +854,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
       } catch (error) {
         const code = (error as { code?: unknown })?.code;
         if (code === "would-wake") {
-          onRequestWake("Upload attachments & send", "Start workspace");
+          onRequestWake("Upload attachments & send", "Wake VM");
         } else if (code === "attachment-too-large" || code === "attachment-invalid" || code === "too-many-attachments") {
           setAttachmentError(error instanceof Error ? error.message : "Could not upload attachment.");
         } else {
@@ -924,7 +924,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
     </View> : null}
     {shared && notesOpen ? <View style={[styles.notes, { backgroundColor: palette.card, borderBottomColor: palette.border }]}>
       <Text style={[styles.notesHint, { color: palette.muted }]}>Notes are for the people here. They are not sent to the agent.</Text>
-      <ScrollView style={styles.notesList}>{notes.length ? notes.map((entry) => <Text key={entry.id} selectable style={[styles.noteLine, { color: palette.ink }]}><Text style={{ color: palette.accent, fontWeight: "700" }}>{entry.authorId === snapshot.collab.userId ? "You" : nameOf(entry.authorId)}</Text>{"  "}{linkedText(entry.text)}</Text>) : <Text style={[styles.notesHint, { color: palette.muted }]}>No notes yet.</Text>}</ScrollView>
+      <ScrollView style={styles.notesList}>{notes.length ? notes.map((entry) => <Text key={entry.id} selectable style={[styles.noteLine, { color: palette.ink }]}><Text style={{ color: palette.accent, fontWeight: "600" }}>{entry.authorId === snapshot.collab.userId ? "You" : nameOf(entry.authorId)}</Text>{"  "}{linkedText(entry.text)}</Text>) : <Text style={[styles.notesHint, { color: palette.muted }]}>No notes yet.</Text>}</ScrollView>
       <View style={styles.composeLine}>
         <TextInput value={note} onChangeText={setNote} multiline maxLength={NOTE_MAX_CHARS} placeholder="Add a note for people here" placeholderTextColor={palette.faint} style={[styles.input, { color: palette.ink }]} />
         <Button label="Add note" kind="secondary" disabled={!note.trim() || sending} onPress={addNote} />
@@ -960,7 +960,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
                 : <Text style={[styles.pendingState, styles.goneHelp, { color: palette.muted }]}>{goneHelp.text}</Text>)
               : entry.state === "unsent" || entry.state === "queued" ? <Pressable accessibilityRole="button" accessibilityLabel={entry.text ? `Cancel the message: ${entry.text.slice(0, 60)}` : "Cancel this command"} onPress={() => void run(() => session.cancel(entry.clientCommandId))} style={styles.cancel}><Text style={[styles.pendingState, { color: palette.accent }]}>Cancel</Text></Pressable> : null}
             </View>; })}
-            {held.length && mayWrite ? <Button label={held.length === 1 ? "Send it and start the workspace" : `Send ${held.length} messages and start the workspace`} kind="secondary" disabled={sending} onPress={sendHeld} style={styles.held} /> : null}
+            {held.length && mayWrite ? <Button label={held.length === 1 ? "Send it and wake the VM" : `Send ${held.length} messages and wake the VM`} kind="secondary" disabled={sending} onPress={sendHeld} style={styles.held} /> : null}
           </>} />
       </TranscriptToolsContext.Provider>
     </MediaPreviewProvider>
@@ -997,27 +997,27 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
           <View
             testID="cloud-offline-mailbox-guidance"
             accessibilityRole="alert"
-            style={[styles.offlineBanner, { backgroundColor: `${palette.warning}1f`, borderColor: `${palette.warning}52` }]}
+            style={[styles.offlineBanner, { backgroundColor: "transparent", borderColor: `${palette.warning}52` }]}
           >
             <View style={[styles.offlineIcon, { backgroundColor: palette.card }]}>
               <Lock size={14} color={palette.warning} />
             </View>
             <View style={styles.offlineCopy}>
               <View style={styles.offlineHeader}>
-                <Text style={[styles.offlineTitle, { color: palette.warning }]}>Stopped-workspace encrypted mailbox</Text>
-                <View style={[styles.offlineBadge, { backgroundColor: palette.card }]}>
+                <Text style={[styles.offlineTitle, { color: palette.warning }]}>Stopped-VM encrypted mailbox</Text>
+                <View style={[styles.offlineBadge]}>
                   <Text style={[styles.offlineBadgeText, { color: palette.muted }]}>{`${Math.floor(MAX_OUTBOX_COMMAND_BYTES / 1024)} KB offline`}</Text>
                 </View>
               </View>
               <Text style={[styles.offlineText, { color: palette.ink }]}>{offlineGuidance.guidance}</Text>
-              <Pressable
+              <Pressable hitSlop={5}
                 testID="cloud-offline-wake-action"
                 accessibilityRole="button"
-                accessibilityLabel="Start workspace to send attachments"
-                onPress={() => onRequestWake("Upload attachments & send", "Start workspace")}
+                accessibilityLabel="Wake VM to send attachments"
+                onPress={() => onRequestWake("Upload attachments & send", "Wake VM")}
                 style={[styles.offlineWakeBtn, { backgroundColor: palette.raised, borderColor: palette.border }]}
               >
-                <Text style={[styles.offlineWakeText, { color: palette.accent }]}>Start workspace…</Text>
+                <Text style={[styles.offlineWakeText, { color: palette.accent }]}>Wake VM…</Text>
               </Pressable>
             </View>
           </View>
@@ -1028,13 +1028,13 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
           <View testID="cloud-attachments-preview" style={styles.attachmentsRow}>
             <View style={styles.attachmentsThumbs}>
               {attachments.map((item) => (
-                <View key={item.id} style={[styles.attachmentTile, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+                <View key={item.id} style={[styles.attachmentTile, item.isImage ? null : styles.attachmentFile, { backgroundColor: palette.raised, borderColor: palette.border }]}>
                   {item.isImage ? (
                     <Image source={{ uri: item.uri }} accessibilityLabel={item.name} style={styles.attachmentImage} />
                   ) : (
                     <View accessibilityLabel={item.name} style={styles.attachmentFileBox}>
                       <FileCode size={18} color={palette.accent} />
-                      <Text numberOfLines={1} style={[styles.attachmentFileName, { color: palette.muted }]}>{item.name}</Text>
+                      <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.attachmentFileName, { color: palette.ink }]}>{item.name}</Text>
                     </View>
                   )}
                   <Pressable
@@ -1047,7 +1047,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
                     }}
                     style={styles.removeAttachment}
                   >
-                    <X size={11} color="#ffffff" />
+                    <X size={12} color="#ffffff" />
                   </Pressable>
                 </View>
               ))}
@@ -1065,19 +1065,19 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
         {/* Attachment Source Quick Strip (Photos, Camera, Files, Paste) */}
         {attachMenuOpen && canAttach ? (
           <View testID="cloud-attachment-sources" style={styles.sourceStrip}>
-            <Pressable testID="cloud-attach-photos" accessibilityRole="button" accessibilityLabel="Photo Library" onPress={() => void handlePickPhotos()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+            <Pressable hitSlop={1} testID="cloud-attach-photos" accessibilityRole="button" accessibilityLabel="Photo library" onPress={() => void handlePickPhotos()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
               <ImageIcon size={15} color={palette.accent} />
               <Text style={[styles.sourceLabel, { color: palette.ink }]}>Photos</Text>
             </Pressable>
-            <Pressable testID="cloud-attach-camera" accessibilityRole="button" accessibilityLabel="Take Photo" onPress={() => void handleTakePhoto()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+            <Pressable hitSlop={1} testID="cloud-attach-camera" accessibilityRole="button" accessibilityLabel="Take photo" onPress={() => void handleTakePhoto()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
               <Camera size={15} color={palette.accent} />
               <Text style={[styles.sourceLabel, { color: palette.ink }]}>Camera</Text>
             </Pressable>
-            <Pressable testID="cloud-attach-files" accessibilityRole="button" accessibilityLabel="Choose File" onPress={() => void handlePickFiles()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+            <Pressable hitSlop={1} testID="cloud-attach-files" accessibilityRole="button" accessibilityLabel="Choose file" onPress={() => void handlePickFiles()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
               <Paperclip size={15} color={palette.accent} />
               <Text style={[styles.sourceLabel, { color: palette.ink }]}>Files</Text>
             </Pressable>
-            <Pressable testID="cloud-attach-paste" accessibilityRole="button" accessibilityLabel="Paste Image" onPress={() => void handlePasteImage()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
+            <Pressable hitSlop={1} testID="cloud-attach-paste" accessibilityRole="button" accessibilityLabel="Paste image" onPress={() => void handlePasteImage()} style={[styles.sourceButton, { backgroundColor: palette.raised, borderColor: palette.border }]}>
               <ClipboardPaste size={15} color={palette.accent} />
               <Text style={[styles.sourceLabel, { color: palette.ink }]}>Paste</Text>
             </Pressable>
@@ -1086,14 +1086,14 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
 
         <View style={styles.composeLine}>
           <TextInput
-            accessibilityLabel={stopped ? "Message for the agent. Sending starts the workspace." : "Message for the agent"}
+            accessibilityLabel={stopped ? "Message for the agent. Sending wakes the VM." : "Message for the agent"}
             value={draft}
             onFocus={() => { composerFocused.current = true; }}
             onBlur={() => { composerFocused.current = false; }}
             onChangeText={(value) => { setDraft(value); if (value) session.typingIn(tabId); }}
             multiline
             editable={snapshot.hasKey && !wheel.heldByOther}
-            placeholder={dictation.listening ? "Listening…" : stopped ? "Message (starts the workspace)" : "Message the agent"}
+            placeholder={dictation.listening ? "Listening…" : stopped ? "Message (wakes the VM)" : "Message the agent"}
             placeholderTextColor={palette.faint}
             style={[styles.input, { color: palette.ink }]}
           />
@@ -1104,14 +1104,14 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
         {/* OS Dictation Active Waveform Bar OR Composer Parity Toolbar (Attach + Model/Effort/Mode + Dictate) */}
         {dictation.listening ? (
           <View testID="cloud-dictation-bar" style={[styles.dictationBar, { backgroundColor: palette.raised, borderColor: palette.border }]}>
-            <Pressable testID="cloud-dictation-cancel" accessibilityRole="button" accessibilityLabel="Cancel dictation" hitSlop={6} onPress={cancelDictation} style={styles.dictationIcon}>
+            <Pressable hitSlop={6} testID="cloud-dictation-cancel" accessibilityRole="button" accessibilityLabel="Cancel dictation" onPress={cancelDictation} style={styles.dictationIcon}>
               <X size={18} color={palette.ink} strokeWidth={2.2} />
             </Pressable>
             <Waveform levels={dictation.levels} />
-            <View style={[styles.liveMicBadge, { backgroundColor: `${palette.danger}24` }]}>
+            <View style={[styles.liveMicBadge]}>
               <Text style={[styles.liveMicText, { color: palette.danger }]}>Live mic</Text>
             </View>
-            <Pressable testID="cloud-dictation-stop" accessibilityRole="button" accessibilityLabel="Stop dictation" hitSlop={6} onPress={dictation.stop} style={[styles.dictationStop, { backgroundColor: palette.selected }]}>
+            <Pressable hitSlop={6} testID="cloud-dictation-stop" accessibilityRole="button" accessibilityLabel="Stop dictation" onPress={dictation.stop} style={[styles.dictationStop, { backgroundColor: palette.selected }]}>
               <Square size={12} color={palette.ink} fill={palette.ink} />
             </Pressable>
           </View>
@@ -1197,7 +1197,7 @@ function Conversation({ catalog, session, scope, orgId, workspaceId, tabId, live
           />
         ) : null}
       </View>
-      : <View style={[styles.composer, dockBottom, { backgroundColor: palette.card, borderTopColor: palette.border }]}><Text style={[styles.notice, { color: palette.muted }]}>{listedState === "archived" ? "This workspace is archived. Its conversation can be read." : listedState === null ? codeText("cloud_workspace_not_found") : codeText("read-only")}</Text></View>}
+      : <View style={[styles.composer, dockBottom, { backgroundColor: palette.card, borderTopColor: palette.border }]}><Text style={[styles.notice, { color: palette.muted }]}>{listedState === "archived" ? "This VM is archived. Its conversation can be read." : listedState === null ? codeText("cloud_workspace_not_found") : codeText("read-only")}</Text></View>}
   </KeyboardAvoidingView>;
 }
 
@@ -1228,21 +1228,21 @@ const styles = StyleSheet.create({
   notes: { paddingHorizontal: 16, paddingVertical: 10, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   notesHint: { fontSize: 12, lineHeight: 17 },
   notesList: { maxHeight: 180 },
-  noteLine: { fontSize: 14, lineHeight: 20, paddingVertical: 3 },
+  noteLine: { fontSize: 15, lineHeight: 20, paddingVertical: 3 },
   notice: { fontSize: 13, lineHeight: 18, paddingHorizontal: 16, paddingVertical: 6 },
   tabs: { flexGrow: 0 },
   tabsContent: { paddingHorizontal: 16, paddingVertical: 8, gap: 8 },
   tab: { minHeight: 36, maxWidth: 220, paddingHorizontal: 13, paddingVertical: 8, borderRadius: 10, justifyContent: "center" },
-  tabText: { fontSize: 14, fontWeight: "600" },
+  tabText: { fontSize: 15, fontWeight: "600" },
   pending: { alignItems: "flex-end", gap: 4, marginTop: 12 },
-  pendingText: { maxWidth: "88%", borderRadius: 17, borderBottomRightRadius: 5, paddingHorizontal: 14, paddingVertical: 11, fontSize: 15, lineHeight: 22, overflow: "hidden", opacity: 0.7 },
+  pendingText: { maxWidth: "88%", borderRadius: 18, borderBottomRightRadius: 8, paddingHorizontal: 14, paddingVertical: 11, fontSize: 15, lineHeight: 22, overflow: "hidden", opacity: 0.7 },
   pendingState: { fontSize: 12, lineHeight: 17 },
   composer: { borderTopWidth: StyleSheet.hairlineWidth, padding: 10, paddingBottom: 12, gap: 6 },
   composeLine: { flexDirection: "row", alignItems: "flex-end", gap: 9 },
   input: { flex: 1, maxHeight: 120, minHeight: 42, paddingHorizontal: 10, paddingVertical: 9, fontSize: 16 },
   round: { width: 44, height: 44, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   disabled: { opacity: 0.4 },
-  reconnect: { minHeight: 36, paddingHorizontal: 11, borderRadius: 9, justifyContent: "center" },
+  reconnect: { minHeight: 36, paddingHorizontal: 11, borderRadius: 10, justifyContent: "center" },
   cancel: { minHeight: 44, minWidth: 44, justifyContent: "center", alignItems: "flex-end" },
   held: { marginTop: 10 },
   emptyAction: { paddingHorizontal: 24, marginTop: 4 },
@@ -1252,7 +1252,7 @@ const styles = StyleSheet.create({
   viewToggle: {
     minHeight: 38,
     padding: 3,
-    borderRadius: 19,
+    borderRadius: 18,
     borderWidth: StyleSheet.hairlineWidth,
     flexDirection: "row",
     alignItems: "center",
@@ -1269,12 +1269,12 @@ const styles = StyleSheet.create({
     minHeight: 30,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    borderRadius: 15,
+    borderRadius: 14,
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
   },
-  viewToggleText: { fontSize: 12.5 },
+  viewToggleText: { fontSize: 13 },
   offlineBanner: {
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
@@ -1286,28 +1286,28 @@ const styles = StyleSheet.create({
   offlineIcon: {
     width: 28,
     height: 28,
-    borderRadius: 9,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
     marginTop: 2,
   },
   offlineCopy: { flex: 1, minWidth: 0, gap: 4 },
   offlineHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 6 },
-  offlineTitle: { fontSize: 12.5, fontWeight: "600" },
-  offlineBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
-  offlineBadgeText: { fontSize: 11, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) },
-  offlineText: { fontSize: 12.5, lineHeight: 18 },
+  offlineTitle: { fontSize: 13, fontWeight: "600" },
+  offlineBadge: {  },
+  offlineBadgeText: { fontSize: 12, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }) },
+  offlineText: { fontSize: 13, lineHeight: 18 },
   offlineWakeBtn: {
     alignSelf: "flex-start",
     minHeight: 34,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 9,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
     marginTop: 2,
     justifyContent: "center",
   },
-  offlineWakeText: { fontSize: 12.5, fontWeight: "600" },
+  offlineWakeText: { fontSize: 13, fontWeight: "600" },
   attachmentsRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1325,9 +1325,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  attachmentImage: { width: 54, height: 54, borderRadius: 11 },
-  attachmentFileBox: { width: 54, height: 54, alignItems: "center", justifyContent: "center", paddingHorizontal: 4, gap: 2 },
-  attachmentFileName: { fontSize: 8.5, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), textAlign: "center" },
+  attachmentImage: { width: 54, height: 54, borderRadius: 12 },
+  // A file says its name in a size that can be read, so its tile is as wide as that needs.
+  attachmentFile: { width: "auto", maxWidth: 190 },
+  attachmentFileBox: { height: 54, flexDirection: "row", alignItems: "center", paddingLeft: 12, paddingRight: 18, gap: 8 },
+  attachmentFileName: { fontSize: 13, flexShrink: 1 },
   removeAttachment: {
     position: "absolute",
     top: -5,
@@ -1340,8 +1342,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   attachmentQuota: { alignItems: "flex-end", gap: 2 },
-  quotaCount: { fontSize: 11.5, fontWeight: "500", fontVariant: ["tabular-nums"] },
-  quotaSize: { fontSize: 11, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontVariant: ["tabular-nums"] },
+  quotaCount: { fontSize: 12, fontWeight: "500", fontVariant: ["tabular-nums"] },
+  quotaSize: { fontSize: 12, fontFamily: Platform.select({ ios: "Menlo", default: "monospace" }), fontVariant: ["tabular-nums"] },
   sourceStrip: { flexDirection: "row", gap: 6 },
   sourceButton: {
     flex: 1,
@@ -1354,7 +1356,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 2,
   },
-  sourceLabel: { fontSize: 11, fontWeight: "500" },
+  sourceLabel: { fontSize: 12, fontWeight: "500" },
   dictationBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -1365,8 +1367,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   dictationIcon: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
-  liveMicBadge: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 999 },
-  liveMicText: { fontSize: 11, fontWeight: "600" },
+  liveMicBadge: {  },
+  liveMicText: { fontSize: 12, fontWeight: "600" },
   dictationStop: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
   composerToolbar: {
     flexDirection: "row",
@@ -1382,12 +1384,12 @@ const styles = StyleSheet.create({
     maxWidth: 180,
     paddingHorizontal: 9,
     paddingVertical: 5,
-    borderRadius: 9,
+    borderRadius: 10,
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
   },
   controlChipPrimary: { fontSize: 13, fontWeight: "600", flexShrink: 1 },
-  controlChipMuted: { fontSize: 12.5 },
-  controlChipMode: { fontSize: 12.5, fontWeight: "500", flexShrink: 1 },
+  controlChipMuted: { fontSize: 13 },
+  controlChipMode: { fontSize: 13, fontWeight: "500", flexShrink: 1 },
 });
