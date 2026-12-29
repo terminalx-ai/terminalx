@@ -2,6 +2,7 @@ import "@testing-library/dom";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import type { AgentEvent } from "@/types/events";
 import type { SessionEntry } from "@/types/session";
 import type { SessionBackend } from "@/lib/sessionBackend";
 
@@ -49,6 +50,7 @@ import { refreshModels } from "@/lib/models";
 import { isMac } from "@/lib/shortcuts";
 import { setFavouriteSlot } from "@/lib/favouriteModels";
 import { resetSnippetsCache } from "@/lib/snippets";
+import { applyEvent } from "@/lib/agentEvents";
 
 class QuietResizeObserver {
   observe() {}
@@ -172,6 +174,23 @@ afterEach(() => {
 });
 
 const field = () => document.querySelector("textarea[data-composer]") as HTMLTextAreaElement;
+
+describe("the project's name in a chat on another device", () => {
+  it.each([
+    ["a paired machine", "machine:m-1:p-1:remote-s1", "machine:m-1:p-1", "orders"],
+    ["a cloud VM without a repository", "cloud:org-1:ws-1:remote-s1", "cloud:org-1:ws-1", undefined],
+  ])("is never the key it is kept under: %s", async (_, key, projectPath, projectName) => {
+    const session = { ...makeSession(`named-${projectPath}`), id: key, projectPath, cwd: projectPath };
+    const tab = Object.assign(session.tabs[0], { status: "waiting" });
+    const { backend } = makeRemoteBackend({ key, projectName });
+    applyEvent({ id: `ask-${key}`, sessionId: "remote-s1", tabId: tab.id, harness: "claude", seq: 1, ts: "2026-12-06T00:00:00Z",
+      payload: { type: "permission_requested", requestId: "r1", toolName: "Bash", input: { command: "echo hi" }, options: [{ id: "once", label: "Allow once", kind: "allow_once" }] } } as AgentEvent);
+    const { container } = render(<TooltipProvider><TabView session={session} tab={tab} active backend={backend} /></TooltipProvider>);
+    await screen.findByRole("button", { name: /^Allow/ });
+    expect(container.textContent).toContain(projectName ? `Ask every time · ${projectName}` : "Ask every time");
+    expect(container.textContent).not.toMatch(/(machine|cloud):|ws-1/);
+  });
+});
 
 describe("TabView unified remote slash commands and model loadouts", () => {
   it.each([true, false])("routes Steer with a screenshot on structured Codex (local=%s)", async (local) => {

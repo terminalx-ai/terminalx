@@ -203,6 +203,14 @@ function afterPaint(then: () => void) {
   requestAnimationFrame(() => setTimeout(then, 0));
 }
 
+/** The project's name where its path is a key and not a folder: a paired machine's project, a cloud VM without a repository. */
+function remoteProjectName(session: SessionEntry, backend: SessionBackend): string | null {
+  if (backend.projectName) return backend.projectName;
+  const cloud = parseCloudWorkspaceKey(backend.key);
+  if (!cloud || session.projectPath !== cloudWorkspaceKey(cloud.orgId, cloud.workspaceId)) return null;
+  return findCloudWorkspace(getCloudCatalog(), cloud.orgId, cloud.workspaceId)?.workspace.name ?? "Cloud VM";
+}
+
 /** When a conversation ended, as a short local time; the day too when that was not today. */
 function endedAt(iso: string): string {
   const at = new Date(iso);
@@ -2054,8 +2062,9 @@ export function TabView({
   // messages' width, after what the agent said (PRO-382).
   // Only while the tab waits on it, as the banner did: once the turn moves on, an answer on its way is no request.
   const asksInChat = !recovery && tab.status === "waiting" && transcript.pendingAsks.length > 0;
+  const namedProject = remoteProjectName(session, backend);
   // A quick chat (`isQuickChat`) has no project: its path is a scratch directory that names nothing.
-  const projectName = session.kind === "quick" ? null : basename(session.projectPath) || null;
+  const projectName = session.kind === "quick" ? null : namedProject || basename(session.projectPath) || null;
   const askMeta = [tab.permissionMode ? modeLabel(tab.permissionMode) : null, projectName].filter(Boolean).join(" · ") || null;
   // A question the agent's CLI drew in its own terminal and is stopped on (PRO-460). A request or a recovery says
   // more; over the terminal the reader is looking at the question itself.
@@ -2633,7 +2642,7 @@ export function TabView({
         machineId: machineParsed.machineId,
         machineName: machine?.name ?? machineParsed.machineId,
         ...(machineParsed.projectId ? { projectId: machineParsed.projectId } : {}),
-        projectName: basename(session.projectPath || session.cwd) || session.title || "project",
+        projectName: namedProject || basename(session.projectPath || session.cwd) || session.title || "project",
         title: session.title,
         branch: session.branch ?? null,
         sessionId: backend.logSessionId,
@@ -2657,7 +2666,7 @@ export function TabView({
         orgId: cloudParsed.orgId,
         workspaceId: cloudParsed.workspaceId,
         workspaceName: wsItem?.workspace.name ?? cloudParsed.workspaceId,
-        projectName: basename(session.projectPath || session.cwd) || session.title || "project",
+        projectName: namedProject || basename(session.projectPath || session.cwd) || session.title || "project",
         title: session.title,
         branch: session.branch ?? null,
         sessionId: backend.logSessionId,
@@ -2672,6 +2681,7 @@ export function TabView({
     }
     return null;
   }, [
+    namedProject,
     readOnly,
     optimistic,
     backend,

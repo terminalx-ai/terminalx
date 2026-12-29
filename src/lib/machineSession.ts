@@ -403,10 +403,12 @@ export function useMachineSession(key: string): CloudSessionModel | null {
       }),
     [key, workspaceKey, scope, runtimeSessionId, state, client, readOutbox, followUps, followUpsPaused, wake, settingsNotice, generation, agentPty, terminalBase, agentProcess, signIn, historyError],
   );
+  const projectName = project?.name ?? "Project";
   // While the machine is away the composer says so, and nothing is queued here (docs/MACHINES.md decision 3).
   const backend = useMemo(
     () => ({
       ...cloudBackend,
+      projectName,
       readOnlyReason: cloudBackend.readOnlyReason ?? sendBlocked,
       // The composer keeps a prompt typed meanwhile; the person sends it once the machine is back.
       sendHeldReason: sendBlocked,
@@ -417,7 +419,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
         return found ? { signIn: found, organizationId: "", machine: name } : null;
       },
     }),
-    [cloudBackend, sendBlocked, signIn, name],
+    [cloudBackend, projectName, sendBlocked, signIn, name],
   );
 
   const ownTabs = useMemo(() => {
@@ -425,7 +427,6 @@ export function useMachineSession(key: string): CloudSessionModel | null {
     return agents.tabs.filter((tab) => !tab.placeholder && (tab.info.sessionId === runtimeSessionId || listed.has(tab.tabId)));
   }, [agents.tabs, runtimeSession, runtimeSessionId]);
   const firstTitle = ownTabs.find((tab) => tab.info.title)?.info.title;
-  const projectName = project?.name ?? "Project";
   const session = useMemo<SessionEntry>(
     () => ({
       id: key,
