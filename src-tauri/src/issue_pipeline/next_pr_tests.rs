@@ -274,3 +274,50 @@ fn a_merge_told_late_is_not_taken_for_the_next_pull_requests() {
     let next = act(&run.host, &run.id, Action::Review).unwrap();
     assert_eq!(note_merge(&run.host, &run.id, C1).unwrap(), next);
 }
+
+/// The first one had them all. What was taken back after its merge is not
+/// there for the next one, whoever has the run go on.
+#[test]
+fn a_next_pull_request_has_no_permission_that_was_taken_back_since_the_first() {
+    for (what, asked) in [("project", true), ("project", false), ("session", true), ("session", false)] {
+        let run = merged_run();
+        set_resolve_conflicts(&run.host, &run.id, true).unwrap();
+        assert!(run.pipeline().auto_merge && run.pipeline().fix_checks);
+        opens_the_next(&run);
+        {
+            let mut world = run.host.world();
+            if what == "project" {
+                world.settings.auto_merge = Some(false);
+                world.settings.resolve_conflicts = Some(false);
+                world.settings.fix_checks = Some(crate::store::projects::FixChecks { enabled: false, ..Default::default() });
+            } else {
+                let author = world.sessions.get_mut("author").unwrap();
+                author.auto_pr.auto_merge = Some(false);
+                author.auto_pr.resolve_conflicts = Some(false);
+            }
+        }
+        if asked { act(&run.host, &run.id, Action::Review).unwrap(); } else { run.author("Opened #8."); run.poll(); }
+        let next = run.pipeline();
+        assert_eq!((next.stage, next.pr.as_ref().unwrap().number), (Stage::Review, 8), "{what}: {:?}", next.note);
+        assert_eq!((next.auto_merge, next.resolve_conflicts, next.fix_checks), (false, false, what != "project"), "{what}");
+        let gate = run.reviewer(&reviewed(C2, "merge", "[]"));
+        assert_eq!((gate.state, run.merges().len()), (State::ReadyToMerge, 1), "{what}: {:?}", gate.note);
+        run.poll();
+        assert_eq!(run.merges().len(), 1, "{what}");
+    }
+}
+
+#[test]
+fn a_merged_run_continued_with_everything_off_goes_on_only_when_asked_and_merges_nothing() {
+    let run = merged_run();
+    assert!(engine::continue_launch(&run.host, "author", "t1", &super::super::LaunchOptions::default()).unwrap().is_none());
+    opens_the_next(&run);
+    let before = run.pipeline();
+    run.author("Opened #8.");
+    run.poll();
+    untouched(&run, &before, "everything was switched off");
+    let next = act(&run.host, &run.id, Action::Review).unwrap();
+    assert_eq!((next.stage, next.auto_merge, next.resolve_conflicts, next.rests), (Stage::Review, false, false, false));
+    assert_eq!(run.reviewer(&reviewed(C2, "merge", "[]")).state, State::ReadyToMerge);
+    assert_eq!(run.merges().len(), 1);
+}

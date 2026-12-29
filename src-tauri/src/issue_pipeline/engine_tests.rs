@@ -3816,10 +3816,12 @@ fn all_off_continuation_preserves_a_merged_pipeline_even_after_workspace_cleanup
             (world.announced, world.sent.clone(), world.pushes.clone(), world.merges.clone())
         };
         assert!(engine::continue_launch(&run.host, "author", "continuation", &super::LaunchOptions::default()).unwrap().is_none());
-        assert_eq!(run.pipeline(), completed, "Completed author, permissions, review and history must stay unchanged");
+        let now = run.pipeline();
+        assert!(!now.auto_merge && !now.resolve_conflicts && now.rests, "a next pull request of the branch must not have what was switched off");
+        assert_eq!(Pipeline { auto_merge: true, resolve_conflicts: true, rests: false, modified: completed.modified.clone(), ..now }, completed, "Completed author, review and history must stay unchanged");
         assert_eq!(store::list().unwrap().len(), 1);
         let world = run.host.world();
-        assert_eq!(world.announced, announced);
+        assert_eq!(world.announced, announced + 1);
         assert_eq!(world.sent, sent);
         assert_eq!(world.pushes, pushes);
         assert_eq!(world.merges, merges);

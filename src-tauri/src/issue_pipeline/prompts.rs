@@ -798,6 +798,7 @@ mod tests {
             merge_refused: None,
             merged: None,
             earlier: Vec::new(),
+            rests: false,
             releasing: Vec::new(),
             events: Vec::new(),
             created: String::new(),

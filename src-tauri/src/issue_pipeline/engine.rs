@@ -3308,7 +3308,16 @@ pub fn continue_launch(host: &dyn Host, session_id: &str, tab_id: &str, options:
         // Completed automation is history, not an author handoff. This also
         // allows retained conversations whose checkout has already been removed.
         // Active/stopped pipelines must still revoke permissions below.
+        // The permissions of a merged one go too: its branch may go on with
+        // another pull request, which must not have what was switched off here.
         if existing.state == State::Merged && !options.automates() {
+            let rests = store::set_switches(&existing.id, |pipeline| {
+                pipeline.auto_merge = false;
+                pipeline.resolve_conflicts = false;
+                if options.fix_checks == Some(false) { pipeline.fix_checks = false; }
+                pipeline.rests = true;
+            })?;
+            host.changed(&rests);
             return Ok(None);
         }
         // Before the revocations: a refusal leaves the run as it was.
@@ -3319,6 +3328,7 @@ pub fn continue_launch(host: &dyn Host, session_id: &str, tab_id: &str, options:
         // is stopped and the handoff must be refused. Never grant permission
         // until the handoff has succeeded, and never evaluate the merge gate here.
         let revoked = store::set_switches(&existing.id, |pipeline| {
+            pipeline.rests = false;
             if !options.auto_merge { pipeline.auto_merge = false; }
             if !options.resolve_conflicts { pipeline.resolve_conflicts = false; }
             if options.fix_checks == Some(false) { pipeline.fix_checks = false; }
@@ -3640,6 +3650,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         merge_refused: None,
         merged: None,
         earlier: Vec::new(),
+        rests: false,
         releasing: Vec::new(),
         events: Vec::new(),
         created: now.clone(),

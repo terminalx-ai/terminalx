@@ -51,7 +51,7 @@ pub(super) fn look(host: &dyn Host, id: &str) {
     LOOKED.lock().unwrap_or_else(|error| error.into_inner()).insert(id.to_string(), host.now());
     let looked = run(host, id, false, OnError::Background, |step| {
         // A person who turned Auto PR off here wants no more of it on this branch.
-        let wanted = step.author.as_ref().is_some_and(|author| author.auto_pr.on != Some(false));
+        let wanted = !step.p.rests && step.author.as_ref().is_some_and(|author| author.auto_pr.on != Some(false));
         if step.p.state != State::Merged || step.p.ticket_run.is_some() || !wanted || step.work_since_merge()?.is_none() { return Ok(()); }
         match step.next_pull_request()? {
             Some(pr) => step.go_on_with(&pr, &SwitchActor::System),
@@ -145,13 +145,16 @@ impl Step<'_> {
 
     fn next_chapter(&mut self, with: &str, actor: &SwitchActor) -> Result<()> {
         let (Some(pr), Some(merged)) = (self.p.pr.clone(), self.p.merged.clone()) else { bail!("There is no merged pull request to go on from.") };
-        // A project that went into Trial since has its next pull request in
-        // it. A person who took this run out is not overruled, as in `hold_to_now`.
-        let left = self.p.trial.is_some() && !in_trial(&self.p);
-        if self.settings.in_trial() && !left && !in_trial(&self.p) {
-            let host = self.host;
-            let stored = store::set_switches(&self.p.id, |pipeline| enter_trial(host, pipeline, &SwitchActor::System))?;
-            (self.p.trial, self.p.auto_merge) = (stored.trial, stored.auto_merge);
+        // What the project and the session allowed when the first one started
+        // may have been taken back since: the next one can only lose by it.
+        self.held_to_now()?;
+        let fix_checks = self.settings.fix_checks().enabled;
+        if self.p.rests || (self.p.fix_checks && !fix_checks) {
+            let stored = store::set_switches(&self.p.id, |pipeline| {
+                pipeline.fix_checks &= fix_checks;
+                pipeline.rests = false;
+            })?;
+            (self.p.fix_checks, self.p.rests) = (stored.fix_checks, stored.rests);
         }
         let message = format!("Pull request #{} was merged at {}. Autopilot goes on with {with}: it is reviewed from the start, and nothing of the earlier review counts for it.", pr.number, short(&merged.commit));
         self.p = after_merge(self.p.clone(), pr, merged, self.settings.max_rounds);
@@ -188,6 +191,7 @@ fn after_merge(p: Pipeline, pr: PrLink, merged: MergeRecord, max_rounds: u32) ->
         // Pinned to commits, and only that commit's own passing report clears one.
         failed_local_checks: p.failed_local_checks,
         earlier,
+        rests: p.rests,
         events: p.events,
         created: p.created,
         modified: p.modified,

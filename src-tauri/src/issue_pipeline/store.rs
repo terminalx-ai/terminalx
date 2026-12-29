@@ -186,6 +186,7 @@ pub fn commit(working: &mut Pipeline) -> Result<bool> {
     working.auto_merge = stored.auto_merge;
     working.resolve_conflicts = stored.resolve_conflicts;
     working.fix_checks = stored.fix_checks;
+    working.rests = stored.rests;
     working.stopped = stored.stopped;
     // Asked for while this step ran, or already past Work: it does not go back to waiting.
     if !stored.standby || working.has_left_standby() { working.stand_up(); }

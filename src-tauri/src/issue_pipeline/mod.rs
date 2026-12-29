@@ -372,6 +372,10 @@ pub struct Pipeline {
     /// oldest first. Everything else in the record is about `pr`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<EarlierPullRequest>,
+    /// A person continued the merged run's session with everything switched
+    /// off: it goes on with another pull request only when it is asked to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rests: bool,
     /// Conversations told that the pipeline ended while they were in a turn.
     /// Each one's agent is stopped when that turn ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
