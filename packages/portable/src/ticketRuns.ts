@@ -248,7 +248,7 @@ export function mergesWhenVerified(autopilot: unknown): boolean {
 /** A refusal about the repositories of a workspace, with their names where the server gave them; null for any other code. */
 export function repositoryRefusal(code: string, names?: string): string | null {
   if (code === "cloud_ticket_repository_not_connected") return `Connect ${names ?? "every private repository of this VM"} through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.`;
-  if (code === "cloud_ticket_repository_not_in_workspace") return `This VM does not contain ${names ?? "that repository"}, so its VMs could not work on those tickets. Choose another repository, or a VM that has it.`;
+  if (code === "cloud_ticket_repository_not_in_workspace") return `This VM does not contain ${names ?? "that repository"}, so the VMs made for those tickets could not work on them. Choose another repository, or a VM that has it.`;
   if (code === "cloud_workspace_repository_verification_unavailable") return "GitHub could not be reached to check the repositories, so nothing was changed. Try again in a moment.";
   return null;
 }

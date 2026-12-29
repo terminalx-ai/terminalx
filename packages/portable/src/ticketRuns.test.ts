@@ -205,7 +205,7 @@ describe("what a ticket's VM does not get", () => {
   it("says what to do about a repository it could not work with, by name where there is one", () => {
     expect(repositoryRefusal("cloud_ticket_repository_not_connected", "acme/tools")).toBe("Connect acme/tools through the GitHub App first. A ticket's VM gets no personal GitHub sign-in.");
     expect(repositoryRefusal("cloud_ticket_repository_not_connected")).toContain("Connect every private repository of this VM through");
-    expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace", "acme/docs")).toBe("This VM does not contain acme/docs, so its VMs could not work on those tickets. Choose another repository, or a VM that has it.");
+    expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace", "acme/docs")).toBe("This VM does not contain acme/docs, so the VMs made for those tickets could not work on them. Choose another repository, or a VM that has it.");
     expect(repositoryRefusal("cloud_ticket_repository_not_in_workspace")).toContain("does not contain that repository,");
     expect(repositoryRefusal("cloud_workspace_repository_verification_unavailable")).toContain("Try again in a moment");
     expect(repositoryRefusal("cloud_ticket_held")).toBeNull();
