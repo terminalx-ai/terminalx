@@ -25,6 +25,7 @@ pub mod reset;
 pub mod settings;
 pub mod setup;
 pub mod tui;
+pub mod updates;
 pub mod metrics;
 
 use serde::{Deserialize, Serialize};
@@ -641,11 +642,6 @@ pub fn agent_name(harness: &str) -> std::borrow::Cow<'static, str> {
         Some(name) => name.into(),
         None => display_name(harness).into(),
     }
-}
-
-/// The npm package an agent's releases are published as, the first one when it has several.
-pub fn npm_package(harness: &str) -> Option<&'static str> {
-    REGISTRY.iter().find(|spec| spec.id == harness).and_then(|spec| spec.packages.first().copied())
 }
 
 /// Programs that run a script named by their first argument that is not an

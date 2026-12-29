@@ -27,7 +27,7 @@ const backend = `(() => {
   const now = () => new Date().toISOString();
   answers.list_harnesses = ${JSON.stringify(harnesses)};
   answers.check_agent_readiness = ({ harness }) => ({ state: "ready", checkedAt: now(), version: harness === "claude" ? "2.3.41" : "0.166.0", loginMethod: "Claude account", plan: "max", account: "ada@example.com", organization: harness === "claude" ? "Acme" : null });
-  answers.agent_latest_version = ({ harness }) => harness === "claude" ? "2.3.41" : "0.166.0";
+  answers.agent_updates_check = () => [["claude", "Claude Code", "2.3.41"], ["codex", "Codex", "0.166.0"]].map(([harness, name, version]) => ({ harness, name, installed: version, latest: version, behind: false, offer: null }));
   answers.agent_setup_running = null;
   answers.agent_login_status = ({ harness }) => ({ harness, variable: harness === "claude" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY", mode: "api_key",
     saved: { masked: "sk-ant-api03-" + "•".repeat(24) + "4f2a", savedAt: now(), ...(harness === "codex" ? { fromShell: { file: "~/.zshrc" } } : {}) },

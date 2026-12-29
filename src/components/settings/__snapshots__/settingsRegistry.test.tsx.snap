@@ -45,6 +45,8 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "agents.executable",
   "agents.settingsFile",
   "agents.opencodeProviders",
+  "agents.updates",
+  "agents.updateNotices",
   "agents.setup",
   "defaultModels.slots",
   "defaultModels.reviewModel",

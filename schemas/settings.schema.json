@@ -1295,6 +1295,10 @@
           ],
           "type": "string"
         },
+        "agentUpdateNotices": {
+          "description": "Checks a little after TerminalX starts and every few hours. Nothing installs until you choose Update.",
+          "type": "boolean"
+        },
         "aiEditor": {
           "description": "Checks, restyles or translates your draft only when you ask, then shows each change for you to accept or reject. Works in every local tab.",
           "type": "boolean"

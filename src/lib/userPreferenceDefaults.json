@@ -9,6 +9,7 @@
   "branchSessions": "sidebar",
   "updateChannel": "stable",
   "restartToUpdateWhenIdle": false,
+  "agentUpdateNotices": true,
   "sounds": true,
   "syncFilesInNewCloudWorkspaces": false,
   "completionSound": "two-tone",

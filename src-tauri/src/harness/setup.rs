@@ -49,6 +49,8 @@ pub mod exit {
 pub enum Step {
     Install,
     Login,
+    /// Updating a CLI whose package manager may ask something (`super::updates`).
+    Update,
 }
 
 impl Step {
@@ -56,6 +58,7 @@ impl Step {
         match step {
             "install" => Ok(Self::Install),
             "login" => Ok(Self::Login),
+            "update" => Ok(Self::Update),
             _ => bail!("unknown setup step"),
         }
     }
@@ -64,6 +67,7 @@ impl Step {
         match self {
             Self::Install => "install",
             Self::Login => "login",
+            Self::Update => "update",
         }
     }
 }
@@ -262,6 +266,11 @@ pub fn login_line_with_browser_capture(name: &str, probe: &str, protocols: &str,
 }
 
 fn command_for(harness: &str, step: Step, elsewhere: bool) -> Result<String> {
+    if step == Step::Update {
+        if elsewhere || cfg!(windows) { bail!("This agent is updated on its own computer.") }
+        let words = super::updates::terminal_command(harness)?;
+        return Ok(wrapped(UPDATE, &std::iter::once(super::display_name(harness).to_string()).chain(words).collect::<Vec<_>>()));
+    }
     if step == Step::Login {
         if let Some(cli_spec) = cli_login_spec(harness) {
             crate::binpath::invalidate();
@@ -283,6 +292,7 @@ fn command_for(harness: &str, step: Step, elsewhere: bool) -> Result<String> {
         let Some(windows) = setup.windows.as_ref() else { bail!("{} has no Windows installer TerminalX can run. Follow its setup guide.", spec.name) };
         return Ok(match step {
             Step::Install => windows::install_line(spec.name, windows.installer, windows.env, &windows.writes.iter().map(|dir| home.join(dir)).collect::<Vec<_>>()),
+            Step::Update => unreachable!("answered above"),
             Step::Login => {
                 crate::binpath::invalidate();
                 let Some(binary) = crate::binpath::resolve(spec.binary) else { bail!("{} is not installed.", spec.name) };
@@ -296,6 +306,7 @@ fn command_for(harness: &str, step: Step, elsewhere: bool) -> Result<String> {
     }
     Ok(match step {
         Step::Install => install_line(spec.name, setup.installer, PROTOCOLS, setup.runner, &setup.writes.iter().map(|dir| home.join(dir)).collect::<Vec<_>>()),
+        Step::Update => unreachable!("answered above"),
         Step::Login => {
             // Just installed: the miss from before must not be believed.
             crate::binpath::invalidate();
@@ -385,6 +396,19 @@ if [ "$status" -eq 0 ]; then exit 0; fi
 if [ "$status" -ge 128 ]; then exit "$status"; fi
 if ! curl --proto "$protocols" --proto-redir "$protocols" -fsSL --connect-timeout 10 -o /dev/null "$probe"; then exit @OFFLINE@; fi
 exit @LOGIN@
+"#;
+
+/// Arguments: the agent's name, then the command that updates it.
+const UPDATE: &str = r#"name=$1
+shift
+echo "==> Updating $name"
+echo "    $*"
+echo
+"$@"
+status=$?
+if [ "$status" -eq 0 ]; then exit 0; fi
+if [ "$status" -ge 128 ]; then exit "$status"; fi
+exit @INSTALL@
 "#;
 
 fn install_line(name: &str, installer: &str, protocols: &str, runner: &[&str], writes: &[PathBuf]) -> String {
@@ -612,6 +636,7 @@ mod tests {
     fn steps_parse_only_by_name() {
         assert_eq!(Step::parse("install").unwrap(), Step::Install);
         assert_eq!(Step::parse("login").unwrap(), Step::Login);
+        assert_eq!(Step::parse("update").unwrap(), Step::Update);
         assert!(Step::parse("rm -rf").is_err());
     }
 
@@ -627,6 +652,19 @@ mod tests {
             let line = command("codex", Step::Install).unwrap();
             assert!(line.contains("'https://chatgpt.com/codex/install.sh'") && line.contains("'CODEX_NON_INTERACTIVE=1'"), "{line}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_says_what_it_runs_and_how_it_ended() {
+        let run = |words: &[&str]| {
+            let args: Vec<String> = std::iter::once("Codex").chain(words.iter().copied()).map(Into::into).collect();
+            let out = std::process::Command::new("/bin/sh").arg("-c").arg(wrapped(UPDATE, &args)).output().unwrap();
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        assert_eq!(run(&["echo", "it's done"]), (Some(0), "==> Updating Codex\n    echo it's done\n\nit's done\n".into()));
+        assert_eq!(run(&["false"]).0, Some(exit::INSTALL));
+        assert!(command_elsewhere("codex", Step::Update).is_err(), "another computer does not start one here");
     }
 
     #[cfg(unix)]
@@ -774,6 +812,8 @@ esac
 
         #[test]
         fn install_then_sign_in_then_ready_in_one_terminal() {
+            // A key another test saves for Claude would make it ready before anyone signs in.
+            let _home = crate::store::temp_home();
             let world = World::new();
             let claude = world.home().join(".local/bin/claude");
             assert_eq!(readiness::check_binary("claude", None).state, State::Missing);

@@ -117,7 +117,7 @@ try {
     await page.waitForFunction(() => window.__ASKED__.inspected.length > 0);
     const inspected = await page.evaluate(() => window.__ASKED__.inspected);
     const keptAfterOpen = (await opening.count()) === 1;
-    // The file opens in the side panel, and the toasts move with the composer: one pressed while they do gets no click.
+    // The file opens in the side panel, whose width changes as it does.
     await page.locator('[data-right-panel] [data-testid^="panel-file-view-"]').first().waitFor();
     await heldStill(page.locator("[data-right-panel]"));
     await noticeStack.hover();
