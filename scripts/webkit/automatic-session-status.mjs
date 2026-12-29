@@ -119,6 +119,8 @@ try {
       const tr = table.getByRole("row", { name: new RegExp(row.title) });
       const badge = tr.locator("[data-session-status]");
       await badge.scrollIntoViewIfNeeded();
+      // A row that was out of view is drawn a moment after it comes into it, and has no text to read before.
+      for (const until = Date.now() + 5_000; !(await badge.innerText()).trim() && Date.now() < until;) await page.waitForTimeout(50);
       assert.equal((await badge.innerText()).trim(), row.label, `table: ${row.title}`);
       // PRO-385: the one status the row shows is in the Status column; the board's bucket ("Done") is not.
       const cells = await tr.locator("td").allInnerTexts();
