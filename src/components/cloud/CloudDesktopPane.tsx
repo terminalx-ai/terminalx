@@ -791,7 +791,6 @@ export function CloudDesktopPane({
       {statsOpen && showBar && (
         <div
           data-testid="cloud-desktop-stats-popover"
-          data-toast-avoid=""
           className="absolute bottom-2 right-2 z-20 w-60 rounded-lg border border-hairline bg-popover/95 p-3 text-xs text-popover-foreground shadow-elevated backdrop-blur-xs"
         >
           <div className="mb-2 flex items-center justify-between border-b border-hairline pb-1.5">
@@ -857,7 +856,6 @@ export function CloudDesktopPane({
     {showBar && (
       <div
         data-testid="cloud-desktop-control-bar"
-        data-toast-avoid=""
         className={cn(
           "relative flex shrink-0 items-center gap-x-2 gap-y-1 border-t border-hairline bg-card/80 text-xs",
           compact ? "flex-nowrap px-2.5 py-1.5" : "flex-wrap px-3 py-1.5",
@@ -1069,7 +1067,6 @@ export function CloudDesktopPane({
           <div
             ref={displayMenuRef}
             data-testid="cloud-desktop-display-popover"
-            data-toast-avoid=""
             className="absolute bottom-full right-2 z-20 mb-1.5 w-60 rounded-xl border border-hairline-strong bg-popover/95 p-2.5 text-xs shadow-elevated backdrop-blur-sm"
           >
             <div className="flex flex-col gap-2">

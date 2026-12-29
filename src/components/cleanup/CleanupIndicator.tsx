@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { AlertCircle, CheckCircle2, X } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
@@ -12,99 +12,6 @@ import { dismissWorkspaceRemoval, useWorkspaceRemovalJobs, workspaceRemoveKey, t
 
 /** How long a result with nothing to look at stays before it goes by itself. */
 export const CLEAN_RESULT_MS = 8_000;
-
-/** Kept between the indicator and what it must not sit on. */
-const CLEARANCE = 8;
-
-type Box = Pick<DOMRect, "left" | "right" | "top" | "bottom">;
-
-/**
- * How far up `own` has to move so that it does not sit on any of `controls`.
- * `own` is where it rests with no lift at all.
- */
-export function liftClearOf(own: Box, controls: Box[]): number {
-  let lift = 0;
-  // Moving up off one control can land on another, so this settles first. Each pass clears one for good.
-  for (let pass = 0; pass <= controls.length; pass++) {
-    const under = controls.find((control) => control.right > own.left && control.left < own.right && control.bottom > own.top - lift && control.top < own.bottom - lift);
-    if (!under) break;
-    lift = own.bottom - under.top + CLEARANCE;
-  }
-  return lift;
-}
-
-const COMPOSER_SELECTOR = "[data-composer-box]";
-function nodeAffectsComposer(node: Node): boolean {
-  if (!(node instanceof Element)) return false;
-  return node.matches(COMPOSER_SELECTOR) || node.querySelector(COMPOSER_SELECTOR) !== null;
-}
-
-/**
- * The lift that keeps `element` off a composer (`data-composer-box`): its
- * send controls, and the text being typed. Driven by ResizeObserver and
- * MutationObserver only while an indicator is mounted, with zero polling.
- */
-function useLiftOffComposer(element: React.RefObject<HTMLElement | null>, active: boolean): number {
-  const [lift, setLift] = useState(0);
-  const applied = useRef(0);
-  applied.current = lift;
-  useLayoutEffect(() => {
-    if (!active) {
-      setLift(0);
-      return;
-    }
-    const measure = () => {
-      const node = element.current;
-      if (!node) return;
-      const now = node.getBoundingClientRect();
-      // Where it rests: what is measured already includes the lift in force.
-      const rest = { left: now.left, right: now.right, top: now.top + applied.current, bottom: now.bottom + applied.current };
-      const composers = [...document.querySelectorAll<HTMLElement>(COMPOSER_SELECTOR)].map((composer) => composer.getBoundingClientRect()).filter((rect) => rect.width > 0 && rect.height > 0);
-      const next = Math.round(liftClearOf(rest, composers));
-      setLift((prev) => (prev === next ? prev : next));
-    };
-    measure();
-    let frame = 0;
-    const schedule = () => {
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        measure();
-      });
-    };
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
-    const syncObservers = () => {
-      if (!ro) return;
-      ro.disconnect();
-      if (element.current) ro.observe(element.current);
-      for (const box of document.querySelectorAll<HTMLElement>(COMPOSER_SELECTOR)) ro.observe(box);
-    };
-    syncObservers();
-    const mo = typeof MutationObserver !== "undefined"
-      ? new MutationObserver((records) => {
-          let relevant = false;
-          for (const record of records) {
-            for (const node of record.addedNodes) if (nodeAffectsComposer(node)) { relevant = true; break; }
-            if (relevant) break;
-            for (const node of record.removedNodes) if (nodeAffectsComposer(node)) { relevant = true; break; }
-            if (relevant) break;
-          }
-          if (!relevant) return;
-          syncObservers();
-          schedule();
-        })
-      : null;
-    if (document.body) mo?.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener("resize", schedule);
-    return () => {
-      if (frame) cancelAnimationFrame(frame);
-      ro?.disconnect();
-      mo?.disconnect();
-      window.removeEventListener("resize", schedule);
-    };
-  }, [element, active]);
-  return lift;
-}
 
 function Ring({ done, total, text }: { done: number; total: number; text: string }) {
   const length = 2 * Math.PI * 8;
@@ -281,8 +188,7 @@ function WorkspaceRemovalCard({ job }: { job: WorkspaceRemovalJob }) {
  * is dismissed; one where everything went goes by itself.
  *
  * It belongs in the stack the toasts are in, below them, so the two never
- * overlap. It is only as wide as what it says, and lifts that stack off a
- * composer, so a message can be written and sent while it is there.
+ * overlap. It is only as wide as what it says.
  */
 export function CleanupIndicator({ onOpenStorage }: { onOpenStorage: () => void }) {
   const run = useCleanupRun();
@@ -290,17 +196,15 @@ export function CleanupIndicator({ onOpenStorage }: { onOpenStorage: () => void 
   const leftovers = useLeftoverRun();
   const watched = useLeftoverRunWatched();
   const removalJobs = useWorkspaceRemovalJobs();
-  const stack = useRef<HTMLDivElement>(null);
 
   // The dialog is the other view of the same run; the Storage tab of the same leftovers.
   const worktrees = run && !dialogOpen ? run : null;
   const storage = leftovers && !watched && !(leftovers.status === "done" && leftovers.seen) ? leftovers : null;
   const openRemoveKey = workspaceRemove ? workspaceRemoveKey(workspaceRemove) : null;
   const visibleRemovals = removalJobs.filter((job) => job.key !== openRemoveKey);
-  const lift = useLiftOffComposer(stack, !!worktrees || !!storage || visibleRemovals.length > 0);
   if (!worktrees && !storage && visibleRemovals.length === 0) return null;
   return (
-    <div ref={stack} className="flex shrink-0 flex-col items-end gap-2" style={lift ? { marginBottom: lift } : undefined}>
+    <div className="flex shrink-0 flex-col items-end gap-2">
       {storage && <Card {...leftoverCard(storage)} onOpen={onOpenStorage} onDismiss={clearLeftoverRun} />}
       {worktrees && <Card {...worktreeCard(worktrees)} onOpen={openWorktreeCleanup} onDismiss={clearCleanupRun} />}
       {visibleRemovals.map((job) => (

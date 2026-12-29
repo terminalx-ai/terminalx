@@ -1114,7 +1114,7 @@ try {
     } finally { await busy.close(); }
   });
 
-  // 10 (G21): error toasts stay above the composer in a short window.
+  // 10 (G21): error toasts rest in the bottom-right corner in a short window, inside it, and never jump over the composer.
   await scene("10", "toasts-short-window", async (theme) => {
     for (const height of [480, 380]) {
       const page = await mountScene(browser, "toasts", theme, { viewport: { width: 1100, height }, stub: MODEL_STUB });
@@ -1126,13 +1126,12 @@ try {
         await page.waitForTimeout(500);
         await shot(page, "10", `toasts-short-window-${height}`, theme);
         const facts = await page.evaluate(() => {
-          const box = document.querySelector("[data-composer-box]").getBoundingClientRect();
           const toasts = [...document.querySelectorAll("[data-error-toast]")].map((t) => t.getBoundingClientRect()).filter((r) => r.width > 0);
-          return { composerTop: box.top, composerLeft: box.left, composerRight: box.right, toasts: toasts.map((r) => ({ top: r.top, bottom: r.bottom, left: r.left, right: r.right })) };
+          return { toasts: toasts.map((r) => ({ top: r.top, fromBottom: innerHeight - r.bottom, fromRight: innerWidth - r.right })) };
         });
-        const clear = (t) => t.bottom <= facts.composerTop + 0.5 || t.right <= facts.composerLeft + 0.5 || t.left >= facts.composerRight - 0.5;
+        const cornered = (t) => t.fromBottom >= 0 && t.fromBottom <= 40 && t.fromRight >= 0 && t.fromRight <= 24;
         check(facts.toasts.length >= 1, "a toast is drawn");
-        check(facts.toasts.every(clear), `toasts clear of the composer at ${height}px: ${JSON.stringify(facts)}`);
+        check(facts.toasts.every(cornered), `toasts in the bottom-right corner at ${height}px: ${JSON.stringify(facts)}`);
         check(facts.toasts.every((t) => t.top >= -0.5), `toasts inside the window at ${height}px: ${JSON.stringify(facts.toasts)}`);
         noErrors(page);
       } finally { await page.close(); }

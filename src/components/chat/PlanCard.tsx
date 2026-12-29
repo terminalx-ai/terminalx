@@ -203,7 +203,6 @@ export function PlanCard({
         tabIndex={-1}
         data-ask-card
         data-plan-card
-        data-toast-avoid=""
         data-testid="plan-card-empty"
         className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
@@ -241,7 +240,6 @@ export function PlanCard({
       tabIndex={-1}
       data-ask-card
       data-plan-card
-      data-toast-avoid=""
       data-testid="plan-card"
       onKeyDown={(event) => {
         if (disabled || !allowOnce || !takesKeys) return;

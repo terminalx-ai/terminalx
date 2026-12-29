@@ -25,7 +25,7 @@ import { closeWorkspaceRemove, closeWorktreeCleanup, openWorktreeCleanup, useDia
 import { resetLeftoverRun, startLeftoverRun, useLeftoverRun, watchLeftoverRun } from "@/lib/leftoverRun";
 import { resetWorkspaceRemovals, startWorkspaceRemoval } from "@/lib/workspaceRemoveRun";
 import { LOCAL_HOST, type CleanupHost, type RemoveOptions } from "@/lib/worktreeCleanup";
-import { CLEAN_RESULT_MS, CleanupIndicator, liftClearOf } from "./CleanupIndicator";
+import { CLEAN_RESULT_MS, CleanupIndicator } from "./CleanupIndicator";
 
 function candidate(name: string): CleanupCandidate {
   return { projectPath: "/p", path: `/p/.raccoon/worktrees/${name}`, name, branch: `raccoon/${name}`, head: "abc", managed: true, verdict: "eligible", reason: null, lastActivity: null, sessions: [], disposable: [], ignoredData: [], token: `token-${name}` };
@@ -220,23 +220,6 @@ describe("CleanupIndicator", () => {
     act(() => void watchLeftoverRun());
     expect(screen.queryByRole("region")).toBeNull();
     expect(screen.getByTestId("leftovers").textContent).toBe("done");
-  });
-
-  it("lifts clear of a composer and of nothing else", () => {
-    const own = { left: 600, right: 960, top: 620, bottom: 668 };
-    // Nothing there, or controls beside, above or below it: it rests in the corner.
-    expect(liftClearOf(own, [])).toBe(0);
-    expect(liftClearOf(own, [{ left: 500, right: 590, top: 630, bottom: 658 }])).toBe(0);
-    expect(liftClearOf(own, [{ left: 900, right: 940, top: 560, bottom: 600 }])).toBe(0);
-    expect(liftClearOf(own, [{ left: 900, right: 940, top: 670, bottom: 690 }])).toBe(0);
-    // A composer under it: it moves up until its bottom edge clears the composer's top, with a gap.
-    expect(liftClearOf(own, [{ left: 900, right: 940, top: 630, bottom: 658 }])).toBe(668 - 630 + 8);
-    // Clearing one must not land it on another.
-    const lifted = liftClearOf(own, [
-      { left: 900, right: 940, top: 630, bottom: 658 },
-      { left: 700, right: 740, top: 590, bottom: 618 },
-    ]);
-    expect(lifted).toBe(668 - 590 + 8);
   });
 
   it("tracks a background single-workspace removal and auto-dismisses when done", async () => {

@@ -152,24 +152,21 @@ try {
     await page.waitForTimeout(400);
     const clear = await page.evaluate(() => {
       const cards = [...document.querySelectorAll('[data-notice-column="bottom"] [data-error-toast], [data-notice-column="bottom"] [data-testid=archive-notice]')].map((node) => node.getBoundingClientRect());
-      const composer = document.querySelector("[data-composer-box]")?.getBoundingClientRect();
-      const send = document.querySelector('[data-composer-box] button[type="submit"], [data-composer-box] button[aria-label*="Send" i]')?.getBoundingClientRect();
-      const overlaps = (a, b) => !!b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
       return {
         count: cards.length,
         inWindow: cards.length > 0 && cards.every((box) => box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight),
         rightEdge: cards.length > 0 && cards.every((box) => innerWidth - box.right <= 24),
-        clearsComposer: cards.length > 0 && cards.every((box) => !overlaps(box, composer) && !overlaps(box, send)),
+        bottomEdge: cards.length > 0 && innerHeight - Math.max(...cards.map((box) => box.bottom)) <= 40,
       };
     });
-    checks["no toast covers the composer or Send at 1440×900 with the panel closed"] = clear.inWindow && clear.rightEdge && clear.clearsComposer;
+    checks["the error toast rests in the bottom-right corner at 1440×900 with the panel closed"] = clear.inWindow && clear.rightEdge && clear.bottomEdge;
     // Nor the permission card above the composer: its Allow stays clickable.
     const allow = await page.getByRole("button", { name: /^Allow/ }).first().evaluate((node) => {
       const box = node.getBoundingClientRect();
       return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === node || node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
     });
-    checks["the lifted toast leaves the permission card's Allow reachable"] = allow;
-    if (!checks["no toast covers the composer or Send at 1440×900 with the panel closed"]) console.log(JSON.stringify(clear));
+    checks["the toast leaves the permission card's Allow reachable"] = allow;
+    if (!checks["the error toast rests in the bottom-right corner at 1440×900 with the panel closed"]) console.log(JSON.stringify(clear));
     await shot("error-toast");
     await toast.getByRole("button", { name: "Close" }).click();
 
