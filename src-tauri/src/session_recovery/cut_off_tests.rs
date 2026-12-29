@@ -1,0 +1,191 @@
+use std::sync::Arc;
+
+use serde_json::json;
+
+use super::cut_off::*;
+use super::tests::{temp_store_path, MockDispatcher, RecordingSink};
+use super::*;
+use crate::events::AgentEvent;
+
+const NOW: i64 = 1_800_000_000_000;
+
+fn event(seq: u64, payload: serde_json::Value) -> AgentEvent {
+    let ts = chrono::DateTime::from_timestamp_millis(NOW - 60_000 + seq as i64).unwrap().to_rfc3339();
+    serde_json::from_value(json!({ "id": format!("e{seq}"), "sessionId": "s", "tabId": "t", "harness": "claude", "seq": seq, "ts": ts, "payload": payload })).unwrap()
+}
+
+fn started(seq: u64, call: &str, title: &str) -> AgentEvent {
+    event(seq, json!({ "type": "tool_call_started", "callId": call, "name": "Bash", "toolType": "shell", "input": {}, "title": title }))
+}
+
+fn asked() -> Vec<AgentEvent> {
+    vec![event(5, json!({ "type": "user_message", "text": "Release it" })), event(6, json!({ "type": "turn_started" }))]
+}
+
+fn request() -> ArmAutoResumeRequest {
+    ArmAutoResumeRequest { session_id: "s".into(), tab_id: "t".into(), resets_at_ms: 0, window: None, is_swarm_worker: false, swarm_id: None, worker_name: None }
+}
+
+fn worker(path: Option<std::path::PathBuf>) -> (Arc<AutoResumeWorker>, Arc<MockDispatcher>) {
+    let worker = AutoResumeWorker::new(path);
+    let dispatcher = Arc::new(MockDispatcher::default());
+    worker.attach_runtime(Arc::new(RecordingSink::default()), dispatcher.clone());
+    (worker, dispatcher)
+}
+
+fn cut_off(cause: Cause) -> CutOff { CutOff { cause, unfinished: Vec::new() } }
+
+#[test]
+fn only_an_agent_that_lost_its_provider_was_cut_off() {
+    let ended = |status: &str, detail: Option<&str>, text: Option<&str>, refused: bool| {
+        serde_json::from_value::<Payload>(json!({ "type": "turn_completed", "status": status, "detail": detail, "finalText": text, "authFailed": refused })).unwrap()
+    };
+    for words in ["API Error: Connection error.", "stream disconnected before completion: error sending request for url", "request to https://example.com failed, reason: getaddrinfo ENOTFOUND", "The connection was lost. The process outcome is unknown."] {
+        assert!(connection_lost(&ended("error", Some(words), None, false)), "{words}");
+        assert!(connection_lost(&ended("error", None, Some(words), false)), "{words}");
+        // Stopped by a person, ended well, or refused its sign-in.
+        assert!(!connection_lost(&ended("aborted", Some(words), None, false)), "{words}");
+        assert!(!connection_lost(&ended("ok", Some(words), None, false)), "{words}");
+        assert!(!connection_lost(&ended("error", Some(words), None, true)), "{words}");
+    }
+    for words in ["You've hit your usage limit. Connection closed.", "OAuth token has expired: connection refused", "prompt is too long", "429 too many requests", "The agent exited unexpectedly (code 1).", "I cannot help with that.", ""] {
+        assert!(!connection_lost(&ended("error", Some(words), None, false)), "{words}");
+    }
+    let reply = format!("{} The server said: connection reset.", "I looked at the logs. ".repeat(40));
+    assert!(!connection_lost(&ended("error", None, Some(&reply), false)), "a reply about a connection");
+}
+
+#[test]
+fn a_turn_is_open_only_while_its_transcript_shows_no_end() {
+    let with = |more: Vec<AgentEvent>| [asked(), more].concat();
+    assert_eq!(left_open(&with(vec![]), 5, NOW), Some(vec![]));
+    // The runtime ends its agents on the way out, which is no end of the work.
+    assert_eq!(left_open(&with(vec![event(7, json!({ "type": "turn_completed", "status": "aborted" }))]), 5, NOW), Some(vec![]));
+    for status in ["ok", "error"] {
+        assert_eq!(left_open(&with(vec![event(7, json!({ "type": "turn_completed", "status": status }))]), 5, NOW), None, "{status}");
+    }
+    let running = with(vec![
+        started(7, "a", "cargo test"),
+        event(8, json!({ "type": "tool_call_completed", "callId": "a", "result": { "text": "ok" } })),
+        started(9, "b", "git push origin main\nsecond line"),
+    ]);
+    assert_eq!(left_open(&running, 5, NOW), Some(vec!["git push origin main".to_string()]));
+    // Too long ago, and a mark whose message is not there.
+    assert_eq!(left_open(&running, 5, NOW + TAKEN_UP_WITHIN_MS), None);
+    assert_eq!(left_open(&running, 50, NOW), None);
+    // It waits for the person: their answer goes on with it, not a word from here.
+    let question = json!({ "type": "questions_asked", "requestId": "q", "toolUseId": "", "questions": [{ "question": "Ship it?", "multiSelect": false, "options": [], "freeText": true }] });
+    let lapsed = json!({ "type": "permission_decided", "requestId": "q", "allowed": false, "label": "Lapsed", "automatic": true });
+    let answered = json!({ "type": "permission_decided", "requestId": "q", "allowed": true, "label": "Answered", "automatic": false });
+    assert_eq!(left_open(&with(vec![event(7, question.clone())]), 5, NOW), None);
+    assert_eq!(left_open(&with(vec![event(7, question.clone()), event(8, lapsed)]), 5, NOW), None);
+    assert_eq!(left_open(&with(vec![event(7, question), event(8, answered)]), 5, NOW), Some(vec![]));
+}
+
+#[test]
+fn the_agent_is_told_what_happened_and_what_may_have_run() {
+    let (worker, sent) = worker(None);
+    let unfinished = vec!["git push origin main".to_string()];
+    worker.continue_cut_off(request(), CutOff { cause: Cause::Restarted, unfinished }, 0, worker.tab_revision("s", "t"), NOW).unwrap().unwrap();
+    assert_eq!(worker.process_due(NOW + 9_000), 0, "not at once");
+    assert_eq!(worker.process_due(NOW + 10_000), 1);
+    assert_eq!(worker.process_due(NOW + 3_600_000), 0, "and never twice");
+    let said = sent.sent.lock().unwrap()[0].2.clone();
+    assert!(said.contains("restarted") && said.contains(AUTO_RESUME_PROMPT) && said.contains("- git push origin main") && said.contains("before you run it again"), "{said}");
+
+    let entry = |cause, unfinished| { let mut entry = worker.get("s", "t").unwrap(); entry.cut_off = Some(CutOff { cause, unfinished }); entry };
+    let lost = prompt(&entry(Cause::Disconnected, Vec::new()));
+    assert!(lost.contains("connection was lost") && lost.contains("before you do it again"), "{lost}");
+    let many = prompt(&entry(Cause::Restarted, (0..20).map(|n| format!("call {n}")).collect()));
+    assert!(many.contains("- call 7\n- and 12 more") && !many.contains("call 8"), "{many}");
+    // A limit's own timer says what it always said.
+    let mut limit = worker.get("s", "t").unwrap();
+    limit.cut_off = None;
+    assert_eq!(prompt(&limit), AUTO_RESUME_PROMPT);
+}
+
+#[test]
+fn it_tries_three_times_with_growing_pauses_and_then_leaves_it_to_a_person() {
+    let (worker, sent) = worker(None);
+    let mut now = NOW;
+    let mut waits = Vec::new();
+    for _ in 0..3 {
+        let entry = worker.continue_cut_off(request(), cut_off(Cause::Disconnected), 0, worker.tab_revision("s", "t"), now).unwrap().unwrap();
+        waits.push(entry.resume_at_ms - now);
+        now = entry.resume_at_ms;
+        assert_eq!(worker.process_due(now), 1);
+    }
+    assert_eq!(waits, [10_000, 60_000, 300_000]);
+    let last = worker.continue_cut_off(request(), cut_off(Cause::Disconnected), 0, worker.tab_revision("s", "t"), now).unwrap().unwrap();
+    assert_eq!(last.status, AutoResumeStatus::Exhausted);
+    assert_eq!(worker.process_due(now + MAX_WAIT_MS), 0);
+    assert_eq!(sent.sent.lock().unwrap().len(), 3);
+    // A turn that ends well starts the count anew.
+    worker.on_turn_succeeded_at("s", "t", now);
+    assert_eq!(worker.continue_cut_off(request(), cut_off(Cause::Disconnected), 0, worker.tab_revision("s", "t"), now).unwrap().unwrap().status, AutoResumeStatus::Armed);
+}
+
+#[test]
+fn a_stop_a_message_and_a_turn_of_its_own_go_before_it() {
+    let (worker, _) = worker(None);
+    let arm = || {
+        let entry = worker.continue_cut_off(request(), cut_off(Cause::Disconnected), 0, worker.tab_revision("s", "t"), NOW).unwrap().unwrap();
+        assert!(entry.status.is_pending());
+    };
+    for (what, act) in [
+        ("a stop", (|worker: &AutoResumeWorker| worker.on_session_stopped("s", "t")) as fn(&AutoResumeWorker)),
+        ("a message", |worker| worker.on_manual_resume("s", "t")),
+        ("a turn the agent began itself", |worker| worker.on_turn_started("s", "t")),
+    ] {
+        // Before the timer is there, and after.
+        let seen = worker.tab_revision("s", "t");
+        if what != "a turn the agent began itself" {
+            act(&worker);
+            assert_eq!(worker.continue_cut_off(request(), cut_off(Cause::Disconnected), 0, seen, NOW).unwrap(), None, "{what}");
+        }
+        arm();
+        act(&worker);
+        assert_eq!(worker.process_due(NOW + MAX_WAIT_MS), 0, "{what}");
+    }
+}
+
+#[test]
+fn the_mark_of_a_running_turn_outlives_the_runtime_and_nothing_else() {
+    let path = temp_store_path("own-turns");
+    let reopened = || AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, _| false);
+    let running = || {
+        let (worker, _) = worker(Some(path.clone()));
+        worker.note_own_turn("s", "t", 5);
+        worker.save_marks();
+        worker
+    };
+    // The runtime was killed, or ended its agents on the way out: taken up once.
+    drop(running());
+    assert_eq!(reopened(), [("s".to_string(), "t".to_string(), 5)]);
+    assert_eq!(reopened(), [], "once: a turn that ends the app each time is not tried for ever");
+    let ending = running();
+    ending.runtime_ends();
+    ending.on_turn_over("s", "t");
+    ending.on_session_stopped("s", "t");
+    assert_eq!(reopened().len(), 1);
+
+    // Ended, stopped, or no longer only the owner's.
+    for (what, end) in [
+        ("ended on an error or stopped", (|worker: &AutoResumeWorker| worker.on_turn_over("s", "t")) as fn(&AutoResumeWorker)),
+        ("stopped", |worker| worker.on_session_stopped("s", "t")),
+        ("another account", |worker| worker.on_account_switched("s", "t")),
+        ("somebody else's input", |worker| drop(worker.cancel("s", "t", "superseded"))),
+        ("ended well", |worker| { worker.on_turn_succeeded("s", "t"); worker.save_marks(); }),
+    ] {
+        end(&running());
+        assert_eq!(reopened(), [], "{what}");
+    }
+    // The owner's next message into the turn changes nothing about whose it is.
+    running().on_manual_resume("s", "t");
+    assert_eq!(reopened().len(), 1);
+    // One the runtime handed over goes on by itself, and keeps its mark.
+    drop(running());
+    assert_eq!(AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, tab| tab == "t"), []);
+    assert_eq!(reopened().len(), 1);
+    let _ = std::fs::remove_file(&path);
+}

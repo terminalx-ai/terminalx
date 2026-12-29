@@ -4107,7 +4107,7 @@ fn mobile_mid_turn_send_steers_running_pty_cli_and_respects_pending_asks() {
             "Should wait behind approval".into(),
             "Should wait behind approval".into(),
             Vec::new(),
-            permit,
+            permit.clone(),
             None,
         )
         .expect_err("mobile send must return Busy while a permission ask is pending");
@@ -4115,6 +4115,21 @@ fn mobile_mid_turn_send_steers_running_pty_cli_and_respects_pending_asks() {
         blocked.is::<crate::local_runtime::mobile::Busy>(),
         "expected mobile::Busy, got: {blocked:#}"
     );
+
+    // 4. Queued behind that ask, the message is not tried over and over by the
+    //    owner's loop: it waits, and goes once nothing holds it.
+    let tries = || crate::local_runtime::mobile::TRIES.with(std::cell::Cell::get);
+    let before = tries();
+    assert!(rig.manager.mobile.send_text(&rig.manager, (SESSION, TAB), "Sent while it asked", permit).unwrap(), "it is queued");
+    assert_eq!(tries() - before, 1);
+    for _ in 0..20 {
+        rig.manager.mobile.drain(&rig.manager);
+    }
+    assert_eq!(tries() - before, 1, "a message that has to wait is not sent again and again");
+    assert!(rig.manager.mobile.has_pending());
+    rig.rt.lock().unwrap().pending.clear();
+    rig.manager.mobile.drain(&rig.manager);
+    assert_eq!((tries() - before, rig.manager.mobile.has_pending()), (2, false), "it goes as soon as it may");
 
     rig.manager.terminals.kill_all();
     lifetime.command("runtime.detach", lease).unwrap();

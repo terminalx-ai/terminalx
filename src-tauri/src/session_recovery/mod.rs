@@ -10,6 +10,9 @@
 //!   on disk before dispatch so restarts never double-fire.
 //! - Dispatches `"Continue where you left off."` once the reset window passes
 //!   unless cancelled, snoozed, manually resumed, or account-switched.
+//!
+//! A turn that a lost connection or a restart cut off goes on by the same
+//! timer: see [`cut_off`].
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -28,7 +31,10 @@ use crate::sink::EventSink;
 
 #[cfg(feature = "desktop")]
 pub mod commands;
+pub mod cut_off;
 
+#[cfg(test)]
+mod cut_off_tests;
 #[cfg(test)]
 mod tests;
 
@@ -140,6 +146,9 @@ pub struct AutoResumeEntry {
     pub cancel_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Set for a turn that was cut off, and not for one that met a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_off: Option<cut_off::CutOff>,
 }
 
 /// Live change event published over `SESSION_AUTO_RESUME_EVENT`.
@@ -156,6 +165,9 @@ struct PersistedState {
     version: u32,
     entries: Vec<AutoResumeEntry>,
     dispatched_ids: Vec<String>,
+    /// The turns that run now and that the owner of this computer started, each with its message.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    own_turns: HashMap<String, u64>,
 }
 
 /// Runtime callback that actually sends the auto-resume prompt to a tab or Swarm worker.
@@ -358,6 +370,10 @@ struct WorkerState {
     /// manual send, and turn completion EVEN when no timer exists yet, fencing any
     /// racing asynchronous arming thread from installing a stale timer.
     tab_invalidation_rev: HashMap<String, u64>,
+    /// See [`AutoResumeWorker::note_own_turn`].
+    own_turns: HashMap<String, u64>,
+    /// `own_turns` changed since it was written.
+    marks_unsaved: bool,
 }
 
 impl WorkerState {
@@ -370,6 +386,8 @@ impl WorkerState {
             revision: 0,
             dirty_persist: false,
             tab_invalidation_rev: HashMap::new(),
+            own_turns: HashMap::new(),
+            marks_unsaved: false,
         }
     }
 
@@ -399,6 +417,7 @@ impl WorkerState {
                 version: 1,
                 entries,
                 dispatched_ids: self.dispatched_order.iter().cloned().collect(),
+                own_turns: self.own_turns.clone(),
             },
         )
     }
@@ -428,6 +447,8 @@ pub struct AutoResumeWorker {
     dispatcher: Mutex<Option<Arc<dyn AutoResumeDispatcher>>>,
     shutdown: AtomicBool,
     loop_started: AtomicBool,
+    /// The runtime ends: see [`Self::runtime_ends`].
+    ending: AtomicBool,
 }
 
 impl AutoResumeWorker {
@@ -459,6 +480,7 @@ impl AutoResumeWorker {
             dispatcher: Mutex::new(None),
             shutdown: AtomicBool::new(false),
             loop_started: AtomicBool::new(false),
+            ending: AtomicBool::new(false),
         })
     }
 
@@ -493,6 +515,7 @@ impl AutoResumeWorker {
                     if worker.shutdown.load(Ordering::SeqCst) {
                         break;
                     }
+                    worker.save_marks();
                     let now = now_epoch_ms();
                     let _ = worker.process_due(now);
                     let guard = worker.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -656,7 +679,7 @@ impl AutoResumeWorker {
         expected_rev: u64,
         now_ms: i64,
     ) -> Result<Option<AutoResumeEntry>, String> {
-        self.arm_at_inner(req, Some(expected_rev), now_ms)
+        self.arm_at_inner(req, Some(expected_rev), now_ms, None)
     }
 
     /// Deterministic clock variant of [`Self::arm`] used by unit tests and runtime callers.
@@ -665,7 +688,7 @@ impl AutoResumeWorker {
         req: ArmAutoResumeRequest,
         now_ms: i64,
     ) -> Result<AutoResumeEntry, String> {
-        self.arm_at_inner(req, None, now_ms)?
+        self.arm_at_inner(req, None, now_ms, None)?
             .ok_or_else(|| "auto-resume arming superseded".to_string())
     }
 
@@ -674,6 +697,7 @@ impl AutoResumeWorker {
         req: ArmAutoResumeRequest,
         expected_rev: Option<u64>,
         now_ms: i64,
+        cut_off: Option<cut_off::CutOff>,
     ) -> Result<Option<AutoResumeEntry>, String> {
         if req.session_id.trim().is_empty() || req.tab_id.trim().is_empty() {
             return Err("session_id and tab_id are required".to_string());
@@ -730,6 +754,7 @@ impl AutoResumeWorker {
                     last_error: Some(
                         "Automatic resume budget reached for this turn window.".to_string(),
                     ),
+                    cut_off,
                 };
                 state.entries.insert(key.clone(), exhausted.clone());
                 let (rev, snap) = state.next_snapshot_persisted();
@@ -754,6 +779,7 @@ impl AutoResumeWorker {
                     worker_name: req.worker_name,
                     cancel_reason: None,
                     last_error: None,
+                    cut_off,
                 };
                 state.entries.insert(key.clone(), armed.clone());
                 let (rev, snap) = state.next_snapshot_persisted();
@@ -876,6 +902,8 @@ impl AutoResumeWorker {
     ) -> Result<Option<AutoResumeEntry>, String> {
         let safe_reason = normalize_cancel_reason(reason);
         let key = entry_key(session_id, tab_id);
+        // The owner's next message is no word against the turn it may go into.
+        if safe_reason != "manual_resume" { self.forget_own_turn(session_id, tab_id, true); }
         let cancelled = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             // Always advance the tab invalidation revision EVEN when no timer exists yet,
@@ -956,6 +984,7 @@ impl AutoResumeWorker {
 
     pub fn on_turn_succeeded_at(&self, session_id: &str, tab_id: &str, now_ms: i64) {
         let key = entry_key(session_id, tab_id);
+        self.forget_own_turn(session_id, tab_id, false);
         let cleared = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.bump_tab_rev(&key);
@@ -1119,7 +1148,7 @@ impl AutoResumeWorker {
 
             self.emit("dispatching", &entry);
 
-            let result = dispatcher.dispatch_auto_resume(&entry, AUTO_RESUME_PROMPT);
+            let result = dispatcher.dispatch_auto_resume(&entry, &cut_off::prompt(&entry));
 
             let completion = {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1191,6 +1220,7 @@ fn load_persisted(path: &Path) -> Option<WorkerState> {
     let raw = std::fs::read_to_string(path).ok()?;
     let persisted: PersistedState = serde_json::from_str(&raw).ok()?;
     let mut state = WorkerState::empty();
+    state.own_turns = persisted.own_turns;
     for id in persisted.dispatched_ids {
         state.record_dispatched_id(&id);
     }
@@ -1200,6 +1230,8 @@ fn load_persisted(path: &Path) -> Option<WorkerState> {
         if entry.status == AutoResumeStatus::Dispatching
             || (entry.status.is_pending() && state.dispatched_set.contains(&entry.dispatch_id))
         {
+            // Caught in the middle, it was a try all the same: one that ends the app each time must not be tried for ever.
+            if entry.status == AutoResumeStatus::Dispatching { entry.attempts_used = entry.attempts_used.saturating_add(1); }
             entry.status = AutoResumeStatus::Dispatched;
         } else if entry.status.is_pending() {
             // Original sender permits/authority cannot be reconstructed safely across a
