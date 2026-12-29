@@ -141,6 +141,8 @@ import {
   buildCloudPaletteProjects,
   buildCloudPaletteSessions,
   buildCloudPaletteSessionTabs,
+  buildMachinePaletteSessions,
+  buildMachinePaletteSessionTabs,
   withCloudProjects,
   withCloudSessions,
   type MatchRange,
@@ -179,6 +181,9 @@ import {
 } from "@/lib/sessions";
 import { ORGANIZATION_SHORTCUTS, SHORTCUT_ACTIONS, actionAvailable, defaultBindings, isMac, joinKeycaps, keycaps, shortcutAction, useKeymap, type ShortcutAction } from "@/lib/shortcuts";
 import { isCloudDashboardSession, openCloudSession, openCloudWorkspaceChat, useCloudDashboard } from "@/lib/cloudDashboard";
+import { machineSessionStatus, useAllMachineSessions } from "@/lib/machineCatalog";
+import { openMachineSession, useMachineDashboard } from "@/lib/machineDashboard";
+import { selectSessionTab } from "@/lib/terminal";
 import { openNewCloudWorkspace } from "@/components/cloud/NewCloudWorkspaceDialog";
 import { useAccount } from "@/lib/account";
 import { defaultOrgId, lastActivity, liveCloudOrgIds } from "@/lib/cloudCatalog";
@@ -324,6 +329,8 @@ interface PaletteRow {
   sessionId?: string;
   /** Cloud session key when this row belongs to a cloud session. */
   cloudKey?: string;
+  /** Machine session key when this row belongs to a session on a paired machine. */
+  machineKey?: string;
   /** Indented child row nested under a parent session on the Sessions tab. */
   nested?: boolean;
   id: string;
@@ -1203,6 +1210,15 @@ export function CommandPalette({
 
   // Cloud sessions of every live organization sit among the sessions (PRO-23 CS-19).
   const cloudSessions = useCloudDashboard();
+  // And those on paired machines, from what the sidebar and its count read. One that is also here is listed once, as the
+  // local session, unless that one is archived.
+  const pairedSessions = useMachineDashboard();
+  const machineSessions = useMemo(() => {
+    if (!pairedSessions.length) return pairedSessions;
+    const here = new Set(store.sessions.filter((session) => !session.archived).map((session) => session.id));
+    return pairedSessions.filter((session) => !here.has(session.sessionId));
+  }, [pairedSessions, store.sessions]);
+  const machineRows = useAllMachineSessions();
   const { visibleIds, selectedOrganization } = useOrganizationVisibility();
   const { organizationDisplay } = usePrefs();
   const currentOrganization = (organizationDisplay === "one" ? selectedOrganization : null) ?? switchTargets[0]?.id;
@@ -1237,18 +1253,24 @@ export function CommandPalette({
     return withCloudProjects(
       withCloudSessions(
         basePaletteIndex,
-        buildCloudPaletteSessions(visibleCloud, store.harnesses),
-        buildCloudPaletteSessionTabs(visibleCloud, store.harnesses),
+        [...buildCloudPaletteSessions(visibleCloud, store.harnesses), ...buildMachinePaletteSessions(machineSessions, store.harnesses)],
+        [...buildCloudPaletteSessionTabs(visibleCloud, store.harnesses), ...buildMachinePaletteSessionTabs(machineSessions, store.harnesses)],
       ),
       buildCloudPaletteProjects(projects),
     );
-  }, [open, basePaletteIndex, cloudSessions, cloudProjects, store.harnesses, visibleIds, deferredQuery]);
+  }, [open, basePaletteIndex, cloudSessions, machineSessions, cloudProjects, store.harnesses, visibleIds, deferredQuery]);
 
   const localSessionById = useMemo(() => new Map(store.sessions.map((session) => [session.id, session])), [store.sessions]);
   const cloudSessionByKey = useMemo(() => new Map(cloudSessions.map((session) => [session.key, session])), [cloudSessions]);
+  const machineRowByKey = useMemo(() => new Map(machineRows.map((row) => [row.key as string, row])), [machineRows]);
   const projectByPath = useMemo(() => new Map(store.projects.map((project) => [project.path, project])), [store.projects]);
 
-  const statusForSession = useCallback((sessionId: string, cloudKey?: string): StatusDescription => {
+  const statusForSession = useCallback((sessionId: string, cloudKey?: string, machineKey?: string): StatusDescription => {
+    if (machineKey) {
+      // As the sidebar's row says it: a machine that is away keeps its saved branch and pull request.
+      const row = machineRowByKey.get(machineKey);
+      return sessionStatus(row?.rowStatus ?? { tabs: row ? [{ status: machineSessionStatus(row) }] : [] });
+    }
     if (cloudKey) {
       const cloudEntry = cloudSessionByKey.get(cloudKey);
       if (cloudEntry) {
@@ -1259,18 +1281,24 @@ export function CommandPalette({
     const localEntry = localSessionById.get(sessionId);
     if (!localEntry) return sessionStatus({ tabs: [] });
     return sessionStatus(localRowFacts[localEntry.id] ?? localEntry.rowStatus ?? localEntry);
-  }, [cloudSessionByKey, localRowFacts, localSessionById]);
+  }, [cloudSessionByKey, machineRowByKey, localRowFacts, localSessionById]);
 
-  const unreadForSession = useCallback((sessionId: string, cloudKey?: string): boolean => {
+  const unreadForSession = useCallback((sessionId: string, cloudKey?: string, machineKey?: string): boolean => {
+    if (machineKey) return machineRowByKey.get(machineKey)?.tabs.some((tab) => tab.unread) ?? false;
     if (cloudKey) {
       const cloudEntry = cloudSessionByKey.get(cloudKey);
       return cloudEntry ? isUnread(cloudEntry) : false;
     }
     const localEntry = localSessionById.get(sessionId);
     return localEntry ? isUnread(localEntry) : false;
-  }, [cloudSessionByKey, localSessionById]);
+  }, [cloudSessionByKey, machineRowByKey, localSessionById]);
 
-  const openSessionTab = useCallback((tab: Pick<PaletteSessionTabItem, "sessionId" | "tabId" | "cloudKey">) => {
+  const openSessionTab = useCallback((tab: Pick<PaletteSessionTabItem, "sessionId" | "tabId" | "cloudKey" | "machineKey">) => {
+    if (tab.machineKey) {
+      openMachineSession(tab.machineKey);
+      selectSessionTab(tab.machineKey, { kind: "agent", id: tab.tabId });
+      return;
+    }
     if (tab.cloudKey) {
       openCloudSession(tab.cloudKey, tab.tabId);
       return;
@@ -1280,18 +1308,19 @@ export function CommandPalette({
     void setActiveTab(tab.sessionId, tab.tabId);
   }, []);
 
-  // Overview's own rule, as the sidebar's line uses it. Sessions on paired machines are not in the palette.
+  // Overview's own rule, as the sidebar's line uses it.
   const needsYouIds = useMemo(() => new Set(open ? bucketSessions(withPipelines<DashboardSession>([
     ...store.sessions.map((session) => ({ ...session, rowStatus: localRowFacts[session.id] ?? session.rowStatus })),
     ...cloudSessions,
-  ], pipelines)).needs.map((session) => (isCloudDashboardSession(session) ? session.key : session.id)) : []), [open, store.sessions, localRowFacts, cloudSessions, pipelines]);
+    ...machineSessions,
+  ], pipelines)).needs.map((session) => (isCloudDashboardSession(session) ? session.key : session.id)) : []), [open, store.sessions, localRowFacts, cloudSessions, machineSessions, pipelines]);
 
   const needsYouCount = useMemo(() => {
     if (!open) return 0;
     let count = 0;
     for (const item of paletteIndex.sessions) {
       if (item.archived) continue;
-      if (needsYouIds.has(item.cloudKey ?? item.sessionId)) count++;
+      if (needsYouIds.has(item.cloudKey ?? item.machineKey ?? item.sessionId)) count++;
     }
     return count;
   }, [open, paletteIndex.sessions, needsYouIds]);
@@ -1584,24 +1613,26 @@ export function CommandPalette({
     }
 
     const makeSessionRow = (match: PaletteMatch<typeof paletteIndex.sessions[number]>): PaletteRow => {
-      const local = match.item.cloudKey ? undefined : localSessionById.get(match.item.sessionId);
-      const project = match.item.cloudKey ? undefined : projectByPath.get(match.item.projectPath);
-      const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey);
-      const unread = unreadForSession(match.item.sessionId, match.item.cloudKey);
+      const { cloudKey, machineKey } = match.item;
+      const local = cloudKey || machineKey ? undefined : localSessionById.get(match.item.sessionId);
+      const project = cloudKey || machineKey ? undefined : projectByPath.get(match.item.projectPath);
+      const rowStatus = statusForSession(match.item.sessionId, cloudKey, machineKey);
+      const unread = unreadForSession(match.item.sessionId, cloudKey, machineKey);
       return entityRow(
         { ...match, item: { ...match.item, secondary: `${match.item.secondary} · ${relativeTime(match.item.modified)}` } },
         "session",
         // A cloud session is selected, never woken (PRO-23 CS-19).
-        () => (match.item.cloudKey ? openCloudSession(match.item.cloudKey) : selectSession(match.item.sessionId)),
+        () => (cloudKey ? openCloudSession(cloudKey) : machineKey ? openMachineSession(machineKey) : selectSession(match.item.sessionId)),
         {
           agentId: match.item.agentIds[0],
           sessionId: match.item.sessionId,
-          cloudKey: match.item.cloudKey,
+          cloudKey,
+          machineKey,
           sessionStatus: rowStatus,
           unread,
           project,
           issueId: local?.issue?.identifier,
-          ...(match.item.cloudKey ? { icon: Cloud } : {}),
+          ...(cloudKey ? { icon: Cloud } : {}),
         },
       );
     };
@@ -1610,6 +1641,7 @@ export function CommandPalette({
       kind: "session-tab",
       sessionId: match.item.sessionId,
       cloudKey: match.item.cloudKey,
+      machineKey: match.item.machineKey,
       nested,
       primary: nested ? `${match.item.harnessName}${match.item.model ? ` · ${match.item.model}` : match.item.tabTitle !== match.item.harnessName ? ` · ${match.item.tabTitle}` : ""}` : match.item.primary,
       secondary: nested ? (match.item.tabTitle !== match.item.harnessName && match.item.model ? `${match.item.tabTitle} · ${tabStatusSummary(match.item)}` : tabStatusSummary(match.item)) : `${match.item.secondary} · ${tabStatusSummary(match.item)}`,
@@ -1675,7 +1707,7 @@ export function CommandPalette({
       const local = currentOrganization === ONLY_THIS_MAC;
       const scopedSessions = entityMatches.sessions.flatMap(({ item }, index) => {
         const workspace = item.cloudKey && parseCloudWorkspaceKey(item.cloudKey);
-        return (local ? !item.cloudKey : workspace && workspace.orgId === currentOrganization) ? [sessionRows[index]] : [];
+        return (local ? !item.cloudKey && !item.machineKey : workspace && workspace.orgId === currentOrganization) ? [sessionRows[index]] : [];
       });
       const currentOrg = switchTargets.find((target) => target.id === currentOrganization)?.org;
       const sessionLocation = currentOrg ? organizationName(currentOrg) : thisComputer;
@@ -1732,15 +1764,16 @@ export function CommandPalette({
       const combined = [...sessionPool, ...extraFromTabs];
       const byBucket = new Map<string, PaletteRow[]>();
       for (const match of combined) {
-        const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey);
-        const local = match.item.cloudKey ? undefined : localSessionById.get(match.item.sessionId);
-        const needsYou = needsYouIds.has(match.item.cloudKey ?? match.item.sessionId);
-        const isMine = !match.item.cloudKey ? !local?.bot && !local?.botStarted : true;
+        const elsewhere = match.item.cloudKey ?? match.item.machineKey;
+        const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey, match.item.machineKey);
+        const local = elsewhere ? undefined : localSessionById.get(match.item.sessionId);
+        const needsYou = needsYouIds.has(elsewhere ?? match.item.sessionId);
+        const isMine = !elsewhere ? !local?.bot && !local?.botStarted : true;
         const passes = sessionMatchesFilterChip(
           {
             projectPath: match.item.projectPath,
             archived: match.item.archived,
-            isLocal: !match.item.cloudKey,
+            isLocal: !elsewhere,
             isMine,
             status: rowStatus,
             needsYou,
@@ -1858,7 +1891,7 @@ export function CommandPalette({
 
   const subview = activeSubview?.kind ?? null;
   const activeRow = selectableRows[selected];
-  const actionableSessionId = activeRow && (activeRow.kind === "session" || activeRow.kind === "session-tab") && activeRow.sessionId && !activeRow.cloudKey
+  const actionableSessionId = activeRow && (activeRow.kind === "session" || activeRow.kind === "session-tab") && activeRow.sessionId && !activeRow.cloudKey && !activeRow.machineKey
     ? activeRow.sessionId
     : null;
 
