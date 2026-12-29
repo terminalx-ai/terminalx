@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from "react-native";
 import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
+import { useReduceMotion } from "./Spinner";
 import { LARGE_TITLE_MAX_SCALE } from "./text-size";
 import { useTheme } from "./theme";
 
@@ -25,7 +26,9 @@ export function GlassIconButton({ icon, label, onPress, disabled, prominent, siz
   testID?: string;
 }) {
   const { palette } = useTheme();
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !!disabled }} testID={testID} disabled={disabled} onPress={onPress} hitSlop={6} style={({ pressed }) => ({ opacity: disabled ? 0.4 : 1, transform: [{ scale: pressed ? 0.94 : 1 }] })}>
+  // Without movement a press still shows: the button dims instead of giving way.
+  const reduceMotion = useReduceMotion();
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: !!disabled }} testID={testID} disabled={disabled} onPress={onPress} hitSlop={6} style={({ pressed }) => ({ opacity: disabled ? 0.4 : pressed && reduceMotion ? 0.7 : 1, transform: [{ scale: pressed && !reduceMotion ? 0.94 : 1 }] })}>
     <Glass interactive tint={prominent ? palette.accent : undefined} style={[styles.round, { width: size, height: size, borderRadius: size / 2 }]}>{icon}</Glass>
   </Pressable>;
 }

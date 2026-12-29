@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { GlassIconButton } from "./glass";
 import { Button } from "./primitives";
 import { resetReduceMotionStoreForTests } from "./Spinner";
 import { stage } from "./testing/kit";
@@ -21,6 +22,7 @@ vi.mock("react-native", async () => {
 });
 vi.mock("@mobile/ui/theme", async (actual) => (await import("@mobile/ui/testing/kit")).boardTheme(await actual()));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+vi.mock("expo-glass-effect", () => ({ GlassView: () => null, isLiquidGlassAvailable: () => false }));
 vi.mock("./tab-bar-inset", () => ({ useInTabs: () => false, useTabBarInset: () => 0 }));
 
 const page = stage();
@@ -44,4 +46,12 @@ it("responds when Reduce Motion changes while the button stays mounted", async (
   expect(page.styleOf(page.byId("save")).backgroundColor).toBe(pressedColor);
   await act(async () => motion.changed(false));
   expect(page.styleOf(page.byId("save")).transform).toEqual([{ scale: 0.97 }]);
+});
+
+it("keeps a pressed icon button still when Reduce Motion is enabled, and still shows the press", async () => {
+  await page.show(<GlassIconButton testID="menu" label="Menu" icon={null} onPress={() => undefined} />);
+  expect(page.styleOf(page.byId("menu")).transform).toEqual([{ scale: 0.94 }]);
+  await act(async () => motion.changed(true));
+  expect(page.styleOf(page.byId("menu")).transform).toEqual([{ scale: 1 }]);
+  expect(page.styleOf(page.byId("menu")).opacity).toBeLessThan(1);
 });

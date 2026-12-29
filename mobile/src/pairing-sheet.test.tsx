@@ -46,6 +46,7 @@ vi.mock("expo-camera", async () => {
 vi.mock("react-native", () => {
   const Box = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
+  AccessibilityInfo: { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove: () => undefined }) },
     useWindowDimensions: () => ({ width: 375, height: 667, scale: 2, fontScale: 1 }),
     View: Box, Text: Box, ScrollView: Box, KeyboardAvoidingView: Box, Modal: Box, RefreshControl: () => null,
     Platform: { get OS() { return mocks.os; } },
