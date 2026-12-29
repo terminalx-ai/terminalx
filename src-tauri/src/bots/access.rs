@@ -734,7 +734,19 @@ fn own_settings(
         for (at, word) in words.iter().enumerate() {
             if matches!(*word, "cd" | "pushd") {
                 // Past its options. With no folder named it goes home; `-` goes back to one already read.
-                match words[at + 1..].iter().find(|next| !(next.starts_with('-') && next.len() > 1)) {
+                // Nor is a redirection its folder (`cd 2>/dev/null`, `cd > /dev/null ~`).
+                let mut after = words[at + 1..].iter();
+                let mut operand = None;
+                while let Some(next) = after.next() {
+                    let redirect = next.trim_start_matches(|c: char| c.is_ascii_digit());
+                    if redirect.starts_with(['>', '<']) {
+                        if redirect.chars().all(|c| matches!(c, '>' | '<')) { after.next(); }
+                    } else if !(next.starts_with('-') && next.len() > 1) {
+                        operand = Some(next);
+                        break;
+                    }
+                }
+                match operand {
                     Some(&"-") => {}
                     Some(dir) if !dir.is_empty() => targets.push(dir),
                     _ => targets.push("~"),
@@ -759,6 +771,15 @@ fn own_settings(
             let from = places.last().cloned().flatten();
             places.push(Some(resolved(&expanded, from.as_deref()).to_string_lossy().into_owned()));
         }
+    }
+    // `~name` is the home folder of whoever is named, the owner included, and
+    // `~+` / `~-` a folder the shell keeps: none can be read from the word.
+    let other_home = |word: &str| word.match_indices('~').any(|(at, _)| {
+        let starts = at == 0 || matches!(word.as_bytes()[at - 1], b'=' | b':' | b'@' | b'<' | b'>' | b'"' | b'\'' | b'(' | b',' | b'{');
+        starts && word[at + 1..].chars().next().is_some_and(|next| !matches!(next, '/' | '"' | '\'' | ';' | '&' | '|' | ')' | ',' | '}' | ':'))
+    });
+    if command.split_whitespace().any(other_home) {
+        return Some("a home folder named by `~` and a name, which cannot be told before it runs");
     }
     // A command that says itself where home is, or where `cd` looks, and then
     // goes by it: every folder read above would be another one.
@@ -786,20 +807,24 @@ fn own_settings(
     // where it starts, as a search tool does.
     let walks = |program: &str, args: &[&str]| -> Option<&'static str> {
         let name = Path::new(program).file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let flag = |short: &[char], long: &[&str]| args.iter().any(|arg| long.contains(arg) || (arg.starts_with('-') && !arg.starts_with("--") && arg.chars().any(|c| short.contains(&c))));
         let plain: Vec<&str> = args.iter().copied().filter(|arg| !arg.starts_with('-')).collect();
         // The folders it starts from; for a search with none named, where it runs.
-        let (starts, here): (&[&str], bool) = match name.as_str() {
-            // Which word is the pattern and which a folder depends on options
-            // (`-eKEY ~`, `-g '*' KEY`): every word is read as a folder, and
-            // where it runs counts too.
-            "rg" | "ag" | "ack" | "find" | "fd" | "tree" | "du" => (&plain, true),
-            "grep" | "egrep" | "fgrep" if flag(&['r', 'R'], &["--recursive", "--dereference-recursive"]) => (&plain, true),
-            "tar" | "bsdtar" | "gtar" | "rsync" | "ditto" | "zip" | "7z" => (&plain, false),
-            "cp" if flag(&['r', 'R', 'a'], &["--recursive", "--archive"]) => (&plain, false),
-            "scp" if flag(&['r'], &[]) => (&plain, false),
-            _ => return None,
-        };
+        // Programs that name, make or step into a folder and read nothing below it.
+        const STAYS: &[&str] = &["cd", "pushd", "popd", "ls", "echo", "printf", "pwd", "mkdir", "touch", "test", "[", "stat", "basename", "dirname", "realpath", "readlink"];
+        if STAYS.contains(&name.as_str()) {
+            return None;
+        }
+        // Which word is the pattern and which a folder depends on options
+        // (`-eKEY ~`, `-g '*' KEY`), and so does whether it goes down
+        // (`-r`, `--recurs`, `-d recurse`): for a search every word is read as
+        // a folder, and where it runs counts too.
+        let searches = matches!(name.as_str(), "rg" | "ag" | "ack" | "find" | "fd" | "tree" | "du" | "grep" | "egrep" | "fgrep" | "zgrep" | "ggrep")
+            || (name == "git" && args.contains(&"grep"));
+        let walks_down = searches || matches!(name.as_str(), "tar" | "bsdtar" | "gtar" | "rsync" | "ditto" | "zip" | "7z" | "cp" | "scp");
+        // Any other program handed a folder above them may read down from it
+        // too. `/` alone is as often a separator (`tr / _`) as a folder.
+        let starts: Vec<&str> = plain.iter().copied().filter(|arg| walks_down || *arg != "/").collect();
+        let here = searches;
         places.iter().find_map(|place| starts.iter().find_map(|start| guarded.above(start, place.as_deref())))
             .or_else(|| here.then(|| places.iter().flatten().find_map(|place| guarded.above(place, None))).flatten())
     };
