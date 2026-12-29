@@ -98,3 +98,19 @@ it.each(["complete", "cancel", "incomplete"])("downloads a PDF to native storage
     expect(onStream).not.toHaveBeenCalled();
   } finally { vi.doUnmock("expo-file-system"); }
 });
+
+it("fills each full cache block with one paired read when the wire budget permits", async () => {
+  // The paired host rounds binary responses down to whole base64 triplets.
+  const sizeBytes = B * 4 + 17;
+  const request = vi.fn(async (_method: string, { offset = 0, maxBytes = B }: { offset?: number; maxBytes?: number }) => {
+    const capacity = maxBytes >= 3 ? maxBytes - maxBytes % 3 : maxBytes;
+    const length = Math.min(capacity, sizeBytes - offset);
+    return { ok: true, value: { path: "movie.mp4", mediaType: "video/mp4", sizeBytes,
+      data: Buffer.alloc(length).toString("base64"), offset, nextOffset: offset + length, hasMore: offset + length < sizeBytes } };
+  });
+  const api = new HostApi({ request, onEvent: () => () => {} } as unknown as HostConnection);
+  const result = await api.mediaPreview("session", "movie.mp4", { onStream: vi.fn() });
+  expect(result.ok).toBe(true);
+  expect(request.mock.calls.map(([, params]) => params.offset)).toEqual([0, B, 2 * B, 3 * B, 4 * B]);
+  expect(native.write).toHaveBeenCalledTimes(5);
+});

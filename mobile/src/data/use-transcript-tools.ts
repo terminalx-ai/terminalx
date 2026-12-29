@@ -1,4 +1,4 @@
-import { mediaCacheExists, type MediaStream } from "./media-stream";
+import { MEDIA_BLOCK_BYTES, mediaCacheExists, startMediaStream, type MediaStream } from "./media-stream";
 /**
  * Data hooks and pure helpers for PRO-631 Transcript Tools & Checkpoints:
  * - In-chat search hit matcher & prev/next navigator (`buildTranscriptSearchHits`, `useChatFind`)
@@ -1675,14 +1675,13 @@ export function useCloudMediaPreviewLoader(
             let remote = remoteFilePath(normalized.startsWith("/workspace/") ? normalized.slice(11) : normalized, normalized.startsWith("/"));
             const read = (offset: number, length: number, version?: string) => client.call<Part>("fs.read", { path: remote, offset, length, mediaRange: true, ...(version ? { version } : {}) });
             let first: Part;
-            try { first = await read(0, 256 * 1024); }
+            try { first = await read(0, MEDIA_BLOCK_BYTES); }
             catch (error) {
               if (!normalized.startsWith("/workspace/")) throw error;
               remote = remoteFilePath(normalized, true);
-              first = await read(0, 256 * 1024);
+              first = await read(0, MEDIA_BLOCK_BYTES);
             }
             const convert = (part: Part) => ({ data: part.dataB64 ?? Buffer.from(part.text ?? "").toString("base64"), offset: part.offset, sizeBytes: part.size, mediaVersion: part.version, mediaType: part.mediaType || inferMediaTypeFromPath(normalized) });
-            const { startMediaStream } = await import("./media-stream");
             const stream = await startMediaStream(native, convert(first), async (offset, length) => convert(await read(offset, length, first.version)), {
               signal: controller.signal,
               onProgress: (loadedBytes) => {

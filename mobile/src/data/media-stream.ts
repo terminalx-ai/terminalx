@@ -1,8 +1,9 @@
 import { Buffer } from "buffer";
 import type { NativeMedia } from "../../modules/tx-media";
 
-// Keep this in sync with MediaCache.swift and MediaCache.kt. Only one block crosses JS at a time.
-export const MEDIA_BLOCK_BYTES = 256 * 1024;
+// Paired hosts round binary reads down to whole base64 triplets. Keep the block size
+// divisible by three in JS, Swift and Kotlin so a full block takes just one host request.
+export const MEDIA_BLOCK_BYTES = 256 * 1024 - 1;
 export interface MediaPart {
   data: string;
   offset: number;
@@ -69,7 +70,10 @@ export async function startMediaStream(
         let written = 0;
         while (written < length) {
           check();
-          const part = offset === 0 && written === 0 ? first : await read(offset + written, length - written);
+          const remaining = length - written;
+          // The last read can be rounded up because the host stops at the end of the file.
+          const limit = offset + length === first.sizeBytes ? Math.ceil(remaining / 3) * 3 : remaining;
+          const part = offset === 0 && written === 0 ? first : await read(offset + written, limit);
           check();
           const bytes = Buffer.from(part.data, "base64");
           if (part.offset !== offset + written || part.sizeBytes !== first.sizeBytes

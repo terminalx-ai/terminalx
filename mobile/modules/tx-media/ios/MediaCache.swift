@@ -2,7 +2,8 @@ import Foundation
 import Darwin
 
 // The wire reader in media-stream.ts fills these blocks once, including blocks requested by seeks.
-let mediaBlockBytes = 256 * 1024
+// Match media-stream.ts. The paired host sends complete base64 triplets.
+let mediaBlockBytes = 256 * 1024 - 1
 
 struct MediaCacheError: Error { let message: String }
 

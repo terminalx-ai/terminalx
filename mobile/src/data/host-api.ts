@@ -1,4 +1,4 @@
-import type { MediaStream } from "./media-stream";
+import { MEDIA_BLOCK_BYTES, startMediaStream, type MediaStream } from "./media-stream";
 import { Buffer } from "buffer";
 import * as Crypto from "expo-crypto";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
@@ -2078,7 +2078,7 @@ export class HostApi {
       return { ok: false, message: "Download cancelled.", code: "cancelled" };
     }
     const native = options?.onStream ? (await import("../../modules/tx-media")).nativeMedia() : null;
-    const bounded = native ? { maxBytes: 256 * 1024, offset: 0 } : {};
+    const bounded = native ? { maxBytes: MEDIA_BLOCK_BYTES, offset: 0 } : {};
     let useAllowDocuments = options?.allowDocuments === true;
     let result = await this.connection.request<PreviewPayload>(
       "session.mediaPreview",
@@ -2124,7 +2124,6 @@ export class HostApi {
       };
     }
     if (native && options?.onStream && /^(video|audio)\//.test(value.mediaType)) {
-      const { startMediaStream } = await import("./media-stream");
       try {
         const first = { data: value.data, offset: value.offset ?? 0, sizeBytes: value.sizeBytes, mediaType: value.mediaType, mediaVersion: value.mediaVersion };
         const stream = await startMediaStream(native, first, async (offset, length) => {
@@ -3514,7 +3513,7 @@ export class HostApi {
     const checkCancelled = () => { if (options?.signal?.aborted) throw new Error("Download cancelled."); };
     checkCancelled();
     const native = options?.onStream ? (await import("../../modules/tx-media")).nativeMedia() : null;
-    if (native) params = { ...params, chunked: true, offset: 0, maxBytes: 256 * 1024 };
+    if (native) params = { ...params, chunked: true, offset: 0, maxBytes: MEDIA_BLOCK_BYTES };
     type ArtifactChunkPayload = ArtifactContent & {
       offset?: unknown;
       nextOffset?: unknown;
@@ -3575,7 +3574,6 @@ export class HostApi {
     }
 
     if (native && options?.onStream && (isVideo || contentType.startsWith("audio/")) && typeof first.dataBase64 === "string") {
-      const { startMediaStream } = await import("./media-stream");
       const stream = await startMediaStream(native, {
         data: first.dataBase64, offset: Number(first.offset ?? 0), sizeBytes: first.sizeBytes, mediaType: contentType, mediaVersion: String(first.version),
       }, async (offset, length) => {

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@terminalx/portable/events";
 import type { HostConnection } from "../transport/connection";
+import { MEDIA_BLOCK_BYTES } from "./media-stream";
 import { HostApi, type TurnCheckpointSummary } from "./host-api";
 import {
   buildPromptMap,
@@ -425,7 +426,7 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
 
   it("keeps streaming progress playable, cancels incomplete media, and reuses the completed file", async () => {
     mediaNative.enabled = true;
-    const block = 256 * 1024;
+    const block = MEDIA_BLOCK_BYTES;
     let release!: () => void;
     let gate = new Promise<void>((resolve) => { release = resolve; });
     const { api, request } = makeApi(async (method, params) => {
@@ -454,7 +455,7 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
 
   it("opens cloud media before EOF, pins its version, prioritizes a tail seek, and replays the completed cache", async () => {
     mediaNative.enabled = true;
-    const block = 256 * 1024;
+    const block = MEDIA_BLOCK_BYTES;
     const offsets: number[] = [];
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -586,7 +587,7 @@ describe("PRO-631 React hooks (ChatFind, SideQuestion, TurnCheckpoints, MediaPre
 
   it("requests streaming mode for a cloud video above the editor limit and cancels without fetching the rest", async () => {
     mediaNative.enabled = true;
-    const block = 256 * 1024;
+    const block = MEDIA_BLOCK_BYTES;
     const size = 64 * 1024 * 1024;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });

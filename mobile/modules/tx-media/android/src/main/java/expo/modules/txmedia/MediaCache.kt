@@ -8,7 +8,8 @@ import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.Executors
 
-internal const val MEDIA_BLOCK_BYTES = 256 * 1024
+// Match media-stream.ts. The paired host sends complete base64 triplets.
+internal const val MEDIA_BLOCK_BYTES = 256 * 1024 - 1
 
 internal class MediaCache(directory: File, val size: Long, val mime: String, ext: String, val needed: (String, Long) -> Unit) {
   val id = UUID.randomUUID().toString()
