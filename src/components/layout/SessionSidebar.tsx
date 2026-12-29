@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { FoldBody } from "@/components/ui/Fold";
 import { UnreadDot } from "@/components/ui/UnreadDot";
 import { useRowMenu } from "@/components/ui/useRowMenu";
+import { AgentUpdatesButton } from "./AgentUpdates";
 import { UpdateButton } from "./UpdateNotice";
 import { showPanelTab } from "@/lib/panelTab";
 import { ariaKeyShortcut, useKeymap } from "@/lib/shortcuts";
@@ -1396,6 +1397,7 @@ export function SidebarFooter({
         <div className="min-w-0 flex-1">
           <AccountSidebarEntry onOpenAccount={onOpenAccount} />
         </div>
+        <AgentUpdatesButton className="shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground" />
         <UpdateButton />
         <WithTooltip label="Settings" shortcut="app.settings" side="top">
           <Button variant="ghost" size="icon-sm" className="shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50" aria-label="Settings" onClick={() => onOpenSettings()}>
@@ -1479,6 +1481,7 @@ function SidebarIconFooter({
         </Button>
       </WithTooltip>
       <span aria-hidden className="min-w-0 flex-1" data-testid="sidebar-footer-spacer" />
+      <AgentUpdatesButton className={FOOTER_ICON} />
       <UpdateButton compact />
       {/* The account menu (who is signed in, Log out), or Sign in, as one quiet icon at the far end. */}
       {/* Its wrapper is a flex box, so no line box makes it taller than the icon and lifts it off the row's centre. */}

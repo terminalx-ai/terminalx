@@ -47,6 +47,8 @@ import { organizationSwitchTargets, switchOrganization } from "@/lib/organizatio
 import { useOrganizationSwitchingEnabled } from "@/lib/organizationVisibilityGate";
 import { toggleMode } from "@/lib/theme";
 import { setPrefs, usePrefs } from "@/lib/prefs";
+import { AgentUpdateDialogHost, AgentUpdatesCard } from "./AgentUpdates";
+import { startAgentUpdateChecks } from "@/lib/agentUpdates";
 import { UpdateNotice } from "./UpdateNotice";
 import { checkForUpdate, startUpdateChecks } from "@/lib/updates";
 import { getSessionStore, bootSessions, closeNewSession, openNewSession, openHome, openAgents, openPortfolio, openAutomations, openIssues, openSkills, startIdleArchive, useSessionStore } from "@/lib/sessions";
@@ -269,6 +271,7 @@ export function AppShell() {
     const cancelIdle = scheduleIdle(() => {
       void bootDataPrivacy().then(() => {
         startUpdateChecks();
+        startAgentUpdateChecks();
         bootCloudPresence();
       });
       // Conversations nobody has written in for the limit in Settings go to the archive (#718).
@@ -560,6 +563,7 @@ export function AppShell() {
           clean-up indicator is last, so the toasts stack with it. */}
       <NoticeColumn>
         <UpdateNotice />
+        <AgentUpdatesCard />
         <MergedCleanupNotices />
         <CloseUndoNotices />
         <ArchiveNotices />
@@ -576,6 +580,7 @@ export function AppShell() {
       </NoticeColumn>
       <BypassDialog />
       <SessionDialogs />
+      <AgentUpdateDialogHost />
       <Suspense fallback={null}>
         <LinkSessionDialog />
         <ImageViewerHost />

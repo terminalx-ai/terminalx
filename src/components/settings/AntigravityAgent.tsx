@@ -20,6 +20,7 @@ import {
   X,
 } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { VersionLine } from "./AgentVersionLine";
 import { AgentSetup } from "@/components/session/AgentSetup";
 import { Button } from "@/components/ui/button";
 import type { AgentReadiness } from "@/lib/agentReadiness";
@@ -387,7 +388,7 @@ export function AntigravityAgent({
         {([
           ["Protocol", "ACP v1/v2 stdio (`agy acp` · requires agy 1.5.1+)"],
           ["Executable", harness.path ? <span className="font-mono text-xs">{shortPath(harness.path)}</span> : null],
-          ["Version", version],
+          ["Version", version ? <VersionLine harness="antigravity" version={version} /> : null],
         ] as [string, ReactNode][])
           .filter(([, v]) => v)
           .map(([label, val]) => (

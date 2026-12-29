@@ -39,7 +39,7 @@ const backend = `(() => {
     return { state: "ready", checkedAt: now(), version: "2.3.41", loginMethod: "Local login" };
   };
   answers.agent_setup_running = null;
-  answers.agent_latest_version = () => null;
+  answers.agent_updates_check = () => [];
   answers.antigravity_auth_config = () => state.authCfg;
   answers.antigravity_set_auth_config = ({ authMethod, gcpProject, gcpLocation }) => {
     state.authCfg = { ...state.authCfg, authMethod, gcpProject, gcpLocation };

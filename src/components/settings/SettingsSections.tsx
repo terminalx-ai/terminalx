@@ -17,6 +17,7 @@ import { OnyxSelect } from "@/components/ui/select";
 import { AI_EDITOR_MODELS, resolveEnglishVariant, type AiEditorModelId, type EnglishVariantPref } from "@/lib/aiEdit";
 import { LocalGitHubConnection, LocalGitLabConnection } from "@/components/changes/GitRecovery";
 import { AgentsPanel } from "./AgentsPanel";
+import { AgentUpdatesSettings } from "./AgentUpdatesSettings";
 import { Markdown } from "@/components/chat/Markdown";
 import { cn } from "@/lib/cn";
 import { ACCENTS, CONTRAST_LEVELS, THEMES, THEME_DEFAULT_ACCENT, effectiveAccent, hasLightMode, setAccent, setContrast, setMode, setTheme, useTheme, type AccentSwatchId, type ContrastLevel, type Mode, type ThemeId } from "@/lib/theme";
@@ -1064,6 +1065,7 @@ export function AgentsTab({ onOpenSkills, showIntroduction = true }: { onOpenSki
   return (
     <div className="flex flex-col gap-6">
       {showIntroduction && <p className="text-xs leading-relaxed text-muted-foreground">{AGENTS_SUBTITLE}</p>}
+      <AgentUpdatesSettings />
       <RegisteredSetting setting="agents.setup"><div>
         <AgentsPanel harnesses={store.harnesses} checkRun={checkRun} busy={busy} onRecheck={() => void recheck()} />
       </div></RegisteredSetting>

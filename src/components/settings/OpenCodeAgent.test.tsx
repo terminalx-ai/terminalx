@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@/lib/models", () => ({ refreshModels }));
 vi.mock("@/lib/errorToasts", () => ({ showError }));
 vi.mock("@/components/session/AgentSetup", () => ({ AgentSetup: () => <div data-testid="agent-setup" /> }));
+import { checkAgentUpdates } from "@/lib/agentUpdates";
 import { OpenCodeAgent } from "./OpenCodeAgent";
 
 const caps = { images: true, steer: false, permissionModes: true, effort: false, slashCommands: false, atMentions: false, fork: false, resume: true };
@@ -43,7 +44,7 @@ beforeEach(() => {
   invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
     switch (command) {
       case "opencode_overview": return overview();
-      case "agent_latest_version": return "1.19.6";
+      case "agent_updates_check": return [{ harness: "opencode", name: "OpenCode", installed: "1.19.5", latest: "1.19.6", behind: true, offer: null }];
       case "agent_executable": return { harness: "opencode", chosen: null, path: harness.path, system: harness.path, version: "1.19.5", problem: null };
       case "agent_config_file": return { path: "/Users/ada/.config/opencode/opencode.json", displayPath: "~/.config/opencode/opencode.json", exists: true };
       case "opencode_connect": {
@@ -88,7 +89,10 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-const show = () => render(<OpenCodeAgent harness={harness} readiness={{ state: "unknown", checkedAt: "2026-11-19T10:00:00Z", version: "1.19.5" }} checking={false} recheck={() => {}} />);
+const show = () => {
+  void checkAgentUpdates();
+  return render(<OpenCodeAgent harness={harness} readiness={{ state: "unknown", checkedAt: "2026-11-19T10:00:00Z", version: "1.19.5" }} checking={false} recheck={() => {}} />);
+};
 const dialog = () => within(screen.getByTestId("configure-providers"));
 
 describe("Agents › OpenCode (PRO-157, designs 10.14–10.16)", () => {
