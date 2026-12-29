@@ -783,36 +783,92 @@ describe("PRO-634 Mobile PRs, CI Check Logs, Review Threads & Git Sync UI", () =
     );
   });
 
-  it("merges only the commit and the method that were on the sheet when it was confirmed", async () => {
-    const mergePr = vi.fn(async () => ({ ok: true as const, value: { merged: true } }));
-    const prSync = { busy: false, error: null, mergePr } as unknown as PrSyncController;
+  describe("what the merge sheet confirms", () => {
+    const merged = { ok: true as const, value: { merged: true } };
+    const mergePr = vi.fn(async (): Promise<unknown> => merged);
+    const setAutopilot = vi.fn(async (_number: number, enabled: boolean) => ({ ok: true as const, value: { enabled } }));
+    const prSync = { busy: false, error: null, mergePr, setAutopilot } as unknown as PrSyncController;
     const show = (pr: PullRequest) => act(async () => root.render(<MergePrSheet visible pr={pr} prSync={prSync} onClose={vi.fn()} />));
+    const press = (label: string) => act(async () => button(label)!.click());
     const confirm = () => button("Confirm rebase & merge") as HTMLButtonElement;
+    const alerts = () => [...container.querySelectorAll('[role="alert"]')].map((entry) => entry.textContent).join(" ");
+    beforeEach(() => { mergePr.mockClear(); setAutopilot.mockClear(); });
 
-    await show(makeSamplePr());
-    expect(container.textContent).toContain("4a91c2f");
-    await act(async () => button("Rebase and merge")!.click());
+    it("sends the commit and the method it shows", async () => {
+      await show(makeSamplePr());
+      expect(container.textContent).toContain("Merges the branch as of 4a91c2f.");
+      await press("Rebase and merge");
+      await show(makeSamplePr());
+      await press("Confirm rebase & merge");
+      expect(mergePr).toHaveBeenCalledExactlyOnceWith(417, "rebase", { url: "https://github.com/terminalx/app/pull/417", headSha: "4a91c2f0011" });
+    });
 
-    // Someone pushes while the sheet is open.
-    await show(makeSamplePr({ headSha: "bbbbbbb9999" }));
-    expect(container.textContent).toContain("changed while this was open");
-    expect(container.textContent).not.toContain("bbbbbbb");
-    expect(confirm().disabled).toBe(true);
-    await act(async () => confirm().click());
-    expect(mergePr).not.toHaveBeenCalled();
+    it.each([
+      ["a new commit", { headSha: "bbbbbbb9999" }, "new commit, bbbbbbb"],
+      ["another base", { base: "release" }, "merges into release"],
+      ["another pull request", { number: 418, url: "https://github.com/terminalx/app/pull/418" }, "another pull request, #418"],
+    ])("merges nothing after %s until the person has agreed to it", async (_what, change, words) => {
+      const latest = makeSamplePr(change);
+      await show(makeSamplePr());
+      await press("Rebase and merge");
+      await show(latest);
+      expect(alerts()).toContain(words);
+      expect(container.textContent).toContain("Merge pull request #417");
+      expect(confirm().disabled).toBe(true);
+      await press("Confirm rebase & merge");
+      await press("Toggle merge Autopilot");
+      expect(mergePr).not.toHaveBeenCalled();
+      expect(setAutopilot).not.toHaveBeenCalled();
 
-    // The new commit is merged once the person has asked for it, by the method they chose.
-    await act(async () => button("Use the latest")!.click());
-    expect(container.textContent).toContain("bbbbbbb");
-    await act(async () => confirm().click());
-    expect(mergePr).toHaveBeenCalledExactlyOnceWith(417, "rebase", { url: "https://github.com/terminalx/app/pull/417", headSha: "bbbbbbb9999" });
+      await press("Use the latest");
+      expect(alerts()).toBe("");
+      await press("Confirm rebase & merge");
+      expect(mergePr).toHaveBeenCalledExactlyOnceWith(latest.number, "rebase", { url: latest.url, headSha: latest.headSha });
+    });
 
-    // The repository stops allowing the chosen method.
-    mergePr.mockClear();
-    await show(makeSamplePr({ headSha: "bbbbbbb9999", mergeMethods: { default: "squash", merge: true, squash: true, rebase: false } }));
-    expect(confirm().disabled).toBe(true);
-    await act(async () => confirm().click());
-    expect(mergePr).not.toHaveBeenCalled();
+    it("says when the chosen method is no longer allowed, and takes another", async () => {
+      await show(makeSamplePr());
+      await press("Rebase and merge");
+      await show(makeSamplePr({ mergeMethods: { default: "squash", merge: true, squash: true, rebase: false } }));
+      expect(alerts()).toContain("does not allow");
+      await press("Confirm rebase & merge");
+      await press("Toggle merge Autopilot");
+      expect(mergePr).not.toHaveBeenCalled();
+      expect(setAutopilot).not.toHaveBeenCalled();
+      await press("Squash and merge");
+      await press("Confirm squash & merge");
+      expect(mergePr).toHaveBeenCalledExactlyOnceWith(417, "squash", expect.anything());
+    });
+
+    it("sends a double tap once, and can be pressed again after a refusal", async () => {
+      let answer = (_value: unknown) => {};
+      mergePr.mockImplementationOnce(() => new Promise((done) => { answer = done; }));
+      await show(makeSamplePr());
+      const twice = button("Confirm squash & merge")!;
+      await act(async () => { twice.click(); twice.click(); });
+      expect(mergePr).toHaveBeenCalledTimes(1);
+      await act(async () => answer({ ok: false, message: "Checks are still running." }));
+      expect(alerts()).toContain("Checks are still running.");
+      await press("Confirm squash & merge");
+      expect(mergePr).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not merge a commit it cannot name", async () => {
+      await show(makeSamplePr({ headSha: "" }));
+      expect(alerts()).toContain("which commit");
+      await press("Confirm squash & merge");
+      expect(mergePr).not.toHaveBeenCalled();
+    });
+
+    it("keeps saying how Autopilot was told to merge when another method is picked after it", async () => {
+      await show(makeSamplePr());
+      await press("Rebase and merge");
+      await press("Toggle merge Autopilot");
+      expect(setAutopilot).toHaveBeenCalledExactlyOnceWith(417, true, { method: "rebase", url: "https://github.com/terminalx/app/pull/417" });
+      await press("Squash and merge");
+      expect(container.textContent).toContain("merges via rebase");
+      expect(container.textContent).not.toContain("merges via squash");
+    });
   });
 
   it("enforces Viewer read-only gating across PR, CI, Git sync, and ConflictBanner", async () => {
