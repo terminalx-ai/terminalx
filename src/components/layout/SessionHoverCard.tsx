@@ -100,7 +100,7 @@ export function SessionCardBody({ title, facts, notes = [] }: { title: string; f
           ))}
         </dl>
       )}
-      {notes.map((note) => <p key={note} className="break-words text-muted-foreground">{note}</p>)}
+      {notes.map((note, index) => <p key={index} className="break-words text-muted-foreground">{note}</p>)}
     </div>
   );
 }

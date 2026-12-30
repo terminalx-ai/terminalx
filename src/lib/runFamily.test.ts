@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { SESSION_STATUSES } from "@terminalx/portable/sessionStatus";
-import { awaitsWorker, familyHolds, familyNeeds, familyRows, modelTier, needsMark, nestWorkers, orderWorkers, overBudget, pieceSpend, runningWorkers, runProgress, runSpend, tryOf, workerTitle } from "./runFamily";
+import { awaitsWorker, familyHolds, familyNeeds, familyRows, modelTier, needsMark, nestWorkers, orderWorkers, overBudget, pieceSpend, runningWorkers, runProgress, runSpend, tryOf, withFamilies, workerTitle } from "./runFamily";
 import type { Run, RunPiece } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
 
@@ -33,6 +33,13 @@ describe("nestWorkers", () => {
   it("nests nothing of a loop in the records", () => {
     const { top } = nestWorkers([session("a", "b"), session("b", "a")]);
     expect(top.map((entry) => entry.id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("withFamilies", () => {
+  it("gives the sessions and everything under them once, also in a loop", () => {
+    const [lead, a, a1, solo] = [session("lead"), session("a"), session("a1"), session("solo")];
+    expect(withFamilies([lead, solo], { lead: [a], a: [a1], a1: [lead] }).map((entry) => entry.id)).toEqual(["lead", "solo", "a", "a1"]);
   });
 });
 

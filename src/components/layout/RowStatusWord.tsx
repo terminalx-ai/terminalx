@@ -1,4 +1,4 @@
-import { statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
+import { SESSION_STATUSES, statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { StateWord } from "@/components/ui/page";
 import { cn } from "@/lib/cn";
 import { yieldsToRowActions } from "./RowActions";
@@ -45,6 +45,21 @@ export function rowStatusPill(status: Pick<StatusDescription, "id" | "icon">, op
     default:
       return null;
   }
+}
+
+/**
+ * What the chats behind a folded line want from the person, the most pressing first. Only those that want something:
+ * one that works does not hide another's conflict, as it would in the one status of `combinedSessionStatus`.
+ */
+export function wantsAmong<T extends { id: string }>(sessions: readonly T[], statuses: Readonly<Record<string, StatusDescription | undefined>>): { session: T; pill: RowPill }[] {
+  const order = (session: T) => SESSION_STATUSES.findIndex((status) => status.id === statuses[session.id]?.id);
+  return sessions
+    .flatMap((session) => {
+      const status = statuses[session.id];
+      const pill = status && rowStatusPill(status);
+      return pill && pill.tone !== "working" ? [{ session, pill }] : [];
+    })
+    .sort((a, b) => order(a.session) - order(b.session));
 }
 
 /** The state in words, for a screen reader and the hover card: a question is not called an approval there either. */

@@ -28,7 +28,8 @@ vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: 
 
 const { ProjectRail } = await import("./ProjectRail");
 const { orderConversations } = await import("./SessionSidebar");
-const { rowStatusPill, rowStatusText } = await import("./RowStatusWord");
+const { rowStatusPill, rowStatusText, wantsAmong } = await import("./RowStatusWord");
+const { SESSION_STATUSES } = await import("@terminalx/portable/sessionStatus");
 const store = await import("@/lib/sessions");
 const prefs = await import("@/lib/prefs");
 const selection = await import("@/lib/rowSelection");
@@ -1767,6 +1768,33 @@ describe("what a waiting session wants (A036)", () => {
     // A screen reader is not told of an approval either.
     expect(screen.getByRole("button", { name: /Talk asks$/, description: /Question/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Talk asks$/, description: /approval/i })).toBeNull();
+  });
+
+  it("says on the folded line of a branch what the most pressing chat behind it wants, and nothing once it is unfolded", async () => {
+    const onMain = (id: string, activity: string | null, status: string) => ({ ...wanting(id, activity, status), branch: "main", worktreeName: null, cwd: "/repos/web", rowStatus: undefined }) as SessionEntry;
+    await boot([onMain("busy", null, "in_progress"), onMain("asks", "needs_answer", "waiting"), onMain("runs", "needs_permission", "waiting"), onMain("calm", null, "idle")]);
+    act(() => store.selectSession(null));
+    mount();
+    const line = screen.getByRole("button", { name: /^main/, expanded: false });
+    const word = () => within(line).queryByTestId("row-status-pill")?.textContent;
+    expect(word()).toBe("Approval");
+    expect(line.getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(line.getAttribute("aria-describedby")!)?.textContent).toBe("Approval: Talk runs. Question: Talk asks");
+    // The approval is given: the question is next.
+    await act(async () => store.patchTab("runs", "runs-tab", { status: "in_progress", activity: null } as never));
+    await waitFor(() => expect(word()).toBe("Question"));
+    fireEvent.click(line);
+    expect(word()).toBeUndefined();
+    expect(line.getAttribute("aria-describedby")).toBeNull();
+    expect(document.querySelector('[data-row-sessions="asks"] [data-testid="row-status-pill"]')?.textContent).toBe("Question");
+  });
+
+  it("does not let a chat that works hide another's conflict on the folded line", () => {
+    const of = (id: string) => SESSION_STATUSES.find((status) => status.id === id)!;
+    const chats = ["works", "checks", "conflict", "calm"].map((id) => ({ id }));
+    const wants = wantsAmong(chats, { works: of("working"), checks: of("checks_failing"), conflict: of("merge_conflict"), calm: of("no_changes") });
+    expect(wants.map(({ session, pill }) => [session.id, pill.label])).toEqual([["conflict", "Merge conflict"], ["checks", "Checks failing"]]);
+    expect(wantsAmong(chats, { works: of("working") })).toEqual([]);
   });
 
   it("names a merge conflict and failing checks, with the pull request for a screen reader", () => {

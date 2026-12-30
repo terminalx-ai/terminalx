@@ -95,10 +95,10 @@ import { setActiveSidebarList, setActiveSidebarQuickJumpSlots } from "@/lib/sess
 import { LeadGlyph, LeadHoverCard, LeadTrailing, QueuedPieceRow, RunFamiliesContext, StarterMark, TryMark, WorkerMark, WorkerTier, leadsRun, useLeadFamily, useLeadSummary, useWorkerPiece, type RunFamilies } from "./RunRows";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { showRunView, useRunsByLead } from "@/lib/orchestration";
-import { familyHolds, nestWorkers, workerTitle } from "@/lib/runFamily";
+import { familyHolds, nestWorkers, withFamilies, workerTitle } from "@/lib/runFamily";
 import { rowMeta, StatusMarkIcon } from "@/components/ui/SessionStatus";
 import type { StatusDescription } from "@terminalx/portable/sessionStatus";
-import { useSessionRowFacts, useSessionRowStatus } from "@/lib/sessionRowStatus";
+import { useSessionRowFacts, useSessionRowStatus, useSessionRowStatuses } from "@/lib/sessionRowStatus";
 import { AppDestinations, ProjectAppearance, ProjectGlyph, SidebarVisibilityContext, useResolvedSidebarVisibility, useSidebarVisibility, type RailProps } from "./ProjectRail";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -116,13 +116,13 @@ import { bySavedOrder, customSessionOrder, useSidebarOrder, type SidebarOrder } 
 import { SidebarSortList, SidebarSortGroup, SidebarOrderError, SortableStatusGroups, useSidebarSortable } from "./SidebarSort";
 import { NeedsYouLine } from "./NeedsYouLine";
 import { SidebarRowShapeContext, StatusGroupContext, statusGroupOfMark } from "./StatusGroups";
-import { RowStatusWord, rowStatusPill, rowStatusText } from "./RowStatusWord";
+import { RowStatusWord, rowStatusPill, rowStatusText, wantsAmong } from "./RowStatusWord";
 import { SecondLine, prWords, useSecondLine } from "./SecondLine";
 import { InSetAside, SetAsideList } from "./SetAsideList";
 import { asideTime, tomorrowMorning, wantsPerson } from "@/lib/setAside";
 import { bringBack, setAsideWithUndo } from "@/lib/setAsideActions";
 import { useSetAside } from "@/lib/useSetAside";
-import { SessionHoverCard, sessionCardFacts } from "./SessionHoverCard";
+import { SessionHoverCard, sessionCardFacts, type SessionCardFact } from "./SessionHoverCard";
 import { RowSignal, useRowSignal } from "@/components/ui/StatusSignal";
 
 const canon = trimTrailingSeparators;
@@ -2151,6 +2151,9 @@ function DeleteArchivedButton({ session, title }: { session: SessionEntry; title
   );
 }
 
+/** How many chats the hover card of a folded branch names. */
+const WANTS_IN_CARD = 4;
+
 /** A branch more than one conversation works on: the branch, how many, and the conversations under it. */
 function BranchRow({
   sortId,
@@ -2189,26 +2192,40 @@ function BranchRow({
   const [open, toggle] = useFold(`branch:${canon(path)}:${foldKey}`, false);
   const expanded = open || holdsSelected || opened;
   const label = `${named ?? (branch || "No branch")}${removed ? " (workspace removed)" : ""}`;
+  // Folded, the line says what a chat behind it wants. Unfolded, each chat says it on its own row.
+  const behind = useMemo(() => withFamilies(sessions, workersOf).filter((session) => !session.worktreeRemoved && !session.archived), [sessions, workersOf]);
+  const statuses = useSessionRowStatuses(behind);
+  const wants = expanded ? [] : wantsAmong(behind, statuses);
+  const notes = wants.slice(0, WANTS_IN_CARD).map(({ session, pill }) => `${pill.label}: ${conversationTitle(session)}`);
+  if (wants.length > WANTS_IN_CARD) notes.push(`and ${wants.length - WANTS_IN_CARD} more`);
+  const wantsId = useId();
+  const facts = (): SessionCardFact[] => (named && branch ? [{ key: "branch", label: "Branch", value: branch }] : []);
   return (
     <li ref={sort.ref} style={sort.style}>
       <ContextMenu>
       <ContextMenuTrigger asChild>
       <div className={cn(actionRow, "relative flex h-8 items-center rounded-lg pr-2.5 text-foreground/90 transition-colors duration-150 hover:bg-surface-hover")}>
         {sort.handle}
+        <SessionHoverCard title={label} facts={facts} notes={notes}>
         <button
           type="button"
           data-row-trigger
           onClick={toggle}
           aria-expanded={expanded}
-          title={named ? `${named} · ${branch}` : label}
+          aria-describedby={wants.length ? wantsId : undefined}
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm pl-[calc(1rem+var(--indent,0px))] pr-1 text-left outline-none"
         >
           <BranchGlyph merged={merged} cleanup={cleanup} />
           <span className="min-w-0 flex-1 truncate text-sm">{named ?? (branch || "No branch")}</span>
           {removed && <span className="shrink-0 text-xs text-faint">removed</span>}
+          {wants.length > 0 && <>
+            <span id={wantsId} hidden>{notes.join(". ")}</span>
+            <RowStatusWord pill={wants[0].pill} />
+          </>}
           <span className={cn("shrink-0 font-mono text-xs tabular-nums text-faint", yieldsToRowActions)}>{sessions.length}</span>
           <ChevronDown className={cn("size-3.5 shrink-0 text-faint transition-transform", !expanded && "-rotate-90")} />
         </button>
+        </SessionHoverCard>
         {onNewSession && (
           <RowActions>
             <NewSessionButton action={onNewSession} />
