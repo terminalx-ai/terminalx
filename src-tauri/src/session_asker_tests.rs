@@ -538,3 +538,171 @@ fn queued_prompts_keep_per_message_provenance_and_reopened_structured_turns_clea
     assert_eq!(asked.answers(), 0);
     assert_eq!(asked.turns_started(), 1);
 }
+
+#[test]
+fn pipeline_continuation_survives_unbroken_background_wakeups_without_granting_person_authority() {
+    let bg_task = || crate::events::BackgroundTask {
+        id: "bg-1".into(),
+        label: Some("cargo test".into()),
+        kind: Some("background".into()),
+        command: Some("cargo test".into()),
+        output_file: None,
+    };
+
+    // 1. Structured reactive wakeup inherits pipeline provenance ONLY when the prior
+    // pipeline turn ended normally with active background work, and never sets by_person.
+    let asked = Asked::new();
+    let rt_arc = asked.rig.rt();
+    {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
+            session_key: "sk-1".into(),
+            provider: crate::structured_chat::provider::ProviderKind::Claude,
+            provider_session_id: Some("ps-1".into()),
+        });
+        rt.open_turn();
+        rt.asker.turn = false;
+        rt.asker.pipeline = Some("run-1".into());
+        // Turn 1's own already-delivered SentText must be settled by settle_asker.
+        rt.asker.sent.push(SentText { seq: Some(1), by_person: false, pipeline: Some("run-1".into()), text: bare("fix ci") });
+        rt.structured_bg_tasks.insert("bg-1".into(), bg_task());
+    }
+    let streamed = Mutex::new(String::new());
+    asked.rig.manager.handle_structured_stdio_event(
+        &rt_arc,
+        SESSION,
+        TAB,
+        &crate::structured_chat::provider::StructuredEvent::TurnCompleted {
+            turn_id: None,
+            status: crate::structured_chat::provider::StructuredTurnStatus::Completed,
+            final_text: Some("Waiting on cargo test.".into()),
+            usage: None,
+        },
+        &streamed,
+    );
+    assert!(asked.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"));
+    assert!(!asked.by_person());
+
+    // Background task finishes and triggers a reactive wakeup reopening the closed turn.
+    rt_arc.lock().unwrap().structured_bg_tasks.clear();
+    asked.rig.manager.handle_structured_stdio_event(
+        &rt_arc,
+        SESSION,
+        TAB,
+        &crate::structured_chat::provider::StructuredEvent::TokenDelta {
+            block_id: None,
+            text: "Tests finished.".into(),
+        },
+        &streamed,
+    );
+    assert!(asked.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"), "unbroken reactive wakeup must keep pipeline provenance");
+    assert!(!asked.by_person(), "reactive wakeup must never grant person authority");
+
+    // Once that follow-up turn finishes with no remaining background work, a later wakeup does NOT inherit pipeline provenance.
+    asked.rig.manager.handle_structured_stdio_event(
+        &rt_arc,
+        SESSION,
+        TAB,
+        &crate::structured_chat::provider::StructuredEvent::TurnCompleted {
+            turn_id: None,
+            status: crate::structured_chat::provider::StructuredTurnStatus::Completed,
+            final_text: Some("Done.".into()),
+            usage: None,
+        },
+        &streamed,
+    );
+    asked.rig.manager.handle_structured_stdio_event(
+        &rt_arc,
+        SESSION,
+        TAB,
+        &crate::structured_chat::provider::StructuredEvent::TokenDelta {
+            block_id: None,
+            text: "Unrelated later wakeup.".into(),
+        },
+        &streamed,
+    );
+    assert!(!asked.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"), "turn without background work must not arm continuation");
+
+    // 2. An intervening non-pipeline prompt clears pipeline_continuation so a later wakeup cannot reuse it.
+    {
+        let mut rt = rt_arc.lock().unwrap();
+        rt.turn_open = false;
+        rt.asker.pipeline = Some("run-1".into());
+        rt.asker.pipeline_continuation = Some("run-1".into());
+    }
+    asked.rig.manager.note_sent(SESSION, TAB, "Another agent message", crate::recovery_log::Origin::Programmatic.into()).unwrap();
+    assert!(!asked.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"));
+    assert_eq!(rt_arc.lock().unwrap().asker.pipeline_continuation, None);
+    drop(asked);
+
+    // 3. CLI self-started turn (typed = false) inherits armed pipeline_continuation when sent is empty,
+    // and never grants person authority or survives an intervening sent prompt.
+    let mut asker = Asker {
+        turn: false,
+        pipeline: Some("run-1".into()),
+        pipeline_continuation: Some("run-1".into()),
+        sent: Vec::new(),
+    };
+    assert!(!asker.submitted("<task-notification>done</task-notification>", false));
+    assert_eq!(asker.pipeline.as_deref(), Some("run-1"));
+    assert_eq!(asker.pipeline_continuation, None);
+
+    asker.pipeline_continuation = Some("run-1".into());
+    asker.sent.push(SentText { seq: Some(2), by_person: true, pipeline: None, text: bare("Hold on") });
+    assert!(!asker.submitted("<task-notification>done</task-notification>", false));
+    assert_eq!(asker.pipeline, None);
+    assert_eq!(asker.pipeline_continuation, None);
+
+    // 4. Swarm board wake inherits armed pipeline_continuation while idle (and never grants person authority).
+    let asked_swarm = Asked::new();
+    let swarm_rt = asked_swarm.rig.rt();
+    {
+        let mut rt = swarm_rt.lock().unwrap();
+        rt.turn_open = false;
+        rt.asker.pipeline = Some("run-1".into());
+        rt.asker.pipeline_continuation = Some("run-1".into());
+        rt.asker.sent.push(SentText { seq: Some(1), by_person: false, pipeline: Some("run-1".into()), text: bare("fix ci") });
+    }
+    asked_swarm.rig.manager.send_from_swarm_wake(SESSION, TAB, "Board wake".into()).unwrap();
+    asked_swarm.rig.up();
+    asked_swarm.takes("Board wake");
+    assert!(asked_swarm.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"));
+    assert!(!asked_swarm.by_person());
+
+    // 5. Swarm board wake does NOT inherit pipeline_continuation when held_queue has waiting items.
+    {
+        let mut rt = swarm_rt.lock().unwrap();
+        rt.turn_open = false;
+        rt.asker.pipeline = Some("run-1".into());
+        rt.asker.pipeline_continuation = Some("run-1".into());
+        rt.held_queue.items.push(held::Item {
+            id: "h-held".into(),
+            text: "Person queued note".into(),
+            images: Vec::new(),
+            files: Vec::new(),
+            replaces: None,
+            by_person: true,
+        });
+    }
+    asked_swarm.rig.manager.send_from_swarm_wake(SESSION, TAB, "Board wake with held item".into()).unwrap();
+    assert!(!asked_swarm.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"));
+    assert_eq!(swarm_rt.lock().unwrap().asker.pipeline_continuation, None);
+    swarm_rt.lock().unwrap().held_queue.items.clear();
+
+    // 6. Stopping an idle tab clears both asker.pipeline and asker.pipeline_continuation so a
+    // subsequent swarm wake cannot inherit stale pipeline provenance.
+    {
+        let mut rt = swarm_rt.lock().unwrap();
+        rt.turn_open = false;
+        rt.asker.pipeline = Some("run-1".into());
+        rt.asker.pipeline_continuation = Some("run-1".into());
+    }
+    asked_swarm.rig.manager.stop(SESSION, TAB).unwrap();
+    {
+        let rt = swarm_rt.lock().unwrap();
+        assert_eq!(rt.asker.pipeline, None);
+        assert_eq!(rt.asker.pipeline_continuation, None);
+    }
+    let _ = asked_swarm.rig.manager.send_from_swarm_wake(SESSION, TAB, "Late wake after stop".into());
+    assert!(!asked_swarm.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"));
+}
