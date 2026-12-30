@@ -492,7 +492,7 @@ pub(crate) fn filters(words: &[String]) -> bool {
         "uniq" => ("cdui", "", 0),
         "sort" => ("rnufhVbg", "kt", 0),
         "cut" => ("s", "dfcb", 0),
-        // Its pattern, as the one word beside the options or after `-e`.
+        // Its pattern, as the one word beside the options. Not `-e`: with it that word would be a file.
         "grep" => ("iEFGPvwxcnohsqa", "mABC", 1),
         "sed" => return matches!(args.as_slice(), ["-n", script] if prints_lines(script)),
         _ => return false,
