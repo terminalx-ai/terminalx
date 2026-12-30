@@ -3,7 +3,7 @@ import { ariaKeyShortcut, bindingText } from "@/lib/shortcuts";
 import { Button } from "@/components/ui/button";
 import { ChevronRight, MessageSquarePlus } from "@/icons";
 import { useAccount } from "@/lib/account";
-import { agent, api, errorMessage } from "@/lib/api";
+import { agent, api, errorMessage, invoke } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { appendToDraftAndFocus, getDraft, subscribeDrafts } from "@/lib/drafts";
 import { useSessionStore } from "@/lib/sessions";
@@ -215,7 +215,7 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
   };
   const add = (items: ReviewComment[]) => {
     if (!tabId) return;
-    addReviewsToChat(source.key, tabId, items, source.cloud ? undefined : session?.id);
+    addReviewsToChat(source.key, tabId, items, answerable ? here : undefined);
     setNotice(reviewDraft(items).length > 32000 ? "Added a large batch to the chat draft. Review and shorten it in the composer before sending." : "Added to the chat draft. Edit it in the composer before sending.");
     onAdd?.();
     requestAnimationFrame(() => [...document.querySelectorAll<HTMLTextAreaElement>("[data-composer]")].find((el) => el.getClientRects().length)?.focus({ preventScroll: true }));
@@ -228,6 +228,20 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
   const inDraft = useSyncExternalStore(subscribeDrafts, () => tabId ? pendingReviewCount(tabId, getDraft(tabId)) : 0);
   const canSend = !!tabId && inDraft === 0 && (source.cloud ? !!sendRemote : !!session && session.tabs.find((tab) => tab.id === tabId)?.front !== "terminal");
   const [sending, setSending] = useState(false);
+  // Its agent is told how to answer under each note, unless it is one that may not: that one would only be refused.
+  const here = !source.cloud && source.key.startsWith("local:") ? session?.id : undefined;
+  const [refused, setRefused] = useState<string | null>(null);
+  const chatKey = here && tabId ? `${here} ${tabId}` : null;
+  useEffect(() => {
+    if (!active || !here || !tabId) return;
+    let current = true;
+    void (async () => {
+      const allowed = await invoke<boolean>("review_answers_allowed", { sessionId: here, tabId });
+      if (current) setRefused(allowed === false ? `${here} ${tabId}` : null);
+    })().catch(() => undefined);
+    return () => { current = false; };
+  }, [active, here, tabId]);
+  const answerable = chatKey !== null && refused !== chatKey;
   const sendAll = async () => {
     if (!canSend || !tabId || writing.current || !unsent.length) return;
     writing.current = true;
@@ -237,13 +251,13 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
       if (source.cloud) ({ queued } = await sendRemote!(reviewDraft(unsent)));
       else {
         const settle = trackSend(session!.id, tabId);
-        const result = await agent.send(session!.id, tabId, reviewDraft(unsent, source.key.startsWith("local:")));
+        const result = await agent.send(session!.id, tabId, reviewDraft(unsent, answerable));
         settle(result);
         queued = result.queued;
       }
       // From here on they are the agent's, whatever becomes of the mark.
       const owed = sentUnmarked.get(source.key) ?? new Map<string, { revision: number; to?: ReviewRecipient }>();
-      const to = !source.cloud && source.key.startsWith("local:") ? { sessionId: session!.id, tabId } : undefined;
+      const to = answerable ? { sessionId: session!.id, tabId } : undefined;
       for (const { id, revision } of unsent) owed.set(id, { revision, to });
       sentUnmarked.set(source.key, owed);
       try { await markSent(source.key); }

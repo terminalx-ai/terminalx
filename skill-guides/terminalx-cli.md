@@ -1491,7 +1491,7 @@ Each note in the message carries its name (`note 3f2a91c0`). The answer is saved
 and shows there with the tab's name; the person resolves it or replies. Only a note the person
 wrote and sent to this very tab takes an answer, at most 20. An answer adds text: it cannot
 edit, delete or resolve a note. It needs the tab's `RACCOON_HOOK_TOKEN` as `review comment` does,
-and `--body` has the same limit. If the note is not marked as sent to this chat yet, try again in
+and an answer holds 4 KB at most. If the note is not marked as sent to this chat yet, try again in
 a moment.
 
 `--file` is relative to that workspace root, or an absolute path inside it. Parent traversal

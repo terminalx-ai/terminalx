@@ -11220,6 +11220,12 @@ pub async fn review_comments(workspace: String, action: crate::store::review_com
     }).await.map_err(err)?
 }
 
+/// Whether the agent of this chat may answer under the notes sent to it.
+#[tauri::command]
+pub async fn review_answers_allowed(session_id: String, tab_id: String) -> CmdResult<bool> {
+    tauri::async_runtime::spawn_blocking(move || crate::control::review::may_answer(&session_id, &tab_id)).await.map_err(err)
+}
+
 #[tauri::command]
 pub async fn turn_checkpoint(state: State<'_, AppState>, session_id: String, tab_id: String, seq: u64) -> CmdResult<Option<crate::checkpoints::Checkpoint>> {
     let sessions = state.sessions().ok();

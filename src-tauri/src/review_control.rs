@@ -225,6 +225,19 @@ pub(crate) fn line_range(value: &str) -> anyhow::Result<(usize, usize)> {
     Ok((start, end))
 }
 
+/// Whether the agent of this chat may answer the notes the person sends to it, by what [`Caller::gate`] refuses: not in
+/// a conversation that began from outside text, not for a bot without full access, and not an agent that only checks.
+/// Asked before a message tells it to. What cannot be read may not.
+pub(crate) fn may_answer(session_id: &str, tab_id: &str) -> bool {
+    let Ok(entry) = index::get(session_id) else { return false };
+    let Some(tab) = entry.tab(tab_id) else { return false };
+    let bot_may = crate::bots::chat::acting_bot(&entry).is_none_or(|id| {
+        matches!(crate::store::bots::get(&id), Ok(Some(bot)) if bot.paused.is_none() && bot.access.effective().as_str() == "full")
+    });
+    bot_may && !crate::outside_work::began_outside(&entry, tab)
+        && !crate::orchestration::guard::reads_only(crate::orchestration::store::is_verifier(session_id, tab_id), Some(&entry), tab_id)
+}
+
 pub(crate) fn validate_body(body: &str) -> anyhow::Result<()> {
     anyhow::ensure!(!body.trim().is_empty(), "--body cannot be empty.");
     anyhow::ensure!(body.len() <= 32 * 1024, "--body must be at most 32 KiB.");

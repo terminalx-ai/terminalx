@@ -107,6 +107,8 @@ pub struct Answer {
 
 /// How many answers one comment takes.
 pub const MAX_ANSWERS: usize = 20;
+/// How long one answer may be. All comments of a workspace share one file with a limit, and answers must not use it up.
+pub const MAX_ANSWER_BYTES: usize = 4 * 1024;
 /// How much of a comment's id names it in a chat: its end, which is random.
 pub const NAME_LENGTH: usize = 8;
 
@@ -608,6 +610,9 @@ fn apply_inner(
                     if answer.text.is_empty() {
                         bail!("An answer cannot be empty.");
                     }
+                    if answer.text.len() > MAX_ANSWER_BYTES {
+                        bail!("An answer under a note can be {} KB at most. Answer in short there, and say the rest in the chat.", MAX_ANSWER_BYTES / 1024);
+                    }
                     let known = name.len() == NAME_LENGTH && name.is_ascii();
                     let mut named = comments.iter_mut().filter(|c| {
                         known && c.id.ends_with(&name) && c.sent_to.as_ref() == Some(&from) && matches!(c.author.kind, AuthorKind::User)
@@ -636,8 +641,9 @@ fn apply_inner(
                             c.sent = true;
                             changed = true;
                         }
-                        // Sent once more to another chat, that one may answer.
-                        if to.is_some() && c.sent_to != to {
+                        // Sent once more to another chat, that one may answer, and the one before no longer: it does
+                        // not have what is written there now. Without a chat that can answer, none may.
+                        if c.sent_to != to {
                             c.sent_to = to.clone();
                             changed = true;
                         }
@@ -774,10 +780,13 @@ mod tests {
         // An edit keeps the answers; sent to a second chat, that one answers and the first no longer.
         let edited = run(save("rename again", Some(revision(&note)))).remove(0);
         assert_eq!((edited.answers.len(), edited.sent), (1, false));
-        run(Action::Sent { comments: vec![revision(&edited)], to: None });
+        assert_eq!(run(Action::Sent { comments: vec![revision(&edited)], to: None })[0].sent_to, None);
+        assert!(say("a", &name, "to what it said before").is_err());
         run(Action::Sent { comments: vec![revision(&edited)], to: Some(chat("b")) });
         assert!(say("a", &name, "late").is_err());
-        for _ in 1..MAX_ANSWERS { say("b", &name, "more").unwrap(); }
+        assert!(say("b", &name, &"x".repeat(MAX_ANSWER_BYTES + 1)).unwrap_err().to_string().contains("4 KB"));
+        say("b", &name, &"x".repeat(MAX_ANSWER_BYTES)).unwrap();
+        for _ in 2..MAX_ANSWERS { say("b", &name, "more").unwrap(); }
         assert!(say("b", &name, "too many").is_err());
 
         let resolved = run(Action::Resolve { expected: revision(&edited), resolved: true }).remove(0);

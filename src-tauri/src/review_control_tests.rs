@@ -756,3 +756,20 @@ fn a_chat_over_pipes_answers_a_note_with_the_secret_of_its_running_agent_only() 
     service.manager.structured_chat().stop_session(&session.id, tab).unwrap();
     assert_eq!(ask("second-start").unwrap_err().code, "unauthorized");
 }
+
+#[test]
+fn a_chat_that_began_from_outside_text_is_not_told_to_answer_under_the_notes() {
+    let _home = crate::store::temp_home();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("foo.ts"), "first").unwrap();
+    let session = session(root.path());
+    let tab = &session.tabs[1].id;
+    assert!(may_answer(&session.id, tab));
+    index::update_tab(&session.id, tab, |tab| {
+        tab.unknown.insert(crate::outside_work::STARTED_FROM.into(), json!("issue"));
+        Ok(())
+    })
+    .unwrap();
+    assert!(!may_answer(&session.id, tab));
+    assert!(!may_answer(&session.id, "gone") && !may_answer("gone", tab));
+}
