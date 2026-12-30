@@ -356,6 +356,20 @@ describe("a turn on this computer that a restart cut off", () => {
     expect(screen.queryAllByText(/Auto-resuming in/)).toHaveLength(1);
   });
 
+  it("shows a usage limit's timer once too, in its warning", async () => {
+    timer({ cutOff: null });
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    emit({ type: "user_message", text: "Write the list", queued: false } as Payload);
+    emit({ type: "error", message: "You've hit your usage limit." } as Payload);
+    emit({ type: "turn_completed", status: "error", authFailed: false } as Payload);
+    emit({ type: "recovery", kind: "usage_limit" } as Payload);
+    waits();
+    await settled();
+    expect(screen.getByTestId("turn-failure")).toBeTruthy();
+    expect(screen.queryAllByText(/Auto-resuming in/)).toHaveLength(1);
+    expect(cards()).toEqual([0, 1, 1]);
+  });
+
   it.each(["the runtime is back", "the tab says when it goes on"])("reads a timer again whose own message never came: %s", async (how) => {
     render(<Harness backend={localSessionBackend(session.id)} />);
     killed();

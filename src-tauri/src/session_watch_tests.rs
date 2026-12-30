@@ -8159,6 +8159,130 @@ fn what_a_chats_agent_had_said_is_kept_when_it_dies_mid_answer() {
     let _ = engine.stop_session(SESSION, TAB);
 }
 
+/// What Claude Code says at the end of a lost connection, after its own retries.
+const LOST: &str = "API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.";
+
+fn failed(message: &str) -> crate::structured_chat::provider::StructuredEvent {
+    crate::structured_chat::provider::StructuredEvent::TurnFailed { turn_id: None, message: message.into(), recoverable: true }
+}
+
+/// Over pipes too, only a general failure is an end told as failed. What asks something of the reader leaves its
+/// warning, once, and waits.
+#[test]
+fn a_chats_turn_that_fails_waits_with_its_warning_unless_the_failure_is_a_general_one() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let refused = || StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
+    for (end, warning) in [
+        (failed(LOST), Some(RecoveryKind::Disconnected)),
+        (failed("You've hit your session limit · resets 8pm"), Some(RecoveryKind::UsageLimit)),
+        (failed("Prompt is too long"), Some(RecoveryKind::ContextLimit)),
+        (failed("API Error: Request rejected (429)"), Some(RecoveryKind::Capacity)),
+        (refused(), Some(RecoveryKind::SignedOut)),
+        (failed("API Error: 400 The request was refused."), None),
+        (StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() }, None),
+    ] {
+        // Each rig holds the test home's lock.
+        let (rig, engine) = Rig::chatting("opus");
+        {
+            let mut rt = rig.rt.lock().unwrap();
+            rt.open_turn();
+            rt.status = TabStatus::InProgress;
+        }
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &end, &Mutex::new(String::new()));
+        let raised: Vec<_> = rig.events().iter().filter_map(|e| match &e.payload { Payload::Recovery { kind } => *kind, _ => None }).collect();
+        assert_eq!(raised, Vec::from_iter(warning), "{end:?}");
+        let (status, told) = { let rt = rig.rt.lock().unwrap(); (rt.status, told_failed(&rt)) };
+        assert_eq!((status, told), if warning.is_some() { (TabStatus::Waiting, false) } else { (TabStatus::Completed, true) }, "{end:?}");
+        assert!(!rig.turn_open());
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+}
+
+impl Rig {
+    /// A chat over pipes in a turn that the person at this computer asked for.
+    fn asked_over_pipes() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
+        let (rig, engine) = Rig::chatting("opus");
+        index::update_tab(SESSION, TAB, |tab| { tab.transport = index::AgentTransport::StructuredStdio; Ok(()) }).unwrap();
+        rig.manager.send_from_person(SESSION, TAB, "Fix the check.".into(), Vec::new(), None, Vec::new(), None).unwrap();
+        assert!(rig.turn_open());
+        (rig, engine)
+    }
+
+    /// The timer of a turn that goes on, or `None` once it had time to be set.
+    fn timer(&self) -> Option<crate::session_recovery::AutoResumeEntry> {
+        let waiting = || self.manager.auto_resume().get(SESSION, TAB).filter(|entry| entry.status.is_pending());
+        let until = Instant::now() + Duration::from_millis(800);
+        while waiting().is_none() && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        waiting()
+    }
+
+    fn times_it_went_on(&self) -> usize {
+        self.events().iter().filter(|e| matches!(&e.payload, Payload::UserMessage { text, .. } if text.starts_with("The connection was lost in the middle of your last turn"))).count()
+    }
+}
+
+/// A chat over pipes that lost its connection says that it goes on, and does so once, and not after a person's no.
+#[test]
+fn a_chat_over_pipes_goes_on_once_after_a_lost_connection() {
+    let lose = |rig: &Rig| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed(LOST), &Mutex::new(String::new()));
+    {
+        let (rig, engine) = Rig::asked_over_pipes();
+        lose(&rig);
+        let armed = rig.timer().expect("it goes on by itself");
+        assert!(armed.cut_off.as_ref().is_some_and(|cut_off| cut_off.cause == cut_off::Cause::Disconnected));
+        assert_eq!(rig.status(), TabStatus::Waiting);
+        let until = Instant::now() + Duration::from_secs(5);
+        while rig.tab().goes_on_at() != Some(armed.resume_at_ms) { assert!(Instant::now() < until, "the tab says when"); std::thread::sleep(MOMENT); }
+        let resumes = rig.manager.auto_resume();
+        assert_eq!(resumes.process_due(armed.resume_at_ms), 1);
+        assert_eq!((rig.times_it_went_on(), rig.status(), rig.banner()), (1, TabStatus::InProgress, None));
+        assert_eq!(resumes.process_due(armed.resume_at_ms), 0);
+        assert_eq!(rig.times_it_went_on(), 1, "nothing is sent twice");
+        // Still the same person's turn: cut off again, it goes on again.
+        lose(&rig);
+        assert!(rig.timer().is_some_and(|again| again.dispatch_id != armed.dispatch_id));
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+    {
+        let (rig, engine) = Rig::asked_over_pipes();
+        lose(&rig);
+        let armed = rig.timer().expect("it goes on by itself");
+        rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+        assert_eq!(rig.manager.auto_resume().process_due(armed.resume_at_ms), 0);
+        assert_eq!((rig.times_it_went_on(), rig.status(), rig.banner()), (0, TabStatus::Waiting, Some(RecoveryKind::Disconnected)));
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+    // Asking again does not mend these.
+    for end in ["API Error: 400 The request was refused.", "Prompt is too long"] {
+        let (rig, engine) = Rig::asked_over_pipes();
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed(end), &Mutex::new(String::new()));
+        assert_eq!(rig.timer(), None, "{end}");
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+}
+
+/// The runtime ended under a chat over pipes: the next one takes its turn up, once.
+#[test]
+fn a_turn_over_pipes_that_a_restart_cut_off_is_taken_up_once() {
+    let (rig, engine) = Rig::asked_over_pipes();
+    // As the next runtime finds the tab: no agent in it, and no end in its transcript.
+    engine.stop_session(SESSION, TAB).unwrap();
+    {
+        let mut rt = rig.rt.lock().unwrap();
+        rt.engine = Engine::None;
+        rt.turn_open = false;
+        rt.turn_local_owner_generation = None;
+    }
+    let none = HashSet::new();
+    rig.manager.continue_cut_off_turns(&HashSet::new(), &none);
+    let resumes = rig.manager.auto_resume();
+    let armed = resumes.get(SESSION, TAB).expect("it goes on by itself");
+    assert!(armed.status.is_pending() && armed.cut_off.is_some_and(|cut_off| cut_off.cause == cut_off::Cause::Restarted));
+    resumes.cancel(SESSION, TAB, "user_cancelled").unwrap();
+    rig.manager.continue_cut_off_turns(&HashSet::new(), &none);
+    assert!(!resumes.get(SESSION, TAB).unwrap().status.is_pending());
+}
+
 #[test]
 fn a_claude_chat_resumes_only_a_conversation_that_was_written_down() {
     let (rig, engine) = Rig::chatting("opus");

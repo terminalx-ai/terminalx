@@ -5582,6 +5582,8 @@ impl SessionManager {
         let mut automation_turn_done: Option<(TurnStatus, Option<String>, Option<String>, u64)> = None;
         let mut next_queued: Option<(PendingMessage, u64, u64, Option<String>, bool)> = None;
         let mut signed_out = false;
+        // What the turn that ends here failed on, where that asks something of the reader.
+        let mut ended_on: Option<(RecoveryKind, crate::recovery_log::Source)> = None;
         let mut claim_queued = false;
         let mut reopened_turn = false;
         let retire_signed_out = {
@@ -5826,6 +5828,8 @@ impl SessionManager {
                 self.stall_disproved(&mut rt);
             }
             for mut payload in payloads {
+                // The end that follows raises the warning itself.
+                if matches!(payload, Payload::Recovery { .. }) && rt.turn_open && rt.queued.is_empty() { continue; }
                 // Providers on this path report no duration. Without one the chat
                 // falls back to wall-clock time from prompt to end, which counts
                 // hours the machine slept. The turn's monotonic clock does not on
@@ -5835,6 +5839,11 @@ impl SessionManager {
                 }
                 self.agent_progress(&mut rt, &payload, true);
                 let closes_turn = matches!(payload, Payload::TurnCompleted { .. });
+                if closes_turn && rt.turn_open {
+                    ended_on = recovery::failure(&payload)
+                        .filter(|kind| *kind != RecoveryKind::Failed)
+                        .map(|kind| (kind, crate::recovery_log::source_of(&payload)));
+                }
                 if closes_turn
                     && rt.stalled_at.take().is_some()
                     && rt.recovery.take().is_some()
@@ -5905,7 +5914,7 @@ impl SessionManager {
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         claim_queued = true;
                     } else {
-                        self.set_status(&mut rt, TabStatus::Completed);
+                        self.settle_structured_end(&mut rt, ended_on);
                         if turn_was_open {
                             if let Some((status, final_text, detail)) = turn_done_parts {
                                 // The provider queue above has priority. Once it is empty,
@@ -5936,7 +5945,7 @@ impl SessionManager {
                 // Withdrawn meanwhile: the turn's end still settles the tab.
                 if next_queued.is_none() {
                     rt.asker.turn = false;
-                    self.set_status(&mut rt, TabStatus::Completed);
+                    self.settle_structured_end(&mut rt, ended_on);
                 }
             } else if matches!(event, StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) && !rt.turn_open {
                 rt.asker.turn = false;
@@ -6005,6 +6014,17 @@ impl SessionManager {
         }
         if let Some(outcome) = closed_turn_outcome {
             crate::swarm_host::on_turn_completed(self, session_id, tab_id, outcome);
+        }
+    }
+
+    /// The state a structured turn's end leaves, by the rule of the other
+    /// engines: a limit, a full context, a refused sign-in or a lost connection
+    /// leaves its warning and waits for the reader, or for its timer. A general
+    /// failure is an end, told as failed.
+    fn settle_structured_end(&self, rt: &mut TabRuntime, ended_on: Option<(RecoveryKind, crate::recovery_log::Source)>) {
+        match ended_on {
+            Some((kind, source)) => self.needs_recovery(rt, kind, source),
+            None => self.set_status(rt, TabStatus::Completed),
         }
     }
 

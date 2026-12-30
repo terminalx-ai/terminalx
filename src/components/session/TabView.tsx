@@ -2906,8 +2906,8 @@ export function TabView({
       onRetryInNewChat={onRetryInNewChat}
       onContinueInNewChat={!readOnly && !viewing && !gate?.blocked && (local ? mayHandOff : Boolean(handoff)) && continueElsewhere ? handleContinueElsewhere : undefined}
       signIn={failureSignIn}
-      // A cut-off turn's timer is on the cards above the composer.
-      autoResume={autoResumeControl?.entry.cutOff ? null : autoResumeControl}
+      // Only a timer that no card above the composer shows.
+      autoResume={autoResumeControl?.entry.cutOff || timerCard(autoResumeControl?.entry, recovery) ? null : autoResumeControl}
       backToOriginalAgent={backToOriginalAgent}
       onCompact={!readOnly && backend.caps.write && !gate?.blocked ? handleCompact : undefined}
       onSendAgain={backend.resendMessage && !gate?.blocked ? sendAgain : undefined}
