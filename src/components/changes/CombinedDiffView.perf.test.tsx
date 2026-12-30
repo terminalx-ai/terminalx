@@ -114,4 +114,114 @@ describe("Combined review viewport bounds", () => {
     intersect(chunk, true);
     expect(screen.getByText("Saved")).toBeTruthy();
   });
+
+  it("does not recreate ResizeObservers or call getBoundingClientRect across 20 line selections", () => {
+    let roConstructions = 0;
+    let roDisconnects = 0;
+    let gbrCalls = 0;
+
+    class SpyResizeObserver {
+      constructor() { roConstructions++; }
+      observe() {}
+      unobserve() {}
+      disconnect() { roDisconnects++; }
+    }
+    vi.stubGlobal("ResizeObserver", SpyResizeObserver);
+    const origGbr = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      gbrCalls++;
+      return { ...origGbr.call(this), height: 240 } as DOMRect;
+    });
+
+    const files: CombinedDiffFileInput[] = [
+      added("src/big-0.ts", 400),
+      ...Array.from({ length: 14 }, (_, idx) => added(`src/file-${idx + 1}.ts`, 20)),
+    ];
+
+    const { container } = render(<CombinedDiffView workspaceKey="perf-ro-clicks" files={files} {...stores()} />);
+
+    for (const name of ["file:src/big-0.ts", "file:src/file-1.ts", "file:src/file-2.ts", "file:src/file-3.ts", "file:src/file-4.ts"]) {
+      const el = container.querySelector(`[data-combined-window="${name}"]`);
+      if (el) intersect(el, true);
+    }
+
+    // Confirm initial mount bound one ResizeObserver per mounted window without churn.
+    expect(roConstructions).toBeGreaterThan(0);
+    expect(roDisconnects).toBe(0);
+
+    roConstructions = 0;
+    roDisconnects = 0;
+    gbrCalls = 0;
+
+    for (let line = 1; line <= 20; line++) {
+      // Query directly by aria-label so jsdom's ARIA tree walk does not dominate the test budget.
+      const btn = container.querySelector(`button[aria-label="Comment on src/big-0.ts line ${line} (new)"]`);
+      expect(btn).toBeTruthy();
+      fireEvent.mouseDown(btn!, { button: 0 });
+      fireEvent.mouseUp(btn!);
+    }
+
+    expect(roConstructions).toBe(0);
+    expect(roDisconnects).toBe(0);
+    expect(gbrCalls).toBe(0);
+  });
+
+  it("keeps ResizeObserver bound across parent re-renders and re-measures height when layoutKey changes", () => {
+    let roConstructions = 0;
+    let roDisconnects = 0;
+    let gbrCalls = 0;
+    let mockHeight = 120;
+
+    class SpyResizeObserver {
+      constructor() { roConstructions++; }
+      observe() {}
+      unobserve() {}
+      disconnect() { roDisconnects++; }
+    }
+    vi.stubGlobal("ResizeObserver", SpyResizeObserver);
+    const origGbr = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      gbrCalls++;
+      return { ...origGbr.call(this), height: mockHeight } as DOMRect;
+    });
+
+    function Harness({ tick, layoutKey }: { tick: number; layoutKey: string }) {
+      return (
+        <div>
+          {Array.from({ length: 10 }, (_, i) => (
+            <CombinedDiffWindow key={i} enabled initial estimate={100} name={`w-${i}`} layoutKey={`${layoutKey}-${i}`}>
+              {() => <p>window {i} tick {tick}</p>}
+            </CombinedDiffWindow>
+          ))}
+        </div>
+      );
+    }
+
+    const { rerender, container } = baseRender(<Harness tick={0} layoutKey="unified" />);
+    expect(roConstructions).toBe(10);
+    expect(roDisconnects).toBe(0);
+    expect(gbrCalls).toBe(10);
+
+    roConstructions = 0;
+    roDisconnects = 0;
+    gbrCalls = 0;
+    for (let tick = 1; tick <= 20; tick++) {
+      rerender(<Harness tick={tick} layoutKey="unified" />);
+    }
+    expect(roConstructions).toBe(0);
+    expect(roDisconnects).toBe(0);
+    expect(gbrCalls).toBe(0);
+
+    // Changing layoutKey re-measures without tearing down and recreating the ResizeObserver.
+    mockHeight = 260;
+    rerender(<Harness tick={21} layoutKey="split" />);
+    expect(roConstructions).toBe(0);
+    expect(roDisconnects).toBe(0);
+    expect(gbrCalls).toBe(10);
+
+    const firstWindow = container.querySelector('[data-combined-window="w-0"]')!;
+    intersect(firstWindow, false);
+    const placeholder = container.querySelector('[data-combined-placeholder="w-0"]') as HTMLElement;
+    expect(placeholder.style.height).toBe("260px");
+  });
 });
