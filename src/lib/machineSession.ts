@@ -409,6 +409,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
     () => ({
       ...cloudBackend,
       projectName,
+      machineRunsAs: machine?.runsAs ?? null,
       readOnlyReason: cloudBackend.readOnlyReason ?? sendBlocked,
       // The composer keeps a prompt typed meanwhile; the person sends it once the machine is back.
       sendHeldReason: sendBlocked,
@@ -419,7 +420,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
         return found ? { signIn: found, organizationId: "", machine: name } : null;
       },
     }),
-    [cloudBackend, projectName, sendBlocked, signIn, name],
+    [cloudBackend, projectName, machine?.runsAs, sendBlocked, signIn, name],
   );
 
   const ownTabs = useMemo(() => {

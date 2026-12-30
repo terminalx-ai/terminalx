@@ -13,6 +13,7 @@ import {
 } from "@/lib/machineListen";
 import type { MachineListen } from "@/types/machines";
 import { pageCard, pageHeading } from "./MachinePageAgents";
+import { RootClaudeNotice } from "./RootClaudeNotice";
 
 const REMOTE_OPTIONS = REMOTE_LISTEN_CHOICES.map((choice) => ({
   value: choice.value,
@@ -27,7 +28,7 @@ const REMOTE_OPTIONS = REMOTE_LISTEN_CHOICES.map((choice) => ({
  * can become root. Changing it needs `machine/9` and a computer that manages
  * the machine.
  */
-export function MachinePageHosting({ name, client, connected, manage }: { name: string; client: WorkspaceRpcClient | null; connected: boolean; manage: boolean }) {
+export function MachinePageHosting({ name, sshHost, client, connected, manage }: { name: string; sshHost?: string | null; client: WorkspaceRpcClient | null; connected: boolean; manage: boolean }) {
   const hosting = useMachineHosting(client, connected);
   let body;
   if (hosting.listen) {
@@ -89,6 +90,9 @@ export function MachinePageHosting({ name, client, connected, manage }: { name: 
               {runsAsText(hosting.runsAs)}
               {hosting.runsAs.root ? `. ${ROOT_WARNING}` : sudo ? ` · ${sudo}` : "."}
             </p>
+          )}
+          {hosting.runsAs?.root && (
+            <RootClaudeNotice fallback={hosting.runsAs.claudeRootFallback} host={sshHost ?? name} testId="machine-root-claude-notice" />
           )}
         </div>
         {hosting.error && (

@@ -46,6 +46,8 @@ export interface ComposerPermissionMenuProps {
   heading?: string;
   /** Optional default mode from user settings; displays a quiet "From settings" tag beside that option. */
   settingsMode?: string | null;
+  /** Optional hint shown under Full access when the target host restricts it (e.g. Claude Code running as root). */
+  bypassHint?: string | null;
   /** Optional keyboard shortcut to display beside Plan. */
   planShortcut?: string[];
   /** Optional footer content (e.g., microphone selector separator + submenu). */
@@ -71,6 +73,7 @@ export function ComposerPermissionMenu({
   disabled = false,
   heading = "Permissions",
   settingsMode = null,
+  bypassHint = null,
   planShortcut,
   footer,
   onChoose,
@@ -189,6 +192,14 @@ export function ComposerPermissionMenu({
                     )}
                   </span>
                   {m.hint && <span className="text-2xs leading-snug text-muted-foreground">{m.hint}</span>}
+                  {m.id === BYPASS_MODE && bypassHint && (
+                    <span
+                      data-testid="permission-option-bypass-root-hint"
+                      className="text-2xs leading-snug text-warning"
+                    >
+                      {bypassHint}
+                    </span>
+                  )}
                 </span>
               </DropdownMenuRadioItem>
             );

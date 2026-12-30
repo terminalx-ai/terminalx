@@ -695,4 +695,52 @@ describe("OpenSshHostDialog", () => {
     expect(shortSshConfigPath(null)).toBe("~/.ssh/config (default)");
     expect(shortSshConfigPath("/Users/alex/.ssh/work")).toBe("~/.ssh/work");
   });
+
+  it("warns upfront when connecting as root and after connect when the remote host reports root", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "discover_ssh_hosts") return [DEV_BOX];
+      if (cmd === "inspect_ssh_host_key") {
+        return {
+          host: "203.0.113.10",
+          port: 22,
+          known: true,
+          changed: false,
+          fingerprints: [],
+        } satisfies SshHostKeyInspection;
+      }
+      if (cmd === "ssh_connect_and_pair") {
+        return {
+          deploy: makeResult({ target: "root@203.0.113.10", remoteUser: "root", remoteIsRoot: true }),
+          tunnel: null,
+          machine: pairedMachine({
+            machineId: "ssh-root-1",
+            name: "root-vps",
+            runsAs: { user: "root", root: true, passwordlessSudo: null, claudeRootFallback: "auto" },
+          }),
+          fallbackToManualPair: false,
+          fallbackReason: null,
+        } satisfies SshConnectAndPairResult;
+      }
+      throw new Error(`unexpected ${cmd}`);
+    });
+
+    render(<OpenSshHostDialog open onOpenChange={vi.fn()} />);
+    const input = await screen.findByLabelText("SSH host");
+    expect(screen.queryByTestId("open-ssh-root-notice")).toBeNull();
+
+    fireEvent.change(input, { target: { value: "root@203.0.113.10" } });
+    const notice = screen.getByTestId("open-ssh-root-notice");
+    expect(notice.textContent).toContain("Claude Code won’t use Full access as root");
+    fireEvent.click(screen.getByTestId("open-ssh-root-notice-toggle"));
+    expect(screen.getByTestId("open-ssh-root-notice-guide").textContent).toContain("dev@203.0.113.10");
+
+    fireEvent.change(input, { target: { value: "dev@203.0.113.10" } });
+    expect(screen.queryByTestId("open-ssh-root-notice")).toBeNull();
+
+    fireEvent.change(input, { target: { value: "root@203.0.113.10" } });
+    fireEvent.submit(input.closest("form")!);
+
+    const afterNotice = await screen.findByTestId("open-ssh-connected-root-notice");
+    expect(afterNotice.textContent).toContain("Claude Code won’t use Full access as root");
+  });
 });
