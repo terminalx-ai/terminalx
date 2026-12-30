@@ -481,23 +481,27 @@ export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: Tab
   if (next !== "waiting") noLongerWaits(session.id, tab.id);
   let kind: AttentionKind | null = null;
   if (next === "waiting" && prev !== "waiting") kind = "waiting";
-  else if (next === "completed" && prev === "in_progress") kind = "done";
+  else if (next === "completed" && prev === "in_progress") kind = tab.turnFailed ? "failed" : "done";
   if (!kind) return;
   // Helpers report through their parent, not directly to the reader. This also
   // covers retry workers and verifier tabs, without waiting for run metadata.
   if (session.parent) return;
   // A duty's run tells its owner through its report (PRO-471): "nothing new" tells nobody, quiet hours hold the rest.
-  if (session.botDuty && kind === "done") return;
+  if (session.botDuty && kind !== "waiting") return;
   // A tab the reader muted raises nothing: no banner, no notice, no tone. Its row and the dock badge still show its state.
   if (isTabMuted(session, tab.id, getSessions().chatsPath)) return;
   if (kind === "done") {
     noteCompleted(session.id, tab.id);
     return;
   }
-  if (asks) {
+  if (asks || tab.turnFailed) {
     noLongerWaits(session.id, tab.id);
-    raiseAttention(session, tab, kind);
-  } else unlessItGoesOn(session.id, tab.id, () => raiseAttention(session, tab, "waiting"));
+    raiseAttention(session, tab, tab.turnFailed ? "failed" : kind);
+  } else unlessItGoesOn(session.id, tab.id, () => {
+    // By now the tab may say that its turn failed, which is another thing than waiting for an answer.
+    const now = getSessions().sessions.find((one) => one.id === session.id)?.tabs.find((one) => one.id === tab.id) ?? tab;
+    raiseAttention(session, now, now.turnFailed ? "failed" : "waiting");
+  });
 }
 
 function raiseAttention(session: SessionEntry, tab: TabEntry, kind: AttentionKind) {

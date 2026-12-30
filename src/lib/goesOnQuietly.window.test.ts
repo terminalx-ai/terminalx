@@ -58,6 +58,26 @@ describe("the card for a chat that waits", () => {
     expect(cards()).toEqual([]);
   });
 
+  it("says that a turn failed, and not that the chat needs an answer", async () => {
+    // It ends as completed, as a structured chat does.
+    tells(id, { type: "turn_completed", status: "error", finalText: "boom" } as Payload);
+    setTabStatus(id, `${id}-t`, "completed", true);
+    expect(cards()).toEqual(["TerminalX — Agent hit a problem"]);
+  });
+
+  it("says it too where the failed chat waits and its tab says so a moment later", async () => {
+    tells(id, { type: "recovery", kind: "failed" } as Payload);
+    expect(cards()).toEqual([]);
+    patchTab(id, `${id}-t`, { turnFailed: true });
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(cards()).toEqual(["TerminalX — Agent hit a problem"]);
+  });
+
+  it("leaves a turn that ended well to the row and its sound", () => {
+    setTabStatus(id, `${id}-t`, "completed");
+    expect(cards()).toEqual([]);
+  });
+
   it("comes a moment later for one that does not go on, and when it gave up", async () => {
     cutOff();
     expect(cards()).toEqual([]);
