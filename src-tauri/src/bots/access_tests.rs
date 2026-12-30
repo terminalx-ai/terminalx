@@ -828,7 +828,13 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
         // Behind a prefix that may or may not leave the change to the shell, the next one is read from both folders.
         "x+=1 cd ~/code; cd ..; cat .ssh/id_rsa", "a[0]=1 cd ~/code; cd ..; cat .ssh/id_rsa", "repeat 1 cd ~/code; cd ..; cat .ssh/id_rsa", "nocorrect cd ~/code; cd ..; cat .ssh/id_rsa", "unheardof cd ~/code; cd ..; cat .ssh/id_rsa", "cd ~; env cd a/b; cd c; cat ../.ssh/id_rsa",
         // Somebody's home in a command line handed on, and a folder by its place in the shell's list.
-        "sh -c 'cat ~root/.ssh/id_rsa'", "watch 'cat ~root/.ssh/id_rsa'", "watch 'cd ~root && cat .ssh/id_rsa'", "pushd ~; pushd /tmp; cat ~1/.ssh/id_rsa"] {
+        "sh -c 'cat ~root/.ssh/id_rsa'", "watch 'cat ~root/.ssh/id_rsa'", "watch 'cd ~root && cat .ssh/id_rsa'", "pushd ~; pushd /tmp; cat ~1/.ssh/id_rsa",
+        // Commands inside an expansion are read where they stand, whatever closes a parenthesis there.
+        "echo ${x:-$(echo \\); cd ~/code; cat ../.ssh/id_rsa)}", "echo ${x:-$(case a in a) cd ~/code; cat ../.ssh/id_rsa;; esac)}", "echo \"${x:-$(echo \\); cd ~/code; cat ../.ssh/id_rsa)}\"", "echo \"${x:-$(case a in a) cd ~/code; cat ../.ssh/id_rsa;; esac)}\"", "echo \"$(case a in a) cd ~/code; cat ../.ssh/id_rsa;; esac)\"", "cat ${x:-<(cd ~/code; cat ../.ssh/id_rsa)}", "- tar cf /tmp/home.tar ~",
+        // Where shells end an expansion differently, or `$$` stands before a brace.
+        "echo \"$${\"; cd ~/code; cat ../.ssh/id_rsa; echo \"}\"", "echo \"${x%'}\"'}\"; cd ~/code; cat ../.ssh/id_rsa; echo \\'", "echo \"$$(\"; cd ~/code; cat ../.ssh/id_rsa; echo \")\"", "(# don't stop\ncd ~/code\ncat ../.ssh/id_rsa\n# it's done\n)",
+        // Back to a folder left before: any of those read so far.
+        "cd ~/code; cd /tmp; cd -; cd ..; cat .ssh/id_rsa", "pushd ~/code; pushd /tmp; popd; cd ..; cat .ssh/id_rsa", "pushd ~/code; pushd /tmp; pushd; cd ..; cat .ssh/id_rsa", "pushd ~/code; pushd /tmp; pushd +1; cd ..; cat .ssh/id_rsa"] {
         if !is_refused(&gate_of(&chat.id, &shell(command, &cwd))) { wrong.push(format!("left: {command}")); }
     }
     for input in [json!({"pattern": "BEGIN OPENSSH", "path": "~"}), json!({"pattern": "aws_secret", "path": "/"}), json!({"pattern": "x", "path": cwd, "glob": "~/.ssh/*"})] {
@@ -853,6 +859,9 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
         // A `~` in a text or a version is nobody's home folder.
         "git commit -m \"takes ~5 minutes\"", "terminalx bots reply --text \"This takes ~5 minutes\"", "terminalx bots message atlas 'Build done in ~10 min' --kind status", "terminalx bots memory add 'CI takes ~20 minutes'", "terminalx bots reply --text 'Thanks ~alice, done'", "gem install rails -v '~> 7.0'", "npm install react@~18.2.0", "git commit -F - <<'EOF'\nThanks ~alice, ~5 minutes\nEOF",
         // `/` and `~` for programs that read no file below them.
+        "echo $((total / 10)) $(((after - before) * 1000 / 7))", "docker run --rm -w / alpine true", "ssh build.example.com ls /", "kubectl exec pod -- ls /", "scp build:~deploy/app.tgz .",
+        // An apostrophe in a comment or in a text opens no quote, also beside the name of a shell.
+        "x=$(\n# don't stop here\nls\n)", "grep -rn bash \"don't run\"", "gh issue create --title bash --body \"Don't do it\"", "echo \"${x//$'\\n'/ }\" && ls", "echo \"${x#'v'}\" && ls", "git commit -m \"$(printf '%s' \"it's done\")\"", "cd src; ls; cd -; ls",
         "df -h /", "df -h ~", "[[ \"$PWD\" == / ]]", "expr 10 / 2", "sort -t / -k 2 notes.txt"] {
         let gate = gate_of(&chat.id, &shell(command, &cwd));
         if gate != Gate::Leave { wrong.push(format!("not left: {command}: {gate:?}")); }
@@ -862,8 +871,16 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
     for deep in [format!("{}cd ~", "eval ".repeat(5_000)), format!("echo {}cd ~{}", "${ ".repeat(5_000), "; }".repeat(5_000))] {
         assert!(is_refused(&gate_of(&chat.id, &shell(&deep, &cwd))));
     }
+    // However a line is built, it is judged well within the ten seconds an agent waits for its hook.
+    let nested = |open: &str, close: &str, text: &str| format!("{}{text}{}", open.repeat(9), close.repeat(9));
+    let words = |count: usize| (0..count).map(|at| format!("a{at}")).collect::<Vec<_>>().join(" ");
+    for slow in [nested("echo ${ ", "; }", &words(2_000)), format!("echo '{}'", nested("echo ${ ", "; }", &words(2_000))), nested("echo \"a b $(", ")\"", &words(2_000)), nested("x=$(cd b; ", ")", &words(2_000)), "env ".repeat(5_000), (0..2_000).map(|at| format!("cd a{at}; ")).collect::<String>()] {
+        let start = std::time::Instant::now();
+        gate_of(&chat.id, &shell(&slow, &cwd));
+        assert!(start.elapsed() < std::time::Duration::from_secs(8), "{} took {:?}", &slow[..30], start.elapsed());
+    }
     // A refusal says what it is about: a start folder, or a name to write in another way.
-    for (command, said) in [("tar czf /tmp/home.tgz ~", "too broad"), ("kubectl exec pod -- ls /", "too broad"), ("cat ~root/notes", "you need not ask your owner")] {
+    for (command, said) in [("tar czf /tmp/home.tgz ~", "too broad"), ("zip -r /tmp/home.zip /", "too broad"), ("cat ~root/notes", "you need not ask your owner")] {
         let Gate::Refuse(why) = gate_of(&chat.id, &shell(command, &cwd)) else { panic!("{command} passed") };
         assert!(why.contains(said) && !why.contains("bots.json"), "the refusal of {command} does not say so");
     }

@@ -532,8 +532,9 @@ pub(crate) struct Word {
     pub(crate) text: String,
     pub(crate) dynamic: bool,
     /// The word as the shell keeps it, where `text` leaves something out: a
-    /// backslash that escapes nothing in double quotes (`"C:\code"`), and a
-    /// backtick substitution. A folder is read from this.
+    /// backslash that escapes nothing in double quotes (`"C:\code"`). For a
+    /// substitution it has only the signs, `$()`: its commands are read apart.
+    /// A folder, and a command line in a word, are read from this.
     pub(crate) exact: String,
     /// Where in `exact` the first quoted or escaped part begins.
     pub(crate) quoted: Option<usize>,
@@ -718,11 +719,11 @@ fn scan_in_command<T>(words: &[Word], depth: usize, matches: &dyn Fn(&str, &[&st
             return CommandScan::Opaque("dynamic subcommand cannot be safely inspected");
         }
     }
-    let arg_texts: Vec<String> = args.iter().map(|w| w.text.clone()).collect();
+    let arg_texts: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
     let arg_refs: Vec<&str> = if base_prog == "git" {
         git_arguments(&arg_texts)
     } else {
-        arg_texts.iter().map(String::as_str).collect()
+        arg_texts
     };
     match matches(base_prog, &arg_refs) {
         Some(found) => CommandScan::Matched(found),
@@ -763,10 +764,10 @@ pub(crate) fn base(word: &str) -> &str {
 }
 
 /// git's arguments from its subcommand on: `-C dir -c a=b push` is `push`.
-fn git_arguments(args: &[String]) -> Vec<&str> {
+fn git_arguments<'a>(args: &[&'a str]) -> Vec<&'a str> {
     let mut at = 0;
     while let Some(arg) = args.get(at) {
-        if GIT_VALUE_OPTIONS.contains(&arg.as_str()) {
+        if GIT_VALUE_OPTIONS.contains(arg) {
             at += 2;
         } else if arg.starts_with('-') {
             at += 1;
@@ -774,7 +775,7 @@ fn git_arguments(args: &[String]) -> Vec<&str> {
             break;
         }
     }
-    args.get(at..).unwrap_or_default().iter().map(String::as_str).collect()
+    args.get(at..).unwrap_or_default().to_vec()
 }
 
 /// The words of `command` when it is one plain command, as a shell would
@@ -804,8 +805,8 @@ fn parse_simple_commands(command: &str) -> Result<Vec<Simple>, &'static str> {
 /// The simple commands of a command line, and why the rest could not be read
 /// when they are only those before an opaque construct.
 pub(crate) fn simple_commands(command: &str) -> (Vec<Simple>, Option<&'static str>) {
-    let mut reader = Reader::default();
-    let opaque = reader.read(command).err();
+    let mut reader = Reader::new(command, 0);
+    let opaque = reader.list(false).err();
     let mut commands = reader.commands;
     // `if`, `then`, `do` and the like introduce a command; they are not one.
     for Simple { words, .. } in &mut commands {
@@ -817,10 +818,22 @@ pub(crate) fn simple_commands(command: &str) -> (Vec<Simple>, Option<&'static st
     (commands, opaque)
 }
 
-/// A command line being read: the commands done, and the one it is in.
+/// A command line being read, once, from its start to its end. The commands of
+/// a substitution are read where it stands, in the same pass: a word keeps its
+/// text, and nobody has to look for commands in that text again.
 #[derive(Default)]
-struct Reader {
+struct Reader<'a> {
+    source: &'a str,
+    at: usize,
     commands: Vec<Simple>,
+    open: Open,
+    /// How many expansions and substitutions the one being read stands in.
+    nested: usize,
+}
+
+/// The list of commands being read: the line's own, or that of a `$(…)` in it.
+#[derive(Default)]
+struct Open {
     simple: Simple,
     word: Option<Word>,
     /// A redirection operator was read, and the next word is what it points at.
@@ -828,18 +841,71 @@ struct Reader {
     /// How many words stood before a `&>`. To bash and zsh it redirects; to a
     /// plain `sh` the command ends at its `&`, and what follows is another one.
     ends_in_sh: Option<usize>,
-    /// The last character was a brace or a `(`. Those end a command here, but
-    /// a `#` right after one goes on with the shell's word (`${x}#`, `{#}`,
-    /// zsh's `(#i)`): it starts no comment.
-    joined: bool,
-    /// How many expansions and substitutions this one stands in.
-    nested: usize,
+    /// What a `#` would be right after the character just read.
+    hash: Hash,
+    /// How many `case` are open here, whose patterns end in a `)` of their own,
+    /// and how many were open around each `(` not closed yet.
+    cases: usize,
+    outer_cases: Vec<usize>,
+    /// The word `case` stands where it may or may not begin one.
+    odd_case: bool,
 }
 
-impl Reader {
-    /// Each level is read again as a command line of its own, so more than
-    /// anyone writes by hand would take ever longer to read.
+/// What a `#` is that no word stands before.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Hash {
+    /// The start of a comment.
+    #[default]
+    Comment,
+    /// After a brace, which ends a command here and not in the shell: a part
+    /// of its word (`{#}`, `{a,b}#`).
+    Word,
+    /// After a `(` in the middle of a command: zsh's `(#i)`, or nothing known.
+    Flag,
+}
+
+/// A part of a word that was read past what is nested in it.
+struct Piece {
+    text: String,
+    exact: String,
+    /// What of it is neither an expansion nor a substitution.
+    literal: String,
+    dynamic: bool,
+}
+
+/// Words that a command may follow as if nothing stood before it.
+const INTRODUCE: &[&str] = &["if", "then", "else", "elif", "do", "while", "until", "!", "time", "-p"];
+const ENDS_DIFFER: &str = "an expansion that shells end in different places cannot be safely inspected";
+
+impl<'a> Reader<'a> {
+    /// More levels than anyone writes by hand are not read.
     const MOST_NESTED: usize = 10;
+
+    fn new(source: &'a str, nested: usize) -> Self {
+        Reader { source, nested, ..Reader::default() }
+    }
+
+    fn rest(&self) -> &'a str {
+        &self.source[self.at..]
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.rest().chars().next()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.at += c.len_utf8();
+        Some(c)
+    }
+
+    fn next_if(&mut self, wanted: char) -> bool {
+        let there = self.peek() == Some(wanted);
+        if there {
+            self.at += wanted.len_utf8();
+        }
+        there
+    }
 
     fn deeper(&self) -> Result<usize, &'static str> {
         if self.nested >= Self::MOST_NESTED {
@@ -849,29 +915,45 @@ impl Reader {
     }
 
     fn word(&mut self) -> &mut Word {
-        self.word.get_or_insert_with(Word::default)
+        self.open.word.get_or_insert_with(Word::default)
+    }
+
+    /// Whether a command begins with the word that comes next.
+    fn begins(&self) -> bool {
+        self.open.simple.words.iter().all(|word| INTRODUCE.contains(&word.text.as_str()))
     }
 
     fn end_word(&mut self) {
-        let Some(done) = self.word.take() else { return };
-        if std::mem::take(&mut self.redirecting) {
+        let Some(done) = self.open.word.take() else { return };
+        if std::mem::take(&mut self.open.redirecting) {
             // `>! file`: zsh writes to `file`, bash to `!` and takes `file` as an argument.
-            self.simple.unclear |= done.text == "!" && done.quoted.is_none();
-            self.simple.redirected.push(done);
-        } else {
-            self.simple.words.push(done);
+            self.open.simple.unclear |= done.text == "!" && done.quoted.is_none();
+            self.open.simple.redirected.push(done);
+            return;
         }
+        let before = |back: usize| self.open.simple.words.len().checked_sub(back).map(|at| self.open.simple.words[at].text.as_str());
+        match done.text.as_str() {
+            _ if done.quoted.is_some() => {}
+            "case" if self.begins() => self.open.cases += 1,
+            "esac" if self.begins() || before(3) == Some("case") => self.open.cases = self.open.cases.saturating_sub(1),
+            "in" if before(2) == Some("case") => {
+                let words = &self.open.simple.words;
+                self.open.odd_case |= !words[..words.len() - 2].iter().all(|word| INTRODUCE.contains(&word.text.as_str()));
+            }
+            _ => {}
+        }
+        self.open.simple.words.push(done);
     }
 
     fn end_command(&mut self) {
         self.end_word();
-        if std::mem::take(&mut self.redirecting) {
+        if std::mem::take(&mut self.open.redirecting) {
             // Its target was not read (`>{`): kept as a redirection to nothing known.
-            self.simple.unclear = true;
-            self.simple.redirected.push(Word::default());
+            self.open.simple.unclear = true;
+            self.open.simple.redirected.push(Word::default());
         }
-        let done = std::mem::take(&mut self.simple);
-        let rest = self.ends_in_sh.take().map(|at| done.words[at..].to_vec()).unwrap_or_default();
+        let done = std::mem::take(&mut self.open.simple);
+        let rest = self.open.ends_in_sh.take().map(|at| done.words[at..].to_vec()).unwrap_or_default();
         if !done.words.is_empty() || !done.redirected.is_empty() {
             self.commands.push(done);
         }
@@ -880,269 +962,334 @@ impl Reader {
         }
     }
 
-    /// The commands of a substitution, which run before the one it stands in.
-    fn substitution(&mut self, inner: &str, backticks: bool) -> Result<(), &'static str> {
-        let mut reader = Reader { nested: self.deeper()?, ..Reader::default() };
-        let read = reader.read(inner);
-        self.commands.extend(reader.commands.into_iter().map(|simple| Simple { backticks: simple.backticks || backticks, ..simple }));
-        read
-    }
-
     /// A redirection operator, whose first character was just read.
-    fn redirection(&mut self, first: char, chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<(), &'static str> {
+    fn redirection(&mut self, first: char) -> Result<(), &'static str> {
         // `2>`: a number joined to the operator is the descriptor, not an argument.
         let numbered = |word: &Word| word.quoted.is_none() && !word.text.is_empty() && word.text.chars().all(|c| c.is_ascii_digit());
-        if !self.redirecting && self.word.as_ref().is_some_and(numbered) {
+        if !self.open.redirecting && self.open.word.as_ref().is_some_and(numbered) {
             // Of more than one digit it is one to bash alone.
-            self.simple.unclear |= self.word.take().is_some_and(|word| word.text.len() > 1);
+            self.open.simple.unclear |= self.open.word.take().is_some_and(|word| word.text.len() > 1);
         }
         self.end_word();
         // `>>`, `<>`, then `>&`, `<&`, then `>|`, with zsh's `>>|` and `>&|`.
-        chars.next_if_eq(&'>');
-        chars.next_if_eq(&'&');
+        self.next_if('>');
+        self.next_if('&');
         if first == '>' {
-            chars.next_if_eq(&'|');
+            self.next_if('|');
         }
-        if chars.peek() == Some(&'(') {
+        if self.peek() == Some('(') {
             return Err("process substitution cannot be safely inspected");
         }
-        self.redirecting = true;
+        self.open.redirecting = true;
         Ok(())
     }
 
-    /// The inside of a `${…}` or `$(…)` whose opening was just read, up to its
-    /// own `close`: past quotes, escapes and what is nested in it. `quoted`
-    /// says that it stands in double quotes.
-    fn inside(&mut self, chars: &mut std::iter::Peekable<std::str::Chars>, close: char, quoted: bool) -> Result<String, &'static str> {
-        // `${ command; }` holds a command, with quotes of its own.
-        let quoted = quoted && !chars.peek().is_some_and(|c| c.is_whitespace() || *c == '|');
-        let mut inner = String::new();
-        let mut quote = None;
-        let (mut single, mut double, mut depth) = (false, false, 1usize);
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' if quote != Some('\'') => {
-                    inner.push(c);
-                    inner.extend(chars.next());
-                    continue;
-                }
-                '$' if quote != Some('\'') && matches!(chars.peek(), Some('{' | '(')) => {
-                    let end = if chars.next_if_eq(&'{').is_some() { '}' } else { chars.next(); ')' };
-                    self.nested = self.deeper()?;
-                    let nested = self.inside(chars, end, end == '}' && (quoted || quote.is_some()));
-                    self.nested -= 1;
-                    let nested = nested?;
-                    inner.push_str(&if end == '}' { format!("${{{nested}}}") } else { format!("$({nested})") });
-                    continue;
-                }
-                '\'' if quoted && quote.is_none() => single = true,
-                '\'' | '"' if quote.is_none() => {
-                    double |= c == '"';
-                    quote = Some(c);
-                }
-                _ if quote == Some(c) => quote = None,
-                '(' if close == ')' && quote.is_none() => depth += 1,
-                _ if c == close && quote.is_none() => {
-                    depth -= 1;
-                    if depth == 0 {
-                        // In double quotes a `'` is text to some expansions and a quote to others.
-                        if single && double {
-                            return Err("an expansion with both kinds of quotes cannot be safely inspected");
-                        }
-                        // `${ command; }` and `${| command; }` run it in this same shell.
-                        if close == '}' && inner.starts_with(|c: char| c.is_whitespace() || c == '|') {
-                            self.substitution(inner.trim_start_matches('|'), false)?;
-                        }
-                        return Ok(inner);
-                    }
-                }
-                _ => {}
-            }
-            inner.push(c);
-        }
-        Err("unterminated expansion cannot be safely inspected")
+    /// The commands of a `$(…)` whose opening was just read, up to its end.
+    fn substitution(&mut self) -> Result<(), &'static str> {
+        self.nested = self.deeper()?;
+        let around = std::mem::take(&mut self.open);
+        let read = self.list(true);
+        self.open = around;
+        self.nested -= 1;
+        read
     }
 
-    fn read(&mut self, command: &str) -> Result<(), &'static str> {
-        let mut chars = command.chars().peekable();
-        while let Some(c) = chars.next() {
-            let joined = std::mem::take(&mut self.joined);
+    /// The commands between backticks, the first of which was just read. A
+    /// backslash there escapes for the shell that reads them.
+    fn backticks(&mut self, quoted: bool) -> Result<(), &'static str> {
+        const OPEN: &str = "unterminated backtick substitution cannot be safely inspected";
+        let mut inner = String::new();
+        loop {
+            match self.next().ok_or(OPEN)? {
+                '`' => break,
+                '\\' => match self.next().ok_or(OPEN)? {
+                    c @ ('`' | '\\' | '$') => inner.push(c),
+                    '"' if quoted => inner.push('"'),
+                    c => inner.extend(['\\', c]),
+                },
+                c => inner.push(c),
+            }
+        }
+        let mut reader = Reader::new(&inner, self.deeper()?);
+        let read = reader.list(false);
+        self.commands.extend(reader.commands.into_iter().map(|simple| Simple { backticks: true, ..simple }));
+        read
+    }
+
+    /// The inside of `'…'` whose first quote was just read.
+    fn single(&mut self) -> Result<&'a str, &'static str> {
+        let inner = self.rest().split_once('\'').ok_or("unterminated single quote cannot be safely inspected")?.0;
+        self.at += inner.len() + 1;
+        Ok(inner)
+    }
+
+    /// The inside of `$'…'`: there alone a backslash keeps a quote from closing.
+    fn ansi(&mut self) -> Result<String, &'static str> {
+        let mut inner = String::new();
+        let mut escaped = false;
+        loop {
+            match self.next().ok_or("unterminated single quote cannot be safely inspected")? {
+                '\'' => break,
+                '\\' => {
+                    inner.push('\\');
+                    let next = self.next();
+                    escaped |= next == Some('\'');
+                    inner.extend(next);
+                }
+                c => inner.push(c),
+            }
+        }
+        // A plain `sh` knows no `$'…'` and ends it at the escaped quote.
+        if escaped && hides_commands(&inner) { Err(ENDS_DIFFER) } else { Ok(inner) }
+    }
+
+    /// The inside of `"…"` whose first quote was just read.
+    fn double(&mut self) -> Result<Piece, &'static str> {
+        let mut piece = Piece { text: String::new(), exact: String::new(), literal: String::new(), dynamic: false };
+        loop {
+            match self.next().ok_or("unterminated double quote cannot be safely inspected")? {
+                '"' => return Ok(piece),
+                '\\' => {
+                    let Some(escaped) = self.next() else { continue };
+                    piece.text.push(escaped);
+                    piece.literal.push(escaped);
+                    match escaped {
+                        '$' | '`' | '"' | '\\' => piece.exact.push(escaped),
+                        '\n' => {}
+                        _ => piece.exact.extend(['\\', escaped]),
+                    }
+                }
+                '$' => {
+                    let inner = self.dollar(true, false)?;
+                    piece.text.push_str(&inner.text);
+                    piece.exact.push_str(&inner.exact);
+                    piece.dynamic = true;
+                }
+                '`' => {
+                    let start = self.at - 1;
+                    self.backticks(true)?;
+                    piece.text.push_str(&self.source[start..self.at]);
+                    piece.exact.push_str("``");
+                    piece.dynamic = true;
+                }
+                c => {
+                    piece.text.push(c);
+                    piece.exact.push(c);
+                    piece.literal.push(c);
+                }
+            }
+        }
+    }
+
+    /// What a `$` that was just read begins. In `exact` a substitution stands
+    /// as `$()`: its commands were read, and are not part of the word.
+    fn dollar(&mut self, quoted: bool, ansi: bool) -> Result<Piece, &'static str> {
+        let start = self.at - 1;
+        let exact = match self.peek() {
+            Some('(') => {
+                self.next();
+                self.substitution()?;
+                "$()".to_string()
+            }
+            Some('{') => {
+                self.next();
+                self.nested = self.deeper()?;
+                let inner = self.expansion(quoted)?;
+                self.nested -= 1;
+                format!("${{{inner}}}")
+            }
+            // `$$` is a parameter of its own: the second one begins nothing.
+            Some('$') => {
+                self.next();
+                "$$".to_string()
+            }
+            Some('\'') if ansi => {
+                self.next();
+                let literal = self.ansi()?;
+                if quoted && literal.contains(['}', '"']) {
+                    return Err(ENDS_DIFFER);
+                }
+                let text = format!("${literal}");
+                return Ok(Piece { exact: text.clone(), text, literal, dynamic: true });
+            }
+            _ => "$".to_string(),
+        };
+        Ok(Piece { text: self.source[start..self.at].to_string(), exact, literal: String::new(), dynamic: true })
+    }
+
+    /// The inside of a `${…}` whose opening was just read, as `exact` has it.
+    /// Where shells may end it in different places, or what it takes for text
+    /// looks like commands, it is not read: a wrong end would hide them.
+    fn expansion(&mut self, quoted: bool) -> Result<String, &'static str> {
+        const OPEN: &str = "unterminated expansion cannot be safely inspected";
+        if self.peek().is_some_and(|c| c.is_whitespace() || c == '|') {
+            return Err("commands in `${ …; }` cannot be safely inspected");
+        }
+        let mut inner = String::new();
+        let mut literal = String::new();
+        let (mut single, mut double) = (false, false);
+        loop {
+            match self.next().ok_or(OPEN)? {
+                '}' => break,
+                '\\' => {
+                    inner.push('\\');
+                    inner.extend(self.next());
+                }
+                // In double quotes a `'` is text in a value, and in a pattern a quote to some shells.
+                '\'' if quoted && !takes_pattern(&inner) => {
+                    single = true;
+                    inner.push('\'');
+                }
+                '\'' => {
+                    let part = self.single()?;
+                    if quoted && part.contains(['}', '"', '$', '`', '\\']) {
+                        return Err(ENDS_DIFFER);
+                    }
+                    literal.push_str(part);
+                    inner.push_str(&format!("'{part}'"));
+                }
+                '"' => {
+                    double = true;
+                    let part = self.double()?;
+                    literal.push_str(&part.literal);
+                    inner.push_str(&format!("\"{}\"", part.exact));
+                }
+                '`' => {
+                    self.backticks(quoted)?;
+                    inner.push_str("``");
+                }
+                '$' => {
+                    let part = self.dollar(quoted, !quoted || takes_pattern(&inner))?;
+                    literal.push_str(&part.literal);
+                    inner.push_str(&part.exact);
+                }
+                '<' | '>' | '=' if !quoted && self.peek() == Some('(') => {
+                    return Err("process substitution cannot be safely inspected");
+                }
+                c => {
+                    literal.push(c);
+                    inner.push(c);
+                }
+            }
+        }
+        if (quoted && single && double) || hides_commands(&literal) {
+            return Err(ENDS_DIFFER);
+        }
+        Ok(inner)
+    }
+
+    /// Whether the `#` just read begins a comment.
+    fn comments(&self, hash: Hash) -> Result<bool, &'static str> {
+        match hash {
+            Hash::Comment => Ok(true),
+            Hash::Word => Ok(false),
+            Hash::Flag => {
+                let flag = self.rest().split_once(')').map_or("", |(flag, _)| flag);
+                if flag.is_empty() || !flag.chars().all(|c| c.is_ascii_alphanumeric() || ",.:^/*+-".contains(c)) {
+                    return Err("a `#` after a `(` that is no comment to every shell cannot be safely inspected");
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// The commands up to the end of the line, or of the `$(…)` they stand in.
+    fn list(&mut self, substituted: bool) -> Result<(), &'static str> {
+        loop {
+            let Some(c) = self.next() else {
+                self.end_command();
+                return if substituted { Err("unterminated command substitution cannot be safely inspected") } else { Ok(()) };
+            };
+            let hash = std::mem::take(&mut self.open.hash);
             match c {
                 '\\' => {
-                    if let Some(next) = chars.next().filter(|next| *next != '\n') {
-                        let mut bytes = [0; 4];
-                        let next: &str = next.encode_utf8(&mut bytes);
+                    let start = self.at;
+                    if self.next().is_some_and(|next| next != '\n') {
+                        let next = &self.source[start..self.at];
                         let word = self.word();
                         word.quote(next);
                         word.push(next);
                     } else {
-                        self.joined = joined;
+                        self.open.hash = hash;
                     }
                 }
                 '\'' => {
-                    let mut inner = String::new();
-                    let mut closed = false;
-                    for ch in chars.by_ref() {
-                        if ch == '\'' {
-                            closed = true;
-                            break;
-                        }
-                        inner.push(ch);
-                    }
-                    if !closed {
-                        return Err("unterminated single quote cannot be safely inspected");
-                    }
+                    let inner = self.single()?;
                     let word = self.word();
-                    word.quote(&inner);
-                    word.push(&inner);
+                    word.quote(inner);
+                    word.push(inner);
                 }
                 '"' => {
-                    let mut text = String::new();
-                    let mut exact = String::new();
-                    let mut closed = false;
-                    let mut dynamic = false;
-                    while let Some(inner) = chars.next() {
-                        match inner {
-                            '"' => {
-                                closed = true;
-                                break;
-                            }
-                            '\\' => {
-                                if let Some(escaped) = chars.next() {
-                                    text.push(escaped);
-                                    match escaped {
-                                        '$' | '`' | '"' | '\\' => exact.push(escaped),
-                                        '\n' => {}
-                                        _ => exact.extend(['\\', escaped]),
-                                    }
-                                }
-                            }
-                            '$' if chars.peek() == Some(&'{') => {
-                                chars.next();
-                                let whole = format!("${{{}}}", self.inside(&mut chars, '}', true)?);
-                                text.push_str(&whole);
-                                exact.push_str(&whole);
-                                dynamic = true;
-                            }
-                            inner => {
-                                dynamic |= matches!(inner, '$' | '`');
-                                text.push(inner);
-                                exact.push(inner);
-                            }
-                        }
-                    }
-                    if !closed {
-                        return Err("unterminated double quote cannot be safely inspected");
-                    }
-                    // `"$(git push)"` runs it: what is substituted is read as commands too.
-                    if dynamic {
-                        for (inner, backticks) in substitutions(&text)? {
-                            self.substitution(&inner, backticks)?;
-                        }
-                    }
+                    let inner = self.double()?;
                     let word = self.word();
-                    word.quote(&exact);
-                    word.text.push_str(&text);
-                    word.exact.push_str(&exact);
-                    word.dynamic |= dynamic;
+                    word.quote(&inner.literal);
+                    word.text.push_str(&inner.text);
+                    word.exact.push_str(&inner.exact);
+                    word.dynamic |= inner.dynamic;
                 }
                 '`' => {
-                    let mut inner = String::new();
-                    let mut closed = false;
-                    for ch in chars.by_ref() {
-                        if ch == '`' {
-                            closed = true;
-                            break;
-                        }
-                        inner.push(ch);
-                    }
-                    if !closed {
-                        return Err("unterminated backtick substitution cannot be safely inspected");
-                    }
-                    self.substitution(&inner, true)?;
+                    self.backticks(false)?;
                     let word = self.word();
-                    word.exact.push_str(&format!("`{inner}`"));
-                    word.dynamic = true;
-                }
-                '$' if chars.peek() == Some(&'(') => {
-                    chars.next();
-                    // Unquoted command substitution `$(...)`: if it is part of the
-                    // current word (e.g. `$(echo git)` in command position), mark
-                    // the word dynamic AND parse the inner command separately.
-                    let inner = self.inside(&mut chars, ')', false)?;
-                    self.substitution(&inner, false)?;
-                    let word = self.word();
-                    word.push(&format!("$({inner})"));
-                    word.dynamic = true;
-                }
-                '$' if chars.peek() == Some(&'{') => {
-                    chars.next();
-                    let inner = self.inside(&mut chars, '}', false)?;
-                    for (run, backticks) in substitutions(&inner)? {
-                        self.substitution(&run, backticks)?;
-                    }
-                    let word = self.word();
-                    word.push(&format!("${{{inner}}}"));
-                    word.dynamic = true;
-                }
-                // `$'…'`: here alone a backslash keeps the quote after it from closing.
-                '$' if chars.peek() == Some(&'\'') => {
-                    chars.next();
-                    let mut inner = String::new();
-                    loop {
-                        match chars.next() {
-                            Some('\'') => break,
-                            Some('\\') => {
-                                inner.push('\\');
-                                inner.extend(chars.next());
-                            }
-                            Some(ch) => inner.push(ch),
-                            None => return Err("unterminated single quote cannot be safely inspected"),
-                        }
-                    }
-                    let word = self.word();
-                    word.push("$");
-                    word.quote(&inner);
-                    word.push(&inner);
+                    word.exact.push_str("``");
                     word.dynamic = true;
                 }
                 '$' => {
+                    let ansi = self.peek() == Some('\'');
+                    let inner = self.dollar(false, true)?;
                     let word = self.word();
-                    word.push("$");
+                    if ansi {
+                        word.quote(&inner.literal);
+                    }
+                    word.text.push_str(&inner.text);
+                    word.exact.push_str(&inner.exact);
                     word.dynamic = true;
                 }
-                '<' if chars.peek() == Some(&'<') => {
+                '<' if self.peek() == Some('<') => {
                     return Err("heredoc or here-string cannot be safely inspected");
                 }
-                '<' | '>' if chars.peek() == Some(&'(') => {
+                '<' | '>' if self.peek() == Some('(') => {
                     return Err("process substitution cannot be safely inspected");
                 }
-                '<' | '>' => self.redirection(c, &mut chars)?,
-                '&' if chars.peek() == Some(&'>') => {
+                '<' | '>' => self.redirection(c)?,
+                '&' if self.peek() == Some('>') => {
                     self.end_word();
-                    if !self.simple.words.is_empty() {
-                        self.ends_in_sh.get_or_insert(self.simple.words.len());
+                    if !self.open.simple.words.is_empty() {
+                        self.open.ends_in_sh.get_or_insert(self.open.simple.words.len());
                     }
-                    chars.next();
-                    self.redirection('>', &mut chars)?;
+                    self.next();
+                    self.redirection('>')?;
                 }
                 // `{name}>`: the shell picks a descriptor and keeps its number in `name`.
-                '{' if self.word.is_none() && names_descriptor(chars.clone()) => {
-                    chars.by_ref().find(|c| *c == '}');
+                '{' if self.open.word.is_none() && names_descriptor(self.rest()) => {
+                    while self.next().is_some_and(|c| c != '}') {}
                 }
                 '{' | '}' => {
-                    self.simple.unclear |= self.word.is_some() || (c == '{' && chars.peek().is_some_and(|next| !next.is_whitespace()));
+                    self.open.simple.unclear |= self.open.word.is_some() || (c == '{' && self.peek().is_some_and(|next| !next.is_whitespace()));
                     self.end_command();
-                    self.joined = true;
+                    self.open.hash = Hash::Word;
                 }
-                ';' | '\n' | '|' | '&' | '(' | ')' => {
+                '(' => {
+                    let list = self.open.word.as_ref().map_or(self.begins(), |word| word.exact.ends_with('='));
                     self.end_command();
-                    self.joined = c == '(';
+                    let cases = std::mem::take(&mut self.open.cases);
+                    self.open.outer_cases.push(cases);
+                    self.open.hash = if list { Hash::Comment } else { Hash::Flag };
                 }
-                '#' if self.word.is_none() && !joined => {
+                ')' => {
+                    self.end_command();
+                    if self.open.cases > 0 {
+                        // The end of a pattern: what it stands in goes on.
+                    } else if let Some(cases) = self.open.outer_cases.pop() {
+                        self.open.cases = cases;
+                    } else if substituted {
+                        return if self.open.odd_case { Err("a `case` in a substitution cannot be safely inspected") } else { Ok(()) };
+                    }
+                }
+                ';' | '\n' | '|' | '&' => self.end_command(),
+                '#' if self.open.word.is_none() && self.comments(hash)? => {
                     // A comment runs to the end of its line.
-                    while chars.peek().is_some_and(|next| *next != '\n') {
-                        chars.next();
+                    while self.peek().is_some_and(|next| next != '\n') {
+                        self.next();
                     }
                 }
                 c if c.is_whitespace() => self.end_word(),
@@ -1155,55 +1302,33 @@ impl Reader {
                 }
             }
         }
-        self.end_command();
-        Ok(())
     }
+}
+
+/// Whether a text that is taken for no command would be some if a quote or a
+/// brace were read differently.
+fn hides_commands(text: &str) -> bool {
+    text.contains([';', '&', '|', '\n']) && text.contains(|c: char| c.is_whitespace() || "<>{},".contains(c))
+}
+
+/// Whether what follows in a `${…}` is a pattern, a replacement or an offset,
+/// and not the value of `${name:-value}` and its like.
+fn takes_pattern(inner: &str) -> bool {
+    let name = inner.strip_prefix('!').unwrap_or(inner);
+    let mut rest = name.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    if rest.len() == name.len() {
+        rest = name.strip_prefix(['@', '*', '#', '?', '$', '!', '-']).unwrap_or(name);
+    }
+    if rest.starts_with('[') {
+        rest = rest.split_once(']').map_or(rest, |(_, rest)| rest);
+    }
+    !rest.strip_prefix(':').unwrap_or(rest).starts_with(['-', '=', '+', '?'])
 }
 
 /// Whether what follows a `{` is a name, `}` and a redirection operator.
-fn names_descriptor(mut rest: std::iter::Peekable<std::str::Chars>) -> bool {
-    if !rest.peek().is_some_and(|first| first.is_ascii_alphabetic() || *first == '_') {
-        return false;
-    }
-    let end = rest.find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '[' | ']')));
-    end == Some('}') && matches!(rest.next(), Some('<' | '>'))
-}
-
-/// The bodies of the `$(…)` and backtick substitutions in a double-quoted text,
-/// each with whether it stood in backticks.
-fn substitutions(text: &str) -> Result<Vec<(String, bool)>, &'static str> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("$(") {
-        let body = &rest[at + 2..];
-        let (mut depth, mut end) = (1, None);
-        for (index, c) in body.char_indices() {
-            match c {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                _ => {}
-            }
-            if depth == 0 {
-                end = Some(index);
-                break;
-            }
-        }
-        let Some(end) = end else {
-            return Err("unterminated command substitution in double quotes");
-        };
-        found.push((body[..end].to_string(), false));
-        rest = &body[end + 1..];
-    }
-    let backticks = text.chars().filter(|&c| c == '`').count();
-    if backticks % 2 != 0 {
-        return Err("unterminated backtick substitution in double quotes");
-    }
-    let mut parts = text.split('`');
-    parts.next();
-    while let (Some(body), Some(_)) = (parts.next(), parts.next()) {
-        found.push((body.to_string(), true));
-    }
-    Ok(found)
+fn names_descriptor(rest: &str) -> bool {
+    rest.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+        && rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '[' | ']')).strip_prefix('}').is_some_and(|rest| rest.starts_with(['<', '>']))
 }
 
 #[cfg(test)]
@@ -1752,11 +1877,15 @@ mod tests {
     /// The reader drops a comment and nothing else: what it took for one by mistake no gate would see.
     #[test]
     fn a_command_after_an_expansion_or_a_prefix_is_still_read() {
-        for push in ["echo ${#x}; git push", "echo ${x}#; git push", "echo ${#x[@]} ${x%%#*}; git push", "echo a{#}; git push", "echo {a,b}#c; git push", "echo ${x:-'}'}#; git push", "echo \"${x:-\"'\"}\"; git push; echo \"'\"", "echo $'\\''; git push; echo $'\\''", "echo ${x:-$(git push)}", "echo ${ git push; }", "x+=1 git push", "a[0]=1 git push", "a[i]+=1 git push"] {
+        for push in ["echo ${#x}; git push", "echo ${x}#; git push", "echo ${#x[@]} ${x%%#*}; git push", "echo a{#}; git push", "echo {a,b}#c; git push", "echo ${x:-'}'}#; git push", "echo \"${x:-\"'\"}\"; git push; echo \"'\"", "echo $'\\''; git push; echo $'\\''", "echo ${x:-$(git push)}", "echo ${x:-$(echo \\); git push)}", "echo \"${x:-$(case a in a) git push;; esac)}\"", "echo $(case a in (a) echo;; b) git push;; esac)", "echo \"$(echo \"it's\")\"; git push; echo \"it's\"", "echo \"$${\"; git push; echo \"}\"", "(# don't stop\ngit push\n# it's done\n)", "a=(# don't\n1); git push # it's", "x=$(# don't\ngit push)", "echo `echo \\`git push\\``", "x+=1 git push", "a[0]=1 git push", "a[i]+=1 git push"] {
             assert_eq!(limit_of(push), Some(Limit::Push), "{push}");
         }
-        for plain in ["echo ${x:-; git push}", "echo ${x} # git push", "echo a#b ${x#y}", "echo \"${x:-\"a b\"}\"", "a=1 b+=2 cargo test"] {
+        for plain in ["x=$(\n# don't stop here\nls\n)", "ls *(#qN) (#i)readme*", "echo \"${x//$'\\n'/ } ${y#'v'} ${z:-it's}\"", "echo $(case a in a) ls;; esac)", "echo \"$(printf '%s' \"it's done\")\"", "echo ${x} # git push", "echo a#b ${x#y}", "echo \"${x:-\"a b\"}\"", "a=1 b+=2 cargo test"] {
             assert_eq!(limit_of(plain), None, "{plain}");
+        }
+        // What shells read differently, or run inside an expansion, is refused.
+        for unread in ["echo ${x:-; git push}", "echo ${ git push; }", "echo ${| git push; }", "cat ${x:-<(git push)}", "echo \"${x%'}\"'}\"; git push; echo \\'", "echo $'\\'; git push; echo '\\'"] {
+            assert!(refused(unread).is_some(), "{unread}");
         }
         // However deep, a line is read or refused at once.
         for (open, close) in [("${ ", "; }"), ("$(", ")"), ("${x:-$(", ")}"), ("\"${x:-", "}\"")] {
