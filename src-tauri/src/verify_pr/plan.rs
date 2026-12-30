@@ -196,6 +196,10 @@ pub struct BrowserFlowSpec {
     pub timeout_secs: u64,
     #[serde(default = "default_true")]
     pub capture_screenshot: bool,
+    #[serde(default)]
+    pub rehearse_before_record: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narration_caption: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -608,11 +612,25 @@ fn validate_step_spec(step: &VerifyStepSpec) -> Result<VerifyStepSpec> {
                     }
                 }
             }
+            let narration_caption = match spec.narration_caption.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let trimmed = raw.trim();
+                    if trimmed.len() > 240 || contains_control_chars(trimmed) {
+                        bail!(
+                            "Step '{id}' narrationCaption must be 1..240 printable characters."
+                        );
+                    }
+                    Some(trimmed.to_string())
+                }
+                _ => None,
+            };
             VerifyStepKind::BrowserFlow(BrowserFlowSpec {
                 url,
                 actions: validated_actions,
                 timeout_secs: spec.timeout_secs,
                 capture_screenshot: spec.capture_screenshot,
+                rehearse_before_record: spec.rehearse_before_record,
+                narration_caption,
             })
         }
         VerifyStepKind::VisualAssert(spec) => {

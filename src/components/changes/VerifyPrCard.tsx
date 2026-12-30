@@ -1,7 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, CheckCircle2, Circle, CircleX, ExternalLink, MinusCircle, Pause, Play, X } from "@/icons";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import {
+  Captions,
+  Check,
+  Circle,
+  CircleX,
+  EllipsisVertical,
+  ExternalLink,
+  MinusCircle,
+  Mute,
+  Pause,
+  Play,
+  Unmute,
+  X,
+} from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/menu";
 import { Notice, StateWord, type Tone } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
@@ -27,12 +50,25 @@ import {
 } from "@/lib/verifyPr";
 
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
-const FRAME_PLAYBACK_INTERVAL_MS = 1_200;
+const DEFAULT_FRAME_DURATION_MS = 2_000;
+const PLAYBACK_TICK_MS = 100;
 
 const RUNTIMES: { id: VerifyTargetRuntime; label: string; about: string }[] = [
-  { id: "localHost", label: "This computer", about: "Runs in a fresh copy of the pull request on this computer. Your own checkout is not touched." },
-  { id: "localVm", label: "Local VM", about: "Runs in a fresh copy inside this workspace’s own Linux machine." },
-  { id: "cloudVm", label: "Cloud VM", about: "Runs in a fresh copy on this workspace’s cloud VM." },
+  {
+    id: "localHost",
+    label: "This computer",
+    about: "Runs in a fresh copy of the pull request on this computer. Your own checkout is not touched.",
+  },
+  {
+    id: "localVm",
+    label: "Local VM",
+    about: "Runs in a fresh copy inside this workspace’s own Linux machine.",
+  },
+  {
+    id: "cloudVm",
+    label: "Cloud VM",
+    about: "Runs in a fresh copy on this workspace’s cloud VM.",
+  },
 ];
 const runtimeOf = (id: VerifyTargetRuntime) => RUNTIMES.find((runtime) => runtime.id === id)!;
 
@@ -53,21 +89,11 @@ export function parseGithubPrTarget(
   };
 }
 
-function formatDurationMs(ms: number | null | undefined): string | null {
-  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return null;
-  if (ms < 1_000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)}s`;
-  const mins = Math.floor(ms / 60_000);
-  const secs = Math.round((ms % 60_000) / 1_000);
-  return `${mins}m ${secs}s`;
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(kb >= 100 ? 0 : 1)} KB`;
-  return `${(kb / 1024).toFixed(1)} MB`;
+function formatClockMs(ms: number): string {
+  const safeSecs = Math.max(0, Math.floor(ms / 1_000));
+  const mins = Math.floor(safeSecs / 60);
+  const secs = safeSecs % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
 function formatRunStateLabel(state: VerifyPrRunState): string {
@@ -79,11 +105,11 @@ function formatRunStateLabel(state: VerifyPrRunState): string {
     case "bootingBranch":
       return "Starting the app";
     case "runningChecklist":
-      return "Running the checks";
+      return "Running checks";
     case "recordingWalkthrough":
-      return "Recording";
+      return "Preparing demo";
     case "publishingReport":
-      return "Posting the report";
+      return "Posting report";
     case "passed":
       return "Passed";
     case "failed":
@@ -93,38 +119,10 @@ function formatRunStateLabel(state: VerifyPrRunState): string {
   }
 }
 
-function stepKindLabel(kind: string): string {
-  switch (kind) {
-    case "shellCommand":
-      return "Command";
-    case "httpHealthCheck":
-      return "Health check";
-    case "browserFlow":
-      return "Browser steps";
-    case "visualAssert":
-      return "Picture check";
-    default:
-      return kind;
-  }
-}
-
-function describeSpecStep(step: VerifyStepSpec): string {
-  switch (step.type) {
-    case "shellCommand":
-      return [step.command, ...(step.args ?? [])].join(" ");
-    case "httpHealthCheck":
-      return step.url;
-    case "browserFlow":
-      return `${step.url} · ${step.actions?.length ?? 0} action${(step.actions?.length ?? 0) === 1 ? "" : "s"}`;
-    case "visualAssert":
-      return step.snapshotLabel ? `${step.snapshotLabel} · ${step.url}` : step.url;
-  }
-}
-
 function StepStatusIcon({ status }: { status: VerifyStepStatus }) {
   switch (status) {
     case "passed":
-      return <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-add" aria-hidden />;
+      return <Check className="mt-0.5 size-3.5 shrink-0 text-success" aria-hidden />;
     case "failed":
       return <CircleX className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />;
     case "running":
@@ -152,7 +150,89 @@ function pickInitialRuntime(
 }
 
 function runTone(state: VerifyPrRunState): Tone {
-  return state === "passed" ? "done" : state === "failed" ? "failed" : state === "cancelled" ? "neutral" : "working";
+  return state === "passed"
+    ? "done"
+    : state === "failed"
+      ? "failed"
+      : state === "cancelled"
+        ? "neutral"
+        : "working";
+}
+
+function toLocalAssetUrl(filePath: string | null | undefined): string | null {
+  if (!filePath?.trim()) return null;
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    try {
+      return convertFileSrc(filePath);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+interface TimelineSegment {
+  frame: WalkthroughFrame;
+  startMs: number;
+  endMs: number;
+  caption: string;
+}
+
+function buildTimeline(
+  frames: WalkthroughFrame[],
+  reportedDurationMs?: number | null,
+): { segments: TimelineSegment[]; totalDurationMs: number } {
+  let cursor = 0;
+  const segments: TimelineSegment[] = frames.map((frame) => {
+    const startMs =
+      typeof frame.offsetMs === "number" && Number.isFinite(frame.offsetMs) && frame.offsetMs >= 0
+        ? frame.offsetMs
+        : cursor;
+    const durationMs =
+      typeof frame.durationMs === "number" &&
+      Number.isFinite(frame.durationMs) &&
+      frame.durationMs > 0
+        ? frame.durationMs
+        : DEFAULT_FRAME_DURATION_MS;
+    const endMs = startMs + durationMs;
+    cursor = Math.max(cursor, endMs);
+    return {
+      frame,
+      startMs,
+      endMs,
+      caption: frame.caption?.trim() || frame.label,
+    };
+  });
+  const totalDurationMs =
+    typeof reportedDurationMs === "number" &&
+    Number.isFinite(reportedDurationMs) &&
+    reportedDurationMs > 0
+      ? Math.max(reportedDurationMs, cursor)
+      : Math.max(cursor, frames.length > 0 ? DEFAULT_FRAME_DURATION_MS : 0);
+  return { segments, totalDurationMs };
+}
+
+function privacyNoticeForRun(run: VerifyPrRunRecord): { text: string; warning: boolean } {
+  const count = typeof run.privateStringsFound === "number" ? run.privateStringsFound : 0;
+  if (count > 0) {
+    return {
+      text:
+        count === 1
+          ? "1 secret or private path was removed from this report"
+          : `${count} secrets or private paths were removed from this report`,
+      warning: true,
+    };
+  }
+  if (run.redactionClean === false) {
+    return {
+      text: "Private details were removed from this report",
+      warning: true,
+    };
+  }
+  return {
+    text: "No secrets or private paths found",
+    warning: false,
+  };
 }
 
 export interface VerifyPrCardProps {
@@ -177,9 +257,11 @@ export interface VerifyPrCardProps {
 }
 
 /**
- * Does this pull request really work? Runs its checks in a clean copy, on this computer or in a VM, shows each one as
- * it goes, and can put the result on the pull request. One button at a time is the next thing to do: run them, then
- * post what they found.
+ * Results-first verification card for a pull request:
+ * 1. Result header (PR number, state word, checks in a fresh copy, overflow menu)
+ * 2. Checks (plain-word proven outcomes)
+ * 3. Demo player (single clean frame with bottom captions and single play bar)
+ * 4. Actions (Run again + Post to pull request) with one quiet privacy line underneath.
  */
 export function VerifyPrCard({
   repoSlug,
@@ -246,9 +328,12 @@ export function VerifyPrCard({
   const [actionError, setActionError] = useState<string | null>(null);
   const [publishedComment, setPublishedComment] = useState<PrCommentPublication | null>(null);
 
-  const [activeFrameIndex, setActiveFrameIndex] = useState(0);
-  const [playingFrames, setPlayingFrames] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [captionsVisible, setCaptionsVisible] = useState(true);
+  const [muted, setMuted] = useState(false);
 
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -268,7 +353,7 @@ export function VerifyPrCard({
 
   // Auto-select a newly discovered Local VM ONLY when the user has not explicitly picked
   // a runtime and no defaultRuntime was supplied. NEVER silently fall back from a selected
-  // Local VM or Cloud VM back to Local Detached Clone (`localHost`).
+  // Local VM or Cloud VM back to localHost.
   useEffect(() => {
     if (isRunning) return;
     if (
@@ -366,28 +451,92 @@ export function VerifyPrCard({
     () => run?.walkthrough?.frames ?? [],
     [run?.walkthrough?.frames],
   );
+  const { segments, totalDurationMs } = useMemo(
+    () => buildTimeline(frames, run?.walkthrough?.durationMs),
+    [frames, run?.walkthrough?.durationMs],
+  );
 
-  // Keep selected frame index within bounds when frames update.
+  // Reset playback state when a new run's walkthrough arrives.
+  const walkthroughRunId = run?.runId ?? null;
   useEffect(() => {
-    if (frames.length === 0) {
-      setActiveFrameIndex(0);
-      setPlayingFrames(false);
-    } else if (activeFrameIndex >= frames.length) {
-      setActiveFrameIndex(frames.length - 1);
-    }
-  }, [frames.length, activeFrameIndex]);
+    setElapsedMs(0);
+    setPlaying(false);
+  }, [walkthroughRunId]);
 
-  // Auto-advance storyboard frames when playing.
+  const videoSrc = useMemo(
+    () =>
+      run?.walkthrough?.mode === "video"
+        ? toLocalAssetUrl(run.walkthrough.videoPath)
+        : null,
+    [run?.walkthrough?.mode, run?.walkthrough?.videoPath],
+  );
+
+  // Advance playback timer for storyboard/fallback timelines (or when no video element is active).
   useEffect(() => {
-    if (!playingFrames || frames.length <= 1) return;
+    if (!playing || totalDurationMs <= 0 || videoSrc) return;
     const id = window.setInterval(() => {
-      setActiveFrameIndex((current) => (current + 1) % frames.length);
-    }, FRAME_PLAYBACK_INTERVAL_MS);
+      setElapsedMs((current) => {
+        const next = current + PLAYBACK_TICK_MS;
+        if (next >= totalDurationMs) {
+          setPlaying(false);
+          return totalDurationMs;
+        }
+        return next;
+      });
+    }, PLAYBACK_TICK_MS);
     return () => window.clearInterval(id);
-  }, [playingFrames, frames.length]);
+  }, [playing, totalDurationMs, videoSrc]);
+
+  const activeSegment = useMemo(() => {
+    if (segments.length === 0) return null;
+    for (const seg of segments) {
+      if (elapsedMs >= seg.startMs && elapsedMs < seg.endMs) {
+        return seg;
+      }
+    }
+    return segments[segments.length - 1] ?? null;
+  }, [segments, elapsedMs]);
+
+  const activeFrameSrc = useMemo(
+    () => toLocalAssetUrl(activeSegment?.frame.absolutePath),
+    [activeSegment?.frame.absolutePath],
+  );
+
+  const togglePlayback = useCallback(() => {
+    setPlaying((prev) => {
+      const nextPlaying = !prev;
+      const startFromZero = nextPlaying && totalDurationMs > 0 && elapsedMs >= totalDurationMs;
+      if (startFromZero) {
+        setElapsedMs(0);
+      }
+      const video = videoRef.current;
+      if (video && videoSrc) {
+        if (startFromZero) {
+          video.currentTime = 0;
+        }
+        if (nextPlaying) {
+          void video.play().catch(() => {});
+        } else {
+          video.pause();
+        }
+      }
+      return nextPlaying;
+    });
+  }, [elapsedMs, totalDurationMs, videoSrc]);
+
+  const handleScrub = useCallback(
+    (nextMs: number) => {
+      const clamped = Math.max(0, Math.min(nextMs, totalDurationMs));
+      setElapsedMs(clamped);
+      const video = videoRef.current;
+      if (video && videoSrc) {
+        video.currentTime = clamped / 1_000;
+      }
+    },
+    [totalDurationMs, videoSrc],
+  );
 
   const summary = useMemo(() => (run ? summarizeVerifyRun(run) : null), [run]);
-  const activeFrame = frames[activeFrameIndex] ?? null;
   const effectiveComment = publishedComment ?? run?.prComment ?? null;
 
   const recordingSupported = supportsWalkthroughRecording(runtime);
@@ -424,7 +573,7 @@ export function VerifyPrCard({
 
   const handleStart = useCallback(async () => {
     setActionError(null);
-    setPlayingFrames(false);
+    setPlaying(false);
 
     if (!isRuntimeAvailable(runtime)) {
       setActionError(
@@ -462,7 +611,7 @@ export function VerifyPrCard({
         : await verifyPr.start(request);
       if (!mountedRef.current) return;
       setRun(started);
-      setActiveFrameIndex(0);
+      setElapsedMs(0);
       setPublishedComment(started.prComment ?? null);
     } catch (error) {
       if (!mountedRef.current) return;
@@ -533,7 +682,7 @@ export function VerifyPrCard({
     } finally {
       if (mountedRef.current) setCopying(false);
     }
-  }, [run]);
+  }, [run, useRemoteVerifyRpc]);
 
   const handlePublish = useCallback(async () => {
     if (!run || !isTerminalVerifyState(run.state) || useRemoteVerifyRpc) return;
@@ -551,183 +700,560 @@ export function VerifyPrCard({
     } finally {
       if (mountedRef.current) setPublishing(false);
     }
-  }, [run, onPublished]);
+  }, [run, onPublished, useRemoteVerifyRpc]);
 
   const displayedRunSteps: VerifyStepResult[] = run?.steps ?? [];
   const displayedSpecSteps: VerifyStepSpec[] =
     displayedRunSteps.length === 0 ? (plan?.checklist ?? []) : [];
 
-  const totalDurationLabel = formatDurationMs(run?.durationMs);
   const finished = Boolean(run && isTerminalVerifyState(run.state));
   const canPublish = finished && !useRemoteVerifyRpc && !effectiveComment;
   const canCopy = Boolean(run && !copying && (!useRemoteVerifyRpc || run.markdownReport?.trim()));
-  const showWalkthrough = Boolean(run?.walkthrough && (run.walkthrough.mode !== "disabled" || run.walkthrough.frames.length > 0));
-  const start = (
-    <Button size="sm" variant={canPublish ? "secondary" : "default"} busy={starting} disabled={!selectedRuntimeAvailable} onClick={() => void handleStart()} data-testid="verify-start-button">
-      {run ? "Run again" : effectiveRecordVideo ? "Run and record" : "Run the checks"}
-    </Button>
+  const showWalkthrough = Boolean(
+    run?.walkthrough &&
+      run.walkthrough.mode !== "disabled" &&
+      (run.walkthrough.videoPath || frames.length > 0),
   );
 
+  // Count proven checks for the result header summary.
+  const totalCheckCount = useMemo(() => {
+    if (!run) return displayedSpecSteps.length;
+    let count = 0;
+    for (const step of run.steps) {
+      if (step.status === "passed" && step.passedChecks && step.passedChecks.length > 0) {
+        count += step.passedChecks.length;
+      } else {
+        count += 1;
+      }
+    }
+    return count;
+  }, [run, displayedSpecSteps.length]);
+
+  const effectiveSha = run?.runtimeHandle?.checkedOutSha || headSha;
+  const privacyNotice = run ? privacyNoticeForRun(run) : null;
+  const runtimeBadgeLabel = run?.runtimeHandle
+    ? run.runtimeHandle.runtime === "localHost"
+      ? "fresh copy"
+      : `fresh copy · ${runtimeOf(run.runtimeHandle.runtime).label}`
+    : null;
+
   return (
-    <section data-testid="verify-pr-card" aria-label="Verify and record pull request" className={cn("@container/verify min-w-0", className)}>
-      <header className="flex min-h-7 items-center gap-2">
-        <h3 className="text-sm font-medium text-foreground">Check that it works</h3>
-        {run && <span data-testid="verify-run-state"><StateWord tone={runTone(run.state)} live={isRunning}>{formatRunStateLabel(run.state)}</StateWord></span>}
-        {run?.runtimeHandle && <span data-testid="verify-isolation-badge" title={runtimeOf(run.runtimeHandle.runtime).about} className="truncate text-xs text-faint">{runtimeOf(run.runtimeHandle.runtime).label}</span>}
-        {onClose && <Button size="icon-xs" variant="ghost" className="ms-auto" aria-label="Collapse verification panel" onClick={onClose}><X /></Button>}
+    <section
+      data-testid="verify-pr-card"
+      aria-label={`Verify pull request #${prNumber}`}
+      className={cn("min-w-0", className)}
+    >
+      {/* 1. Result header */}
+      <header
+        data-testid="verify-result-header"
+        className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1"
+      >
+        <h3 className="text-sm font-medium text-foreground">Pull request #{prNumber}</h3>
+        {run && (
+          <>
+            <span data-testid="verify-run-state">
+              <StateWord tone={runTone(run.state)} live={isRunning}>
+                {formatRunStateLabel(run.state)}
+              </StateWord>
+            </span>
+            {totalCheckCount > 0 && (
+              <span
+                data-testid="verify-result-meta"
+                title={effectiveSha}
+                className="min-w-0 truncate text-xs text-muted-foreground"
+              >
+                · {totalCheckCount} {totalCheckCount === 1 ? "check" : "checks"}
+                {runtimeBadgeLabel && (
+                  <>
+                    {" "}
+                    in a <span data-testid="verify-isolation-badge">{runtimeBadgeLabel}</span>
+                  </>
+                )}
+              </span>
+            )}
+          </>
+        )}
+
+        <div className="ms-auto flex items-center gap-1">
+          {copied && (
+            <span
+              data-testid="verify-copied-indicator"
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+            >
+              <Check className="tx-tick size-3.5 text-success" aria-hidden />
+              Copied
+            </span>
+          )}
+          {run && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="More actions"
+                  title="More actions"
+                  data-testid="verify-overflow-menu-button"
+                >
+                  <EllipsisVertical />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  disabled={!canCopy}
+                  data-testid="verify-copy-markdown-item"
+                  onSelect={() => void handleCopyMarkdown()}
+                >
+                  Copy markdown
+                </DropdownMenuItem>
+                {finished && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuRadioGroup
+                      value={runtime}
+                      onValueChange={(value) => {
+                        userSelectedRuntimeRef.current = true;
+                        setRuntime(value as VerifyTargetRuntime);
+                      }}
+                    >
+                      {RUNTIMES.map(({ id, label }) => (
+                        <DropdownMenuRadioItem
+                          key={id}
+                          value={id}
+                          disabled={starting || !isRuntimeAvailable(id)}
+                        >
+                          {label}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {onClose && (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="Close verification panel"
+              title="Close"
+              onClick={onClose}
+            >
+              <X />
+            </Button>
+          )}
+        </div>
       </header>
 
-      {!isRunning && (
-        <div className="mt-1.5">
-          <div role="radiogroup" aria-label="Verification runtime" data-testid="verify-runtime-picker" className="inline-flex max-w-full flex-wrap gap-0.5 rounded-[10px] bg-(--control) p-0.5">
+      {/* Pre-run runtime selection (hidden once a run starts so finished card stays results-first) */}
+      {!run && (
+        <div className="mt-2">
+          <div
+            role="radiogroup"
+            aria-label="Verification runtime"
+            data-testid="verify-runtime-picker"
+            className="inline-flex max-w-full flex-wrap gap-0.5 rounded-[10px] bg-(--control) p-0.5"
+          >
             {RUNTIMES.map(({ id, label, about }) => {
               const selected = runtime === id;
               const available = isRuntimeAvailable(id);
-              const probed = id === "localVm" ? plan?.runtimeAvailability?.localVmReason : id === "cloudVm" ? plan?.runtimeAvailability?.cloudVmReason : null;
-              const why = available ? about
-                : isRemoteWorkspace && id !== "cloudVm" ? `${label} can’t be used: the code of this workspace is not on this computer.`
+              const probed =
+                id === "localVm"
+                  ? plan?.runtimeAvailability?.localVmReason
+                  : id === "cloudVm"
+                    ? plan?.runtimeAvailability?.cloudVmReason
+                    : null;
+              const why = available
+                ? about
+                : isRemoteWorkspace && id !== "cloudVm"
+                  ? `${label} can’t be used: the code of this workspace is not on this computer.`
                   : probed?.trim() || `${label} can’t be used: this workspace has none running.`;
               return (
-                <button key={id} type="button" role="radio" aria-checked={selected} disabled={starting || !available} title={why} data-testid={`verify-runtime-${id}`}
-                  onClick={() => { userSelectedRuntimeRef.current = true; setRuntime(id); }}
-                  className={cn("h-6.5 rounded-[8px] px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-40",
-                    selected ? "bg-(--surface-thumb) text-foreground shadow-button" : "text-muted-foreground enabled:hover:text-foreground")}>
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={starting || !available}
+                  title={why}
+                  data-testid={`verify-runtime-${id}`}
+                  onClick={() => {
+                    userSelectedRuntimeRef.current = true;
+                    setRuntime(id);
+                  }}
+                  className={cn(
+                    "h-6.5 rounded-[8px] px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-40",
+                    selected
+                      ? "bg-(--surface-thumb) text-foreground shadow-button"
+                      : "text-muted-foreground enabled:hover:text-foreground",
+                  )}
+                >
                   {label}
                 </button>
               );
             })}
           </div>
-          <p hidden={finished} className="mt-1.5 text-xs text-muted-foreground" data-testid="verify-runtime-subtitle">{runtimeOf(runtime).about}</p>
+          <p className="mt-1.5 text-xs text-muted-foreground" data-testid="verify-runtime-subtitle">
+            {runtimeOf(runtime).about}
+          </p>
           {recordingSupported && (
             <label className="mt-2 flex w-fit cursor-pointer items-center gap-2 text-xs text-foreground">
-              <input type="checkbox" data-testid="verify-record-video-toggle" checked={effectiveRecordVideo} disabled={starting} onChange={(event) => setRecordVideo(event.target.checked)} className="size-3.5 accent-accent" />
-              Record what the browser shows
+              <input
+                type="checkbox"
+                data-testid="verify-record-video-toggle"
+                checked={effectiveRecordVideo}
+                disabled={starting}
+                onChange={(event) => setRecordVideo(event.target.checked)}
+                className="size-3.5 accent-accent"
+              />
+              Record a walkthrough demo
             </label>
           )}
         </div>
       )}
 
       {isRunning && summary && (
-        <div className="mt-2" data-testid="verify-progress-bar" role="status" aria-live="polite">
+        <div className="mt-3" data-testid="verify-progress-bar" role="status" aria-live="polite">
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span className="min-w-0 truncate text-foreground">{summary.activeStepLabel || `${formatRunStateLabel(run!.state)}…`}</span>
-            <span className="shrink-0 tabular-nums">{summary.completedSteps} of {summary.totalSteps}</span>
+            <span className="min-w-0 truncate text-foreground">
+              {summary.activeStepLabel || `${formatRunStateLabel(run!.state)}…`}
+            </span>
+            <span className="shrink-0 tabular-nums">
+              {summary.completedSteps} of {summary.totalSteps}
+            </span>
           </div>
-          <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-(--control)" role="progressbar" aria-label="Verification progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={summary.progressPercent}>
-            <div className="h-full rounded-full bg-info transition-[width] duration-200 ease-out" style={{ width: `${Math.max(4, summary.progressPercent)}%` }} />
+          <div
+            className="mt-1.5 h-1 overflow-hidden rounded-full bg-(--control)"
+            role="progressbar"
+            aria-label="Verification progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={summary.progressPercent}
+          >
+            <div
+              className="h-full rounded-full bg-info transition-[width] duration-200 ease-out"
+              style={{ width: `${Math.max(4, summary.progressPercent)}%` }}
+            />
           </div>
         </div>
       )}
 
-      {!isRunning && selectedRuntimeUnavailableMessage && <div data-testid="verify-runtime-unavailable-notice" className="mt-3"><Notice tone={selectedRuntimeChecking ? "neutral" : "attention"}>{selectedRuntimeUnavailableMessage}</Notice></div>}
-      {(actionError || run?.error) && <div data-testid="verify-error-banner" className="mt-3"><Notice tone="failed"><span className="break-words">{actionError ?? run?.error}</span></Notice></div>}
-      {planError && !run && <div data-testid="verify-plan-error" className="mt-3"><Notice tone="attention" title="Couldn’t work out what to check" action={<Button size="xs" variant="secondary" onClick={() => setPlanAttempt((attempt) => attempt + 1)}>Try again</Button>}>{planError}</Notice></div>}
-      {plan && plan.warnings.length > 0 && !run && <Notice tone="attention" className="mt-3">{plan.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</Notice>}
+      {!isRunning && selectedRuntimeUnavailableMessage && (
+        <div data-testid="verify-runtime-unavailable-notice" className="mt-3">
+          <Notice tone={selectedRuntimeChecking ? "neutral" : "attention"}>
+            {selectedRuntimeUnavailableMessage}
+          </Notice>
+        </div>
+      )}
+      {(actionError || run?.error) && (
+        <div data-testid="verify-error-banner" className="mt-3">
+          <Notice tone="failed">
+            <span className="break-words">{actionError ?? run?.error}</span>
+          </Notice>
+        </div>
+      )}
+      {planError && !run && (
+        <div data-testid="verify-plan-error" className="mt-3">
+          <Notice
+            tone="attention"
+            title="Couldn’t work out what to check"
+            action={
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => setPlanAttempt((attempt) => attempt + 1)}
+              >
+                Try again
+              </Button>
+            }
+          >
+            {planError}
+          </Notice>
+        </div>
+      )}
+      {plan && plan.warnings.length > 0 && !run && (
+        <Notice tone="attention" className="mt-3">
+          {plan.warnings.map((warning, index) => (
+            <p key={index}>{warning}</p>
+          ))}
+        </Notice>
+      )}
 
-      <div className={cn("mt-3 grid gap-x-8 gap-y-5", showWalkthrough && "@min-[720px]/verify:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]")}>
-        <div data-testid="verify-checklist" className="min-w-0">
-          <h4 className="flex items-baseline justify-between gap-2 text-xs text-muted-foreground">
-            <span>{run ? "Checks" : "What will run"}</span>
-            {totalDurationLabel && <span className="text-faint tabular-nums" data-testid="verify-total-duration">{totalDurationLabel} total</span>}
-          </h4>
-          {planLoading && !run && displayedSpecSteps.length === 0 && <p role="status" className="flex items-center gap-2 py-2 text-xs text-muted-foreground"><ProcessingMark decorative className="size-3.5 shrink-0" />Looking at the project…</p>}
-          {displayedRunSteps.length > 0 && (
-            <ol className="mt-1 flex flex-col" aria-label="Verification steps">
-              {displayedRunSteps.map((step) => {
-                const duration = formatDurationMs(step.durationMs);
-                const log = step.stderrTail.trim() || (step.status === "failed" ? step.stdoutTail.trim() : "");
-                const facts = [stepKindLabel(step.kind), step.status === "failed" && typeof step.exitCode === "number" && `ended with ${step.exitCode}`, typeof step.httpStatus === "number" && `answered ${step.httpStatus}`,
-                  step.framePaths.length > 0 && `${step.framePaths.length} ${step.framePaths.length === 1 ? "picture" : "pictures"}`].filter(Boolean).join(" · ");
-                return (
-                  <li key={step.stepId} data-testid={`verify-step-${step.stepId}`} data-step-status={step.status} className="flex items-start gap-2 py-1.5">
-                    <StepStatusIcon status={step.status} />
-                    <div className="min-w-0 flex-1 text-xs">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="min-w-0 truncate text-foreground" title={step.label}>{step.label}</span>
-                        {duration && <span className="shrink-0 text-faint tabular-nums">{duration}</span>}
-                      </div>
-                      <p className="truncate text-muted-foreground">{facts}</p>
-                      {step.error && <p className="mt-1 break-words text-destructive">{step.error}</p>}
-                      {log && <pre className="mt-1.5 max-h-28 overflow-auto rounded-md bg-(--control) px-2.5 py-1.5 font-mono text-xs text-muted-foreground scrollbar-thin">{log}</pre>}
-                    </div>
+      {/* 2. Checks (proven outcomes) */}
+      <div data-testid="verify-checks-section" className="mt-4 min-w-0">
+        {planLoading && !run && displayedSpecSteps.length === 0 && (
+          <p role="status" className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+            <ProcessingMark decorative className="size-3.5 shrink-0" />
+            Looking at the project…
+          </p>
+        )}
+
+        {displayedRunSteps.length > 0 && (
+          <ul className="flex flex-col gap-1.5" aria-label="Verified checks" data-testid="verify-checklist">
+            {displayedRunSteps.map((step) => {
+              if (step.status === "passed") {
+                const outcomes =
+                  step.passedChecks && step.passedChecks.length > 0
+                    ? step.passedChecks
+                    : [step.outcomeSummary?.trim() || step.label];
+                return outcomes.map((outcome, outcomeIdx) => (
+                  <li
+                    key={`${step.stepId}-${outcomeIdx}`}
+                    data-testid={outcomeIdx === 0 ? `verify-step-${step.stepId}` : undefined}
+                    data-step-status="passed"
+                    className="flex items-start gap-2 text-sm text-foreground"
+                  >
+                    <StepStatusIcon status="passed" />
+                    <span className="min-w-0 flex-1 break-words">{outcome}</span>
                   </li>
-                );
-              })}
-            </ol>
-          )}
-          {displayedSpecSteps.length > 0 && (
-            <ol className="mt-1 flex flex-col" aria-label="Suggested verification steps">
-              {displayedSpecSteps.map((step) => (
-                <li key={step.id} data-testid={`verify-suggested-step-${step.id}`} className="flex items-start gap-2 py-1.5">
-                  <StepStatusIcon status="pending" />
-                  <div className="min-w-0 flex-1 text-xs">
-                    <p className="truncate text-foreground">{step.label}</p>
-                    <p className="truncate font-mono text-faint" title={describeSpecStep(step)}>{describeSpecStep(step)}</p>
+                ));
+              }
+
+              const log =
+                step.stderrTail.trim() || (step.status === "failed" ? step.stdoutTail.trim() : "");
+              return (
+                <li
+                  key={step.stepId}
+                  data-testid={`verify-step-${step.stepId}`}
+                  data-step-status={step.status}
+                  className="flex items-start gap-2"
+                >
+                  <StepStatusIcon status={step.status} />
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={cn(
+                        "break-words text-sm",
+                        step.status === "failed" || step.status === "running"
+                          ? "text-foreground"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      {step.label}
+                    </p>
+                    {step.error && (
+                      <p className="mt-1 break-words text-xs text-destructive">{step.error}</p>
+                    )}
+                    {log && (
+                      <pre className="mt-1.5 max-h-28 overflow-auto rounded-md bg-(--control) px-2.5 py-1.5 font-mono text-xs text-muted-foreground scrollbar-thin">
+                        {log}
+                      </pre>
+                    )}
                   </div>
                 </li>
-              ))}
-            </ol>
-          )}
-          {!planLoading && !planError && displayedRunSteps.length === 0 && displayedSpecSteps.length === 0 && <p className="py-2 text-xs text-muted-foreground">Nothing to run was found in this project. Running it starts the app and looks whether it answers.</p>}
-        </div>
+              );
+            })}
+          </ul>
+        )}
 
-        {showWalkthrough && run?.walkthrough && (
-          <div className="min-w-0" data-testid="verify-walkthrough-panel">
-            <h4 className="flex items-baseline justify-between gap-2 text-xs text-muted-foreground">
-              <span>{run.walkthrough.mode === "video" ? "Recording" : "Pictures"}</span>
-              {frames.length > 0 && <span data-testid="verify-frame-counter" className="text-faint tabular-nums">Frame {activeFrameIndex + 1} of {frames.length}</span>}
-            </h4>
-            {activeFrame ? (
-              <div data-testid="verify-frame-viewport" className="mt-2 text-xs">
-                <p className="text-sm font-medium text-foreground" data-testid="verify-active-frame-label">{activeFrame.label}</p>
-                <p className="text-muted-foreground" title={`sha256 ${activeFrame.sha256}`}>{activeFrame.milestone} · {activeFrame.format.toUpperCase()}, {formatBytes(activeFrame.byteSize)}</p>
-                <p className="truncate font-mono text-faint" title={activeFrame.absolutePath}>{activeFrame.absolutePath}</p>
-              </div>
-            ) : <p className="py-2 text-xs text-muted-foreground">No pictures were taken in this run.</p>}
-            {frames.length > 1 && (
-              <div className="mt-2 flex items-center gap-2.5">
-                <Button size="icon-xs" variant="ghost" aria-label={playingFrames ? "Pause walkthrough preview" : "Play walkthrough preview"} onClick={() => setPlayingFrames((prev) => !prev)}>{playingFrames ? <Pause /> : <Play />}</Button>
-                <input type="range" min={0} max={frames.length - 1} value={activeFrameIndex} aria-label="Walkthrough timeline scrubber"
-                  onChange={(event) => { setPlayingFrames(false); setActiveFrameIndex(Number(event.target.value)); }} className="h-1.5 min-w-0 flex-1 cursor-pointer accent-accent" />
-              </div>
-            )}
-            {frames.length > 0 && (
-              <ul className="-mx-2 mt-1 flex flex-col">
-                {frames.map((frame, index) => (
-                  <li key={`${frame.index}-${frame.fileName}`}>
-                    <button type="button" data-testid={`verify-frame-thumb-${index}`} aria-pressed={index === activeFrameIndex} onClick={() => { setPlayingFrames(false); setActiveFrameIndex(index); }}
-                      className={cn("flex w-full min-w-0 items-baseline gap-2 rounded-md px-2 py-1 text-start text-xs outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/45", index === activeFrameIndex ? "bg-(--control) text-foreground" : "text-muted-foreground")}>
-                      <span className="text-faint tabular-nums">{index + 1}</span><span className="min-w-0 truncate">{frame.label}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {run.walkthrough.videoPath && <p data-testid="verify-video-path" className="mt-2 truncate text-xs text-muted-foreground" title={run.walkthrough.videoPath}>Video: <span className="font-mono">{run.walkthrough.videoPath}</span></p>}
-            {run.walkthrough.fallbackReason && <p data-testid="verify-walkthrough-fallback" className="mt-2 text-xs text-warning">Pictures instead of a video: {run.walkthrough.fallbackReason}</p>}
-          </div>
+        {displayedSpecSteps.length > 0 && (
+          <ul className="flex flex-col gap-1.5" aria-label="Planned checks" data-testid="verify-checklist">
+            {displayedSpecSteps.map((step) => (
+              <li
+                key={step.id}
+                data-testid={`verify-suggested-step-${step.id}`}
+                className="flex items-start gap-2 text-sm text-muted-foreground"
+              >
+                <StepStatusIcon status="pending" />
+                <span className="min-w-0 flex-1 break-words">{step.label}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {!planLoading && !planError && displayedRunSteps.length === 0 && displayedSpecSteps.length === 0 && (
+          <p className="py-2 text-xs text-muted-foreground">
+            No checks were inferred for this project. Running verification will boot the app and verify it responds.
+          </p>
         )}
       </div>
 
-      <footer className="mt-3 flex flex-wrap items-center gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground" data-testid="verify-footer-status">
-          {effectiveComment ? <>
-            <StateWord tone="done">{effectiveComment.updatedExisting ? `Report on #${prNumber} updated` : `Report posted on #${prNumber}`}</StateWord>
-            <button type="button" onClick={() => void openExternalWebUrl(effectiveComment.url)} className="inline-flex shrink-0 items-center gap-1 rounded text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45">View<ExternalLink className="size-3" aria-hidden /></button>
-          </> : run && summary ? <span className="truncate tabular-nums">{summary.passedSteps} of {summary.totalSteps} passed</span>
-            : <span className="truncate"><span className="font-mono">{branch}</span> at <span className="font-mono">{headSha ? headSha.slice(0, 7) : "HEAD"}</span></span>}
+      {/* 3. Demo player (single clean frame, captions overlaid on bottom, single play bar) */}
+      {showWalkthrough && run?.walkthrough && (
+        <div
+          data-testid="verify-demo-player"
+          className="mt-4 overflow-hidden rounded-xl hairline bg-background"
+        >
+          <div className="relative aspect-video w-full overflow-hidden bg-black">
+            {videoSrc ? (
+              <video
+                ref={videoRef}
+                src={videoSrc}
+                muted={muted}
+                playsInline
+                onTimeUpdate={(event) => {
+                  const ms = Math.round(event.currentTarget.currentTime * 1_000);
+                  setElapsedMs(Math.min(ms, totalDurationMs));
+                }}
+                onEnded={() => {
+                  setPlaying(false);
+                  setElapsedMs(totalDurationMs);
+                }}
+                className="size-full object-contain"
+              />
+            ) : activeFrameSrc ? (
+              <img
+                src={activeFrameSrc}
+                alt={activeSegment?.caption ?? "Verification demo frame"}
+                className="size-full object-contain"
+              />
+            ) : null}
+
+            {captionsVisible && activeSegment?.caption && (
+              <div className="pointer-events-none absolute inset-x-4 bottom-3 flex justify-center">
+                <span
+                  data-testid="verify-demo-caption"
+                  className="max-w-[92%] rounded-md bg-black/75 px-3 py-1.5 text-center text-sm text-white"
+                >
+                  {activeSegment.caption}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div
+            data-testid="verify-demo-controls"
+            className="flex items-center gap-2 border-t border-hairline px-3 py-2"
+          >
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={playing ? "Pause demo" : "Play demo"}
+              title={playing ? "Pause" : "Play"}
+              data-testid="verify-demo-play-toggle"
+              onClick={togglePlayback}
+            >
+              {playing ? <Pause /> : <Play />}
+            </Button>
+
+            <input
+              type="range"
+              min={0}
+              max={totalDurationMs}
+              step={100}
+              value={Math.min(elapsedMs, totalDurationMs)}
+              aria-label="Demo timeline"
+              data-testid="verify-demo-scrubber"
+              onChange={(event) => handleScrub(Number(event.target.value))}
+              className="h-1.5 min-w-0 flex-1 cursor-pointer accent-accent"
+            />
+
+            <span
+              data-testid="verify-demo-time"
+              className="shrink-0 text-xs text-muted-foreground tabular-nums"
+            >
+              {formatClockMs(elapsedMs)} / {formatClockMs(totalDurationMs)}
+            </span>
+
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={captionsVisible ? "Hide captions" : "Show captions"}
+              aria-pressed={captionsVisible}
+              title={captionsVisible ? "Hide captions" : "Show captions"}
+              data-testid="verify-demo-captions-toggle"
+              onClick={() => setCaptionsVisible((prev) => !prev)}
+              className={cn(captionsVisible ? "text-foreground" : "text-faint")}
+            >
+              <Captions />
+            </Button>
+
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={muted ? "Unmute demo" : "Mute demo"}
+              aria-pressed={muted}
+              title={muted ? "Unmute" : "Mute"}
+              data-testid="verify-demo-mute-toggle"
+              onClick={() => setMuted((prev) => !prev)}
+              className={cn(muted ? "text-faint" : "text-foreground")}
+            >
+              {muted ? <Mute /> : <Unmute />}
+            </Button>
+          </div>
         </div>
-        <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
-          {finished && canCopy && (
-            <Button size="sm" variant="ghost" onClick={() => void handleCopyMarkdown()} data-testid="verify-copy-markdown-button">
-              {copied ? <><Check aria-hidden className="tx-tick" />Copied</> : "Copy the report"}
+      )}
+
+      {/* 4. Actions + quiet privacy line underneath */}
+      <footer data-testid="verify-actions-section" className="mt-4">
+        <div className="flex flex-wrap items-center gap-2">
+          {isRunning ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              busy={cancelling}
+              onClick={() => void handleCancel()}
+              data-testid="verify-cancel-button"
+            >
+              Stop
+            </Button>
+          ) : finished ? (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                busy={starting}
+                disabled={!selectedRuntimeAvailable}
+                onClick={() => void handleStart()}
+                data-testid="verify-start-button"
+              >
+                Run again
+              </Button>
+              {canPublish && (
+                <Button
+                  size="sm"
+                  variant="default"
+                  busy={publishing}
+                  onClick={() => void handlePublish()}
+                  data-testid="verify-publish-button"
+                >
+                  Post to pull request
+                </Button>
+              )}
+              {effectiveComment && (
+                <div
+                  className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground"
+                  data-testid="verify-footer-status"
+                >
+                  <StateWord tone="done">
+                    {effectiveComment.updatedExisting
+                      ? `Updated on pull request #${prNumber}`
+                      : `Posted to pull request #${prNumber}`}
+                  </StateWord>
+                  <button
+                    type="button"
+                    onClick={() => void openExternalWebUrl(effectiveComment.url)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/45"
+                  >
+                    View
+                    <ExternalLink className="size-3" aria-hidden />
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            <Button
+              size="sm"
+              variant="default"
+              busy={starting}
+              disabled={!selectedRuntimeAvailable}
+              onClick={() => void handleStart()}
+              data-testid="verify-start-button"
+            >
+              {effectiveRecordVideo ? "Run and record" : "Run checks"}
             </Button>
           )}
-          {isRunning
-            ? <Button size="sm" variant="secondary" busy={cancelling} onClick={() => void handleCancel()} data-testid="verify-cancel-button">Stop</Button>
-            : start}
-          {canPublish && <Button size="sm" busy={publishing} onClick={() => void handlePublish()} data-testid="verify-publish-button">Post on #{prNumber}</Button>}
         </div>
+
+        {finished && privacyNotice && (
+          <p
+            data-testid="verify-privacy-line"
+            className={cn(
+              "mt-2 text-xs",
+              privacyNotice.warning ? "text-warning" : "text-muted-foreground",
+            )}
+          >
+            {privacyNotice.text}
+          </p>
+        )}
       </footer>
     </section>
   );
