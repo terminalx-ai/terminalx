@@ -100,7 +100,7 @@ describe("Settings → Experimental: no Machines switch (PRO-360)", () => {
     render(<ExperimentalTab />);
     await waitFor(() => expect(toggle().hasAttribute("disabled")).toBe(false));
     expect(screen.queryByRole("switch", { name: "Machines" })).toBeNull();
-    expect(explained()).not.toContain("Settings → Machines");
+    expect(explained()).not.toContain("Settings → Updates and devices → Machines and SSH");
   });
 });
 

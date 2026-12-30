@@ -126,6 +126,65 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(serialize).not.toHaveBeenCalled();
   });
 
+  it("says why an agent was not added, and keeps what was typed", async () => {
+    const onAddWorker = vi.fn().mockRejectedValueOnce("internal: No device can run claude now.").mockResolvedValueOnce(undefined);
+    render(<SwarmBoardView state={mockBoardState} initialTab="members" onAddWorker={onAddWorker} />);
+    fireEvent.click(screen.getByTestId("swarm-add-worker-toggle"));
+    const field = (id: string) => screen.getByTestId(`swarm-add-worker-${id}`) as HTMLInputElement;
+    fireEvent.change(field("name"), { target: { value: "verifier" } });
+    fireEvent.change(field("brief"), { target: { value: "Run the checks" } });
+    fireEvent.click(field("submit"));
+    const form = screen.getByTestId("swarm-add-worker-form");
+    expect((await within(form).findByRole("alert")).textContent).toBe("No device can run claude now.");
+    expect([field("name").value, field("brief").value, field("submit").textContent]).toEqual(["verifier", "Run the checks", "Add agent"]);
+
+    // The next try takes the old reason away.
+    fireEvent.click(field("submit"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId("swarm-add-worker-form")).toBeNull());
+  });
+
+  it("says on an agent's row why its model was not switched", async () => {
+    const onSwitchWorkerModel = vi.fn().mockRejectedValue(new Error("The device does not answer."));
+    render(<SwarmBoardView state={mockBoardState} initialTab="members" onSwitchWorkerModel={onSwitchWorkerModel} />);
+    const row = screen.getByTestId("swarm-member-row-p3-orchestration");
+    fireEvent.click(within(row).getByRole("button"));
+    fireEvent.click(screen.getByTestId("swarm-switch-model-btn-p3-orchestration"));
+    fireEvent.click(screen.getByTestId("swarm-switch-model-save-p3-orchestration"));
+    expect((await within(row).findByRole("alert")).textContent).toBe("The device does not answer.");
+    // The choice is still there to try again; leaving it takes the reason along.
+    expect(screen.getByTestId("swarm-switch-model-save-p3-orchestration")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says on an agent's row why it was not stopped", async () => {
+    const onKillWorker = vi.fn().mockRejectedValue(new Error("The device does not answer."));
+    render(<SwarmBoardView state={mockBoardState} initialTab="members" onKillWorker={onKillWorker} />);
+    const row = screen.getByTestId("swarm-member-row-p3-rpc");
+    fireEvent.click(within(row).getByRole("button"));
+    fireEvent.click(screen.getByTestId("swarm-kill-worker-btn-p3-rpc"));
+    await waitFor(() => expect(pendingConfirm()?.request.title).toBe("Stop @p3-rpc?"));
+    await act(async () => answerConfirm(pendingConfirm()!.id, "action"));
+    expect((await within(row).findByRole("alert")).textContent).toBe("The device does not answer.");
+    expect(within(screen.getByTestId("swarm-member-row-p3-orchestration")).queryByRole("alert")).toBeNull();
+  });
+
+  it("lists an agent that needs the person under Needs you, and under no other heading", () => {
+    const [lead, first, ...rest] = mockBoardState.workers;
+    const working = { ...mockBoardState, workers: [lead, { ...first, name: "asks", state: "working" as const }, { ...first, id: "m-busy", name: "busy", state: "working" as const }, ...rest] };
+    const groupOf = (handle: string) => screen.getByTestId(`swarm-member-row-${handle}`).closest("section")?.querySelector("h3")?.textContent;
+    const view = (waiting: string[]) => <SwarmBoardView state={working} initialTab="members" waitingHandles={new Set(waiting)} />;
+    const { rerender } = render(view(["asks"]));
+    expect(groupOf("asks")).toBe("Needs you1");
+    expect(groupOf("busy")).toBe("Working1");
+    expect(screen.queryByTestId("swarm-worker-pulse-asks")).toBeNull();
+
+    rerender(view([]));
+    expect(groupOf("asks")).toBe("Working2");
+    expect(screen.getByTestId("swarm-worker-pulse-asks")).toBeTruthy();
+  });
+
   it("opens on what the team is doing: the work, every task under its goal, and who is in it", () => {
     const onSelectWorker = vi.fn();
     render(<SwarmBoardView state={mockBoardState} isLive onSelectWorker={onSelectWorker} />);

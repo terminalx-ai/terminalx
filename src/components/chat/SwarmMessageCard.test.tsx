@@ -60,7 +60,7 @@ describe("SwarmMessageCard clean chat rendering", () => {
     expect(screen.getByTestId("swarm-goal-title").textContent).toBe("Ship Step 3 chat timeline");
     expect(screen.queryByTestId("swarm-role-badge")).toBeNull();
     expect(screen.queryByTestId("swarm-message-details-toggle")).toBeNull();
-    expect(bubble.querySelector("[data-testid='message-time']")).toBeNull();
+    expect(bubble.querySelectorAll("[data-testid='message-time']")).toHaveLength(1);
     expect(bubble.textContent).not.toContain("Coordinator policy:");
     expect(bubble.textContent).not.toContain("Open the team");
 

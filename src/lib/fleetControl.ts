@@ -30,6 +30,10 @@ interface FleetControlRequest {
 interface Followed {
   client: WorkspaceRpcClient;
   detach: (() => void) | null;
+  /** Asks its device again about a turn that may be cut off, unless that is being asked. */
+  watchLost: () => void;
+  /** Resolves once a cut-off turn known by now is on the board, so that it is told before the next message goes. */
+  tellLost: () => Promise<void>;
 }
 
 /** The remote workers this window follows, by target, session and tab. */
@@ -71,6 +75,12 @@ function unfollow(key: string) {
 
 /** What the board says for a worker whose turn was stopped before it reported. */
 const STOPPED_REPORT = "@coordinator My turn was stopped on the device before it finished.";
+/** The same when the agent went away during the turn, as when its device restarts: its chat stays and takes the next message. */
+const CUT_OFF_REPORT = "@coordinator My turn was cut off before it finished: my agent on the device no longer runs. Send me a message and I go on.";
+/** When a device is asked again whether the agent of an open turn still runs. It may not answer yet, or not know. */
+const ASK_AGAIN_MS = [1_000, 3_000, 10_000, 30_000];
+/** How long a message waits for that answer and for the report. */
+const TELL_FIRST_MS = 3_000;
 
 /** Longest report sent to the board. Its end is always kept: that is where a worker says [done] or names who it answers. */
 const REPORT_LIMIT = 16_000;
@@ -137,6 +147,11 @@ interface TurnEnd {
   finalText?: string;
   detail?: string;
   error?: string;
+  /** Of a `recovery`: why the turn stopped. */
+  kind?: string | null;
+  /** Of a `user_message`: it waits for the turn's end. */
+  queued?: boolean;
+  cutOff?: boolean;
 }
 
 /**
@@ -149,9 +164,13 @@ interface TurnEnd {
 function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, sessionId: string, tabId: string, known: { fresh?: boolean; owesReport?: boolean } = {}): void {
   const key = workerKey(targetToken, sessionId, tabId);
   workerDevices.add(targetToken);
-  if (followed.get(key)?.client === client) return;
+  const already = followed.get(key);
+  if (already?.client === client) {
+    already.watchLost();
+    return;
+  }
   unfollow(key);
-  const entry: Followed = { client, detach: null };
+  const entry: Followed = { client, detach: null, watchLost: () => undefined, tellLost: async () => undefined };
   followed.set(key, entry);
   if (known.fresh) keepReportedSeq(key, 0);
 
@@ -160,12 +179,20 @@ function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, ses
   let missed: (() => void) | null = null;
   let text = "";
   let turnEnded = false;
+  let turnOpen = false;
+  /** The seq of the line that says the open turn may have lost its agent, until that turn ends or is told as cut off. */
+  let lostAt: number | null = null;
+  /** It was found in a first replay, so it is behind what counts as reported by now. */
+  let lostInPast = false;
+  let watching: number | null = null;
   let asked = false;
   let sending: Promise<unknown> = Promise.resolve();
 
   const turnCompleted = (seq: number, payload: TurnEnd) => {
     const said = payload.finalText?.trim() || text;
     text = "";
+    turnOpen = false;
+    lostAt = null;
     // Its first replay, with no report known: all of this is the past.
     if (reported === undefined) {
       missed = () => reportTurn(seq, payload, said);
@@ -178,6 +205,42 @@ function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, ses
     reportTurn(seq, payload, said);
   };
 
+  const reportCutOff = (seq: number) => {
+    lostAt = null;
+    turnOpen = false;
+    const end: TurnEnd = { status: "aborted", cutOff: true };
+    if (lostInPast) reportTurn(seq, end, "");
+    else turnCompleted(seq, end);
+    // Its tab stays "waiting", so no change of status asks for what was kept for it meanwhile.
+    void sending.then(resumeRemoteWorkers);
+  };
+
+  // The same line comes while an agent only lost its connection, or is silent, and goes on. Only when none runs for
+  // the tab any more is the turn over, and no end of it will come.
+  const askIfCutOff = async (seq: number) => {
+    const tab = await client.listAgentTabs().then((tabs) => tabs.find((t) => t.sessionId === sessionId && t.tabId === tabId), () => undefined);
+    if (tab?.process === "exited" && lostAt === seq && followed.get(key) === entry) reportCutOff(seq);
+  };
+
+  const watchLost = async () => {
+    const seq = lostAt;
+    if (seq === null || watching === seq) return;
+    watching = seq;
+    await askIfCutOff(seq);
+    for (const wait of ASK_AGAIN_MS) {
+      if (lostAt !== seq || followed.get(key) !== entry) break;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      if (lostAt === seq && followed.get(key) === entry) await askIfCutOff(seq);
+    }
+    if (watching === seq) watching = null;
+  };
+  entry.watchLost = () => void watchLost();
+  entry.tellLost = async () => {
+    const told = (lostAt !== null && reported !== undefined ? askIfCutOff(lostAt) : Promise.resolve()).then(() => sending);
+    // Not without end: the runtime that takes the report may itself wait for this message to go.
+    await Promise.race([told, new Promise((resolve) => setTimeout(resolve, TELL_FIRST_MS))]);
+  };
+
   const reportTurn = (seq: number, payload: TurnEnd, said: string) => {
     turnEnded = true;
     const status = payload.status ?? "ok";
@@ -185,7 +248,7 @@ function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, ses
     // is not its report. The coordinator is told, or it would wait for one.
     const stopped = status === "aborted";
     const failed = status !== "ok" && !stopped;
-    const summary = stopped ? STOPPED_REPORT : boundedReport(said) || null;
+    const summary = payload.cutOff ? CUT_OFF_REPORT : stopped ? STOPPED_REPORT : boundedReport(said) || null;
     const error = failed ? payload.detail?.trim() || payload.error?.trim() || `Remote turn ended with status '${status}'.` : null;
     sending = sending.then(async () => {
       if (followed.get(key) !== entry) return;
@@ -217,13 +280,31 @@ function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, ses
       sessionId,
       tabId,
       (rawEvent) => {
-        const event = rawEvent as { seq?: number; payload?: TurnEnd } | null;
+        const event = rawEvent as { seq?: number; subagent?: unknown; payload?: TurnEnd } | null;
         const payload = event?.payload;
         if (typeof event?.seq === "number") newest = Math.max(newest, event.seq);
         if (!payload || typeof payload !== "object") return;
         if (payload.type === "turn_started") {
           text = "";
           missed = null;
+        }
+        if (payload.type === "turn_started" || (payload.type === "user_message" && !payload.queued)) turnOpen = true;
+        // Taken back, or another turn begins: the worker is at work, so nobody waits for it in vain. A wrong "I was cut
+        // off" would be worse than a missing one.
+        if (payload.type === "turn_started" || (payload.type === "recovery" && !payload.kind)) lostAt = null;
+        // A device that restarts during a turn cannot write the turn's end. It leaves this, and nothing else comes. Its
+        // kind is no guide: it says what the turn was at, such as a question that lapsed.
+        if (payload.type === "recovery" && payload.kind && turnOpen && !event?.subagent && typeof event?.seq === "number") {
+          if (reported !== undefined && event.seq <= reported) {
+            turnOpen = false;
+            lostAt = null;
+            return;
+          }
+          lostAt = event.seq;
+          lostInPast = reported === undefined;
+          if (lostInPast) missed = () => void watchLost();
+          else void watchLost();
+          return;
         }
         if ((payload.type === "assistant_text" || payload.type === "error") && typeof payload.text === "string" && payload.text.trim()) text = payload.text.trim();
         else if (payload.type === "turn_completed") turnCompleted(typeof event?.seq === "number" ? event.seq : -1, payload);
@@ -234,7 +315,11 @@ function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, ses
           // A later replay (its runtime started again) holds the same past: count from here.
           reported = newest;
           if (known.owesReport && missed) missed();
-          else keepReportedSeq(key, newest);
+          else {
+            keepReportedSeq(key, newest);
+            if (lostAt !== null) turnOpen = false;
+            lostAt = null;
+          }
         },
         // A message that came during the turn, or while the worker waited for an answer, waits until
         // the tab is free, which can be after the turn's end.
@@ -496,6 +581,7 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     const tabId = String(rpcParams.tabId ?? "");
     const text = String(rpcParams.prompt ?? rpcParams.text ?? "");
     followRemoteWorker(client, targetToken, sessionId, tabId);
+    await followed.get(workerKey(targetToken, sessionId, tabId))?.tellLost();
     return sendToWorker(client, { sessionId, tabId, text }, typeof rpcParams.requestId === "string" && rpcParams.requestId ? rpcParams.requestId : newMessageId());
   }
 
@@ -527,7 +613,9 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     const tabs = await client.listAgentTabs();
     const matched = tabs.find((t) => t.sessionId === sessionId && t.tabId === tabId);
     // Waiting for an answer is busy too, as on this computer: a message would land in the question.
-    const busy = matched ? matched.status === "in_progress" || matched.status === "waiting" : false;
+    // A tab whose agent is gone waits as well, with nothing asked: there the next message starts it again, as on this computer.
+    const nothingAsked = matched?.process === "exited" && !matched.pendingPermissions?.length;
+    const busy = matched ? matched.status === "in_progress" || (matched.status === "waiting" && !nothingAsked) : false;
     return {
       sessionId,
       tabId,

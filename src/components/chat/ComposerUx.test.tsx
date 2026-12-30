@@ -158,6 +158,9 @@ describe("PRO-208 state placeholders", () => {
     view.rerender(<Composer {...props} disabled />);
     expect(box().placeholder).toBe(VIEW_ONLY_PLACEHOLDER);
 
+    view.rerender(<Composer {...props} disabled disabledPlaceholder="This chat was continued on another device" />);
+    expect(box().placeholder).toBe("This chat was continued on another device");
+
     view.rerender(<Composer {...props} waking />);
     expect(box().placeholder).toBe(WAKING_PLACEHOLDER);
   });

@@ -23,7 +23,7 @@ export function failureCopy(reason: MachinePairingFailure, name: string): { titl
     case "sign-in-required":
       return { title: `Sign in to pair with ${name}`, detail: `${name} opens no port: it is reached through the TerminalX relay, which needs ${thisComputer} signed in to your account. Sign in under Settings → Account, then paste the code again.`, retry: true };
     case "invalid-code":
-      return { title: "This is not a machine pairing code", detail: "Copy it again from Settings → Machines on the other computer.", retry: false };
+      return { title: "This is not a machine pairing code", detail: "Copy it again from Settings → Updates and devices → Machines and SSH on the other computer.", retry: false };
     case "cancelled":
       return { title: "Pairing was cancelled", detail: "Paste the code again to pair.", retry: true };
   }

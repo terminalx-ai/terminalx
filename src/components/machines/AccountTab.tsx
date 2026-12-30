@@ -19,7 +19,7 @@ export function requestFailure(message: string, name: string): string {
     case "machine_offline":
       return `${name} is not online. Open TerminalX on it, or wait until it is back, then try again.`;
     case "machine_not_available":
-      return `Remote operation is off on ${name}. Turn on letting other computers operate it there, in Settings → Machines.`;
+      return `Remote operation is off on ${name}. Turn on letting other computers operate it there, in Settings → Updates and devices → Machines and SSH.`;
     case "grant_refused":
       return `${name} did not give ${thisComputer} a pairing grant. Try again, or use a pairing code.`;
     case "grant_expired":
@@ -37,7 +37,7 @@ function rowLine(machine: AccountMachine): string {
   const system = [machine.platform ? osLabel({ family: machine.platform, version: null }) : null, machine.environmentKind === "ssh" ? "headless" : null].filter(Boolean).join(" · ");
   const where = machine.platform === "macos" ? "that Mac" : "that computer";
   if (machine.thisMac) return ThisComputer;
-  if (machine.availability === "notAvailable") return `Remote operation is off on ${where}. Turn it on there in Settings → Machines.`;
+  if (machine.availability === "notAvailable") return `Remote operation is off on ${where}. Turn it on there in Settings → Updates and devices → Machines and SSH.`;
   if (machine.availability === "offline") return machine.lastSeenAt ? `Offline · last seen ${seenText(machine.lastSeenAt)}` : "Offline";
   return [system, "online now"].filter(Boolean).join(" · ");
 }

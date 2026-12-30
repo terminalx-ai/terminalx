@@ -15,6 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps 
 import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
 import { applyEvent, getTabLog, lastSeq, loadAllOlderTabEvents, loadOlderTabEvents, loadTab, respondPermissionOnce, retryLoadTab, useTabLogCommitted, useTabLogProgressPast, useTabLogStream, type PermissionAnswerOutcome } from "@/lib/agentEvents";
+import { trackSend } from "@/lib/trackSend";
 import { buildTranscript, cutOffByRestart, lateAnswer, type Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
@@ -55,6 +56,7 @@ import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
 import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
 import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
+import { useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
 import {
   buildUnifiedModelChoices,
   getModelLoadoutSlot,
@@ -743,9 +745,9 @@ export function TabView({
       if (problem === "unsupported") throw new Error("Goals work in Codex tabs only. Open a Codex tab to set a goal, or change this held message's text.");
       if (problem === "empty") throw new Error("Type a goal after /goal, like “/goal ship saved views with tests”.");
     }
+    const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
     const out = await backend.changeHeldQueue(tab.id, change);
-    for (const event of out.events) applyEvent(event);
-    if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+    settle(out);
   }, [backend, tab, heldQueue, local, session.cwd]);
   const openPlanAsk = useMemo(
     () => (!recovery && tab.status === "waiting" ? transcript.pendingAsks.find((ask) => ask.kind === "permission" && ask.toolName === "ExitPlanMode") ?? null : null),
@@ -806,6 +808,7 @@ export function TabView({
       try {
         const held = backend.changeHeldQueue && route !== "now";
         const stored = held && files?.length && backend.storeFiles ? await backend.storeFiles(files) : undefined;
+        const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
         const out = steerNow
           ? await backend.steer(tab.id, text).then(() => ({ events: [], queued: true }))
           : held
@@ -819,8 +822,7 @@ export function TabView({
                 : backend.send(tab.id, text, images));
         const answeredAt = Date.now();
         if (carriesHandoff) releaseHandoff(tab.id);
-        for (const ev of out.events) applyEvent(ev);
-        if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+        settle(out);
         const seq = out.events.find((ev) => ev.payload.type === "user_message")?.seq;
         if (local && seq != null) {
           afterPaint(() => void agentApi.reportSendShown(backend.logSessionId, tab.id, seq, { pressedAt, drawnAt, answeredAt, shownAt: Date.now() }).catch(() => {}));
@@ -883,10 +885,10 @@ export function TabView({
           const pressedAt = Date.now();
           let drawnAt: number | undefined;
           afterPaint(() => { drawnAt = Date.now(); });
+          const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
           const out = await backend.send(tab.id, text, images, { pressedAt });
           const answeredAt = Date.now();
-          for (const ev of out.events) applyEvent(ev);
-          if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+          settle(out);
           const seq = out.events.find((ev) => ev.payload.type === "user_message")?.seq;
           if (seq != null) {
             afterPaint(() => void agentApi.reportSendShown(backend.logSessionId, tab.id, seq, { pressedAt, drawnAt, answeredAt, shownAt: Date.now() }).catch(() => {}));
@@ -899,6 +901,7 @@ export function TabView({
 
       if (backend.changeHeldQueue && (!files?.length || backend.storeFiles)) {
         const stored = files?.length && backend.storeFiles ? await backend.storeFiles(files) : undefined;
+        const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
         const out = await backend.changeHeldQueue(tab.id, {
           type: "enqueue",
           text,
@@ -906,8 +909,7 @@ export function TabView({
           ...(stored?.length ? { files: stored } : {}),
           sendNow: track === "interrupt",
         });
-        for (const ev of out.events) applyEvent(ev);
-        if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+        settle(out);
         return;
       }
 
@@ -1096,10 +1098,10 @@ export function TabView({
       setError(null);
       setBusyRefused(null);
       const done = actions.start("send_again", "chat");
+      const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
       backend.resendMessage(tab.id, seq).then((out) => {
         setStopped(false);
-        for (const ev of out.events) applyEvent(ev);
-        if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+        settle(out);
         done("ok");
       }, (e) => {
         refused(e);
@@ -1270,10 +1272,10 @@ export function TabView({
     setRecovering(true);
     const done = actions.start("resend");
     try {
+      const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
       const out = await backend.resendUnsent(tab.id);
       setStopped(false);
-      for (const ev of out.events) applyEvent(ev);
-      if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+      settle(out);
       setError(null);
       setBusyRefused(null);
       done("ok");
@@ -1690,11 +1692,7 @@ export function TabView({
   }, [canAppSlashCommands, tab.harness, backend.setFastMode, local]);
 
   const favEnabled = focused && active && (local || canConfigureTab) && !continuationOpen && !terminalMode;
-  useShortcut("composer.favouriteModel1", () => applyFavouriteByIndex(0), { global: true, enabled: favEnabled });
-  useShortcut("composer.favouriteModel2", () => applyFavouriteByIndex(1), { global: true, enabled: favEnabled });
-  useShortcut("composer.favouriteModel3", () => applyFavouriteByIndex(2), { global: true, enabled: favEnabled });
-  useShortcut("composer.favouriteModel4", () => applyFavouriteByIndex(3), { global: true, enabled: favEnabled });
-  useShortcut("composer.favouriteModel5", () => applyFavouriteByIndex(4), { global: true, enabled: favEnabled });
+  useFavouriteModelShortcuts(applyFavouriteByIndex, { enabled: favEnabled });
 
   // The hard stop has no keys unless the reader gives it some. A cloud tab's terminal view passes those through too.
   useShortcut("session.stop", () => (takesKey() ? (actions.pressedWith("shortcut"), stop("chat"), true) : false), {
@@ -2396,9 +2394,9 @@ export function TabView({
       if (!request.text.trim()) {
         throw new Error("Re-attach files in the composer before sending an attachment-only message on a cloud VM.");
       }
+      const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
       const out = await backend.send(tab.id, request.text, []);
-      for (const ev of out.events) applyEvent(ev);
-      if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+      settle(out);
       return;
     }
     const images: ImageInput[] = [];
@@ -2419,11 +2417,11 @@ export function TabView({
       ? replaceUserMessage(original, request.text.trim() ? request.text : ATTACHMENT_ONLY_MESSAGE)
       : request.text;
     const pressedAt = Date.now();
+    const settle = trackSend(backend.logSessionId, tab.id, backend.patchTab);
     const out = fileInputs?.length
       ? await backend.send(tab.id, text, images, { pressedAt, files: fileInputs })
       : await backend.send(tab.id, text, images, { pressedAt });
-    for (const ev of out.events) applyEvent(ev);
-    if (!out.queued) backend.patchTab(tab.id, { status: "in_progress" });
+    settle(out);
   }, [backend, local, tab.id, setError]);
   const handleEditMessage = useCallback(async (request: EditMessageRequest): Promise<boolean> => {
     if (!turnActions?.reset) return false;
@@ -2552,6 +2550,12 @@ export function TabView({
     dismissComposerSendNotice(sendScope);
     clearTabViewError(tab.id);
   }, [sendScope, tab.id]);
+  // The box says in short what the note above it says.
+  const movedPlaceholder = handoffLock === null
+    ? null
+    : handoffLock === "moving"
+      ? "This chat is moving to another device"
+      : handoffLock === "moved" ? "This chat was continued on another device" : "This chat may already run on another device";
   const composerDisabledReason = fencedForHandoff
     ? handoffLock === "moving"
       ? "This session is being handed off to another device."
@@ -3062,6 +3066,7 @@ export function TabView({
             contextMax: contextMaxForUsage(tab.harness, transcript, tab.contextMax ?? undefined),
             handoffs,
             disabled: !!gate?.blocked || fencedForHandoff,
+            disabledPlaceholder: movedPlaceholder,
             // Until the backend answers, the tab's agent, model, effort and mode are the ones Create asked for.
             settingsLockedReason: gate && !gate.mayConfigure ? SETTINGS_LOCKED_REASON : optimistic ? SESSION_STARTING_REASON : null,
             modelLockedReason: handLock.model,

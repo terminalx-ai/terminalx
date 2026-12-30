@@ -364,7 +364,7 @@ fn refused(message: impl Into<String>) -> ControlError {
     ControlError::new(
         "person_required",
         message,
-        Some("Only a person may let another computer operate this machine: in Settings → Machines, or with `terminalx-serve pair` in a terminal of their own.".into()),
+        Some("Only a person may let another computer operate this machine: in Settings → Updates and devices → Machines and SSH, or with `terminalx-serve pair` in a terminal of their own.".into()),
     )
 }
 

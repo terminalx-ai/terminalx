@@ -58,6 +58,7 @@ import {
 } from "@/components/orchestration/SwarmHiveGraph";
 import { TaskDagDock } from "@/components/orchestration/TaskDagDock";
 import { WithTooltip } from "@/components/ui/tooltip";
+import { errorMessage } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { confirmInApp } from "@/lib/confirm";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
@@ -1214,6 +1215,8 @@ interface UnifiedThread {
   tasks: UnifiedTask[];
 }
 
+/** Where a failed "Add agent" is told: no agent's name can hold a space. */
+const ADD_FORM = "add form";
 const TERMINAL_WORKER_STATES = new Set<string>(["killed", "stopped", "done", "failed"]);
 
 function hasOnlyTerminalOwners(
@@ -1527,6 +1530,9 @@ export function SwarmBoardView({
   });
   const [switchBusy, setSwitchBusy] = useState(false);
   const [killingWorker, setKillingWorker] = useState<string | null>(null);
+  /** Why the last try to add, switch or stop an agent failed, and where that is said: the form, or the agent's row. */
+  const [actionFailed, setActionFailed] = useState<{ at: string; why: string } | null>(null);
+  const failedAt = (at: string) => (e: unknown) => setActionFailed({ at, why: errorMessage(e).replace(/^internal: /, "") });
 
   const workerTargetOptions = useMemo(
     () =>
@@ -1904,17 +1910,20 @@ export function SwarmBoardView({
     () => visibleMembers.filter((w) => normalizeHandle(w.name) !== "coordinator"),
     [visibleMembers],
   );
-  const workingMembers = useMemo(
-    () => nonCoordinatorMembers.filter((w) => w.state === "working"),
-    [nonCoordinatorMembers],
+  // A row says "Needs you" whatever its agent's state is, so its group says the same.
+  const needsYouMembers = useMemo(
+    () => nonCoordinatorMembers.filter((w) => w.state !== "stopped" && w.state !== "killed" && !!waitingHandles?.has(normalizeHandle(w.name))),
+    [nonCoordinatorMembers, waitingHandles],
   );
-  const blockedMembers = useMemo(
-    () => nonCoordinatorMembers.filter((w) => w.state === "blocked"),
-    [nonCoordinatorMembers],
+  const otherMembers = useMemo(
+    () => nonCoordinatorMembers.filter((w) => !needsYouMembers.includes(w)),
+    [nonCoordinatorMembers, needsYouMembers],
   );
+  const workingMembers = useMemo(() => otherMembers.filter((w) => w.state === "working"), [otherMembers]);
+  const blockedMembers = useMemo(() => otherMembers.filter((w) => w.state === "blocked"), [otherMembers]);
   const standingByMembers = useMemo(
-    () => nonCoordinatorMembers.filter((w) => w.state === "waiting" || w.state === "done"),
-    [nonCoordinatorMembers],
+    () => otherMembers.filter((w) => w.state === "waiting" || w.state === "done"),
+    [otherMembers],
   );
   const retiredMembers = useMemo(
     () => nonCoordinatorMembers.filter((w) => w.state === "stopped" || w.state === "killed"),
@@ -2070,6 +2079,7 @@ export function SwarmBoardView({
     const brief = newWorkerBrief.trim();
     if (!name || !brief || !effectiveAddWorker) return;
     setAddBusy(true);
+    setActionFailed(null);
     try {
       const parsedTarget = newWorkerTargetToken
         ? parseMachineTargetToken(newWorkerTargetToken)
@@ -2093,15 +2103,23 @@ export function SwarmBoardView({
       setNewWorkerWorkspace(defaultWorkspaceMode);
       setNewWorkerTargetToken(defaultTargetToken);
       setAddFormOpen(false);
+    } catch (e) {
+      failedAt(ADD_FORM)(e);
     } finally {
       setAddBusy(false);
     }
+  };
+
+  const closeAddForm = () => {
+    setAddFormOpen(false);
+    setActionFailed(null);
   };
 
   const handleSwitchModelSubmit = async (workerName: string) => {
     const nextModel = switchModelSelection.model?.trim();
     if (!nextModel || !effectiveSwitchWorkerModel) return;
     setSwitchBusy(true);
+    setActionFailed(null);
     try {
       if (switchModelSelection.agent || switchModelSelection.effort) {
         await effectiveSwitchWorkerModel(workerName, nextModel, {
@@ -2113,6 +2131,8 @@ export function SwarmBoardView({
       }
       setSwitchingWorker(null);
       setSwitchModelSelection({ agent: null, model: null, effort: null });
+    } catch (e) {
+      failedAt(normalizeHandle(workerName))(e);
     } finally {
       setSwitchBusy(false);
     }
@@ -2123,8 +2143,11 @@ export function SwarmBoardView({
     const yes = await confirmInApp({ title: `Stop @${workerName}?`, body: "It ends its turn now and takes no more work. What it changed stays.", action: "Stop agent", destructive: true });
     if (!yes) return;
     setKillingWorker(workerName);
+    setActionFailed(null);
     try {
       await effectiveKillWorker(workerName);
+    } catch (e) {
+      failedAt(normalizeHandle(workerName))(e);
     } finally {
       setKillingWorker(null);
     }
@@ -2305,7 +2328,7 @@ export function SwarmBoardView({
               size={44}
               className="rounded-xl"
             />
-            {worker.state === "working" && (
+            {worker.state === "working" && !waitingHandles?.has(handle) && (
               <StatusPinwheel
                 state="working"
                 decorative
@@ -2475,13 +2498,18 @@ export function SwarmBoardView({
                 </Button>
                 <button
                   type="button"
-                  onClick={() => setSwitchingWorker(null)}
+                  aria-label="Cancel"
+                  onClick={() => {
+                    setSwitchingWorker(null);
+                    setActionFailed(null);
+                  }}
                   className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-well hover:text-foreground"
                 >
                   <X aria-hidden className="size-3.5" />
                 </button>
               </form>
             )}
+            {actionFailed?.at === handle && <p role="alert" className="w-full text-xs text-destructive">{actionFailed.why}</p>}
           </div>
         )}
       </div>
@@ -3483,7 +3511,10 @@ export function SwarmBoardView({
                   aria-expanded={addFormOpen}
                   aria-label="Add agent"
                   title="Add agent"
-                  onClick={() => setAddFormOpen((v) => !v)}
+                  onClick={() => {
+                    setAddFormOpen((v) => !v);
+                    setActionFailed(null);
+                  }}
                   className={cn(
                     "inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors",
                     addFormOpen
@@ -3507,7 +3538,7 @@ export function SwarmBoardView({
                   <span className="text-xs font-semibold text-foreground">Add an agent</span>
                   <button
                     type="button"
-                    onClick={() => setAddFormOpen(false)}
+                    onClick={closeAddForm}
                     className="text-muted-foreground hover:text-foreground"
                   >
                     <X aria-hidden className="size-3.5" />
@@ -3600,12 +3631,13 @@ export function SwarmBoardView({
                   className="tx-field w-full resize-none rounded-[10px] bg-transparent px-2.5 py-2 text-xs text-foreground outline-none"
                 />
 
+                {actionFailed?.at === ADD_FORM && <p role="alert" className="text-xs text-destructive">{actionFailed.why}</p>}
                 <div className="flex justify-end gap-1.5">
                   <Button
                     type="button"
                     size="xs"
                     variant="ghost"
-                    onClick={() => setAddFormOpen(false)}
+                    onClick={closeAddForm}
                   >
                     Cancel
                   </Button>
@@ -3626,6 +3658,21 @@ export function SwarmBoardView({
               <div className="mb-3 border-b border-hairline pb-2">
                 {renderMemberRow(coordinatorWorker, true)}
               </div>
+            )}
+
+            {/* NEEDS YOU N */}
+            {needsYouMembers.length > 0 && (
+              <section className="mb-3.5">
+                <h3 className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <span>Needs you</span>
+                  <span className="font-normal tabular-nums text-faint">
+                    {needsYouMembers.length}
+                  </span>
+                </h3>
+                <div className="flex flex-col">
+                  {needsYouMembers.map((w) => renderMemberRow(w, false))}
+                </div>
+              </section>
             )}
 
             {/* WORKING N */}

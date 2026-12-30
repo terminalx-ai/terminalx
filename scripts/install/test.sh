@@ -383,7 +383,7 @@ if run_install on-path.log only-a.json PATH="$HOME_DIR/.local/bin:$WORK/bin:$PAT
   && ! grep -q 'not on your PATH' "$WORK/on-path.log" \
   && grep -qx '  terminalx-serve login' "$WORK/on-path.log" \
   && grep -qx '  terminalx-serve pair' "$WORK/on-path.log" \
-  && grep -q 'Settings → Machines → Add a machine → Headless server' "$WORK/on-path.log"; then
+  && grep -q 'Settings → Updates and devices → Machines and SSH → Add a machine → Headless server' "$WORK/on-path.log"; then
   pass "with ~/.local/bin on PATH it says to run terminalx-serve pair"
 else
   bad "with ~/.local/bin on PATH it says to run terminalx-serve pair" "$WORK/on-path.log"

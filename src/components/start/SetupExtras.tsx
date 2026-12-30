@@ -72,7 +72,7 @@ export function SetupExtras({ agent, onOpenSettings }: { agent: string | null; o
         void refreshPairedMachines().catch(() => {});
         say({ phase: "paired" });
       } else if (result.fallbackToManualPair) {
-        say({ phase: "error", message: result.fallbackReason?.trim() || "This computer has to be paired by hand. Do it in Settings → Machines." });
+        say({ phase: "error", message: result.fallbackReason?.trim() || "This computer has to be paired by hand. Do it in Settings → Updates and devices → Machines and SSH." });
       } else {
         say({ phase: "error", message: deployMessage(result.deploy?.message?.trim() ?? "") || "TerminalX did not answer on that computer. Check that you can reach it over SSH, then try again." });
       }

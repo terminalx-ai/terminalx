@@ -34,7 +34,7 @@ const canon = (path: string) => path.replace(/\/+$/, "");
  * Group by Sections). Rows are the same compact one-line rows as the project layout's: status mark, title, then
  * PR, line counts or age.
  */
-export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenPortfolio, onOpenAutomations, onOpenSkills, footerStatus, visibility: visibilityOverrides }: RailProps) {
+export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenPortfolio, onOpenAutomations, onOpenSkills, visibility: visibilityOverrides }: RailProps) {
   const visibility = useResolvedSidebarVisibility(visibilityOverrides);
   const store = useSessionStore();
   const order = useSidebarOrder();
@@ -366,7 +366,6 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         showAccountFooter={visibility.showAccountFooter}
         onOpenAccount={onOpenAccount}
         onOpenSettings={onOpenSettings}
-        status={footerStatus}
       />
     </div>
   );

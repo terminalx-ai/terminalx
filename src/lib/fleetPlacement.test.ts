@@ -355,6 +355,26 @@ describe("fetchFleetPlacementPreview", () => {
   });
 });
 
+describe("what is not known", () => {
+  const nothingMeasured = { online: true, cores: 32, cpuUsage: 0, memTotalBytes: 0, memAvailableBytes: 0, activeTurns: 0 };
+
+  it("is left out, not shown as 0", () => {
+    expect(formatResourceSummary(nothingMeasured)).toBe("32 cores");
+    expect(formatResourceSummary({ ...nothingMeasured, cores: 0, activeTurns: 1 })).toBe("1 active");
+    expect(formatResourceSummary({ ...nothingMeasured, cores: 0 })).toBe("Connected");
+    // Measured, and really nothing free or nothing to do.
+    expect(formatResourceSummary({ ...nothingMeasured, memTotalBytes: 8 * GIB })).toBe("0% CPU · 0 GB RAM free");
+  });
+
+  it("is not made up for this computer either, and a device is described without its score", async () => {
+    mocks.invoke.mockRejectedValue(new Error("no such command"));
+    const { candidates } = await fetchFleetPlacementPreview({});
+    const here = candidates.find((candidate) => candidate.kind === "local")!;
+    expect(here.eligible).toBe(true);
+    expect(here.explanation).toMatch(/^Local · \d+ cores?$/);
+  });
+});
+
 describe("formatting helpers", () => {
   it("formats route labels and resource summaries cleanly", () => {
     expect(formatRouteLabel("loopback")).toBe("Local");

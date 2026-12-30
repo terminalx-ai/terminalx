@@ -177,8 +177,6 @@ export interface RailProps {
   onOpenAutomations: () => void;
   onOpenSkills: () => void;
   onSearch: () => void;
-  /** Usage and resources, drawn in the footer. */
-  footerStatus?: ReactNode;
   /** Optional visibility overrides for gated/hidden sidebar surfaces. */
   visibility?: Partial<SidebarVisibilityConfig>;
 }

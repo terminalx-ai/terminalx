@@ -88,6 +88,8 @@ interface StoredLog extends TabLog {
   eventsSnapshot: { events: AgentEvent[]; version: number };
   /** Committed log metadata and events snapshot, unchanged on stream-only delta frames. */
   committedSnapshot: TabLog;
+  /** How often the tab's status was reported (`tabStatusReports`). */
+  statusReports?: number;
 }
 /** Maximum number of inactive (0-listener, non-streaming) tab logs retained in memory. */
 export const MAX_INACTIVE_TAB_LOGS = 20;
@@ -1000,10 +1002,16 @@ export function dropTabLog(sessionId: string, tabId: string) {
   clearTabLog(k);
 }
 
+/** A count that moves on with every status reported for the tab, so that a slower answer can tell whether it is still news. */
+export function tabStatusReports(sessionId: string, tabId: string): number {
+  return logs.get(key(sessionId, tabId))?.statusReports ?? 0;
+}
+
 export function setTabStatus(sessionId: string, tabId: string, status: TabStatus) {
   const k = key(sessionId, tabId);
   const log = getLog(k);
   log.status = status;
+  log.statusReports = (log.statusReports ?? 0) + 1;
   if (status !== "in_progress") closeOpenActivityStreams(log);
   const session = getSessions().sessions.find((s) => s.id === sessionId);
   const tab = session?.tabs.find((t) => t.id === tabId);
@@ -1203,6 +1211,9 @@ export async function subscribeAgentEvents() {
       }),
       listen<SessionEntry>("session_updated", ({ payload: session }) => {
         for (const tab of session.tabs) {
+          // It carries the tab's status into the list; one not reported on its own before is news too.
+          const log = logs.get(key(session.id, tab.id));
+          if (log && log.status !== tab.status) log.statusReports = (log.statusReports ?? 0) + 1;
           if (syncHistoryGeneration(session.id, tab.id, tab.resetLogId) && listeners.get(key(session.id, tab.id))?.size) {
             void loadTab(session.id, tab.id, tab.resetLogId).catch(() => undefined);
           }

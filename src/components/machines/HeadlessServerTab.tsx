@@ -138,7 +138,7 @@ export function HeadlessServerTab({ pairing, onClose, onDone }: { pairing: Machi
     <>
       <div className="flex min-w-0 flex-col px-6 py-5" data-testid="headless-server">
         {(checking || step.kind === "failed") && (
-          <PairingCheck pairing={pairing} name={name} answer="answer y" pairedNote="It is in Your machines in Settings → Machines. Agents sign in there, on its page." />
+          <PairingCheck pairing={pairing} name={name} answer="answer y" pairedNote="It is in Your machines in Settings → Updates and devices → Machines and SSH. Agents sign in there, on its page." />
         )}
         <FoldBody open={!checking} className="-mx-1 px-1">
           <div className={cn("flex flex-col gap-5 pb-1", step.kind === "failed" && "pt-5")}>

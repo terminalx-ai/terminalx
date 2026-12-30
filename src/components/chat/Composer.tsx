@@ -257,6 +257,7 @@ export function Composer({
   onDismissDisabledReason,
   onStopFirst,
   disabled = false,
+  disabledPlaceholder,
   heldReason = null,
   settingsLockedReason = null,
   modelLockedReason = null,
@@ -442,6 +443,8 @@ export function Composer({
   onStopFirst?: () => void;
   /** Nothing can be typed or sent (shown with `disabledReason`); stopping stays with the owner. */
   disabled?: boolean;
+  /** What the box says while `disabled`, where that is not because someone else drives the tab. */
+  disabledPlaceholder?: string | null;
   /**
    * Typing stays, sending waits (21.09): a machine that is away. The draft is
    * kept as typed and goes nowhere until the person sends it once the machine
@@ -1800,6 +1803,7 @@ export function Composer({
     busy,
     followUps,
     disabled,
+    disabledPlaceholder,
     waking,
     heldReason,
     planOpen,

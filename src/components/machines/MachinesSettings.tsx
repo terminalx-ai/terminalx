@@ -381,7 +381,7 @@ function MachinesFirstRun() {
       <p className={cn(soft, "mt-0.5")}>Add a Mac, a Windows PC or a Linux server that runs TerminalX. Its sessions run there, and {thisComputer} shows them in the sidebar.</p>
       <ol className="mt-3 grid gap-3" aria-label="How to add a machine">
         <StepRow n={1} title="Get the other computer ready">
-          <p className={step}>On a Mac or a Windows PC, open Settings → Machines there and turn on letting other computers operate it. On a Linux server, install TerminalX and run terminalx-serve pair.</p>
+          <p className={step}>On a Mac or a Windows PC, open Settings → Updates and devices → Machines and SSH there and turn on letting other computers operate it. On a Linux server, install TerminalX and run terminalx-serve pair.</p>
         </StepRow>
         <StepRow n={2} title="Add it here">
           <p className={step}>Choose Add a machine: from your account, with a pairing code, or as a headless server. Check that both screens show the same fingerprint, then choose Allow on the other computer.</p>

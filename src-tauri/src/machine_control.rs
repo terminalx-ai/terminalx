@@ -264,7 +264,7 @@ pub(crate) fn fingerprint_gate(name: &str, fingerprint: &str, expires_at: i64, g
 pub(crate) fn pairing_refusal(reason: &str, message: &str) -> ControlError {
     let recovery = match reason {
         "not-approved" => "Ask the person at the machine to press Allow, then run terminalx machines add again with a new code.",
-        "code-inactive" => "Make a new code on the machine (Settings → Machines) and pair with it.",
+        "code-inactive" => "Make a new code on the machine (Settings → Updates and devices → Machines and SSH) and pair with it.",
         "another-computer" => "Another computer is waiting for approval there. Try again once it is answered.",
         "pairing-paused" => "Too many wrong attempts: wait a minute, then try again.",
         "unreachable" => "Check that the machine is on and reachable on this network or Tailscale, or sign both in to use the relay.",
