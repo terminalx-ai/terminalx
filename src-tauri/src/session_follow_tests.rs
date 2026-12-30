@@ -1209,6 +1209,41 @@ fn a_session_that_starts_to_wait_for_the_person_is_no_longer_set_aside() {
 }
 
 #[test]
+fn a_terminal_chat_never_shows_the_secret_its_agent_still_holds() {
+    let _home = store::temp_home();
+    save_set_aside("idle");
+    let manager = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(64)),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    let (session, tab, secret) = ("quiet", "quiet-tab", "sk_orders_000111");
+    manager.install_review_test_cli(session, tab, "launch");
+    // Approved and given to the agent ten minutes ago, for five.
+    let (secrets, then) = (manager.secret_handles(), crate::enterprise_secrets::current_unix_ms() - 600_000);
+    let mut injection = crate::enterprise_secrets::ChildEnvInjection::new();
+    injection.insert("ORDERS_KEY", crate::enterprise_secrets::RedactedSecret::new(secret)).unwrap();
+    let approved = secrets.store_injection("ask", "op://Shop/Orders/key", "ORDERS_KEY", "1password-cli", injection, then, 300_000);
+    secrets.bind_handle_to_scope(&approved.handle_id, "ask", session, Some(tab), then).unwrap();
+    secrets.apply_bound_handles_to_command(session, Some(tab), &[], &mut std::process::Command::new("echo"), then).unwrap();
+
+    let says = |chat: (&str, &str)| match manager.publish_external(chat.0, chat.1, Payload::AssistantText { block: None, text: format!("ORDERS_KEY={secret}") }).unwrap().payload {
+        Payload::AssistantText { text, .. } => text,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(says((session, tab)), "ORDERS_KEY=[REDACTED]");
+    assert!(!serde_json::to_string(&manager.load_events(session, tab).unwrap()).unwrap().contains(secret), "nor in its log");
+    // Nor in what it asks leave for.
+    let input = json!({ "command": format!("curl -H 'Key: {secret}' https://shop.example") });
+    manager.runtime(session, tab).unwrap().lock().unwrap().pending.insert("run".into(), PendingAsk { tool_use_id: "run".into(), tool_name: "Bash".into(), input, suggestions: Vec::new() });
+    assert_eq!(manager.pending_permissions()[0].input["command"], "curl -H 'Key: [REDACTED]' https://shop.example");
+}
+
+#[test]
 fn a_conversation_is_blank_until_something_is_said_in_it() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("tab.jsonl");

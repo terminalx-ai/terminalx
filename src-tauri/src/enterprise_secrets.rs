@@ -2346,6 +2346,10 @@ pub struct ApprovedSecretHandleStore {
     handles: Mutex<HashMap<String, StoredSecretHandle>>,
     pending_requests: Mutex<HashMap<String, RegisteredSecretRequest>>,
     has_scrub_targets: AtomicBool,
+    /// What the running agent of each `(session, tab)` was started with, only
+    /// to clean what it says: it holds the value for as long as it runs, which
+    /// is longer than its approval. Never handed to another process.
+    given: Mutex<HashMap<(String, String), Vec<RedactedSecret>>>,
 }
 
 impl fmt::Debug for ApprovedSecretHandleStore {
@@ -3011,7 +3015,7 @@ impl ApprovedSecretHandleStore {
         }
 
         let mut env_names = Vec::new();
-        let mut snapshot = Vec::new();
+        let mut snapshot: Vec<RedactedSecret> = Vec::new();
         for id in &target_ids {
             if let Some(entry) = map.get_mut(id) {
                 entry.injection.apply_with(&mut setter);
@@ -3019,6 +3023,9 @@ impl ApprovedSecretHandleStore {
                 env_names.extend(entry.injection.env_names().into_iter().map(String::from));
                 snapshot.extend(entry.injection.snapshot_secrets());
             }
+        }
+        if let Some(tab_id) = tab_id {
+            self.given.lock().entry((session_id.into(), tab_id.into())).or_default().extend(snapshot.iter().cloned());
         }
         Ok((env_names, snapshot))
     }
@@ -3395,15 +3402,28 @@ impl ApprovedSecretHandleStore {
         }
     }
 
-    /// Exhaustively scrubs all text and structured JSON fields of a [`crate::events::Payload`]
-    /// before persistence or emission to the UI.
+    /// The secrets the running agent of `(session_id, tab_id)` was started
+    /// with, whether or not their approval still holds.
+    pub(crate) fn given_to_tab(&self, session_id: &str, tab_id: &str) -> Vec<RedactedSecret> {
+        let given = self.given.lock();
+        if given.is_empty() { return Vec::new(); }
+        given.get(&(session_id.to_string(), tab_id.to_string())).cloned().unwrap_or_default()
+    }
+
+    /// [`Self::scrub_payload_with`] against the active handles alone.
     pub fn scrub_payload(&self, payload: &mut crate::events::Payload, now_ms: u64) -> bool {
-        if !self.has_scrub_targets() {
+        self.scrub_payload_with(payload, &[], now_ms)
+    }
+
+    /// Exhaustively scrubs all text and structured JSON fields of a [`crate::events::Payload`]
+    /// before persistence or emission to the UI, against `extra_secrets` and all active handles.
+    pub fn scrub_payload_with(&self, payload: &mut crate::events::Payload, extra_secrets: &[RedactedSecret], now_ms: u64) -> bool {
+        if extra_secrets.is_empty() && !self.has_scrub_targets() {
             return false;
         }
         let mut changed = false;
         let scrub_str = |s: &mut String, changed: &mut bool| {
-            let out = self.scrub_text(s, &[], now_ms);
+            let out = self.scrub_text(s, extra_secrets, now_ms);
             if out.redactions_applied {
                 *s = out.scrubbed_text;
                 *changed = true;
@@ -3505,7 +3525,7 @@ impl ApprovedSecretHandleStore {
                 title,
             } => {
                 scrub_str(name, &mut changed);
-                if self.scrub_json_value(input, &[], now_ms) {
+                if self.scrub_json_value(input, extra_secrets, now_ms) {
                     changed = true;
                 }
                 scrub_opt(title, &mut changed);
@@ -3513,7 +3533,7 @@ impl ApprovedSecretHandleStore {
             Payload::ToolCallCompleted { call_id: _, result } => {
                 scrub_str(&mut result.text, &mut changed);
                 if let Some(structured) = result.structured.as_mut() {
-                    if self.scrub_json_value(structured, &[], now_ms) {
+                    if self.scrub_json_value(structured, extra_secrets, now_ms) {
                         changed = true;
                     }
                 }
@@ -3575,7 +3595,7 @@ impl ApprovedSecretHandleStore {
                 options,
             } => {
                 scrub_str(tool_name, &mut changed);
-                if self.scrub_json_value(input, &[], now_ms) {
+                if self.scrub_json_value(input, extra_secrets, now_ms) {
                     changed = true;
                 }
                 scrub_opt(cwd, &mut changed);
@@ -3827,8 +3847,10 @@ impl ApprovedSecretHandleStore {
         before.saturating_sub(map.len())
     }
 
-    /// Revokes and zeroizes all handles bound to `(session_id, tab_id)`.
+    /// Revokes and zeroizes all handles bound to `(session_id, tab_id)`, and
+    /// what its agent was started with: the agent has ended.
     pub fn revoke_for_tab(&self, session_id: &str, tab_id: &str) -> usize {
+        self.given.lock().remove(&(session_id.to_string(), tab_id.to_string()));
         let mut map = self.handles.lock();
         let before = map.len();
         map.retain(|_, entry| {
@@ -3869,6 +3891,7 @@ impl ApprovedSecretHandleStore {
 
     /// Revokes and zeroizes all handles bound to `session_id` (any tab or shell).
     pub fn revoke_for_session(&self, session_id: &str) -> usize {
+        self.given.lock().retain(|(session, _), _| session != session_id);
         let mut map = self.handles.lock();
         let before = map.len();
         map.retain(|_, entry| {
@@ -3884,6 +3907,7 @@ impl ApprovedSecretHandleStore {
     /// Revokes and zeroizes every active handle and pending request (used on shutdown).
     pub fn revoke_all(&self) -> usize {
         self.pending_requests.lock().clear();
+        self.given.lock().clear();
         let mut map = self.handles.lock();
         let count = map.len();
         map.clear();
@@ -5549,6 +5573,40 @@ mod tests {
         approve("stopped", "STOPPED_KEY", "a");
         assert_eq!(store.revoke_for_tab("s", "a"), 1);
         assert!(store.take_unused_for_tab("s", "a", now).is_empty());
+    }
+
+    #[test]
+    fn what_a_running_agent_was_given_is_cleaned_after_its_approval_is_over_until_it_ends() {
+        let store = ApprovedSecretHandleStore::new();
+        let (now, late) = (10_000, 10_000 + DEFAULT_SECRET_HANDLE_TTL_MS + 1);
+        let start = |request: &str, value: &str, tab: &str| {
+            let mut injection = ChildEnvInjection::new();
+            injection.insert("ORDERS_KEY", RedactedSecret::new(value)).unwrap();
+            let meta = store.store_injection(request, "op://Shop/Orders/key", "ORDERS_KEY", "1password-cli", injection, now, DEFAULT_SECRET_HANDLE_TTL_MS);
+            store.bind_handle_to_scope(&meta.handle_id, request, "s", Some(tab), now).unwrap();
+            store.apply_bound_handles_to_command("s", Some(tab), &[], &mut std::process::Command::new("echo"), now).unwrap();
+        };
+        let said = |tab: &str, value: &str| {
+            let mut payload = crate::events::Payload::AssistantText { block: None, text: format!("the key is {value}") };
+            store.scrub_payload_with(&mut payload, &store.given_to_tab("s", tab), late);
+            serde_json::to_string(&payload).unwrap()
+        };
+        start("one", "sk_first_000111", "a");
+        start("two", "sk_second_000222", "b");
+        store.evict_expired(late);
+        assert!(!store.has_scrub_targets(), "the approvals are over");
+        assert!(said("a", "sk_first_000111").contains("the key is [REDACTED]"));
+        // It is kept to clean with, and nothing else: the next start does not get it.
+        assert!(store.apply_bound_handles_to_command("s", Some("a"), &[], &mut std::process::Command::new("echo"), late).unwrap().0.is_empty());
+        // The end of one agent lets go of its own only.
+        store.revoke_for_tab("s", "a");
+        assert!(store.given_to_tab("s", "a").is_empty());
+        assert!(said("b", "sk_second_000222").contains("[REDACTED]"));
+        store.revoke_for_session("s");
+        assert!(store.given_to_tab("s", "b").is_empty());
+        start("three", "sk_third_000333", "a");
+        store.revoke_all();
+        assert!(store.given_to_tab("s", "a").is_empty());
     }
 
     #[test]

@@ -7839,15 +7839,18 @@ impl SessionManager {
     /// Bind an agent control call to the same launch credential as its hooks.
     /// Session/tab ids alone are selectors, never proof of the caller's identity.
     pub(crate) fn authenticates_cli(&self, session_id: &str, tab_id: &str, token: &str) -> bool {
-        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
-        runtime.is_some_and(|runtime| {
+        let Some(runtime) = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned() else { return false };
+        {
             let rt = runtime.lock().unwrap();
             match &rt.engine {
-                Engine::Cli(cli) => crate::hooks::token_matches(&cli.origin.token, token),
-                Engine::CodexStdio(engine) => crate::hooks::token_matches(&engine.hook_token, token),
-                _ => false,
+                Engine::Cli(cli) => return crate::hooks::token_matches(&cli.origin.token, token),
+                Engine::CodexStdio(engine) => return crate::hooks::token_matches(&engine.hook_token, token),
+                Engine::StructuredStdio(_) => {}
+                _ => return false,
             }
-        })
+        }
+        // Asked without the tab's lock: a start under way holds the engine's for longer.
+        self.structured_chat.runs_with_token(session_id, tab_id, token)
     }
 
     fn runtime(&self, session_id: &str, tab_id: &str) -> Result<Arc<Mutex<TabRuntime>>> {
@@ -8108,9 +8111,11 @@ impl SessionManager {
         prompt_request_id: Option<uuid::Uuid>,
         observed: Option<ObservedCheckpoint>,
     ) -> AgentEvent {
-        if self.secret_handles.has_scrub_targets() {
+        // A terminal chat's words come from its transcript, which nothing cleaned on the way.
+        let given = self.secret_handles.given_to_tab(&rt.session_id, &rt.tab_id);
+        if !given.is_empty() || self.secret_handles.has_scrub_targets() {
             self.secret_handles
-                .scrub_payload(&mut payload, crate::enterprise_secrets::current_unix_ms());
+                .scrub_payload_with(&mut payload, &given, crate::enterprise_secrets::current_unix_ms());
         }
         if rt.route_switch_after_turn && matches!(&payload, Payload::TurnCompleted { status, .. } if *status != TurnStatus::Ok) {
             rt.route_turn_unfinished = true;
@@ -9853,7 +9858,10 @@ impl SessionManager {
                     }
                 }
             };
-            let found = Self::pending_of(&runtime);
+            let mut found = Self::pending_of(&runtime);
+            // Shown to the person and sent to their phone: cleaned as the chat's own words are.
+            let given = if found.is_empty() { Vec::new() } else { self.secret_handles.given_to_tab(&runtime.session_id, &runtime.tab_id) };
+            for ask in &mut found { self.secret_handles.scrub_json_value(&mut ask.input, &given, crate::enterprise_secrets::current_unix_ms()); }
             if wait {
                 out.extend(found);
             } else {
