@@ -310,6 +310,27 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
             control={<Switch aria-label="Open a pull request and review it" checked={settings.enabled} onCheckedChange={(enabled) => void save({ enabled })} />}
           />
 
+          <Section title="Intake triage">
+            <SettingRow
+              disabled={off}
+              label="Reproduce bugs first"
+              description="Require a failing test or verified reproduction before editing production code."
+              control={<Switch aria-label="Reproduce bugs first" disabled={off} checked={settings.reproduceBugsFirst ?? false} onCheckedChange={(reproduceBugsFirst) => void save({ reproduceBugsFirst })} />}
+            />
+            <SettingRow
+              disabled={off}
+              label="Approve feature plans"
+              description="Pause feature issues for your approval on a short plan before branching or editing code."
+              control={<Switch aria-label="Approve feature plans" disabled={off} checked={settings.approveFeaturePlans ?? false} onCheckedChange={(approveFeaturePlans) => void save({ approveFeaturePlans })} />}
+            />
+            <SettingRow
+              disabled={off}
+              label="Answer questions without a branch"
+              description="Reply to question issues directly without starting a branch or pull request."
+              control={<Switch aria-label="Answer questions without a branch" disabled={off} checked={settings.answerQuestionsWithoutBranch ?? false} onCheckedChange={(answerQuestionsWithoutBranch) => void save({ answerQuestionsWithoutBranch })} />}
+            />
+          </Section>
+
           <Section title="Merging">
             <SettingRow
               disabled={off || settings.requirePerson}

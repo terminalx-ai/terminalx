@@ -91,6 +91,10 @@ pub enum StopReason {
 
     /// The author says the work is not finished; its own reason.
     AuthorNotDone { detail: String },
+    /// The bug could not be reproduced before editing production code.
+    BugNotReproducible { detail: String },
+    /// A feature plan is ready and waits for human approval before branching or editing.
+    PlanApproval,
     LocalChecksFailed,
     UncommittedChanges { files: Vec<String> },
     /// The branch has no commit the base does not.
@@ -195,6 +199,11 @@ impl StopReason {
             Self::PullRequestClosed => "The pull request was closed without merging.".into(),
             Self::MergeRefused { message } => format!("GitHub refused the merge: {message}"),
             Self::AuthorNotDone { detail } => format!("The author session has not reported the work done. {detail}"),
+            Self::BugNotReproducible { detail } => match detail.trim() {
+                "" => "The bug could not be reproduced.".into(),
+                text => format!("The bug could not be reproduced. {text}"),
+            },
+            Self::PlanApproval => "No branch has been started yet.".into(),
             Self::LocalChecksFailed => "The author session reports that the project's checks did not pass.".into(),
             Self::UncommittedChanges { files } => format!("The workspace has uncommitted changes in {}: {}. Commit or discard them.", count(files.len(), "file", "files"), some(files)),
             Self::NothingToReview => "The branch has no commits of its own, so there is nothing to open a pull request for.".into(),

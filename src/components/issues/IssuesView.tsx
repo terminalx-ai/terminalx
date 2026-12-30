@@ -1,7 +1,7 @@
 import { automates, keepChoice, usePipelineLaunch } from "@/lib/pipelineLaunch";
 import { setPipelineResolveConflicts } from "@/lib/issuePipeline";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Check, ChevronDown, ChevronLeft, Cloud, Copy, ExternalLink, Github, LogoJira, LogoLinear, FolderGit2, Plus, RefreshCw, Settings2, CircleDot } from "@/icons";
+import { Check, ChevronDown, ChevronLeft, Cloud, Copy, EllipsisVertical, ExternalLink, Github, LogoJira, LogoLinear, FolderGit2, Plus, RefreshCw, Settings2, CircleDot } from "@/icons";
 import { FoldBody } from "@/components/ui/Fold";
 import { Blank, Toolbar } from "@/components/ui/page";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -20,6 +20,7 @@ import { NewIssueForm } from "@/components/issues/NewIssueForm";
 import { IssueListItem } from "@/components/issues/IssueListItem";
 import { IssueListFilters, issueFilterChips, type WorkFilter } from "@/components/issues/IssueListFilters";
 import { IssuePipelinePanel } from "@/components/issues/IssuePipelinePanel";
+import { CloudIssuePipelineSettingsDialog, IssuePipelineSettingsDialog } from "@/components/issues/IssuePipelineSettingsDialog";
 import { IssueCommentComposer } from "@/components/issues/IssueCommentComposer";
 import { IssueCommentThread } from "@/components/issues/IssueCommentThread";
 import { IssueStatusPicker } from "@/components/issues/IssueStatusPicker";
@@ -56,7 +57,7 @@ import type { IssueThread } from "@/lib/issueComments";
 import type { IssueDetails } from "@/lib/issueOps";
 import { useIssueViewer } from "@/lib/issueViewer";
 import { mine, taken, unavailableText, useIssueWork, workKeyOf, workToWarnAbout, type IssueWorker } from "@/lib/issueWork";
-import { cloudPipelineSettings, inTrial, pipelineForIssue, pipelineSettings, startPipeline, unlistedPipelines, useIssuePipelines } from "@/lib/issuePipeline";
+import { classifyIssueKind, cloudPipelineSettings, inTrial, pipelineForIssue, pipelineSettings, startPipeline, unlistedPipelines, useIssuePipelines } from "@/lib/issuePipeline";
 import type { IssuePipeline } from "@/types/issuePipeline";
 import type { Project, SessionEntry, WorkStatus } from "@/types/session";
 import { cloudSessionKey, type CloudProject } from "@/types/target";
@@ -185,6 +186,7 @@ export function IssuesView({
   const [teams, setTeams] = useState<IssueTeam[]>([]);
   const [jiraProjects, setJiraProjects] = useState<IssueTeam[]>([]);
   const [search, setSearch] = useState("");
+  const [pipelineSettingsOpen, setPipelineSettingsOpen] = useState(false);
   const [list, setList] = useState<Issue[]>([]);
   const listNow = useRef(list);
   listNow.current = list;
@@ -626,7 +628,18 @@ export function IssuesView({
       if (pipelineOffered) {
         try {
           if (!pipeline) await keepChoice(s.id, pipelineLaunch.value);
-          const started = await startPipeline(s.id, s.tabs[0].id, launch.autoMerge && !pipelineDefaults.requirePerson, launch.trial === undefined ? {} : { trial: launch.trial });
+          const detectedKind = classifyIssueKind(issue);
+          const triageKind =
+            (detectedKind === "bug" && pipelineDefaults.reproduceBugsFirst)
+            || (detectedKind === "feature" && pipelineDefaults.approveFeaturePlans)
+            || (detectedKind === "question" && pipelineDefaults.answerQuestionsWithoutBranch)
+              ? detectedKind
+              : undefined;
+          const startOptions = {
+            ...(launch.trial === undefined ? {} : { trial: launch.trial }),
+            ...(triageKind === undefined ? {} : { issueKind: triageKind }),
+          };
+          const started = await startPipeline(s.id, s.tabs[0].id, launch.autoMerge && !pipelineDefaults.requirePerson, startOptions);
           if ((started.pipeline.resolveConflicts ?? false) !== launch.resolveConflicts) await setPipelineResolveConflicts(started.pipeline.id, launch.resolveConflicts);
           prompt = `${prompt}\n\n${started.authorBrief}`;
         } catch (e) {
@@ -1082,17 +1095,39 @@ export function IssuesView({
           <div className="min-h-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
             <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-5 pb-4 pt-4">
               <div className="flex flex-col items-start gap-0.5">
-                <WithTooltip label={copied ? "Copied" : "Copy identifier"}>
-                  <button
-                    type="button"
-                    aria-label={`Copy ${selected.identifier}`}
-                    onClick={copyIdentifier}
-                    className="group -mx-1 flex shrink-0 items-center gap-1 rounded px-1 font-mono text-xs text-faint hover:bg-veil-raised hover:text-foreground"
-                  >
-                    {selected.identifier}
-                    {copied ? <Check className="size-3" /> : <Copy className="size-3 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />}
-                  </button>
-                </WithTooltip>
+                <div className="flex w-full items-center justify-between gap-2">
+                  <WithTooltip label={copied ? "Copied" : "Copy identifier"}>
+                    <button
+                      type="button"
+                      aria-label={`Copy ${selected.identifier}`}
+                      onClick={copyIdentifier}
+                      className="group -mx-1 flex shrink-0 items-center gap-1 rounded px-1 font-mono text-xs text-faint hover:bg-veil-raised hover:text-foreground"
+                    >
+                      {selected.identifier}
+                      {copied ? <Check className="size-3" /> : <Copy className="size-3 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />}
+                    </button>
+                  </WithTooltip>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="icon-xs" aria-label="Issue actions">
+                        <EllipsisVertical aria-hidden />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {(cloud || project) && (
+                        <DropdownMenuItem onSelect={() => setPipelineSettingsOpen(true)}>
+                          Pipeline settings
+                        </DropdownMenuItem>
+                      )}
+                      <DropdownMenuItem onSelect={copyIdentifier}>
+                        Copy identifier
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => void openExternalWebUrl(selected.url)}>
+                        Open in browser
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
                 <IssueTitle key={issueKey} edits={edits} title={current?.title ?? selected.title} />
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -1143,12 +1178,19 @@ export function IssuesView({
                     </Button>
                   )}
                   <div className="ms-auto flex shrink-0 items-center gap-1">
-                    <Button size="sm" variant={openLinked ? "secondary" : "accent"} disabled={starting || detailLoading || (cloud ? !harness || cloud.mayStart !== true || !cloud.project.selected : !harness?.available)} onClick={() => void start(false)}>
-                      {starting && !orchestrating ? <ProcessingMark size="icon" tone="current" decorative /> : null}
-                      Start session
-                    </Button>
-                    {/* A session of the reader's is on it already: going on there comes before a second one. */}
-                    {openLinked && <Button variant="accent" size="sm" onClick={openLinked}>Open session</Button>}
+                    {(() => {
+                      const planPaused = pipeline?.state === "needsYou" && pipeline.reason?.kind === "planApproval";
+                      return (
+                        <>
+                          <Button size="sm" variant={openLinked || planPaused ? "secondary" : "accent"} disabled={starting || detailLoading || (cloud ? !harness || cloud.mayStart !== true || !cloud.project.selected : !harness?.available)} onClick={() => void start(false)}>
+                            {starting && !orchestrating ? <ProcessingMark size="icon" tone="current" decorative /> : null}
+                            Start session
+                          </Button>
+                          {/* A session of the reader's is on it already: going on there comes before a second one. */}
+                          {openLinked && <Button variant={planPaused ? "secondary" : "accent"} size="sm" onClick={openLinked}>Open session</Button>}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
                 {hasOptions && (
@@ -1275,6 +1317,13 @@ export function IssuesView({
         )}
       </div>
       </div>
+      {pipelineSettingsOpen && (
+        cloud
+          ? <CloudIssuePipelineSettingsDialog project={cloud.project} open onOpenChange={setPipelineSettingsOpen} />
+          : project
+            ? <IssuePipelineSettingsDialog project={project} open onOpenChange={setPipelineSettingsOpen} />
+            : null
+      )}
       {(takenBy || takenElsewhere) && (
         <TakenIssueDialog
           workers={workToWarnAbout(selected ? workOf(selected) : undefined)}
