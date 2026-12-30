@@ -5,6 +5,17 @@ import { richTurnRows, type TurnRow } from "./transcript-rows";
 
 export type ConversationItem = { key: string; kind: "swarm"; swarmId: string } | { key: string; kind: "turn"; row: TurnRow } | { key: string; kind: "note"; note: ChatNote; first: boolean };
 
+/** Preserves `ConversationItem` object identity for cached `TurnRow`s so FlatList cells skip re-rendering committed turns. */
+const turnItemCache = new WeakMap<TurnRow, ConversationItem>();
+function turnItemForRow(row: TurnRow): ConversationItem {
+  let item = turnItemCache.get(row);
+  if (!item) {
+    item = { key: row.key, kind: "turn", row };
+    turnItemCache.set(row, item);
+  }
+  return item;
+}
+
 /**
  * How long after saving a note a phone from before #541 sent it on. Those
  * phones saved every message for the agent as a worktree note and then
@@ -30,7 +41,7 @@ export function conversationItems(turns: Turn[], notes: ChatNote[], tabId: strin
     if (group.kind === "note") {
       return textChunks(group.note.body).map((body, index) => ({ key: `note-${group.note.id}:${index}`, kind: "note" as const, note: { ...group.note, body }, first: index === 0 }));
     }
-    const rows: ConversationItem[] = richTurnRows(group.turn).map((row) => ({ key: row.key, kind: "turn", row }));
+    const rows: ConversationItem[] = richTurnRows(group.turn).map(turnItemForRow);
     if (board?.turn === group.turn) rows.push({ key: `swarm:${board.id}`, kind: "swarm", swarmId: board.id });
     return rows;
   });

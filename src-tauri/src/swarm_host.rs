@@ -558,7 +558,7 @@ impl SwarmSessionDriver for crate::session::SessionManager {
     }
 
     fn goes_on_by_itself(&self, session_id: &str, tab_id: &str) -> bool {
-        self.auto_resume().goes_on(session_id, tab_id)
+        self.auto_resume().cut_off_goes_on(session_id, tab_id)
     }
 
     fn set_tab_model(&self, session_id: &str, tab_id: &str, model: &str) -> Result<()> {

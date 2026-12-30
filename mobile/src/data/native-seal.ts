@@ -45,7 +45,7 @@ export async function nativeOpen(key: Uint8Array, iv: Uint8Array, ciphertext: st
     // Android 7 to 9 answer with room for the tag behind the text, filled with zeros.
     const padding = ciphertext.endsWith("==") ? 2 : ciphertext.endsWith("=") ? 1 : 0;
     const length = (ciphertext.length / 4) * 3 - padding - TAG_BYTES;
-    return opened.length < length ? null : opened.subarray(0, length);
+    return length < 0 || opened.length < length ? null : opened.subarray(0, length);
   } catch {
     keys.delete(key);
     return null;
@@ -56,6 +56,22 @@ export async function nativeOpen(key: Uint8Array, iv: Uint8Array, ciphertext: st
 export async function nativeSha256(value: string): Promise<string | null> {
   try {
     return (await ExpoCrypto.digestStringAsync(ExpoCrypto.CryptoDigestAlgorithm.SHA256, value, { encoding: ExpoCrypto.CryptoEncoding.HEX })).toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** The SHA-256 of raw `bytes`, in lower-case hex, off the JavaScript thread. */
+export async function nativeSha256Bytes(bytes: Uint8Array): Promise<string | null> {
+  try {
+    if (typeof ExpoCrypto.digest !== "function") return null;
+    const input = bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes);
+    const digest = await ExpoCrypto.digest(ExpoCrypto.CryptoDigestAlgorithm.SHA256, input);
+    const view = new Uint8Array(digest);
+    if (view.length !== 32) return null;
+    let hex = "";
+    for (let i = 0; i < view.length; i++) hex += view[i].toString(16).padStart(2, "0");
+    return hex;
   } catch {
     return null;
   }

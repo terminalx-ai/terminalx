@@ -16,6 +16,7 @@ import { useResumableUploader, type ResumableUploadItem } from "@mobile/data/res
 import { draftContent, draftIdFor, readDraftId, type DraftId } from "@mobile/data/draft-id";
 import { isSealedLocalEnvelope, openLocalString, sealLocalString } from "@mobile/data/local-crypto";
 import { retryHaltedTranscript, TranscriptHaltedError, watchTranscript } from "@mobile/data/transcript-sync";
+import { useLateQuestionPutAway } from "@mobile/data/late-questions";
 import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
 import { useIssuePipeline } from "@mobile/data/use-issues-pipeline";
 import {
@@ -1330,13 +1331,14 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     [app.api],
   );
   const readAloud = useReadAloud({ api: readAloudApi });
+  const { activeMessageId: readAloudMessageId, isPlaying: readAloudPlaying, isPaused: readAloudPaused, play: playReadAloud, togglePause: toggleReadAloudPause } = readAloud;
   const handleReadAloud = useCallback((itemId: string, text: string) => {
-    if (readAloud.activeMessageId === itemId && (readAloud.isPlaying || readAloud.isPaused)) {
-      void readAloud.togglePause();
+    if (readAloudMessageId === itemId && (readAloudPlaying || readAloudPaused)) {
+      void toggleReadAloudPause();
       return;
     }
-    void readAloud.play(itemId, text);
-  }, [readAloud]);
+    void playReadAloud(itemId, text);
+  }, [playReadAloud, readAloudMessageId, readAloudPaused, readAloudPlaying, toggleReadAloudPause]);
 
   const promoteNote = useCallback(async (note: ChatNote) => {
     if (!canDrive || !connected || promotingNoteId !== null || typeof app.api?.promoteNotes !== "function") return;
@@ -1436,16 +1438,17 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const answerQuestions = (ask: PendingAsk, answers: Record<string, string>) => answerAsk(ask, () => app.api.answerQuestions(sessionId, tabId, ask.requestId, answers), "The answer could not be sent.");
 
   // The agent stopped waiting for this one: an answer goes as a message, and Skip only puts the card away.
-  const [putAway, setPutAway] = useState<string | null>(null);
-  const lateQuestion = canDrive && !transcript.pendingAsks.length && transcript.lateQuestion?.requestId !== putAway ? transcript.lateQuestion : undefined;
+  const lateKey = (ask: PendingAsk) => `${stateKey}:${ask.requestId}`;
+  const [putAway, setPutAway] = useLateQuestionPutAway(transcript.lateQuestion ? lateKey(transcript.lateQuestion) : null);
+  const lateQuestion = canDrive && !transcript.pendingAsks.length && putAway === false ? transcript.lateQuestion : undefined;
   const answerLate = (ask: PendingAsk, answers: Record<string, string>) => {
-    if (!Object.keys(answers).length) return setPutAway(ask.requestId);
+    if (!Object.keys(answers).length) return setPutAway(lateKey(ask));
     return answerAsk(ask, async () => {
       // Named after the question, so a second press after a lost reply is the same message.
       // An id takes letters, digits, "-" and "_" only, and a request's can have more in it.
       const sent = await app.api.sendSession(tabId, lateAnswer(answers), [], `answer-${ask.requestId.replace(/[^A-Za-z0-9_-]/g, "-")}`.slice(0, 128));
       if (!sent.sent) return { answered: false, message: sent.message };
-      setPutAway(ask.requestId);
+      setPutAway(lateKey(ask));
       return { answered: true };
     }, "The answer could not be sent.");
   };

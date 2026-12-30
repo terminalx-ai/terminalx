@@ -11,7 +11,10 @@ const mocks = vi.hoisted(() => ({
   ports: vi.fn(), busy: vi.fn(), refresh: vi.fn(),
 }));
 vi.mock("@/lib/api", () => ({ pty: { busy: mocks.busy, listeningSessions: mocks.ports } }));
-vi.mock("@/lib/terminal", () => ({ useTerminals: () => ({ panes: mocks.panes }) }));
+vi.mock("@/lib/terminal", () => ({
+  useTerminals: () => ({ panes: mocks.panes }),
+  useTerminalSelector: <T,>(selector: (state: { panes: typeof mocks.panes }) => T) => selector({ panes: mocks.panes }),
+}));
 vi.mock("@/lib/sessions", () => ({
   useSessionStore: () => ({ workspaces: mocks.workspaces, sessions: mocks.sessions }),
   useSessionSelector: <T,>(select: (store: { workspaces: typeof mocks.workspaces; sessions: typeof mocks.sessions }) => T) => select({ workspaces: mocks.workspaces, sessions: mocks.sessions }),

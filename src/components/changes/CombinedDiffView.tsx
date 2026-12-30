@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, Layers, MessageSquare, EllipsisVertical, X } from "@/icons";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -20,8 +20,12 @@ import {
   type DiffLine,
   type DiffLineSide,
   type InlineDiffComment,
+  type InlineDiffCommentInput,
   type InlineDiffCommentStore,
+  type InlineLineRange,
   type ReviewedFilesStore,
+  type ReviewedFileStatus,
+  type SplitDiffRow,
 } from "@/lib/diffReview";
 import type { GitSource } from "@/lib/gitSource";
 import { dirName, fileName } from "@/lib/paths";
@@ -149,6 +153,17 @@ interface GapExpansionState {
 }
 
 const CONTEXT_EXPAND_STEP = 10;
+const EMPTY_COMMENTS: readonly InlineDiffComment[] = [];
+const splitRowsCache = new WeakMap<DiffHunk, readonly SplitDiffRow[]>();
+
+function getCachedSplitRows(hunk: DiffHunk): readonly SplitDiffRow[] {
+  let rows = splitRowsCache.get(hunk);
+  if (!rows) {
+    rows = buildSplitRows(hunk);
+    splitRowsCache.set(hunk, rows);
+  }
+  return rows;
+}
 
 function buildGapContextLines(
   lines: readonly string[],
@@ -470,18 +485,28 @@ export function CombinedDiffView({
     }
   }, [shouldSyncViewed, model.files, changedFileByPath, viewed, reviewed]);
 
+  const reviewedRef = useRef(reviewed);
+  reviewedRef.current = reviewed;
+  const viewedRef = useRef(viewed);
+  viewedRef.current = viewed;
+  const changedFileByPathRef = useRef(changedFileByPath);
+  changedFileByPathRef.current = changedFileByPath;
+  const shouldSyncViewedRef = useRef(shouldSyncViewed);
+  shouldSyncViewedRef.current = shouldSyncViewed;
+
   const handleToggleFileReviewed = useCallback(
     (path: string, contentHash: string) => {
-      const wasReviewed = reviewed.getStatus(path, contentHash).reviewed;
+      const currentReviewed = reviewedRef.current;
+      const wasReviewed = currentReviewed.getStatus(path, contentHash).reviewed;
       const nextReviewed = !wasReviewed;
-      if (nextReviewed) reviewed.markReviewed(path, contentHash);
-      else reviewed.unmarkReviewed(path);
-      if (shouldSyncViewed) {
-        const cf = changedFileByPath.get(path);
-        if (cf?.blobHash) viewed.set(cf, nextReviewed);
+      if (nextReviewed) currentReviewed.markReviewed(path, contentHash);
+      else currentReviewed.unmarkReviewed(path);
+      if (shouldSyncViewedRef.current) {
+        const cf = changedFileByPathRef.current.get(path);
+        if (cf?.blobHash) viewedRef.current.set(cf, nextReviewed);
       }
     },
-    [reviewed, shouldSyncViewed, changedFileByPath, viewed],
+    [],
   );
 
   const handleMarkAllReviewed = useCallback(() => {
@@ -519,6 +544,42 @@ export function CombinedDiffView({
       return effectiveFilter === "stale" ? status.stale : !status.reviewed;
     });
   }, [model.files, normalizedSearch, effectiveFilter, reviewed]);
+
+  const handleToggleCollapse = useCallback((filePath: string) => {
+    setCollapsed((prev) => ({ ...prev, [filePath]: !prev[filePath] }));
+  }, []);
+
+  const addComment = commentApi.addComment;
+  const handleAddComment = useCallback(
+    (input: InlineDiffCommentInput) => {
+      addComment(input);
+      rangeSelection.clearSelection();
+      setSendNotice(null);
+    },
+    [addComment, rangeSelection.clearSelection],
+  );
+
+  const reviewedStatusByPath = useMemo(() => {
+    const map = new Map<string, ReviewedFileStatus>();
+    for (const file of model.files) {
+      map.set(file.path, reviewed.getStatus(file.path, file.contentHash));
+    }
+    return map;
+  }, [model.files, reviewed]);
+
+  const commentsByFile = useMemo(() => {
+    if (commentApi.comments.length === 0) return null;
+    const map = new Map<string, InlineDiffComment[]>();
+    for (const comment of commentApi.comments) {
+      let list = map.get(comment.filePath);
+      if (!list) {
+        list = [];
+        map.set(comment.filePath, list);
+      }
+      list.push(comment);
+    }
+    return map;
+  }, [commentApi.comments]);
 
   const allCollapsed =
     visibleFiles.length > 0 && visibleFiles.every((file) => Boolean(collapsed[file.path]));
@@ -934,24 +995,32 @@ export function CombinedDiffView({
             visibleFiles.map((file, fileIdx) => {
               const isActive = fileIdx === activeIndex;
               const isCollapsed = Boolean(collapsed[file.path]);
-              const fileStatus = reviewed.getStatus(file.path, file.contentHash);
-              const fileComments = commentApi.getCommentsForFile(file.path);
+              const fileStatus =
+                reviewedStatusByPath.get(file.path) ??
+                reviewed.getStatus(file.path, file.contentHash);
+              const fileComments = commentsByFile?.get(file.path) ?? EMPTY_COMMENTS;
               const loadError = loadedMap[file.path]?.error;
               const fileSize = loadedMap[file.path]?.size;
               const rawLines = rawFileLinesByPath.get(file.path);
+              const activeSelection =
+                rangeSelection.selection?.filePath === file.path
+                  ? rangeSelection.selection
+                  : null;
+              const selectionDragging = Boolean(activeSelection && rangeSelection.dragging);
 
               return (
                 <CombinedDiffWindow key={file.anchorId} name={`file:${file.path}`}
                   enabled={visibleFiles.length > COMBINED_FILE_WINDOW_THRESHOLD}
                   layoutKey={`${file.contentHash}:${mode}:${isCollapsed}`}
                   estimate={isCollapsed ? 48 : 48 + Math.max((file.additions + file.deletions) * 20, file.hunks.reduce((height, hunk) => height + 28 + hunk.lines.length * 20, 0))}
-                  force={isActive || rangeSelection.selection?.filePath === file.path}
+                  force={isActive || activeSelection !== null}
                   register={(el) => {
                     if (el) sectionRefs.current.set(file.anchorId, el);
                     else sectionRefs.current.delete(file.anchorId);
                   }}>
                 {() => <CombinedFileSection
                   file={file}
+                  fileIdx={fileIdx}
                   active={isActive}
                   collapsed={isCollapsed}
                   mode={mode}
@@ -962,22 +1031,21 @@ export function CombinedDiffView({
                   loading={loadingContents && !loadedMap[file.path]}
                   loadError={loadError}
                   fileSize={fileSize}
-                  onOpenFile={openFileAction?.(file.path)}
+                  onOpenFile={file.isTooLarge ? openFileAction?.(file.path) : undefined}
                   rawAfterLines={rawLines?.after ?? null}
                   rawBeforeLines={rawLines?.before ?? null}
                   expandedGaps={expandedGaps}
                   onExpandGap={handleExpandGap}
-                  selection={rangeSelection}
-                  onFocusFile={() => setActiveIndex(fileIdx)}
-                  onToggleCollapse={() =>
-                    setCollapsed((prev) => ({ ...prev, [file.path]: !prev[file.path] }))
-                  }
-                  onToggleReviewed={() => handleToggleFileReviewed(file.path, file.contentHash)}
-                  onAddComment={(input) => {
-                    commentApi.addComment(input);
-                    rangeSelection.clearSelection();
-                    setSendNotice(null);
-                  }}
+                  activeSelection={activeSelection}
+                  selectionDragging={selectionDragging}
+                  onStartRange={rangeSelection.startRange}
+                  onExtendRange={rangeSelection.extendRangeIfDragging}
+                  onFinishRange={rangeSelection.finishRange}
+                  onClearSelection={rangeSelection.clearSelection}
+                  onFocusFile={setActiveIndex}
+                  onToggleCollapse={handleToggleCollapse}
+                  onToggleReviewed={handleToggleFileReviewed}
+                  onAddComment={handleAddComment}
                   onUpdateComment={commentApi.updateComment}
                   onDeleteComment={commentApi.deleteComment}
                   onToggleResolveComment={commentApi.toggleResolve}
@@ -1112,14 +1180,319 @@ export function CombinedDiffView({
   );
 }
 
+interface UnifiedDiffLineRowProps {
+  filePath: string;
+  fileHunks: readonly DiffHunk[];
+  line: DiffLine;
+  turnReviewMode: boolean;
+  reducedMotion: boolean;
+  selected: boolean;
+  lineComments: readonly InlineDiffComment[];
+  composerSelection: InlineLineRange | null;
+  onStartRange: (filePath: string, side: DiffLineSide, line: number, shiftKey?: boolean) => void;
+  onExtendRange: (filePath: string, side: DiffLineSide, line: number) => void;
+  onFinishRange: () => void;
+  onClearSelection: () => void;
+  onAddComment: (input: InlineDiffCommentInput) => void;
+  onUpdateComment: (id: string, body: string) => void;
+  onDeleteComment: (id: string) => void;
+  onToggleResolveComment: (id: string) => void;
+}
+
+const UnifiedDiffLineRow = memo(function UnifiedDiffLineRow({
+  filePath,
+  fileHunks,
+  line,
+  turnReviewMode,
+  reducedMotion,
+  selected,
+  lineComments,
+  composerSelection,
+  onStartRange,
+  onExtendRange,
+  onFinishRange,
+  onClearSelection,
+  onAddComment,
+  onUpdateComment,
+  onDeleteComment,
+  onToggleResolveComment,
+}: UnifiedDiffLineRowProps) {
+  const targetSide: DiffLineSide = line.type === "delete" ? "old" : "new";
+  const targetLineNum = targetSide === "old" ? line.oldLineNumber : line.newLineNumber;
+  const excerpt = composerSelection
+    ? extractExcerptForRange(
+        fileHunks,
+        composerSelection.side,
+        composerSelection.startLine,
+        composerSelection.endLine,
+      )
+    : "";
+
+  return (
+    <div>
+      <div
+        data-diff-line-type={line.type}
+        data-selected={selected ? "true" : undefined}
+        className={cn(
+          "group/line flex items-stretch border-l-2 leading-5",
+          selected
+            ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
+            : line.type === "add"
+              ? "border-l-add/60 bg-add/12 hover:bg-add/18"
+              : line.type === "delete"
+                ? "border-l-destructive/60 bg-destructive/12 hover:bg-destructive/18"
+                : "border-l-transparent hover:bg-veil/60",
+        )}
+      >
+        <div className="flex w-6 shrink-0 items-start justify-center bg-well/25 pt-0.5 select-none">
+          {targetLineNum !== null && (
+            <LineRangeGutterButton
+              filePath={filePath}
+              side={targetSide}
+              lineNumber={targetLineNum}
+              selected={selected}
+              dragging
+              reducedMotion={reducedMotion}
+              onStartRange={onStartRange}
+              onExtendRange={onExtendRange}
+              onFinishRange={onFinishRange}
+            />
+          )}
+        </div>
+        {turnReviewMode ? (
+          <span className="w-11 shrink-0 select-none bg-well/25 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
+            {line.newLineNumber ?? line.oldLineNumber ?? ""}
+          </span>
+        ) : (
+          <>
+            <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
+              {line.oldLineNumber ?? ""}
+            </span>
+            <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
+              {line.newLineNumber ?? ""}
+            </span>
+          </>
+        )}
+        <span
+          className={cn(
+            "w-4 shrink-0 select-none text-center leading-5",
+            line.type === "add" && "text-add",
+            line.type === "delete" && "text-destructive",
+            line.type === "context" && "text-faint",
+          )}
+        >
+          {line.type === "add" ? "+" : line.type === "delete" ? "−" : " "}
+        </span>
+        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
+          {line.content}
+        </span>
+      </div>
+      {lineComments.map((comment) => (
+        <InlineCommentThreadCard
+          key={comment.id}
+          comment={comment}
+          onUpdate={onUpdateComment}
+          onDelete={onDeleteComment}
+          onToggleResolve={onToggleResolveComment}
+        />
+      ))}
+      {composerSelection && (
+        <InlineCommentComposer
+          range={composerSelection}
+          codeExcerpt={excerpt || undefined}
+          onSubmit={(body) =>
+            onAddComment({
+              filePath,
+              side: composerSelection.side,
+              startLine: composerSelection.startLine,
+              endLine: composerSelection.endLine,
+              body,
+              codeExcerpt: excerpt || undefined,
+            })
+          }
+          onCancel={onClearSelection}
+        />
+      )}
+    </div>
+  );
+});
+
+interface SplitDiffLineRowProps {
+  filePath: string;
+  fileHunks: readonly DiffHunk[];
+  row: SplitDiffRow;
+  reducedMotion: boolean;
+  oldSelected: boolean;
+  newSelected: boolean;
+  oldComments: readonly InlineDiffComment[];
+  newComments: readonly InlineDiffComment[];
+  composerSelection: InlineLineRange | null;
+  onStartRange: (filePath: string, side: DiffLineSide, line: number, shiftKey?: boolean) => void;
+  onExtendRange: (filePath: string, side: DiffLineSide, line: number) => void;
+  onFinishRange: () => void;
+  onClearSelection: () => void;
+  onAddComment: (input: InlineDiffCommentInput) => void;
+  onUpdateComment: (id: string, body: string) => void;
+  onDeleteComment: (id: string) => void;
+  onToggleResolveComment: (id: string) => void;
+}
+
+const SplitDiffLineRow = memo(function SplitDiffLineRow({
+  filePath,
+  fileHunks,
+  row,
+  reducedMotion,
+  oldSelected,
+  newSelected,
+  oldComments,
+  newComments,
+  composerSelection,
+  onStartRange,
+  onExtendRange,
+  onFinishRange,
+  onClearSelection,
+  onAddComment,
+  onUpdateComment,
+  onDeleteComment,
+  onToggleResolveComment,
+}: SplitDiffLineRowProps) {
+  const excerpt = composerSelection
+    ? extractExcerptForRange(
+        fileHunks,
+        composerSelection.side,
+        composerSelection.startLine,
+        composerSelection.endLine,
+      )
+    : "";
+
+  return (
+    <div>
+      <div className="grid grid-cols-2 divide-x divide-hairline leading-5">
+        {/* Old / before cell */}
+        <div
+          data-split-side="old"
+          data-selected={oldSelected ? "true" : undefined}
+          className={cn(
+            "group/line flex min-w-0 items-stretch border-l-2",
+            oldSelected
+              ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
+              : row.old.type === "delete"
+                ? "border-l-destructive/50 bg-destructive/10 hover:bg-destructive/15"
+                : row.old.type === "empty"
+                  ? "border-l-transparent bg-well/40"
+                  : "border-l-transparent hover:bg-veil/60",
+          )}
+        >
+          <div className="flex w-5 shrink-0 items-center justify-center bg-well/35 select-none">
+            {row.old.lineNumber !== null && (
+              <LineRangeGutterButton
+                filePath={filePath}
+                side="old"
+                lineNumber={row.old.lineNumber}
+                selected={oldSelected}
+                dragging
+                reducedMotion={reducedMotion}
+                onStartRange={onStartRange}
+                onExtendRange={onExtendRange}
+                onFinishRange={onFinishRange}
+              />
+            )}
+          </div>
+          <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-xs text-faint tabular-nums">
+            {row.old.lineNumber ?? ""}
+          </span>
+          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
+            {row.old.content}
+          </span>
+        </div>
+
+        {/* New / after cell */}
+        <div
+          data-split-side="new"
+          data-selected={newSelected ? "true" : undefined}
+          className={cn(
+            "group/line flex min-w-0 items-stretch border-l-2",
+            newSelected
+              ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
+              : row.new.type === "add"
+                ? "border-l-add/50 bg-add/10 hover:bg-add/15"
+                : row.new.type === "empty"
+                  ? "border-l-transparent bg-well/40"
+                  : "border-l-transparent hover:bg-veil/60",
+          )}
+        >
+          <div className="flex w-5 shrink-0 items-center justify-center bg-well/35 select-none">
+            {row.new.lineNumber !== null && (
+              <LineRangeGutterButton
+                filePath={filePath}
+                side="new"
+                lineNumber={row.new.lineNumber}
+                selected={newSelected}
+                dragging
+                reducedMotion={reducedMotion}
+                onStartRange={onStartRange}
+                onExtendRange={onExtendRange}
+                onFinishRange={onFinishRange}
+              />
+            )}
+          </div>
+          <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-xs text-faint tabular-nums">
+            {row.new.lineNumber ?? ""}
+          </span>
+          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
+            {row.new.content}
+          </span>
+        </div>
+      </div>
+
+      {oldComments.map((comment) => (
+        <InlineCommentThreadCard
+          key={comment.id}
+          comment={comment}
+          onUpdate={onUpdateComment}
+          onDelete={onDeleteComment}
+          onToggleResolve={onToggleResolveComment}
+        />
+      ))}
+      {newComments.map((comment) => (
+        <InlineCommentThreadCard
+          key={comment.id}
+          comment={comment}
+          onUpdate={onUpdateComment}
+          onDelete={onDeleteComment}
+          onToggleResolve={onToggleResolveComment}
+        />
+      ))}
+      {composerSelection && (
+        <InlineCommentComposer
+          range={composerSelection}
+          codeExcerpt={excerpt || undefined}
+          onSubmit={(body) =>
+            onAddComment({
+              filePath,
+              side: composerSelection.side,
+              startLine: composerSelection.startLine,
+              endLine: composerSelection.endLine,
+              body,
+              codeExcerpt: excerpt || undefined,
+            })
+          }
+          onCancel={onClearSelection}
+        />
+      )}
+    </div>
+  );
+});
+
 interface CombinedFileSectionProps {
   file: CombinedDiffFile;
+  fileIdx: number;
   active: boolean;
   collapsed: boolean;
   mode: CombinedDiffLayoutMode;
   turnReviewMode: boolean;
   reducedMotion: boolean;
-  reviewedStatus: ReturnType<ReturnType<typeof useReviewedFiles>["getStatus"]>;
+  reviewedStatus: ReviewedFileStatus;
   fileComments: readonly InlineDiffComment[];
   loading?: boolean;
   loadError?: string;
@@ -1129,25 +1502,24 @@ interface CombinedFileSectionProps {
   rawBeforeLines: readonly string[] | null;
   expandedGaps: Record<string, GapExpansionState>;
   onExpandGap: (gapKey: string, direction: "top" | "bottom" | "all") => void;
-  selection: ReturnType<typeof useLineRangeSelection>;
-  onFocusFile: () => void;
-  onToggleCollapse: () => void;
-  onToggleReviewed: () => void;
-  onAddComment: (input: {
-    filePath: string;
-    side: DiffLineSide;
-    startLine: number;
-    endLine: number;
-    body: string;
-    codeExcerpt?: string;
-  }) => void;
+  activeSelection: InlineLineRange | null;
+  selectionDragging: boolean;
+  onStartRange: (filePath: string, side: DiffLineSide, line: number, shiftKey?: boolean) => void;
+  onExtendRange: (filePath: string, side: DiffLineSide, line: number) => void;
+  onFinishRange: () => void;
+  onClearSelection: () => void;
+  onFocusFile: (fileIdx: number) => void;
+  onToggleCollapse: (filePath: string) => void;
+  onToggleReviewed: (path: string, contentHash: string) => void;
+  onAddComment: (input: InlineDiffCommentInput) => void;
   onUpdateComment: (id: string, body: string) => void;
   onDeleteComment: (id: string) => void;
   onToggleResolveComment: (id: string) => void;
 }
 
-function CombinedFileSection({
+const CombinedFileSection = memo(function CombinedFileSection({
   file,
+  fileIdx,
   active,
   collapsed,
   mode,
@@ -1163,7 +1535,12 @@ function CombinedFileSection({
   rawBeforeLines,
   expandedGaps,
   onExpandGap,
-  selection,
+  activeSelection,
+  selectionDragging,
+  onStartRange,
+  onExtendRange,
+  onFinishRange,
+  onClearSelection,
   onFocusFile,
   onToggleCollapse,
   onToggleReviewed,
@@ -1176,131 +1553,75 @@ function CombinedFileSection({
   const parentDir = dirName(file.path);
   const baseName = fileName(file.path);
   const isRenamed = Boolean(file.oldPath && file.oldPath !== file.path);
-  const activeSelection =
-    selection.selection && selection.selection.filePath === file.path
-      ? selection.selection
-      : null;
 
   const windowLines = file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0) > COMBINED_LINE_WINDOW_THRESHOLD;
   const pinLine = (line: DiffLine) => !!activeSelection && (activeSelection.side === "old" ? line.oldLineNumber : line.newLineNumber) === activeSelection.endLine;
 
-  const commentsAt = (side: DiffLineSide, lineNumber: number | null) =>
-    lineNumber === null
-      ? []
-      : fileComments.filter((c) => c.side === side && c.endLine === lineNumber);
+  const commentsBySideLine = useMemo(() => {
+    if (fileComments.length === 0) return null;
+    const map = new Map<string, InlineDiffComment[]>();
+    for (const comment of fileComments) {
+      const key = `${comment.side}:${comment.endLine}`;
+      let list = map.get(key);
+      if (!list) {
+        list = [];
+        map.set(key, list);
+      }
+      list.push(comment);
+    }
+    return map;
+  }, [fileComments]);
+
+  const commentsAt = (side: DiffLineSide, lineNumber: number | null): readonly InlineDiffComment[] =>
+    lineNumber === null || !commentsBySideLine
+      ? EMPTY_COMMENTS
+      : commentsBySideLine.get(`${side}:${lineNumber}`) ?? EMPTY_COMMENTS;
+
+  const isLineSelected = (side: DiffLineSide, lineNumber: number | null): boolean =>
+    Boolean(
+      activeSelection &&
+        lineNumber !== null &&
+        activeSelection.side === side &&
+        lineNumber >= activeSelection.startLine &&
+        lineNumber <= activeSelection.endLine,
+    );
 
   const composerAt = (side: DiffLineSide, lineNumber: number | null) =>
     Boolean(
       activeSelection &&
-        !selection.dragging &&
+        !selectionDragging &&
         activeSelection.side === side &&
         lineNumber !== null &&
         activeSelection.endLine === lineNumber,
     );
 
-  const renderComposer = () => {
-    if (!activeSelection) return null;
-    const excerpt = extractExcerptForRange(
-      file.hunks,
-      activeSelection.side,
-      activeSelection.startLine,
-      activeSelection.endLine,
-    );
-    return (
-      <InlineCommentComposer
-        range={activeSelection}
-        codeExcerpt={excerpt || undefined}
-        onSubmit={(body) =>
-          onAddComment({
-            filePath: file.path,
-            side: activeSelection.side,
-            startLine: activeSelection.startLine,
-            endLine: activeSelection.endLine,
-            body,
-            codeExcerpt: excerpt || undefined,
-          })
-        }
-        onCancel={selection.clearSelection}
-      />
-    );
-  };
-
   const renderUnifiedLine = (line: DiffLine, key: string) => {
     const targetSide: DiffLineSide = line.type === "delete" ? "old" : "new";
     const targetLineNum = targetSide === "old" ? line.oldLineNumber : line.newLineNumber;
-    const isSelected = selection.isLineSelected(file.path, targetSide, targetLineNum);
+    const selected = isLineSelected(targetSide, targetLineNum);
     const lineComments = commentsAt(targetSide, targetLineNum);
     const showComposer = composerAt(targetSide, targetLineNum);
 
     return (
-      <div key={key}>
-        <div
-          data-diff-line-type={line.type}
-          data-selected={isSelected ? "true" : undefined}
-          className={cn(
-            "group/line flex items-stretch border-l-2 leading-5",
-            isSelected
-              ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
-              : line.type === "add"
-                ? "border-l-add/60 bg-add/12 hover:bg-add/18"
-                : line.type === "delete"
-                  ? "border-l-destructive/60 bg-destructive/12 hover:bg-destructive/18"
-                  : "border-l-transparent hover:bg-veil/60",
-          )}
-        >
-          <div className="flex w-6 shrink-0 items-start justify-center bg-well/25 pt-0.5 select-none">
-            {targetLineNum !== null && (
-              <LineRangeGutterButton
-                filePath={file.path}
-                side={targetSide}
-                lineNumber={targetLineNum}
-                selected={isSelected}
-                dragging={selection.dragging}
-                onStartRange={selection.startRange}
-                onExtendRange={selection.extendRange}
-                onFinishRange={selection.finishRange}
-              />
-            )}
-          </div>
-          {turnReviewMode ? (
-            <span className="w-11 shrink-0 select-none bg-well/25 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
-              {line.newLineNumber ?? line.oldLineNumber ?? ""}
-            </span>
-          ) : (
-            <>
-              <span className="w-10 shrink-0 select-none bg-well/35 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
-                {line.oldLineNumber ?? ""}
-              </span>
-              <span className="w-10 shrink-0 select-none border-r border-hairline bg-well/35 px-1.5 text-right text-xs leading-5 text-faint tabular-nums">
-                {line.newLineNumber ?? ""}
-              </span>
-            </>
-          )}
-          <span
-            className={cn(
-              "w-4 shrink-0 select-none text-center leading-5",
-              line.type === "add" && "text-add",
-              line.type === "delete" && "text-destructive",
-              line.type === "context" && "text-faint",
-            )}
-          >
-            {line.type === "add" ? "+" : line.type === "delete" ? "−" : " "}
-          </span>
-          <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
-            {line.content}
-          </span>
-        </div>
-        {lineComments.map((comment) => (
-          <InlineCommentThreadCard
-            key={comment.id}
-            comment={comment}
-            onUpdate={onUpdateComment}
-            onDelete={onDeleteComment}
-            onToggleResolve={onToggleResolveComment}
-          />
-        ))}
-        {showComposer && renderComposer()}
-      </div>
+      <UnifiedDiffLineRow
+        key={key}
+        filePath={file.path}
+        fileHunks={file.hunks}
+        line={line}
+        turnReviewMode={turnReviewMode}
+        reducedMotion={reducedMotion}
+        selected={selected}
+        lineComments={lineComments}
+        composerSelection={showComposer ? activeSelection : null}
+        onStartRange={onStartRange}
+        onExtendRange={onExtendRange}
+        onFinishRange={onFinishRange}
+        onClearSelection={onClearSelection}
+        onAddComment={onAddComment}
+        onUpdateComment={onUpdateComment}
+        onDeleteComment={onDeleteComment}
+        onToggleResolveComment={onToggleResolveComment}
+      />
     );
   };
 
@@ -1403,7 +1724,7 @@ function CombinedFileSection({
       data-active={active ? "true" : "false"}
       data-reviewed={reviewedStatus.reviewed ? "true" : "false"}
       aria-label={`Diff for ${file.path}`}
-      onClick={onFocusFile}
+      onClick={() => onFocusFile(fileIdx)}
       className={cn(
         // Use overflow-clip rather than overflow-hidden so sticky file headers remain pinned while scrolling.
         turnReviewMode
@@ -1461,7 +1782,7 @@ function CombinedFileSection({
             aria-expanded={!collapsed}
             onClick={(e) => {
               e.stopPropagation();
-              onToggleCollapse();
+              onToggleCollapse(file.path);
             }}
             className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
@@ -1489,7 +1810,7 @@ function CombinedFileSection({
             aria-expanded={!collapsed}
             onClick={(e) => {
               e.stopPropagation();
-              onToggleCollapse();
+              onToggleCollapse(file.path);
             }}
             className="grid size-5 shrink-0 place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
           >
@@ -1551,7 +1872,7 @@ function CombinedFileSection({
             <FileReviewedToggle
               path={file.path}
               status={reviewedStatus}
-              onToggle={onToggleReviewed}
+              onToggle={() => onToggleReviewed(file.path, file.contentHash)}
             />
           </div>
         </header>
@@ -1645,7 +1966,7 @@ function CombinedFileSection({
           ) : (
             <div data-testid={`split-diff-${file.path}`} className="min-w-[540px]">
               {file.hunks.map((hunk, hunkIdx) => {
-                const splitRows = buildSplitRows(hunk);
+                const splitRows = getCachedSplitRows(hunk);
                 return (
                   <div key={hunk.id}>
                     <div
@@ -1659,112 +1980,38 @@ function CombinedFileSection({
                     <CombinedDiffLines lines={splitRows} name={`${hunk.id}-split`} enabled={windowLines} first={hunkIdx === 0}
                       pin={(row) => !!activeSelection && (activeSelection.side === "old" ? row.old.lineNumber : row.new.lineNumber) === activeSelection.endLine}
                       renderLine={(row, rowIdx) => {
-                      const oldSelected = selection.isLineSelected(
-                        file.path,
-                        "old",
-                        row.old.lineNumber,
-                      );
-                      const newSelected = selection.isLineSelected(
-                        file.path,
-                        "new",
-                        row.new.lineNumber,
-                      );
-                      const oldComments = commentsAt("old", row.old.lineNumber);
-                      const newComments = commentsAt("new", row.new.lineNumber);
-                      const showOldComposer = composerAt("old", row.old.lineNumber);
-                      const showNewComposer = composerAt("new", row.new.lineNumber);
+                        const oldSelected = isLineSelected("old", row.old.lineNumber);
+                        const newSelected = isLineSelected("new", row.new.lineNumber);
+                        const oldComments = commentsAt("old", row.old.lineNumber);
+                        const newComments = commentsAt("new", row.new.lineNumber);
+                        const showOldComposer = composerAt("old", row.old.lineNumber);
+                        const showNewComposer = composerAt("new", row.new.lineNumber);
 
-                      return (
-                        <div key={`${hunk.id}-split-${rowIdx}`}>
-                          <div className="grid grid-cols-2 divide-x divide-hairline leading-5">
-                            {/* Old / before cell */}
-                            <div
-                              data-split-side="old"
-                              data-selected={oldSelected ? "true" : undefined}
-                              className={cn(
-                                "group/line flex min-w-0 items-stretch border-l-2",
-                                oldSelected
-                                  ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
-                                  : row.old.type === "delete"
-                                    ? "border-l-destructive/50 bg-destructive/10 hover:bg-destructive/15"
-                                    : row.old.type === "empty"
-                                      ? "border-l-transparent bg-well/40"
-                                      : "border-l-transparent hover:bg-veil/60",
-                              )}
-                            >
-                              <div className="flex w-5 shrink-0 items-center justify-center bg-well/35 select-none">
-                                {row.old.lineNumber !== null && (
-                                  <LineRangeGutterButton
-                                    filePath={file.path}
-                                    side="old"
-                                    lineNumber={row.old.lineNumber}
-                                    selected={oldSelected}
-                                    dragging={selection.dragging}
-                                    onStartRange={selection.startRange}
-                                    onExtendRange={selection.extendRange}
-                                    onFinishRange={selection.finishRange}
-                                  />
-                                )}
-                              </div>
-                              <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-xs text-faint tabular-nums">
-                                {row.old.lineNumber ?? ""}
-                              </span>
-                              <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
-                                {row.old.content}
-                              </span>
-                            </div>
-
-                            {/* New / after cell */}
-                            <div
-                              data-split-side="new"
-                              data-selected={newSelected ? "true" : undefined}
-                              className={cn(
-                                "group/line flex min-w-0 items-stretch border-l-2",
-                                newSelected
-                                  ? "border-l-accent bg-accent/15 ring-1 ring-inset ring-accent/20"
-                                  : row.new.type === "add"
-                                    ? "border-l-add/50 bg-add/10 hover:bg-add/15"
-                                    : row.new.type === "empty"
-                                      ? "border-l-transparent bg-well/40"
-                                      : "border-l-transparent hover:bg-veil/60",
-                              )}
-                            >
-                              <div className="flex w-5 shrink-0 items-center justify-center bg-well/35 select-none">
-                                {row.new.lineNumber !== null && (
-                                  <LineRangeGutterButton
-                                    filePath={file.path}
-                                    side="new"
-                                    lineNumber={row.new.lineNumber}
-                                    selected={newSelected}
-                                    dragging={selection.dragging}
-                                    onStartRange={selection.startRange}
-                                    onExtendRange={selection.extendRange}
-                                    onFinishRange={selection.finishRange}
-                                  />
-                                )}
-                              </div>
-                              <span className="w-9 shrink-0 select-none border-r border-hairline bg-well/35 px-1 text-right text-xs text-faint tabular-nums">
-                                {row.new.lineNumber ?? ""}
-                              </span>
-                              <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] px-1.5 text-foreground">
-                                {row.new.content}
-                              </span>
-                            </div>
-                          </div>
-
-                          {[...oldComments, ...newComments].map((comment) => (
-                            <InlineCommentThreadCard
-                              key={comment.id}
-                              comment={comment}
-                              onUpdate={onUpdateComment}
-                              onDelete={onDeleteComment}
-                              onToggleResolve={onToggleResolveComment}
-                            />
-                          ))}
-                          {(showOldComposer || showNewComposer) && renderComposer()}
-                        </div>
-                      );
-                    }} />
+                        return (
+                          <SplitDiffLineRow
+                            key={`${hunk.id}-split-${rowIdx}`}
+                            filePath={file.path}
+                            fileHunks={file.hunks}
+                            row={row}
+                            reducedMotion={reducedMotion}
+                            oldSelected={oldSelected}
+                            newSelected={newSelected}
+                            oldComments={oldComments}
+                            newComments={newComments}
+                            composerSelection={
+                              showOldComposer || showNewComposer ? activeSelection : null
+                            }
+                            onStartRange={onStartRange}
+                            onExtendRange={onExtendRange}
+                            onFinishRange={onFinishRange}
+                            onClearSelection={onClearSelection}
+                            onAddComment={onAddComment}
+                            onUpdateComment={onUpdateComment}
+                            onDeleteComment={onDeleteComment}
+                            onToggleResolveComment={onToggleResolveComment}
+                          />
+                        );
+                      }} />
                   </div>
                 );
               })}
@@ -1774,4 +2021,4 @@ function CombinedFileSection({
       )}
     </section>
   );
-}
+});

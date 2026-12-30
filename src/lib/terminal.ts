@@ -127,6 +127,15 @@ export function useTerminals(): TerminalState {
   return useSyncExternalStore(subscribeTerminalState, getTerminalSnapshot, getTerminalSnapshot);
 }
 
+/** Narrow selector subscription: skips re-renders when unrelated terminal store fields change. */
+export function useTerminalSelector<T>(selector: (state: TerminalState) => T): T {
+  return useSyncExternalStore(
+    subscribeTerminalState,
+    () => selector(state),
+    () => selector(state),
+  );
+}
+
 export function getTerminalState(): TerminalState {
   return state;
 }

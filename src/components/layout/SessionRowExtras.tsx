@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { Archive, Pencil } from "@/icons";
 import { Button } from "@/components/ui/button";
@@ -10,8 +10,9 @@ import type { StatusDescription } from "@terminalx/portable/sessionStatus";
 import { cn } from "@/lib/cn";
 import { getDraft, subscribeTabDrafts } from "@/lib/drafts";
 import { pty } from "@/lib/api";
-import { refreshWorkspaces, useSessionSelector, useSessionStore } from "@/lib/sessions";
-import { useTerminals } from "@/lib/terminal";
+import { trimTrailingSeparators } from "@/lib/paths";
+import { refreshWorkspaces, useSessionSelector } from "@/lib/sessions";
+import { useTerminalSelector } from "@/lib/terminal";
 import { usePrefs } from "@/lib/prefs";
 import type { SessionEntry, Workspace } from "@/types/session";
 
@@ -24,13 +25,15 @@ function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 }
 
 const workspaceByPathCache = new WeakMap<Record<string, Workspace[]>, Map<string, Workspace>>();
-function getWorkspaceByPath(workspaces: Record<string, Workspace[]>): Map<string, Workspace> {
+
+/** Build and cache a canonical-path lookup map per workspaces snapshot so row checks stay O(1). */
+export function getWorkspaceByPath(workspaces: Record<string, Workspace[]>): Map<string, Workspace> {
   let map = workspaceByPathCache.get(workspaces);
   if (!map) {
     map = new Map();
     for (const list of Object.values(workspaces)) {
       for (const workspace of list) {
-        const key = workspace.path.replace(/\/+$/, "");
+        const key = trimTrailingSeparators(workspace.path);
         if (!map.has(key)) map.set(key, workspace);
       }
     }
@@ -39,17 +42,49 @@ function getWorkspaceByPath(workspaces: Record<string, Workspace[]>): Map<string
   return map;
 }
 
+/** Sum branch diff line counts once per unique active worktree represented by a sidebar row. */
+export function rowDiffTotals(
+  sessions: readonly SessionEntry[],
+  workspaces: Record<string, Workspace[]>,
+): { additions: number; deletions: number } {
+  const byPath = getWorkspaceByPath(workspaces);
+  const seen = new Set<string>();
+  let additions = 0;
+  let deletions = 0;
+  for (const s of sessions) {
+    if (s.worktreeRemoved) continue;
+    const path = trimTrailingSeparators(s.cwd);
+    if (seen.has(path)) continue;
+    seen.add(path);
+    const workspace = byPath.get(path);
+    if (!workspace) continue;
+    additions += workspace.branchAdditions ?? workspace.additions;
+    deletions += workspace.branchDeletions ?? workspace.deletions;
+  }
+  return { additions, deletions };
+}
+
 /** One batch for the sidebar, independent of which conversation is open. */
 export function SessionRowData({ children }: { children: ReactNode }) {
-  const store = useSessionStore();
-  const { panes } = useTerminals();
+  // Narrow selectors keep selection switches from re-running O(S log S) serializations.
+  const sessions = useSessionSelector((store) => store.sessions);
+  const panes = useTerminalSelector((state) => state.panes);
   const [running, setRunning] = useState({ commands: new Set<string>(), ports: new Set<string>() });
-  const projects = JSON.stringify([...new Set(store.sessions.filter((s) => !s.archived && !s.worktreeRemoved && s.kind !== "quick").map((s) => s.projectPath))].sort());
+  const projects = useMemo(
+    () => JSON.stringify([...new Set(sessions.filter((s) => !s.archived && !s.worktreeRemoved && s.kind !== "quick").map((s) => s.projectPath))].sort()),
+    [sessions],
+  );
   useEffect(() => {
     for (const path of JSON.parse(projects) as string[]) void refreshWorkspaces(path);
   }, [projects]);
-  const shells = JSON.stringify(panes.filter((pane) => !pane.owned && !pane.exited).map((pane) => [pane.id, pane.sessionId]));
-  const directories = JSON.stringify(store.sessions.filter((session) => !session.archived && !session.worktreeRemoved).map(({ id, cwd }) => ({ id, cwd })).sort((a, b) => a.id.localeCompare(b.id)));
+  const shells = useMemo(
+    () => JSON.stringify(panes.filter((pane) => !pane.owned && !pane.exited).map((pane) => [pane.id, pane.sessionId])),
+    [panes],
+  );
+  const directories = useMemo(
+    () => JSON.stringify(sessions.filter((session) => !session.archived && !session.worktreeRemoved).map(({ id, cwd }) => ({ id, cwd })).sort((a, b) => a.id.localeCompare(b.id))),
+    [sessions],
+  );
   useEffect(() => {
     const entries = JSON.parse(shells) as [string, string][];
     const sessions = JSON.parse(directories) as Pick<SessionEntry, "id" | "cwd">[];
@@ -139,7 +174,12 @@ export function SessionRowExtras({
   at?: string;
   mode?: "age" | "full";
 }) {
-  const workspaces = useSessionSelector((store) => store.workspaces);
+  // Select only this row's formatted totals so selection changes and unrelated workspace refreshes do not re-render it.
+  const diffKey = useSessionSelector((store) => {
+    if (mode !== "full") return "";
+    const totals = rowDiffTotals(sessions, store.workspaces);
+    return `${totals.additions}:${totals.deletions}`;
+  });
   const { colourLineCounts } = usePrefs();
   const running = useContext(RunningSessions);
   if (mode === "age") {
@@ -149,20 +189,9 @@ export function SessionRowExtras({
       </span>
     ) : null;
   }
-  const byPath = getWorkspaceByPath(workspaces);
-  const seen = new Set<string>();
-  let additions = 0;
-  let deletions = 0;
-  for (const s of sessions) {
-    if (s.worktreeRemoved) continue;
-    const path = s.cwd.replace(/\/+$/, "");
-    if (seen.has(path)) continue;
-    seen.add(path);
-    const workspace = byPath.get(path);
-    if (!workspace) continue;
-    additions += workspace.branchAdditions ?? workspace.additions;
-    deletions += workspace.branchDeletions ?? workspace.deletions;
-  }
+  const sep = diffKey.indexOf(":");
+  const additions = sep >= 0 ? Number(diffKey.slice(0, sep)) : 0;
+  const deletions = sep >= 0 ? Number(diffKey.slice(sep + 1)) : 0;
   const command = sessions.some((session) => running.commands.has(session.id));
   const port = sessions.some((session) => running.ports.has(session.id));
   const activity = command && port ? "Running command and open port" : port ? "Open port" : "Running command";

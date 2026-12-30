@@ -1672,3 +1672,77 @@ it("preserves open right-panel tabs across optimistic-to-real session reconcilia
     resetOptimisticSessionsForTests();
   }
 });
+
+it("updates hub overview incrementally across appended committed events without rescanning earlier events and resets on history replacement", () => {
+  let earlierPayloadReads = 0;
+  const firstPayload = {
+    type: "user_message" as const,
+    text: "/goal Ship incremental panel",
+    queued: false,
+    images: [{ url: "/tmp/first.png", name: "first.png" }],
+  };
+  const firstEvent = {
+    id: "rp-1",
+    sessionId: "sess-rp-inc",
+    tabId: "tab-rp-inc",
+    harness: "claude" as const,
+    seq: 1,
+    ts: "2026-12-08T10:00:00Z",
+  } as import("@/types/events").AgentEvent;
+  Object.defineProperty(firstEvent, "payload", {
+    enumerable: true,
+    get() {
+      earlierPayloadReads++;
+      return firstPayload;
+    },
+  });
+
+  const events: import("@/types/events").AgentEvent[] = [firstEvent];
+  const view = render(
+    <RightPanel cwd="/repo" isGit branch="main" sessionId="sess-rp-inc" events={events} version={1} />,
+  );
+  expect(screen.getByTestId("hub-section-goals").textContent).toContain("Ship incremental panel");
+  expect(screen.getByTestId("hub-section-uploads").textContent).toContain("First");
+
+  // Append a new committed event in place and bump version: earlier event payload must not be re-read.
+  earlierPayloadReads = 0;
+  events.push({
+    id: "rp-2",
+    sessionId: "sess-rp-inc",
+    tabId: "tab-rp-inc",
+    harness: "claude",
+    seq: 2,
+    ts: "2026-12-08T10:00:05Z",
+    payload: {
+      type: "tool_call_started",
+      callId: "sub-rp-1",
+      name: "invoke_subagent",
+      toolType: "other",
+      input: { Role: "Verifier", TypeName: "research", Prompt: "Check" },
+    },
+  });
+  view.rerender(
+    <RightPanel cwd="/repo" isGit branch="main" sessionId="sess-rp-inc" events={events} version={2} />,
+  );
+  expect(screen.getByTestId("hub-section-subagents").textContent).toContain("Verifier");
+  expect(earlierPayloadReads).toBe(0);
+
+  // Replacing the event log (e.g. history reset or tab switch) clears prior overview state cleanly.
+  const replacement: import("@/types/events").AgentEvent[] = [
+    {
+      id: "rp-reset-1",
+      sessionId: "sess-rp-inc",
+      tabId: "tab-rp-inc",
+      harness: "claude",
+      seq: 1,
+      ts: "2026-12-08T11:00:00Z",
+      payload: { type: "user_message", text: "/goal Fresh history", queued: false },
+    },
+  ];
+  view.rerender(
+    <RightPanel cwd="/repo" isGit branch="main" sessionId="sess-rp-inc" events={replacement} version={3} />,
+  );
+  expect(screen.getByTestId("hub-section-goals").textContent).toContain("Fresh history");
+  expect(screen.getByTestId("hub-section-goals").textContent).not.toContain("Ship incremental panel");
+  expect(screen.queryByTestId("hub-section-subagents")?.textContent ?? "").not.toContain("Verifier");
+});

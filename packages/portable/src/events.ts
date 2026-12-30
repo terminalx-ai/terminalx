@@ -361,10 +361,62 @@ const sortedEventArrays = new WeakSet<readonly AgentEvent[]>();
 const appendedFromEvents = new WeakMap<readonly AgentEvent[], readonly AgentEvent[]>();
 
 function isStrictlyAscending(events: readonly AgentEvent[]): boolean {
+  if (events.length > 0 && !Number.isFinite(events[0].seq)) return false;
   for (let i = 1; i < events.length; i++) {
-    if (events[i].seq <= events[i - 1].seq) return false;
+    if (!(events[i].seq > events[i - 1].seq) || !Number.isFinite(events[i].seq)) return false;
   }
   return true;
+}
+
+function lowerBoundSeq(events: readonly AgentEvent[], targetSeq: number): number {
+  let lo = 0;
+  let hi = events.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (events[mid].seq < targetSeq) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function upperBoundSeq(events: readonly AgentEvent[], targetSeq: number): number {
+  let lo = 0;
+  let hi = events.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (events[mid].seq <= targetSeq) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function deepEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== "object" || left === null || typeof right !== "object" || right === null) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) {
+      if (!deepEqual(left[i], right[i])) return false;
+    }
+    return true;
+  }
+  const leftObj = left as Record<string, unknown>;
+  const rightObj = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftObj);
+  const rightKeys = Object.keys(rightObj);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (let i = 0; i < leftKeys.length; i++) {
+    const key = leftKeys[i];
+    if (!Object.prototype.hasOwnProperty.call(rightObj, key)) return false;
+    if (!deepEqual(leftObj[key], rightObj[key])) return false;
+  }
+  return true;
+}
+
+function eventsEqual(left: AgentEvent, right: AgentEvent): boolean {
+  if (left === right) return true;
+  if (left.seq !== right.seq || left.id !== right.id || left.payload.type !== right.payload.type) return false;
+  return deepEqual(left, right);
 }
 
 /** True when `next` was built solely by strictly appending higher-`seq` events onto `previous`. */
@@ -382,7 +434,8 @@ export function isStrictEventAppend(previous: readonly AgentEvent[], next: reado
 
 /** Merge paged tails and live appends without duplicating or reordering sequence numbers. */
 export function mergeAgentEvents(existing: readonly AgentEvent[], incoming: readonly AgentEvent[]): AgentEvent[] {
-  const existingSorted = existing.length <= 1 || sortedEventArrays.has(existing);
+  const existingSorted = existing.length === 0
+    || (existing.length === 1 ? Number.isFinite(existing[0].seq) : sortedEventArrays.has(existing) || isStrictlyAscending(existing));
   if (incoming.length === 0) {
     if (existing.length === 0) return [];
     if (existingSorted) return existing as AgentEvent[];
@@ -391,11 +444,11 @@ export function mergeAgentEvents(existing: readonly AgentEvent[], incoming: read
     if (existing.length === 0) {
       const result = incoming.slice();
       sortedEventArrays.add(result);
-      appendedFromEvents.set(result, existing);
+      if (incoming[0].seq > 0) appendedFromEvents.set(result, existing);
       return result;
     }
     const lastExisting = existing[existing.length - 1];
-    if (incoming[0].seq > lastExisting.seq) {
+    if (existing[0].seq > 0 && incoming[0].seq > lastExisting.seq) {
       const result = existing.concat(incoming);
       sortedEventArrays.add(result);
       appendedFromEvents.set(result, existing);
@@ -403,16 +456,45 @@ export function mergeAgentEvents(existing: readonly AgentEvent[], incoming: read
     }
     if (incoming.length === 1 && incoming[0].seq === lastExisting.seq) {
       if (incoming[0] === lastExisting) return existing as AgentEvent[];
+      if (existing[0].seq > 0 && eventsEqual(lastExisting, incoming[0])) return existing as AgentEvent[];
       const result = existing.slice();
       result[result.length - 1] = incoming[0];
       sortedEventArrays.add(result);
       return result;
     }
+    // Sliding-window streams (such as the paired mobile transcript watcher's 500-event window)
+    // repeatedly deliver an unchanged overlapping suffix followed by strictly higher-seq events.
+    // Verify the overlapping prefix matches one-to-one so we can append only the new tail in O(k)
+    // and preserve strict-append lineage for incremental transcript reduction.
+    if (existing[0].seq > 0 && incoming[0].seq > 0 && incoming[0].seq <= lastExisting.seq) {
+      const tailStart = upperBoundSeq(incoming, lastExisting.seq);
+      let existIdx = existing.length - tailStart;
+      if (existIdx < 0 || existing[existIdx].seq !== incoming[0].seq) {
+        existIdx = lowerBoundSeq(existing, incoming[0].seq);
+      }
+      if (existIdx + tailStart <= existing.length) {
+        let matched = true;
+        for (let i = 0; i < tailStart; i++) {
+          if (!eventsEqual(existing[existIdx + i], incoming[i])) {
+            matched = false;
+            break;
+          }
+        }
+        if (matched) {
+          if (tailStart === incoming.length) return existing as AgentEvent[];
+          const result = existing.slice();
+          for (let i = tailStart; i < incoming.length; i++) result.push(incoming[i]);
+          sortedEventArrays.add(result);
+          appendedFromEvents.set(result, existing);
+          return result;
+        }
+      }
+    }
   }
   const bySequence = new Map(existing.map((event) => [event.seq, event]));
   for (const event of incoming) bySequence.set(event.seq, event);
   const result = [...bySequence.values()].sort((left, right) => left.seq - right.seq);
-  sortedEventArrays.add(result);
+  if (isStrictlyAscending(result)) sortedEventArrays.add(result);
   return result;
 }
 

@@ -327,3 +327,63 @@ describe("letting a phone in (machine/11)", () => {
     }
   });
 });
+
+describe("an app that works on another computer", () => {
+  const tab = {
+    sessionId: "s1", tabId: "t1", harness: "codex", title: null, status: "completed" as const, model: "gpt", effort: null, permissionMode: "auto",
+    created: "2026-12-30T00:00:00Z", modified: "2026-12-30T00:00:00Z", lastSeq: 3, pendingPermissions: [], followUps: [], process: "exited" as const,
+  };
+
+  it("gets the agent's reply from a wait that asks for it", async () => {
+    const { applyLiveTabs, getCloudAgents, resetCloudAgents } = await import("@/lib/cloudAgents");
+    const { mergeTabEvents } = await import("@/lib/agentEvents");
+    const { machineAgentScope } = await import("@/lib/machineCatalog");
+    resetCloudAgents();
+    const said = (seq: number, payload: Record<string, unknown>) => ({ id: `r${seq}`, sessionId: "s1", tabId: "t1", harness: "codex", seq, ts: "2026-12-30T00:00:00Z", payload });
+    const events = [said(1, { type: "user_message", text: "Which tests are weakest?" }), said(2, { type: "assistant_text", text: "Three of them." }), said(3, { type: "turn_completed", status: "ok" })];
+    live.client = {
+      connection: { state: "connected" },
+      hasCapability: () => true,
+      onState: () => () => undefined,
+      listSessions: async () => [{ id: "s1", projectId: "p1", activeTab: "t1" }],
+      listAgentTabs: async () => [tab],
+      subscribeAgentTab: async () => () => undefined,
+      call: async () => ({ sessions: [{ id: "s1", projectId: "p1", activeTab: "t1" }] }),
+    };
+    applyLiveTabs(machineAgentScope("m1"), [tab as never]);
+    // Followed already, as a tab that shows on screen is.
+    getCloudAgents(machineAgentScope("m1")).tabs[0].live = true;
+    mergeTabEvents("s1", "t1", events as never);
+    const ask = { machine, target: "s1", timeoutSeconds: 1 };
+    expect(await answerMachineControl("wait", { ...ask, withReply: true })).toMatchObject({ ok: true, result: { reason: "stop", reply: "Three of them." } });
+    const plain = await answerMachineControl("wait", ask);
+    expect(plain).toMatchObject({ ok: true, result: { reason: "stop" } });
+    expect((plain as { result: object }).result).not.toHaveProperty("reply");
+    resetCloudAgents();
+  });
+
+  it("starts the agent this person uses, or the first that is ready there", async () => {
+    const { setPrefs } = await import("@/lib/prefs");
+    setPrefs({ lastAgent: "codex", lastAgentChosen: true });
+    const started = async (agents: { id: string; name: string; signIn?: string }[] | null, asked?: string) => {
+      const createAgentTab = vi.fn(async (_request: { agent: string }) => ({ tabId: "t9", sessionId: "s9" }));
+      live.client = {
+        connection: { state: "connected" },
+        hasCapability: (name: string) => name !== "agents/1" || agents !== null,
+        requestId: () => "id",
+        machineProjects: async () => [{ projectId: "p1", name: "api", path: "/api", archived: false }],
+        runtimeAgentsReport: async () => ({ agents }),
+        createAgentTab,
+      };
+      expect(await answerMachineControl("sessions.create", { machine, project: "p1", prompt: "go", ...(asked ? { agent: asked } : {}) })).toMatchObject({ ok: true });
+      return createAgentTab.mock.calls[0][0].agent;
+    };
+    const claude = { id: "claude", name: "Claude Code", signIn: "signedIn" };
+    const codex = { id: "codex", name: "Codex", signIn: "signedIn" };
+    expect(await started([claude, codex])).toBe("codex");
+    expect(await started([claude, codex], "claude")).toBe("claude");
+    expect(await started([claude])).toBe("claude");
+    expect(await started([{ ...codex, signIn: "signedOut" }, claude])).toBe("claude");
+    expect(await started(null)).toBe("codex");
+  });
+});

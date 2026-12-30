@@ -87,6 +87,7 @@ beforeEach(() => {
   let attemptSeq = 0;
   mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
     if (command === "load_tab_events" || command === "list_workspaces") return [];
+    if (command === "load_tab_events_tail") return { events: [], hasMoreOlder: false, oldestSeq: null };
     if (command === "check_agent_readiness") return { state: "signed_out", checkedAt: null, version: null };
     if (command === "list_models") return [{ id: "available", harness: "codex", label: "Available model", efforts: [] }];
     if (command === "agent_accounts_sign_in_again") {
@@ -117,6 +118,68 @@ afterEach(() => {
   vi.unstubAllGlobals();
   // Each test adds its own session; left in the store, every later test's sidebar draws them all.
   removeSessions(getSessionStore().sessions.map(s => s.id));
+});
+
+describe("a question the agent went on without, in a chat that needs recovery", () => {
+  const lapse = () => {
+    mocks.views.views = { [session.tabs[0].id]: "chat" };
+    render(<Harness />);
+    emit({ type: "user_message", text: "Release it", queued: false });
+    emit({ type: "questions_asked", requestId: "q1", toolUseId: "", questions: [{ question: "Ship it?", header: "", multiSelect: false, freeText: false, options: [{ label: "Yes" }, { label: "No" }] }] });
+    emit({ type: "permission_decided", requestId: "q1", allowed: false, label: "Lapsed", automatic: true });
+  };
+
+  it.each([
+    ["signed_out", ["Sign in", "Retry", "Continue here", "Stop session", "Continue in new session"]],
+    ["usage_limit", ["Stop session", "Continue in new session"]],
+    ["disconnected", ["Retry safely", "Continue here", "Stop session", "Continue in new session"]],
+  ] as const)("keeps the controls of %s, above the question", (kind, controls) => {
+    lapse();
+    emit({ type: "recovery", kind });
+    const banner = screen.getByRole("region", { name: "Session recovery" });
+    for (const name of controls) expect(within(banner).getByRole("button", { name })).toBeTruthy();
+    const card = screen.getByText(/went on without an answer/);
+    expect(banner.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps what was chosen on the card when the warning appears over it", () => {
+    lapse();
+    const yes = () => screen.getByRole("button", { name: /Yes/ });
+    fireEvent.click(yes());
+    const before = yes();
+    emit({ type: "recovery", kind: "disconnected" });
+    expect(yes()).toBe(before);
+    expect((screen.getByRole("button", { name: /^Answer/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("leaves the warning as it is, with what was begun in it, when the question is put away", async () => {
+    lapse();
+    emit({ type: "recovery", kind: "signed_out" });
+    const banner = () => screen.getByRole("region", { name: "Session recovery" });
+    const before = banner();
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    await waitFor(() => expect(screen.queryByText(/went on without an answer/)).toBeNull());
+    expect(banner()).toBe(before);
+  });
+
+  it("still says that the terminal asks for something, and how to stop, above the question", async () => {
+    lapse();
+    // The agent went on, and its CLI now asks in its own terminal: the tab waits, and nothing else says on what.
+    act(() => setTabStatus(session.id, session.tabs[0].id, "waiting"));
+    const banner = await screen.findByRole("region", { name: "Session recovery" });
+    expect(banner.textContent).toContain("Check the terminal for a pending decision");
+    expect(within(banner).getByRole("button", { name: "Stop session" })).toBeTruthy();
+    expect(banner.compareDocumentPosition(screen.getByText(/went on without an answer/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("has no warning beside it while the agent works or once it has ended", () => {
+    lapse();
+    for (const status of ["in_progress", "idle"] as const) {
+      act(() => setTabStatus(session.id, session.tabs[0].id, status));
+      expect(screen.getByText(/went on without an answer/)).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Session recovery" })).toBeNull();
+    }
+  });
 });
 
 describe("TabView recovery lifecycle", () => {

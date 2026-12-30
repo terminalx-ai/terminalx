@@ -9096,6 +9096,12 @@ impl SessionManager {
         PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(key_of(session_id, tab_id));
     }
 
+    /// Work a tab's agent left running when its turn ended, for tests of what waits for it.
+    #[cfg(test)]
+    pub(crate) fn leave_running_for_tests(&self, session_id: &str, tab_id: &str) {
+        self.runtime(session_id, tab_id).unwrap().lock().unwrap().structured_active_subagents.insert("left".into());
+    }
+
     /// An agent's question card open on a tab, as its agent's `tool` would raise one.
     #[cfg(test)]
     pub(crate) fn put_question_for_tests(&self, session_id: &str, tab_id: &str, tool: &str, input: serde_json::Value) {
@@ -12835,6 +12841,13 @@ impl SessionManager {
         Arc::clone(&self.auto_resume)
     }
 
+    /// Whether a tab with nothing running in it is to go on by itself
+    /// ([`crate::session_recovery::AutoResumeWorker::goes_on`]). Never where
+    /// automatic resumes are off: nothing would send them there.
+    pub(crate) fn will_go_on(&self, session_id: &str, tab_id: &str) -> bool {
+        self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed) && self.auto_resume.goes_on(session_id, tab_id)
+    }
+
     /// Enable automatic usage-limit recovery for local desktop runtimes (`RuntimeKind::Local`)
     /// where the user has direct countdown, snooze, and cancel controls. Remote/headless
     /// servers never call this and keep automatic arming/dispatch disabled.
@@ -12954,12 +12967,15 @@ impl SessionManager {
         let turns = self.auto_resume.take_cut_off_turns(|session, tab| kept.contains(&(session.to_string(), tab.to_string())));
         let mut place = 0;
         for (session_id, tab_id, seq) in turns {
-            if taken_up.contains(&session_id) { continue; }
-            match self.continue_cut_off_turn(&session_id, &tab_id, seq, place) {
-                Ok(true) => place += 1,
-                Ok(false) => {}
-                Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+            if !taken_up.contains(&session_id) {
+                match self.continue_cut_off_turn(&session_id, &tab_id, seq, place) {
+                    Ok(true) => place += 1,
+                    Ok(false) => {}
+                    Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+                }
             }
+            // Its timer is set by now, or it gets none.
+            self.auto_resume.settled(&session_id, &tab_id);
         }
     }
 

@@ -155,6 +155,15 @@ fn mirrored_config_for(user_toml: &str, previous: &str, cwd: &str, trust: &BTree
         }
     }
 
+    // A server with full control (`terminalx mcp --full`) is for an app outside. A tab has its own below, with the
+    // tab's limits, or none while Agent tools over MCP is off.
+    if let Some(servers) = out.get_mut("mcp_servers").and_then(toml::Value::as_table_mut) {
+        servers.retain(|_, server| {
+            let args = server.get("args").and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_str);
+            !crate::mcp_server::starts_full_server(args)
+        });
+    }
+
     if let Some(exe) = mcp_exe {
         let mut servers = out
             .get("mcp_servers")
@@ -252,9 +261,15 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 const MAX_CACHED_ROLLOUTS: usize = 512;
 
-fn rollout_cache() -> &'static Mutex<HashMap<(PathBuf, String), PathBuf>> {
-    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), PathBuf>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct RolloutCache {
+    tick: u64,
+    found: HashMap<(PathBuf, String), (PathBuf, u64)>,
+}
+
+fn rollout_cache() -> &'static Mutex<RolloutCache> {
+    static CACHE: OnceLock<Mutex<RolloutCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(RolloutCache::default()))
 }
 
 /// The rollout file for a conversation, under `<home>/sessions/YYYY/MM/DD/`.
@@ -262,15 +277,24 @@ fn rollout_cache() -> &'static Mutex<HashMap<(PathBuf, String), PathBuf>> {
 /// timestamp in front only orders the directory.
 ///
 /// Walks date directories in reverse chronological order, short-circuiting on
-/// the first (newest) match, and caches `(home, session_id) -> PathBuf` (P-81).
+/// the first (newest) match, and caches hits with LRU eviction. Misses are not
+/// cached so newly created rollouts are immediately visible to fork, reset,
+/// handoff, and usage readers.
 pub fn find_rollout(home: &Path, session_id: &str) -> Option<PathBuf> {
     let key = (home.to_path_buf(), session_id.to_owned());
-    let cached = rollout_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
-    if let Some(cached) = cached {
-        if cached.is_file() {
-            return Some(cached);
+    {
+        let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        if let Some((path, used)) = cache.found.get_mut(&key) {
+            let candidate = path.clone();
+            *used = tick;
+            drop(cache);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            rollout_cache().lock().unwrap_or_else(|e| e.into_inner()).found.remove(&key);
         }
-        rollout_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
     }
 
     let suffix = format!("-{session_id}.jsonl");
@@ -290,10 +314,19 @@ pub fn find_rollout(home: &Path, session_id: &str) -> Option<PathBuf> {
     }
     if let Some(ref path) = found {
         let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if !cache.contains_key(&key) && cache.len() >= MAX_CACHED_ROLLOUTS {
-            cache.clear();
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        if !cache.found.contains_key(&key) && cache.found.len() >= MAX_CACHED_ROLLOUTS {
+            if let Some(oldest) = cache
+                .found
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone())
+            {
+                cache.found.remove(&oldest);
+            }
         }
-        cache.insert(key, path.clone());
+        cache.found.insert(key, (path.clone(), tick));
     }
     found
 }
@@ -337,10 +370,21 @@ pub fn copy_rollout(managed: &Path, user: &Path, session_id: &str) -> Result<boo
     })();
     if copied.is_err() { let _ = std::fs::remove_file(&temporary); }
     copied.with_context(|| format!("copy {} into the managed Codex home", source.display()))?;
-    rollout_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert((managed.to_path_buf(), session_id.to_owned()), target);
+    let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    let key = (managed.to_path_buf(), session_id.to_owned());
+    if !cache.found.contains_key(&key) && cache.found.len() >= MAX_CACHED_ROLLOUTS {
+        if let Some(oldest) = cache
+            .found
+            .iter()
+            .min_by_key(|(_, (_, used))| *used)
+            .map(|(k, _)| k.clone())
+        {
+            cache.found.remove(&oldest);
+        }
+    }
+    cache.found.insert(key, (target, tick));
     Ok(true)
 }
 
@@ -969,6 +1013,21 @@ url = "https://example.test/mcp"
     }
 
     #[test]
+    fn a_server_with_full_control_for_an_app_outside_does_not_reach_a_tab() {
+        let user = "[mcp_servers.terminalx]\ncommand = \"/Applications/TerminalX.app/Contents/MacOS/raccoon\"\nargs = [\"mcp\", \"--full\", \"--allow-cloud\"]\n\n[mcp_servers.by-hand]\ncommand = \"terminalx\"\nargs = [\"mcp\", \"--read-only\", \"--full\"]\n\n[mcp_servers.other-spelling]\ncommand = \"terminalx.cmd\"\nargs = [\"terminalx\", \"mcp\", \"--external\"]\n\n[mcp_servers.over-http]\ncommand = \"terminalx\"\nargs = [\"mcp\", \"http\", \"--port\", \"7742\"]\n\n[mcp_servers.docs]\ncommand = \"npx\"\nargs = [\"docs\", \"--full\"]\n";
+        for exe in [None, Some(Path::new("/opt/terminalx/raccoon"))] {
+            let out = mirrored_config_with_mcp(user, "", "/w/one", &trust(), exe).unwrap();
+            let t: toml::Table = toml::from_str(&out).unwrap();
+            let servers = t["mcp_servers"].as_table().unwrap();
+            for gone in ["by-hand", "other-spelling", "over-http"] {
+                assert!(!servers.contains_key(gone), "{gone}: {out}");
+            }
+            assert!(servers.contains_key("docs"), "{out}");
+            assert_eq!(servers.get("terminalx").map(|server| server["args"].as_array().unwrap().len()), exe.map(|_| 1), "the tab's own, or none: {out}");
+        }
+    }
+
+    #[test]
     fn a_second_tab_adds_its_checkout_without_dropping_the_first() {
         let first = mirrored_config("", "", "/w/one", &trust()).unwrap();
         let second = mirrored_config("", &first, "/w/two", &trust()).unwrap();
@@ -1266,5 +1325,23 @@ url = "https://example.test/mcp"
         assert!(meta.is_dir() && !meta.file_type().is_symlink(), "isolated pty sessions must be an ephemeral directory, not a symlink");
         assert!(!root.join("codex").join("sessions").exists());
         assert_eq!(std::fs::read_link(pty_home.join("auth.json")).unwrap(), auth_file);
+    }
+
+    #[test]
+    fn find_rollout_does_not_cache_misses_and_finds_newly_created_files_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-home");
+        let day = home.join("sessions/2026/12/30");
+        std::fs::create_dir_all(&day).unwrap();
+
+        let sid = format!("delayed-{}", uuid::Uuid::new_v4());
+        assert!(find_rollout(&home, &sid).is_none());
+
+        // Creating the rollout right after a miss must be visible immediately (no negative TTL poison).
+        let file = day.join(format!("rollout-2026-12-30T10-00-00-{sid}.jsonl"));
+        std::fs::write(&file, "{}\n").unwrap();
+        assert_eq!(find_rollout(&home, &sid).as_deref(), Some(file.as_path()));
+        // Repeated lookup hits LRU cache.
+        assert_eq!(find_rollout(&home, &sid).as_deref(), Some(file.as_path()));
     }
 }

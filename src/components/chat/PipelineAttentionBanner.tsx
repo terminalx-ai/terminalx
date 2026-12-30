@@ -275,15 +275,7 @@ export function PipelineAttentionBanner({
 }
 
 /** Subscribes to the session's pipeline so `TabView` only re-renders this banner on pipeline changes. */
-export function SessionPipelineAttentionBanner({
-  sessionId,
-  sessionKey,
-  sessionCwd,
-  tabId,
-  working = false,
-  canAct = false,
-  canSend = false,
-}: {
+export function SessionPipelineAttentionBanner(props: {
   sessionId: string;
   sessionKey?: string;
   sessionCwd?: string;
@@ -293,6 +285,31 @@ export function SessionPipelineAttentionBanner({
   canSend?: boolean;
 }) {
   const pipelines = useIssuePipelines();
+  // Skip subscribing to the session store and cloud catalog when no pipelines exist,
+  // keeping mounted tabs idle during unrelated session updates.
+  if (pipelines.length === 0) return null;
+  return <ActiveSessionPipelineAttentionBanner {...props} pipelines={pipelines} />;
+}
+
+function ActiveSessionPipelineAttentionBanner({
+  pipelines,
+  sessionId,
+  sessionKey,
+  sessionCwd,
+  tabId,
+  working = false,
+  canAct = false,
+  canSend = false,
+}: {
+  pipelines: ReturnType<typeof useIssuePipelines>;
+  sessionId: string;
+  sessionKey?: string;
+  sessionCwd?: string;
+  tabId?: string;
+  working?: boolean;
+  canAct?: boolean;
+  canSend?: boolean;
+}) {
   const { sessions } = useSessionStore();
   const pipeline = pipelineForSession(pipelines, sessionId)?.pipeline;
   const catalog = useCloudCatalog();

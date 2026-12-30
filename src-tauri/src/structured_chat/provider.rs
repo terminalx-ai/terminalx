@@ -2567,16 +2567,33 @@ impl StdioChild {
             thread::Builder::new()
                 .name(format!("tx-structured-stdout-{pid}"))
                 .spawn(move || {
-                    let drain_complete_lines = |pending: &mut Vec<u8>| -> Vec<String> {
+                    // Scan only newly appended bytes for newlines and shift `pending`
+                    // once per read batch to avoid O(L^2) rescans on multi-MiB frames.
+                    let drain_complete_lines = |pending: &mut Vec<u8>, scan_from: usize| -> Vec<String> {
                         let mut lines = Vec::new();
-                        while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
-                            let raw: Vec<u8> = pending.drain(..=pos).collect();
-                            let line = String::from_utf8_lossy(&raw)
-                                .trim_end_matches(['\r', '\n'])
-                                .to_string();
-                            if !line.is_empty() {
-                                lines.push(line);
+                        let mut line_start = 0usize;
+                        let mut search_from = scan_from.min(pending.len());
+                        while let Some(rel) = pending[search_from..].iter().position(|&b| b == b'\n') {
+                            let nl = search_from + rel;
+                            let slice = &pending[line_start..nl];
+                            let trimmed_end = if slice.last() == Some(&b'\r') {
+                                slice.len() - 1
+                            } else {
+                                slice.len()
+                            };
+                            if trimmed_end > 0 {
+                                let line = String::from_utf8_lossy(&slice[..trimmed_end])
+                                    .trim_end_matches(['\r', '\n'])
+                                    .to_string();
+                                if !line.is_empty() {
+                                    lines.push(line);
+                                }
                             }
+                            line_start = nl + 1;
+                            search_from = line_start;
+                        }
+                        if line_start > 0 {
+                            pending.drain(..line_start);
                         }
                         lines
                     };
@@ -2592,7 +2609,7 @@ impl StdioChild {
                         let initial_lines = {
                             let mut pending =
                                 pending_for_reader.lock().unwrap_or_else(|e| e.into_inner());
-                            drain_complete_lines(&mut pending)
+                            drain_complete_lines(&mut pending, 0)
                         };
                         for line in initial_lines {
                             on_line(line);
@@ -2644,8 +2661,9 @@ impl StdioChild {
                                     let mut pending = pending_for_reader
                                         .lock()
                                         .unwrap_or_else(|e| e.into_inner());
+                                    let scan_from = pending.len();
                                     pending.extend_from_slice(&buf[..n]);
-                                    drain_complete_lines(&mut pending)
+                                    drain_complete_lines(&mut pending, scan_from)
                                 };
                                 for line in lines {
                                     on_line(line);

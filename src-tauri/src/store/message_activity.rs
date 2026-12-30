@@ -20,7 +20,9 @@ const BATCH: usize = 128;
 // Yield after this many bytes, at a record boundary (never split a message).
 const BATCH_BYTES: u64 = 256 * 1024;
 const FLUSH_DEBOUNCE: Duration = Duration::from_millis(500);
-const MAX_CACHE_ENTRIES: usize = 256;
+// Sized well above typical heavy accounts (hundreds to a few thousand sessions)
+// so sequential `project_at` sweeps over all sessions do not thrash LRU.
+const MAX_CACHE_ENTRIES: usize = 4096;
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

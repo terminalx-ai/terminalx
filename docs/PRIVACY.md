@@ -126,10 +126,18 @@ All of them, in full:
 - **`$TERMINALX_HOME/codex`** — Codex reads hooks from `$CODEX_HOME/hooks.json`
   and only runs one whose hash is recorded in `$CODEX_HOME/config.toml`, so
   TerminalX needs a Codex home it owns. It builds one here and points
-  `CODEX_HOME` at it for the tabs it launches. **Your `~/.codex` is never edited.** Instead
+  `CODEX_HOME` at it for the tabs it launches. **A tab never edits your `~/.codex`** (only
+  Connect does, see the next point). Instead
   the managed home *symlinks* to it: `auth.json`, `AGENTS.md`, `skills`,
   `prompts` and `plugins` are links, so you stay on the same account and a
   refreshed token lands in your own file.
+- **Another app's list of MCP servers** — only when you press Connect in "Use TerminalX in
+  another app". It adds one entry named `terminalx` to the app you chose:
+  `~/.codex/config.toml` for ChatGPT and Codex, `claude_desktop_config.json` for the Claude
+  app, `~/.claude.json` for Claude Code, `~/.cursor/mcp.json` for Cursor. The rest of the
+  file stays as it was, Disconnect takes the entry out again, and an entry of that name
+  which TerminalX did not add is left alone. The app then starts `terminalx mcp --full` by
+  itself; nothing listens on the network for it.
 - **`$TERMINALX_HOME/run/hooks-<pid>.sock`** — the unix socket one running
   TerminalX serves its own tabs on: the CLIs' hooks, and `terminalx` run inside
   a tab. Created `0600`, inside the `0700` `$TERMINALX_HOME` directory. Every

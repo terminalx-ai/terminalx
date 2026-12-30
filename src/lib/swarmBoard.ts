@@ -241,6 +241,76 @@ export function taskStateWord(state: SwarmOverviewTaskState | undefined, questio
   }
 }
 
+interface CachedMentionsEntry {
+  text: string;
+  mentionsProp: readonly string[] | undefined;
+  result: readonly string[];
+}
+
+interface CachedSearchHaystackEntry {
+  seq: number;
+  sender: string;
+  text: string;
+  mentionsProp: readonly string[] | undefined;
+  tags: readonly string[] | undefined;
+  haystack: string;
+}
+
+// WeakMaps keep derived per-message parsing tied to object lifetime so settled
+// board messages are never re-parsed on every filter keystroke or render.
+const messageMentionsCache = new WeakMap<object, CachedMentionsEntry>();
+const messageHaystackCache = new WeakMap<SwarmMessage, CachedSearchHaystackEntry>();
+
+function isSortedBySeq(messages: readonly SwarmMessage[]): boolean {
+  for (let i = 1; i < messages.length; i++) {
+    if (messages[i].seq < messages[i - 1].seq) return false;
+  }
+  return true;
+}
+
+function orderedMessages(messages: readonly SwarmMessage[]): readonly SwarmMessage[] {
+  return isSortedBySeq(messages) ? messages : [...messages].sort((a, b) => a.seq - b.seq);
+}
+
+function getMessageSearchHaystack(msg: SwarmMessage): string {
+  const cached = messageHaystackCache.get(msg);
+  if (
+    cached &&
+    cached.seq === msg.seq &&
+    cached.sender === msg.sender &&
+    cached.text === msg.text &&
+    cached.mentionsProp === msg.mentions &&
+    cached.tags === msg.tags
+  ) {
+    return cached.haystack;
+  }
+
+  const mentions = getMessageMentions(msg);
+  const parts: string[] = [
+    `#${msg.seq}`,
+    msg.sender.toLowerCase(),
+    msg.text.toLowerCase(),
+  ];
+  for (const mention of mentions) {
+    parts.push(`@${mention}`);
+  }
+  if (msg.tags) {
+    for (const tag of msg.tags) {
+      parts.push(tag.toLowerCase());
+    }
+  }
+  const haystack = parts.join(" ");
+  messageHaystackCache.set(msg, {
+    seq: msg.seq,
+    sender: msg.sender,
+    text: msg.text,
+    mentionsProp: msg.mentions,
+    tags: msg.tags,
+    haystack,
+  });
+  return haystack;
+}
+
 /** Normalize a worker handle by trimming whitespace, stripping leading `@`, and lowercasing. */
 export function normalizeHandle(raw: string): string {
   if (typeof raw !== "string") return "";
@@ -267,7 +337,13 @@ export function extractMentions(text: string): string[] {
 }
 
 /** Return the normalized mention handles for a message (falling back to parsing `text`). */
-export function getMessageMentions(message: Pick<SwarmMessage, "text" | "mentions">): string[] {
+export function getMessageMentions(message: Pick<SwarmMessage, "text" | "mentions">): readonly string[] {
+  const cached = messageMentionsCache.get(message);
+  if (cached && cached.text === message.text && cached.mentionsProp === message.mentions) {
+    return cached.result;
+  }
+
+  let result: string[];
   if (message.mentions && message.mentions.length > 0) {
     const seen = new Set<string>();
     const out: string[] = [];
@@ -278,9 +354,18 @@ export function getMessageMentions(message: Pick<SwarmMessage, "text" | "mention
         out.push(normalized);
       }
     }
-    return out;
+    result = out;
+  } else {
+    result = extractMentions(message.text);
   }
-  return extractMentions(message.text);
+
+  const frozen = Object.freeze(result);
+  messageMentionsCache.set(message, {
+    text: message.text,
+    mentionsProp: message.mentions,
+    result: frozen,
+  });
+  return frozen;
 }
 
 /**
@@ -432,7 +517,7 @@ export function groupMessagesByThread(state: SwarmBoardState): SwarmThreadGroup[
     bucket.set(thread.id, []);
   }
 
-  const sortedMessages = [...state.messages].sort((a, b) => a.seq - b.seq);
+  const sortedMessages = orderedMessages(state.messages);
   for (const msg of sortedMessages) {
     const tid = msg.threadId && threadMap.has(msg.threadId) ? msg.threadId : GENERAL_THREAD_ID;
     let list = bucket.get(tid);
@@ -502,47 +587,41 @@ export function filterSwarmMessages(
   const threadFilter = filter.threadId?.trim() || null;
   const query = filter.query?.trim().toLowerCase() || null;
 
-  const knownThreadIds = new Set(state.threads.map((t) => t.id));
+  const sortedMessages = orderedMessages(state.messages);
+  if (!filter.onlyUnread && !threadFilter && !workerFilter && !mentionFilter && !query) {
+    return sortedMessages === state.messages ? state.messages.slice() : (sortedMessages as SwarmMessage[]);
+  }
 
-  return [...state.messages]
-    .sort((a, b) => a.seq - b.seq)
-    .filter((msg) => {
-      if (filter.onlyUnread && msg.seq <= state.lastReadSeq) {
-        return false;
-      }
+  const knownThreadIds = threadFilter ? new Set(state.threads.map((t) => t.id)) : null;
 
-      if (threadFilter) {
-        const effectiveThreadId =
-          msg.threadId && knownThreadIds.has(msg.threadId) ? msg.threadId : GENERAL_THREAD_ID;
-        if (effectiveThreadId !== threadFilter) return false;
-      }
+  return sortedMessages.filter((msg) => {
+    if (filter.onlyUnread && msg.seq <= state.lastReadSeq) {
+      return false;
+    }
 
-      if (workerFilter) {
-        const isSender = normalizeHandle(msg.sender) === workerFilter;
-        const isMentioned = messageMentionsWorker(msg, workerFilter, true);
-        if (!isSender && !isMentioned) return false;
-      }
+    if (threadFilter && knownThreadIds) {
+      const effectiveThreadId =
+        msg.threadId && knownThreadIds.has(msg.threadId) ? msg.threadId : GENERAL_THREAD_ID;
+      if (effectiveThreadId !== threadFilter) return false;
+    }
 
-      if (mentionFilter) {
-        const includeAll = mentionFilter !== "all";
-        if (!messageMentionsWorker(msg, mentionFilter, includeAll)) return false;
-      }
+    if (workerFilter) {
+      const isSender = normalizeHandle(msg.sender) === workerFilter;
+      const isMentioned = messageMentionsWorker(msg, workerFilter, true);
+      if (!isSender && !isMentioned) return false;
+    }
 
-      if (query) {
-        const seqNeedle = `#${msg.seq}`;
-        const mentions = getMessageMentions(msg);
-        const haystack = [
-          seqNeedle,
-          msg.sender.toLowerCase(),
-          msg.text.toLowerCase(),
-          ...mentions.map((m) => `@${m}`),
-          ...(msg.tags ?? []).map((t) => t.toLowerCase()),
-        ].join(" ");
-        if (!haystack.includes(query)) return false;
-      }
+    if (mentionFilter) {
+      const includeAll = mentionFilter !== "all";
+      if (!messageMentionsWorker(msg, mentionFilter, includeAll)) return false;
+    }
 
-      return true;
-    });
+    if (query) {
+      if (!getMessageSearchHaystack(msg).includes(query)) return false;
+    }
+
+    return true;
+  });
 }
 
 /** Filter worker roster cards by query against name, model, owned slice, role, or machine host. */

@@ -53,16 +53,32 @@ export function CombinedDiffWindow({ enabled, estimate, initial = false, force =
   useEffect(() => {
     const el = element.current;
     if (!mounted || !el) return;
-    const measure = () => {
+    const height = el.getBoundingClientRect().height;
+    if (height > 0) measured.current.height = height;
+  }, [mounted, layoutKey]);
+
+  useEffect(() => {
+    const el = element.current;
+    if (!mounted || !el || typeof ResizeObserver === "undefined") return;
+    // ResizeObserver already tracks content growth/shrinkage across re-renders, so
+    // it only needs to bind while mounted rather than re-subscribing per render.
+    const observer = new ResizeObserver(() => {
       const height = el.getBoundingClientRect().height;
       if (height > 0) measured.current.height = height;
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [mounted, children]);
+  }, [mounted]);
+
+  // Fallback for environments without ResizeObserver: keep dynamic height changes
+  // (inline comments, expanded context gaps, chunked lines) measured after commits.
+  useEffect(() => {
+    if (typeof ResizeObserver !== "undefined") return;
+    const el = element.current;
+    if (!mounted || !el) return;
+    const height = el.getBoundingClientRect().height;
+    if (height > 0) measured.current.height = height;
+  });
 
   useEffect(() => {
     const el = element.current;

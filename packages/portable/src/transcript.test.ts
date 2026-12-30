@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Goal, Payload, Question } from "./events";
-import { buildTranscript, compactionStatus, ConversationView, conversationEvents, cutOffByRestart, questionAnswers, questionsLabel, lateAnswer, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, withoutStatusBlock, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
+import { buildTranscript, compactionStatus, ConversationView, conversationEvents, cutOffByRestart, isAppendOnlyContinuation, questionAnswers, questionsLabel, lateAnswer, replaceUsageEventInPlace, serializeTranscriptMarkdown, stepsForLiveTurn, toggleQuestionChoice, TranscriptReducer, withoutStatusBlock, type QuestionChoices, type Turn, type WorkItem } from "./transcript";
 
 it("carries only checklist events through repeated follow-ups without rescanning old activity", () => {
   const turn = (seq: number): Turn => ({
@@ -1122,5 +1122,66 @@ describe("a question the agent stopped waiting for", () => {
   it("is answered in a message that names the question", () => {
     expect(lateAnswer({ "Ship it?": "Yes" })).toBe("My answer to your earlier question “Ship it?”: Yes");
     expect(lateAnswer({ "Ship it?": "Yes", "Which branch?": "main" })).toBe("My answers to your earlier questions:\n- “Ship it?”: Yes\n- “Which branch?”: main");
+  });
+});
+
+describe("ConversationView lazy snapshots and append-only continuity", () => {
+  const mk = (seq: number, payload: Payload): AgentEvent => ({
+    id: `cv-${seq}`,
+    seq,
+    sessionId: "s",
+    tabId: "t",
+    harness: "claude",
+    ts: `2026-12-08T10:00:${String(seq).padStart(2, "0")}Z`,
+    payload,
+  });
+
+  it("defers copying events and conversation sets until read while preserving reference stability", () => {
+    const view = new ConversationView(null, false, true);
+    const events: AgentEvent[] = [mk(1, { type: "user_message", text: "First", queued: false })];
+    view.update(events);
+    const firstEvents = view.events();
+    const firstTalked = view.conversationsWithMessages();
+    expect(firstEvents).toHaveLength(1);
+    expect(view.events()).toBe(firstEvents);
+    expect(view.conversationsWithMessages()).toBe(firstTalked);
+
+    // No-op update keeps the exact same array and set references.
+    view.update(events);
+    expect(view.events()).toBe(firstEvents);
+    expect(view.conversationsWithMessages()).toBe(firstTalked);
+
+    // Multiple appends before reading materialize one fresh array without mutating earlier snapshots.
+    events.push(mk(2, { type: "assistant_text", text: "Answer" }));
+    view.update(events);
+    events.push(mk(3, { type: "turn_completed", status: "ok", authFailed: false }));
+    view.update(events);
+    const updatedEvents = view.events();
+    expect(updatedEvents).toHaveLength(3);
+    expect(updatedEvents).not.toBe(firstEvents);
+    expect(firstEvents).toHaveLength(1);
+    expect(view.events()).toBe(updatedEvents);
+  });
+
+  it("rebuilds cleanly when the leading event is replaced in place and tracks usage_update coalescing", () => {
+    const view = new ConversationView(null, false, true);
+    const first = mk(1, { type: "user_message", text: "Original", queued: false });
+    const usage = mk(2, { type: "usage_update", contextUsed: 1000, contextMax: 200000 });
+    const events: AgentEvent[] = [first, usage];
+    view.update(events);
+    expect(view.transcript(false).turns[0].prompt?.text).toBe("Original");
+
+    // In-place usage coalescing stays append-only without rebuilding from scratch.
+    const nextUsage = mk(3, { type: "usage_update", contextUsed: 2500, contextMax: 200000 });
+    replaceUsageEventInPlace(events, 1, nextUsage);
+    expect(isAppendOnlyContinuation(events, 2, first, usage, 0)).toEqual({ ok: true, usageReplacementVersion: 1 });
+    view.update(events);
+    expect(view.transcript(false).contextUsed).toBe(2500);
+
+    // Replacing index 0 in place invalidates continuity and triggers a full replay.
+    events[0] = mk(1, { type: "user_message", text: "Rewritten", queued: false });
+    expect(isAppendOnlyContinuation(events, 2, first, nextUsage, 1).ok).toBe(false);
+    view.update(events);
+    expect(view.transcript(false).turns[0].prompt?.text).toBe("Rewritten");
   });
 });

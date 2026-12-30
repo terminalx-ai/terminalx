@@ -2,14 +2,14 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SessionEntry, TabStatus } from "@/types/session";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), automations: [] as unknown[], bots: [] as unknown[], unreadable: 0 }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), automations: [] as unknown[], runs: {} as Record<string, unknown[]>, loadRuns: vi.fn(async (_id: string) => [] as unknown[]), bots: [] as unknown[], unreadable: 0 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: () => null }));
-vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: mocks.automations, runs: {} }) }));
+vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: mocks.automations, runs: mocks.runs }), loadAutomationRuns: mocks.loadRuns }));
 
 const { TooltipProvider } = await import("@/components/ui/tooltip");
 const { ProjectRail } = await import("./ProjectRail");
@@ -36,6 +36,8 @@ const atlas = { id: "b1", slug: "atlas", name: "Atlas", roleTitle: "CTO", roleTe
 const scrolled = vi.fn();
 beforeEach(() => {
   mocks.automations = [];
+  mocks.runs = {};
+  mocks.loadRuns.mockClear();
   mocks.bots = [atlas];
   mocks.unreadable = 0;
   scrolled.mockReset();
@@ -150,6 +152,7 @@ describe("a folded bot", () => {
   it.each([null, { at: at(1), by: "owner" }])("says on its own row that a chat waits, a duty run failed and another works, none hiding the others (paused: %o)", async (paused) => {
     mocks.bots = [{ ...atlas, paused }];
     mocks.automations = [{ id: "d-fails", lastOutcome: "failed" }];
+    mocks.runs = { "d-fails": [{ runId: "r1", runNumber: 1, sessionId: "fails", status: "failed" }] };
     prefs.setPrefs({ sidebarSections: { "bot:b1": "collapsed" } });
     await show([home(), chat("asks", 3, {}, "waiting"), chat("works", 4, {}, "in_progress"), chat("fails", 5, { botDuty: { id: "d-fails" } }, "completed")]);
     expect(titles(bots())).toEqual([]);
@@ -168,6 +171,7 @@ describe("a bot's duty runs", () => {
 
   it("fold into one line once they ended, while one that waits, runs or failed keeps its row", async () => {
     mocks.automations = [{ id: "d-fails", lastOutcome: "failed" }, { id: "d-fine", lastOutcome: "completed" }];
+    mocks.runs = { "d-fails": [{ runId: "r2", runNumber: 2, sessionId: "fails-2", status: "failed" }, { runId: "r1", runNumber: 1, sessionId: "fails-1", status: "failed" }] };
     await show([home(), run("fine-1", 2, "d-fine"), run("fine-2", 3, "d-fine"), run("fails-1", 4, "d-fails"), run("fails-2", 5, "d-fails"), run("asks", 6, "d-ask", "waiting"), run("works", 7, "d-work", "in_progress")]);
     expect(titles(bots())).toEqual(["Home chat", "Title works", "Title asks", "Title fails-2"]);
     expect(within(rowOf("Title fails-2")).getByRole("button", { description: /the run failed/ })).toBeTruthy();
@@ -176,6 +180,31 @@ describe("a bot's duty runs", () => {
     expect(line.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(line);
     expect(titles(bots())).toEqual(expect.arrayContaining(["Title fine-1", "Title fine-2", "Title fails-1"]));
+  });
+});
+
+describe("a duty whose last run failed without a chat to show for it", () => {
+  const good = () => chat("good", 5, { botDuty: { id: "d" } }, "completed");
+  const failedRow = () => within(bots()).queryAllByRole("button", { description: /the run failed/ });
+
+  it.each([
+    ["before it had a session", { runId: "r2", runNumber: 2, status: "failed" }, []],
+    ["and its session was archived", { runId: "r2", runNumber: 2, sessionId: "bad", status: "failed" }, [chat("bad", 6, { botDuty: { id: "d" }, archived: true }, "completed")]],
+  ])("leaves the run before it, which went well, without a mark (%s)", async (_how, bad, archived) => {
+    mocks.automations = [{ id: "d", lastOutcome: "failed" }];
+    mocks.runs = { d: [bad, { runId: "r1", runNumber: 1, sessionId: "good", status: "completed" }] };
+    await show([home(), good(), ...archived]);
+    expect(failedRow()).toEqual([]);
+    expect(screen.getByTestId("bot-quiet-runs").textContent).toBe("1 earlier duty run");
+  });
+
+  it("is not guessed at while its runs are not read: they are asked for once, and only for a duty that failed", async () => {
+    mocks.automations = [{ id: "d", lastOutcome: "failed", lastRunAt: at(6) }, { id: "fine", lastOutcome: "completed", lastRunAt: at(6) }];
+    await show([home(), good(), chat("other", 4, { botDuty: { id: "fine" } }, "completed")]);
+    expect(failedRow()).toEqual([]);
+    expect(mocks.loadRuns.mock.calls).toEqual([["d"]]);
+    act(() => store.selectSession("home"));
+    expect(mocks.loadRuns).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -194,6 +223,23 @@ describe("opening a session from somewhere else", () => {
     expect(scrolled).toHaveBeenLastCalledWith("Title cart");
     act(() => store.selectSession("ask"));
     expect(titles(bots())).toEqual(["Home chat", "Title ask"]);
+  });
+});
+
+describe("the ages of the rows", () => {
+  it.each(["simple", "list", "status"] as const)("go on by themselves in the %s layout, also while nothing changes", async (sidebarLayout) => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      vi.setSystemTime(new Date(at(100)));
+      prefs.setPrefs({ sidebarLayout });
+      await show([session("a", 100, { branch: "a" })]);
+      const age = () => rowOf("Title a").querySelector("[data-row-meta=time]")?.textContent;
+      expect(age()).toBe("now");
+      act(() => { vi.advanceTimersByTime(5 * 60_000); });
+      expect(age()).toBe("5m");
+      act(() => { vi.advanceTimersByTime(3 * 60 * 60_000); });
+      expect(age()).toBe("3h");
+    } finally { vi.useRealTimers(); }
   });
 });
 

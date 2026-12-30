@@ -172,6 +172,7 @@ fn a_timer_that_ends_without_a_turn_is_told() {
     let known = sent.timers.lock().unwrap().len();
     worker.on_turn_succeeded("s", "t");
     worker.arm_at(ArmAutoResumeRequest { resets_at_ms: NOW, ..request() }, NOW).unwrap();
+    assert!(worker.goes_on("s", "t") && !worker.cut_off_goes_on("s", "t"));
     worker.cancel("s", "t", "user_cancelled").unwrap();
     assert_eq!(sent.timers.lock().unwrap().len(), known);
 }
@@ -238,5 +239,54 @@ fn the_mark_of_a_running_turn_outlives_the_runtime_and_nothing_else() {
     drop(running());
     assert_eq!(AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, tab| tab == "t"), []);
     assert_eq!(reopened().len(), 1);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// What others wait for is still coming while a timer is set, or while it is not settled whether a turn that a restart
+/// cut off is taken up. After that it is not, so nobody waits for ever.
+#[test]
+fn a_tab_goes_on_while_its_timer_is_set_or_its_cut_off_turn_is_not_settled() {
+    let (limited, _) = worker(None);
+    assert!(!limited.goes_on("s", "t"));
+    limited.arm_at(ArmAutoResumeRequest { resets_at_ms: NOW + 3_600_000, ..request() }, NOW).unwrap();
+    assert!(limited.goes_on("s", "t") && !limited.goes_on("s", "other"));
+    limited.cancel("s", "t", "user_cancelled").unwrap();
+    assert!(!limited.goes_on("s", "t"), "cancelled");
+
+    // Tried as often as it may be.
+    let (lost, _) = worker(None);
+    let mut now = NOW;
+    for _ in 0..3 {
+        now = lost.continue_cut_off(request(), cut_off(Cause::Disconnected), 0, lost.tab_revision("s", "t"), now).unwrap().unwrap().resume_at_ms;
+        assert!(lost.goes_on("s", "t"));
+        assert_eq!(lost.process_due(now), 1);
+        assert!(!lost.goes_on("s", "t"), "sent: its turn says the rest");
+    }
+    lost.continue_cut_off(request(), cut_off(Cause::Disconnected), 0, lost.tab_revision("s", "t"), now).unwrap();
+    assert!(!lost.goes_on("s", "t"), "used up");
+
+    let path = temp_store_path("left-over");
+    let restarted = || {
+        // From nothing each time: a mark that was handed over is still in the file.
+        let _ = std::fs::remove_file(&path);
+        let (before, _) = worker(Some(path.clone()));
+        before.note_own_turn("s", "t", 5);
+        assert!(!before.goes_on("s", "t"), "a turn that runs is seen as one that runs");
+        before.runtime_ends();
+        drop(before);
+        AutoResumeWorker::new(Some(path.clone()))
+    };
+    let next = restarted();
+    assert!(next.goes_on("s", "t"), "before it is looked at");
+    assert_eq!(next.take_cut_off_turns(|_, _| false).len(), 1);
+    assert!(next.goes_on("s", "t"), "while its transcript is read");
+    next.settled("s", "t");
+    assert!(!next.goes_on("s", "t"), "it was not taken up");
+    let handed_over = restarted();
+    assert_eq!(handed_over.take_cut_off_turns(|_, _| true), []);
+    assert!(!handed_over.goes_on("s", "t"), "handed over, it runs");
+    let stopped = restarted();
+    stopped.on_session_stopped("s", "t");
+    assert!(!stopped.goes_on("s", "t"), "stopped before it was looked at");
     let _ = std::fs::remove_file(&path);
 }

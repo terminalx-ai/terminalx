@@ -1,22 +1,24 @@
 //! Desktop lifecycle manager, optional local `cloudflared` HTTPS quick-tunnel
 //! supervisor, and Tauri commands for the External MCP HTTP + OAuth 2.1 server
-//! (Settings → MCP servers → Let other apps use TerminalX).
+//! (Settings → MCP servers → Address, codes and log).
 //!
 //! Security invariants:
 //! - Always binds strictly to loopback (`127.0.0.1:<port>`, `allow_remote = false`).
 //! - Disabled by default; starts on app launch only when `settings.external_mcp.enabled` is true.
 //! - Never auto-downloads `cloudflared`; only spawns an already-installed local binary
-//!   when the user explicitly clicks "Start HTTPS Tunnel", and always kills it on stop,
-//!   disable, port change, or app exit.
+//!   when the user presses a button that says so ("Connect" for an app on the web, or
+//!   "Start HTTPS Tunnel"), and always kills it on stop, disable, port change, or app exit.
+//! - What outside apps may do is raised only by the person's own choice in this window, and
+//!   for a sign-in only after they pressed the number its page shows ([`ExternalMcpManager::answer_sign_in`]).
 //! - Static Bearer tokens are never persisted in `settings.json` and never returned by
 //!   `external_mcp_status`; they are read on demand only when explicitly requested for copy.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -26,15 +28,22 @@ use crate::mcp_http::{
     resolve_or_mint_http_token, rotate_persisted_http_token, spawn_http_server,
     validate_public_url, ExternalMcpRuntimeHandle, HttpMcpConfig,
 };
-use crate::mcp_oauth::{AuthorizedClientView, ConsentPinView, McpOAuthState};
-use crate::mcp_policy::{McpAuditEntry, McpAuditLog};
+use crate::mcp_oauth::{AuthorizedClientView, ConsentPinView, McpOAuthState, SignInRequestView};
+use crate::mcp_policy::{McpAuditEntry, McpAuditLog, McpScopes};
 use crate::mcp_server::ControlExecutor;
 use crate::store::settings::{
-    self, ExternalMcpSettings, MAX_EXTERNAL_MCP_PORT, MIN_EXTERNAL_MCP_PORT,
+    self, ExternalMcpSettings, ExternalMcpTokenAccess, MAX_EXTERNAL_MCP_PORT, MIN_EXTERNAL_MCP_PORT,
 };
+use crate::outside_apps::Access;
 use crate::AppState;
 
+/// Sent to the window when a sign-in asks or was answered, an app connected, or the address changed.
+pub const CHANGED_EVENT: &str = "external_mcp_changed";
+
 const TUNNEL_START_TIMEOUT: Duration = Duration::from_secs(20);
+/// A new address is known everywhere only after a while; until then the app at the other end cannot find it.
+const ADDRESS_TIMEOUT: Duration = Duration::from_secs(180);
+const ADDRESS_RETRY: Duration = Duration::from_secs(3);
 
 struct RunningServer {
     port: u16,
@@ -81,6 +90,8 @@ struct ManagerInner {
     starting_tunnel: Option<Arc<Mutex<Option<Child>>>>,
     shutting_down: bool,
     last_error: Option<String>,
+    /// The public address that has answered from outside, as far as this computer can tell.
+    answering: Option<String>,
 }
 
 /// Shared Desktop supervisor for the External MCP HTTP + OAuth 2.1 server.
@@ -112,6 +123,103 @@ impl ExternalMcpManager {
         }
     }
 
+    /// From now on a sign-in asks in the window; `changed` tells it that there is something to show.
+    pub fn ask_in_window(&self, changed: impl Fn() + Send + Sync + 'static) {
+        self.oauth.ask_in_app(Arc::new(changed));
+    }
+
+    pub fn sign_in_waits(&self) -> bool {
+        !self.oauth.sign_in_requests().is_empty()
+    }
+
+    /// The person's answer to a sign-in: `number` is the one they pressed, none when they refuse. An app is let in only
+    /// with the number its page shows, and what it may do is what they chose here.
+    pub async fn answer_sign_in(&self, id: &str, number: Option<u8>, access: Access) -> Result<()> {
+        let waiting = self.oauth.sign_in_requests().into_iter().find(|request| request.id == id);
+        let app = waiting.map(|request| request.client_name).unwrap_or_else(|| "An app".into());
+        let audit = |allowed: bool, reason: Option<&str>| self.audit.record(app.clone(), "oauth", "sign-in", "Asked in TerminalX", allowed, reason.map(str::to_owned));
+        let Some(number) = number else {
+            audit(false, Some("Refused here"));
+            return self.oauth.answer_sign_in(id, None).map_err(|error| anyhow::anyhow!(error.description));
+        };
+        if let Err(error) = self.oauth.check_sign_in_number(id, number) {
+            audit(false, Some("Another number was pressed than its page shows"));
+            bail!("{}", error.description);
+        }
+        let before = settings::load_arc().external_mcp.clone();
+        let raised = allowing(&before, access);
+        if raised.policy() != before.policy() {
+            // Only this app was let do more. The apps that are connected already stay where they are, and so does the
+            // token, in the same save.
+            self.oauth.keep_connected_at(before.policy())?;
+            save(&raised)?;
+            self.sync_from_settings(&raised).await?;
+        }
+        let scopes = McpScopes { read: true, write: access.work, machines: access.machines, cloud: access.cloud };
+        if let Err(error) = self.oauth.answer_sign_in(id, Some(scopes)) {
+            // It ran out in the meantime, so nobody was let in and nothing more is allowed than before.
+            save(&before)?;
+            self.sync_from_settings(&before).await?;
+            bail!("{}", error.description);
+        }
+        audit(true, None);
+        Ok(())
+    }
+
+    /// Everything an app on the web needs to reach TerminalX: the server on, an `https` address, and that address
+    /// answering. Returns once it does, which can take a minute or two for a new one. Nobody may do more because of
+    /// it: what an app gets is decided when it signs in.
+    pub async fn go_online(self: Arc<Self>) -> Result<ExternalMcpSettings> {
+        let running = self.inner.lock().unwrap_or_else(|e| e.into_inner()).running.is_some();
+        let mut cfg = settings::load_arc().external_mcp.clone();
+        cfg.enabled = true;
+        if !running {
+            cfg.port = free_port(cfg.port);
+        }
+        save(&cfg)?;
+        self.sync_from_settings(&cfg).await?;
+        self.oauth.changed();
+        // The address in effect, not the saved one: a tunnel that runs beside an own address stays, since apps are
+        // connected through it, and the new app is given that one too.
+        let base = match self.public_base() {
+            Some(in_effect) => in_effect,
+            None => {
+                let manager = Arc::clone(&self);
+                tokio::task::spawn_blocking(move || manager.start_tunnel()).await.context("start the address")??
+            }
+        };
+        self.oauth.changed();
+        let manager = Arc::clone(&self);
+        tokio::task::spawn_blocking(move || manager.wait_for_address(&base)).await.context("wait for the address")??;
+        self.oauth.changed();
+        Ok(cfg)
+    }
+
+    fn public_base(&self) -> Option<String> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).running.as_ref().and_then(|running| running.handle.state.public_base_url())
+    }
+
+    fn wait_for_address(&self, base: &str) -> Result<()> {
+        let started = Instant::now();
+        loop {
+            {
+                let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let current = guard.running.as_ref().map(|running| running.handle.state.effective_base_url());
+                if guard.shutting_down || current.as_deref() != Some(base) {
+                    bail!("The address was turned off before it answered.");
+                }
+            }
+            if address_answers(base) {
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).answering = Some(base.to_string());
+                return Ok(());
+            }
+            if started.elapsed() >= ADDRESS_TIMEOUT {
+                bail!("{base} was made, but it does not answer yet. That is usually a delay at Cloudflare or a network that blocks it. Try again in a few minutes, or connect an app on this computer, which needs no address.");
+            }
+            std::thread::sleep(ADDRESS_RETRY);
+        }
+    }
+
     /// Synchronize the live HTTP server (and tunnel) with `cfg`.
     pub async fn sync_from_settings(&self, cfg: &ExternalMcpSettings) -> Result<()> {
         validate_settings(cfg)?;
@@ -136,6 +244,7 @@ impl ExternalMcpManager {
             };
             if let Some(running) = guard.running.as_ref() {
                 if running.port == cfg.port {
+                    running.handle.state.set_token_access(token_scopes(cfg));
                     running.handle.state.set_policy(cfg.policy());
                     let effective_public = active_tunnel_url.or_else(|| cfg.public_url.clone());
                     running.handle.state.set_public_url(effective_public);
@@ -156,9 +265,10 @@ impl ExternalMcpManager {
             policy: cfg.policy(),
             public_url: cfg.public_url.clone(),
             token,
+            token_access: token_scopes(cfg),
             token_file: token_file.clone(),
         };
-        let executor = Arc::new(ControlExecutor::full_from_env());
+        let executor = Arc::new(ControlExecutor::full_over_http());
         match spawn_http_server(
             executor,
             http_cfg,
@@ -304,6 +414,7 @@ impl ExternalMcpManager {
         }
 
         let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        let oauth = Arc::clone(&self.oauth);
         std::thread::Builder::new()
             .name("tx-external-mcp-tunnel".into())
             .spawn(move || {
@@ -330,6 +441,8 @@ impl ExternalMcpManager {
                         format!("cloudflared exited before reporting a tunnel URL: {detail}")
                     }));
                 }
+                // The address is gone: the window says so instead of showing it as if it worked.
+                oauth.changed();
             })
             .context("spawn cloudflared reader thread")?;
 
@@ -441,6 +554,7 @@ impl ExternalMcpManager {
                     .map(|r| r.join("run").join("mcp-http.token").display().to_string())
             });
         let last_error = guard.last_error.clone();
+        let address_answers = guard.answering.is_some() && guard.answering == effective_base;
         drop(guard);
 
         let bind_url = bind_base.as_ref().map(|b| format!("{b}/mcp"));
@@ -456,11 +570,13 @@ impl ExternalMcpManager {
             oauth_metadata_url,
             tunnel_running,
             tunnel_url,
+            address_answers,
             cloudflared_available: crate::binpath::resolve("cloudflared").is_some(),
             token_file_path,
             last_error,
             settings: cfg,
             active_pin: self.oauth.active_consent_pin(),
+            sign_in_requests: self.oauth.sign_in_requests(),
             authorized_clients: self.oauth.list_authorized_clients(),
             recent_audit: self.audit.recent(50),
         }
@@ -543,6 +659,69 @@ impl ExternalMcpManager {
     }
 }
 
+/// `cfg` with at least `access` allowed, for an app that is let in with it. It never takes away what is allowed
+/// already, and the token gets nothing of what is new.
+fn allowing(cfg: &ExternalMcpSettings, access: Access) -> ExternalMcpSettings {
+    let mut raised = ExternalMcpSettings {
+        read_only: cfg.read_only && !access.work,
+        allow_paired_machines: cfg.allow_paired_machines || access.machines,
+        allow_cloud: cfg.allow_cloud || access.cloud,
+        ..cfg.clone()
+    };
+    // What is still not allowed needs no limit of its own.
+    raised.token = ExternalMcpTokenAccess {
+        work: raised.read_only || (!cfg.read_only && cfg.token.work),
+        machines: !raised.allow_paired_machines || (cfg.allow_paired_machines && cfg.token.machines),
+        cloud: !raised.allow_cloud || (cfg.allow_cloud && cfg.token.cloud),
+    };
+    raised
+}
+
+/// The token's share after a person changed the switches in Settings: it gets what they switched on just now, and what
+/// was on before stays as it was for it. A window that sends an old copy of the settings cannot widen it.
+fn token_after(before: &ExternalMcpSettings, now: &ExternalMcpSettings) -> ExternalMcpTokenAccess {
+    let share = |was_allowed: bool, allowed: bool, had: bool| !(was_allowed && allowed) || had;
+    ExternalMcpTokenAccess {
+        work: share(!before.read_only, !now.read_only, before.token.work),
+        machines: share(before.allow_paired_machines, now.allow_paired_machines, before.token.machines),
+        cloud: share(before.allow_cloud, now.allow_cloud, before.token.cloud),
+    }
+}
+
+fn token_scopes(cfg: &ExternalMcpSettings) -> McpScopes {
+    McpScopes { read: true, write: cfg.token.work, machines: cfg.token.machines, cloud: cfg.token.cloud }
+}
+
+fn save(cfg: &ExternalMcpSettings) -> Result<()> {
+    validate_settings(cfg)?;
+    let mut all = settings::load();
+    if all.external_mcp != *cfg {
+        all.external_mcp = cfg.clone();
+        settings::save(&all)?;
+    }
+    Ok(())
+}
+
+/// `wanted` if nothing else listens there, or else the next free port after it.
+fn free_port(wanted: u16) -> u16 {
+    (wanted..=MAX_EXTERNAL_MCP_PORT)
+        .take(50)
+        .find(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
+        .unwrap_or(wanted)
+}
+
+/// Whether TerminalX answers at `base`, asked the way an app on the web asks first. It must be this server: a page of
+/// the tunnel's own, or of a network that asks to sign in, is no answer.
+fn address_answers(base: &str) -> bool {
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).redirects(0).build();
+    let Ok(response) = agent.get(&format!("{base}/.well-known/oauth-protected-resource")).call() else { return false };
+    let mut text = String::new();
+    if response.into_reader().take(64 * 1024).read_to_string(&mut text).is_err() {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|found| found["resource"].as_str().is_some_and(|resource| resource.starts_with(base)))
+}
+
 /// Validate `ExternalMcpSettings` before saving or applying.
 pub fn validate_settings(cfg: &ExternalMcpSettings) -> Result<()> {
     if cfg.port < MIN_EXTERNAL_MCP_PORT {
@@ -603,6 +782,9 @@ pub struct ExternalMcpStatusView {
     pub tunnel_running: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tunnel_url: Option<String>,
+    /// The public address was reached from this computer the way an app on the web reaches it.
+    #[serde(default)]
+    pub address_answers: bool,
     pub cloudflared_available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_file_path: Option<String>,
@@ -611,6 +793,9 @@ pub struct ExternalMcpStatusView {
     pub settings: ExternalMcpSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_pin: Option<ConsentPinView>,
+    /// Apps that wait for this person's answer to a sign-in.
+    #[serde(default)]
+    pub sign_in_requests: Vec<SignInRequestView>,
     pub authorized_clients: Vec<AuthorizedClientView>,
     pub recent_audit: Vec<McpAuditEntry>,
 }
@@ -646,9 +831,8 @@ pub async fn external_mcp_update_settings(
         .map(|s| s.trim_end_matches('/').to_string());
     validate_settings(&normalized).map_err(|e| format!("{e:#}"))?;
 
-    let mut all = settings::load();
-    all.external_mcp = normalized.clone();
-    settings::save(&all).map_err(|e| format!("{e:#}"))?;
+    normalized.token = token_after(&settings::load_arc().external_mcp, &normalized);
+    save(&normalized).map_err(|e| format!("{e:#}"))?;
 
     state
         .external_mcp
@@ -657,6 +841,23 @@ pub async fn external_mcp_update_settings(
         .map_err(|e| format!("{e:#}"))?;
 
     Ok(state.external_mcp.status(normalized))
+}
+
+#[tauri::command]
+pub async fn external_mcp_answer_sign_in(
+    state: State<'_, AppState>,
+    id: String,
+    number: Option<u8>,
+    access: Access,
+) -> Result<ExternalMcpStatusView, String> {
+    state.external_mcp.answer_sign_in(id.trim(), number, access).await.map_err(|e| format!("{e:#}"))?;
+    Ok(state.external_mcp.status(settings::load_arc().external_mcp.clone()))
+}
+
+#[tauri::command]
+pub async fn external_mcp_go_online(state: State<'_, AppState>) -> Result<ExternalMcpStatusView, String> {
+    let cfg = Arc::clone(&state.external_mcp).go_online().await.map_err(|e| format!("{e:#}"))?;
+    Ok(state.external_mcp.status(cfg))
 }
 
 #[tauri::command]
@@ -794,6 +995,97 @@ mod tests {
 
         cfg.public_url = Some("http://mcp.example.com".into());
         assert!(validate_settings(&cfg).is_err());
+    }
+
+    #[test]
+    fn choosing_access_for_one_app_never_takes_it_from_another() {
+        let none = Access::default();
+        let start = ExternalMcpSettings::default();
+        assert_eq!(allowing(&start, none), start);
+        let work = allowing(&start, Access { work: true, ..none });
+        assert!(!work.read_only && !work.allow_cloud);
+        let both = allowing(&work, Access { machines: true, ..none });
+        assert!(!both.read_only && both.allow_paired_machines && !both.allow_cloud);
+    }
+
+    #[test]
+    fn the_token_gets_only_what_a_person_switches_on_by_hand() {
+        let none = Access::default();
+        let token = |cfg: &ExternalMcpSettings| cfg.policy().intersect_with_scopes(token_scopes(cfg));
+        let start = ExternalMcpSettings::default();
+        // An app is let in with everything, then another: the token still only looks.
+        let work = allowing(&start, Access { work: true, ..none });
+        let all = allowing(&work, Access { work: true, machines: true, cloud: true });
+        assert_eq!(token(&all), start.policy());
+
+        // Taking something away gives it nothing, and neither does an old copy of the settings.
+        let mut less = ExternalMcpSettings { allow_cloud: false, token: ExternalMcpTokenAccess::default(), ..all.clone() };
+        less.token = token_after(&all, &less);
+        assert_eq!(token(&less), start.policy());
+
+        // What is switched on by hand is for the token too, and for that alone.
+        let mut by_hand = ExternalMcpSettings { allow_cloud: true, ..less.clone() };
+        by_hand.token = token_after(&less, &by_hand);
+        assert!(token(&by_hand).allow_cloud && token(&by_hand).read_only && !token(&by_hand).allow_paired_machines);
+
+        // A token that was allowed something keeps it when an app gets more.
+        let mut open = ExternalMcpSettings { read_only: false, ..start.clone() };
+        open.token = token_after(&start, &open);
+        let more = allowing(&open, Access { cloud: true, ..none });
+        assert!(!token(&more).read_only && !token(&more).allow_cloud && more.allow_cloud);
+    }
+
+    #[test]
+    fn a_taken_port_is_passed_over() {
+        let taken = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        assert_ne!(free_port(port), port);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_app_gets_the_running_tunnels_address_even_beside_an_own_one() {
+        let manager = ExternalMcpManager { oauth: Arc::new(McpOAuthState::in_memory()), audit: Arc::new(McpAuditLog::new()), inner: Mutex::new(ManagerInner::default()) };
+        assert_eq!(manager.public_base(), None, "nothing runs yet");
+        let own = "https://mcp.example.com";
+        let cfg = HttpMcpConfig {
+            host: IpAddr::V4(Ipv4Addr::LOCALHOST), port: 0, allow_remote: false, policy: ExternalMcpSettings::default().policy(), public_url: Some(format!("{own}/")),
+            token: zeroize::Zeroizing::new("txmcp_test_token_with_enough_entropy_0123456789".into()), token_access: McpScopes::all(), token_file: None,
+        };
+        let handle = spawn_http_server(Arc::new(ControlExecutor::full_over_http()), cfg, Arc::clone(&manager.oauth), Arc::clone(&manager.audit)).await.unwrap();
+        let state = Arc::clone(&handle.state);
+        manager.inner.lock().unwrap().running = Some(RunningServer { port: handle.bound_addr.port(), handle, token_file: None });
+        assert_eq!(manager.public_base().as_deref(), Some(own));
+
+        // The tunnel is the address in effect. Waiting for the own one would end at once, every time.
+        let tunnel = "https://quiet-raccoon-42.trycloudflare.com";
+        state.set_public_url(Some(tunnel.into()));
+        assert_eq!(manager.public_base().as_deref(), Some(tunnel));
+        assert!(manager.wait_for_address(own).unwrap_err().to_string().contains("turned off"));
+
+        // With no public address one is made, not waited for on this computer.
+        state.set_public_url(None);
+        assert_eq!(manager.public_base(), None);
+        manager.stop_all();
+    }
+
+    #[test]
+    fn an_address_answers_only_when_this_server_is_behind_it() {
+        use std::io::Write;
+        let serve = |body: String| {
+            let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let body = body.replace("BASE", &base);
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0u8; 2048]);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+            base
+        };
+        assert!(address_answers(&serve("{\"resource\":\"BASE/mcp\"}".into())));
+        assert!(!address_answers(&serve("{\"resource\":\"https://other.example.com/mcp\"}".into())));
+        assert!(!address_answers(&serve("<html>Sign in to the network</html>".into())));
+        assert!(!address_answers("http://127.0.0.1:9"));
     }
 
     #[test]

@@ -173,7 +173,9 @@ impl AutoResumeWorker {
     }
 
     /// Whether this tab waits to go on by itself with a turn that was cut off, or may yet turn out to.
-    pub fn goes_on(&self, session_id: &str, tab_id: &str) -> bool {
+    /// Unlike [`Self::goes_on`], a usage-limit timer does not count: its end is not reported through
+    /// [`super::AutoResumeDispatcher::cut_off_timer`].
+    pub fn cut_off_goes_on(&self, session_id: &str, tab_id: &str) -> bool {
         let key = entry_key(session_id, tab_id);
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.deciding.contains_key(&key)
@@ -217,7 +219,9 @@ impl AutoResumeWorker {
         if self.ending.load(Ordering::SeqCst) { return; }
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.own_turns.remove(&entry_key(session_id, tab_id)).is_none() { return; }
+            let key = entry_key(session_id, tab_id);
+            state.left_over.remove(&key);
+            if state.own_turns.remove(&key).is_none() { return; }
             state.marks_unsaved = true;
         }
         if at_once { self.save_marks(); }
@@ -250,16 +254,47 @@ impl AutoResumeWorker {
 
     /// The turns that ran when the runtime before this one ended, and that
     /// are none of `kept`, which it handed over: each once, so that one that
-    /// ends this runtime as well is not taken up for ever.
+    /// ends this runtime as well is not taken up for ever. Each counts as one
+    /// that may go on until [`Self::settled`] is told of it.
     pub fn take_cut_off_turns(&self, kept: impl Fn(&str, &str) -> bool) -> Vec<(String, String, u64)> {
         let taken: BTreeMap<String, u64> = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let gone: Vec<String> = state.own_turns.keys().filter(|key| key.split_once('\0').is_none_or(|(session, tab)| !kept(session, tab))).cloned().collect();
             state.marks_unsaved |= !gone.is_empty();
+            // The turns that were handed over run: nothing is to be settled about them.
+            state.left_over.retain(|key| gone.contains(key));
             gone.into_iter().filter_map(|key| state.own_turns.remove(&key).map(|seq| (key, seq))).collect()
         };
         self.save_marks();
         taken.into_iter().filter_map(|(key, seq)| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string(), seq))).collect()
+    }
+
+    /// Whether a turn that was cut off goes on now or does not is decided:
+    /// from here on its timer says so, or that there is none.
+    pub fn settled(&self, session_id: &str, tab_id: &str) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).left_over.remove(&entry_key(session_id, tab_id));
+    }
+
+    /// Whether this tab, though nothing runs in it now, is to go on by itself:
+    /// its timer is set or being sent, or it is not settled yet whether a turn
+    /// the last restart cut off is taken up. A timer that was cancelled, used
+    /// up or has failed is none: then it is somebody else's to go on with.
+    pub fn goes_on(&self, session_id: &str, tab_id: &str) -> bool {
+        let key = entry_key(session_id, tab_id);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.left_over.contains(&key)
+            || state.deciding.contains_key(&key)
+            || state.entries.get(&key).is_some_and(|entry| entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching)
+    }
+
+    /// The mark of a turn as the runtime before this one left it, for tests of
+    /// a session manager: under test it opens no store to read one from.
+    #[cfg(test)]
+    pub(crate) fn leave_cut_off_for_tests(&self, session_id: &str, tab_id: &str, seq: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let key = entry_key(session_id, tab_id);
+        state.left_over.insert(key.clone());
+        state.own_turns.insert(key, seq);
     }
 
     pub(crate) fn now() -> i64 { now_epoch_ms() }

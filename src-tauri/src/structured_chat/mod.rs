@@ -2142,7 +2142,7 @@ impl StructuredChatEngine {
             match &ev {
                 StructuredEvent::CommandOutputDelta { call_id, chunk } => {
                     let cmd_key = CommandOutputHub::command_key(&sk_event, call_id);
-                    outputs.append(&cmd_key, chunk);
+                    outputs.append_quiet(&cmd_key, chunk);
                 }
                 StructuredEvent::ToolResult { call_id, .. } => {
                     let cmd_key = CommandOutputHub::command_key(&sk_event, call_id);

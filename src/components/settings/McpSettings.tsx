@@ -12,6 +12,7 @@ import { AUTH_LABELS, RECOMMENDED, agentsLabel, checkedOnOpen, isUrlTarget, matc
 import { Notice } from "@/components/ui/page";
 import { RegisteredSetting } from "./settingsRegistry";
 import { ExternalMcpSettings } from "./ExternalMcpSettings";
+import { OutsideAppsSection } from "./OutsideAppsSection";
 import { McpGatewaySettings } from "./McpGatewaySettings";
 import { McpServerDialog, type McpDialogRequest } from "./McpServerDialog";
 
@@ -28,6 +29,7 @@ export function McpSettings() {
   const showManagedServers = mcpSettingsOffered(account);
   return (
     <div className="flex flex-col gap-6">
+      <OutsideAppsSection />
       <RegisteredSetting setting="mcp.servers">{showManagedServers
         ? <div><McpPage /></div>
         : <div><Notice title="Servers are kept in each agent’s own settings">

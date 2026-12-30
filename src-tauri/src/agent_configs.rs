@@ -1784,7 +1784,8 @@ pub(crate) fn install_skill(homes: &Homes, source: &Path, name: &str, side: Dire
 /// environment of the agents it starts, and the agents read it from there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Managed {
-    Command { command: String, args: Vec<String>, env: BTreeMap<String, String> },
+    /// `passed`: variables the server gets from the agent's own environment, where Codex passes only those named.
+    Command { command: String, args: Vec<String>, env: BTreeMap<String, String>, passed: Vec<String> },
     /// `bearer`: the variable holding the token sent as `Authorization: Bearer`.
     /// `headers`: header name → the variable holding its value.
     Url { url: String, bearer: Option<String>, headers: BTreeMap<String, String> },
@@ -1793,10 +1794,10 @@ pub(crate) enum Managed {
 impl Managed {
     fn transport(&self) -> Transport {
         match self {
-            Managed::Command { command, args, env } => Transport::Stdio {
+            Managed::Command { command, args, env, passed } => Transport::Stdio {
                 command: command.clone(),
                 args: args.clone(),
-                env: env.iter().map(|(k, v)| (k.clone(), Val::Literal(v.clone()))).collect(),
+                env: passed.iter().map(|name| (name.clone(), Val::Env(name.clone()))).chain(env.iter().map(|(k, v)| (k.clone(), Val::Literal(v.clone())))).collect(),
             },
             Managed::Url { url, bearer, headers } => {
                 let mut map: BTreeMap<String, Val> = headers.iter().map(|(k, var)| (k.clone(), Val::Env(var.clone()))).collect();
@@ -1968,6 +1969,21 @@ fn sync_file(path: &Path, servers: &[(String, Transport)], drop: &BTreeSet<Strin
     }
     write_file(path, written.as_bytes(), &mut Vec::new())?;
     Ok(true)
+}
+
+/// As [`sync_managed`], for one file: another app's list of servers in either of the two formats.
+pub(crate) fn sync_servers(path: &Path, codex: bool, add: &[(String, Managed)], drop: &BTreeSet<String>) -> Result<bool> {
+    let add: Vec<(String, Transport)> = add.iter().map(|(name, server)| (name.clone(), server.transport())).collect();
+    sync_file(path, &add, drop, codex)
+}
+
+/// The server called `name` in such a file. One that is there but cannot be read, or has a mistake in it, is an error.
+pub(crate) fn server_named(path: &Path, codex: bool, name: &str) -> Result<Option<FoundTarget>> {
+    let Some(text) = read_optional(path)?.filter(|text| !text.trim().is_empty()) else { return Ok(None) };
+    let servers = if codex { codex_servers_of(&text)? } else { claude_servers_of(&text)? };
+    let Some(server) = servers.get(name) else { return Ok(None) };
+    // One this program cannot make sense of is still somebody's server.
+    Ok(Some(found_of(name, server).map_or(FoundTarget::Url { url: String::new(), headers: BTreeMap::new() }, |found| found.target)))
 }
 
 /// The server names in the two files Settings → MCP servers writes (`~/.claude.json`,

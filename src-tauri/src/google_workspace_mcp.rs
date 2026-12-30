@@ -1145,7 +1145,7 @@ fn sync_codex_mcp_entry(homes: &Homes, exe: &Path, enable: bool) -> Result<Optio
     }
     let name = GOOGLE_MCP_SERVER_NAME.to_string();
     if enable {
-        let server = Managed::Command { command: exe.to_string_lossy().into_owned(), args: vec!["mcp-google".to_string()], env: BTreeMap::new() };
+        let server = Managed::Command { command: exe.to_string_lossy().into_owned(), args: vec!["mcp-google".to_string()], env: BTreeMap::new(), passed: Vec::new() };
         edit_codex_servers(homes, &[(name, server)], &BTreeSet::new())?;
     } else {
         edit_codex_servers(homes, &[], &BTreeSet::from([name]))?;

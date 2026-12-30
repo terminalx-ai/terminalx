@@ -177,6 +177,8 @@ beforeEach(() => {
       }
       case "mcp_servers":
         return { servers: [], callbackUrl: "http://127.0.0.1:47219/mcp/oauth/callback", problems: [] };
+      case "outside_apps_list":
+        return [];
       default:
         return currentView;
     }

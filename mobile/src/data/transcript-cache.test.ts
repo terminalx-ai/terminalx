@@ -9,6 +9,8 @@ import type { HostConnection } from "../transport/connection";
 const storage = vi.hoisted(() => new Map<string, string>());
 /** Every key written, in order: what a save costs. */
 const written = vi.hoisted(() => [] as string[]);
+/** Every key read via multiGet (used to verify chunk reads are skipped on reset/cursor mismatch). */
+const multiGetKeys = vi.hoisted(() => [] as string[]);
 vi.mock("expo-crypto", () => ({ randomUUID: () => "client" }));
 vi.mock("expo-secure-store", () => {
   const store = new Map<string, string>();
@@ -28,7 +30,7 @@ vi.mock("@react-native-async-storage/async-storage", () => ({ default: {
   removeItem: async (key: string) => { storage.delete(key); },
   getAllKeys: async () => { fail("getAllKeys"); return [...storage.keys()]; },
   multiRemove: async (keys: string[]) => { fail("multiRemove"); keys.forEach((key) => storage.delete(key)); },
-  multiGet: async (keys: string[]) => { fail("multiGet"); return keys.map((key) => [key, storage.get(key) ?? null]); },
+  multiGet: async (keys: string[]) => { fail("multiGet"); multiGetKeys.push(...keys); return keys.map((key) => [key, storage.get(key) ?? null]); },
   multiSet: async (pairs: [string, string][]) => { fail("multiSet"); pairs.forEach(([key, value]) => { written.push(key); storage.set(key, value); }); },
 } }));
 
@@ -37,7 +39,7 @@ const range = (from: number, to: number, tab = "tab") => Array.from({ length: to
 const cursor = (offset: number): SyncCursor => ({ offset, digest: createHash("sha256").update(String(offset)).digest("hex") });
 const bytesWritten = () => written.reduce((sum, key) => sum + (storage.get(key)?.length ?? 0), 0);
 
-beforeEach(async () => { failNext.clear(); storage.clear(); await clearTranscriptCaches(); written.length = 0; });
+beforeEach(async () => { failNext.clear(); storage.clear(); await clearTranscriptCaches(); written.length = 0; multiGetKeys.length = 0; });
 
 describe("a transcript kept in chunks (#1283)", () => {
   it("writes only the last chunk and the index when a page adds events", async () => {
@@ -203,6 +205,51 @@ describe("keeping what a prefetch sent (#1283)", () => {
     await clearTranscriptCaches("host");
     await keepPrefetched("host", { sessionId: "session", tabId: "tab", page: { events: range(1, 5), cursor: cursor(5), reset: true, hasMore: false, hasEarlier: false } }, epoch);
     expect(storage.size).toBe(0);
+  });
+
+  it("performs zero chunk reads or decryptions on page.reset and on mismatched forward cursors", async () => {
+    await writeCache("host", "named-s", "tab", { events: range(1, 500).map((e) => ({ ...e, sessionId: "named-s" })), cursor: cursor(500), hasEarlier: false });
+    await writeCache("host", "unnamed-s", "tab", { events: range(1, 500).map((e) => ({ ...e, sessionId: "unnamed-s" })), cursor: cursor(500), hasEarlier: false });
+    // Name only `named-s` (limit 1, newest first or via prefetchTargets).
+    const request = vi.fn(async (method: string, params?: { enabled?: boolean }) =>
+      method === "sync.capabilities" ? { ok: true, value: { prefetch: 1, prefetchTargets: 1 } }
+        : method === "sync.prefetchTargets" ? { ok: true, value: { targets: [{ sessionId: "named-s", tabId: "tab" }] } }
+          : { ok: true, value: { enabled: params?.enabled } });
+    // Clear saved cursors tracking for `unnamed-s` by picking only `named-s` via limit? startPrefetch names both if <= 128;
+    // instead test unnamed on a second host ("host-unnamed") that never called startPrefetch.
+    await startPrefetch(new HostApi({ request, onEvent: () => () => {} } as unknown as HostConnection), "host");
+    await writeCache("host-unnamed", "unnamed-s", "tab", { events: range(1, 500).map((e) => ({ ...e, sessionId: "unnamed-s" })), cursor: cursor(500), hasEarlier: false });
+
+    const chunkReads = () => multiGetKeys.filter((k) => k.startsWith("terminalx:transcript:v3c:"));
+    multiGetKeys.length = 0;
+
+    // 1. Named conversation reset: skips reading and decrypting all 10 existing chunks before replacing.
+    const freshNamed = range(501, 520).map((e) => ({ ...e, sessionId: "named-s" }));
+    await keepPrefetched("host", {
+      sessionId: "named-s", tabId: "tab",
+      page: { events: freshNamed, cursor: cursor(520), reset: true, hasMore: false, hasEarlier: true },
+    });
+    expect(chunkReads()).toEqual([]);
+    expect((await readCache("host", "named-s", "tab")).events).toEqual(freshNamed);
+
+    // 2. Unnamed conversation reset: checks index cursor only and skips reading/decrypting all 10 chunks.
+    multiGetKeys.length = 0;
+    await keepPrefetched("host-unnamed", {
+      sessionId: "unnamed-s", tabId: "tab",
+      page: { events: range(501, 520).map((e) => ({ ...e, sessionId: "unnamed-s" })), cursor: cursor(520), reset: true, hasMore: false, hasEarlier: true },
+    });
+    expect(chunkReads()).toEqual([]);
+    expect((await readCache("host-unnamed", "unnamed-s", "tab")).cursor).toEqual(cursor(500));
+
+    // 3. Mismatched forward cursor (!page.reset): checks index cursor only and skips chunk reads/decryptions.
+    multiGetKeys.length = 0;
+    await keepPrefetched("host-unnamed", {
+      sessionId: "unnamed-s", tabId: "tab",
+      after: cursor(400),
+      page: { events: range(401, 410).map((e) => ({ ...e, sessionId: "unnamed-s" })), cursor: cursor(410), reset: false, hasMore: false, hasEarlier: true },
+    });
+    expect(chunkReads()).toEqual([]);
+    expect((await readCache("host-unnamed", "unnamed-s", "tab")).cursor).toEqual(cursor(500));
   });
 });
 

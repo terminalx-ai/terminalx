@@ -35,6 +35,9 @@
         },
         {
           "url": "ms-settings:notifications"
+        },
+        {
+          "url": "grokbot://app/v1/prompt?text=*"
         }
       ]
     },

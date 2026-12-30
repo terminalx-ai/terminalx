@@ -248,6 +248,42 @@ describe("a bot's page", () => {
     expect(within(panel).getByTestId("inspector-tab-chats").getAttribute("aria-selected")).toBe("true");
   });
 
+  it("says beside a chat's title what that chat does, not what another chat of the bot does", () => {
+    const tab = (id: string, status: string) => ({ tabs: [{ id: `${id}-t`, status }], activeTab: `${id}-t` }) as Partial<SessionEntry>;
+    mocks.sessions = { ...mocks.sessions, sessions: [
+      { ...home, ...tab("home", "idle") }, { ...other, ...tab("other", "in_progress") }, session("asks", { bot: { id: "b1" }, title: "Review the key rotation", ...tab("asks", "waiting") }),
+    ] };
+    // The bot has an item in hand too: that is the bot's, and not this chat's.
+    mocks.needs = { entries: [], counts: [{ botId: "b1", needsYou: 0, inProgress: 1 }] };
+    const stateOf = (chatId: string) => {
+      const drawn = view(chatId);
+      const text = within(screen.getByTestId("session-header")).queryByTestId("bot-header-state")?.textContent ?? null;
+      drawn.unmount();
+      return text;
+    };
+    expect(stateOf("home")).toBeNull();
+    expect(stateOf("other")).toBe("Working");
+    expect(stateOf("asks")).toBe("Waiting for you");
+    mocks.bots = { ...mocks.bots, bots: [{ ...atlas, paused: { at: "2026-11-20T10:00:00Z", by: "owner" } } as Bot] };
+    expect(stateOf("other")).toBe("Paused");
+  });
+
+  it("marks in Chats the chat that waits for the person and the duty run that failed, by that run's own record", () => {
+    const run = (id: string) => session(id, { bot: { id: "b1" }, botDuty: { id: "d1" }, title: id });
+    mocks.sessions = { ...mocks.sessions, sessions: [
+      home, session("asks", { bot: { id: "b1" }, title: "asks", tabs: [{ id: "asks-t", status: "waiting" }] as SessionEntry["tabs"] }), run("broke"), run("went-well"), run("unknown"),
+    ] };
+    const record = (sessionId: string, status: string) => ({ runId: sessionId, runNumber: 1, automationId: "d1", trigger: "scheduled", status, repeatCount: 1, sessionId }) as unknown as AutomationRun;
+    mocks.automations = { ...mocks.automations, runs: { d1: [record("broke", "failed"), record("went-well", "completed")] } };
+    view("home");
+    fireEvent.click(screen.getByTestId("inspector-tab-chats"));
+    const mark = (id: string) => document.querySelector(`[data-bot-chat="${id}"] [data-status-pinwheel]`)?.getAttribute("aria-label") ?? null;
+    expect(mark("asks")).toBe("Waiting for you");
+    expect(mark("broke")).toBe("The run failed");
+    expect(mark("went-well")).toBeNull();
+    expect(mark("unknown")).toBeNull();
+  });
+
   it("opens the right panel on the Bot tab, leaving Zen mode, when a page of the bot is asked for elsewhere", async () => {
     setPrefs({ panelOpen: false, zenMode: true });
     view();
@@ -685,6 +721,8 @@ describe("a bot that is not in the list", () => {
     mocks.bots = { ...mocks.bots, bots: [] };
     view();
     expect(screen.getByText("This bot is no longer here")).toBeTruthy();
+    // The sidebar is open, and the page has its title row all the same: on Windows and Linux the window's buttons are in it.
+    expect(within(screen.getByRole("main")).getByRole("banner").hasAttribute("data-tauri-drag-region")).toBe(true);
     fireEvent.click(screen.getByTestId("bot-all-bots"));
     expect(mocks.showBotsTeam).toHaveBeenCalled();
   });

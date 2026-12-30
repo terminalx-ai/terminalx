@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 /** The phone's own module, by Node's: AES-256-GCM and SHA-256, as iOS and Android have them. */
@@ -29,11 +29,19 @@ vi.mock("expo-crypto", () => {
     },
     CryptoDigestAlgorithm: { SHA256: "SHA-256" }, CryptoEncoding: { HEX: "hex" },
     async digestStringAsync(_: string, value: string) { known(); return createHash("sha256").update(value, "utf8").digest("hex").toUpperCase(); },
+    async digest(_: string, value: Uint8Array) {
+      known();
+      native.calls.push("digest");
+      const buf = createHash("sha256").update(value).digest();
+      return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+    },
   };
 });
 
 import { openLocalStringWithKey, openLongStringWithKey, sealLocalStringWithKey, sealLongStringWithKey } from "./local-crypto";
-import { nativeSha256 } from "./native-seal";
+import { nativeSha256, nativeSha256Bytes } from "./native-seal";
+import { b64, checkpointAad, CloudCryptoError, openCheckpointAsync, unb64, type CheckpointEnvelope } from "../cloud/crypto";
+import { gzipSync } from "node:zlib";
 
 const key = new Uint8Array(32).map((_, i) => i * 7 % 256);
 const long = JSON.stringify(Array.from({ length: 400 }, (_, i) => ({ i, text: `Zeile ${i}: größer ✓ 日本` })));
@@ -85,4 +93,58 @@ it("never saves what cannot be read back, whatever the module answers with", asy
   const sealed = await sealLongStringWithKey(key, long, "chunk");
   expect(typeof JSON.parse(sealed).ct).toBe("string");
   expect(openLocalStringWithKey(key, sealed, "chunk")).toBe(long);
+});
+
+it("hashes raw bytes natively and offloads large cloud checkpoints with automatic JS fallback", async () => {
+  const rawBytes = new TextEncoder().encode(long);
+  expect(await nativeSha256Bytes(rawBytes)).toBe(createHash("sha256").update(rawBytes).digest("hex"));
+  expect(native.calls).toEqual(["digest"]);
+
+  // Build a large (>4KB) checkpoint sealed as the cloud runtime seals it.
+  const scope = { organizationId: "org-1", workspaceId: "ws-1" };
+  const projection = {
+    v: 1,
+    sessionId: "s-1",
+    tabId: "tab-1",
+    events: Array.from({ length: 200 }, (_, i) => ({ id: `e-${i}`, seq: i + 1, text: `payload-${i}-${"abcdefghij".repeat(8)}` })),
+  };
+  const bigProjection = { ...projection, pad: randomBytes(5000).toString("base64") };
+  const bigGz = new Uint8Array(gzipSync(Buffer.from(JSON.stringify(bigProjection))));
+  expect(bigGz.length).toBeGreaterThanOrEqual(4096);
+
+  const iv = new Uint8Array(12).map((_, i) => i + 1);
+  const aad = checkpointAad(scope.organizationId, scope.workspaceId, "tab-1", 1, 2, 1, "k1");
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(aad);
+  const ct = new Uint8Array(Buffer.concat([cipher.update(bigGz), cipher.final(), cipher.getAuthTag()]));
+  const env: CheckpointEnvelope = {
+    tabId: "tab-1",
+    epoch: 1,
+    version: 2,
+    schemaVersion: 1,
+    keyId: "k1",
+    iv: b64(iv),
+    ciphertext: b64(ct),
+    sha256: createHash("sha256").update(ct).digest("hex"),
+  };
+
+  native.calls = [];
+  expect(await openCheckpointAsync(scope, env, key)).toEqual(bigProjection);
+  expect(native.calls).toEqual(["digest", "open"]);
+
+  // Integrity failure rejects before calling native AES open.
+  native.calls = [];
+  await expect(openCheckpointAsync(scope, { ...env, sha256: "00".repeat(32) }, key)).rejects.toThrow(CloudCryptoError);
+  expect(native.calls).toEqual(["digest"]);
+
+  // Wrong key / AAD rejects with decrypt-failed even after native open returns null.
+  await expect(openCheckpointAsync(scope, { ...env, version: 3 }, key)).rejects.toThrow(/decrypt-failed/);
+
+  // Automatic pure-JS fallback when native crypto is unavailable in a build/test environment.
+  native.there = false;
+  native.calls = [];
+  expect(await nativeSha256Bytes(rawBytes)).toBeNull();
+  expect(await openCheckpointAsync(scope, env, key)).toEqual(bigProjection);
+  expect(native.calls).toEqual([]);
+  expect(unb64(env.ciphertext).length).toBe(ct.length);
 });

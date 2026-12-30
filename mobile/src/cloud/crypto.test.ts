@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { b64, checkpointAad, CloudCryptoError, commandAad, gunzip, keyFromB64, open, openCheckpoint, openReceipt, receiptAad, seal, sealCommand, sha256Hex, unb64 } from "./crypto";
+import { b64, checkpointAad, CloudCryptoError, commandAad, gunzip, keyFromB64, open, openCheckpoint, openCheckpointAsync, openReceipt, receiptAad, seal, sealCommand, sha256Hex, unb64 } from "./crypto";
 
 // The phone's cipher (@noble/ciphers) against Node's own AES-256-GCM and
 // gzip, which stand in for the runtime's (`aes-gcm`, `flate2`): what one
@@ -118,14 +118,20 @@ describe("transcript checkpoints", () => {
     return { ...meta, iv, ciphertext, sha256: createHash("sha256").update(unb64(ciphertext)).digest("hex").toUpperCase(), ...overrides };
   };
 
-  it("opens the runtime's checkpoint to its projection", () => {
+  it("opens the runtime's checkpoint to its projection synchronously and asynchronously", async () => {
     expect(openCheckpoint(scope, envelope(), key)).toEqual(projection);
+    expect(await openCheckpointAsync(scope, envelope(), key)).toEqual(projection);
   });
 
-  it("refuses one whose digest, epoch, version, tab or workspace does not match what was sealed", () => {
+  it("refuses one whose digest, epoch, version, tab or workspace does not match what was sealed", async () => {
     expect(() => openCheckpoint(scope, envelope({ sha256: "00".repeat(32) }), key)).toThrow(/integrity/);
-    for (const changed of [{ epoch: 4 }, { version: 10 }, { tabId: "tab-2" }, { keyId: "k2" }]) expect(() => openCheckpoint(scope, envelope(changed), key)).toThrow(/decrypt-failed/);
+    await expect(openCheckpointAsync(scope, envelope({ sha256: "00".repeat(32) }), key)).rejects.toThrow(/integrity/);
+    for (const changed of [{ epoch: 4 }, { version: 10 }, { tabId: "tab-2" }, { keyId: "k2" }]) {
+      expect(() => openCheckpoint(scope, envelope(changed), key)).toThrow(/decrypt-failed/);
+      await expect(openCheckpointAsync(scope, envelope(changed), key)).rejects.toThrow(/decrypt-failed/);
+    }
     expect(() => openCheckpoint({ organizationId: "org-1", workspaceId: "ws-2" }, envelope(), key)).toThrow(/decrypt-failed/);
+    await expect(openCheckpointAsync({ organizationId: "org-1", workspaceId: "ws-2" }, envelope(), key)).rejects.toThrow(/decrypt-failed/);
     expect(() => openCheckpoint(scope, envelope({ schemaVersion: 2 }), key)).toThrow(/invalid/);
     expect(() => openCheckpoint(scope, envelope({}, { v: 2 }), key)).toThrow(/invalid/);
     expect(() => openCheckpoint(scope, envelope({ epoch: -1 }), key)).toThrow(/invalid/);

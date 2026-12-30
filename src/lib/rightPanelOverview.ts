@@ -3,7 +3,15 @@ import type { LocalArtifactRecord } from "@/lib/localArtifacts";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { shellCommandInput } from "@/lib/shellCommand";
 import { prIdentity } from "@/lib/sessionPrs";
-import { backgroundTaskReport, buildTranscript, type ToolCall, type Transcript, type Turn, type WorkItem } from "@/lib/transcript";
+import {
+  backgroundTaskReport,
+  ConversationView,
+  isAppendOnlyContinuation,
+  type ToolCall,
+  type Transcript,
+  type Turn,
+  type WorkItem,
+} from "@/lib/transcript";
 import type { AgentEvent } from "@/types/events";
 import type {
   RightPanelArtifactSummary,
@@ -96,7 +104,29 @@ export function humanizeLabel(raw: string): string {
 }
 
 const PR_CREATE_TITLE_RE = /(?:^|\s)(?:--title|-t)(?:=|\s+)(?:"([^"]+)"|'([^']+)')/;
+const PR_CREATE_CMD_RE = /\bgh\s+pr\s+create\b/i;
+const PR_CREATE_DRAFT_RE = /(?:^|\s)(?:--draft|-d)(?:\s|$)/;
 const PR_JSON_OBJECT_RE = /\{[^{}]*"url"\s*:\s*"https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+"[^{}]*\}/g;
+
+const overviewViews = new WeakMap<readonly AgentEvent[], ConversationView>();
+
+/**
+ * Maintain an incremental whole-log `ConversationView` per `events` array so
+ * Right Panel overview refreshes reuse immutable `Turn` snapshots instead of
+ * replaying the entire event history on every committed event.
+ */
+export function getOverviewTranscript(events: readonly AgentEvent[]): Transcript | undefined {
+  if (events.length === 0) {
+    overviewViews.delete(events);
+    return undefined;
+  }
+  let view = overviewViews.get(events);
+  if (!view) {
+    view = new ConversationView(null, false, true);
+    overviewViews.set(events, view);
+  }
+  return view.update(events as AgentEvent[]).transcript(false);
+}
 
 // gh may print a single PR, an array, or the grouped output of "pr status".
 // Parse the whole document before considering individual lines so nested
@@ -176,6 +206,192 @@ function isRepoSlugTitle(title: string | undefined, repo: string): boolean {
   return !title || title.trim().toLowerCase() === repo.trim().toLowerCase();
 }
 
+interface PrEventEntry {
+  pr: RightPanelPullRequestSummary;
+  fallbackRepo?: string;
+}
+
+interface PrScanCache {
+  consumed: number;
+  firstSeen: AgentEvent | undefined;
+  lastSeen: AgentEvent | undefined;
+  usageReplacementVersion: number;
+  /** `gh pr create` metadata indexed by callId so its tool result gets the exact PR title and draft flag. */
+  prCreateHints: Map<string, { title?: string; draft: boolean }>;
+  /** Reduced event-only PR entries in order of first appearance. */
+  eventPrs: Map<string, PrEventEntry>;
+  /** Pre-sorted event-only PRs, invalidated only when an event introduces or updates a PR. */
+  sortedEventOnly: RightPanelPullRequestSummary[] | null;
+}
+
+const prScanCache = new WeakMap<readonly AgentEvent[], PrScanCache>();
+
+function upsertPrSummary(
+  byKey: Map<string, RightPanelPullRequestSummary>,
+  pr: RightPanelPullRequestSummary,
+  fallbackRepo?: string,
+): void {
+  const key = pr.url ? prIdentity(pr.url) : `#${pr.number}`;
+  const existing = byKey.get(key);
+  if (!existing) {
+    byKey.set(key, pr);
+    return;
+  }
+  if (!existing.title || (fallbackRepo && isRepoSlugTitle(existing.title, fallbackRepo))) {
+    existing.title = pr.title;
+  }
+  if (pr.state && existing.state !== "merged") existing.state = pr.state;
+  if (pr.source === "created" && existing.source !== "linked") existing.source = "created";
+}
+
+function upsertPrEventEntry(
+  eventPrs: Map<string, PrEventEntry>,
+  pr: RightPanelPullRequestSummary,
+  fallbackRepo?: string,
+): boolean {
+  const key = pr.url ? prIdentity(pr.url) : `#${pr.number}`;
+  const existing = eventPrs.get(key);
+  if (!existing) {
+    eventPrs.set(key, { pr, fallbackRepo });
+    return true;
+  }
+  let changed = false;
+  if (!existing.fallbackRepo && fallbackRepo) existing.fallbackRepo = fallbackRepo;
+  if (!existing.pr.title || (fallbackRepo && isRepoSlugTitle(existing.pr.title, fallbackRepo))) {
+    if (existing.pr.title !== pr.title) {
+      existing.pr.title = pr.title;
+      changed = true;
+    }
+  }
+  if (pr.state && existing.pr.state !== "merged" && existing.pr.state !== pr.state) {
+    existing.pr.state = pr.state;
+    changed = true;
+  }
+  if (pr.source === "created" && existing.pr.source !== "linked" && existing.pr.source !== "created") {
+    existing.pr.source = "created";
+    changed = true;
+  }
+  return changed;
+}
+
+function scanPrEvent(
+  event: AgentEvent,
+  prCreateHints: Map<string, { title?: string; draft: boolean }>,
+  eventPrs: Map<string, PrEventEntry>,
+): boolean {
+  const payload = event.payload as Record<string, unknown> | undefined;
+  if (!payload) return false;
+
+  if (payload.type === "tool_call_started" && typeof payload.callId === "string") {
+    const cmd = shellCommandInput(payload.input);
+    if (PR_CREATE_CMD_RE.test(cmd)) {
+      const titleMatch = cmd.match(PR_CREATE_TITLE_RE);
+      const title = (titleMatch?.[1] ?? titleMatch?.[2])?.trim();
+      const draft = PR_CREATE_DRAFT_RE.test(cmd);
+      prCreateHints.set(payload.callId, { title, draft });
+    }
+  }
+
+  const callHint =
+    payload.type === "tool_call_completed" && typeof payload.callId === "string"
+      ? prCreateHints.get(payload.callId)
+      : undefined;
+
+  let changed = false;
+  const blobs = extractEventTextBlobs(payload);
+  for (const blob of blobs) {
+    if (!blob.includes("/pull/")) continue;
+    for (const row of prJsonRows(blob)) {
+      if (typeof row.url !== "string") continue;
+      const parts = row.url.matchAll(PR_URL_RE).next().value;
+      if (!parts) continue;
+      const [url, repo, number] = parts;
+      if (upsertPrEventEntry(eventPrs, {
+        number: Number(number),
+        title: typeof row.title === "string" && row.title.trim() ? row.title.trim() : repo,
+        url,
+        state: normalizePrState(row.state, row.isDraft === true),
+        source: "mentioned",
+      }, repo)) {
+        changed = true;
+      }
+    }
+
+    for (const match of blob.matchAll(PR_URL_RE)) {
+      const repo = match[1];
+      const number = Number(match[2]);
+      const url = match[0];
+      if (!Number.isFinite(number)) continue;
+      const before = blob.slice(Math.max(0, match.index - 80), match.index);
+      const action = new RegExp(`\\b(merged|closed)\\s+\\[?(?:PR\\s+)?#${number}\\]?\\s*\\($`, "i").exec(before)?.[1].toLowerCase();
+      const mergedHint = action === "merged" || new RegExp(`#${number}\\b[^#\\n]{0,80}\\bmerged\\b`, "i").test(blob);
+      const closedHint = action === "closed" || new RegExp(`#${number}\\b[^#\\n]{0,80}\\bclosed\\b`, "i").test(blob);
+      const draftHint =
+        !mergedHint &&
+        !closedHint &&
+        (callHint?.draft === true ||
+          /Creating draft pull request/i.test(blob) ||
+          new RegExp(`(?:draft\\s+pr\\s+#?${number}|#${number}[^\\n]{0,80}\\bdraft\\b|Status:\\s*Draft)`, "i").test(blob));
+      const inlineTitleMatch = new RegExp(`#${number}\\s*[—–:-]\\s*\`?([^\\n\`*]+)`, "i").exec(blob);
+      const title = callHint?.title || inlineTitleMatch?.[1]?.trim() || repo;
+      if (upsertPrEventEntry(eventPrs, {
+        number,
+        title,
+        url,
+        state: mergedHint ? "merged" : closedHint ? "closed" : draftHint ? "draft" : undefined,
+        source: callHint ? "created" : "mentioned",
+      }, repo)) {
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function getIncrementalPrCache(events: readonly AgentEvent[]): PrScanCache {
+  let cache = prScanCache.get(events);
+  if (cache) {
+    const check = isAppendOnlyContinuation(
+      events,
+      cache.consumed,
+      cache.firstSeen,
+      cache.lastSeen,
+      cache.usageReplacementVersion,
+    );
+    if (check.ok) {
+      cache.usageReplacementVersion = check.usageReplacementVersion;
+      if (cache.consumed > 0) {
+        cache.firstSeen = events[0];
+        cache.lastSeen = events[cache.consumed - 1];
+      }
+    } else {
+      cache = undefined;
+    }
+  }
+  if (!cache) {
+    const init = isAppendOnlyContinuation(events, 0, undefined, undefined, 0);
+    cache = {
+      consumed: 0,
+      firstSeen: undefined,
+      lastSeen: undefined,
+      usageReplacementVersion: init.usageReplacementVersion,
+      prCreateHints: new Map(),
+      eventPrs: new Map(),
+      sortedEventOnly: null,
+    };
+    prScanCache.set(events, cache);
+  }
+  let changed = false;
+  for (let i = cache.consumed; i < events.length; i++) {
+    if (scanPrEvent(events[i], cache.prCreateHints, cache.eventPrs)) changed = true;
+  }
+  cache.consumed = events.length;
+  cache.firstSeen = events[0];
+  cache.lastSeen = events[events.length - 1];
+  if (changed) cache.sortedEventOnly = null;
+  return cache;
+}
+
 /**
  * Extract Pull Requests from GitHub session associations plus any GitHub PR URLs
  * created or referenced in conversation events (including `turn_completed.finalText`,
@@ -185,94 +401,62 @@ export function extractOverviewPullRequests(
   events: readonly AgentEvent[],
   linkedPrs: readonly RightPanelPullRequestSummary[],
 ): RightPanelPullRequestSummary[] {
-  const byKey = new Map<string, RightPanelPullRequestSummary>();
-  const upsert = (pr: RightPanelPullRequestSummary, fallbackRepo?: string) => {
-    const key = pr.url ? prIdentity(pr.url) : `#${pr.number}`;
-    const existing = byKey.get(key);
-    if (!existing) {
-      byKey.set(key, pr);
-      return;
-    }
-    if (!existing.title || (fallbackRepo && isRepoSlugTitle(existing.title, fallbackRepo))) {
-      existing.title = pr.title;
-    }
-    if (pr.state && existing.state !== "merged") existing.state = pr.state;
-    if (pr.source === "created" && existing.source !== "linked") existing.source = "created";
-  };
-
-  for (const pr of linkedPrs) upsert({ ...pr, source: "linked" });
-
-  // Track `gh pr create` metadata by callId so its tool result gets the exact PR title & draft flag.
-  const prCreateHints = new Map<string, { title?: string; draft: boolean }>();
-
-  for (const event of events) {
-    const payload = event.payload as Record<string, unknown> | undefined;
-    if (!payload) continue;
-
-    if (payload.type === "tool_call_started" && typeof payload.callId === "string") {
-      const cmd = shellCommandInput(payload.input);
-      if (/\bgh\s+pr\s+create\b/i.test(cmd)) {
-        const titleMatch = cmd.match(PR_CREATE_TITLE_RE);
-        const title = (titleMatch?.[1] ?? titleMatch?.[2])?.trim();
-        const draft = /(?:^|\s)(?:--draft|-d)(?:\s|$)/.test(cmd);
-        prCreateHints.set(payload.callId, { title, draft });
-      }
-    }
-
-    const callHint =
-      payload.type === "tool_call_completed" && typeof payload.callId === "string"
-        ? prCreateHints.get(payload.callId)
-        : undefined;
-
-    const blobs = extractEventTextBlobs(payload);
-    for (const blob of blobs) {
-      if (!blob.includes("/pull/")) continue;
-      for (const row of prJsonRows(blob)) {
-        if (typeof row.url !== "string") continue;
-        const parts = row.url.matchAll(PR_URL_RE).next().value;
-        if (!parts) continue;
-        const [url, repo, number] = parts;
-        upsert({
-          number: Number(number),
-          title: typeof row.title === "string" && row.title.trim() ? row.title.trim() : repo,
-          url,
-          state: normalizePrState(row.state, row.isDraft === true),
-          source: "mentioned",
-        }, repo);
-      }
-
-      for (const match of blob.matchAll(PR_URL_RE)) {
-        const repo = match[1];
-        const number = Number(match[2]);
-        const url = match[0];
-        if (!Number.isFinite(number)) continue;
-        const before = blob.slice(Math.max(0, match.index - 80), match.index);
-        const action = new RegExp(`\\b(merged|closed)\\s+\\[?(?:PR\\s+)?#${number}\\]?\\s*\\($`, "i").exec(before)?.[1].toLowerCase();
-        const mergedHint = action === "merged" || new RegExp(`#${number}\\b[^#\\n]{0,80}\\bmerged\\b`, "i").test(blob);
-        const closedHint = action === "closed" || new RegExp(`#${number}\\b[^#\\n]{0,80}\\bclosed\\b`, "i").test(blob);
-        const draftHint =
-          !mergedHint &&
-          !closedHint &&
-          (callHint?.draft === true ||
-            /Creating draft pull request/i.test(blob) ||
-            new RegExp(`(?:draft\\s+pr\\s+#?${number}|#${number}[^\\n]{0,80}\\bdraft\\b|Status:\\s*Draft)`, "i").test(blob));
-        const inlineTitleMatch = new RegExp(`#${number}\\s*[—–:-]\\s*\`?([^\\n\`*]+)`, "i").exec(blob);
-        const title = callHint?.title || inlineTitleMatch?.[1]?.trim() || repo;
-        upsert(
-          {
-            number,
-            title,
-            url,
-            state: mergedHint ? "merged" : closedHint ? "closed" : draftHint ? "draft" : undefined,
-            source: callHint ? "created" : "mentioned",
-          },
-          repo,
-        );
-      }
-    }
+  if (events.length === 0) {
+    prScanCache.delete(events);
+    if (linkedPrs.length === 0) return [];
+    const byKey = new Map<string, RightPanelPullRequestSummary>();
+    for (const pr of linkedPrs) upsertPrSummary(byKey, { ...pr, source: "linked" });
+    return [...byKey.values()].sort((a, b) => Number(a.source === "mentioned") - Number(b.source === "mentioned"));
   }
 
+  const cache = getIncrementalPrCache(events);
+  if (linkedPrs.length === 0) {
+    if (cache.eventPrs.size === 0) return [];
+    if (!cache.sortedEventOnly) {
+      cache.sortedEventOnly = [...cache.eventPrs.values()]
+        .map((entry) => entry.pr)
+        .sort((a, b) => Number(a.source === "mentioned") - Number(b.source === "mentioned"));
+    }
+    return cache.sortedEventOnly.map((pr) => ({ ...pr }));
+  }
+
+  const byKey = new Map<string, RightPanelPullRequestSummary>();
+  for (const pr of linkedPrs) upsertPrSummary(byKey, { ...pr, source: "linked" });
+  for (const entry of cache.eventPrs.values()) upsertPrSummary(byKey, { ...entry.pr }, entry.fallbackRepo);
   return [...byKey.values()].sort((a, b) => Number(a.source === "mentioned") - Number(b.source === "mentioned"));
+}
+
+const EMPTY_SUBAGENTS: readonly RightPanelSubagentSummary[] = [];
+const turnSubagentsCache = new WeakMap<Turn, readonly RightPanelSubagentSummary[]>();
+
+function subagentsOfTurn(turn: Turn): readonly RightPanelSubagentSummary[] {
+  const cached = turnSubagentsCache.get(turn);
+  if (cached) return cached;
+  let found: RightPanelSubagentSummary[] | null = null;
+  for (const call of iterWorkToolCalls(turn.work)) {
+    const tool = normalizeToolName(call.name);
+    if (!SUBAGENT_TOOL_NAMES.has(tool)) continue;
+    const input = (call.input && typeof call.input === "object"
+      ? call.input
+      : {}) as Record<string, unknown>;
+    const role =
+      (typeof input.Role === "string" && input.Role.trim()) ||
+      (typeof input.description === "string" && input.description.trim()) ||
+      (typeof input.subagent_type === "string" && input.subagent_type.trim()) ||
+      (typeof input.TypeName === "string" && input.TypeName.trim()) ||
+      "Subagent";
+    const id = `call:${call.callId}`;
+    const isRunning = !call.result && !call.abandoned;
+    const state: RightPanelSubagentSummary["state"] = isRunning
+      ? "working"
+      : call.result?.isError
+        ? "blocked"
+        : "done";
+    (found ??= []).push({ id, name: role, state });
+  }
+  const result = found ?? EMPTY_SUBAGENTS;
+  turnSubagentsCache.set(turn, result);
+  return result;
 }
 
 /**
@@ -301,30 +485,16 @@ export function extractOverviewSubagents(
   }
 
   if (events.length > 0) {
-    const transcript = precomputedTranscript ?? buildTranscript(events as AgentEvent[], false);
-    for (const turn of transcript.turns) {
-      for (const call of iterWorkToolCalls(turn.work)) {
-        const tool = normalizeToolName(call.name);
-        if (!SUBAGENT_TOOL_NAMES.has(tool)) continue;
-        const input = (call.input && typeof call.input === "object"
-          ? call.input
-          : {}) as Record<string, unknown>;
-        const role =
-          (typeof input.Role === "string" && input.Role.trim()) ||
-          (typeof input.description === "string" && input.description.trim()) ||
-          (typeof input.subagent_type === "string" && input.subagent_type.trim()) ||
-          (typeof input.TypeName === "string" && input.TypeName.trim()) ||
-          "Subagent";
-        const id = `call:${call.callId}`;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const isRunning = !call.result && !call.abandoned;
-        const state: RightPanelSubagentSummary["state"] = isRunning
-          ? "working"
-          : call.result?.isError
-            ? "blocked"
-            : "done";
-        list.push({ id, name: role, state });
+    const transcript = precomputedTranscript ?? getOverviewTranscript(events);
+    if (transcript) {
+      for (const turn of transcript.turns) {
+        const items = subagentsOfTurn(turn);
+        if (items === EMPTY_SUBAGENTS) continue;
+        for (const item of items) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+          list.push({ ...item });
+        }
       }
     }
   }
@@ -353,6 +523,43 @@ function formatScheduleLabel(input: Record<string, unknown>, cronExpr: string | 
   return base;
 }
 
+interface ParsedTaskCancelled {
+  rawId: string;
+  strippedId: string;
+  output?: string;
+}
+
+type ParsedTaskAbout =
+  | { kind: "kill"; taskId: string }
+  | { kind: "output_replace"; taskId: string; text: string }
+  | { kind: "output_append"; taskId: string; text: string };
+
+type ParsedTaskStart =
+  | {
+      kind: "schedule";
+      id: string;
+      callId: string;
+      matchedTaskId: string | null;
+      label: string;
+      isFailed: boolean;
+      activeIfNotKilled: boolean;
+    }
+  | {
+      kind: "shell";
+      id: string;
+      callId: string;
+      matchedTaskId: string | null;
+      label: string;
+      labelKey: string;
+      commandRaw: string;
+      commandKey: string | null;
+      cwdRaw?: string;
+      outputFile?: string;
+      defaultOutput?: string;
+      isFailed: boolean;
+      activeIfNotKilled: boolean;
+    };
+
 /**
  * Extract Background Tasks from a built Transcript + live terminal panes:
  * covers terminal shells, daemon/background shell commands (`execute`,
@@ -360,12 +567,14 @@ function formatScheduleLabel(input: Record<string, unknown>, cronExpr: string | 
  * `CronCreate`), respecting later `manage_task(kill)` / `CronDelete` calls.
  */
 interface TaskWork {
-  cancelled: Extract<WorkItem, { kind: "background_task_cancelled" }>[];
+  cancelled: ParsedTaskCancelled[];
   /** Calls that stop a task or read its output. */
-  about: ToolCall[];
+  about: ParsedTaskAbout[];
   /** Calls that start one: a schedule, or a shell command left running. */
-  starts: ToolCall[];
+  starts: ParsedTaskStart[];
 }
+
+const EMPTY_TASK_WORK: TaskWork = { cancelled: [], about: [], starts: [] };
 
 const inputOf = (call: ToolCall) => (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
 
@@ -392,29 +601,128 @@ const schedules = (toolLower: string, input: Record<string, unknown>) =>
 const ABOUT_TASKS = new Set(["taskstop", "killshell", "killbash", "crondelete", "delete_schedule", "bashoutput", "taskoutput"]);
 
 /**
- * The few calls of a turn that have to do with background tasks. A long chat
- * has thousands that do not, and this is asked again with every step of a
- * running turn. A turn that changed is another object (`TranscriptReducer`),
- * so what was found in one holds for as long as it is shown.
+ * The few calls of a turn that have to do with background tasks, pre-parsed
+ * once per immutable `Turn` (`TranscriptReducer`). A long chat has thousands
+ * of tool calls that never touch background tasks, and this runs again with
+ * every committed event of a running turn.
  */
 const taskWork = new WeakMap<Turn, TaskWork>();
 
 function taskWorkOf(turn: Turn): TaskWork {
   const known = taskWork.get(turn);
   if (known) return known;
-  const found: TaskWork = { cancelled: [], about: [], starts: [] };
-  for (const item of turn.work) if (item.kind === "background_task_cancelled") found.cancelled.push(item);
+  let cancelled: ParsedTaskCancelled[] | null = null;
+  let about: ParsedTaskAbout[] | null = null;
+  let starts: ParsedTaskStart[] | null = null;
+
+  for (const item of turn.work) {
+    if (item.kind !== "background_task_cancelled") continue;
+    const rawId = item.taskId.trim();
+    if (!rawId) continue;
+    const strippedId = rawId.startsWith("cmd:") ? rawId.slice(4) : rawId;
+    const output = item.output?.trim() || undefined;
+    (cancelled ??= []).push({ rawId, strippedId, output });
+  }
+
   for (const call of iterWorkToolCalls(turn.work)) {
     const tool = normalizeToolName(call.name);
     const toolLower = tool.toLowerCase();
-    if (ABOUT_TASKS.has(toolLower) || toolLower.includes("manage_task")) found.about.push(call);
     const input = inputOf(call);
+
+    if (ABOUT_TASKS.has(toolLower) || toolLower.includes("manage_task")) {
+      if (toolLower.includes("manage_task")) {
+        const action = String(input.Action ?? input.action ?? "").toLowerCase();
+        const taskId = String(input.TaskId ?? input.taskId ?? "").trim();
+        if (action === "kill" && taskId) {
+          (about ??= []).push({ kind: "kill", taskId });
+        } else if (action === "status" && taskId && call.result?.text) {
+          const text = call.result.text.trim();
+          if (text) (about ??= []).push({ kind: "output_replace", taskId, text });
+        }
+      } else if (toolLower === "taskstop" || toolLower === "killshell" || toolLower === "killbash") {
+        const taskId = String(input.task_id ?? input.shell_id ?? input.id ?? "").trim();
+        if (taskId) (about ??= []).push({ kind: "kill", taskId });
+      } else if (toolLower === "crondelete" || toolLower === "delete_schedule") {
+        const id = String(input.id ?? input.jobId ?? input.TaskId ?? "").trim();
+        if (id) (about ??= []).push({ kind: "kill", taskId: id });
+      } else if (toolLower === "bashoutput" || toolLower === "taskoutput") {
+        const taskId = String(input.task_id ?? input.bash_id ?? input.shell_id ?? input.id ?? "").trim();
+        if (taskId && call.result?.text) {
+          const text = call.result.text.trim();
+          if (text) (about ??= []).push({ kind: "output_append", taskId, text });
+        }
+      }
+    }
+
     if (schedules(toolLower, input)) {
-      found.starts.push(call);
+      const resultText = call.result?.text ?? "";
+      const matchedTaskId = resultText.match(TASK_ID_RE)?.[1]?.trim() ?? null;
+      const isDaemon = isDaemonCall(input);
+      const isRunningCall = !call.result && !call.abandoned;
+      const isFailed = Boolean(call.result?.isError || hasNonZeroExit(call.result, resultText));
+      const cronExpr = cronOf(input);
+      const durationSecs = durationOf(input);
+      (starts ??= []).push({
+        kind: "schedule",
+        id: matchedTaskId ?? `sched:${call.callId}`,
+        callId: call.callId,
+        matchedTaskId,
+        label: formatScheduleLabel(input, cronExpr, durationSecs),
+        isFailed,
+        activeIfNotKilled: Boolean(isDaemon || Boolean(cronExpr) || isRunningCall),
+      });
     } else if (SHELL_TOOL_NAMES.has(tool) || SHELL_TOOL_NAMES.has(toolLower)) {
-      if (isDaemonCall(input) || input.run_in_background === true || input.background === true || structuredTaskId(call) || backgroundTaskReport(call)) found.starts.push(call);
+      const isDaemon = isDaemonCall(input);
+      const structuredBgId = structuredTaskId(call);
+      const explicitBg = isDaemon || input.run_in_background === true || input.background === true || Boolean(structuredBgId);
+      const report = backgroundTaskReport(call);
+      if (!explicitBg && !report) continue;
+
+      const resultText = call.result?.text ?? "";
+      const matchedTaskId = resultText.match(TASK_ID_RE)?.[1]?.trim() ?? null;
+      const isRunningCall = !call.result && !call.abandoned;
+      const isFailed = Boolean(call.result?.isError || hasNonZeroExit(call.result, resultText));
+      const spawnedBg = Boolean(report || structuredBgId);
+      const id = structuredBgId ?? matchedTaskId ?? `cmd:${call.callId}`;
+      const commandRaw =
+        (typeof input.CommandLine === "string" && input.CommandLine.trim()) ||
+        (typeof input.command === "string" && input.command.trim()) ||
+        "";
+      const cwdRaw =
+        (typeof input.cwd === "string" && input.cwd.trim()) ||
+        (typeof input.Cwd === "string" && input.Cwd.trim()) ||
+        (typeof input.workdir === "string" && input.workdir.trim()) ||
+        undefined;
+      const outputFile = extractOutputFilePath(call.result, resultText);
+      const defaultOutput = meaningfulTaskOutput(resultText);
+      const label =
+        (typeof input.toolSummary === "string" && input.toolSummary.trim()) ||
+        (typeof input.description === "string" && input.description.trim()) ||
+        commandRaw ||
+        report?.label ||
+        "Background command";
+      (starts ??= []).push({
+        kind: "shell",
+        id,
+        callId: call.callId,
+        matchedTaskId,
+        label,
+        labelKey: label.toLowerCase(),
+        commandRaw,
+        commandKey: commandRaw ? commandRaw.toLowerCase() : null,
+        cwdRaw,
+        outputFile,
+        defaultOutput,
+        isFailed,
+        activeIfNotKilled: Boolean(isDaemon || spawnedBg || isRunningCall),
+      });
     }
   }
+
+  const found: TaskWork =
+    cancelled || about || starts
+      ? { cancelled: cancelled ?? [], about: about ?? [], starts: starts ?? [] }
+      : EMPTY_TASK_WORK;
   taskWork.set(turn, found);
   return found;
 }
@@ -424,53 +732,36 @@ export function extractBackgroundTasksFromTranscript(
   terminalTasks: readonly RightPanelBackgroundTask[],
 ): RightPanelBackgroundTask[] {
   const list: RightPanelBackgroundTask[] = [];
+  const byId = new Map<string, RightPanelBackgroundTask>();
   const seen = new Set<string>();
   const killedTaskIds = new Set<string>();
   const polledOutputs = new Map<string, string>();
   const shellMeta = new Map<string, { labelKey: string; commandKey: string | null; fromTranscript: boolean }>();
   const liveTranscriptTaskLabels = new Set<string>();
+  const nonEmptyWorks: TaskWork[] = [];
 
   // First pass: collect task/job IDs explicitly stopped via manage_task(kill), TaskStop, KillShell, CronDelete,
   // or a persisted UI `background_task_cancelled` event, and collect latest polled outputs.
   for (const turn of transcript.turns) {
     const work = taskWorkOf(turn);
+    if (work === EMPTY_TASK_WORK) continue;
+    nonEmptyWorks.push(work);
     for (const item of work.cancelled) {
-      const rawId = item.taskId.trim();
-      if (rawId) {
-        const strippedId = rawId.startsWith("cmd:") ? rawId.slice(4) : rawId;
-        killedTaskIds.add(rawId);
-        killedTaskIds.add(strippedId);
-        if (item.output?.trim()) {
-          const trimmed = item.output.trim();
-          polledOutputs.set(rawId, trimmed);
-          polledOutputs.set(strippedId, trimmed);
-        }
+      killedTaskIds.add(item.rawId);
+      killedTaskIds.add(item.strippedId);
+      if (item.output) {
+        polledOutputs.set(item.rawId, item.output);
+        polledOutputs.set(item.strippedId, item.output);
       }
     }
-    for (const call of work.about) {
-      const toolLower = normalizeToolName(call.name).toLowerCase();
-      const input = inputOf(call);
-      if (toolLower.includes("manage_task")) {
-        const action = String(input.Action ?? input.action ?? "").toLowerCase();
-        const taskId = String(input.TaskId ?? input.taskId ?? "").trim();
-        if (action === "kill" && taskId) killedTaskIds.add(taskId);
-        if (action === "status" && taskId && call.result?.text) {
-          const text = call.result.text.trim();
-          if (text) polledOutputs.set(taskId, text);
-        }
-      } else if (toolLower === "taskstop" || toolLower === "killshell" || toolLower === "killbash") {
-        const taskId = String(input.task_id ?? input.shell_id ?? input.id ?? "").trim();
-        if (taskId) killedTaskIds.add(taskId);
-      } else if (toolLower === "crondelete" || toolLower === "delete_schedule") {
-        const id = String(input.id ?? input.jobId ?? input.TaskId ?? "").trim();
-        if (id) killedTaskIds.add(id);
-      } else if (toolLower === "bashoutput" || toolLower === "taskoutput") {
-        const taskId = String(input.task_id ?? input.bash_id ?? input.shell_id ?? input.id ?? "").trim();
-        if (taskId && call.result?.text) {
-          const prev = polledOutputs.get(taskId);
-          const next = call.result.text.trim();
-          if (next) polledOutputs.set(taskId, prev ? `${prev}\n${next}` : next);
-        }
+    for (const action of work.about) {
+      if (action.kind === "kill") {
+        killedTaskIds.add(action.taskId);
+      } else if (action.kind === "output_replace") {
+        polledOutputs.set(action.taskId, action.text);
+      } else {
+        const prev = polledOutputs.get(action.taskId);
+        polledOutputs.set(action.taskId, prev ? `${prev}\n${action.text}` : action.text);
       }
     }
   }
@@ -478,10 +769,12 @@ export function extractBackgroundTasksFromTranscript(
   for (const t of terminalTasks) {
     if (!t.id || seen.has(t.id) || killedTaskIds.has(t.id)) continue;
     seen.add(t.id);
-    list.push({
+    const entry: RightPanelBackgroundTask = {
       ...t,
       kind: t.kind ?? "shell",
-    });
+    };
+    list.push(entry);
+    byId.set(entry.id, entry);
   }
 
   if (Array.isArray(transcript.tasks)) {
@@ -502,6 +795,7 @@ export function extractBackgroundTasksFromTranscript(
       if (task.command?.trim()) entry.command = task.command.trim();
       if (task.outputFile?.trim()) entry.outputFile = task.outputFile.trim();
       list.push(entry);
+      byId.set(entry.id, entry);
       if (kind === "shell") {
         liveTranscriptTaskLabels.add(label.toLowerCase());
       }
@@ -516,103 +810,71 @@ export function extractBackgroundTasksFromTranscript(
       if (!meta?.fromTranscript) continue;
       if (meta.labelKey === labelKey || (commandKey !== null && meta.commandKey === commandKey)) {
         list.splice(i, 1);
+        byId.delete(entry.id);
         shellMeta.delete(entry.id);
       }
     }
   };
 
-  for (const turn of transcript.turns) {
-    for (const call of taskWorkOf(turn).starts) {
-      const toolLower = normalizeToolName(call.name).toLowerCase();
-      const input = inputOf(call);
-      const resultText = call.result?.text ?? "";
-      const taskIdMatch = resultText.match(TASK_ID_RE);
-      const matchedTaskId = taskIdMatch?.[1]?.trim() ?? null;
-      const isKilled = Boolean(matchedTaskId && killedTaskIds.has(matchedTaskId));
-      const isDaemon = isDaemonCall(input);
-      const isRunningCall = !call.result && !call.abandoned;
-      const isFailed = Boolean(call.result?.isError || hasNonZeroExit(call.result, resultText));
-      const cronExpr = cronOf(input);
-      const durationSecs = durationOf(input);
+  for (const work of nonEmptyWorks) {
+    for (const start of work.starts) {
+      const isKilled = Boolean(start.matchedTaskId && killedTaskIds.has(start.matchedTaskId));
 
-      if (schedules(toolLower, input)) {
-        const id = matchedTaskId ?? `sched:${call.callId}`;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const scheduleKilled = isKilled || killedTaskIds.has(id) || killedTaskIds.has(call.callId);
-        const status: RightPanelBackgroundTask["status"] = isFailed
+      if (start.kind === "schedule") {
+        if (seen.has(start.id)) continue;
+        seen.add(start.id);
+        const scheduleKilled = isKilled || killedTaskIds.has(start.id) || killedTaskIds.has(start.callId);
+        const status: RightPanelBackgroundTask["status"] = start.isFailed
           ? "error"
           : scheduleKilled
             ? "done"
-            : isDaemon || Boolean(cronExpr) || isRunningCall
+            : start.activeIfNotKilled
               ? "running"
               : "done";
-        list.push({
-          id,
-          label: formatScheduleLabel(input, cronExpr, durationSecs),
+        const entry: RightPanelBackgroundTask = {
+          id: start.id,
+          label: start.label,
           status,
           kind: "schedule",
-        });
+        };
+        list.push(entry);
+        byId.set(entry.id, entry);
         continue;
       }
 
-      const structuredBgId = structuredTaskId(call);
-      const report = backgroundTaskReport(call);
-      const spawnedBg = Boolean(report || structuredBgId);
-
-      const id = structuredBgId ?? matchedTaskId ?? `cmd:${call.callId}`;
-      const commandRaw =
-        (typeof input.CommandLine === "string" && input.CommandLine.trim()) ||
-        (typeof input.command === "string" && input.command.trim()) ||
-        "";
-      const cwdRaw =
-        (typeof input.cwd === "string" && input.cwd.trim()) ||
-        (typeof input.Cwd === "string" && input.Cwd.trim()) ||
-        (typeof input.workdir === "string" && input.workdir.trim()) ||
-        undefined;
-      const outputFile = extractOutputFilePath(call.result, resultText);
-      const outputText = polledOutputs.get(id) ?? meaningfulTaskOutput(resultText);
-      const label =
-        (typeof input.toolSummary === "string" && input.toolSummary.trim()) ||
-        (typeof input.description === "string" && input.description.trim()) ||
-        commandRaw ||
-        report?.label ||
-        "Background command";
-      const labelKey = label.toLowerCase();
-      const commandKey = commandRaw ? commandRaw.toLowerCase() : null;
-      const taskKilled = isKilled || killedTaskIds.has(id) || killedTaskIds.has(call.callId);
-      const status: RightPanelBackgroundTask["status"] = isFailed
+      const outputText = polledOutputs.get(start.id) ?? start.defaultOutput;
+      const taskKilled = isKilled || killedTaskIds.has(start.id) || killedTaskIds.has(start.callId);
+      const status: RightPanelBackgroundTask["status"] = start.isFailed
         ? "error"
         : taskKilled
           ? "done"
-          : isDaemon || spawnedBg || isRunningCall
+          : start.activeIfNotKilled
             ? "running"
             : "done";
 
-      const existing =
-        list.find((entry) => entry.id === id) ??
-        list.find((entry) => entry.id === call.callId);
+      const existing = byId.get(start.id) ?? byId.get(start.callId);
       if (existing) {
-        if (!existing.command && commandRaw) existing.command = commandRaw;
-        if (!existing.outputFile && outputFile) existing.outputFile = outputFile;
+        if (!existing.command && start.commandRaw) existing.command = start.commandRaw;
+        if (!existing.outputFile && start.outputFile) existing.outputFile = start.outputFile;
         if (!existing.output && outputText) existing.output = outputText;
-        if (!existing.cwd && cwdRaw) existing.cwd = cwdRaw;
+        if (!existing.cwd && start.cwdRaw) existing.cwd = start.cwdRaw;
         if (existing.status === "running" || status === "running") {
-          supersedeFailedShellAttempts(labelKey, commandKey);
+          supersedeFailedShellAttempts(start.labelKey, start.commandKey);
         }
         continue;
       }
-      seen.add(id);
+      seen.add(start.id);
       if (status === "running") {
-        supersedeFailedShellAttempts(labelKey, commandKey);
+        supersedeFailedShellAttempts(start.labelKey, start.commandKey);
       }
-      const taskEntry: RightPanelBackgroundTask = { id, label, status, kind: "shell" };
-      if (commandRaw) taskEntry.command = commandRaw;
-      if (outputFile) taskEntry.outputFile = outputFile;
+      const taskEntry: RightPanelBackgroundTask = { id: start.id, label: start.label, status, kind: "shell" };
+      if (start.commandRaw) taskEntry.command = start.commandRaw;
+      if (start.outputFile) taskEntry.outputFile = start.outputFile;
       if (outputText) taskEntry.output = outputText;
-      if (cwdRaw) taskEntry.cwd = cwdRaw;
+      if (start.cwdRaw) taskEntry.cwd = start.cwdRaw;
       list.push(taskEntry);
-      shellMeta.set(id, { labelKey, commandKey, fromTranscript: true });
+      byId.set(taskEntry.id, taskEntry);
+      shellMeta.set(start.id, { labelKey: start.labelKey, commandKey: start.commandKey, fromTranscript: true });
     }
   }
 
@@ -645,27 +907,68 @@ export function extractOverviewBackgroundTasks(
   if (events.length === 0) {
     return terminalTasks.map((t) => ({ ...t, kind: t.kind ?? "shell" }));
   }
-  const transcript = precomputedTranscript ?? buildTranscript(events as AgentEvent[], false);
+  const transcript = precomputedTranscript ?? getOverviewTranscript(events)!;
   return extractBackgroundTasksFromTranscript(transcript, terminalTasks);
 }
 
-/**
- * Extract Goals from `/goal` prompts and the latest live checklist/plan steps
- * using the same snapshots and task updates as the chat card.
- */
-export function extractOverviewGoals(
-  events: readonly AgentEvent[],
-  precomputedTranscript?: Transcript,
-): RightPanelGoalSummary[] {
-  if (events.length === 0) return [];
-  const goals: RightPanelGoalSummary[] = [];
-  const seenTitles = new Set<string>();
+interface GoalEventsCache {
+  consumed: number;
+  firstSeen: AgentEvent | undefined;
+  lastSeen: AgentEvent | undefined;
+  usageReplacementVersion: number;
+  goals: RightPanelGoalSummary[];
+  seenTitles: Set<string>;
+}
 
-  for (const event of events) {
+const goalEventsCache = new WeakMap<readonly AgentEvent[], GoalEventsCache>();
+const turnStepsCache = new WeakMap<Turn, RunningStepItem[] | null>();
+
+function stepsOfTurn(turn: Turn): RunningStepItem[] | null {
+  const cached = turnStepsCache.get(turn);
+  if (cached !== undefined) return cached;
+  const items = extractTurnSteps(turn.work)?.items ?? null;
+  turnStepsCache.set(turn, items);
+  return items;
+}
+
+function getIncrementalGoalEvents(events: readonly AgentEvent[]): GoalEventsCache {
+  let cache = goalEventsCache.get(events);
+  if (cache) {
+    const check = isAppendOnlyContinuation(
+      events,
+      cache.consumed,
+      cache.firstSeen,
+      cache.lastSeen,
+      cache.usageReplacementVersion,
+    );
+    if (check.ok) {
+      cache.usageReplacementVersion = check.usageReplacementVersion;
+      if (cache.consumed > 0) {
+        cache.firstSeen = events[0];
+        cache.lastSeen = events[cache.consumed - 1];
+      }
+    } else {
+      cache = undefined;
+    }
+  }
+  if (!cache) {
+    const init = isAppendOnlyContinuation(events, 0, undefined, undefined, 0);
+    cache = {
+      consumed: 0,
+      firstSeen: undefined,
+      lastSeen: undefined,
+      usageReplacementVersion: init.usageReplacementVersion,
+      goals: [],
+      seenTitles: new Set(),
+    };
+    goalEventsCache.set(events, cache);
+  }
+  for (let i = cache.consumed; i < events.length; i++) {
+    const event = events[i];
     if (event.payload.type === "goal_updated") {
       const objective = event.payload.goal.objective.trim();
-      if (objective && !seenTitles.has(objective.toLowerCase())) {
-        seenTitles.add(objective.toLowerCase());
+      if (objective && !cache.seenTitles.has(objective.toLowerCase())) {
+        cache.seenTitles.add(objective.toLowerCase());
         const status: RightPanelGoalSummary["status"] =
           event.payload.goal.status === "complete"
             ? "done"
@@ -676,7 +979,7 @@ export function extractOverviewGoals(
               : event.payload.goal.status === "paused"
                 ? "pending"
                 : "in_progress";
-        goals.push({ id: `goal:${event.id}`, title: objective, status });
+        cache.goals.push({ id: `goal:${event.id}`, title: objective, status });
       }
       continue;
     }
@@ -684,31 +987,101 @@ export function extractOverviewGoals(
     const match = event.payload.text.trim().match(/^\/goal\s+(.+)/i);
     if (!match) continue;
     const title = match[1].trim().split("\n")[0].slice(0, 120);
-    if (!title || seenTitles.has(title.toLowerCase())) continue;
-    seenTitles.add(title.toLowerCase());
-    goals.push({ id: `goal-msg:${event.id}`, title, status: "in_progress" });
+    if (!title || cache.seenTitles.has(title.toLowerCase())) continue;
+    cache.seenTitles.add(title.toLowerCase());
+    cache.goals.push({ id: `goal-msg:${event.id}`, title, status: "in_progress" });
+  }
+  cache.consumed = events.length;
+  cache.firstSeen = events[0];
+  cache.lastSeen = events[events.length - 1];
+  return cache;
+}
+
+/**
+ * Extract Goals from `/goal` prompts and the latest live checklist/plan steps
+ * using the same snapshots and task updates as the chat card.
+ */
+export function extractOverviewGoals(
+  events: readonly AgentEvent[],
+  precomputedTranscript?: Transcript,
+): RightPanelGoalSummary[] {
+  if (events.length === 0) {
+    goalEventsCache.delete(events);
+    return [];
   }
 
-  const transcript = precomputedTranscript ?? buildTranscript(events as AgentEvent[], false);
-  let latestSteps: RunningStepItem[] | undefined;
-  for (const turn of transcript.turns) {
-    latestSteps = extractTurnSteps(turn.work)?.items ?? latestSteps;
-  }
-
-  if (latestSteps) {
-    for (let i = 0; i < latestSteps.length; i++) {
-      const step = latestSteps[i];
-      if (seenTitles.has(step.title.toLowerCase())) continue;
-      seenTitles.add(step.title.toLowerCase());
-      goals.push({
-        id: `step:${i}:${step.title}`,
-        title: step.title,
-        status: step.status,
-      });
+  const cache = getIncrementalGoalEvents(events);
+  const transcript = precomputedTranscript ?? getOverviewTranscript(events);
+  let latestSteps: RunningStepItem[] | null = null;
+  if (transcript) {
+    for (let i = transcript.turns.length - 1; i >= 0; i--) {
+      const items = stepsOfTurn(transcript.turns[i]);
+      if (items) {
+        latestSteps = items;
+        break;
+      }
     }
   }
 
+  if (!latestSteps) {
+    return cache.goals.map((goal) => ({ ...goal }));
+  }
+
+  const goals = cache.goals.map((goal) => ({ ...goal }));
+  const seenTitles = new Set(cache.seenTitles);
+  for (let i = 0; i < latestSteps.length; i++) {
+    const step = latestSteps[i];
+    const key = step.title.toLowerCase();
+    if (seenTitles.has(key)) continue;
+    seenTitles.add(key);
+    goals.push({
+      id: `step:${i}:${step.title}`,
+      title: step.title,
+      status: step.status,
+    });
+  }
+
   return goals;
+}
+
+const EMPTY_ARTIFACTS: readonly RightPanelArtifactSummary[] = [];
+const turnArtifactsCache = new WeakMap<Turn, readonly RightPanelArtifactSummary[]>();
+
+function artifactsOfTurn(turn: Turn): readonly RightPanelArtifactSummary[] {
+  const cached = turnArtifactsCache.get(turn);
+  if (cached) return cached;
+  let found: RightPanelArtifactSummary[] | null = null;
+  for (const call of iterWorkToolCalls(turn.work)) {
+    const tool = normalizeToolName(call.name);
+    if (!ARTIFACT_WRITE_TOOLS.has(tool)) continue;
+    const input = (call.input && typeof call.input === "object"
+      ? call.input
+      : {}) as Record<string, unknown>;
+    const path =
+      (typeof input.Path === "string" && input.Path.trim()) ||
+      (typeof input.file_path === "string" && input.file_path.trim()) ||
+      "";
+    const hasArtifactMeta = Boolean(input.ArtifactMetadata);
+    if (!path || (!hasArtifactMeta && !/\/artifacts?\//i.test(path))) continue;
+    const key = `file:${path}`;
+    const lower = path.toLowerCase();
+    const kind: RightPanelArtifactSummary["kind"] = lower.endsWith(".html")
+      ? "html"
+      : lower.endsWith(".pdf")
+        ? "pdf"
+        : /\.(png|jpe?g|gif|webp|svg)$/i.test(lower)
+          ? "image"
+          : "markdown";
+    (found ??= []).push({
+      id: key,
+      title: humanizeLabel(path),
+      kind,
+      path,
+    });
+  }
+  const result = found ?? EMPTY_ARTIFACTS;
+  turnArtifactsCache.set(turn, result);
+  return result;
 }
 
 /**
@@ -737,37 +1110,16 @@ export function extractOverviewArtifacts(
   }
 
   if (events.length > 0) {
-    const transcript = precomputedTranscript ?? buildTranscript(events as AgentEvent[], false);
-    for (const turn of transcript.turns) {
-      for (const call of iterWorkToolCalls(turn.work)) {
-        const tool = normalizeToolName(call.name);
-        if (!ARTIFACT_WRITE_TOOLS.has(tool)) continue;
-        const input = (call.input && typeof call.input === "object"
-          ? call.input
-          : {}) as Record<string, unknown>;
-        const path =
-          (typeof input.Path === "string" && input.Path.trim()) ||
-          (typeof input.file_path === "string" && input.file_path.trim()) ||
-          "";
-        const hasArtifactMeta = Boolean(input.ArtifactMetadata);
-        if (!path || (!hasArtifactMeta && !/\/artifacts?\//i.test(path))) continue;
-        const key = `file:${path}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const lower = path.toLowerCase();
-        const kind: RightPanelArtifactSummary["kind"] = lower.endsWith(".html")
-          ? "html"
-          : lower.endsWith(".pdf")
-            ? "pdf"
-            : /\.(png|jpe?g|gif|webp|svg)$/i.test(lower)
-              ? "image"
-              : "markdown";
-        list.push({
-          id: key,
-          title: humanizeLabel(path),
-          kind,
-          path,
-        });
+    const transcript = precomputedTranscript ?? getOverviewTranscript(events);
+    if (transcript) {
+      for (const turn of transcript.turns) {
+        const items = artifactsOfTurn(turn);
+        if (items === EMPTY_ARTIFACTS) continue;
+        for (const item of items) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+          list.push({ ...item });
+        }
       }
     }
   }
@@ -775,61 +1127,127 @@ export function extractOverviewArtifacts(
   return list;
 }
 
+interface UploadsCache {
+  consumed: number;
+  firstSeen: AgentEvent | undefined;
+  lastSeen: AgentEvent | undefined;
+  usageReplacementVersion: number;
+  /** Oldest-to-newest deduped map so reversing yields the exact newest-first order. */
+  byKeyOldestFirst: Map<string, RightPanelUploadSummary>;
+  cachedNewestFirst: RightPanelUploadSummary[] | null;
+}
+
+const uploadsCache = new WeakMap<readonly AgentEvent[], UploadsCache>();
+
+function scanUploadsEvent(
+  event: AgentEvent,
+  byKeyOldestFirst: Map<string, RightPanelUploadSummary>,
+): boolean {
+  const payload = event.payload as Record<string, unknown> | undefined;
+  if (payload?.type !== "user_message") return false;
+  let changed = false;
+
+  // Backward scanning visits images (last->first) then files (last->first);
+  // inserting files (first->last) then images (first->last) with delete+set
+  // yields the exact same deduplicated order once reversed.
+  if (Array.isArray(payload.files)) {
+    for (let j = 0; j < payload.files.length; j++) {
+      const file = payload.files[j] as { path?: string; name?: string; mediaType?: string } | undefined;
+      if (!file) continue;
+      const rawRef = file.name || file.path || "";
+      if (!rawRef) continue;
+      const key = `file:${file.path || rawRef}`;
+      const isImage = Boolean(
+        file.mediaType?.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg)$/i.test(rawRef),
+      );
+      byKeyOldestFirst.delete(key);
+      byKeyOldestFirst.set(key, {
+        id: key,
+        label: humanizeLabel(rawRef),
+        rawName: rawRef,
+        kind: isImage ? "image" : "file",
+        path: file.path,
+      });
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(payload.images)) {
+    for (let j = 0; j < payload.images.length; j++) {
+      const img = payload.images[j] as { url?: string; path?: string; name?: string } | undefined;
+      if (!img) continue;
+      const rawRef = img.name || img.path || img.url || "";
+      if (!rawRef) continue;
+      const key = `img:${img.path || img.url || rawRef}`;
+      byKeyOldestFirst.delete(key);
+      byKeyOldestFirst.set(key, {
+        id: key,
+        label: humanizeLabel(rawRef),
+        rawName: rawRef,
+        kind: "image",
+        path: img.path || img.url,
+      });
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
 /**
  * Extract user Uploads (attached images and files) from `user_message` events,
  * newest first.
  */
 export function extractOverviewUploads(events: readonly AgentEvent[]): RightPanelUploadSummary[] {
-  if (events.length === 0) return [];
-  const list: RightPanelUploadSummary[] = [];
-  const seen = new Set<string>();
-
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i];
-    const payload = event.payload as Record<string, unknown> | undefined;
-    if (payload?.type !== "user_message") continue;
-
-    if (Array.isArray(payload.images)) {
-      for (let j = payload.images.length - 1; j >= 0; j--) {
-        const img = payload.images[j] as { url?: string; path?: string; name?: string } | undefined;
-        if (!img) continue;
-        const rawRef = img.name || img.path || img.url || "";
-        if (!rawRef) continue;
-        const key = `img:${img.path || img.url || rawRef}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        list.push({
-          id: key,
-          label: humanizeLabel(rawRef),
-          rawName: rawRef,
-          kind: "image",
-          path: img.path || img.url,
-        });
-      }
-    }
-
-    if (Array.isArray(payload.files)) {
-      for (let j = payload.files.length - 1; j >= 0; j--) {
-        const file = payload.files[j] as { path?: string; name?: string; mediaType?: string } | undefined;
-        if (!file) continue;
-        const rawRef = file.name || file.path || "";
-        if (!rawRef) continue;
-        const key = `file:${file.path || rawRef}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const isImage = Boolean(
-          file.mediaType?.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg)$/i.test(rawRef),
-        );
-        list.push({
-          id: key,
-          label: humanizeLabel(rawRef),
-          rawName: rawRef,
-          kind: isImage ? "image" : "file",
-          path: file.path,
-        });
-      }
-    }
+  if (events.length === 0) {
+    uploadsCache.delete(events);
+    return [];
   }
 
-  return list;
+  let cache = uploadsCache.get(events);
+  if (cache) {
+    const check = isAppendOnlyContinuation(
+      events,
+      cache.consumed,
+      cache.firstSeen,
+      cache.lastSeen,
+      cache.usageReplacementVersion,
+    );
+    if (check.ok) {
+      cache.usageReplacementVersion = check.usageReplacementVersion;
+      if (cache.consumed > 0) {
+        cache.firstSeen = events[0];
+        cache.lastSeen = events[cache.consumed - 1];
+      }
+    } else {
+      cache = undefined;
+    }
+  }
+  if (!cache) {
+    const init = isAppendOnlyContinuation(events, 0, undefined, undefined, 0);
+    cache = {
+      consumed: 0,
+      firstSeen: undefined,
+      lastSeen: undefined,
+      usageReplacementVersion: init.usageReplacementVersion,
+      byKeyOldestFirst: new Map(),
+      cachedNewestFirst: null,
+    };
+    uploadsCache.set(events, cache);
+  }
+
+  let changed = false;
+  for (let i = cache.consumed; i < events.length; i++) {
+    if (scanUploadsEvent(events[i], cache.byKeyOldestFirst)) changed = true;
+  }
+  cache.consumed = events.length;
+  cache.firstSeen = events[0];
+  cache.lastSeen = events[events.length - 1];
+  if (changed) cache.cachedNewestFirst = null;
+
+  if (cache.byKeyOldestFirst.size === 0) return [];
+  if (!cache.cachedNewestFirst) {
+    cache.cachedNewestFirst = [...cache.byKeyOldestFirst.values()].reverse();
+  }
+  return cache.cachedNewestFirst.map((item) => ({ ...item }));
 }

@@ -69,7 +69,7 @@ import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
 import { openExternalWebUrl } from "@/lib/externalUrl";
-import { isWindows } from "@/lib/platform";
+import { isMac, isWindows } from "@/lib/platform";
 import { localGitSource, type GitSource } from "@/lib/gitSource";
 import { noteChangesCount, useChangesCount, useChangesRead, useChecksMark } from "@/lib/panelMarks";
 import { requestUncommittedScope } from "@/lib/onDemandReview";
@@ -92,13 +92,13 @@ import { isFailingCheck } from "@/lib/checks";
 import { tabPanelId } from "@/lib/sessionTabIds";
 import { useOverviewPullRequests } from "@/lib/useOverviewPullRequests";
 import { useLocalArtifacts } from "@/lib/localArtifacts";
-import { buildTranscript } from "@/lib/transcript";
 import {
   extractOverviewArtifacts,
   extractOverviewBackgroundTasks,
   extractOverviewGoals,
   extractOverviewSubagents,
   extractOverviewUploads,
+  getOverviewTranscript,
 } from "@/lib/rightPanelOverview";
 import { closeTerminal, dockPanes, getTerminalState, openDockTerminal, useTerminals } from "@/lib/terminal";
 import { showError } from "@/lib/errorToasts";
@@ -135,6 +135,15 @@ export const PANEL_DEFAULT = 400;
 /** From here a Windows tab row has room for the label as well as two tabs. */
 const TARGET_LABEL_MIN_WIDTH = 520;
 const PANEL_MIN_NARROW = 200;
+/**
+ * The narrowest panel, in the smallest window. Where the app draws the window's own buttons, the row ends with them and
+ * has no room for all the rest: Close must stay whole, so Maximize panel goes, the tabs show their icons alone (their
+ * names stay in the tooltip and for a screen reader), and the window's buttons stand closer.
+ */
+const drawsWindowButtons = !isMac;
+const LABEL_YIELDS = drawsWindowButtons ? "@max-[260px]/panel-header:sr-only" : undefined;
+const MAXIMIZE_YIELDS = drawsWindowButtons && "@max-[260px]/panel-header:hidden";
+const WINDOW_BUTTONS_CLOSE_UP = drawsWindowButtons && "@max-[260px]/panel-header:[&_[data-testid=window-controls]>span]:hidden @max-[260px]/panel-header:[&_[data-testid=window-controls]_button]:w-7";
 const MIN_MAIN_WIDTH = 320;
 const KEY_STEP = 16;
 const KEY_STEP_LARGE = 40;
@@ -298,6 +307,8 @@ export function workspaceDeleteAction(workspace: { projectPath: string; name: st
     : () => openWorkspaceDelete(workspace.projectPath, cwd, workspace.name);
 }
 
+const EMPTY_OVERVIEW_EVENTS: AgentEvent[] = [];
+
 /**
  * Dynamic open-tabs-only side panel framed as an inset card matching the main
  * workbench sheet. Bodies hide rather than unmount so scroll position and
@@ -310,7 +321,7 @@ export const RightPanel = memo(function RightPanel({
   branch,
   baseRef,
   from,
-  events = [],
+  events = EMPTY_OVERVIEW_EVENTS,
   version = 0,
   live = false,
   workingTree = false,
@@ -1593,14 +1604,14 @@ export const RightPanel = memo(function RightPanel({
   const needsBackgroundTasks = needsHubOverview || Boolean(activeAuxTab?.startsWith("task:"));
   const overviewTranscript = useMemo(
     () => (needsHubOverview || needsBackgroundTasks) && events.length > 0
-      ? buildTranscript(events as AgentEvent[], false)
+      ? getOverviewTranscript(events)
       : undefined,
     [needsHubOverview, needsBackgroundTasks, events, version],
   );
   const overviewPullRequests = useOverviewPullRequests(
     cwd,
     needsHubOverview && isGit && !optimistic && !gitSource?.cloud ? sessionId : undefined,
-    needsHubOverview ? events : [],
+    needsHubOverview ? events : EMPTY_OVERVIEW_EVENTS,
     needsHubOverview ? version : 0,
     `${focusPr}:${refreshTick}:${statusKey}`,
   );
@@ -1983,7 +1994,7 @@ export const RightPanel = memo(function RightPanel({
         data-tauri-drag-region="deep"
         data-testid="right-panel-header"
         onKeyDown={onHeaderKeyDown}
-        className="flex h-(--titlebar-h) min-w-(--panel-w) shrink-0 items-center gap-1 border-b border-hairline bg-background pl-1.5 pr-2"
+        className="@container/panel-header flex h-(--titlebar-h) min-w-(--panel-w) shrink-0 items-center gap-1 border-b border-hairline bg-background pl-1.5 pr-2"
       >
         <div
           ref={tabListRef}
@@ -2067,7 +2078,7 @@ export const RightPanel = memo(function RightPanel({
                         className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded px-0.5 whitespace-nowrap outline-none"
                       >
                         <Icon aria-hidden className="size-3.5 shrink-0" />
-                        <span>{tabLabel}</span>
+                        <span className={LABEL_YIELDS}>{tabLabel}</span>
                         {id === "swarm" && effectiveSwarmId && (
                           <span
                             className="inline-block size-1.5 rounded-full bg-accent"
@@ -2498,7 +2509,7 @@ export const RightPanel = memo(function RightPanel({
 
         {/* Corner pair: [Maximize/Restore][Hide panel]. The toggle is always last and lines up with the
             middle header's Show panel button (size-7, gap-0.5, pr-2). */}
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <div className={cn("ml-auto flex shrink-0 items-center gap-0.5", WINDOW_BUTTONS_CLOSE_UP)}>
           {targetLabel && targetFits && (
             <span data-panel-target="" className="max-w-24 truncate px-1 font-mono text-xs text-faint" title={targetLabel}>
               {targetLabel}
@@ -2514,7 +2525,7 @@ export const RightPanel = memo(function RightPanel({
               size="icon-sm"
               data-testid="right-panel-maximize"
               aria-label={maximized ? "Restore split view" : "Maximize panel"}
-              className={cn(HEADER_ICON_BUTTON, maximized && "bg-veil-strong text-foreground")}
+              className={cn(HEADER_ICON_BUTTON, maximized && "bg-veil-strong text-foreground", MAXIMIZE_YIELDS)}
               onClick={toggleMaximized}
             >
               {maximized ? <Minimize2 /> : <Maximize2 />}

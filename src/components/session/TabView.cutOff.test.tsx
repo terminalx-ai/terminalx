@@ -181,6 +181,25 @@ describe("a question the agent stopped waiting for", () => {
     expect(screen.queryByText(/went on without an answer/)).toBeNull();
     expect(send).not.toHaveBeenCalled();
   });
+
+  it("stays put away when the chat is opened again, and hides no other chat’s question of the same id", async () => {
+    const view = render(<Harness backend={cloudBackend()} />);
+    lapse();
+    status("idle");
+    await act(async () => screen.getByRole("button", { name: /^Skip/ }).click());
+    view.unmount();
+    render(<Harness backend={cloudBackend()} />);
+    expect(screen.queryByText(/went on without an answer/)).toBeNull();
+    // Agents number their requests, so two chats can have one with the same id.
+    cleanup();
+    session = { ...session, id: `${session.id}-b`, tabs: [{ ...session.tabs[0], id: `${session.tabs[0].id}-b` }] };
+    mocks.views.views = { [session.tabs[0].id]: "chat" };
+    act(() => upsertSession(session));
+    render(<Harness backend={cloudBackend()} />);
+    lapse();
+    status("idle");
+    expect(screen.getByText(/went on without an answer/)).toBeTruthy();
+  });
 });
 
 describe("a turn on this computer that a restart cut off", () => {
@@ -202,6 +221,21 @@ describe("a turn on this computer that a restart cut off", () => {
     expect(await shown()).toMatch(/A restart cut this answer off\. It goes on by itself in \d+s\./);
     await act(async () => screen.getByRole("button", { name: "Don’t continue" }).click());
     expect(mocks.invoke).toHaveBeenCalledWith("session_auto_resume_cancel", expect.objectContaining({ sessionId: session.id, tabId: session.tabs[0].id }));
+  });
+
+  it("still says so, and how to stop it, above a question the agent went on without", async () => {
+    timer({});
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    emit({ type: "user_message", text: "Release it", queued: false } as Payload);
+    emit({ type: "questions_asked", requestId: "q1", toolUseId: "", questions: [{ question: "Ship it?", header: "Release", multiSelect: false, freeText: false, options: [{ label: "Yes" }, { label: "No" }] }] } as Payload);
+    emit({ type: "permission_decided", requestId: "q1", allowed: false, label: "Lapsed", automatic: true } as Payload);
+    emit({ type: "assistant_text", text: "I go on without it" } as Payload);
+    status("idle");
+    const notice = await screen.findByTestId("turn-cut-off");
+    const card = screen.getByText(/went on without an answer/);
+    expect(notice.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => screen.getByRole("button", { name: "Don’t continue" }).click());
+    expect(mocks.invoke).toHaveBeenCalledWith("session_auto_resume_cancel", expect.objectContaining({ sessionId: session.id }));
   });
 
   it("says that it gave up, and offers to go on", async () => {
