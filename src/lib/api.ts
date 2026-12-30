@@ -3313,7 +3313,7 @@ export const statusBar = {
 };
 
 // ---- agent tabs
-import type { AgentEvent, FileRef } from "@/types/events";
+import type { AgentEvent, FileRef, LiveText } from "@/types/events";
 
 export interface ImageInput {
   mediaType: string;
@@ -3426,6 +3426,8 @@ export interface EventsTailPage {
   hasMoreOlder: boolean;
   oldestSeq: number | null;
   leadingConversation?: string | null;
+  /** The newest page only: the text of an answer still being written. An older runtime sends none. */
+  live?: LiveText;
 }
 
 export const agent = {

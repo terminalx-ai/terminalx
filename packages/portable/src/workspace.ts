@@ -13,6 +13,7 @@
 //   replacement nothing is sent to them and their views are told they ended;
 // - subscriptions resume from their last offset or cursor after a
 //   reconnect, and resync from a snapshot when the runtime generation moved.
+import type { LiveText } from "./events";
 import { randomUuid } from "./randomId";
 import { PortableRpcClient, type RpcCallResult, type RpcErrorData, type RpcResponse, type RpcWireRequest } from "./rpc";
 
@@ -1481,9 +1482,10 @@ export interface SessionSubscribeOptions {
   /**
    * The runtime's replay was handed to `onEvent` (or `onEvents`): everything
    * its history holds after the cursor is here now. Again after each resume
-   * (a reconnect, a new runtime generation).
+   * (a reconnect, a new runtime generation). `live` is the text of an answer
+   * still being written; an older runtime sends none.
    */
-  onReplayed?(): void;
+  onReplayed?(live?: LiveText): void;
   /**
    * Called when an older runtime repeatedly drops the connection while
    * answering `session.subscribe` (oversized history frame) and auto-resume
@@ -2117,7 +2119,7 @@ export class WorkspaceRpcClient {
       onPage: deliverReplay,
       onReplay: (result) => {
         deliverReplay(result);
-        options.onReplayed?.();
+        options.onReplayed?.(result.live as LiveText | undefined);
       },
       listener: (notification) => {
         if (notification.event === "session.status") {
