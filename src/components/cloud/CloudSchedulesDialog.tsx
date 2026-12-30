@@ -36,6 +36,7 @@ import {
   pausedText,
   resumeBlocked,
   runText,
+  triggerText,
   scheduleErrorMessage,
   scheduleFailureMessage,
   ticketFailureMessage,
@@ -577,8 +578,7 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onL
         const freshWorkspaceId = detail.schedule.workspaceMode === "fresh" ? workspaceId : null;
         const workspace = freshWorkspaceId && canUseCatalog ? findCloudWorkspace(catalog, orgId, freshWorkspaceId)?.workspace : null;
         const workspaceName = workspace?.orgId === orgId && workspace.you?.role !== "none" && workspace.state !== "destroyed" ? workspace.name.trim() : "";
-        const trigger = webhookAvailable && run.trigger === "webhook" ? "Webhook"
-          : webhookAvailable && run.trigger === "manual" ? "Manual" : run.trigger;
+        const trigger = triggerText(run.trigger);
         const ticket = ticketRun(run);
         const open = workspaceId
           ? () => {
@@ -592,7 +592,7 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onL
             {run.archivedAt ? (
               <p className="text-faint">Archived {whenText(run.archivedAt)}</p>
             ) : run.archiveAt && !ticket ? (
-              <p className="text-faint">Archive due {whenText(run.archiveAt)}; archival not observed.</p>
+              <p className="text-faint">{run.archiveAt > Date.now() ? "Goes to the archive" : "Was due for the archive"} {whenText(run.archiveAt)}</p>
             ) : null}
           </>
         );
@@ -627,12 +627,12 @@ function CloudAutomationRuns({ schedule, orgId, webhookAvailable, onChanged, onL
               {open ? (
                 <Button size="xs" variant="ghost" onClick={open}>Open run VM</Button>
               ) : (
-                <p className="text-faint">Run VM not allocated.</p>
+                <p className="text-faint">No VM</p>
               )}
             </div>
             {freshWorkspaceId && (
-              <p className="wrap-anywhere text-muted-foreground">
-                {workspaceName ? `VM ${workspaceName}` : `VM ID ${freshWorkspaceId}`}
+              <p className="wrap-anywhere text-muted-foreground" title={workspaceName ? undefined : freshWorkspaceId}>
+                {workspaceName ? `VM ${workspaceName}` : "The name of its VM is not known here"}
               </p>
             )}
             {place}

@@ -239,7 +239,13 @@ export function runText(run: Pick<CloudScheduleRun, "state" | "category">, webho
   const state = RUN_STATE[run.state] ?? sentenceCase(run.state);
   if (!run.category || run.state === "completed") return state;
   const webhookReason = webhookAvailable ? WEBHOOK_RUN_CATEGORY[run.category] : undefined;
-  return `${state}: ${webhookReason ?? RUN_CATEGORY[run.category] ?? run.category}`;
+  return `${state}: ${webhookReason ?? RUN_CATEGORY[run.category] ?? plainWords(run.category)}`;
+}
+
+/** What started a run: "Schedule", "GitHub", "Started by hand". */
+export function triggerText(trigger: string): string {
+  const known: Record<string, string> = { schedule: "Schedule", manual: "Started by hand", webhook: "Webhook", github: "GitHub", linear: "Linear" };
+  return Object.hasOwn(known, trigger) ? known[trigger]! : sentenceCase(trigger);
 }
 
 /** A time in the reader's own zone: "Oct 12, 09:00". */
