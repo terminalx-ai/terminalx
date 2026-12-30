@@ -2064,6 +2064,9 @@ impl WorkspaceGit {
             if matches!(action, Action::Approve { .. }) {
                 return Err(RpcError::forbidden("Approve from GitHub with your personal account. Cloud workspaces cannot approve as the organisation App."));
             }
+            if matches!(action, Action::RequestChanges { .. }) {
+                return Err(RpcError::forbidden("Ask for changes on GitHub with your personal account. Cloud workspaces cannot review as the organisation App."));
+            }
             Some(action)
         } else { None };
         let repo = self.repo(params)?;

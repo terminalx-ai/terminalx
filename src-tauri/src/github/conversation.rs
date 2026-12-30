@@ -294,6 +294,18 @@ pub enum Action {
     Request { login: String, team: bool },
     Remove { login: String, team: bool },
     Approve { viewer: String },
+    RequestChanges { viewer: String, body: String },
+}
+
+/// The most GitHub takes as the text of a review.
+const REVIEW_LIMIT: usize = 65536;
+
+/// Whether `gh` still acts as `viewer`, a person, read immediately before
+/// writing: a local gh token can also be an App token, or have changed since.
+fn acts_as(target: &Target, viewer: &str, run: &mut impl FnMut(&[&str]) -> Result<String>) -> Result<bool> {
+    let account: Value = serde_json::from_str(&run(&["api", "--hostname", &target.host, "user"])?)?;
+    let login = string(&account, "login");
+    Ok(account["type"] == "User" && !login.is_empty() && !login.ends_with("[bot]") && login.eq_ignore_ascii_case(viewer))
 }
 
 pub fn act_with(target: &Target, action: Action, mut run: impl FnMut(&[&str]) -> Result<String>) -> Result<()> {
@@ -318,14 +330,20 @@ pub fn act_with(target: &Target, action: Action, mut run: impl FnMut(&[&str]) ->
         }
         Action::Approve { viewer } => {
             target.require_exact_cli_host()?;
-            // Recheck the acting account immediately before writing: a local
-            // gh token can also be an App token, or have changed since reading.
-            let account: Value = serde_json::from_str(&run(&["api", "--hostname", &target.host, "user"])?)?;
-            let login = string(&account, "login");
-            if account["type"] != "User" || login.is_empty() || login.ends_with("[bot]") || !login.eq_ignore_ascii_case(&viewer) {
+            if !acts_as(target, &viewer, &mut run)? {
                 bail!("Approve with the personal GitHub account shown in the confirmation. Refresh after switching accounts.");
             }
             run(&["pr", "review", &target.url, "--approve"])?;
+        }
+        Action::RequestChanges { viewer, body } => {
+            target.require_exact_cli_host()?;
+            let body = body.trim();
+            if body.is_empty() || body.len() > REVIEW_LIMIT { bail!("Say what should change, in at most 64 KB."); }
+            if !acts_as(target, &viewer, &mut run)? {
+                bail!("Use the personal GitHub account shown in the dialog. Refresh after switching accounts.");
+            }
+            // One argument, so a text that begins with a dash is still the text.
+            run(&["pr", "review", &target.url, "--request-changes", &format!("--body={body}")])?;
         }
         Action::Request { ref login, team } | Action::Remove { ref login, team } => {
             let remove = matches!(action, Action::Remove { .. });
@@ -571,6 +589,37 @@ mod tests {
             assert!(error.to_string().contains("personal GitHub account"));
             assert_eq!(calls, 1);
         }
+    }
+
+    #[test]
+    fn asking_for_changes_sends_the_text_from_the_confirmed_personal_account_only() {
+        let ask = |body: &str, account: Value| {
+            let mut calls = Vec::new();
+            let outcome = act_with(&target(), Action::RequestChanges { viewer: "Ada".into(), body: body.into() }, |args| {
+                calls.push(args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+                Ok(account.to_string())
+            });
+            (outcome, calls)
+        };
+        let person = || json!({"type":"User","login":"ada"});
+        let (sent, calls) = ask("  --approve is not what I mean:\n$(sort) the `list`. ", person());
+        sent.unwrap();
+        assert_eq!(calls, [
+            vec!["api", "--hostname", "github.com", "user"],
+            vec!["pr", "review", target().url.as_str(), "--request-changes", "--body=--approve is not what I mean:\n$(sort) the `list`."],
+        ]);
+        for account in [json!({"type":"Bot","login":"ada"}), json!({"type":"User","login":"ada[bot]"}), json!({"type":"User","login":"someone-else"}), json!({})] {
+            let (refused, calls) = ask("Sort the list.", account);
+            assert!(refused.unwrap_err().to_string().contains("personal GitHub account"));
+            assert_eq!(calls.len(), 1, "only the account was read");
+        }
+        for body in [String::new(), " \n ".into(), "a".repeat(REVIEW_LIMIT + 1)] {
+            let (refused, calls) = ask(&body, person());
+            assert!(refused.is_err() && calls.is_empty());
+        }
+        // A runtime that does not know a kind refuses it.
+        assert!(serde_json::from_value::<Action>(json!({"kind":"requestChangesLater","viewer":"ada","body":"x"})).is_err());
+        assert!(matches!(serde_json::from_value(json!({"kind":"requestChanges","viewer":"ada","body":"x"})).unwrap(), Action::RequestChanges { .. }));
     }
 
     #[test]
