@@ -651,6 +651,64 @@ fn merged_cache() -> &'static MergedCache {
 /// commits did not.
 type MergedCache = std::sync::Mutex<std::collections::HashMap<(String, String), (Option<MergedBy>, u32)>>;
 
+/// The comparisons being worked out for a list right now.
+#[derive(Default)]
+struct Comparing {
+    keys: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    ended: std::sync::Condvar,
+}
+
+fn comparing() -> &'static Comparing {
+    static COMPARING: std::sync::OnceLock<Comparing> = std::sync::OnceLock::new();
+    COMPARING.get_or_init(Default::default)
+}
+
+/// Lets those waiting for a comparison go on, however it ended.
+struct ComparisonEnds<'a>(&'a (String, String));
+
+impl Drop for ComparisonEnds<'_> {
+    fn drop(&mut self) {
+        comparing().keys.lock().unwrap_or_else(|e| e.into_inner()).remove(self.0);
+        comparing().ended.notify_all();
+    }
+}
+
+/// The heads compared for a list, one entry for each time it was worked out.
+#[cfg(test)]
+static COMPARED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// How the pinned commit `key.0` stands against the pinned base `key.1`, from
+/// the cache or worked out by [`merged_rev`]. Two lists that need the same
+/// answer at the same time work it out once. One that could not be worked out
+/// is not kept: the next to ask tries again. Only lists wait here: the check
+/// before a removal ([`check`]) never does.
+fn merged_for_list(path: &Path, key: (String, String)) -> Option<Option<MergedBy>> {
+    {
+        let mut keys = comparing().keys.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some((merged, _)) = merged_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+                return Some(*merged);
+            }
+            if !keys.contains(&key) {
+                break;
+            }
+            keys = comparing().ended.wait(keys).unwrap_or_else(|e| e.into_inner());
+        }
+        keys.insert(key.clone());
+    }
+    let _ends = ComparisonEnds(&key);
+    #[cfg(test)]
+    COMPARED.lock().unwrap().push(key.0.clone());
+    // Evaluate the pinned commit SHAs, never the mutable refs `base`/`HEAD`.
+    let (merged, unmerged) = merged_rev(path, &key.1, &key.0)?;
+    let mut cache = merged_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() > 4096 {
+        cache.clear();
+    }
+    cache.insert(key.clone(), (merged, unmerged));
+    Some(merged)
+}
+
 /// A workspace's one-word state for a list: the same answer as
 /// [`check`]`(.., Fetch::Skip).state()`, from what the list already read
 /// (`head`, `uncommitted`) plus one cached comparison. It skips what a word
@@ -667,21 +725,7 @@ pub fn state_in_list(context: &ListContext, path: &Path, branch: Option<&str>, h
         return State::Uncommitted;
     }
     let (Some(_base), Some(base_commit), Some(head)) = (&context.base, &context.base_commit, head) else { return State::Unmerged };
-    let key = (head.to_string(), base_commit.clone());
-    let cached = merged_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
-    let merged = match cached {
-        Some((merged, _)) => merged,
-        None => {
-            // Evaluate the pinned commit SHAs, never the mutable refs `base`/`HEAD`.
-            let Some((merged, unmerged)) = merged_rev(path, base_commit, head) else { return State::Unknown };
-            let mut cache = merged_cache().lock().unwrap_or_else(|e| e.into_inner());
-            if cache.len() > 4096 {
-                cache.clear();
-            }
-            cache.insert(key, (merged, unmerged));
-            merged
-        }
-    };
+    let Some(merged) = merged_for_list(path, (head.to_string(), base_commit.clone())) else { return State::Unknown };
     match merged {
         None => State::Unmerged,
         Some(MergedBy::Squash | MergedBy::Rebase | MergedBy::Superseded) => State::Merged,
@@ -1661,6 +1705,55 @@ mod tests {
         time("full check per worktree, 20 worktrees", &|| worktrees.iter().for_each(|wt| drop(check(&f.project, wt, Fetch::Skip))));
         time("list shortcut, first time", &listed);
         time("list shortcut, cached", &listed);
+    }
+
+    #[test]
+    fn lists_that_need_the_same_comparison_at_once_work_it_out_once() {
+        let f = Fixture::new();
+        let wt = f.worktree("quiet-amber-fox");
+        let branch = Fixture::branch("quiet-amber-fox");
+        // A commit no other test makes: the answers are kept by commit.
+        commit(&wt, "own.txt", &uuid::Uuid::new_v4().to_string());
+        let head = git::head_commit(&wt).unwrap();
+        let context = list_context(&f.project);
+        let together = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    together.wait();
+                    assert_eq!(state_in_list(&context, &wt, Some(&branch), Some(&head), 0), State::Unmerged);
+                });
+            }
+        });
+        let compared = || COMPARED.lock().unwrap().iter().filter(|seen| **seen == head).count();
+        assert_eq!(compared(), 1);
+
+        // One that cannot be worked out leaves nobody waiting, and is tried again.
+        let missing = format!("{:040x}", std::process::id());
+        for _ in 0..2 {
+            assert_eq!(state_in_list(&context, &wt, Some(&branch), Some(&missing), 0), State::Unknown);
+        }
+        assert_eq!(COMPARED.lock().unwrap().iter().filter(|seen| **seen == missing).count(), 2);
+    }
+
+    #[test]
+    fn each_git_command_of_the_comparison_takes_a_place_in_the_limit() {
+        let f = Fixture::new();
+        let wt = f.worktree("quiet-amber-fox");
+        let cost = |work: &dyn Fn()| {
+            git::take_starts_for_test();
+            let places = crate::git_limiter::places_for_test();
+            work();
+            (git::take_starts_for_test().len() as u64, crate::git_limiter::places_for_test() - places)
+        };
+        // Two commands piped together run as one.
+        assert_eq!(cost(&|| drop(git::pipe(&wt, &["log", "-p", "-1"], &["patch-id", "--verbatim"]).unwrap())), (2, 1));
+        assert_eq!(cost(&|| drop(git::pipe_stdin(&wt, &["log", "-p", "--no-walk", "--stdin"], b"HEAD\n", &["patch-id", "--verbatim"]).unwrap())), (2, 1));
+        assert_eq!(cost(&|| drop(git::run_env(&wt, &["rev-parse", "HEAD"], &[("LC_ALL", "C")]).unwrap())), (1, 1));
+        // This branch, unmerged and of two commits, needs no pair.
+        let (starts, places) = cost(&|| assert_eq!(merged_rev(&wt, "origin/main", "HEAD"), Some((None, 2))));
+        assert!(starts > 5);
+        assert_eq!(starts, places);
     }
 
     #[test]

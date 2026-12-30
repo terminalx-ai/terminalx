@@ -37,6 +37,7 @@ struct Group {
 }
 
 fn run_input(cwd: &Path, args: &[&str], input: &str) -> Result<String> {
+    let _permit = crate::git_limiter::acquire_current();
     let mut child = git()
         .current_dir(cwd)
         .args(args)

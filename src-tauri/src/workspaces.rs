@@ -98,12 +98,25 @@ pub fn list(project: &Path) -> Result<Vec<Workspace>> {
     }
     let managed_root = git::worktree_root(project);
     let managed_root = crate::paths::canonicalize(&managed_root).unwrap_or(managed_root);
+    // In the caller's own lane: whoever asks for the same listing meanwhile
+    // waits for this very run.
     let entries = git::list_worktrees_detailed(project)?;
+    // Several Git commands for every worktree: behind what a person asks for.
+    crate::git_limiter::with_lane(LIST_LANE, || inspect_all(&root, &managed_root, &entries))
+}
+
+const LIST_LANE: crate::git_limiter::GitLane = crate::git_limiter::GitLane::BackgroundPoll;
+
+/// The lane each worktree was looked at in, by its path.
+#[cfg(test)]
+static LANES: std::sync::Mutex<Vec<(PathBuf, crate::git_limiter::GitLane)>> = std::sync::Mutex::new(Vec::new());
+
+fn inspect_all(root: &Path, managed_root: &Path, entries: &[git::WorktreeEntry]) -> Result<Vec<Workspace>> {
     // Read once for the project, not once per worktree.
-    let context = crate::landed::list_context(&root);
+    let context = crate::landed::list_context(root);
     // Load origin remote branch refs once so worktrees without configured upstream
     // avoid per-worktree `comparison_ref` / `rev-parse` probes.
-    let origin_refs: std::collections::HashSet<String> = git::run(&root, &["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"])
+    let origin_refs: std::collections::HashSet<String> = git::run(root, &["for-each-ref", "--format=%(refname)", "refs/remotes/origin/"])
         .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
         .unwrap_or_default();
     let project_name = crate::store::projects::project_name(&root.to_string_lossy());
@@ -114,6 +127,8 @@ pub fn list(project: &Path) -> Result<Vec<Workspace>> {
         if !p.exists() {
             return None;
         }
+        #[cfg(test)]
+        LANES.lock().unwrap().push((p.clone(), crate::git_limiter::current_lane()));
         let is_main = p == root;
         let managed = p.parent().map(|parent| parent == managed_root).unwrap_or(false);
         // Single `git status --porcelain=v2 --branch -z` supplies changed count,
@@ -187,7 +202,8 @@ pub fn list(project: &Path) -> Result<Vec<Workspace>> {
         let results: Vec<std::sync::Mutex<Option<Workspace>>> = (0..entries.len()).map(|_| std::sync::Mutex::new(None)).collect();
         std::thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| {
+                // A new thread starts in the lane for a person's own actions.
+                scope.spawn(|| crate::git_limiter::with_lane(LIST_LANE, || {
                     loop {
                         let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if idx >= entries.len() {
@@ -197,7 +213,7 @@ pub fn list(project: &Path) -> Result<Vec<Workspace>> {
                             *results[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(ws);
                         }
                     }
-                });
+                }));
             }
         });
         results.into_iter().filter_map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
@@ -462,6 +478,24 @@ mod tests {
         delete(p, &wt, DeleteOptions { delete_branch: true, direct: git::DirectDelete::Allowed, verified_head: None }).unwrap();
         assert_eq!(list(p).unwrap().len(), 1);
         assert!(delete(p, p, DeleteOptions { delete_branch: false, direct: git::DirectDelete::Allowed, verified_head: None }).is_err());
+    }
+
+    #[test]
+    fn every_worktree_is_looked_at_in_the_background_lane() {
+        let _home = crate::store::temp_home();
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(dir.path()).unwrap();
+        let p = root.join("project");
+        std::fs::create_dir(&p).unwrap();
+        sh(&p, &["init", "-q", "-b", "main"]);
+        sh(&p, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        for name in ["one", "two", "three"] {
+            sh(&p, &["worktree", "add", "-q", "-b", name, root.join(name).to_str().unwrap()]);
+        }
+        assert_eq!(list(&p).unwrap().len(), 4);
+        let seen: Vec<_> = LANES.lock().unwrap().iter().filter(|(path, _)| path.starts_with(&root)).map(|(_, lane)| *lane).collect();
+        assert_eq!(seen, [LIST_LANE; 4]);
+        assert_eq!(crate::git_limiter::current_lane(), crate::git_limiter::GitLane::Interactive, "the caller keeps its own lane");
     }
 
     #[test]

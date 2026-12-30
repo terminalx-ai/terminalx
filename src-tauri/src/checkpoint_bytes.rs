@@ -48,6 +48,14 @@ impl Snapshot {
     }
 }
 
+/// [`piped`] with a place in the Git limit. Recording a snapshot uses it; a
+/// restore starts Git for each file, one after the other, and is not slowed
+/// down by the limit's starts per second.
+fn piped_in_turn(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+    let _permit = crate::git_limiter::acquire_current();
+    piped(cwd, args, input)
+}
+
 fn piped(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
     let mut child = git().current_dir(cwd).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
@@ -180,7 +188,10 @@ pub(crate) fn record(cwd: &Path, index: &Path) -> Result<Option<String>> {
     if !conversion_possible(cwd, autocrlf, &core_eol) {
         return Ok(None);
     }
-    let output = git().current_dir(cwd).env("GIT_INDEX_FILE", index).args(["ls-files", "--eol", "-z"]).output()?;
+    let output = {
+        let _permit = crate::git_limiter::acquire_current();
+        git().current_dir(cwd).env("GIT_INDEX_FILE", index).args(["ls-files", "--eol", "-z"]).output()?
+    };
     if !output.status.success() {
         bail!("ls-files: {}", String::from_utf8_lossy(&output.stderr));
     }
@@ -189,9 +200,9 @@ pub(crate) fn record(cwd: &Path, index: &Path) -> Result<Option<String>> {
         return Ok(Some(EMPTY_TREE.to_string()));
     }
     let input = paths.iter().map(|path| format!("{path}\n")).collect::<String>();
-    let ids = String::from_utf8(piped(cwd, &["hash-object", "-w", "--no-filters", "--stdin-paths"], input.as_bytes())?)?;
+    let ids = String::from_utf8(piped_in_turn(cwd, &["hash-object", "-w", "--no-filters", "--stdin-paths"], input.as_bytes())?)?;
     let entries = ids.lines().zip(&paths).map(|(id, path)| format!("100644 blob {id}\t{}\0", name_of(path))).collect::<String>();
-    let kept = String::from_utf8(piped(cwd, &["mktree", "-z"], entries.as_bytes())?)?;
+    let kept = String::from_utf8(piped_in_turn(cwd, &["mktree", "-z"], entries.as_bytes())?)?;
     Ok(Some(kept.trim().to_string()))
 }
 

@@ -1137,12 +1137,17 @@ impl std::fmt::Display for RunError {
 
 /// Run `git <first>` with its output fed to `git <second>`, and return what
 /// the second prints. For the plumbing pairs git expects to be piped
-/// (`log -p | patch-id`).
+/// (`log -p | patch-id`). The pair takes one place in the Git limit: with one
+/// each, the first could wait for a reader that waits for a place.
 pub fn pipe(cwd: &Path, first: &[&str], second: &[&str]) -> Result<String> {
     use std::process::Stdio;
-    let mut source = git_in(cwd, first).args(first).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().with_context(|| format!("git {}", first.join(" ")))?;
+    let (mut writer, mut reader) = (git_in(cwd, first), git_in(cwd, second));
+    let _permit = crate::git_limiter::acquire_current();
+    let mut source = writer.args(first).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().with_context(|| format!("git {}", first.join(" ")))?;
     let feed = source.stdout.take().context("no pipe from git")?;
-    let out = git_in(cwd, second).args(second).stdin(Stdio::from(feed)).output().with_context(|| format!("git {}", second.join(" ")));
+    let out = reader.args(second).stdin(Stdio::from(feed)).output().with_context(|| format!("git {}", second.join(" ")));
+    // It still holds the pipe's end: a first command that is not read to its end would wait on it for ever.
+    drop(reader);
     let produced = source.wait()?;
     let out = out?;
     if !produced.success() {
@@ -1158,15 +1163,19 @@ pub fn pipe(cwd: &Path, first: &[&str], second: &[&str]) -> Result<String> {
 pub(crate) fn pipe_stdin(cwd: &Path, first: &[&str], input: &[u8], second: &[&str]) -> Result<String> {
     use std::io::Write;
     use std::process::Stdio;
-    let mut source = git_in(cwd, first).args(first).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().with_context(|| format!("git {}", first.join(" ")))?;
+    let (mut writer, mut reader) = (git_in(cwd, first), git_in(cwd, second));
+    let _permit = crate::git_limiter::acquire_current();
+    let mut source = writer.args(first).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().with_context(|| format!("git {}", first.join(" ")))?;
     let mut stdin = source.stdin.take().context("no stdin for git")?;
     let feed = source.stdout.take().context("no pipe from git")?;
     let payload = input.to_vec();
-    let writer = std::thread::spawn(move || {
+    let feeding = std::thread::spawn(move || {
         let _ = stdin.write_all(&payload);
     });
-    let out = git_in(cwd, second).args(second).stdin(Stdio::from(feed)).output().with_context(|| format!("git {}", second.join(" ")));
-    let _ = writer.join();
+    let out = reader.args(second).stdin(Stdio::from(feed)).output().with_context(|| format!("git {}", second.join(" ")));
+    // It still holds the pipe's end: a first command that is not read to its end would wait on it for ever.
+    drop(reader);
+    let _ = feeding.join();
     let produced = source.wait()?;
     let out = out?;
     if !produced.success() {
@@ -1184,7 +1193,7 @@ pub fn run_env(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String
     let mut command = if transfer { let mut command = git(); command.current_dir(cwd).args(hooks_for(cwd, args)); command } else { git_in(cwd, args) };
     command.args(args).envs(env.iter().copied());
     let out = if transfer { crate::github_process::git_output_admitted(command, crate::github_process::TIMEOUT, crate::github_process::ticket())? }
-        else { command.output().with_context(|| format!("git {}", args.join(" ")))? };
+        else { let _permit = crate::git_limiter::acquire_current(); capture_within(command, LOCAL_COMMAND_TIMEOUT).with_context(|| format!("git {}", args.join(" ")))? };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         bail!("git {}: {}", args.join(" "), if err.is_empty() { format!("exit {}", out.status) } else { err });
