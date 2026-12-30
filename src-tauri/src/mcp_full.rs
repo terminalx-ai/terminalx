@@ -1255,6 +1255,18 @@ pub fn full_control_request(
         }
         "sessions_create" => {
             let project = opt_str(&given, "project");
+            // Said, not dropped: an app that turned one on would wait for a pull request that never comes. One turned
+            // off needs no passing on, because a session there starts no run except from an issue.
+            let turned_on = |switch: &str| opt_bool(&given, switch);
+            if turned_on("autoMerge") && project.is_some_and(is_cloud_key) {
+                return Err(ToolError::new("invalid_arguments", "A cloud workspace never merges by itself: leave `autoMerge` out. The user merges from the issue page."));
+            }
+            if turned_on("resolveConflicts") && opt_str(&given, "issue").is_none() && project.is_some_and(is_cloud_key) {
+                return Err(ToolError::new("invalid_arguments", "In a cloud workspace only a session with an `issue` has Autopilot, which resolves conflicts: leave `resolveConflicts` out."));
+            }
+            if (turned_on("autoMerge") || turned_on("resolveConflicts")) && machine_name_for(&given, project).is_some() {
+                return Err(ToolError::new("invalid_arguments", "Autopilot is started from the issue page on a machine: leave `autoMerge` and `resolveConflicts` out."));
+            }
             if let Some(machine) = machine_name_for(&given, project) {
                 let use_worktree = given.get("useWorktree").and_then(Value::as_bool).unwrap_or(true);
                 let params = json!({
@@ -2162,6 +2174,20 @@ mod tests {
         .unwrap();
         assert_eq!(cmd, "machine.sessions.create");
         assert_eq!(params["machine"], "mac-studio");
+        // No run starts there by itself, so "no pull request" is as good as kept; a switch turned on is refused, not dropped.
+        for (place, switch, taken) in [
+            (json!({"machine": "mac-studio", "project": "api"}), json!({"noPipeline": true, "autoMerge": false, "resolveConflicts": false}), true),
+            (json!({"machine": "mac-studio", "project": "api"}), json!({"autoMerge": true}), false),
+            (json!({"machine": "mac-studio", "project": "api"}), json!({"resolveConflicts": true}), false),
+            (json!({"project": "cloud:org/api"}), json!({"noPipeline": true, "autoMerge": false}), true),
+            (json!({"project": "cloud:org/api"}), json!({"autoMerge": true}), false),
+            (json!({"project": "cloud:org/api"}), json!({"resolveConflicts": true}), false),
+            (json!({"project": "cloud:org/api"}), json!({"resolveConflicts": true, "issue": "433"}), true),
+        ] {
+            let mut asked = json!({"prompt": "Run tests"});
+            for part in [&place, &switch] { asked.as_object_mut().unwrap().extend(part.as_object().unwrap().clone()); }
+            assert_eq!(full_control_request("sessions_create", asked.clone(), caller.clone()).is_ok(), taken, "{asked}");
+        }
 
         // sessions_list rejects conflicting filters with allMachines.
         assert!(full_control_request(
