@@ -907,13 +907,15 @@ describe("PRO-639 Live swarm Screen (/swarm/[sessionId])", () => {
 });
 
 it("says on an agent's row that its chat waits for the person, and only on that one", async () => {
-  setupAppMock({ members: [
+  const api = setupAppMock({ members: [
     makeMember("coordinator", "working"),
     makeMember("p1-asks", "working"),
     makeMember("p2-works", "working"),
     makeMember("p3-gone", "killed"),
     makeMember("p4-studio", "working", { machineTarget: { kind: "machine", hostId: "mach-7f3a" } }),
   ] });
+  // An agent on another machine makes the screen look up that machine's name.
+  Object.assign(api, { hasMultiMachineTransfer: vi.fn(async () => false) });
   const chat = (name: string, status: string) => ({ id: `sess-${name}`, title: name, project: "raccoon", worktree: name, modified: "today", tabs: [{ id: `tab-${name}`, harness: "claude", status }] });
   mocks.app.sessions = [...mocks.app.sessions, chat("p1-asks", "waiting"), chat("p2-works", "in_progress"), chat("p3-gone", "waiting"), chat("p4-studio", "waiting")];
   mocks.params = { sessionId: "sess-main", swarmId: "swarm-1", tab: "members" };
