@@ -287,6 +287,33 @@ describe("folders and pins of the bots", () => {
   });
 });
 
+describe("a chat that goes on by itself", () => {
+  const cutOff = (goesOnAt: number) => { const entry = chat("cut", 3, {}, "waiting"); return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, goesOnAt })) } as SessionEntry; };
+  const marks = () => screen.queryAllByTestId("bot-row-folded-mark").map((mark) => mark.dataset.state);
+
+  it("is at work on its bot's row, and calls for the person by itself once its time has run out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      prefs.setPrefs({ sidebarSections: { "bot:b1": "collapsed" } });
+      await show([home(), cutOff(Date.now() + 5_000)]);
+      expect(marks()).toEqual(["working"]);
+      expect(screen.getByTestId("bot-row-status").textContent).toMatch(/^Working/);
+      // Nobody says anything more: the runtime may have ended.
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000 + 30_000 + 200); });
+      expect(marks()).toEqual(["waiting"]);
+      expect(store.getSessionStore().sessions.find((entry) => entry.id === "cut")!.tabs[0]).not.toHaveProperty("goesOnAt", expect.any(Number));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("says Working on its own row as soon as the time is known, without waiting for the next look", async () => {
+    await show([home(), chat("cut", 3, {}, "waiting")]);
+    expect(within(rowOf("Title cut")).getByTestId("row-status-dot").dataset.statusTone).toBe("waiting");
+    await act(async () => { store.upsertSession(cutOff(Date.now() + 10_000)); });
+    expect(within(rowOf("Title cut")).getByTestId("row-status-dot").dataset.statusTone).toBe("working");
+    expect(within(rowOf("Title cut")).getByRole("button", { description: /Working/ })).toBeTruthy();
+  });
+});
+
 describe("a folded bot", () => {
   it.each([null, { at: at(1), by: "owner" }])("says on its own row that a chat waits, a duty run failed and another works, none hiding the others (paused: %o)", async (paused) => {
     mocks.bots = [{ ...atlas, paused }];

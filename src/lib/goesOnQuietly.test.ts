@@ -66,7 +66,8 @@ describe("a chat that waits", () => {
     patchTab("s", "t", { goesOnAt: NOW + 10_000 });
     await after(10_000 + GOES_ON_GRACE_MS - 100);
     expect(say).not.toHaveBeenCalled();
-    await after(200);
+    // The store takes the mark off then, which reads as giving up: said a second later.
+    await after(1_200);
     expect(say).toHaveBeenCalledTimes(1);
   });
 

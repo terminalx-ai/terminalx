@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "./goesOn";
 import type { PipelineSummary } from "./pipelineSummary";
 
 export type DashboardTabStatus = "idle" | "in_progress" | "completed" | "waiting";
@@ -82,14 +83,14 @@ export type SessionActivityInput = Pick<DashboardSession, "tabs" | "hasMessages"
 
 /** The session's pipeline moves it between columns; without one, its tabs alone decide. */
 export function sessionColumn(session: SessionActivityInput): ColumnId {
-  if (session.tabs.some((tab) => tab.status === "waiting") || session.pipeline?.group === "needs") return "needs";
+  if (session.tabs.some((tab) => tabNeedsPerson(tab)) || session.pipeline?.group === "needs") return "needs";
   if (session.pipeline?.group === "working") return "working";
   return tabsColumn(session);
 }
 
 function tabsColumn(session: SessionActivityInput): ColumnId {
-  if (session.tabs.some((tab) => tab.status === "waiting")) return "needs";
-  if (session.tabs.some((tab) => tab.status === "in_progress") || session.rowStatus?.tabs.some((tab) => tab.activity === "background")) return "working";
+  if (session.tabs.some((tab) => tabNeedsPerson(tab))) return "needs";
+  if (session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab)) || session.rowStatus?.tabs.some((tab) => tab.activity === "background")) return "working";
   // Opening, renaming or configuring a chat changes `modified`, but starts no turn.
   if (session.hasMessages || session.lastMessageAt || session.tabs.some((tab) => tab.hasMessages || tab.lastMessageAt || tab.status === "completed")) return "done";
   return "not-started";

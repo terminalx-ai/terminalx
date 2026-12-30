@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { useEffect, useMemo, useState } from "react";
 import { botsApi } from "@/lib/api";
 import type { Automation } from "@/types/automations";
@@ -170,7 +171,7 @@ export function botChats(sessions: readonly SessionEntry[], botId: string): BotC
 
 /** What a bot is doing now, read from its sessions (PRO-515). */
 export interface BotDoing {
-  /** `working`: a session of its is in a turn. `waiting`: none is, and one waits on the person. */
+  /** `working`: a session of its is in a turn, or goes on with one by itself. `waiting`: none is, and one waits on the person. */
   state: "working" | "waiting";
   /** The session it is on, by its title: a duty's run first, then a chat. Absent when only its runs' workers are at work. */
   what: string | null;
@@ -189,8 +190,7 @@ type DoingSession = Pick<SessionEntry, "bot" | "botStarted" | "botDuty" | "runWo
 export function botDoing(sessions: readonly DoingSession[], botId: string): BotDoing | null {
   const own = sessions.filter((session) => !session.archived && actingBotOf(session) === botId);
   for (const state of ["working", "waiting"] as const) {
-    const status = state === "working" ? "in_progress" : "waiting";
-    const busy = own.filter((session) => session.tabs.some((tab) => tab.status === status));
+    const busy = own.filter((session) => session.tabs.some((tab) => (state === "working" ? tab.status === "in_progress" || goesOnByItself(tab) : tabNeedsPerson(tab))));
     if (!busy.length) continue;
     const workers = busy.filter((session) => session.runWorker === true);
     const others = busy.filter((session) => session.runWorker !== true);
@@ -385,8 +385,8 @@ export function useFleetSpend(
 }
 
 function sessionUrgency(session: SessionEntry): number {
-  if (session.tabs.some((tab) => tab.status === "waiting")) return 0;
-  if (session.tabs.some((tab) => tab.status === "in_progress")) return 1;
+  if (session.tabs.some((tab) => tabNeedsPerson(tab))) return 0;
+  if (session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab))) return 1;
   if (session.bot?.home) return 2;
   return 3;
 }

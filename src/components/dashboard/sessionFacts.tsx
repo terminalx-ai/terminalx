@@ -1,3 +1,4 @@
+import { tabNeedsPerson } from "@terminalx/portable/goesOn";
 import type { ReactNode } from "react";
 import { Cloud } from "@/icons";
 import { MachineIcon } from "@/components/machines/connectionStatus";
@@ -34,7 +35,7 @@ function statusOf(session: OverviewSession) {
 /** The state in a word where it says more than the list the session is in, else null. */
 export function stateFact(session: OverviewSession): StateFact | null {
   const { pipeline } = session;
-  if (pipeline && !session.tabs.some((tab) => tab.status === "waiting")) {
+  if (pipeline && !session.tabs.some((tab) => tabNeedsPerson(tab))) {
     return { tone: PIPELINE_TONE[pipeline.headline.tone], label: pipelineStatusText(pipeline), live: pipeline.headline.tone === "info" };
   }
   const status = statusOf(session);
@@ -64,7 +65,7 @@ export function waitFact(session: OverviewSession): string {
 /** The one line on a session: what it waits for, else what it said last, else what it was asked. Null for one with nothing said. */
 export function sessionLine(session: OverviewSession, summary?: SessionSummary): string | null {
   const column = sessionColumn(session);
-  const waits = session.tabs.some((tab) => tab.status === "waiting");
+  const waits = session.tabs.some((tab) => tabNeedsPerson(tab));
   if (!waits && session.pipeline?.note) return session.pipeline.note;
   if (isCloud(session) || isMachine(session)) return column === "needs" ? remoteWait(session) : null;
   if (column === "needs") return summary?.waitingOn ?? summary?.lastReply ?? null;

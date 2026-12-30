@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import type { AgentActivity, SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
 import { isUnread, type DashboardTabStatus } from "@/lib/dashboard";
@@ -84,6 +85,8 @@ export const SIDEBAR_STATUS_GROUP_LABELS: Record<SidebarStatusGroup, string> = {
 
 export interface SidebarStatusTab {
   status: DashboardTabStatus;
+  /** When it goes on by itself, in ms (`@terminalx/portable/goesOn`). */
+  goesOnAt?: number | null;
   title?: string | null;
   swarmWorker?: string | null;
   activity?: AgentActivity | null;
@@ -136,10 +139,10 @@ export function sidebarStatusOf(
 
   for (const tab of tabs) {
     const activityGroup = tab.activity ? ACTIVITY_STATUS_GROUP[tab.activity] : null;
-    if (tab.status === "waiting" || (tab.pendingApprovals ?? 0) > 0 || activityGroup === "needs_attention") {
+    if (tabNeedsPerson(tab) || (tab.pendingApprovals ?? 0) > 0 || activityGroup === "needs_attention") {
       return "needs_attention";
     }
-    if (tab.status === "in_progress" || activityGroup === "running") {
+    if (tab.status === "in_progress" || goesOnByItself(tab) || activityGroup === "running") {
       running = true;
     }
   }

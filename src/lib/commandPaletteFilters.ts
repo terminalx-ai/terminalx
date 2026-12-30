@@ -34,6 +34,7 @@ const PULL_REQUEST_TROUBLE_IDS = new Set(["merge_conflict", "checks_failing"]);
 const WORKING_STATUS_IDS = new Set([
   "stopping",
   "setting_up",
+  "going_on",
   "working",
   "background",
 ]);

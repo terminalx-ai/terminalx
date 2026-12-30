@@ -1,3 +1,4 @@
+import { tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { bucketSessions, type DashboardSession } from "./dashboard";
 import { setSelectedAgent } from "./terminal";
 import { compareMessageActivity, type MessageActivity } from "./messageActivity";
@@ -166,7 +167,7 @@ export function openAttentionSession(next: DashboardSession) {
   else {
     selectSession(next.id);
     const session = getSessionStore().sessions.find((entry) => entry.id === next.id);
-    const tab = session?.tabs.find((entry) => entry.status === "waiting");
+    const tab = session?.tabs.find((entry) => tabNeedsPerson(entry));
     if (tab) setSelectedAgent(next.id, tab.id);
   }
 }

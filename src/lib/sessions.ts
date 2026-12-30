@@ -1,3 +1,4 @@
+import { GOES_ON_GRACE_MS, goesOnByItself } from "@terminalx/portable/goesOn";
 import { dropEditors, isReviewEditor, pruneReviewTabs } from "@/lib/editors";
 import { forgetClosedTabViews } from "@/lib/tabViews";
 import { isSwarmWorkerTab } from "@/lib/tabFront";
@@ -241,6 +242,7 @@ function set(patch: Partial<State>) {
   if (patch.sessions) {
     setArchivedTerminalSessions(patch.sessions.filter((session) => session.archived).map((session) => session.id));
     syncSessionActivity(next.sessions);
+    watchGoesOn(next.sessions);
   }
   for (const l of listeners) l();
 }
@@ -362,8 +364,7 @@ export async function refreshSessions() {
     const old = beforeById.get(session.id);
     if (
       old != null &&
-      (old.tabs.length !== session.tabs.length ||
-        old.tabs.some((tab, idx) => session.tabs[idx]?.status !== tab.status))
+      tabStatusesDiffer(old.tabs, session.tabs)
     ) {
       syncSessionTabStatus(session.id, session.tabs);
     }
@@ -415,8 +416,7 @@ export function upsertSession(s: SessionEntry) {
   const closed = i >= 0 ? state.sessions[i].tabs.filter((tab) => !s.tabs.some((kept) => kept.id === tab.id)).map((tab) => tab.id) : [];
   const tabStatusChanged =
     prev != null &&
-    (prev.tabs.length !== s.tabs.length ||
-      prev.tabs.some((tab, idx) => s.tabs[idx]?.status !== tab.status));
+    tabStatusesDiffer(prev.tabs, s.tabs);
   set({ sessions });
   if (tabStatusChanged) syncSessionTabStatus(s.id, s.tabs);
   // After the list changed, so no view of a closed tab is left to ask for its terminal again.
@@ -571,6 +571,41 @@ export function removeSessions(ids: string[]) {
 
 export function patchSession(id: string, patch: Partial<SessionEntry>) {
   set({ sessions: state.sessions.map((s) => (s.id === id ? { ...s, ...patch } : s)) });
+}
+
+/** Whether a row drawn from these tabs may read otherwise now: another status, or another time to go on by itself. */
+const tabStatusesDiffer = (before: readonly TabEntry[], after: readonly TabEntry[]) =>
+  before.length !== after.length || before.some((tab, idx) => after[idx]?.status !== tab.status || (after[idx]?.goesOnAt ?? null) !== (tab.goesOnAt ?? null));
+
+let goesOnTimer: ReturnType<typeof setTimeout> | undefined;
+let goesOnDue: number | null = null;
+
+/**
+ * A chat that goes on by itself says until when it needs nobody. If that time passes without a word (the runtime may
+ * have ended), nothing else would change here and its rows would say "Working" for ever: the mark is taken off then, so
+ * that every row, count and notice sees a chat that waits for the person. One timer, for the first that runs out.
+ */
+function watchGoesOn(sessions: readonly SessionEntry[]) {
+  let due: number | null = null;
+  for (const session of sessions) for (const tab of session.tabs) {
+    if (tab.status !== "waiting" || typeof tab.goesOnAt !== "number") continue;
+    due = Math.min(due ?? Infinity, tab.goesOnAt + GOES_ON_GRACE_MS);
+  }
+  if (due === goesOnDue) return;
+  goesOnDue = due;
+  clearTimeout(goesOnTimer);
+  if (due !== null) goesOnTimer = setTimeout(dropRunOut, Math.min(Math.max(0, due - Date.now()), 2 ** 31 - 1));
+}
+
+function dropRunOut() {
+  goesOnDue = null;
+  // As `watchGoesOn` chooses them: one it waits for and this leaves alone would arm the timer again at once, for ever.
+  const ranOut = (tab: TabEntry) => tab.status === "waiting" && typeof tab.goesOnAt === "number" && !goesOnByItself(tab);
+  const changed = state.sessions.filter((session) => session.tabs.some(ranOut));
+  if (!changed.length) return watchGoesOn(state.sessions);
+  const without = new Map(changed.map((session) => [session, { ...session, tabs: session.tabs.map((tab) => (ranOut(tab) ? { ...tab, goesOnAt: undefined } : tab)) }]));
+  set({ sessions: state.sessions.map((session) => without.get(session) ?? session) });
+  for (const session of without.values()) syncSessionTabStatus(session.id, session.tabs);
 }
 
 export function patchTab(sessionId: string, tabId: string, patch: Partial<TabEntry>) {

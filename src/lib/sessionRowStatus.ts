@@ -1,3 +1,4 @@
+import { goesOnByItself } from "@terminalx/portable/goesOn";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { SESSION_STATUSES, combinedSessionStatus, sessionStatus, type SessionStatusInput, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { api } from "./api";
@@ -24,8 +25,10 @@ const CLEARED_ON_IN_PROGRESS = new Set([
   "stopping",
   "background",
   "turn_failed",
+  "going_on",
 ]);
 const CLEARED_ON_COMPLETED = new Set([
+  "going_on",
   "stopping",
   "setting_up",
   "needs_permission",
@@ -34,6 +37,7 @@ const CLEARED_ON_COMPLETED = new Set([
   "setup_failed",
 ]);
 const CLEARED_ON_IDLE = new Set([
+  "going_on",
   "turn_failed",
   "stopping",
   "setting_up",
@@ -41,6 +45,15 @@ const CLEARED_ON_IDLE = new Set([
   "needs_answer",
   "review_plan",
 ]);
+const GOING_ON = { status: "in_progress", activity: "going_on" } as const;
+
+/** What a row is drawn from: the runtime's facts, else the session's own tabs. */
+function factsOf(session: StatusSession): SessionStatusInput {
+  const facts = snapshot[session.id] ?? session.rowStatus;
+  if (facts) return facts;
+  return session.tabs.some((tab) => goesOnByItself(tab)) ? { ...session, tabs: session.tabs.map((tab) => (goesOnByItself(tab) ? GOING_ON : tab)) } : session;
+}
+
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
 function notify() {
@@ -109,7 +122,7 @@ export function refreshSessionRowSoon(sessionId: string) {
  */
 export function syncSessionTabStatus(
   sessionId: string,
-  tabs: readonly { status: SessionStatusInput["tabs"][number]["status"]; turnFailed?: boolean }[],
+  tabs: readonly { status: SessionStatusInput["tabs"][number]["status"]; turnFailed?: boolean; goesOnAt?: number | null }[],
 ) {
   statusEpoch += 1;
   localEpochBySession.set(sessionId, statusEpoch);
@@ -119,6 +132,9 @@ export function syncSessionTabStatus(
     const nextTabs = tabs.map((tab, idx) => {
       const prevTab = sameLength ? current.tabs[idx] : undefined;
       let activity = prevTab?.activity ?? null;
+      // As the runtime tells it: a chat that goes on by itself is at work.
+      if (goesOnByItself(tab)) return GOING_ON;
+      if (tab.status === "waiting" && activity === "going_on") activity = null;
       if (tab.status === "idle") {
         if (activity && CLEARED_ON_IDLE.has(activity)) activity = null;
       } else if (tab.status === "completed") {
@@ -165,7 +181,7 @@ export function useSessionRowStatus(sessions: readonly StatusSession[]) {
   useVisibleRows(sessions);
   // Subscribe to this row's selected value: unrelated row changes do not render it.
   const selected = useSyncExternalStore(subscribe, () => {
-    const status = combinedSessionStatus(sessions.map((session) => snapshot[session.id] ?? session.rowStatus ?? session));
+    const status = combinedSessionStatus(sessions.map(factsOf));
     return `${status.id}#${status.pr ?? ""}`;
   });
   return useMemo(() => {
@@ -181,7 +197,7 @@ export function useSessionRowStatus(sessions: readonly StatusSession[]) {
  */
 export function useSessionRowStatuses(sessions: readonly StatusSession[]): Record<string, StatusDescription> {
   useVisibleRows(sessions);
-  const selected = useSyncExternalStore(subscribe, () => sessions.map((session) => `${session.id}=${sessionStatus(snapshot[session.id] ?? session.rowStatus ?? session).id}`).join(","));
+  const selected = useSyncExternalStore(subscribe, () => sessions.map((session) => `${session.id}=${sessionStatus(factsOf(session)).id}`).join(","));
   return useMemo(() => {
     const byId: Record<string, StatusDescription> = {};
     for (const pair of selected ? selected.split(",") : []) {

@@ -17,7 +17,7 @@ vi.mock("@/lib/sessions", () => ({
   patchTab: vi.fn((sessionId: string, tabId: string, patch: { status?: "idle" | "in_progress" | "completed" | "waiting" }) => {
     const s = sessionsStore.sessions.find((item) => item.id === sessionId);
     const t = s?.tabs.find((item) => item.id === tabId);
-    if (t && patch.status) t.status = patch.status;
+    if (t) Object.assign(t, patch);
   }),
   refreshWorkspaces: vi.fn(),
 }));
@@ -170,4 +170,25 @@ it("tells a failed turn as soon as it ends, and drops it when it is read or the 
   act(() => setTabStatus("fails", "t", "completed", true));
   act(() => setTabStatus("fails", "t", "in_progress"));
   expect(result.current.id).toBe("working");
+});
+
+it("says Working while a chat goes on by itself, and that it needs the person once it asks", async () => {
+  vi.useFakeTimers();
+  sessionsStore.sessions = [{ id: "cut-row", tabs: [{ id: "t1", status: "in_progress" }] }];
+  rows.read.mockResolvedValueOnce({ "cut-row": { tabs: [{ status: "in_progress", activity: null }] } });
+  const { result } = renderHook(() => useSessionRowStatus([{ id: "cut-row", tabs: [{ status: "in_progress" }] } as never]));
+  await flush();
+  // The runtime's next answer does not come: what is shown is what the window made of the event.
+  rows.read.mockReturnValue(new Promise(() => {}));
+  act(() => setTabStatus("cut-row", "t1", "waiting", false, Date.now() + 10_000));
+  expect(result.current.id).toBe("going_on");
+  // The same status again, without the time: the runtime gave up.
+  act(() => setTabStatus("cut-row", "t1", "waiting", false, null));
+  expect(result.current.id).toBe("needs_attention");
+});
+
+it("reads a row nobody has told the facts of from its own tabs, a chat that goes on by itself too", () => {
+  const row = (goesOnAt?: number) => renderHook(() => useSessionRowStatus([{ id: "cloud:new", tabs: [{ status: "waiting", goesOnAt }] } as never])).result.current.id;
+  expect(row(Date.now() + 10_000)).toBe("going_on");
+  expect(row()).not.toBe("going_on");
 });

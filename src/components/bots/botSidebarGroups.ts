@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { useMemo, useRef } from "react";
 import { PROJECT_VISIBLE_LIMIT, areRowsExpanded, isHiddenWorkerSession, orderConversations, useExpandedProjectRowsVersion } from "@/components/layout/SessionSidebar";
 import { passesSidebarViewFilters } from "@/components/layout/SidebarTitlebar";
@@ -63,7 +64,8 @@ export interface BotSidebarGroup {
 }
 
 const NO_WORKERS: Record<string, SessionEntry[]> = {};
-const has = (status: "waiting" | "in_progress") => (session: SessionEntry) => session.tabs.some((tab) => tab.status === status);
+const atWork = (session: SessionEntry) => session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
+const needsPerson = (session: SessionEntry) => session.tabs.some((tab) => tabNeedsPerson(tab));
 /** A turn that ended in an error, until it is read or the next one starts. */
 const turnFailed = (session: SessionEntry) => session.tabs.some((tab) => tab.status === "completed" && tab.turnFailed === true);
 const inTurn = (session: SessionEntry) => session.tabs.some((tab) => tab.status === "waiting" || tab.status === "in_progress");
@@ -152,8 +154,8 @@ export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGrou
         quietRunsOpen,
         failedRuns,
         failed: own.filter((session) => turnFailed(session) && !failedRuns.includes(session.id)).length,
-        working: own.filter(has("in_progress")).length,
-        waiting: own.filter(has("waiting")).length,
+        working: own.filter(atWork).length,
+        waiting: own.filter(needsPerson).length,
         workersOf: nested.workersOf,
         runs,
         open: filter.active || isFoldOpen(prefs.sidebarSections, botGroupKey(bot.id), busy || pageOpen || selectedId !== null),

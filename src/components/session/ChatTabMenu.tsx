@@ -30,7 +30,7 @@ import {
   isShellPeer,
   openRowTab,
   peerLabel,
-  peerStatus,
+  peerShownStatus,
   useSessionSwarmTabFilter,
   useTabRow,
   visibleSessionStripTabs,
@@ -66,7 +66,7 @@ const TAB_POSITION_SHORTCUTS = [
 const MENU_WIDTH = 328;
 const MENU_MARGIN = 8;
 
-function statusWord(status: ReturnType<typeof peerStatus>): string {
+function statusWord(status: ReturnType<typeof peerShownStatus>): string {
   switch (status) {
     case "in_progress":
       return "Working";
@@ -203,8 +203,8 @@ export function ChatTabMenu({
 
   // Badge dot reflects the most urgent *other* chat so nothing hidden needs you unnoticed.
   const otherTabs = chatTabs.filter((tab) => tab.key !== activePeer.key);
-  const otherNeedsYou = otherTabs.some((tab) => peerStatus(tab) === "waiting");
-  const otherWorking = !otherNeedsYou && otherTabs.some((tab) => peerStatus(tab) === "in_progress");
+  const otherNeedsYou = otherTabs.some((tab) => peerShownStatus(tab) === "waiting");
+  const otherWorking = !otherNeedsYou && otherTabs.some((tab) => peerShownStatus(tab) === "in_progress");
 
   // Compute split availability against chat-only panes (matches #2043 WorkspacePanes / TabMenu).
   const chatKeys = chatTabs.map((tab) => tab.key);
@@ -375,7 +375,7 @@ export function ChatTabMenu({
               const isActive = tab.key === activePeer.key;
               const isEditing = editingKey === tab.key;
               const label = labelOf(tab);
-              const status = peerStatus(tab);
+              const status = peerShownStatus(tab);
               const shortcutId: ShortcutId | null =
                 index < TAB_POSITION_SHORTCUTS.length
                   ? TAB_POSITION_SHORTCUTS[index]!

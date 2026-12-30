@@ -1,3 +1,4 @@
+import { goesOnByItself } from "@terminalx/portable/goesOn";
 import { basename } from "@/lib/paths";
 import type { HarnessInfo, Project, SessionEntry, TabStatus, Workspace } from "@/types/session";
 import { workspaceName } from "@terminalx/portable/dashboard";
@@ -222,7 +223,7 @@ export function buildPaletteIndex(
         harness: tab.harness,
         harnessName,
         ...(tab.model ? { model: tab.model } : {}),
-        status: tab.status,
+        status: goesOnByItself(tab) ? "in_progress" : tab.status,
         modified: tab.modified || session.modified,
         projectPath: session.projectPath,
         primary,

@@ -41,7 +41,7 @@ const fixture = (state) => `
   backend.answers.bots_needs_you = () => ({ entries: [], counts: [] });
   // As the runtime tells it: the facts of each row, with why its tab is as it is.
   backend.answers.session_row_statuses = ({ ids }) => Object.fromEntries(sessions.filter((session) => ids.includes(session.id)).map((session) => [session.id, {
-    tabs: session.tabs.map((tab) => ({ status: tab.status, activity: tab.status === "completed" && tab.turnFailed ? "turn_failed" : null })), branch: session.branch ?? null, branchStatus: null, work: null, started: true, sharedBranch: false }]));
+    tabs: session.tabs.map((tab) => (tab.goesOnAt ? { status: "in_progress", activity: "going_on" } : { status: tab.status, activity: tab.status === "completed" && tab.turnFailed ? "turn_failed" : null })), branch: session.branch ?? null, branchStatus: null, work: null, started: true, sharedBranch: false }]));
   localStorage.setItem("raccoon.prefs", JSON.stringify({ ...JSON.parse(localStorage.getItem("raccoon.prefs") ?? "{}"), ...prefs, sidebarWidth: innerWidth < 1000 ? 220 : 300 }));
 `;
 
@@ -90,6 +90,20 @@ const cases = [
         "the row of a bot on a computer that is away says so": (await line("b2")) === "Offline",
         "a paused bot there says both": /^Paused.* · Offline$/.test(await line("b3")),
         "the Bot tab says it in a sentence, with the way to its chat": (await notice.textContent()).includes("Stopped by the usage limit") && (await notice.getByRole("button", { name: "Open its chat" }).count()) === 1,
+      };
+    } },
+  { name: "a chat that goes on by itself", state: `
+      sessions.push(chat("b1", "c1", "Compare the two builds and write down what differs", 1, { status: "waiting", goesOnAt: Date.now() + 600_000 }), chat("b2", "c2", "Read the release notes", 1, { status: "waiting", goesOnAt: Date.now() + 600_000 }),
+        chat("b3", "c3", "May it restart the check?", 3, { status: "waiting" }));
+      prefs.sidebarSections = { "bot:b1": "expanded", "bot:b2": "collapsed", "bot:b3": "collapsed" };`,
+    ready: (rail) => rail.getByTestId("row-status-dot").first().waitFor(),
+    checks: async (rail) => {
+      const bot = (id) => rail.locator(`[data-bot-group=${id}]`);
+      const marks = async (id) => (await bot(id).getByTestId("bot-row-folded-mark").evaluateAll((all) => all.map((mark) => mark.dataset.state))).join(" ");
+      return {
+        "its row is at work, and does not call the person": (await bot("b1").getByTestId("row-status-dot").evaluateAll((dots) => dots.map((dot) => dot.dataset.statusTone))).join(" ") === "working",
+        "a folded bot with only such a chat is at work": (await marks("b2")) === "working",
+        "a folded bot with a chat that asks calls the person": (await marks("b3")) === "waiting",
       };
     } },
   { name: "folders and a pin", state: `

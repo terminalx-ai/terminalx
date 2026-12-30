@@ -1046,13 +1046,15 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
   const session = getSessions().sessions.find((s) => s.id === sessionId);
   const tab = session?.tabs.find((t) => t.id === tabId);
   const prev = tab?.status ?? "idle";
-  patchTab(sessionId, tabId, { status, turnFailed, ...(prev !== status || goesOnAt !== undefined ? { goesOnAt: goesOnAt ?? undefined } : {}) });
+  const goesOn = prev !== status || goesOnAt !== undefined ? goesOnAt ?? undefined : tab?.goesOnAt;
+  const rowChanged = prev !== status || goesOn !== (tab?.goesOnAt ?? undefined);
+  patchTab(sessionId, tabId, { status, turnFailed, goesOnAt: goesOn });
   touch(k, true);
-  if (prev !== status) {
+  if (rowChanged) {
     if (session) {
       syncSessionTabStatus(
         sessionId,
-        session.tabs.map((t) => (t.id === tabId ? { status, turnFailed } : { status: t.status, turnFailed: t.turnFailed })),
+        session.tabs.map((t) => (t.id === tabId ? { status, turnFailed, goesOnAt: goesOn } : { status: t.status, turnFailed: t.turnFailed, goesOnAt: t.goesOnAt })),
       );
     } else {
       refreshSessionRowSoon(sessionId);

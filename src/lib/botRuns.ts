@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { relativeTime } from "@/lib/time";
 import type { BotItem, BotItemActivity, BotItemCheckBack, BotItemRunView, BotRunPiece, BotRunTry } from "@/types/botItems";
 import type { SessionEntry } from "@/types/session";
@@ -140,8 +141,8 @@ export function itemRunChip(item: Pick<BotItem, "runViews" | "question">): strin
 
 /** When a started-by row's session last changed, or that it never started. */
 export function startedStateLine(session: SessionEntry): string {
-  if (session.tabs.some((tab) => tab.status === "in_progress")) return "working";
-  if (session.tabs.some((tab) => tab.status === "waiting")) return "waits for you";
+  if (session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab))) return "working";
+  if (session.tabs.some((tab) => tabNeedsPerson(tab))) return "waits for you";
   const ran = session.tabs.some((tab) => !!tab.hasMessages || (tab.usage?.models ?? []).length > 0);
   return ran ? relativeTime(session.modified || session.created) : "not started";
 }
