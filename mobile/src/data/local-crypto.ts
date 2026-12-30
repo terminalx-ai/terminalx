@@ -25,6 +25,7 @@ const decoder = new TextDecoder();
 
 let cachedKey: Uint8Array | null = null;
 let keyInFlight: Promise<Uint8Array> | null = null;
+let clearInFlight: Promise<void> | null = null;
 let keyGeneration = 0;
 let migratedAccessibility = false;
 
@@ -43,7 +44,13 @@ export async function getLocalStorageKey(): Promise<Uint8Array> {
   if (cachedKey) return cachedKey;
   if (keyInFlight) return keyInFlight;
   const started = keyGeneration;
+  const waitForClear = clearInFlight;
   const run = (async () => {
+    if (waitForClear) await waitForClear;
+    if (keyGeneration !== started) {
+      // A newer clearLocalStorageKey() superseded this read while waiting: do not touch Keychain.
+      return secureRandom.bytes(KEY_LEN);
+    }
     // Do not swallow transient Keychain errors (e.g. device locked before first unlock)
     // as "key missing", which would rotate and overwrite the key and break local caches.
     const existing = await SecureStore.getItemAsync(LOCAL_STORAGE_KEY, SECURE_OPTIONS);
@@ -55,7 +62,7 @@ export async function getLocalStorageKey(): Promise<Uint8Array> {
           // Re-writing the same value with `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` atomically
           // updates `kSecAttrAccessible` in place via `SecItemUpdate` so later background
           // wakes do not fail with `errSecInteractionNotAllowed`.
-          if (!migratedAccessibility && afterFirstUnlockThisDeviceOnly() !== undefined) {
+          if (keyGeneration === started && !migratedAccessibility && afterFirstUnlockThisDeviceOnly() !== undefined) {
             try {
               await SecureStore.setItemAsync(LOCAL_STORAGE_KEY, existing, SECURE_OPTIONS);
               if (keyGeneration === started) migratedAccessibility = true;
@@ -71,10 +78,12 @@ export async function getLocalStorageKey(): Promise<Uint8Array> {
       }
     }
     const created = secureRandom.bytes(KEY_LEN);
-    await SecureStore.setItemAsync(LOCAL_STORAGE_KEY, b64(created), SECURE_OPTIONS);
     if (keyGeneration === started) {
-      migratedAccessibility = true;
-      cachedKey = created;
+      await SecureStore.setItemAsync(LOCAL_STORAGE_KEY, b64(created), SECURE_OPTIONS);
+      if (keyGeneration === started) {
+        migratedAccessibility = true;
+        cachedKey = created;
+      }
     }
     return created;
   })().finally(() => {
@@ -88,9 +97,21 @@ export async function getLocalStorageKey(): Promise<Uint8Array> {
 export async function clearLocalStorageKey(): Promise<void> {
   keyGeneration++;
   cachedKey = null;
-  keyInFlight = null;
   migratedAccessibility = false;
-  await SecureStore.deleteItemAsync(LOCAL_STORAGE_KEY, SECURE_OPTIONS).catch(() => undefined);
+  const previousClear = clearInFlight;
+  const previousKey = keyInFlight;
+  keyInFlight = null;
+  const run = (async () => {
+    // Wait for any earlier clear and any in-flight Keychain read/write to settle before
+    // deleting so a racing migration or key creation cannot resurrect a pre-sign-out key.
+    if (previousClear) await previousClear;
+    if (previousKey) await previousKey.catch(() => undefined);
+    await SecureStore.deleteItemAsync(LOCAL_STORAGE_KEY, SECURE_OPTIONS).catch(() => undefined);
+  })().finally(() => {
+    if (clearInFlight === run) clearInFlight = null;
+  });
+  clearInFlight = run;
+  return run;
 }
 
 /** Resets only the in-memory key cache (for tests simulating app restart). */
@@ -98,6 +119,7 @@ export function resetLocalStorageKeyCacheForTests(): void {
   keyGeneration++;
   cachedKey = null;
   keyInFlight = null;
+  clearInFlight = null;
   migratedAccessibility = false;
 }
 

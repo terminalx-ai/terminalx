@@ -7,6 +7,9 @@ const mocks = vi.hoisted(() => ({
   secureSetOpts: [] as unknown[],
   secureGetError: null as Error | null,
   secureSetError: null as Error | null,
+  secureGetHook: null as ((key: string, next: () => Promise<string | null>) => Promise<string | null>) | null,
+  secureSetHook: null as ((key: string, value: string, opts: unknown, next: () => Promise<void>) => Promise<void>) | null,
+  secureDeleteHook: null as ((key: string, next: () => Promise<void>) => Promise<void>) | null,
 }));
 
 vi.mock("@react-native-async-storage/async-storage", () => ({
@@ -25,19 +28,29 @@ vi.mock("expo-secure-store", () => ({
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
   getItemAsync: async (key: string) => {
-    if (mocks.secureGetError) throw mocks.secureGetError;
-    return mocks.secureStore.get(key) ?? null;
+    const run = async () => {
+      if (mocks.secureGetError) throw mocks.secureGetError;
+      return mocks.secureStore.get(key) ?? null;
+    };
+    return mocks.secureGetHook ? mocks.secureGetHook(key, run) : run();
   },
   setItemAsync: async (key: string, value: string, opts?: unknown) => {
-    if (mocks.secureSetError) throw mocks.secureSetError;
-    mocks.secureSetOpts.push(opts);
-    mocks.secureStore.set(key, value);
+    const run = async () => {
+      if (mocks.secureSetError) throw mocks.secureSetError;
+      mocks.secureSetOpts.push(opts);
+      mocks.secureStore.set(key, value);
+    };
+    return mocks.secureSetHook ? mocks.secureSetHook(key, value, opts, run) : run();
   },
-  deleteItemAsync: async (key: string) => { mocks.secureStore.delete(key); },
+  deleteItemAsync: async (key: string) => {
+    const run = async () => { mocks.secureStore.delete(key); };
+    return mocks.secureDeleteHook ? mocks.secureDeleteHook(key, run) : run();
+  },
 }));
 
 const {
   clearLocalStorageKey,
+  getLocalStorageKey,
   isSealedLocalEnvelope,
   LOCAL_STORAGE_KEY,
   openLocalString,
@@ -52,6 +65,9 @@ beforeEach(async () => {
   mocks.secureSetOpts.length = 0;
   mocks.secureGetError = null;
   mocks.secureSetError = null;
+  mocks.secureGetHook = null;
+  mocks.secureSetHook = null;
+  mocks.secureDeleteHook = null;
   resetLocalStorageKeyCacheForTests();
   await clearTranscriptCaches();
 });
@@ -145,5 +161,85 @@ describe("S-48: encrypted local-host transcripts, saved summaries, drafts, and s
     // Once unlocked, the original key still decrypts existing data.
     mocks.secureGetError = null;
     expect(await openLocalString(sealed, purpose)).toBe("preserved");
+  });
+
+  it("never resurrects a deleted pre-sign-out key when clearLocalStorageKey races with getLocalStorageKey", async () => {
+    const purpose = "terminalx:draft:host-1:s-1:t-1";
+    const sealed = await sealLocalString("secret-before-signout", purpose);
+    const originalRaw = mocks.secureStore.get(LOCAL_STORAGE_KEY)!;
+
+    // Case 1: clearLocalStorageKey() runs while getItemAsync() is pending for an existing key.
+    // The stale read must not run the migration setItemAsync() after sign-out.
+    resetLocalStorageKeyCacheForTests();
+    mocks.secureSetOpts.length = 0;
+    let releaseGet!: () => void;
+    mocks.secureGetHook = async (_key, next) => {
+      const value = await next();
+      await new Promise<void>((resolve) => { releaseGet = resolve; });
+      return value;
+    };
+    const pendingRead = getLocalStorageKey();
+    await Promise.resolve();
+    const clearDuringGet = clearLocalStorageKey();
+    releaseGet();
+    await Promise.all([pendingRead, clearDuringGet]);
+    mocks.secureGetHook = null;
+    expect(mocks.secureSetOpts).toEqual([]);
+    expect(mocks.secureStore.has(LOCAL_STORAGE_KEY)).toBe(false);
+    expect(await openLocalString(sealed, purpose)).toBeNull();
+
+    // Case 2: clearLocalStorageKey() runs while an accessibility migration setItemAsync() is already in flight.
+    // clearLocalStorageKey() must wait for setItemAsync() to finish before deleting the key.
+    resetLocalStorageKeyCacheForTests();
+    mocks.secureStore.set(LOCAL_STORAGE_KEY, originalRaw);
+    let setStarted!: () => void;
+    const setEntered = new Promise<void>((resolve) => { setStarted = resolve; });
+    let releaseSet!: () => void;
+    mocks.secureSetHook = async (_key, _value, _opts, next) => {
+      setStarted();
+      await new Promise<void>((resolve) => { releaseSet = resolve; });
+      await next();
+    };
+    const migratingRead = getLocalStorageKey();
+    await setEntered;
+    const clearDuringSet = clearLocalStorageKey();
+    releaseSet();
+    await Promise.all([migratingRead, clearDuringSet]);
+    mocks.secureSetHook = null;
+    expect(mocks.secureStore.has(LOCAL_STORAGE_KEY)).toBe(false);
+    expect(await openLocalString(sealed, purpose)).toBeNull();
+
+    // Case 3: clearLocalStorageKey() runs while fresh key creation setItemAsync() is in flight,
+    // and a new getLocalStorageKey() starts before deleteItemAsync() finishes.
+    resetLocalStorageKeyCacheForTests();
+    mocks.secureStore.clear();
+    let createSetStarted!: () => void;
+    const createSetEntered = new Promise<void>((resolve) => { createSetStarted = resolve; });
+    let releaseCreateSet!: () => void;
+    mocks.secureSetHook = async (_key, _value, _opts, next) => {
+      createSetStarted();
+      await new Promise<void>((resolve) => { releaseCreateSet = resolve; });
+      await next();
+    };
+    let deleteStarted!: () => void;
+    const deleteEntered = new Promise<void>((resolve) => { deleteStarted = resolve; });
+    let releaseDelete!: () => void;
+    mocks.secureDeleteHook = async (_key, next) => {
+      deleteStarted();
+      await new Promise<void>((resolve) => { releaseDelete = resolve; });
+      await next();
+    };
+    const creating = getLocalStorageKey();
+    await createSetEntered;
+    const clearDuringCreate = clearLocalStorageKey();
+    releaseCreateSet();
+    await deleteEntered;
+    mocks.secureSetHook = null;
+    const afterSignOut = getLocalStorageKey();
+    releaseDelete();
+    const [preKey, postKey] = await Promise.all([creating, afterSignOut, clearDuringCreate]);
+    mocks.secureDeleteHook = null;
+    expect(Buffer.from(postKey).equals(Buffer.from(preKey))).toBe(false);
+    expect(mocks.secureStore.has(LOCAL_STORAGE_KEY)).toBe(true);
   });
 });
