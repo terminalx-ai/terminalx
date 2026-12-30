@@ -320,6 +320,10 @@ pub fn call(manager: &SessionManager, operation: &str, params: &serde_json::Valu
     if let Some(answer) = super::suggestions::runtime_call(manager, operation, params) {
         return answer;
     }
+    // Recurring friction and suggested fixes logged by bots.
+    if let Some(answer) = super::fixes::runtime_call(manager, operation, params) {
+        return answer;
+    }
     // What reached it from GitHub and Linear, and what it posted there (PRO-480).
     if let Some(answer) = super::channels::runtime_call(operation, params) {
         return answer;

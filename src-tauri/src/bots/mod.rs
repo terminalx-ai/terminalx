@@ -22,6 +22,7 @@ pub mod duties;
 pub mod brief;
 pub mod builtins;
 pub mod enforce;
+pub mod fixes;
 pub mod handoffs;
 pub mod items;
 pub mod phone;

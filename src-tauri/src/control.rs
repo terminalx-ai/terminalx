@@ -1230,6 +1230,7 @@ impl ControlService {
             "bots.items.list" | "bots.items.show" | "bots.items.add" | "bots.items.set" | "bots.items.ask" | "bots.items.plan" | "bots.items.ask-merge" | "bots.items.check" | "bots.items.comment" | "bots.items.done" => self.bot_items(command, params),
             "bots.handoff" | "bots.tell" | "bots.handoffs" => self.bot_handoffs(command, params),
             "bots.suggest" => self.bot_suggest(params),
+            "bots.fixes.log" | "bots.fixes.list" | "bots.fixes.dismiss" | "bots.fixes.apply" => self.bot_fixes(command, params),
             "bots.post" | "bots.reply" => self.bot_channels(command, params),
             "bots.message" => self.bot_message(params),
             "bots.dutyOff" => self.bot_duty_off(params),
@@ -4648,6 +4649,7 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "runs.show",
     "bots.list",
     "bots.show",
+    "bots.fixes.list",
     "automations.list",
     "automations.show",
     "automations.runs",
@@ -4703,6 +4705,8 @@ const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
     "bots.tell",
     "bots.handoffs",
     "bots.suggest",
+    "bots.fixes.log",
+    "bots.fixes.list",
     "bots.post",
     "bots.reply",
     "bots.message",
@@ -10968,6 +10972,8 @@ mod bot_handoffs;
 // A bot's suggestions from the command line (PRO-477).
 #[path = "control_bot_suggestions.rs"]
 mod bot_suggestions;
+#[path = "control_bot_fixes.rs"]
+mod bot_fixes;
 
 // Bots' posts on GitHub and Linear from the command line (PRO-480).
 #[path = "control_bot_channels.rs"]

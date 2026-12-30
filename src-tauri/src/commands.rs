@@ -9903,6 +9903,40 @@ pub async fn bot_suggestion_dismiss(state: State<'_, AppState>, id: String, numb
     bots_call(state, "suggestionDismiss", serde_json::json!({"id": id, "number": number})).await
 }
 
+// Recurring friction and suggested fixes logged by bots.
+
+/// Every fix logged by bots, newest first, with revision and unreadable count.
+#[tauri::command]
+pub async fn bot_fixes(state: State<'_, AppState>) -> CmdResult<serde_json::Value> {
+    bots_call(state, "fixes", serde_json::json!({})).await
+}
+
+/// Dismiss a bot-logged fix.
+#[tauri::command]
+pub async fn bot_fix_dismiss(state: State<'_, AppState>, id: String) -> CmdResult<serde_json::Value> {
+    bots_call(state, "fixDismiss", serde_json::json!({"id": id})).await
+}
+
+/// Move a bot-logged fix to in_review (opening a pull request) or mark it applied.
+#[tauri::command]
+pub async fn bot_fix_apply(
+    state: State<'_, AppState>,
+    id: String,
+    pr_url: Option<String>,
+    mark_applied: Option<bool>,
+) -> CmdResult<serde_json::Value> {
+    bots_call(
+        state,
+        "fixApply",
+        serde_json::json!({
+            "id": id,
+            "prUrl": pr_url,
+            "markApplied": mark_applied.unwrap_or(false),
+        }),
+    )
+    .await
+}
+
 /// A bot's newest mentions on GitHub and Linear, and what it posted there (PRO-480).
 #[tauri::command]
 pub async fn bot_channels(state: State<'_, AppState>, id: String) -> CmdResult<serde_json::Value> {
