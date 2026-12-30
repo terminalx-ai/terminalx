@@ -54,6 +54,8 @@ export interface TabEntry {
   turnFailed?: boolean;
   /** The usage limit its agent stopped at, until a turn starts: read or not, it can do nothing before it resets. */
   usageLimit?: { resetsAtMs?: number };
+  /** Its turn was cut off and it goes on by itself at this time, in ms (`@terminalx/portable/goesOn`). Only beside `waiting`. */
+  goesOnAt?: number | null;
   /** A persisted reminder, independent of the agent status. */
   markedUnread?: boolean;
   created: string;

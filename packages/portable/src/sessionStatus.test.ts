@@ -31,6 +31,7 @@ describe("session status shared by desktop, CLI and phone", () => {
     ["setup_failed", "Needs you", "Setup failed", /could not start/],
     ["stopping", "Working", "Stopping", /stop/],
     ["background", "Working", "Waiting on background task", /background/],
+    ["going_on", "Working", "Goes on soon", /by itself/],
     ["local_only", "Uncommitted", "Local only", /no pull request/],
     ["checks_running", "In review", "Checks running", /pending or running/],
     ["merge_conflict", "Needs you", "Merge conflict", /conflicts/],

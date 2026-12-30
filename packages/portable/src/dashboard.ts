@@ -10,6 +10,8 @@ export interface DashboardTab {
   markedUnread?: boolean;
   lastMessageAt?: string | null;
   hasMessages?: boolean;
+  /** When it goes on by itself, in ms (`goesOn.ts`). */
+  goesOnAt?: number | null;
 }
 
 export interface DashboardSession {

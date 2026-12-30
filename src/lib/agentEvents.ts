@@ -1016,8 +1016,11 @@ export function tabStatusReports(sessionId: string, tabId: string): number {
   return logs.get(key(sessionId, tabId))?.statusReports ?? 0;
 }
 
-/** `turnFailed`: it is `completed` because its turn ended in an error. */
-export function setTabStatus(sessionId: string, tabId: string, status: TabStatus, turnFailed = false) {
+/**
+ * `turnFailed`: it is `completed` because its turn ended in an error. `goesOnAt`: it goes on by itself then. A change of
+ * status ends the one before, so it is gone unless this one brings it.
+ */
+export function setTabStatus(sessionId: string, tabId: string, status: TabStatus, turnFailed = false, goesOnAt?: number | null) {
   const k = key(sessionId, tabId);
   const log = getLog(k);
   log.status = status;
@@ -1026,7 +1029,7 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
   const session = getSessions().sessions.find((s) => s.id === sessionId);
   const tab = session?.tabs.find((t) => t.id === tabId);
   const prev = tab?.status ?? "idle";
-  patchTab(sessionId, tabId, { status, turnFailed });
+  patchTab(sessionId, tabId, { status, turnFailed, ...(prev !== status || goesOnAt !== undefined ? { goesOnAt: goesOnAt ?? undefined } : {}) });
   touch(k, true);
   if (prev !== status) {
     if (session) {
@@ -1167,7 +1170,7 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
             patchTab(session.id, tab.id, { resetLogId: tab.resetLogId, resetBackupId: tab.resetBackupId, resetTurn: tab.resetTurn, resetFilesRestored: tab.resetFilesRestored });
             await reloadTabHistory(session.id, tab.id, tab.resetLogId);
           }
-          if (old && old === current && old.status !== tab.status) setTabStatus(session.id, tab.id, tab.status, tab.turnFailed);
+          if (old && old === current && old.status !== tab.status) setTabStatus(session.id, tab.id, tab.status, tab.turnFailed, tab.goesOnAt);
         }
       }
     } catch { /* Keep the last verified state when the backend is unavailable. */ }
