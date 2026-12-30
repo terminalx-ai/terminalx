@@ -3,6 +3,7 @@ import { contextMaxForUsage } from "./events";
 import { shellRecord, withoutHarnessBlocks, type ShellRecord } from "./harnessText";
 import { compactionOperationKey, emptyCompactionLifecycle, reduceCompactionLifecycle, type CompactionLifecycle, type CompactionOperation } from "./compactionLifecycle";
 import { BackgroundTaskReplay } from "./backgroundTasks";
+import { nativeApproval } from "./nativeApproval";
 
 export { backgroundTaskReport } from "./backgroundTasks";
 export * from "./swarmLinks";
@@ -222,6 +223,8 @@ export interface PendingAsk {
   agentType?: string;
   cwd?: string;
   input?: unknown;
+  /** What a native Codex approval asks for besides its command, if anything (nativeApproval.ts). A card has to say it. */
+  more?: Record<string, unknown>;
   options?: PermissionOption[];
   questions?: Question[];
 }
@@ -1105,14 +1108,11 @@ export class TranscriptReducer {
           toolUseId: payload.toolUseId,
           seq: event.seq,
           kind: "permission",
-          toolName: payload.toolName,
-          title: payload.title,
-          description: payload.description,
+          ...nativeApproval({ toolName: payload.toolName, title: payload.title, description: payload.description, input: payload.input }),
           reason: payload.reason,
           agentId: payload.agentId,
           agentType: payload.agentType,
           cwd: payload.cwd,
-          input: payload.input,
           options: payload.options,
         });
         this.asksVersion++;
