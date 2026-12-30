@@ -3483,13 +3483,6 @@ impl Terminals {
         crate::store::activity::report_error(message);
     }
 
-    /// Whether process `pid` is the supervisor of a terminal, open or closed
-    /// with something of it still running.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn supervises(&self, pid: u32) -> bool {
-        self.groups.lock().unwrap().iter().any(|(_, group)| group.owner().is_some_and(|owner| owner.pending() && owner.supervisor() == Some(pid)))
-    }
-
     /// Each launch a supervisor owns that a handover cannot carry as it
     /// stands (starting, mid-release or lost), by the title or name of its
     /// terminal: what a handover waits for on Linux (#467). Ownership whose
@@ -4095,7 +4088,7 @@ mod supervised_tests {
         std::thread::sleep(Duration::from_millis(300));
         assert!(!gone(job), "the job runs on after its shell");
         assert!(!terminals.owned_groups().is_empty(), "the launch is still owned");
-        let helper = terminals.groups.lock().unwrap().iter().find_map(|(id, group)| (id == "exits:shell").then(|| group.owner().unwrap().supervisor().unwrap())).unwrap();
+        let helper = terminals.groups.lock().unwrap().iter().find_map(|(id, group)| (id == "exits:shell").then(|| group.owner().unwrap().supervisor_for_test().unwrap())).unwrap();
         assert_eq!(terminals.owned_groups(), [helper], "a reaped shell's pid is not reported: it may be reused");
         assert!(terminals.census_groups().is_empty(), "Stop All has no pid to recheck for a supervised launch");
         terminals.stop_owned_groups(Duration::from_secs(10));
@@ -4188,7 +4181,7 @@ mod supervised_tests {
         struct Kill(i32);
         impl Drop for Kill { fn drop(&mut self) { unsafe { libc::kill(self.0, libc::SIGKILL); } } }
         let _orphan = Kill(shell);
-        let helper = owner.supervisor().unwrap() as i32;
+        let helper = owner.supervisor_for_test().unwrap() as i32;
         unsafe { libc::kill(helper, libc::SIGSTOP); }
         owner.lose_for_test();
         assert_eq!(terminals.release_lost("stuck:shell"), 0, "not at once: it might still settle");
@@ -4214,7 +4207,7 @@ mod supervised_tests {
         impl Drop for Kill { fn drop(&mut self) { unsafe { libc::kill(self.0, libc::SIGKILL); } } }
         let _orphan = Kill(shell);
         // Killed outright, the supervisor ends nothing: its shell runs on.
-        unsafe { libc::kill(owner.supervisor().unwrap() as i32, libc::SIGKILL); }
+        unsafe { libc::kill(owner.supervisor_for_test().unwrap() as i32, libc::SIGKILL); }
         wait_for("the dead supervisor to be reaped", || owner.lost_for_good());
         std::thread::sleep(Duration::from_millis(200));
         assert!(owner.pending(), "nothing the runtime observes settles it");

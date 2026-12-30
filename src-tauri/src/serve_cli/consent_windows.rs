@@ -419,6 +419,15 @@ fn witness_pid(run: &Path, socket: &Path, nonce: &str) -> Result<Pid> {
     Ok(pid)
 }
 
+/// Whether something this runtime started let `pid` go: no process above it
+/// says so any more, but it is still in the job of a terminal, or of another
+/// program tied to the runtime, which nothing started in one leaves. One that
+/// cannot be told, by its job or by the processes above it, is taken to be.
+pub fn left_behind_by(_runtime: Pid, pid: Pid) -> bool {
+    let held = crate::pty::pane_jobs::hold(pid).and_then(|held| Ok(held || crate::win::process::is_tied(pid)?));
+    held.unwrap_or(true) || above(pid).is_err()
+}
+
 /// Whether `ancestor` started `pid`, or started what did.
 pub fn descends_from(pid: Pid, ancestor: Pid) -> bool {
     above(pid).is_ok_and(|line| line.contains(&ancestor))
@@ -426,7 +435,7 @@ pub fn descends_from(pid: Pid, ancestor: Pid) -> bool {
 
 /// The processes above `pid`, nearest first. A recorded parent that started
 /// after its child is a later process with a reused pid, and ends the line.
-pub fn above(pid: Pid) -> std::io::Result<Vec<Pid>> {
+fn above(pid: Pid) -> std::io::Result<Vec<Pid>> {
     let table = crate::win::process::processes()?;
     let parent_of = |pid: Pid| table.iter().find(|entry| entry.pid == pid).map(|entry| entry.parent);
     let mut line = Vec::new();

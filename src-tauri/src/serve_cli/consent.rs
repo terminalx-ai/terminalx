@@ -796,7 +796,7 @@ pub fn left_behind_by(app: libc::pid_t, pid: libc::pid_t) -> bool {
 }
 
 /// The processes above `pid`, nearest first, up to the one the system itself started or took over.
-pub fn above(pid: libc::pid_t) -> Vec<libc::pid_t> {
+fn above(pid: libc::pid_t) -> Vec<libc::pid_t> {
     let mut line = Vec::new();
     let mut current = pid;
     while line.len() < 4096 {
@@ -1200,6 +1200,18 @@ pub(crate) mod tests {
         (pid, input)
     }
 
+    /// Processes launchd started, as it does an app opened from the Dock, the longest running first.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn started_by_the_system() -> Vec<libc::pid_t> {
+        let listed = std::process::Command::new("ps").args(["-xo", "pid=,ppid="]).output().unwrap();
+        let mut found: Vec<libc::pid_t> = String::from_utf8_lossy(&listed.stdout).lines()
+            .filter_map(|line| line.trim().split_once(char::is_whitespace))
+            .filter(|(_, parent)| parent.trim() == "1").filter_map(|(pid, _)| pid.parse().ok())
+            .filter(|pid| started_by_launchd(*pid)).collect();
+        found.sort_unstable();
+        found
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn a_process_that_let_go_of_everything_is_still_counted_to_the_app_that_started_it() {
@@ -1215,12 +1227,7 @@ pub(crate) mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
 
-        // Apps opened from the Dock are started by launchd, as these are.
-        let listed = std::process::Command::new("ps").args(["-xo", "pid=,ppid="]).output().unwrap();
-        let of_launchd: Vec<libc::pid_t> = String::from_utf8_lossy(&listed.stdout).lines()
-            .filter_map(|line| line.trim().split_once(char::is_whitespace))
-            .filter(|(_, parent)| parent.trim() == "1").filter_map(|(pid, _)| pid.parse().ok())
-            .filter(|pid| started_by_launchd(*pid)).collect();
+        let of_launchd = started_by_the_system();
         assert!(!of_launchd.is_empty());
         for other in of_launchd {
             assert!(!left_behind_by(me, other), "{other}");
