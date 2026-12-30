@@ -24,7 +24,7 @@ import {
   type ExternalMcpStatusView,
 } from "@/lib/externalMcp";
 import { setExternalMcpStatus } from "@/lib/externalMcpStatus";
-import { accessWords } from "@/lib/outsideApps";
+import { accessWords, narrowerToken } from "@/lib/outsideApps";
 import { useSettingsFile } from "@/lib/settingsFile";
 import { StateWord } from "@/components/ui/page";
 import { SETTINGS_CARD_CONTAINER_CLASS, SettingsFold } from "./SettingsCard";
@@ -193,6 +193,7 @@ export function ExternalMcpSettings() {
   };
 
   const cfg = status?.settings ?? null;
+  const tokenAccess = cfg && narrowerToken(cfg);
   const parsedPort = Number(portDraft.trim());
   const portError = validateExternalMcpPort(parsedPort);
   const publicUrlError = validateExternalMcpPublicUrl(publicUrlDraft);
@@ -586,8 +587,8 @@ export function ExternalMcpSettings() {
             </div>
           </div>
 
-          {status?.tokenAccess && (
-            <p className="text-xs text-muted-foreground">The token keeps what it had before you let an app do more: {accessWords(status.tokenAccess).toLowerCase()}. It follows the switches above again once you change one.</p>
+          {tokenAccess && (
+            <p className="text-xs text-muted-foreground">The token does not get what you let an app do: it {accessWords(tokenAccess).replace(/^./, (first) => first.toLowerCase())}. To give it more, switch that off and on again above.</p>
           )}
 
           {/* Static Bearer Token & Client Config Snippets */}

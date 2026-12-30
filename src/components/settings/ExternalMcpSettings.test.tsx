@@ -237,6 +237,20 @@ describe("ExternalMcpSettings", () => {
     expect(screen.queryByText("Invalid Date")).toBeNull();
   });
 
+  it("says what the token may do when an app was let do more than it", async () => {
+    const settings = { ...makeStatus().settings, enabled: true, readOnly: false, allowCloud: true };
+    currentStatus = makeStatus({ running: true, settings: { ...settings, token: { work: true, machines: true, cloud: true } } });
+    const { unmount } = render(<ExternalMcpSettings />);
+    openFolds();
+    await screen.findByRole("button", { name: "Copy token" });
+    expect(screen.queryByText(/The token does not get/)).toBeNull();
+    unmount();
+    currentStatus = makeStatus({ running: true, settings: { ...settings, token: { work: false, machines: true, cloud: true } } });
+    render(<ExternalMcpSettings />);
+    openFolds();
+    expect(await screen.findByText(/it only looks, also on your cloud VMs\./)).toBeTruthy();
+  });
+
   it("only requests the static Bearer token on explicit Copy Bearer Token click and copies via native copy_text", async () => {
     render(<ExternalMcpSettings />);
     openFolds();

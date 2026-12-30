@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { hostFamily } from "@/lib/platform";
 import type { PlatformFamily } from "@terminalx/portable/platformProfiles";
-import type { AuthorizedClientView, GoesTo, OutsideAccess, SignInRequest } from "@/lib/externalMcp";
+import type { AuthorizedClientView, ExternalMcpSettings, GoesTo, OutsideAccess, SignInRequest } from "@/lib/externalMcp";
 
 /** Apps on this computer. They start TerminalX's MCP server themselves, so they need no address and no sign-in. */
 export type LocalAppId = "chatgpt" | "claudeDesktop" | "claudeCode" | "cursor";
@@ -92,6 +92,14 @@ export function cloudflaredInstallCommand(family: PlatformFamily | null = hostFa
 export const CLOUDFLARED_INSTALL_URL = "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/";
 
 const KNOWN_WEBSITES = ["chatgpt.com", "openai.com", "claude.ai", "claude.com", "grok.com", "x.ai", "cursor.com"];
+/** What the fixed token may do, if that is less than what connected apps may do at most. */
+export function narrowerToken({ readOnly, allowPairedMachines, allowCloud, token }: ExternalMcpSettings): OutsideAccess | null {
+  if (!token) return null;
+  const allowed: OutsideAccess = { work: !readOnly, machines: allowPairedMachines, cloud: allowCloud };
+  const own: OutsideAccess = { work: allowed.work && token.work, machines: allowed.machines && token.machines, cloud: allowed.cloud && token.cloud };
+  return own.work === allowed.work && own.machines === allowed.machines && own.cloud === allowed.cloud ? null : own;
+}
+
 /** Whether the access goes to a place this dialog knows. It says nothing about whose account there is asking, so a
  *  known place is no reason to trust a sign-in; an unknown one is a reason to look twice. */
 export function knownDestination({ goesTo, outside }: Pick<SignInRequest, "goesTo" | "outside">): boolean {
@@ -105,11 +113,11 @@ export function knownDestination({ goesTo, outside }: Pick<SignInRequest, "goesT
 
 /** Which of the dialog's web apps a place belongs to, for its logo and for connecting it again. */
 export function webAppOf(goesTo: GoesTo | null | undefined): WebAppId {
-  const place = goesTo?.kind === "website" || goesTo?.kind === "app" ? goesTo.name : "";
-  if (/(^|\.)(chatgpt|openai)\.com$/.test(place)) return "chatgptWeb";
-  if (/(^|\.)claude\.(ai|com)$/.test(place)) return "claudeWeb";
-  if (/(^|\.)(grok\.com|x\.ai)$|^grokbot$/.test(place)) return "grokBot";
-  return "other";
+  if (goesTo?.kind === "app") return goesTo.name === "grokbot" ? "grokBot" : "other";
+  if (goesTo?.kind !== "website") return "other";
+  if (/(^|\.)(chatgpt|openai)\.com$/.test(goesTo.name)) return "chatgptWeb";
+  if (/(^|\.)claude\.(ai|com)$/.test(goesTo.name)) return "claudeWeb";
+  return /(^|\.)(grok\.com|x\.ai)$/.test(goesTo.name) ? "grokBot" : "other";
 }
 
 export function destinationName(goesTo: GoesTo | null | undefined): string {
@@ -168,7 +176,7 @@ export const chooseAccess = (access: OutsideAccess) => set({ access });
 export const expectSignIn = (expected: WebAppId | null) => set({ expected });
 /** What a sign-in starts with: the access the person chose a moment ago for that very app, or else the least there is. */
 export function accessToStartWith(request: Pick<SignInRequest, "goesTo" | "outside">): OutsideAccess {
-  const expected = state.expected !== null && (state.expected === "other" ? knownDestination(request) : state.expected === webAppOf(request.goesTo));
+  const expected = state.expected !== null && knownDestination(request) && (state.expected === "other" || state.expected === webAppOf(request.goesTo));
   return expected ? state.access : NO_ACCESS;
 }
 /** Tests only. */

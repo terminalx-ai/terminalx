@@ -10,6 +10,8 @@ export interface ExternalMcpSettings {
   readOnly: boolean;
   allowPairedMachines: boolean;
   allowCloud: boolean;
+  /** What of that the fixed token may use; TerminalX keeps it. */
+  token?: OutsideAccess;
   publicUrl?: string | null;
 }
 
@@ -84,8 +86,6 @@ export interface ExternalMcpStatusView {
   lastError?: string | null;
   settings: ExternalMcpSettings;
   activePin?: ConsentPinView | null;
-  /** What the fixed token may do, where that is less than `settings` allow. */
-  tokenAccess?: OutsideAccess | null;
   signInRequests?: SignInRequest[];
   authorizedClients: AuthorizedClientView[];
   recentAudit: McpAuditEntry[];

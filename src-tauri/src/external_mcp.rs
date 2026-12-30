@@ -32,7 +32,7 @@ use crate::mcp_oauth::{AuthorizedClientView, ConsentPinView, McpOAuthState, Sign
 use crate::mcp_policy::{McpAuditEntry, McpAuditLog, McpScopes};
 use crate::mcp_server::ControlExecutor;
 use crate::store::settings::{
-    self, ExternalMcpSettings, MAX_EXTERNAL_MCP_PORT, MIN_EXTERNAL_MCP_PORT,
+    self, ExternalMcpSettings, ExternalMcpTokenAccess, MAX_EXTERNAL_MCP_PORT, MIN_EXTERNAL_MCP_PORT,
 };
 use crate::outside_apps::Access;
 use crate::AppState;
@@ -149,8 +149,9 @@ impl ExternalMcpManager {
         let before = settings::load_arc().external_mcp.clone();
         let raised = allowing(&before, access);
         if raised.policy() != before.policy() {
-            // Only this app was let do more. The token and the apps that are connected already stay where they are.
-            self.oauth.keep_others_at(before.policy());
+            // Only this app was let do more. The apps that are connected already stay where they are, and so does the
+            // token, in the same save.
+            self.oauth.keep_connected_at(before.policy())?;
             save(&raised)?;
             self.sync_from_settings(&raised).await?;
         }
@@ -237,7 +238,7 @@ impl ExternalMcpManager {
             };
             if let Some(running) = guard.running.as_ref() {
                 if running.port == cfg.port {
-                    running.handle.state.set_token_access(self.oauth.token_access());
+                    running.handle.state.set_token_access(token_scopes(cfg));
                     running.handle.state.set_policy(cfg.policy());
                     let effective_public = active_tunnel_url.or_else(|| cfg.public_url.clone());
                     running.handle.state.set_public_url(effective_public);
@@ -258,6 +259,7 @@ impl ExternalMcpManager {
             policy: cfg.policy(),
             public_url: cfg.public_url.clone(),
             token,
+            token_access: token_scopes(cfg),
             token_file: token_file.clone(),
         };
         let executor = Arc::new(ControlExecutor::full_over_http());
@@ -270,7 +272,6 @@ impl ExternalMcpManager {
         .await
         {
             Ok(handle) => {
-                handle.state.set_token_access(self.oauth.token_access());
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 guard.running = Some(RunningServer {
                     port: cfg.port,
@@ -565,7 +566,6 @@ impl ExternalMcpManager {
             tunnel_url,
             address_answers,
             cloudflared_available: crate::binpath::resolve("cloudflared").is_some(),
-            token_access: narrower_token(&cfg, self.oauth.token_access()),
             token_file_path,
             last_error,
             settings: cfg,
@@ -653,14 +653,37 @@ impl ExternalMcpManager {
     }
 }
 
-/// `cfg` with at least `access` allowed. It never takes away what is allowed already.
+/// `cfg` with at least `access` allowed, for an app that is let in with it. It never takes away what is allowed
+/// already, and the token gets nothing of what is new.
 fn allowing(cfg: &ExternalMcpSettings, access: Access) -> ExternalMcpSettings {
-    ExternalMcpSettings {
+    let mut raised = ExternalMcpSettings {
         read_only: cfg.read_only && !access.work,
         allow_paired_machines: cfg.allow_paired_machines || access.machines,
         allow_cloud: cfg.allow_cloud || access.cloud,
         ..cfg.clone()
+    };
+    // What is still not allowed needs no limit of its own.
+    raised.token = ExternalMcpTokenAccess {
+        work: raised.read_only || (!cfg.read_only && cfg.token.work),
+        machines: !raised.allow_paired_machines || (cfg.allow_paired_machines && cfg.token.machines),
+        cloud: !raised.allow_cloud || (cfg.allow_cloud && cfg.token.cloud),
+    };
+    raised
+}
+
+/// The token's share after a person changed the switches in Settings: it gets what they switched on just now, and what
+/// was on before stays as it was for it. A window that sends an old copy of the settings cannot widen it.
+fn token_after(before: &ExternalMcpSettings, now: &ExternalMcpSettings) -> ExternalMcpTokenAccess {
+    let share = |was_allowed: bool, allowed: bool, had: bool| !(was_allowed && allowed) || had;
+    ExternalMcpTokenAccess {
+        work: share(!before.read_only, !now.read_only, before.token.work),
+        machines: share(before.allow_paired_machines, now.allow_paired_machines, before.token.machines),
+        cloud: share(before.allow_cloud, now.allow_cloud, before.token.cloud),
     }
+}
+
+fn token_scopes(cfg: &ExternalMcpSettings) -> McpScopes {
+    McpScopes { read: true, write: cfg.token.work, machines: cfg.token.machines, cloud: cfg.token.cloud }
 }
 
 fn save(cfg: &ExternalMcpSettings) -> Result<()> {
@@ -671,12 +694,6 @@ fn save(cfg: &ExternalMcpSettings) -> Result<()> {
         settings::save(&all)?;
     }
     Ok(())
-}
-
-/// What the token may do, when a person let an app do more and the token kept what it had.
-fn narrower_token(cfg: &ExternalMcpSettings, token: McpScopes) -> Option<Access> {
-    let effective = cfg.policy().intersect_with_scopes(token);
-    (effective != cfg.policy()).then_some(Access { work: !effective.read_only, machines: effective.allow_paired_machines, cloud: effective.allow_cloud })
 }
 
 /// `wanted` if nothing else listens there, or else the next free port after it.
@@ -768,9 +785,6 @@ pub struct ExternalMcpStatusView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     pub settings: ExternalMcpSettings,
-    /// What the fixed token may do, where that is less than `settings` allow.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token_access: Option<Access>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_pin: Option<ConsentPinView>,
     /// Apps that wait for this person's answer to a sign-in.
@@ -811,9 +825,7 @@ pub async fn external_mcp_update_settings(
         .map(|s| s.trim_end_matches('/').to_string());
     validate_settings(&normalized).map_err(|e| format!("{e:#}"))?;
 
-    if normalized.policy() != settings::load_arc().external_mcp.policy() {
-        state.external_mcp.oauth.token_follows_settings();
-    }
+    normalized.token = token_after(&settings::load_arc().external_mcp, &normalized);
     save(&normalized).map_err(|e| format!("{e:#}"))?;
 
     state
@@ -988,6 +1000,33 @@ mod tests {
         assert!(!work.read_only && !work.allow_cloud);
         let both = allowing(&work, Access { machines: true, ..none });
         assert!(!both.read_only && both.allow_paired_machines && !both.allow_cloud);
+    }
+
+    #[test]
+    fn the_token_gets_only_what_a_person_switches_on_by_hand() {
+        let none = Access::default();
+        let token = |cfg: &ExternalMcpSettings| cfg.policy().intersect_with_scopes(token_scopes(cfg));
+        let start = ExternalMcpSettings::default();
+        // An app is let in with everything, then another: the token still only looks.
+        let work = allowing(&start, Access { work: true, ..none });
+        let all = allowing(&work, Access { work: true, machines: true, cloud: true });
+        assert_eq!(token(&all), start.policy());
+
+        // Taking something away gives it nothing, and neither does an old copy of the settings.
+        let mut less = ExternalMcpSettings { allow_cloud: false, token: ExternalMcpTokenAccess::default(), ..all.clone() };
+        less.token = token_after(&all, &less);
+        assert_eq!(token(&less), start.policy());
+
+        // What is switched on by hand is for the token too, and for that alone.
+        let mut by_hand = ExternalMcpSettings { allow_cloud: true, ..less.clone() };
+        by_hand.token = token_after(&less, &by_hand);
+        assert!(token(&by_hand).allow_cloud && token(&by_hand).read_only && !token(&by_hand).allow_paired_machines);
+
+        // A token that was allowed something keeps it when an app gets more.
+        let mut open = ExternalMcpSettings { read_only: false, ..start.clone() };
+        open.token = token_after(&start, &open);
+        let more = allowing(&open, Access { cloud: true, ..none });
+        assert!(!token(&more).read_only && !token(&more).allow_cloud && more.allow_cloud);
     }
 
     #[test]

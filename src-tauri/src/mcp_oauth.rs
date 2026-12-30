@@ -254,10 +254,6 @@ struct StoredGrant {
 struct PersistedOAuthStore {
     clients: HashMap<String, RegisteredClient>,
     grants: HashMap<String, StoredGrant>,
-    /// What the fixed token may do at most. Set when a person let one app do more than was allowed until then: that
-    /// was meant for the app, so the token keeps what it had. Absent, it follows the settings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    token_access: Option<McpScopes>,
 }
 
 /// Public view of an authorized external OAuth client (for Desktop Settings UI).
@@ -496,12 +492,12 @@ impl McpOAuthState {
     }
 
     fn persist_locked(&self, store: &PersistedOAuthStore) {
-        let Some(path) = &self.persist_path else {
-            return;
-        };
-        if let Ok(bytes) = serde_json::to_vec_pretty(store) {
-            let _ = crate::store::write_atomic(path, &bytes);
-        }
+        let _ = self.save_store(store);
+    }
+
+    fn save_store(&self, store: &PersistedOAuthStore) -> Result<()> {
+        let Some(path) = &self.persist_path else { return Ok(()) };
+        crate::store::write_atomic(path, &serde_json::to_vec_pretty(store)?)
     }
 
     /// Returns `true` if `ip` is currently rate-limited due to auth/registration failures.
@@ -830,29 +826,15 @@ impl McpOAuthState {
         self.pending_authorization(csrf_nonce).filter(|pending| pending.browser_hash == sha256_hex(browser))
     }
 
-    /// Everyone who is connected already keeps what `policy` allows them and gets no more, whatever is allowed from
-    /// now on. Called before a person lets one app do more than that.
-    pub fn keep_others_at(&self, policy: ExternalMcpPolicy) {
+    /// The apps that are connected already keep what `policy` allows them and get no more, whatever is allowed from now
+    /// on. Called before a person lets one app do more than that; an error means it was not saved, and then nothing
+    /// may be raised.
+    pub fn keep_connected_at(&self, policy: ExternalMcpPolicy) -> Result<()> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for grant in guard.store.grants.values_mut() {
             grant.scopes = grant.scopes.clamp_to_policy(policy);
         }
-        let token = guard.store.token_access.unwrap_or(McpScopes::all()).clamp_to_policy(policy);
-        guard.store.token_access = Some(token);
-        self.persist_locked(&guard.store);
-    }
-
-    /// The person changed in Settings what connected apps may do, so the fixed token follows that again.
-    pub fn token_follows_settings(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.store.token_access.take().is_some() {
-            self.persist_locked(&guard.store);
-        }
-    }
-
-    /// What the fixed token may do at most.
-    pub fn token_access(&self) -> McpScopes {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).store.token_access.unwrap_or(McpScopes::all())
+        self.save_store(&guard.store)
     }
 
     /// Whether a person decides here what each app gets. Then a sign-in may ask for everything.
@@ -1527,22 +1509,18 @@ mod tests {
     }
 
     #[test]
-    fn letting_one_app_do_more_changes_nothing_for_the_others() {
+    fn a_connected_app_can_be_held_at_what_it_has() {
         let (oauth, _) = asking();
         let open = ExternalMcpPolicy::cli_full(false, true, true);
         let pending = sign_in(&oauth, "ChatGPT", "https://chatgpt.com/cb", open);
         oauth.answer_sign_in(&oauth.sign_in_requests()[0].id, Some(McpScopes::all())).unwrap();
         let SignInProgress::Answered(back) = oauth.sign_in_progress(&pending.csrf_nonce, open).unwrap() else { panic!("not answered") };
         let tokens = oauth.exchange_code(&query(&back, "code").unwrap(), &pending.client_id, "https://chatgpt.com/cb", VERIFIER, open, ADDRESS).unwrap();
-        assert_eq!(oauth.token_access(), McpScopes::all(), "the token follows the settings until then");
-
-        oauth.keep_others_at(ExternalMcpPolicy::safe_default());
-        assert_eq!(oauth.verify_access_token(&tokens.access_token).unwrap().scopes, McpScopes::read_only());
-        assert_eq!(oauth.token_access(), McpScopes::read_only());
-        oauth.keep_others_at(open);
-        assert_eq!(oauth.token_access(), McpScopes::read_only(), "a second app gives the token nothing either");
-        oauth.token_follows_settings();
-        assert_eq!(oauth.token_access(), McpScopes::all());
+        oauth.keep_connected_at(open).unwrap();
+        assert_eq!(oauth.verify_access_token(&tokens.access_token).unwrap().scopes, McpScopes::all());
+        oauth.keep_connected_at(ExternalMcpPolicy::safe_default()).unwrap();
+        oauth.keep_connected_at(open).unwrap();
+        assert_eq!(oauth.verify_access_token(&tokens.access_token).unwrap().scopes, McpScopes::read_only(), "it stays where it was held");
     }
 
     #[test]

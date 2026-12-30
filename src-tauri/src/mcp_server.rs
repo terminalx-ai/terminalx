@@ -2281,6 +2281,7 @@ pub fn run_mcp_cli() -> Option<i32> {
                 policy,
                 public_url,
                 token,
+                token_access: crate::mcp_policy::McpScopes::all(),
                 token_file,
             };
             let executor = std::sync::Arc::new(ControlExecutor::full_over_http());

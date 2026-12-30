@@ -96,3 +96,9 @@ it("does not call an app that signs in over the internet one on this computer", 
   expect(screen.getByText("an app on the computer that has the sign-in page open")).toBeTruthy();
   expect(screen.getByText("TerminalX does not know this app")).toBeTruthy();
 });
+
+it("does not take a link of the same name for the website the person was sent to", async () => {
+  expectSignIn("chatgptWeb");
+  await ask({ goesTo: { kind: "app", name: "chatgpt.com" } });
+  expect(chosen("Only look")).toBe("true");
+});

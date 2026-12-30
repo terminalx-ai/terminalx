@@ -501,6 +501,21 @@
         "readOnly": {
           "description": "Connected apps can read projects, sessions, changes and terminals, and nothing more.",
           "type": "boolean"
+        },
+        "token": {
+          "additionalProperties": false,
+          "properties": {
+            "cloud": {
+              "type": "boolean"
+            },
+            "machines": {
+              "type": "boolean"
+            },
+            "work": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
         }
       },
       "type": "object"

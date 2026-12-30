@@ -62,6 +62,8 @@ pub struct HttpMcpConfig {
     pub policy: ExternalMcpPolicy,
     pub public_url: Option<String>,
     pub token: Zeroizing<String>,
+    /// What the token may do at most, where that is less than `policy`.
+    pub token_access: McpScopes,
     pub token_file: Option<PathBuf>,
 }
 
@@ -197,7 +199,7 @@ impl ExternalMcpServerState {
             executor,
             policy: RwLock::new(config.policy),
             token: RwLock::new(config.token.clone()),
-            token_access: RwLock::new(McpScopes::all()),
+            token_access: RwLock::new(config.token_access),
             public_url: RwLock::new(
                 config
                     .public_url
@@ -1378,6 +1380,7 @@ mod tests {
             policy: ExternalMcpPolicy::safe_default(),
             public_url: None,
             token: Zeroizing::new("0123456789abcdef0123456789abcdef".into()),
+            token_access: McpScopes::all(),
             token_file: None,
         };
         assert!(bad_host.validate().is_err());
@@ -1389,6 +1392,7 @@ mod tests {
             policy: ExternalMcpPolicy::safe_default(),
             public_url: None,
             token: Zeroizing::new("short".into()),
+            token_access: McpScopes::all(),
             token_file: None,
         };
         assert!(short_token.validate().is_err());
@@ -1432,6 +1436,7 @@ mod tests {
             policy: ExternalMcpPolicy::cli_full(false, false, false),
             public_url: None,
             token: Zeroizing::new("txmcp_test_token_with_enough_entropy_0123456789".to_string()),
+            token_access: McpScopes::all(),
             token_file: None,
         };
         let handle = spawn_http_server(Arc::new(StubExecutor::new()), cfg, oauth.clone(), Arc::new(McpAuditLog::new())).await.unwrap();
@@ -1551,6 +1556,7 @@ mod tests {
             policy: ExternalMcpPolicy::cli_full(false, false, false),
             public_url: Some("https://tx-mcp.example.com".into()),
             token: token.clone(),
+            token_access: McpScopes::all(),
             token_file: None,
         };
         let exec = Arc::new(StubExecutor::new());
