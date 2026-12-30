@@ -16,7 +16,7 @@
 //! it, not the host's numbers.
 //!
 //! `memory` is null where it cannot be read (Linux reads `/proc/meminfo`, a
-//! Mac `vm_stat`), and `storage` where the filesystem cannot be asked.
+//! Mac `vm_stat`, Windows `GlobalMemoryStatusEx`), and `storage` where the filesystem cannot be asked.
 //!
 //! `cpu` (PRO-350, a machine's page) is the logical cores the runtime may use
 //! and how busy all of the computer's cores were, 0 to 1, since the previous
@@ -27,7 +27,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const MEMINFO: &str = "/proc/meminfo";
 const SELF_CGROUP: &str = "/proc/self/cgroup";
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
@@ -49,7 +49,12 @@ fn host_memory() -> Option<(u64, u64)> {
     crate::status::resources::host_memory()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn host_memory() -> Option<(u64, u64)> {
+    crate::win::process::memory()
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn host_memory() -> Option<(u64, u64)> {
     std::fs::read_to_string(MEMINFO).ok().and_then(|text| memory(&text))
 }
@@ -135,7 +140,13 @@ fn ticks() -> Option<Ticks> {
     Some(Ticks { busy: total.saturating_sub(ticks[libc::CPU_STATE_IDLE as usize]), total })
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+fn ticks() -> Option<Ticks> {
+    let (busy, total) = crate::win::process::processor_time()?;
+    Some(Ticks { busy, total })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn ticks() -> Option<Ticks> {
     None
 }
@@ -143,7 +154,7 @@ fn ticks() -> Option<Ticks> {
 /// `(MemTotal, MemAvailable)` in bytes from `/proc/meminfo`. A kernel too
 /// old to report `MemAvailable` (before 3.14) gives nothing rather than a
 /// guess.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn memory(meminfo: &str) -> Option<(u64, u64)> {
     let kib = |name: &str| {
         meminfo.lines().find_map(|line| {
@@ -284,6 +295,18 @@ mod tests {
         assert_eq!(memory("MemTotal: 42 kB\nMemAvailable: 20 kB\n"), Some((42 * 1024, 20 * 1024)));
         assert_eq!(observe(&dir.path().join("absent"))["storage"], Value::Null);
         assert_eq!(within_limit(None, None), None);
+    }
+
+    #[test]
+    fn this_computer_says_how_much_memory_it_has_and_how_busy_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = observe(dir.path());
+        let (total, available) = (first["memory"]["totalBytes"].as_u64().unwrap(), first["memory"]["availableBytes"].as_u64().unwrap());
+        assert!(available > 0 && available <= total, "{first}");
+        // The load is a share of the time since the reading before, and the counters move about 60 times a second.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let usage = observe(dir.path())["cpu"]["usage"].as_f64().unwrap();
+        assert!((0.0..=1.0).contains(&usage), "{usage}");
     }
 
     #[test]
