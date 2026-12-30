@@ -20,13 +20,23 @@ const fixture = (state) => `
   const bot = (id, name, role, template, extra = {}) => ({ id, slug: name.toLowerCase(), name, roleTitle: role, roleTemplateId: template, harness: "claude", model: "", access: "full", runsOn: "thisMac",
     reportsTo: "owner", worksIn: ["personal"], created: at, modified: at, ...extra });
   let bots = [bot("b1", "Kestrel", "CTO", "cto"), bot("b2", "Wren", "QA engineer", "qa-engineer"), bot("b3", "Heron", "Docs writer", "docs-writer")];
+  let folders = [];
+  let revision = 1;
   let sessions = [home("b1"), home("b2"), home("b3")];
   const prefs = {};
   ${state}
   backend.answers.list_sessions = () => structuredClone(sessions);
   backend.answers.load_tab_events = () => [];
   backend.answers.experimental_settings = { nativeCodex: false, bots: true, orchestratorRuns: false };
-  backend.answers.bot_list = () => ({ revision: 1, bots: structuredClone(bots), unreadable: 0 });
+  backend.answers.bot_list = () => ({ revision, bots: structuredClone(bots), folders: structuredClone(folders), unreadable: 0 });
+  // The runtime's part (bots::arrange), as far as these cases ask for it.
+  backend.answers.bots_arrange = ({ change }) => {
+    const bot = bots.find((value) => value.id === change.bot);
+    if (change.do === "move") { delete bot.pinned; if (change.folder) bot.folder = change.folder; else delete bot.folder; }
+    if (change.do === "makeFolder") { const id = "f" + (folders.length + 1); folders.push({ id, name: change.name }); if (bot) bot.folder = id; }
+    revision++;
+    return backend.answers.bot_list();
+  };
   backend.answers.bot_home_chat = ({ id }) => sessions.find((session) => session.bot?.id === id && session.bot.home);
   backend.answers.bots_needs_you = () => ({ entries: [], counts: [] });
   // As the runtime tells it: the facts of each row, with why its tab is as it is.
@@ -82,18 +92,78 @@ const cases = [
         "the Bot tab says it in a sentence, with the way to its chat": (await notice.textContent()).includes("Stopped by the usage limit") && (await notice.getByRole("button", { name: "Open its chat" }).count()) === 1,
       };
     } },
+  { name: "folders and a pin", state: `
+      bots.push(bot("b4", "Finch", "Release manager", "release-manager"), bot("b5", "Robin", "Watcher", "watcher"));
+      folders = [{ id: "f1", name: "Release" }, { id: "f2", name: "Look after" }];
+      bots[1].folder = "f1"; bots[2].pinned = true; bots[3].folder = "f1"; bots[4].folder = "f2";
+      sessions.push(home("b4"), home("b5"), chat("b5", "c1", "May it restart the check?", 3, { status: "waiting" }), chat("b5", "c2", "Which log should it keep?", 5, { status: "waiting" }));
+      prefs.sidebarSections = { "bot:b1": "collapsed", "bot:b2": "collapsed", "bot:b3": "collapsed", "bot:b4": "collapsed", "bot-folder:f2": "collapsed" };`,
+    ready: (rail) => rail.getByTestId("bot-folder").first().waitFor(),
+    checks: async (rail, page) => {
+      const row = (id) => rail.locator(`[data-testid=bot-row][data-bot=${id}]`);
+      const inFolder = () => rail.locator("[data-folder=f1] [data-testid=bot-row]").evaluateAll((rows) => rows.map((node) => node.dataset.bot));
+      const middle = async (locator) => { const box = await locator.boundingBox(); return [box.x + box.width / 2, box.y + box.height / 2]; };
+      const drag = async (from, to, shot) => {
+        await from.scrollIntoViewIfNeeded();
+        await page.mouse.move(...await middle(from));
+        await page.mouse.down();
+        await page.mouse.move((await middle(from))[0], (await middle(from))[1] - 12, { steps: 3 });
+        await to().waitFor();
+        // One that is scrolled away is reached as by hand: held near the edge, the list scrolls.
+        const list = await rail.getByTestId("conversation-list").boundingBox();
+        for (let turn = 0; turn < 60; turn++) {
+          const [x, y] = await middle(to());
+          if (y > list.y + 12 && y < list.y + list.height - 12) break;
+          await page.mouse.move(x, y < list.y + 12 ? list.y + 6 : list.y + list.height - 6);
+          await page.waitForTimeout(50);
+        }
+        await page.mouse.move(...await middle(to()), { steps: 6 });
+        await page.mouse.move(...await middle(to()));
+        await page.waitForTimeout(100);
+        if (shot && shots) await page.screenshot({ path: `${shots}/${shot}-${page.viewportSize().width}.png` });
+        await page.mouse.up();
+        await page.waitForTimeout(200);
+      };
+      const order = await rail.getByTestId("bot-row").evaluateAll((rows) => rows.filter((node) => !node.closest("[inert]")).map((node) => node.dataset.bot));
+      const needs = await rail.getByTestId("bot-folder-needs-you").textContent();
+      const before = await inFolder();
+      const shown = page.url();
+      await drag(row("b1"), () => rail.locator("[data-folder=f1] [data-testid=bot-folder-fold]"), "drag-into-a-folder");
+      const into = await inFolder();
+      await drag(row("b2"), () => rail.getByTestId("bot-folder-out"), "drag-out-of-a-folder");
+      const out = await inFolder();
+      // The keyboard alone: to the row, its menu, Move to folder, the folder.
+      await row("b2").focus();
+      await page.keyboard.press("Shift+F10");
+      await page.getByTestId("bot-row-move").waitFor();
+      await page.getByTestId("bot-row-move").focus();
+      await page.keyboard.press("ArrowRight");
+      await page.getByRole("menuitemradio", { name: "Look after" }).waitFor();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(300);
+      const byKeys = await rail.locator("[data-folder=f2] [data-testid=bot-folder-fold]").getAttribute("aria-label");
+      return {
+        "the pinned bot is first, then the open folder's, then the rest": JSON.stringify(order) === JSON.stringify(["b3", "b2", "b4", "b1"]),
+        "the folded folder counts what needs the person": needs === "2",
+        "a bot dragged onto a folder is in it": JSON.stringify(before) === JSON.stringify(["b2", "b4"]) && into.includes("b1"),
+        "a bot dragged out of its folder is in none": !out.includes("b2") && out.length === 2,
+        "a drag opens nothing": page.url() === shown && (await page.getByRole("main", { name: /Kestrel/ }).count()) === 0,
+        "the keyboard moves a bot by its menu": /^Look after, folder, 2 bots, 2 need you/.test(byKeys),
+      };
+    } },
 ];
 
 /** No visible part of a row leaves it, and no two of its parts lie over each other. */
 const measure = (rail) => rail.evaluate((root) => {
   const problems = [];
   const seen = (node) => node.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && node.getBoundingClientRect().width > 0;
-  const rows = [...root.querySelectorAll("[data-row-place], [data-testid=bot-row]")].filter(seen);
+  const rows = [...root.querySelectorAll("[data-row-place], [data-testid=bot-row], [data-testid=bot-folder-fold]")].filter(seen);
   for (const inner of rows) {
-    const row = inner.matches("[data-testid=bot-row]") ? inner.parentElement : inner;
+    const row = inner.matches("[data-testid=bot-row], [data-testid=bot-folder-fold]") ? inner.parentElement : inner;
     const box = row.getBoundingClientRect();
     const name = row.textContent.trim().slice(0, 30);
-    const parts = [...row.querySelectorAll("[data-row-title], [data-testid=row-status-dot], [data-testid=row-unread-dot], [data-row-meta], [data-testid=bot-row-status], [data-testid=bot-row-folded-mark], [data-testid=bot-row-needs-you]")]
+    const parts = [...row.querySelectorAll("[data-row-title], [data-testid=row-status-dot], [data-testid=row-unread-dot], [data-row-meta], [data-testid=bot-row-status], [data-testid=bot-row-folded-mark], [data-testid=bot-row-needs-you], [data-testid=bot-folder-needs-you]")]
       .filter((part) => seen(part) && !part.classList.contains("sr-only")).map((part) => ({ part, box: part.getBoundingClientRect() }));
     for (const { part, box: own } of parts) if (own.left < box.left - 1 || own.right > box.right + 1 || own.top < box.top - 1 || own.bottom > box.bottom + 1) problems.push(`${name}: "${part.textContent.trim().slice(0, 20)}" leaves the row`);
     for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {

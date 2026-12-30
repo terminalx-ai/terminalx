@@ -3,6 +3,7 @@ import { PROJECT_VISIBLE_LIMIT, areRowsExpanded, isHiddenWorkerSession, orderCon
 import { passesSidebarViewFilters } from "@/components/layout/SidebarTitlebar";
 import { isFoldOpen } from "@/components/layout/useFold";
 import { useAutomationStore } from "@/lib/automations";
+import { botFolderKey, botsInOrder, folderOf } from "@/lib/botFolders";
 import { botDoing, isDutyRun, splitBotSessions, type BotDoing } from "@/lib/botChats";
 import { usageLimitOf, type BotLimit } from "@/lib/botStops";
 import { needsYouCount, needsYouTrouble, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
@@ -15,7 +16,7 @@ import { useSessionStore } from "@/lib/sessions";
 import { useSidebarFilter } from "@/lib/sidebarFilter";
 import { useSidebarOrder, type SidebarOrder } from "@/lib/sidebarOrder";
 import type { SidebarSort } from "@/lib/sidebarView";
-import type { Bot } from "@/types/bots";
+import type { Bot, BotFolder } from "@/types/bots";
 import type { Run } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
 
@@ -27,6 +28,9 @@ export const botRunsKey = (botId: string) => `bot-runs:${botId}`;
 /** A bot's group in the sidebar, as it is drawn: what the rows, the quick-jump numbers and next/previous all go by. */
 export interface BotSidebarGroup {
   bot: Bot;
+  /** The folder its row is in, and whether that is open: a pinned bot stands above the folders, in none. */
+  folder: BotFolder | null;
+  folderOpen: boolean;
   /** Its chats in the order they are listed, the home chat first. */
   chats: SessionEntry[];
   /** Those that have a row now: all of them, or the first few and any that is at work, waits or is open. */
@@ -92,7 +96,7 @@ function sameWorkers(a: BotSidebarGroup["workersOf"], b: BotSidebarGroup["worker
   return a === b || (keys.length === Object.keys(b).length && keys.every((key) => !!b[key] && sameList(a[key], b[key])));
 }
 function sameGroup(a: BotSidebarGroup, b: BotSidebarGroup): boolean {
-  return a.bot === b.bot && a.open === b.open && a.working === b.working && a.waiting === b.waiting && a.failed === b.failed && a.started === b.started && a.asking === b.asking && a.trouble === b.trouble
+  return a.bot === b.bot && a.folder?.id === b.folder?.id && a.folderOpen === b.folderOpen && a.open === b.open && a.working === b.working && a.waiting === b.waiting && a.failed === b.failed && a.started === b.started && a.asking === b.asking && a.trouble === b.trouble
     && a.limit?.resetsAt === b.limit?.resetsAt && a.limit?.tabId === b.limit?.tabId && a.selectedId === b.selectedId && a.pageOpen === b.pageOpen && a.runs === b.runs
     && a.doing?.state === b.doing?.state && a.doing?.what === b.doing?.what && a.doing?.workers === b.doing?.workers
     && a.quietRunsOpen === b.quietRunsOpen && sameList(a.quietRuns, b.quietRuns) && sameList(a.failedRuns, b.failedRuns)
@@ -105,7 +109,7 @@ function sameGroup(a: BotSidebarGroup, b: BotSidebarGroup): boolean {
  */
 export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGroup[] {
   const { sessions, selectedSessionId, view, selectedBotId } = useSessionStore();
-  const { bots } = useBotStore();
+  const { bots, folders } = useBotStore();
   const needs = useNeedsYou();
   const needsError = useNeedsYouError();
   const prefs = usePrefs();
@@ -118,7 +122,8 @@ export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGrou
   return useMemo(() => {
     const split = splitBotSessions(sessions, bots);
     const next = new Map<string, BotSidebarGroup>();
-    for (const bot of bots) {
+    for (const bot of botsInOrder(bots, folders)) {
+      const folder = bot.pinned ? null : folderOf(bot, folders);
       const own = (split.own.get(bot.id) ?? []).filter((session) => filter.shows(session.id) && (session.bot?.home === true || passesSidebarViewFilters(session, prefs, selectedSessionId)));
       const acting = split.acting.get(bot.id) ?? [];
       const nested = own.some((session) => session.runWorker) ? nestWorkers(own, runs) : { top: own, workersOf: NO_WORKERS };
@@ -139,6 +144,8 @@ export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGrou
       const whole = filter.active || areRowsExpanded(botGroupKey(bot.id));
       const group: BotSidebarGroup = {
         bot,
+        folder,
+        folderOpen: !folder || filter.active || isFoldOpen(prefs.sidebarSections, botFolderKey(folder.id), true),
         chats,
         shown: whole ? chats : chats.filter((chat, index) => index < PROJECT_VISIBLE_LIMIT || inTurn(chat) || turnFailed(chat) || holds(chat)),
         quietRuns,
@@ -163,7 +170,7 @@ export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGrou
     }
     before.current = next;
     return [...next.values()];
-  }, [sessions, selectedSessionId, view, selectedBotId, bots, needs, needsError, prefs, order, filter, showWorkerSessions, runs, automations, dutyRuns, expandedRows]);
+  }, [sessions, selectedSessionId, view, selectedBotId, bots, folders, needs, needsError, prefs, order, filter, showWorkerSessions, runs, automations, dutyRuns, expandedRows]);
 }
 
 /**
@@ -178,13 +185,14 @@ export function placeBotSessions(groups: readonly BotSidebarGroup[], sectionOpen
       // A worker has its place under its lead and, as in a project, no number.
       for (const worker of group.workersOf[session.id] ?? []) place(worker, false);
     };
-    for (const chat of group.chats) place(chat, sectionOpen && group.open && shown.has(chat));
-    for (const run of group.quietRuns) place(run, sectionOpen && group.open && group.quietRunsOpen);
+    const open = sectionOpen && group.folderOpen && group.open;
+    for (const chat of group.chats) place(chat, open && shown.has(chat));
+    for (const run of group.quietRuns) place(run, open && group.quietRunsOpen);
   }
 }
 
 /** The folds that hide session `id` in the Bots section, if it is listed there: opening it unfolds them. */
 export function botFoldsHolding(groups: readonly BotSidebarGroup[], id: string): string[] {
   const group = groups.find((entry) => entry.selectedId === id);
-  return group ? ["list:bots", botGroupKey(group.bot.id)] : [];
+  return group ? ["list:bots", ...(group.folder ? [botFolderKey(group.folder.id)] : []), botGroupKey(group.bot.id)] : [];
 }

@@ -1,17 +1,14 @@
 import { memo, useMemo, useState, useSyncExternalStore } from "react";
-import { ChevronDown, MessageSquare, PanelsTopLeft, Pause, Play, Plus, RotateCw, Settings, Users } from "@/icons";
+import { ChevronDown, EllipsisVertical, MessageSquare, PanelsTopLeft, Pause, Pin, Play, Plus, RotateCw, Settings, Users } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "@/components/ui/menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
+import { useRowMenu } from "@/components/ui/useRowMenu";
 import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { useSidebarVisibility } from "@/components/layout/ProjectRail";
+import { isFoldOpen } from "@/components/layout/useFold";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
+import { SIDEBAR_MENU_PLACEMENT } from "@/components/layout/sidebarMenu";
 import { RunFamiliesContext, type RunFamilies } from "@/components/layout/RunRows";
 import { ConversationRow, ListSection, markProjectRowsExpanded } from "@/components/layout/SessionSidebar";
 import { errorMessage } from "@/lib/api";
@@ -21,12 +18,14 @@ import { pausedStatus, usePauseHeld } from "@/lib/botPause";
 import { stopWord, useBotStops } from "@/lib/botStops";
 import { pauseBot, reloadBots, resumeBot, useBotStore } from "@/lib/bots";
 import { openBotInspector, openNewBotModal, showBotsTeam } from "@/lib/botsPage";
+import { botFolderKey } from "@/lib/botFolders";
 import { cn } from "@/lib/cn";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
-import { getPrefs, setPrefs } from "@/lib/prefs";
+import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { openBot, selectSession, upsertSession } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
 import { BotAvatar } from "./BotAvatar";
+import { BotFolderGroup, BotFolderScope, BotList, BotPlaceItems, useBotDrag } from "./BotFolders";
 import { runsOnLabel, statusLine } from "./botLabels";
 import { botGroupKey, botRunsKey, useBotSidebarGroups, type BotSidebarGroup } from "./botSidebarGroups";
 
@@ -102,7 +101,9 @@ function OwnBotsList() {
 
 function BotsList({ groups }: { groups: BotSidebarGroup[] }) {
   const store = useBotStore();
+  const { sidebarSections } = usePrefs();
   const count = store.bots.length + store.unreadable;
+  const rows = (which: (group: BotSidebarGroup) => boolean) => groups.filter(which).map((group) => <BotGroup key={group.bot.id} group={group} />);
   return (
     <ListSection
       id="bots"
@@ -180,11 +181,16 @@ function BotsList({ groups }: { groups: BotSidebarGroup[] }) {
         </div>
       )}
       {groups.length > 0 && (
-        <ul className="flex flex-col gap-0.5" aria-label="Bots">
-          {groups.map((group) => (
-            <BotGroup key={group.bot.id} group={group} />
-          ))}
-        </ul>
+        <BotFolderScope>
+          <BotList>
+            {rows((group) => group.bot.pinned === true)}
+            {store.folders.map((folder) => {
+              const inside = groups.filter((group) => group.folder?.id === folder.id);
+              return <BotFolderGroup key={folder.id} folder={folder} groups={inside} open={inside[0]?.folderOpen ?? isFoldOpen(sidebarSections, botFolderKey(folder.id), true)}>{rows((group) => inside.includes(group))}</BotFolderGroup>;
+            })}
+            {rows((group) => !group.bot.pinned && !group.folder)}
+          </BotList>
+        </BotFolderScope>
       )}
     </ListSection>
   );
@@ -220,6 +226,8 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
   const usual = bot.paused ? pausedStatus(bot, held) : statusLine(bot, doing);
   const status = !stopped ? usual : bot.paused || doing ? `${usual} · ${stopped}` : stopped;
 
+  const menu = useRowMenu();
+  const drag = useBotDrag(bot);
   const [busy, setBusy] = useState(false);
   const [startingChat, setStartingChat] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -251,12 +259,15 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
 
   return (
     <li role="group" aria-label={bot.name} data-bot-group={bot.id} className="mb-1 last:mb-0">
-      <ContextMenu>
-        <ContextMenuTrigger asChild>
+      <DropdownMenu {...menu.root}>
           <div
+            ref={drag.ref}
+            {...menu.surface}
+            onPointerDown={drag.onPointerDown}
             data-row-selected={parentSelected ? "true" : undefined}
             className={cn(
               actionRow,
+              drag.isDragging && "opacity-40",
               "relative flex min-h-8 items-center gap-1 rounded-lg pl-1 pr-1 py-0.5 transition-colors duration-150 hover:bg-surface-hover",
               parentSelected && "bg-selected ring-1 ring-inset ring-hairline",
             )}
@@ -277,7 +288,7 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
               data-row-trigger
               onClick={() => openBot(bot.id)}
               aria-current={pageOpen ? "page" : undefined}
-              aria-label={`${bot.name}, ${bot.roleTitle}, ${status}${trouble ? ", what needs you could not be read" : asking ? `, ${asking} need${asking === 1 ? "s" : ""} you` : ""}${inFold.map((mark) => `, ${mark.text}`).join("")}, runs on ${place}`}
+              aria-label={`${bot.name}, ${bot.roleTitle}${bot.pinned ? ", pinned" : ""}, ${status}${trouble ? ", what needs you could not be read" : asking ? `, ${asking} need${asking === 1 ? "s" : ""} you` : ""}${inFold.map((mark) => `, ${mark.text}`).join("")}, runs on ${place}`}
               className="flex min-w-0 flex-1 items-center gap-2 rounded-sm py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
               data-testid="bot-row"
               data-bot={bot.id}
@@ -303,6 +314,7 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
                       >
                         {bot.name}
                       </span>
+                      {bot.pinned && <Pin aria-label="Pinned" className="size-3 shrink-0 self-center text-faint" />}
                       {showRole && <span className="min-w-0 truncate text-xs text-faint">{bot.roleTitle}</span>}
                     </span>
                   );
@@ -377,7 +389,7 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
               </span>
             ))}
 
-            <RowActions>
+            <RowActions open={menu.open}>
               {trouble && (
                 <WithTooltip label="Read what needs you again">
                   <Button variant="ghost" size="icon-xs" aria-label={`Read what ${bot.name} needs from you again`} onClick={refreshNeedsYou} data-testid="bot-row-needs-you-retry">
@@ -397,18 +409,22 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
                   <Plus />
                 </Button>
               </WithTooltip>
+              <DropdownMenuTrigger asChild {...menu.trigger}>
+                <Button variant="ghost" size="icon-xs" aria-label={`Menu for ${bot.name}`} data-testid="bot-row-menu-trigger"><EllipsisVertical /></Button>
+              </DropdownMenuTrigger>
             </RowActions>
           </div>
-        </ContextMenuTrigger>
-        <ContextMenuContent className="w-52" data-testid="bot-row-menu">
-          <ContextMenuItem onSelect={() => openBot(bot.id)}>
+        <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-52" data-testid="bot-row-menu">
+          <DropdownMenuItem onSelect={() => openBot(bot.id)}>
             <MessageSquare /> Open {bot.name}
-          </ContextMenuItem>
-          <ContextMenuItem disabled={startingChat} onSelect={handleNewChat} data-testid="bot-row-menu-new-chat">
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={startingChat} onSelect={handleNewChat} data-testid="bot-row-menu-new-chat">
             <Plus /> New chat
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem disabled={busy} onSelect={togglePause} data-testid="bot-row-pause">
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <BotPlaceItems bot={bot} />
+          <DropdownMenuSeparator />
+          <DropdownMenuItem disabled={busy} onSelect={togglePause} data-testid="bot-row-pause">
             {bot.paused ? (
               <>
                 <Play /> Resume {bot.name}
@@ -418,12 +434,12 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
                 <Pause /> Pause {bot.name}
               </>
             )}
-          </ContextMenuItem>
-          <ContextMenuItem onSelect={() => openBotInspector(bot.id, "setup")} data-testid="bot-row-setup">
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => openBotInspector(bot.id, "setup")} data-testid="bot-row-setup">
             <Settings /> Settings
-          </ContextMenuItem>
-        </ContextMenuContent>
-      </ContextMenu>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       {error && (
         <p role="alert" className="px-2.5 py-1 text-xs text-destructive" data-testid="bot-row-pause-error">

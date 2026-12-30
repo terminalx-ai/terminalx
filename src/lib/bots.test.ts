@@ -46,7 +46,7 @@ const bot = (id: string, name: string, extra: Partial<Bot> = {}): Bot => ({
 });
 const listOf = (revision: number, bots: Bot[], unreadable = 0): BotList => ({ revision, bots, unreadable });
 const paused = { at: "2026-11-20T11:00:00Z", by: "owner" };
-const EMPTY = { loaded: false, bots: [], revision: -1, unreadable: 0, error: null, templates: null };
+const EMPTY = { loaded: false, bots: [], folders: [], revision: -1, unreadable: 0, error: null, templates: null };
 const changed = (list: BotList) => mocks.listeners.get("bots_changed")!({ payload: list });
 const names = () => getBotStore().bots.map((value) => value.name);
 

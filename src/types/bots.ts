@@ -143,14 +143,34 @@ export interface Bot {
   memoryOff?: boolean;
   /** A resume asked for from the `terminalx` CLI, waiting for the owner's answer in the app (PRO-468). */
   resumeRequest?: { at: string; by: string };
+  /** Kept at the top of the sidebar's bots. */
+  pinned?: boolean;
+  /** The id of the sidebar folder it is in (`BotList.folders`). */
+  folder?: string;
   created: string;
   modified: string;
 }
+
+/** A folder of the sidebar's Bots section. */
+export interface BotFolder {
+  id: string;
+  name: string;
+}
+
+/** One change of how the sidebar lists the bots (`bots::arrange`). */
+export type BotArrange =
+  | { do: "pin"; bot: string; pinned: boolean }
+  | { do: "move"; bot: string; folder: string | null }
+  | { do: "makeFolder"; name: string; bot?: string }
+  | { do: "renameFolder"; folder: string; name: string }
+  | { do: "deleteFolder"; folder: string };
 
 /** Every bot as one save left them. Of two lists, the one with the higher `revision` is the newer. */
 export interface BotList {
   revision: number;
   bots: Bot[];
+  /** Absent with none, and from an older runtime. */
+  folders?: BotFolder[];
   /** Records the app cannot read (a newer app's). Kept as they are, and listed by none. */
   unreadable: number;
 }

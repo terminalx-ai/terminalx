@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SessionEntry, TabStatus } from "@/types/session";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn(), automations: [] as unknown[], bots: [] as unknown[], unreadable: 0 }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), automations: [] as unknown[], bots: [] as unknown[], folders: [] as unknown[], arranged: [] as unknown[], unreadable: 0 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke, convertFileSrc: (path: string) => path }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -37,6 +37,8 @@ const scrolled = vi.fn();
 beforeEach(() => {
   mocks.automations = [];
   mocks.bots = [atlas];
+  mocks.folders = [];
+  mocks.arranged = [];
   mocks.unreadable = 0;
   scrolled.mockReset();
   Element.prototype.scrollIntoView = function (this: Element) { scrolled(this.querySelector("[data-row-title]")?.textContent ?? null); };
@@ -48,13 +50,15 @@ beforeEach(() => {
 afterEach(() => { cleanup(); botStore.resetBotsForTests(); botsPage.resetBotsPageForTests(); experimental.resetExperimentalSettingsForTests(); });
 
 async function show(list: SessionEntry[], visibility?: Partial<import("./ProjectRail").SidebarVisibilityConfig>) {
-  mocks.invoke.mockReset().mockImplementation(async (command: string) => {
+  mocks.invoke.mockReset().mockImplementation(async (command: string, args?: { change?: unknown }) => {
     if (command === "data_privacy_status") return { enabled: false, managed: false };
     if (command === "list_projects") return { projects, lastSelected: null };
     if (command === "list_sessions") return list;
     if (command === "list_harnesses" || command === "list_workspaces") return [];
     if (command === "chats_dir") return "/store/Chats";
-    if (command === "bot_list") return { revision: 1, bots: mocks.bots, unreadable: mocks.unreadable };
+    if (command === "bot_list") return { revision: 1, bots: mocks.bots, folders: mocks.folders, unreadable: mocks.unreadable };
+    // The rules are the runtime's (`bots::arrange`): here, what was asked is kept and the list set for it is answered.
+    if (command === "bots_arrange") { mocks.arranged.push(args?.change); return { revision: 1 + mocks.arranged.length, bots: mocks.bots, folders: mocks.folders, unreadable: 0 }; }
     return undefined;
   });
   await act(async () => { await store.bootSessions(); await store.refreshEverything(); store.selectSession(null); await botStore.bootBots(); });
@@ -198,6 +202,88 @@ describe("a bot whose agent stopped at a usage limit", () => {
     cleanup(); botStore.resetBotsForTests();
     await show([home(), limited("stopped", Date.now() + 60_000), chat("works", 4, {}, "in_progress")]);
     expect(line().textContent).not.toContain("limit");
+  });
+});
+
+describe("folders and pins of the bots", () => {
+  const release = { id: "f1", name: "Release" };
+  const bot = (id: string, name: string, extra = {}) => ({ ...atlas, id, slug: name.toLowerCase(), name, ...extra });
+  const order = () => screen.getAllByTestId("bot-row").filter((row) => !row.closest("[inert]")).map((row) => row.dataset.bot);
+  const menuOf = async (id: string) => { fireEvent.contextMenu(screen.getAllByTestId("bot-row").find((row) => row.dataset.bot === id)!); return screen.findByTestId("bot-row-menu"); };
+  const press = async (element: HTMLElement) => { await act(async () => { fireEvent.click(element); }); };
+  const submenu = async (menu: HTMLElement) => { const trigger = within(menu).getByTestId("bot-row-move"); trigger.focus(); fireEvent.keyDown(trigger, { key: "ArrowRight" }); return screen.findByTestId("bot-row-new-folder"); };
+
+  it("lists the pinned bots, then the folders with theirs, then the rest", async () => {
+    mocks.bots = [bot("b1", "Atlas"), bot("b2", "Wren", { folder: "f1" }), bot("b3", "Heron", { pinned: true })];
+    mocks.folders = [release, { id: "f2", name: "Later" }];
+    await show([home()]);
+    expect(order()).toEqual(["b3", "b2", "b1"]);
+    expect(within(screen.getByRole("list", { name: "Bots in Release" })).getAllByTestId("bot-row")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /^Heron, CTO, pinned/ })).toBeTruthy();
+    // An empty folder is there to be filled.
+    expect(within(screen.getByRole("group", { name: "Later" })).getByText("Drag a bot here")).toBeTruthy();
+  });
+
+  it("folds a folder, which then says how many things need the person, that one failed and that one works", async () => {
+    mocks.bots = [bot("b1", "Atlas", { folder: "f1" })];
+    mocks.folders = [release];
+    prefs.setPrefs({ sidebarSections: {} });
+    await show([home(), chat("asks", 3, {}, "waiting"), chat("asks2", 4, {}, "waiting"), chat("works", 5, {}, "in_progress")]);
+    const fold = screen.getByTestId("bot-folder-fold");
+    expect([fold.getAttribute("aria-expanded"), fold.getAttribute("aria-label")]).toEqual(["true", "Release, folder, 1 bot"]);
+    expect(screen.queryByTestId("bot-folder-needs-you")).toBeNull();
+    await press(fold);
+    expect(prefs.getPrefs().sidebarSections["bot-folder:f1"]).toBe("collapsed");
+    expect(fold.getAttribute("aria-label")).toBe("Release, folder, 1 bot, 2 need you, 1 at work");
+    expect(screen.getByTestId("bot-folder-needs-you").textContent).toBe("2");
+    expect(order()).toEqual([]);
+  });
+
+  it("unfolds the folder of a chat that is opened from elsewhere", async () => {
+    mocks.bots = [bot("b1", "Atlas", { folder: "f1" })];
+    mocks.folders = [release];
+    prefs.setPrefs({ sidebarSections: { "bot-folder:f1": "collapsed", "bot:b1": "collapsed" } });
+    await show([home(), chat("ask", 3)]);
+    await act(async () => { store.selectSession("ask"); });
+    expect(prefs.getPrefs().sidebarSections["bot-folder:f1"]).toBe("expanded");
+    expect(titles(bots())).toContain("Title ask");
+  });
+
+  it("pins, moves in and out, and makes a folder, all by the row's menu", async () => {
+    mocks.bots = [bot("b1", "Atlas"), bot("b2", "Wren", { folder: "f1" })];
+    mocks.folders = [release];
+    await show([home()]);
+    await press(within(await menuOf("b1")).getByTestId("bot-row-pin"));
+    await submenu(await menuOf("b1"));
+    await press(screen.getByRole("menuitemradio", { name: "Release" }));
+    await submenu(await menuOf("b2"));
+    expect(screen.getByRole("menuitemradio", { name: "Release" }).getAttribute("aria-checked")).toBe("true");
+    await press(screen.getByTestId("bot-row-move-out"));
+    await press(await submenu(await menuOf("b1")));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Folder name" }), { target: { value: "Later" } });
+    await press(screen.getByRole("button", { name: "Make folder" }));
+    expect(mocks.arranged).toEqual([
+      { do: "pin", bot: "b1", pinned: true }, { do: "move", bot: "b1", folder: "f1" }, { do: "move", bot: "b2", folder: null }, { do: "makeFolder", name: "Later", bot: "b1" },
+    ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("renames a folder, and asks before it deletes one that holds bots", async () => {
+    mocks.bots = [bot("b1", "Atlas", { folder: "f1" })];
+    mocks.folders = [release];
+    await show([home()]);
+    const { answerConfirm, pendingConfirm } = await import("@/lib/confirm");
+    const menu = () => fireEvent.contextMenu(screen.getByTestId("bot-folder-fold"));
+    menu();
+    await press(await screen.findByTestId("bot-folder-rename"));
+    fireEvent.change(await screen.findByRole("textbox", { name: "Folder name" }), { target: { value: "Shipping" } });
+    await press(screen.getByRole("button", { name: "Rename" }));
+    menu();
+    await press(await screen.findByTestId("bot-folder-delete"));
+    expect(pendingConfirm()!.request).toMatchObject({ title: "Delete the folder “Release”?", body: "The bot in it stays in the sidebar, in no folder." });
+    expect(mocks.arranged).toEqual([{ do: "renameFolder", folder: "f1", name: "Shipping" }]);
+    await act(async () => { answerConfirm(pendingConfirm()!.id, "action"); });
+    expect(mocks.arranged.at(-1)).toEqual({ do: "deleteFolder", folder: "f1" });
   });
 });
 

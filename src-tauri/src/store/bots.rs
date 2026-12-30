@@ -15,6 +15,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::bots::arrange::BotFolder;
 use crate::bots::Bot;
 
 pub const ROLE_FILE: &str = "ROLE.md";
@@ -51,6 +52,9 @@ struct BotFile {
     /// is refused a write to them as it is to its own access.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     cloud_sessions: Vec<Value>,
+    /// The sidebar's folders for bots (`bots::arrange`), each as JSON like the bots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    folders: Vec<Value>,
     /// What a newer app keeps beside the list is written back as it was read.
     #[serde(flatten, default)]
     unknown: BTreeMap<String, Value>,
@@ -62,7 +66,7 @@ fn first_version() -> u32 {
 
 impl Default for BotFile {
     fn default() -> Self {
-        Self { version: FILE_VERSION, revision: 0, bots: Vec::new(), cloud_sessions: Vec::new(), unknown: BTreeMap::new() }
+        Self { version: FILE_VERSION, revision: 0, bots: Vec::new(), cloud_sessions: Vec::new(), folders: Vec::new(), unknown: BTreeMap::new() }
     }
 }
 
@@ -71,6 +75,7 @@ impl Default for BotFile {
 pub struct Snapshot {
     pub revision: u64,
     pub bots: Vec<Bot>,
+    pub folders: Vec<BotFolder>,
     /// Records this build cannot read, as they are in the file.
     pub unreadable: Vec<Value>,
 }
@@ -86,25 +91,25 @@ fn read() -> Result<BotFile> {
         .unwrap_or_default())
 }
 
-fn split(records: Vec<Value>) -> (Vec<Bot>, Vec<Value>) {
-    let mut bots = Vec::new();
+fn split<T: serde::de::DeserializeOwned>(records: Vec<Value>) -> (Vec<T>, Vec<Value>) {
+    let mut read = Vec::new();
     let mut unreadable = Vec::new();
     for record in records {
-        match serde_json::from_value::<Bot>(record.clone()) {
-            Ok(bot) => bots.push(bot),
+        match serde_json::from_value::<T>(record.clone()) {
+            Ok(record) => read.push(record),
             Err(error) => {
                 log::warn!("bots.json: a record this build cannot read is kept as it is: {error}");
                 unreadable.push(record);
             }
         }
     }
-    (bots, unreadable)
+    (read, unreadable)
 }
 
 pub fn snapshot() -> Result<Snapshot> {
     let file = read()?;
     let (bots, unreadable) = split(file.bots);
-    Ok(Snapshot { revision: file.revision, bots, unreadable })
+    Ok(Snapshot { revision: file.revision, bots, folders: split(file.folders).0, unreadable })
 }
 
 pub fn list() -> Result<Vec<Bot>> {
@@ -119,17 +124,26 @@ pub fn get(id: &str) -> Result<Option<Bot>> {
 /// between the read and the save, and nothing is saved when `f` fails.
 /// `announce` is told the saved list and its revision while the lock is still
 /// held, so announcements leave in the order the changes were saved.
+#[cfg(test)]
 pub fn change<T>(f: impl FnOnce(&mut Vec<Bot>) -> Result<T>, announce: impl FnOnce(&Snapshot)) -> Result<T> {
+    change_arranged(|bots, _| f(bots), announce)
+}
+
+/// [`change`], with the folders the bots are in.
+pub fn change_arranged<T>(f: impl FnOnce(&mut Vec<Bot>, &mut Vec<BotFolder>) -> Result<T>, announce: impl FnOnce(&Snapshot)) -> Result<T> {
     let _guard = DEFINITION_WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let mut file = read()?;
     let (mut bots, unreadable) = split(std::mem::take(&mut file.bots));
-    let out = f(&mut bots)?;
+    let (mut folders, other_folders) = split(std::mem::take(&mut file.folders));
+    let out = f(&mut bots, &mut folders)?;
+    file.folders = folders.iter().map(serde_json::to_value).collect::<Result<_, _>>()?;
+    file.folders.extend(other_folders);
     file.bots = bots.iter().map(serde_json::to_value).collect::<Result<_, _>>()?;
     file.bots.extend(unreadable.iter().cloned());
     file.revision += 1;
     super::write_json(&definitions_path()?, &file)?;
     WRITES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    announce(&Snapshot { revision: file.revision, bots, unreadable });
+    announce(&Snapshot { revision: file.revision, bots, folders, unreadable });
     Ok(out)
 }
 

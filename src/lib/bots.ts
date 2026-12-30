@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { botsApi } from "@/lib/api";
 import { keepRoleDraft, keepRoleDraftsOf, roleDraftsReachable } from "@/lib/botMemory";
-import type { Bot, BotCreateOptions, BotList, BotPatch, BotPauseFrom, BotRoleTemplate } from "@/types/bots";
+import type { Bot, BotArrange, BotCreateOptions, BotFolder, BotList, BotPatch, BotPauseFrom, BotRoleTemplate } from "@/types/bots";
 
 /**
  * The bots (PRO-466), as every view sees them. Booted only while Settings →
@@ -16,6 +16,8 @@ import type { Bot, BotCreateOptions, BotList, BotPatch, BotPauseFrom, BotRoleTem
 interface State {
   loaded: boolean;
   bots: Bot[];
+  /** The sidebar's folders for them, in the order they were made. */
+  folders: BotFolder[];
   /** The revision `bots` came from; -1 before anything was read. */
   revision: number;
   /** Records the app cannot read (a newer app's). They exist; they are not shown. */
@@ -26,7 +28,7 @@ interface State {
   templates: BotRoleTemplate[] | null;
 }
 
-const EMPTY: State = { loaded: false, bots: [], revision: -1, unreadable: 0, error: null, templates: null };
+const EMPTY: State = { loaded: false, bots: [], folders: [], revision: -1, unreadable: 0, error: null, templates: null };
 let state: State = EMPTY;
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -49,7 +51,7 @@ function isList(value: unknown): value is BotList {
 /** Take a whole list unless a newer one is already here. */
 function take(list: BotList) {
   if (list.revision < state.revision) return;
-  set({ bots: list.bots, revision: list.revision, unreadable: list.unreadable ?? 0, loaded: true, error: null });
+  set({ bots: list.bots, folders: list.folders ?? [], revision: list.revision, unreadable: list.unreadable ?? 0, loaded: true, error: null });
   // A bot this list does not have is deleted: its unsaved role goes with it (PRO-512). A record this app cannot read
   // is a bot that is there but not listed, so with any of those nothing is dropped.
   if (!list.unreadable) keepRoleDraftsOf(list.bots.map((bot) => bot.id));
@@ -186,6 +188,19 @@ export function resumeBot(id: string) {
 export function dismissResume(id: string) {
   return changed(() => botsApi.dismissResume(id), upsert);
 }
+
+async function arrange(change: BotArrange) {
+  take(await botsApi.arrange(change));
+}
+
+/** Keep a bot at the top of the sidebar's bots, or let it go back to where it was. */
+export const pinBot = (bot: string, pinned: boolean) => arrange({ do: "pin", bot, pinned });
+/** Put a bot in a folder, or with null out of the one it is in. */
+export const moveBot = (bot: string, folder: string | null) => arrange({ do: "move", bot, folder });
+export const makeBotFolder = (name: string, bot?: string) => arrange({ do: "makeFolder", name, bot });
+export const renameBotFolder = (folder: string, name: string) => arrange({ do: "renameFolder", folder, name });
+/** The bots in it stay, in no folder. */
+export const deleteBotFolder = (folder: string) => arrange({ do: "deleteFolder", folder });
 
 export async function pauseAllBots(from: BotPauseFrom = "app") {
   const list = await botsApi.pauseAll(from);

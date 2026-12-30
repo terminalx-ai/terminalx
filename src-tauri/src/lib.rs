@@ -1294,6 +1294,7 @@ pub fn run() {
             commands::bot_home_chat,
             commands::bot_new_chat,
             commands::bot_dismiss_resume,
+            commands::bots_arrange,
             commands::bot_items,
             commands::bot_item,
             commands::bots_needs_you,

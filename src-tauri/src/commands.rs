@@ -9830,6 +9830,12 @@ pub async fn bot_dismiss_resume(state: State<'_, AppState>, id: String) -> CmdRe
     bots_call(state, "dismissResume", serde_json::json!({"id": id})).await
 }
 
+/// Pin a bot in the sidebar, or change the folders the bots are in; answers with the whole list.
+#[tauri::command]
+pub async fn bots_arrange(state: State<'_, AppState>, change: serde_json::Value) -> CmdResult<crate::bots::BotList> {
+    bots_call(state, "arrange", serde_json::json!({"change": change})).await
+}
+
 /// A bot's work items, newest first (PRO-469).
 #[tauri::command]
 pub async fn bot_items(state: State<'_, AppState>, id: String) -> CmdResult<serde_json::Value> {

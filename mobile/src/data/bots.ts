@@ -97,7 +97,9 @@ function isEntry(value: unknown): value is NeedsYouEntry {
 /** A `bots.list` answer, with any entry this phone cannot read left out. */
 export function readOverview(value: unknown): BotsOverview | null {
   if (!object(value) || !object(value.bots) || !Array.isArray(value.bots.bots) || !object(value.needsYou) || !Array.isArray(value.needsYou.entries)) return null;
-  const bots = value.bots.bots.filter(isBot);
+  // Pinned on the computer, first here too. Its folders are the sidebar's, and the phone's list has none.
+  const read = value.bots.bots.filter(isBot);
+  const bots = [...read.filter((bot) => bot.pinned), ...read.filter((bot) => !bot.pinned)];
   const needs = value.needsYou as Record<string, unknown>;
   return {
     bots: { revision: Number(value.bots.revision) || 0, bots, unreadable: Number(value.bots.unreadable) || 0 },
