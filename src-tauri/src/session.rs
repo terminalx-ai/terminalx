@@ -9311,6 +9311,13 @@ impl SessionManager {
         self.set_status(&mut rt, status);
     }
 
+    #[cfg(test)]
+    pub(crate) fn publish_for_tests(&self, session_id: &str, tab_id: &str, payload: Payload) -> u64 {
+        let runtime = self.runtime(session_id, tab_id).unwrap();
+        let mut rt = runtime.lock().unwrap();
+        self.publish_event(&mut rt, payload, None, None).seq
+    }
+
     /// Runs `f` while another thread holds the tab's lock, as a tab mid-launch or wedged would.
     #[cfg(test)]
     #[cfg_attr(not(unix), allow(dead_code))]

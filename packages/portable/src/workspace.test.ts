@@ -1738,6 +1738,31 @@ describe("transfer/1: bidirectional project transfer RPC methods", () => {
     before.close();
   });
 
+  it("hands on the running text of the answer, and every event the runtime sent just before it", async () => {
+    const msgs = new Set<(m: unknown) => void>();
+    const states = new Set<(s: WorkspaceConnectionState) => void>();
+    const live = { seq: 1, blocks: [{ block: { messageId: "m1", index: 0 }, kind: "text", text: "so far" }] };
+    // As many as the runtime keeps during the read (`MAX_BUFFERED_SESSION_EVENTS`).
+    const early = Array.from({ length: 1024 }, (_, at) => at + 2);
+    const client = new WorkspaceRpcClient({
+      send: (frame) => {
+        if (frame.method === "session.subscribe") queueMicrotask(() => {
+          for (const seq of early) for (const l of msgs) l({ event: "session.event", params: { subscriptionId: "sub-1", cursor: `7:e1:${seq}`, event: { seq } } });
+          for (const l of msgs) l({ id: frame.id, ok: true, result: { subscriptionId: "sub-1", sessionId: "s1", tabId: "t1", events: [], cursor: "7:e1:1", hasMore: false, live } });
+        });
+        return true;
+      },
+      onMessage: (l) => { msgs.add(l); return () => msgs.delete(l); },
+      onState: (l) => { states.add(l); return () => states.delete(l); },
+      close: () => {},
+    });
+    for (const l of states) l(connected());
+    const order: unknown[] = [];
+    await client.subscribeSession("s1", "t1", (event) => order.push((event as { seq: number }).seq), { onReplayed: (text) => order.push(text) });
+    expect(order).toEqual([live, ...early]);
+    client.close();
+  });
+
   it("paginates session.subscribe across multiple pages until hasMore is false (S4)", async () => {
     const msgs = new Set<(m: unknown) => void>();
     const states = new Set<(s: WorkspaceConnectionState) => void>();

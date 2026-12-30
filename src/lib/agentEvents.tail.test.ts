@@ -413,3 +413,107 @@ it("detects a non-overlapping reconcile gap even when a live event arrives befor
   expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual([3, 9, 10, 21, 22]);
   unsubscribe();
 });
+
+function piece(seq: number, text: string, messageId = "m1"): AgentEvent {
+  return { ...msg(seq, ""), id: `piece-${seq}`, messageTs: "2026-12-25T00:00:01Z", payload: { type: "delta", delta: "text_delta", block: { messageId, index: 0 }, text } };
+}
+
+function answer(seq: number, text: string, messageId = "m1"): AgentEvent {
+  return { ...msg(seq, ""), id: `answer-${seq}`, payload: { type: "assistant_text", block: { messageId, index: 0 }, text } };
+}
+
+const running = (seq: number, text: string, extra: { cut?: boolean } = {}): NonNullable<EventsTailPage["live"]> =>
+  ({ seq, blocks: [{ block: { messageId: "m1", index: 0 }, kind: "text", text, ...extra }] });
+
+/** A tab whose history read is still out. */
+async function joining() {
+  const store = await import("./agentEvents");
+  let resolve!: (page: EventsTailPage) => void;
+  mocks.loadEventsTail.mockImplementationOnce(() => new Promise<EventsTailPage>((done) => { resolve = done; }));
+  const load = store.loadTab("s1", "t1");
+  return {
+    store,
+    texts: () => store.getTabLog("s1", "t1").stream.map((block) => block.text),
+    read: async (page: Partial<EventsTailPage>) => {
+      resolve({ events: [msg(1, "go")], hasMoreOlder: false, oldestSeq: 1, ...page });
+      await load;
+    },
+  };
+}
+
+it("shows the running text a joining window missed, then each later piece once", async () => {
+  const { store, texts, read } = await joining();
+  // Sent out while the history is read: 15 to 17 are in the running text too.
+  for (const seq of [15, 16, 17, 18]) store.applyEvent(piece(seq, `${seq} `));
+  await read({ live: running(17, "begin 15 16 17 ") });
+  expect(texts()).toEqual(["begin 15 16 17 18 "]);
+  // One of the old ones comes late.
+  store.applyEvent(piece(17, "17 "));
+  store.applyEvent(piece(19, "19 "));
+  store.applyEvent(piece(20, "20"));
+  expect(texts()).toEqual(["begin 15 16 17 18 19 20"]);
+  store.applyEvent(answer(21, "all of it"));
+  expect(texts()).toEqual([]);
+});
+
+it("shows the finished text and not the running one when the answer ended during the read", async () => {
+  const fromLog = await joining();
+  await fromLog.read({ events: [msg(1, "go"), answer(6, "done")], live: running(5, "do") });
+  expect(fromLog.texts()).toEqual([]);
+
+  vi.resetModules();
+  const sentOut = await joining();
+  sentOut.store.applyEvent(answer(6, "done"));
+  await sentOut.read({ live: running(5, "do") });
+  expect(sentOut.texts()).toEqual([]);
+});
+
+it("keeps what it has when nothing was running at the time of the read", async () => {
+  const { store, texts, read } = await joining();
+  store.applyEvent(piece(4, "new "));
+  await read({ live: { seq: 3, blocks: [] } });
+  store.applyEvent(piece(5, "answer"));
+  expect(texts()).toEqual(["new answer"]);
+});
+
+it("reads an older runtime, which sends no running text, as before", async () => {
+  const { store, texts, read } = await joining();
+  store.applyEvent(piece(4, "four "));
+  await read({});
+  store.applyEvent(piece(5, "five"));
+  expect(texts()).toEqual(["four five"]);
+});
+
+it("marks a running text whose beginning the runtime cut, unless the window has it", async () => {
+  const joined = await joining();
+  await joined.read({ live: running(9, "the end", { cut: true }) });
+  expect(joined.texts()).toEqual(["…the end"]);
+
+  vi.resetModules();
+  const there = await joining();
+  there.store.applyEvent(piece(2, "all from the beginning to the end"));
+  await there.read({ live: running(2, "the end", { cut: true }) });
+  expect(there.texts()).toEqual(["all from the beginning to the end"]);
+});
+
+it("takes the pieces of a restarted runtime, which counts from its last saved event again", async () => {
+  const { store, texts, read } = await joining();
+  await read({ live: running(50, "half") });
+  store.applyEvent({ ...msg(2, "again"), id: "after-restart" });
+  store.applyEvent(piece(3, "new", "m2"));
+  expect(texts()).toEqual(["new"]);
+});
+
+it("joins the running text again when the history is read after a resume", async () => {
+  const { store, texts, read } = await joining();
+  await read({ live: running(5, "one ") });
+  const off = store.subscribeTabLog("s1", "t1", () => {});
+  mocks.listSessions.mockResolvedValue(mocks.sessions);
+  mocks.loadEventsTail.mockImplementationOnce(async () => {
+    store.applyEvent(piece(9, "four"));
+    return { events: [msg(1, "go")], hasMoreOlder: false, oldestSeq: 1, live: running(8, "one two three ") };
+  });
+  await store.reconcileAgentEvents();
+  off();
+  expect(texts()).toEqual(["one two three four"]);
+});

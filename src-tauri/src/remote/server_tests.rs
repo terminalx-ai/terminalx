@@ -2288,6 +2288,46 @@ async fn a_closed_chat_can_be_read_while_its_session_goes_on() {
     assert_eq!(code(call(&f.rpc, &peer, "session.subscribe", read).await), "not_found");
 }
 
+/// A window that joins while the agent is writing gets the text so far, here and over a connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_that_joins_a_running_answer_gets_its_text_so_far() {
+    use crate::events::{BlockRef, Delta, Payload};
+    let _home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(), Arc::new(crate::sink::NoObserver), Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(), Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager.clone())).unwrap();
+    let (session, tab) = seed_chat(&f.root);
+    let (peer, _events) = hello_with(&f.rpc, "device-desk", Authority::Manage, protocol::CAPABILITIES).await;
+    let subscribe = json!({ "sessionId": session.id, "tabId": tab, "maxBytes": 400_000 });
+
+    // Nothing is being written: said so, rather than left out as an older runtime does.
+    let idle = call(&f.rpc, &peer, "session.subscribe", subscribe.clone()).await.unwrap();
+    assert_eq!(idle["live"]["blocks"], json!([]));
+
+    let block = BlockRef { message_id: "m1".into(), index: 0 };
+    let mut last = 0;
+    for piece in 0..10 {
+        last = manager.publish_for_tests(&session.id, &tab, Payload::Delta(Delta::TextDelta { block: block.clone(), text: format!("{piece} ") }));
+    }
+    let here = manager.load_events_tail(&session.id, &tab, None, None, true).unwrap();
+    let live = here.live.expect("the newest page has the running text");
+    assert_eq!((live.seq, live.blocks.len(), live.blocks[0].text.as_str()), (last, 1, "0 1 2 3 4 5 6 7 8 9 "));
+    assert!(!here.events.iter().any(|event| matches!(event.payload, Payload::Delta(_))), "pieces are still not saved");
+    assert!(manager.load_events_tail(&session.id, &tab, Some(3), None, true).unwrap().live.is_none(), "an older page has none");
+
+    let paired = call(&f.rpc, &peer, "session.subscribe", subscribe.clone()).await.unwrap();
+    assert_eq!(paired["live"]["seq"], last);
+    assert_eq!(paired["live"]["blocks"][0]["text"], "0 1 2 3 4 5 6 7 8 9 ");
+
+    manager.publish_for_tests(&session.id, &tab, Payload::AssistantText { block: Some(block), text: "0 1 2 3 4 5 6 7 8 9 ".into() });
+    let done = call(&f.rpc, &peer, "session.subscribe", subscribe).await.unwrap();
+    assert_eq!(done["live"]["blocks"], json!([]), "the finished text is in the log");
+    assert_eq!(done["events"].as_array().unwrap().last().unwrap()["event"]["payload"]["type"], "assistant_text");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn session_subscribe_paginates_large_history_under_frame_limit() {
     let _home = crate::store::temp_home();

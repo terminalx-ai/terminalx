@@ -6,7 +6,7 @@ import { noteStatusChange } from "@/lib/notify";
 import { noteLocalComposerProgress } from "./composerSends";
 import { refreshSessionRowSoon, syncSessionTabStatus } from "./sessionRowStatus";
 import { onAppResume } from "@/lib/appResume";
-import { contextMaxForUsage, type AgentEvent, type BlockRef } from "@/types/events";
+import { contextMaxForUsage, type AgentEvent, type BlockRef, type LiveText } from "@/types/events";
 import { replaceUsageEventInPlace } from "@terminalx/portable/transcript";
 import type { SessionEntry, TabStatus } from "@/types/session";
 
@@ -87,6 +87,10 @@ interface StoredLog extends TabLog {
   eventsSnapshot: { events: AgentEvent[]; version: number };
   /** How often the tab's status was reported (`tabStatusReports`). */
   statusReports?: number;
+  /** While a history read is out: the pieces that came since it was asked for, to go after its running text. */
+  heldPieces?: AgentEvent[];
+  /** The running text a history read brought has every piece up to this seq; one that comes late is not added again. */
+  liveSeq?: number;
 }
 /** Maximum number of inactive (0-listener, non-streaming) tab logs retained in memory. */
 export const MAX_INACTIVE_TAB_LOGS = 20;
@@ -337,6 +341,7 @@ function admitHistoryRead(
     current.loadingOlder = false;
     current.olderLoadError = undefined;
     replaceTabEvents(sessionId, tabId, [...page.events, ...newerLive]);
+    showLiveText(sessionId, tabId, page.live);
     return;
   }
   if (existingOldest === undefined) {
@@ -353,6 +358,7 @@ function admitHistoryRead(
     current.leadingConversation = null;
   }
   mergeTabEvents(sessionId, tabId, page.events);
+  showLiveText(sessionId, tabId, page.live);
 }
 
 function sameBlock(a: BlockRef, b: BlockRef) {
@@ -418,6 +424,116 @@ function retirePreviews(log: TabLog, p: AgentEvent["payload"], late = false) {
   }
 }
 
+type Piece = Extract<AgentEvent["payload"], { type: "delta" }>;
+
+/** Add one piece of a running answer to the previews. */
+function applyPiece(log: TabLog, p: Piece, messageTs?: string) {
+  const fresh = (kind: StreamBlock["kind"]): StreamBlock => ({
+    ref: p.block,
+    kind,
+    text: "",
+    partialJson: "",
+    done: false,
+    startedAt: Date.now(),
+  });
+  switch (p.delta) {
+    case "block_start": {
+      const kind = p.blockType === "text" ? "text" : p.blockType === "thinking" ? "thinking" : p.blockType === "tool_use" ? "tool_use" : "other";
+      if (kind !== "thinking") closeOpenThinking(log);
+      const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === kind);
+      setStreamBlock(log, b, { ...(b ?? fresh(kind)), kind, done: false });
+      break;
+    }
+    case "text_delta": {
+      closeOpenThinking(log);
+      const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === "text");
+      const s = b ?? fresh("text");
+      setStreamBlock(log, b, { ...s, ts: s.ts ?? messageTs, text: s.text + p.text, done: false });
+      break;
+    }
+    case "thinking_delta": {
+      const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === "thinking" && !s.done);
+      const s = b ?? fresh("thinking");
+      setStreamBlock(log, b, { ...s, text: s.text + p.text, done: false });
+      break;
+    }
+    case "input_delta": {
+      closeOpenThinking(log);
+      const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === "tool_use");
+      const s = b ?? fresh("tool_use");
+      setStreamBlock(log, b, { ...s, partialJson: s.partialJson + p.partialJson, done: false });
+      break;
+    }
+    case "block_stop": {
+      const b = log.stream.find((s) => sameBlock(s.ref, p.block) && !s.done) ?? log.stream.find((s) => sameBlock(s.ref, p.block));
+      if (b) {
+        if (b.kind === "thinking") log.stream = log.stream.filter((s) => s !== b);
+        else setStreamBlock(log, b, { ...b, done: true });
+      }
+      break;
+    }
+  }
+}
+
+/** Whether a piece is of text or thinking, which a runtime keeps (`LiveText`); the input of a tool is not kept. */
+function ofLiveText(p: Piece): boolean {
+  return p.delta === "text_delta" || p.delta === "thinking_delta"
+    || (p.delta === "block_start" && (p.blockType === "text" || p.blockType === "thinking"));
+}
+
+/** From now until `showLiveText`, keep the pieces that come: a history read was asked for. */
+export function holdPieces(sessionId: string, tabId: string) {
+  getLog(key(sessionId, tabId)).heldPieces = [];
+}
+
+/** Keep a piece for `showLiveText` without showing it yet. */
+export function holdPiece(ev: AgentEvent) {
+  logs.get(key(ev.sessionId, ev.tabId))?.heldPieces?.push(ev);
+}
+
+/**
+ * Show the text of an answer still being written, as the history read just
+ * merged brought it, then the pieces that came meanwhile, each once. What the
+ * history or a later event finished is not shown again. Without `live` (an
+ * older runtime) the previews stay as they are.
+ */
+export function showLiveText(sessionId: string, tabId: string, live: LiveText | undefined) {
+  const k = key(sessionId, tabId);
+  const log = logs.get(k);
+  if (!log) return;
+  const held = log.heldPieces ?? [];
+  log.heldPieces = undefined;
+  if (!live) return;
+  const later = held.filter((ev) => !ev.subagent && ev.seq > live.seq);
+  for (let i = log.events.length - 1; i >= 0 && log.events[i].seq > live.seq; i--) {
+    if (!log.events[i].subagent) later.push(log.events[i]);
+  }
+  later.sort((a, b) => a.seq - b.seq);
+  const joined: TabLog = {
+    ...EMPTY,
+    stream: live.blocks.map((b) => ({ ref: b.block, kind: b.kind, text: b.text, partialJson: "", done: false, ts: b.messageTs, startedAt: Date.now() })),
+  };
+  for (const ev of later) {
+    if (ev.payload.type === "delta") applyPiece(joined, ev.payload, ev.messageTs);
+    else retirePreviews(joined, ev.payload);
+  }
+  const same = (a: StreamBlock, b: StreamBlock) => a.kind === b.kind && sameBlock(a.ref, b.ref);
+  const shown = joined.stream.filter((b) => b.kind === "text" || b.kind === "thinking").map((b) => {
+    // This window may have more of the beginning: the runtime cut it, or took the agent over in the middle of it.
+    const had = log.stream.find((s) => same(s, b));
+    if (had && had.text.length >= b.text.length && had.text.endsWith(b.text)) return { ...had, done: b.done };
+    const cut = live.blocks.some((l) => l.cut && l.kind === b.kind && sameBlock(l.block, b.ref));
+    return { ...b, text: cut ? `…${b.text}` : b.text, startedAt: had?.startedAt ?? b.startedAt };
+  });
+  const finished = (b: StreamBlock) => log.events.some((ev) =>
+    !ev.subagent && ev.payload.type === "assistant_text" && (!ev.payload.block || sameBlock(ev.payload.block, b.ref)));
+  // Text only this window still has, from before the runtime took the agent over.
+  const own = log.stream.filter((b) => b.kind === "text" && !shown.some((s) => same(s, b)) && !finished(b));
+  log.stream = [...own, ...shown, ...log.stream.filter((b) => b.kind !== "text" && b.kind !== "thinking")];
+  log.liveSeq = live.seq;
+  touch(k, true);
+}
+
 /** Keep window-only failures in step with the runtime's progress signals. */
 function resumesWork(ev: AgentEvent): boolean {
   const p = ev.payload;
@@ -468,52 +584,10 @@ export function applyEvent(ev: AgentEvent) {
       if (progressed) touch(k);
       return; // one preview per tab; subagent output is drawn from committed events
     }
+    log.heldPieces?.push(ev);
+    if (log.liveSeq !== undefined && ev.seq <= log.liveSeq && ofLiveText(p)) return;
     const hadVisibleStream = log.stream.some((s) => s.text.length > 0);
-    const fresh = (kind: StreamBlock["kind"]): StreamBlock => ({
-      ref: p.block,
-      kind,
-      text: "",
-      partialJson: "",
-      done: false,
-      startedAt: Date.now(),
-    });
-    switch (p.delta) {
-      case "block_start": {
-        const kind = p.blockType === "text" ? "text" : p.blockType === "thinking" ? "thinking" : p.blockType === "tool_use" ? "tool_use" : "other";
-        if (kind !== "thinking") closeOpenThinking(log);
-        const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === kind);
-        setStreamBlock(log, b, { ...(b ?? fresh(kind)), kind, done: false });
-        break;
-      }
-      case "text_delta": {
-        closeOpenThinking(log);
-        const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === "text");
-        const s = b ?? fresh("text");
-        setStreamBlock(log, b, { ...s, ts: s.ts ?? ev.messageTs, text: s.text + p.text, done: false });
-        break;
-      }
-      case "thinking_delta": {
-        const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === "thinking" && !s.done);
-        const s = b ?? fresh("thinking");
-        setStreamBlock(log, b, { ...s, text: s.text + p.text, done: false });
-        break;
-      }
-      case "input_delta": {
-        closeOpenThinking(log);
-        const b = log.stream.find((s) => sameBlock(s.ref, p.block) && s.kind === "tool_use");
-        const s = b ?? fresh("tool_use");
-        setStreamBlock(log, b, { ...s, partialJson: s.partialJson + p.partialJson, done: false });
-        break;
-      }
-      case "block_stop": {
-        const b = log.stream.find((s) => sameBlock(s.ref, p.block) && !s.done) ?? log.stream.find((s) => sameBlock(s.ref, p.block));
-        if (b) {
-          if (b.kind === "thinking") log.stream = log.stream.filter((s) => s !== b);
-          else setStreamBlock(log, b, { ...b, done: true });
-        }
-        break;
-      }
-    }
+    applyPiece(log, p, ev.messageTs);
     // Flush the very first visible token immediately (0ms TTFT), then coalesce subsequent deltas at 60fps.
     const leadingEdge = !hadVisibleStream && (p.delta === "text_delta" || p.delta === "thinking_delta") && p.text.length > 0;
     touch(k, leadingEdge);
@@ -525,6 +599,11 @@ export function applyEvent(ev: AgentEvent) {
     if (b) setStreamBlock(log, b, { ...b, toolId: id, toolName: name });
     touch(k);
     return;
+  }
+  // A saved event up to `liveSeq` came with the history. One that did not is of a restarted runtime, which numbers
+  // from its last saved event again: its pieces are new.
+  if (log.liveSeq !== undefined && ev.seq <= log.liveSeq && !transient(ev) && !log.events.some((known) => known.id === ev.id)) {
+    log.liveSeq = undefined;
   }
   // The send reply and the broadcast both carry the reader's own prompt, and
   // either may come second, after any number of the agent's events (#1284).
@@ -619,6 +698,7 @@ export async function loadTab(sessionId: string, tabId: string, resetGeneration?
     return existing.promise;
   }
   const priority = Boolean(listeners.get(k)?.size);
+  log.heldPieces = [];
   const promise = (async () => {
     let page: EventsTailPage;
     try {
@@ -628,6 +708,7 @@ export async function loadTab(sessionId: string, tabId: string, resetGeneration?
       const fresh = logs.get(k);
       if (fresh && fresh.admission === token.incarnation && fresh.admission.generation === token.generation) {
         fresh.loaded = true;
+        fresh.heldPieces = undefined;
         fresh.loadError = error instanceof Error ? error.message : String(error);
         touch(k, true);
       }
@@ -909,7 +990,10 @@ export function replaceTabEvents(sessionId: string, tabId: string, events: Agent
 export function clearStream(sessionId: string, tabId: string) {
   const k = key(sessionId, tabId);
   const log = logs.get(k);
-  if (!log || log.stream.length === 0) return;
+  if (!log) return;
+  log.heldPieces = undefined;
+  log.liveSeq = undefined;
+  if (log.stream.length === 0) return;
   log.stream = [];
   touch(k, true);
 }
@@ -1051,7 +1135,10 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
       log.compactionContinuityKnown = false;
       // Unpersisted deltas advance `lastProgressSeq` ahead of committed disk seq; after a runtime
       // restart the new runtime resumes from the highest persisted seq, so clamp back to committed progress.
-      if (options?.runtimeRestarted) log.lastProgressSeq = highestCommittedProgressSeq(log.events);
+      if (options?.runtimeRestarted) {
+        log.lastProgressSeq = highestCommittedProgressSeq(log.events);
+        log.liveSeq = undefined;
+      }
     }
     dirty.add(k);
   }
@@ -1082,6 +1169,7 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
         const k = key(session.id, tab.id);
         const log = logs.get(k);
         if (!log?.loaded || !listeners.get(k)?.size) continue;
+        log.heldPieces = [];
         reloads.push({ sessionId: session.id, tabId: tab.id, token: historyReadToken(log) });
       }
     }
@@ -1092,6 +1180,8 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
           admitHistoryRead(sessionId, tabId, token, page);
         } catch {
           // Keep the existing conversation; a later resume retries the read.
+          const current = logs.get(key(sessionId, tabId));
+          if (current && current.admission === token.incarnation && current.admission.generation === token.generation) current.heldPieces = undefined;
         }
       }),
     );

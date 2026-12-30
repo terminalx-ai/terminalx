@@ -833,6 +833,13 @@ struct SessionSubscription {
 }
 
 impl SessionSubscription {
+    /// Whether an event kept during the replay read is a piece of a running
+    /// answer that is in neither part of the reply: it came after the running
+    /// text was taken (`live_seq`), and the log already holds a later event.
+    fn missed_piece(&self, event: &AgentEvent, live_seq: u64) -> bool {
+        matches!(event.payload, crate::events::Payload::Delta(_)) && event.seq > live_seq && event.seq <= self.replay_max_seq
+    }
+
     fn record_live_seq(&mut self, seq: u64) -> bool {
         if seq <= self.replay_max_seq || !self.sent_live_seqs.insert(seq) {
             return false;
@@ -7210,10 +7217,7 @@ impl WorkspaceRpc {
                     let mut buffered = sub.buffered.take().unwrap_or_default();
                     buffered.sort_by_key(|event| event.seq);
                     for event in buffered {
-                        // The log can already hold a later event than a piece that
-                        // came after `live` was taken; the piece is in neither.
-                        let missed = matches!(event.payload, crate::events::Payload::Delta(_)) && event.seq > live.seq && event.seq <= last_seq;
-                        if missed || sub.record_live_seq(event.seq) {
+                        if sub.missed_piece(&event, live.seq) || sub.record_live_seq(event.seq) {
                             let event = bound_event_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
                             if !sub.peer.try_notify(
                                 "session.event",
@@ -8415,6 +8419,39 @@ mod environment_tests {
         assert!(sub.buffer_overflowed, "buffered overflow must be flagged");
         assert!(sub.buffered.as_ref().unwrap().is_empty(), "overflowed buffer must be cleared to bound memory");
         assert_eq!(sub.buffered_bytes, 0);
+    }
+
+    #[test]
+    fn a_piece_the_log_overtook_during_the_read_is_still_sent() {
+        let (peer, _events) = Peer::new("joining-peer".into(), Authority::Manage);
+        let sub = SessionSubscription {
+            peer,
+            session_id: "sess-live".into(),
+            tab_id: "tab-live".into(),
+            buffered: None,
+            buffered_bytes: 0,
+            buffer_overflowed: false,
+            replay_max_seq: 18,
+            last_seq: 18,
+            sent_live_seqs: std::collections::BTreeSet::new(),
+        };
+        let make = |seq: u64, payload: crate::events::Payload| AgentEvent {
+            id: format!("ev-{seq}"),
+            session_id: "sess-live".into(),
+            tab_id: "tab-live".into(),
+            harness: "claude".into(),
+            seq,
+            ts: "2026-01-01T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload,
+        };
+        let piece = || crate::events::Payload::Delta(crate::events::Delta::TextDelta { block: crate::events::BlockRef { message_id: "m1".into(), index: 0 }, text: "a".into() });
+        assert!(sub.missed_piece(&make(15, piece()), 14), "in neither the running text nor the log");
+        assert!(!sub.missed_piece(&make(14, piece()), 14), "already in the running text");
+        assert!(!sub.missed_piece(&make(19, piece()), 14), "sent as any later event");
+        assert!(!sub.missed_piece(&make(18, crate::events::Payload::AssistantText { block: None, text: "a".into() }), 14), "a saved event is in the log");
     }
 
     #[tokio::test]

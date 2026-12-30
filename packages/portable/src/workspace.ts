@@ -1633,6 +1633,14 @@ const PERMANENT_SUBSCRIBE_REFUSALS = new Set([
   "method_not_found",
 ]);
 
+/**
+ * Notifications kept while the answer that names their subscription is on its
+ * way. The runtime sends up to 1024 events of a tab at once, just before it
+ * answers `session.subscribe` (`MAX_BUFFERED_SESSION_EVENTS`): losing the
+ * first ones leaves a hole in the running text.
+ */
+const MAX_UNROUTED = 2048;
+
 function unsubscribeMethod(method: Subscription["method"]): "pty.detach" | "fs.unwatch" | "session.unsubscribe" {
   return method === "pty.attach" ? "pty.detach" : method === "fs.watch" ? "fs.unwatch" : "session.unsubscribe";
 }
@@ -3434,7 +3442,7 @@ export class WorkspaceRpcClient {
       // anything else is for a stream this client already ended.
       if (!routed && target && this.resuming > 0) {
         this.unrouted.push(notification);
-        if (this.unrouted.length > 256) this.unrouted.shift();
+        if (this.unrouted.length > MAX_UNROUTED) this.unrouted.shift();
       }
     }
   }
