@@ -3,16 +3,20 @@ import { beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
   sessions: [{ id: "s1", tabs: [{ id: "t1" }, { id: "t2" }] }],
+  loaded: true,
+  patchTab: vi.fn(),
   loadEvents: vi.fn(),
 }));
 vi.mock("@/lib/api", () => ({ agent: { loadEvents: mocks.loadEvents } }));
-vi.mock("@/lib/sessions", () => ({ getSessions: () => ({ sessions: mocks.sessions }), patchTab: vi.fn() }));
+vi.mock("@/lib/sessions", () => ({ getSessions: () => ({ loaded: mocks.loaded, sessions: mocks.sessions }), patchTab: mocks.patchTab }));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name, handler) => { mocks.handlers.set(name, handler); return () => {}; }) }));
 
 beforeEach(() => {
   vi.resetModules();
   mocks.handlers.clear();
+  mocks.loaded = true;
+  mocks.patchTab.mockClear();
   mocks.sessions = [{ id: "s1", tabs: [{ id: "t1" }, { id: "t2" }] }];
 });
 
@@ -30,6 +34,18 @@ it("drops closed local tab and session transcripts, and ignores their late event
   mocks.sessions = [];
   mocks.handlers.get("session_deleted")!({ payload: "s1" });
   expect(events.getTabLog("s1", "t2").version).toBe(0);
+});
+
+it("passes on a status it hears before the first list, and no other of a tab it does not know", async () => {
+  const events = await import("./agentEvents");
+  await events.subscribeAgentEvents();
+  mocks.sessions = [];
+  const told = () => mocks.handlers.get("tab_status")!({ payload: { sessionId: "s1", tabId: "t1", status: "waiting", goesOnAt: 5_000 } });
+  told();
+  expect(mocks.patchTab).not.toHaveBeenCalled();
+  mocks.loaded = false;
+  told();
+  expect(mocks.patchTab.mock.calls).toEqual([["s1", "t1", { status: "waiting", turnFailed: false, goesOnAt: 5_000 }]]);
 });
 
 it("keeps a closed tab's transcript while a chat that goes on from it still shows it", async () => {

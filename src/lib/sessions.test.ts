@@ -604,6 +604,59 @@ describe("a new live connection", () => {
     expect(mocks.invoke.mock.calls.every(([command]) => reads.includes(command))).toBe(true);
   });
 
+  it("keeps what it hears while the list is being read again: the answer may be older", async () => {
+    const [tab] = attached.tabs;
+    const other = { ...attached, id: "other", title: "Other", tabs: [{ ...tab, id: "other-tab" }] };
+    const gone = { ...attached, id: "gone", tabs: [{ ...tab, id: "gone-tab" }] };
+    const made = { ...attached, id: "made", title: "Made meanwhile", tabs: [{ ...tab, id: "made-tab" }] };
+    for (const session of [other, gone]) sessions.upsertSession(session);
+    let answer!: (list: unknown) => void;
+    const working = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...rest: unknown[]) =>
+      command === "list_sessions" ? new Promise((resolve) => { answer = resolve; }) : working(command, ...rest));
+    const read = sessions.refreshSessions();
+    // The runtime took its list, and then raised a warning, renamed a chat, made one and deleted one.
+    sessions.patchTab(attached.id, tab.id, { status: "waiting" });
+    mocks.listeners.get("session_updated")!({ payload: { ...other, title: "Renamed meanwhile" } });
+    mocks.listeners.get("session_created")!({ payload: made });
+    mocks.listeners.get("session_deleted")!({ payload: gone.id });
+    answer([{ ...attached, title: "Renamed in the gap", tabs: [{ ...tab, status: "idle" }] }, other, gone]);
+    await read;
+    expect(sessions.getSessionStore().sessions.map((session) => [session.id, session.title, session.tabs[0].status])).toEqual([
+      [attached.id, "Renamed in the gap", "waiting"], ["other", "Renamed meanwhile", tab.status], ["made", "Made meanwhile", tab.status],
+    ]);
+    // Only what was heard during that read: the next list counts whole again.
+    mocks.invoke.mockImplementation(async (command: string, ...rest: unknown[]) => command === "list_sessions" ? [attached] : working(command, ...rest));
+    await sessions.refreshSessions();
+    expect(sessions.getSessionStore().sessions.map((session) => [session.id, session.tabs[0].status])).toEqual([[attached.id, tab.status]]);
+  });
+
+  it("keeps what it hears while it reads its first list: a runtime that starts with the window raises its warnings then", async () => {
+    vi.resetModules();
+    mocks.listeners.clear();
+    const [tab] = attached.tabs;
+    const other = { ...attached, id: "other", title: "Other", tabs: [{ ...tab, id: "other-tab" }] };
+    const gone = { ...attached, id: "gone", tabs: [{ ...tab, id: "gone-tab" }] };
+    const made = { ...attached, id: "made", title: "Made meanwhile", tabs: [{ ...tab, id: "made-tab" }] };
+    let answer: ((list: unknown) => void) | undefined;
+    const working = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...rest: unknown[]) =>
+      command === "list_sessions" ? new Promise((resolve) => { answer = resolve; }) : command === "chats_dir" ? "/chats" : command === "list_harnesses" ? [] : working(command, ...rest));
+    const fresh = await import("./sessions");
+    const boot = fresh.bootSessions();
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    fresh.patchTab(attached.id, tab.id, { status: "waiting" });
+    mocks.listeners.get("session_updated")!({ payload: { ...other, tabs: [{ ...other.tabs[0], status: "waiting", goesOnAt: 5_000 }] } });
+    mocks.listeners.get("session_created")!({ payload: made });
+    mocks.listeners.get("session_deleted")!({ payload: gone.id });
+    expect(fresh.getSessionStore()).toMatchObject({ loaded: false, sessions: [] });
+    answer!([{ ...attached, tabs: [{ ...tab, status: "idle" }] }, other, gone]);
+    await boot;
+    expect(fresh.getSessionStore().sessions.map((session) => [session.id, session.tabs[0].status, session.tabs[0].goesOnAt])).toEqual([
+      [attached.id, "waiting", undefined], ["other", "waiting", 5_000], ["made", tab.status, undefined],
+    ]);
+  });
+
   it("loads the index of a window that opened while the runtime was out of reach", async () => {
     vi.resetModules();
     mocks.listeners.clear();
@@ -615,7 +668,6 @@ describe("a new live connection", () => {
     const fresh = await import("./sessions");
     await expect(fresh.bootSessions()).rejects.toThrow("connection is closed");
     expect(fresh.getSessionStore().loaded).toBe(false);
-    expect(mocks.listeners.has("session_deleted")).toBe(false);
     mocks.invoke.mockImplementation(working);
     mocks.listeners.get("local_runtime_reattached")!({ payload: { generation: 1 } });
     await vi.waitFor(() => expect(fresh.getSessionStore().loaded).toBe(true));

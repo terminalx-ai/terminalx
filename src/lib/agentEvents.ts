@@ -1232,6 +1232,8 @@ export async function subscribeAgentEvents() {
       }),
       listen<{ sessionId: string; tabId: string; status: TabStatus; turnFailed?: boolean; goesOnAt?: number }>("tab_status", ({ payload }) => {
         if (liveTab(payload.sessionId, payload.tabId)) setTabStatus(payload.sessionId, payload.tabId, payload.status, payload.turnFailed === true, payload.goesOnAt);
+        // No tab is known before the first list. It takes this up, as it may be older.
+        else if (!getSessions().loaded) patchTab(payload.sessionId, payload.tabId, { status: payload.status, turnFailed: payload.turnFailed === true, goesOnAt: payload.goesOnAt });
       }),
       listen<{ sessionId: string; tabId: string; generation: string }>("tab_history_reset", ({ payload }) => {
         if (liveTab(payload.sessionId, payload.tabId)) void reloadTabHistory(payload.sessionId, payload.tabId, payload.generation).catch(() => undefined);

@@ -276,9 +276,6 @@ export function subscribeSessionStore(listener: () => void): () => void {
 
 let booted = false;
 const workspaceRefreshVersions = new Map<string, number>();
-// Backfill can publish while the first list is being read. Subscribe first,
-// retaining message activity until initialization supplies the session rows.
-const initialMessageTimes = new Map<string, Pick<SessionEntry, "lastMessageAt" | "hasMessages">>();
 export async function bootSessions() {
   if (booted) return;
   booted = true;
@@ -286,10 +283,14 @@ export async function bootSessions() {
     await Promise.all([
       listen<SessionEntry>("session_updated", (e) => {
         if (state.loaded) upsertSession(e.payload);
-        else initialMessageTimes.set(e.payload.id, keepMessageTime(
-          { lastMessageAt: e.payload.lastMessageAt, hasMessages: e.payload.hasMessages }, initialMessageTimes.get(e.payload.id),
-        ));
+        else hearSession(e.payload);
       }),
+      // Before the first list too: it may have been taken before these.
+      listen<SessionEntry>("session_created", (e) => {
+        if (state.loaded) upsertSession(e.payload);
+        else hearSession(e.payload);
+      }),
+      listen<string>("session_deleted", (e) => removeSessions([e.payload])),
       // A new live connection (#643): what changed during the gap was never
       // heard of here, and a window that opened during it has read nothing yet.
       listen("local_runtime_reattached", () => void resyncSessions().catch(() => {})),
@@ -307,19 +308,19 @@ let indexListened = false;
 async function loadIndex() {
   // Projects and sessions are two file reads; the harness probe may shell out
   // to a login shell and take seconds, so it lands on its own.
-  const [projects, sessions] = await Promise.all([api.listProjects(), api.listSessions()]);
-  set({ loaded: true, projects: projects.projects, lastProject: projects.lastSelected,
-    sessions: sessions.map((session) => keepMessageTime(session, initialMessageTimes.get(session.id))),
-  });
-  initialMessageTimes.clear();
+  const heard = startHearing();
+  try {
+    const [projects, sessions] = await Promise.all([api.listProjects(), api.listSessions()]);
+    set({ loaded: true, projects: projects.projects, lastProject: projects.lastSelected, sessions: withHeard(sessions, heard) });
+  } finally {
+    listening.delete(heard);
+  }
   void api.listHarnesses().then((harnesses) => set({ harnesses })).catch(() => {});
   void api.chatsDir().then((chatsPath) => set({ chatsPath })).catch(() => {});
   if (indexListened) return;
   indexListened = true;
   try {
     const registrations: Promise<unknown>[] = [
-      listen<SessionEntry>("session_created", (e) => upsertSession(e.payload)),
-      listen<string>("session_deleted", (e) => removeSessions([e.payload])),
       listen<string>("workspaces_changed", (e) => void refreshWorkspaces(e.payload)),
       // Another window added, removed or edited a project.
       listen("projects_changed", () => void refreshProjects()),
@@ -350,8 +351,54 @@ async function resyncSessions() {
   await Promise.all(state.projects.map((project) => refreshWorkspaces(project.path)));
 }
 
+/**
+ * What the window hears while it reads the whole list again. The runtime may have taken the list before that, and says
+ * each change only once: a warning raised in between would be gone from every row for good.
+ */
+interface Heard { whole: Map<string, SessionEntry>; gone: Set<string>; tabs: Map<string, Partial<TabEntry>> }
+const listening = new Set<Heard>();
+
+function startHearing(): Heard {
+  const heard: Heard = { whole: new Map(), gone: new Set(), tabs: new Map() };
+  listening.add(heard);
+  return heard;
+}
+
+function hearSession(session: SessionEntry) {
+  for (const heard of listening) {
+    // What was heard of its tabs before is older than this.
+    for (const tab of session.tabs) heard.tabs.delete(tab.id);
+    heard.whole.set(session.id, keepMessageTime(session, heard.whole.get(session.id)));
+    heard.gone.delete(session.id);
+  }
+}
+
+/** The list as it was read, with what was heard since. To be stored at once, with nothing awaited in between. */
+function withHeard(incoming: SessionEntry[], heard: Heard): SessionEntry[] {
+  const now = new Map(state.sessions.map((session) => [session.id, session]));
+  const told = (session: SessionEntry) => session.tabs.some((tab) => heard.tabs.has(tab.id))
+    ? { ...session, tabs: session.tabs.map((tab) => ({ ...tab, ...heard.tabs.get(tab.id) })) } : session;
+  const known = new Set(incoming.map((session) => session.id));
+  return [
+    ...incoming.filter((session) => !heard.gone.has(session.id)).map((session) => {
+      const whole = heard.whole.get(session.id);
+      return whole ? keepMessageTime(now.get(session.id) ?? told(whole), session) : told(session);
+    }),
+    ...[...heard.whole.values()].filter((session) => !known.has(session.id)).map((session) => now.get(session.id) ?? told(session)),
+  ];
+}
+
 export async function refreshSessions() {
-  const incoming = await api.listSessions();
+  const heard = startHearing();
+  try {
+    const list = await api.listSessions();
+    takeList(withHeard(list, heard));
+  } finally {
+    listening.delete(heard);
+  }
+}
+
+function takeList(incoming: SessionEntry[]) {
   pruneReviewTabs(incoming);
   const before = state.sessions;
   const beforeById = new Map(before.map((session) => [session.id, session]));
@@ -418,6 +465,7 @@ export function upsertSession(s: SessionEntry) {
     prev != null &&
     tabStatusesDiffer(prev.tabs, s.tabs);
   set({ sessions });
+  hearSession(s);
   if (tabStatusChanged) syncSessionTabStatus(s.id, s.tabs);
   // After the list changed, so no view of a closed tab is left to ask for its terminal again.
   if (closed.length) queueMicrotask(() => dropTabTerminals(closed));
@@ -561,6 +609,7 @@ export function removeSessions(ids: string[]) {
   dropEditors((e) => ids.includes(e.sessionId));
   dropSessionTerminals(ids);
   const gone = new Set(ids);
+  for (const heard of listening) for (const id of ids) { heard.gone.add(id); heard.whole.delete(id); }
   const selectedGone = !!state.selectedSessionId && gone.has(state.selectedSessionId);
   if (!selectedGone && !state.sessions.some((s) => gone.has(s.id))) return;
   set({
@@ -609,6 +658,7 @@ function dropRunOut() {
 }
 
 export function patchTab(sessionId: string, tabId: string, patch: Partial<TabEntry>) {
+  for (const heard of listening) heard.tabs.set(tabId, { ...heard.tabs.get(tabId), ...patch });
   set({
     sessions: state.sessions.map((s) =>
       s.id === sessionId ? { ...s, tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)) } : s,
