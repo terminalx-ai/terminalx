@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // PRO-159, PRO-329: the same status on every desktop surface, in actual WebKit
 // layout. Sidebar rows lead with the status mark and end in the open PR's
-// number, the line counts or the time, with no label (02.04); the overview and
+// number, the line counts or the time (02.04), or in one word when they want the person; the overview and
 // the Overview table show the screens' label, with the open PR's number (02.01, 02.15).
 // Run after pnpm build: node scripts/webkit/automatic-session-status.mjs
 // SESSION_STATUS_SCREENSHOTS=<dir> also saves the screens, light and dark.
@@ -18,17 +18,17 @@ async function showView(page, name) {
 const pr = (number, fields) => ({ branch: "", checked: true, headMatches: true, pr: { number, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "SUCCESS", inMergeQueue: false, ...fields } });
 // The screens' own rows: what the runtime says about each, and what each surface must show.
 const rows = [
-  { title: "Show the diff inside edit approvals", tab: "waiting", facts: { tabs: [{ status: "waiting", activity: "needs_permission" }], work: "uncommitted" }, lines: [48, 6], ago: 0, label: "Needs approval", tooltip: /permission to run a tool/, meta: "+48 −6" },
+  { title: "Show the diff inside edit approvals", tab: "waiting", facts: { tabs: [{ status: "waiting", activity: "needs_permission" }], work: "uncommitted" }, lines: [48, 6], ago: 0, label: "Needs approval", tooltip: /permission to run a tool/, word: "Approval" },
   { title: "Fix duplicate permission cards", tab: "in_progress", facts: { tabs: [{ status: "in_progress" }], work: "uncommitted" }, lines: [93, 10], ago: 2, label: "Working", meta: "2m" },
-  { title: "Per-project setup and run scripts", facts: { tabs: [{ status: "idle" }], branchStatus: pr(781, { checks: "FAILURE" }) }, lines: [612, 88], ago: 14, label: "Checks failing · PR #781", meta: "PR #781" },
+  { title: "Per-project setup and run scripts", facts: { tabs: [{ status: "idle" }], branchStatus: pr(781, { checks: "FAILURE" }) }, lines: [612, 88], ago: 14, label: "Checks failing · PR #781", word: "Checks failing" },
   { title: "Notarize release builds", facts: { tabs: [{ status: "idle" }], branchStatus: pr(779) }, lines: [77, 12], ago: 60, label: "Ready to merge · PR #779", meta: "PR #779" },
   { title: "Session overview table", facts: { tabs: [{ status: "idle" }], branchStatus: pr(783, { draft: true, checks: "PENDING" }) }, lines: [214, 38], ago: 180, label: "Draft PR · PR #783", meta: "PR #783" },
   { title: "Push org events to the desktop", facts: { tabs: [{ status: "idle" }], branchStatus: pr(212, { mergeStateStatus: "BLOCKED" }) }, lines: [388, 41], ago: 300, label: "In review · PR #212", meta: "PR #212" },
   { title: "Seat-based Teams billing", facts: { tabs: [{ status: "idle" }], work: "uncommitted" }, lines: [120, 14], ago: 1440, label: "Uncommitted", meta: "+120 −14" },
   { title: "Make slugify handle punctuation", facts: { tabs: [{ status: "idle" }], branchStatus: { ...pr(770), pr: { ...pr(770).pr, state: "MERGED" } } }, lines: [24, 1], ago: 2880, label: "Merged", meta: "2d" },
   { title: "Relay reconnect after sleep", facts: { tabs: [], started: false, work: "none" }, lines: [0, 0], ago: 4320, label: "Not started", meta: "3d" },
-  { title: "Answer the plan review", tab: "waiting", facts: { tabs: [{ status: "waiting", activity: "review_plan" }] }, lines: [0, 0], ago: 5, label: "Needs approval", tooltip: /plan for you to review/, meta: "5m" },
-  { title: "Pick a test runner", tab: "waiting", facts: { tabs: [{ status: "waiting", activity: "needs_answer" }] }, lines: [0, 0], ago: 7, label: "Needs approval", tooltip: /asked a question/, meta: "7m" },
+  { title: "Answer the plan review", tab: "waiting", facts: { tabs: [{ status: "waiting", activity: "review_plan" }] }, lines: [0, 0], ago: 5, label: "Needs approval", tooltip: /plan for you to review/, word: "Plan to read" },
+  { title: "Pick a test runner", tab: "waiting", facts: { tabs: [{ status: "waiting", activity: "needs_answer" }] }, lines: [0, 0], ago: 7, label: "Needs approval", tooltip: /asked a question/, word: "Question" },
 ];
 const extra = `(() => {
   const { answers } = window.__PW_STUB__;
@@ -54,7 +54,7 @@ const extra = `(() => {
   answers.session_summaries = [];
   answers.project_overview = { defaultBranch: 'main', branches: [], contributors: [], latest: [], recentCommits: 0, pullRequests: null };
 })();`;
-// The screens' row labels: none of them may appear on a sidebar row.
+// The screens' row labels: none of them may appear on a sidebar row, but for the row's own word.
 const LABELS = ["Working", "Needs approval", "Needs you", "Checks failing", "Ready to merge", "Draft PR", "In review", "Merged", "Uncommitted", "No changes", "Not started"];
 
 const SIDEBAR_NO_PILLS = `localStorage.setItem("terminalx.sidebar.visibility", ${JSON.stringify(JSON.stringify({
@@ -107,7 +107,14 @@ try {
       assert.ok(markBox && titleBox && markBox.x < titleBox.x && markBox.width >= 12, `sidebar: ${row.title} mark comes first and is readable`);
       if (row.tooltip) assert.match(await mark.getAttribute("title"), row.tooltip, `sidebar: ${row.title} tooltip names the reason`);
       const text = await button.innerText();
-      for (const label of LABELS) assert.ok(!text.includes(label), `sidebar: ${row.title} shows no "${label}" label (${JSON.stringify(text)})`);
+      for (const label of LABELS) assert.ok(label === row.word || !text.includes(label), `sidebar: ${row.title} shows no "${label}" label (${JSON.stringify(text)})`);
+      // What wants the person says so in one word, where the others have their number, lines or time.
+      const word = button.getByTestId("row-status-pill");
+      if (row.word) {
+        assert.equal((await word.innerText()).trim(), row.word, `sidebar: ${row.title} says ${row.word}`);
+        continue;
+      }
+      assert.equal(await word.count(), 0, `sidebar: ${row.title} has no word`);
       assert.equal((await button.locator("[data-row-meta]").innerText()).replace(/\s+/g, " ").trim(), row.meta, `sidebar: ${row.title} ends in ${row.meta}`);
     }
     if (screenshots && width === 1360) await sidebar.screenshot({ path: join(screenshots, `sidebar-${colorScheme}.png`) });

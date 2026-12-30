@@ -14,7 +14,7 @@ import { legacyReviewerSessions, sessionPipelines, useIssuePipelines } from "@/l
 import type { SessionEntry } from "@/types/session";
 import { isLocalKey } from "@/types/target";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
-import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useRevealSelected, useSidebarQuickJump, useSidebarScrollRestore, useStableSlots } from "./SessionSidebar";
+import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, asideRows, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useRevealSelected, useSidebarQuickJump, useSidebarScrollRestore, useStableSlots } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -25,6 +25,8 @@ import { splitBotSessions } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
 import { groupSessionsByStatus } from "@/lib/sidebarView";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
+import { useSetAside } from "@/lib/useSetAside";
+import { SetAsideList } from "./SetAsideList";
 import { isFoldOpen } from "./useFold";
 
 const canon = (path: string) => path.replace(/\/+$/, "");
@@ -61,22 +63,26 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   const botsShown = visibility.showBots && showLocal;
   const underBots = useMemo(() => splitBotSessions(store.sessions, visibility.showBots ? bots : []).under, [store.sessions, bots, visibility.showBots]);
   const botGroups = useBotSidebarGroups(visibility.showWorkerSessions);
+  const aside = useSetAside(store.sessions);
   const rows = useMemo(
     () =>
       store.sessions.filter(
         (session) =>
+          // Set aside, it has its place at the end of the list; the open one never leaves the list.
+          (!aside.has(session.id) || session.id === store.selectedSessionId) &&
           !folded.has(session.id) &&
           !underBots.has(session.id) &&
           (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
           passesSidebarViewFilters(session, prefs, store.selectedSessionId),
       ),
-    [folded, underBots, store.sessions, store.selectedSessionId, visibility.showWorkerSessions, prefs],
+    [aside, folded, underBots, store.sessions, store.selectedSessionId, visibility.showWorkerSessions, prefs],
   );
   const selectedRow = store.selectedSessionId ? (folded.get(store.selectedSessionId) ?? store.selectedSessionId) : null;
   const conversations = useMemo(
     () => orderConversations(filter.active ? rows.filter((session) => filter.shows(session.id)) : rows, selectedRow, false, sidebarSort, order),
     [filter, rows, selectedRow, sidebarSort, order],
   );
+  const setAsideList = useMemo(() => orderConversations(asideRows(store.sessions, aside, store.selectedSessionId), null, false, sidebarSort, order), [store.sessions, aside, store.selectedSessionId, sidebarSort, order]);
   // Dedicated Archived sub-view: keeps archived sessions cleanly out of the active list.
   const archived = useMemo(
     () =>
@@ -318,6 +324,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
             <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
           </>
         )}
+        {showLocal && <SetAsideList sessions={setAsideList}>{(session) => row(session)}</SetAsideList>}
         </>
         )}
       </nav>

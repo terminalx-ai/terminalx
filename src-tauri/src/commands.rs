@@ -4044,6 +4044,20 @@ pub async fn set_session_pinned(app: AppHandle, session_id: String, pinned: bool
     .map_err(err)?
 }
 
+/// Set a session aside until `until` (RFC 3339; none: until it needs the person), or bring it back.
+#[tauri::command]
+pub async fn set_session_set_aside(app: AppHandle, session_id: String, aside: bool, until: Option<String>) -> CmdResult<()> {
+    if until.as_deref().is_some_and(|until| chrono::DateTime::parse_from_rfc3339(until).is_err()) {
+        return Err("That time could not be read.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let set_aside = aside.then(|| crate::store::index::SetAside { until, at: crate::store::index::now() });
+        patch_session(&app, &session_id, crate::session_ops::SessionPatch { set_aside: Some(set_aside), ..Default::default() })
+    })
+    .await
+    .map_err(err)?
+}
+
 /// What a person chose in a session's Auto PR menu; `choice` names what changes.
 #[tauri::command]
 pub async fn set_session_auto_pr(app: AppHandle, session_id: String, choice: crate::issue_pipeline::auto_pr::Choice) -> CmdResult<()> {
@@ -8415,7 +8429,7 @@ mod command_tests {
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             tabs: Vec::new(),
             link: None,
             parent: None,

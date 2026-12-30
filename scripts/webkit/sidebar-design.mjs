@@ -96,9 +96,9 @@ try {
         // A row that wants attention has its project and branch on a second line; its name is still its title.
         branchText: titles.some((title) => /raccoon\/|approval diff/.test(title?.textContent ?? "")),
         monoInRows: local.some((row) => [...row.querySelectorAll("span")].some((span) => span.textContent && !span.closest("[data-row-meta]") && /mono/i.test(style(span).fontFamily))),
-        titlesWhole: local.every((row) => whole(row) && !row.querySelector('[data-testid="row-subline"]')),
+        titlesWhole: local.every((row) => whole(row) && !row.querySelector('[data-testid="row-second-line"]')),
         // By status: two lines of one fixed height for a session that wants attention, one line for an idle one.
-        shaped: local.every((row) => row.dataset.rowLines === "2" ? Math.round(box(row).height) === 46 && !!row.querySelector('[data-testid="row-subline"]') : box(row).height <= 34 && !row.querySelector('[data-testid="row-subline"]')),
+        shaped: local.every((row) => row.dataset.rowLines === "2" ? Math.round(box(row).height) === 46 && !!row.querySelector('[data-testid="row-second-line"]') : box(row).height <= 34 && !row.querySelector('[data-testid="row-second-line"]')),
         faces: document.querySelectorAll('[data-testid="bot-face"], [data-testid="chat-mark"], [data-testid="chat-preview"]').length,
         groupCount: groupRows.length,
         gaps,

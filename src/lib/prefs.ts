@@ -287,10 +287,8 @@ export interface Prefs {
   sidebarShowAutomations: boolean;
   /** Show plugin/bot-started sessions in the sidebar. */
   sidebarShowPlugins: boolean;
-  /** Show a second-line worktree/branch subtitle on sidebar conversation rows. */
-  sidebarSubtitleWorktree: boolean;
-  /** Show quiet pull-request state icons on sidebar conversation rows. */
-  sidebarDecorationsPr: boolean;
+  /** The second line of a sidebar row: what a chat asks or said last, else its branch and pull request. */
+  sidebarSecondLine: boolean;
   /** Automatically pin active conversations when sending a prompt. */
   sidebarAutoPin: boolean;
   /**
@@ -461,8 +459,7 @@ const DEFAULTS: Prefs = {
   sidebarEnvironment: "all",
   sidebarShowAutomations: true,
   sidebarShowPlugins: true,
-  sidebarSubtitleWorktree: false,
-  sidebarDecorationsPr: true,
+  sidebarSecondLine: true,
   sidebarAutoPin: false,
   hiddenOrganizations: [],
   organizationDisplay: "all",
@@ -496,8 +493,7 @@ const WINDOW_KEYS = [
   "sidebarEnvironment",
   "sidebarShowAutomations",
   "sidebarShowPlugins",
-  "sidebarSubtitleWorktree",
-  "sidebarDecorationsPr",
+  "sidebarSecondLine",
   "sidebarAutoPin",
 ] as const;
 const windowKey = () => `${KEY}.sidebar.${appWindow()}`;
@@ -593,8 +589,7 @@ function load(legacyOnly = false): Prefs {
     prefs.sidebarEnvironment = ["all", "local", "remote"].includes(prefs.sidebarEnvironment) ? prefs.sidebarEnvironment : "all";
     prefs.sidebarShowAutomations = prefs.sidebarShowAutomations !== false;
     prefs.sidebarShowPlugins = prefs.sidebarShowPlugins !== false;
-    prefs.sidebarSubtitleWorktree = prefs.sidebarSubtitleWorktree === true;
-    prefs.sidebarDecorationsPr = prefs.sidebarDecorationsPr !== false;
+    prefs.sidebarSecondLine = prefs.sidebarSecondLine !== false;
     prefs.sidebarAutoPin = prefs.sidebarAutoPin === true;
     prefs.zenMode = prefs.zenMode === true;
     prefs.panelTerminalDock = prefs.panelTerminalDock !== false;

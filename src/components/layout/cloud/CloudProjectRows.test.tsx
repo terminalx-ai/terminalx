@@ -192,7 +192,9 @@ describe("flat cloud session rows and authorized owner identity", () => {
       expect(row.closest("li")?.parentElement?.parentElement?.parentElement?.getAttribute("data-testid")).toBe("cloud-project-sessions");
       expect(within(row).getByRole("button", { name: "VM owner: Avery Owner" })).toBeTruthy();
     }
-    expect(rows[0].querySelector('[data-row-meta="pr"]')?.textContent).toBe("PR #42");
+    // The second line names the branch and the pull request; the time then ends the first one.
+    expect(within(rows[0]).getByTestId("row-second-line").textContent).toContain("PR #42");
+    expect(rows[0].querySelector('[data-row-meta="pr"]')).toBeNull();
     expect(rows[1].querySelector('[data-row-meta="time"]')).toBeTruthy();
     expect(screen.getAllByTestId("cloud-workspace-group").map((row) => row.getAttribute("data-workspace"))).toEqual(["two"]);
     expect(screen.getByRole("button", { name: "Open to load sessions" })).toBeTruthy();
@@ -305,7 +307,10 @@ describe("cloud sidebar row parity, focus rings, pointer blur, unread emphasis &
     expect(unreadTitle.className).toContain("text-foreground");
     expect(rows[0].querySelectorAll('[data-testid="row-unread-dot"]')).toHaveLength(1);
     expect(rows[1].querySelector('[data-testid="row-unread-dot"]')).toBeNull();
-    expect(rows[1].querySelector('[data-testid="row-status-dot"] [data-status-pinwheel="needs-you"]')).toBeTruthy();
+    expect(rows[1].querySelector('[data-testid="row-status-dot"]')).toBeNull();
+    // The word a local row has, by the same function; it stands where the time would.
+    expect(within(rows[1]).getByTestId("row-status-pill").textContent).toBe("Needs you");
+    expect(rows[1].querySelector("[data-row-meta]")).toBeNull();
     expect(rows[0].querySelector('[data-testid="status-none"]')).toBeNull();
 
     // Pointer click (detail > 0) blurs the primary row trigger so RowActions don't stay pinned.

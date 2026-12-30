@@ -14,7 +14,6 @@ import { confirmInApp } from "@/lib/confirm";
 import { lastFinishedTurn } from "@/lib/lastFinishedTurn";
 import { reportSessionDeletion, WORKTREE_GOES_TOO } from "@/lib/worktreeConfirm";
 import { Button } from "@/components/ui/button";
-import { StateWord } from "@/components/ui/page";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { UnreadDot } from "@/components/ui/UnreadDot";
 import { SessionHoverCard, cloudSessionCardFacts } from "../SessionHoverCard";
@@ -38,8 +37,8 @@ import {
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { SIDEBAR_MENU_PLACEMENT } from "../sidebarMenu";
 import { StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { pinwheelForStatus, StatusPinwheel, WorkingIndicator } from "@/components/ui/StatusPinwheel";
-import { sessionStatus as detailedStatus, statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
+import { StatusPinwheel, WorkingIndicator } from "@/components/ui/StatusPinwheel";
+import { sessionStatus as detailedStatus } from "@terminalx/portable/sessionStatus";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { archiveLine, deletionLine } from "@/components/cloud/CloudWorkspaceLifecycle";
 import { archivingText, describeWorkspace } from "@/lib/cloudWorkspaceDescribe";
@@ -78,6 +77,8 @@ import { reportError } from "@/lib/errorToasts";
 import { useReducedMotion } from "@/lib/reducedMotion";
 import { useSidebarFilter } from "@/lib/sidebarFilter";
 import { getSessionStore, selectCloudSession, selectCloudWorkspace, openWelcome, startCloudSessionIn, useSessionStore } from "@/lib/sessions";
+import { RowStatusWord, rowStatusPill, rowStatusText } from "@/components/layout/RowStatusWord";
+import { SecondLine, prWords, secondLine } from "@/components/layout/SecondLine";
 import { cn } from "@/lib/cn";
 import { cloudSessionKey, parseCloudWorkspaceKey, type CloudProject, type CloudWorkspaceNode } from "@/types/target";
 import type { TabStatus } from "@/types/session";
@@ -169,24 +170,6 @@ function Chip({ children, className, ...rest }: { children: ReactNode; className
       {children}
     </span>
   );
-}
-
-/** What the row says, in the colours every state word has. */
-const PILL_TONE = { working: "working", waiting: "attention", error: "failed" } as const;
-
-function cloudRowStatusPill(status: StatusDescription): { tone: "working" | "waiting" | "error"; label: string } | null {
-  switch (status.icon) {
-    case "working":
-      return { tone: "working", label: "Working" };
-    case "approval":
-      return { tone: "waiting", label: "Approval" };
-    case "attention":
-      return { tone: "waiting", label: "Waiting" };
-    case "failing":
-      return { tone: "error", label: "Error" };
-    default:
-      return null;
-  }
 }
 
 /** The state a workspace shows: its lifecycle, then its connection, then the most urgent of its sessions. */
@@ -760,14 +743,23 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
     null;
   const providerStack = useMemo(() => uniqueProviderStack(row.tabs, frontTabId), [row.tabs, frontTabId]);
   const rowStatus = detailedStatus(row.rowStatus ?? { tabs: [{ status }] });
-  const pinwheelState = !row.archived ? pinwheelForStatus(rowStatus) : null;
-  const statusPill = visibility.showStatusPills && !row.archived ? cloudRowStatusPill(rowStatus) : null;
-  const calmPinwheel = !visibility.showStatusPills && !visibility.showStatusMarks ? pinwheelState : null;
+  const pill = !row.archived ? rowStatusPill(rowStatus) : null;
+  // As a local row: what it wants from the person is always a word, that it works a small moving mark.
+  const wants = pill && pill.tone !== "working" ? pill : null;
+  const statusPill = wants ?? (visibility.showStatusPills ? pill : null);
+  const working = pill?.tone === "working" && !visibility.showStatusPills && !visibility.showStatusMarks;
   const unread = status === "completed";
+  // Its conversation is not read here, so its second line has only the branch and the pull request.
+  const prNumber = rowStatus.pr ?? (rowStatus.id === "merged" ? row.rowStatus?.branchStatus?.pr?.number ?? null : null);
+  const branchName = row.worktreeName || (row.branch === "main" || row.branch === "master" ? null : row.branch);
+  const line = prefs.sidebarSecondLine && !row.archived
+    ? secondLine({ status: { id: "", icon: "" }, unread: false, summary: undefined, branch: branchName, failing: false,
+        pr: prWords(prNumber, rowStatus, null, rowStatus.id === "checks_failing" || rowStatus.id === "merge_conflict") })
+    : null;
   const mentioned = useMentionMarked(row.key);
   const { harnesses } = useSessionStore();
   // The local rows' hover card, with the lines a cloud row has (read when it opens); the workspace's own card follows as notes.
-  const cardFacts = () => cloudSessionCardFacts(row, { workspace: node.item.workspace.name, harnesses, frontTabId, status: rowStatus.label, unread });
+  const cardFacts = () => cloudSessionCardFacts(row, { workspace: node.item.workspace.name, harnesses, frontTabId, status: rowStatusText({ ...rowStatus, pr: null }), unread });
   const cardNotes = workspaceCard(node.item, activity).split("\n").slice(1).filter(Boolean);
   const menu = useRowMenu();
   const [renaming, setRenaming] = useState(false);
@@ -921,11 +913,12 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
           }}
           aria-describedby={statusDescriptionId}
           aria-current={selected ? "true" : undefined}
-          className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
+          className="flex h-full min-w-0 flex-1 flex-col justify-center rounded-sm text-left outline-none"
         >
+          <span className="flex w-full min-w-0 items-center gap-2">
           {/* Leading status icons stay behind visibility.showStatusMarks to match local ConversationRow; multi-provider sessions show overlapping brand icons inline. */}
           {visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
-          <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{statusText(rowStatus)}</span>
+          <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{rowStatusText(rowStatus)}</span>
           {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
           <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", (unread || mentioned) && "text-foreground")}>{row.title}</span>
           {unread && <UnreadDot className={yieldsToRowActions} />}
@@ -935,34 +928,19 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
               <AtSign aria-hidden className="size-2.5" />
             </span>
           )}
-          {statusPill && (
-            <span
-              aria-hidden
-              data-testid={statusPill.tone === "working" ? "status-working" : "row-status-pill"}
-              data-status-tone={statusPill.tone}
-              className={cn("shrink-0", yieldsToRowActions)}
-            >
-              <StateWord tone={PILL_TONE[statusPill.tone]}>{statusPill.label}</StateWord>
+          {statusPill && <RowStatusWord pill={statusPill} {...(statusPill.tone === "working" ? { "data-testid": "status-working" } : {})} />}
+          {working && (
+            <span aria-hidden title="Working" data-testid="row-status-dot" data-status-tone="working" className={cn("inline-flex shrink-0", yieldsToRowActions)}>
+              <WorkingIndicator decorative data-testid="status-working" />
             </span>
           )}
-          {calmPinwheel && (
-            <span
-              aria-hidden
-              title={calmPinwheel === "needs-you" ? "Needs you" : calmPinwheel === "failed" ? "Error" : "Working"}
-              data-testid="row-status-dot"
-              data-status-tone={calmPinwheel === "needs-you" ? "waiting" : calmPinwheel === "failed" ? "error" : "working"}
-              className={cn("inline-flex shrink-0", yieldsToRowActions)}
-            >
-              {calmPinwheel === "working"
-                ? <WorkingIndicator decorative data-testid="status-working" />
-                : <StatusPinwheel state={calmPinwheel} decorative />}
-            </span>
-          )}
-          {rowStatus.pr ? (
+          {wants ? null : rowStatus.pr && !(line?.kind === "place" && line.pr) ? (
             <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>PR #{rowStatus.pr}</span>
           ) : (
             <span data-row-meta="time" className={cn("shrink-0 font-mono text-xs empty:hidden", yieldsToRowActions)}><RowTime at={row.modified} className="text-xs" yields={false} /></span>
           )}
+          </span>
+          {line && <SecondLine line={line} />}
         </button>
         </SessionHoverCard>
         </>

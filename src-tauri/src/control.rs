@@ -10043,7 +10043,7 @@ mod tests {
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             tabs: Vec::new(),
             active_tab: None,
             link: None,

@@ -8,10 +8,11 @@ import { AsyncDropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuS
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { StatusMarkIcon, rowMeta } from "@/components/ui/SessionStatus";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
+import { RowStatusWord, rowStatusPill, rowStatusText } from "@/components/layout/RowStatusWord";
 import { SIDEBAR_MENU_PLACEMENT } from "@/components/layout/sidebarMenu";
 import { RowTime } from "@/components/layout/SidebarRows";
 import { useFold } from "@/components/layout/useFold";
-import { sessionStatus as detailedStatus, statusText } from "@terminalx/portable/sessionStatus";
+import { sessionStatus as detailedStatus } from "@terminalx/portable/sessionStatus";
 import type { WorkspaceCapability } from "@terminalx/portable/workspace";
 import { errorMessage } from "@/lib/api";
 import { markCloudAgentRead, markCloudAgentUnread, stopCloudAgent } from "@/lib/cloudAgents";
@@ -165,8 +166,8 @@ export function MachineProjectGroup({ node, sessions, reachable, filtered }: { n
 
 /**
  * A session on a machine, as a local row: its status mark, its name, and the
- * open PR's number or when it was last active (PRO-159: a mark and metadata,
- * no status label). An Autopilot run marks it as it marks its card on the
+ * open PR's number or when it was last active; in their place a word while it
+ * wants something from the person. An Autopilot run marks it as it marks its card on the
  * Overview.
  */
 export function MachineSessionItem({ row, projectName, machineName, reachable, selected }: { row: MachineSessionRow; projectName?: string; machineName?: string; reachable: boolean; selected: boolean }) {
@@ -177,6 +178,8 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
   const run = useSessionPipelines().get(row.key);
   const status = pipelineRowStatus(run, agents) ?? detailedStatus(row.rowStatus ?? { tabs: [{ status: agents }] });
   const meta = rowMeta(status, { additions: 0, deletions: 0 });
+  const pill = row.archived ? null : rowStatusPill(status);
+  const wants = pill && pill.tone !== "working" ? pill : null;
   const unread = row.tabs.some((tab) => tab.unread);
   const menu = useRowMenu();
   const [renaming, setRenaming] = useState(false);
@@ -250,13 +253,13 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
           >
             <StatusMarkIcon status={status} decorative />
             <span id={statusDescriptionId} hidden>
-              {statusText(status)}
+              {rowStatusText(status)}
             </span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" aria-label="Pinned" />}
             <span className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint")}>{row.title}</span>
             {row.archived && <span className="shrink-0 text-xs text-faint">archived</span>}
             {unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
-            {meta.kind === "pr" ? (
+            {wants ? <RowStatusWord pill={wants} /> : meta.kind === "pr" ? (
               <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>
                 PR #{meta.number}
               </span>

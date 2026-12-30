@@ -515,7 +515,7 @@ fn create_session_workspace(req: NewSession, name: Option<&str>, account: Option
         archived: false,
         archive: Default::default(),
         pinned: false,
-        manual_status: Default::default(),
+        manual_status: Default::default(), set_aside: None,
         active_tab: first_tab.as_ref().map(|tab| tab.id.clone()),
         link: None,
         parent: req.parent.clone(),
@@ -741,7 +741,7 @@ fn create_quick_chat_entry_marked(req: NewQuickChat, account: Option<&str>, mark
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             active_tab: first_tab.as_ref().map(|tab| tab.id.clone()),
             tabs: first_tab.into_iter().collect(),
             unknown: BTreeMap::new(),
@@ -948,7 +948,9 @@ pub(crate) fn sweep_idle_quick_chats_fallible(sink: &dyn EventSink, days: u32, b
         let set_aside = session.archived && !session.archive.auto_archived;
         // A bot's chat (PRO-468) stands as long as its bot does: retention never takes it.
         let bot = crate::bots::chat::session_bot(session).is_some();
-        session.is_quick() && !session.pinned && !bot && !set_aside && !working && last.is_some_and(|last| last < cutoff)
+        // Put aside until later, it stays that long, and then as long as any other.
+        let later = session.set_aside.as_ref().is_some_and(|aside| aside.lasts_past(cutoff));
+        session.is_quick() && !session.pinned && !later && !bot && !set_aside && !working && last.is_some_and(|last| last < cutoff)
     };
     let candidates: Vec<SessionEntry> = index::load().map_err(err)?.into_iter().filter(|session| idle(session) && !busy(session)).collect();
     if candidates.is_empty() {
@@ -1740,11 +1742,14 @@ pub struct SessionPatch {
     /// What it names is changed; the rest of the choice stays.
     #[serde(default)]
     pub auto_pr: Option<crate::issue_pipeline::auto_pr::Choice>,
+    /// Set aside, or with `None` inside brought back. Only from this computer's own windows.
+    #[serde(skip)]
+    pub set_aside: Option<Option<index::SetAside>>,
 }
 
 impl SessionPatch {
     pub fn is_empty(&self) -> bool {
-        self.title.is_none() && self.pinned.is_none() && self.archived.is_none() && self.manual_status.is_none() && self.auto_pr.is_none()
+        self.title.is_none() && self.pinned.is_none() && self.archived.is_none() && self.manual_status.is_none() && self.auto_pr.is_none() && self.set_aside.is_none()
     }
 }
 
@@ -1917,6 +1922,9 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
         if let Some(choice) = patch.auto_pr {
             s.auto_pr = s.auto_pr.with(choice);
             if let Some(from) = switched_on.clone() { crate::outside_code::keep_switched_on(s, from); }
+        }
+        if let Some(set_aside) = &patch.set_aside {
+            s.set_aside = set_aside.clone();
         }
         // A person's archive, as every other way in or out marks it (#718).
         if let Some(archived) = patch.archived {
@@ -3378,6 +3386,26 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn retention_leaves_a_quick_chat_that_is_set_aside() {
+        let _home = crate::store::temp_home();
+        let day = |days: i64| Some((chrono::Utc::now() + chrono::Duration::days(days)).to_rfc3339());
+        let [plain, waits, later, long_back] = std::array::from_fn(|_| quick_chat(None));
+        for session in [&plain, &waits, &later, &long_back] { aged(session, 90); }
+        index::update(|sessions| {
+            for (id, until) in [(&waits.id, None), (&later.id, day(1)), (&long_back.id, day(-40))] {
+                sessions.iter_mut().find(|s| &s.id == id).unwrap().set_aside = Some(index::SetAside { until, at: index::now() });
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut removed: Vec<String> = sweep_idle_quick_chats(&sink(), 30, &|_| false, &|_| {}).unwrap().into_iter().map(|s| s.id).collect();
+        removed.sort();
+        let mut expected = [plain.id, long_back.id];
+        expected.sort();
+        assert_eq!(removed, expected);
     }
 
     /// A bot's chats stand as long as their bot (PRO-468): retention takes

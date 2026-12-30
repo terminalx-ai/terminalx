@@ -1028,6 +1028,8 @@ export const api = {
   setSessionStatus: (sessionId: string, status: import("@/types/session").ManualStatus) => invoke<void>("set_session_status", { sessionId, status }),
   setSessionAutoPr: (sessionId: string, choice: AutoPrChoice) => invoke<void>("set_session_auto_pr", { sessionId, choice }),
   setSessionPinned: (sessionId: string, pinned: boolean) => invoke<void>("set_session_pinned", { sessionId, pinned }),
+  /** Set a session aside until `until` (RFC 3339; null: until it needs the person), or bring it back. */
+  setSessionSetAside: (sessionId: string, aside: boolean, until: string | null) => invoke<void>("set_session_set_aside", { sessionId, aside, until }),
   setActiveTab: (sessionId: string, tabId: string) => invoke<void>("set_active_tab", { sessionId, tabId }),
   /** Delete one session; its workspace and every other session stay. */
   deleteSession: (sessionId: string) => invoke<void>("delete_session", { sessionId }),

@@ -170,6 +170,7 @@ import { visiblePaletteSessions } from "@/lib/organizationSessions";
 import {
   getPaletteIndex,
   openNewIssue,
+  openNewTeam,
   openWorkspace,
   refreshWorkspaces,
   selectProjectInSidebar,
@@ -275,6 +276,7 @@ const APP_ACTIONS_FIRST = [
   "command:local-section:create",
   "command:shortcut:app.addProject",
   "command:shortcut:app.automations",
+  "command:new-team",
   "command:shortcut:app.startFrom",
   "command:new-issue",
   "command:shortcut:app.home",
@@ -1068,6 +1070,7 @@ export function CommandPalette({
       indexPaletteItem({ id: "command:mode:light", group: "commands" as const, primary: "Appearance: light", secondary: theme.mode === "light" ? "Current" : "", recentAt: 4, icon: Sun, run: () => setMode("light") }),
       indexPaletteItem({ id: "command:mode:dark", group: "commands" as const, primary: "Appearance: dark", secondary: theme.mode === "dark" ? "Current" : "", recentAt: 3, icon: Moon, run: () => setMode("dark") }),
       indexPaletteItem({ id: "command:settings:search", group: "commands" as const, primary: "Search settings…", secondary: "Find a setting by name and open it", recentAt: 2, icon: Settings, keepOpen: true, run: () => { setScope("settings"); setQuery(""); setSelected(0); } }, ["preferences options configure"]),
+      indexPaletteItem({ id: "command:new-team", group: "commands" as const, primary: "New team", secondary: "Several agents share one task", recentAt: 2, icon: Network, run: () => openNewTeam() }, ["agent team swarm team mode several agents"]),
       indexPaletteItem({ id: "command:new-issue", group: "commands" as const, primary: "New issue…", secondary: "Create a GitHub or Linear issue for the project", recentAt: 2, icon: CircleDot, run: () => openNewIssue() }, ["issue create new bug feature github linear ticket"]),
       indexPaletteItem({ id: "command:pair-phone", group: "commands" as const, primary: "Pair a phone…", secondary: `Drive ${thisComputer}'s sessions from the TerminalX phone app`, recentAt: 2, icon: Smartphone, run: () => openPairPhone() }, ["phone iphone android mobile pair pairing device qr remote"]),
       indexPaletteItem({ id: "command:worktree-cleanup", group: "commands" as const, primary: "Clean up worktrees…", secondary: "Review and remove safe worktrees across open projects, here and on cloud VMs", recentAt: 2, icon: Trash2, run: () => openWorktreeCleanup() }, ["worktree workspace cleanup disk space remove delete prune"]),

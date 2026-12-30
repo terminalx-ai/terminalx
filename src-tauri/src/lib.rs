@@ -1356,6 +1356,7 @@ pub fn run() {
             commands::set_shown_session,
             commands::archive_idle_sessions,
             commands::set_session_pinned,
+            commands::set_session_set_aside,
             commands::set_session_auto_pr,
             commands::set_session_status,
             commands::set_active_tab,
