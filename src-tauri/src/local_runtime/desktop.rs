@@ -422,9 +422,9 @@ impl Desktop {
         self.client.stop_all()
     }
 
-    pub fn stop_all_within(&self, timeout: Duration) -> Result<()> {
+    pub fn stop_all_for_person(&self, timeout: Duration) -> Result<()> {
         self.registration.wait();
-        self.client.stop_all_within(timeout)
+        self.client.stop_all_for_person(timeout)
     }
 
     /// Whether the owner has agreed to stop: it refuses any new work (#730).

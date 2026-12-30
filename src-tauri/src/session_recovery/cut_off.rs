@@ -84,6 +84,9 @@ fn named(name: &str, title: Option<&str>) -> String {
     line.chars().take(NAME_CHARS - 1).chain(std::iter::once('…')).collect()
 }
 
+/// Why a session does not go on by itself after a person stopped all agents.
+pub const ALL_STOPPED: &str = "all_stopped";
+
 /// The calls of the last turn that have no result, the first one first.
 pub fn unfinished(events: &[AgentEvent]) -> Vec<String> {
     let mut open: Vec<(&str, String)> = Vec::new();
@@ -204,6 +207,7 @@ impl AutoResumeWorker {
     /// A turn the owner of this computer started, with the message `seq`, runs
     /// in this tab. Written by the background loop: the send does not wait.
     pub fn note_own_turn(&self, session_id: &str, tab_id: &str, seq: u64) {
+        if self.all_stopped.load(Ordering::SeqCst) { return; }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.own_turns.insert(entry_key(session_id, tab_id), seq);
         state.marks_unsaved = true;
@@ -232,6 +236,39 @@ impl AutoResumeWorker {
     pub fn runtime_ends(&self) {
         self.save_marks();
         self.ending.store(true, Ordering::SeqCst);
+    }
+
+    /// A person stopped all agents, which is no restart: nothing goes on by
+    /// itself at the next start, and each chat that was at work can say why.
+    /// On disk before any agent ends, so that it holds however the stop goes.
+    pub fn all_stopped_by_a_person(&self) {
+        let now = now_epoch_ms();
+        self.all_stopped.store(true, Ordering::SeqCst);
+        let (rev, snapshot) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let working: Vec<String> = state.own_turns.drain().map(|(key, _)| key).collect();
+            state.marks_unsaved = false;
+            for (key, entry) in state.entries.iter_mut() {
+                if !entry.status.is_pending() && entry.status != AutoResumeStatus::Dispatching { continue; }
+                entry.status = AutoResumeStatus::Cancelled;
+                entry.cancel_reason = Some(ALL_STOPPED.into());
+                entry.updated_at_ms = now;
+                log::debug!("session_recovery: {} does not go on: all agents were stopped", key.replace('\0', "/"));
+            }
+            for key in working {
+                state.bump_tab_rev(&key);
+                let Some((session_id, tab_id)) = key.split_once('\0') else { continue };
+                let entry = AutoResumeEntry {
+                    session_id: session_id.into(), tab_id: tab_id.into(), dispatch_id: format!("ar-stopped-{}", uuid::Uuid::new_v4().simple()),
+                    status: AutoResumeStatus::Cancelled, resets_at_ms: now, resume_at_ms: now, armed_at_ms: now, updated_at_ms: now, window: None, capped: false,
+                    attempts_used: 0, max_attempts: MAX_AUTO_RESUMES_PER_WINDOW, snooze_count: 0, is_swarm_worker: false, swarm_id: None, worker_name: None,
+                    cancel_reason: Some(ALL_STOPPED.into()), last_error: None, cut_off: Some(CutOff { cause: Cause::Restarted, unfinished: Vec::new() }),
+                };
+                state.entries.insert(key, entry);
+            }
+            state.next_snapshot_persisted()
+        };
+        self.persist_snapshot(rev, &snapshot);
     }
 
     /// Write the marks when they changed. Tried again by the next round of the loop when it fails.

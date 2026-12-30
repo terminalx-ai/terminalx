@@ -241,7 +241,10 @@ impl Owner {
 pub(crate) fn stop_all(manager: &crate::session::SessionManager, lifetime: &Lifetime, params: Value) -> Result<Value, ControlError> {
     #[cfg(unix)]
     let _vm_stop = crate::local_vm::supervisor::prepare_stop().map_err(|error| ControlError::new("local_vm_unresolved", format!("{error:#}"), None::<String>))?;
+    let by_person = params["byPerson"] == true;
     let result = lifetime.command("runtime.stopAll", params)?;
+    // First of all: it must hold also when an agent does not end, and the person quits all the same.
+    if by_person { manager.auto_resume().all_stopped_by_a_person(); }
     if let Err(error) = manager.stop_all_confirmed() {
         lifetime.stop_failed();
         return Err(ControlError::new("internal", format!("{error:#}"), None::<String>));

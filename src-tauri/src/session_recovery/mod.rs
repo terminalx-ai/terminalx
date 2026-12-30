@@ -355,6 +355,7 @@ pub fn normalize_cancel_reason(raw: &str) -> &'static str {
         "session_stopped" => "session_stopped",
         "tab_closed" => "tab_closed",
         "superseded" => "superseded",
+        cut_off::ALL_STOPPED => cut_off::ALL_STOPPED,
         "restart_requires_confirmation" => "restart_requires_confirmation",
         _ => "user_cancelled",
     }
@@ -458,6 +459,8 @@ pub struct AutoResumeWorker {
     loop_started: AtomicBool,
     /// The runtime ends: see [`Self::runtime_ends`].
     ending: AtomicBool,
+    /// A person stopped all agents: see [`Self::all_stopped_by_a_person`].
+    all_stopped: AtomicBool,
 }
 
 impl AutoResumeWorker {
@@ -490,6 +493,7 @@ impl AutoResumeWorker {
             shutdown: AtomicBool::new(false),
             loop_started: AtomicBool::new(false),
             ending: AtomicBool::new(false),
+            all_stopped: AtomicBool::new(false),
         })
     }
 

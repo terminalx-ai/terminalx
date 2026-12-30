@@ -3080,6 +3080,8 @@ pub struct TabRuntime {
     /// fencing in-flight foreground startups, prewarms, and queued dispatches even
     /// after `stop_with` finishes and resets `rt.stopping = false`.
     stop_rev: u64,
+    /// How often somebody asked for a stop, which the stop of the tab's own restart is not.
+    stops_asked: u64,
     /// Monotonic token matching the active `StructuredStdio` callback closure.
     /// Cleared on Stop / grant retirement and rotated on replacement launches so
     /// late asynchronous callbacks from retired drivers are dropped under `rt` lock.
@@ -3428,12 +3430,17 @@ pub fn idle_orphaned_tabs() {
 /// now, whatever the index says, and no tab has a pane. What the runtime
 /// this one replaced handed over is the exception (#765): `tabs` keep their
 /// turns and `panes` their terminals, which go on running.
+///
+/// What a tab was doing is forgotten here, so a session set aside until it
+/// needs the person comes back now: its question went with its agent.
 pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, String)>, panes: &std::collections::HashSet<String>) {
     let _ = index::update(|sessions| {
+        let mut cut_off = Vec::new();
         for s in sessions.iter_mut() {
             for t in s.tabs.iter_mut() {
                 if !tabs.contains(&(s.id.clone(), t.id.clone())) && matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) {
                     t.status = TabStatus::Idle;
+                    cut_off.push(s.id.clone());
                 }
                 // Nor does any pane.
                 if !panes.contains(&t.pane_id()) {
@@ -3441,6 +3448,7 @@ pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, Strin
                 }
             }
         }
+        for id in cut_off { index::bring_back(sessions, &id); }
         Ok(())
     });
 }
@@ -6644,7 +6652,10 @@ impl SessionManager {
                 }
 
                 fn timer_changed(&self, entry: &crate::session_recovery::AutoResumeEntry) {
-                    if entry.cut_off.is_none() { self.0.limit_timer_changed(&entry.session_id, &entry.tab_id); }
+                    if entry.cut_off.is_some() { return; }
+                    self.0.limit_timer_changed(&entry.session_id, &entry.tab_id);
+                    if self.0.accepting_work().is_err() { return; }
+                    if let Some(host) = self.0.swarm_host_if_loaded() { host.limit_timer(entry); }
                 }
 
                 fn cut_off_timer(&self, entry: &crate::session_recovery::AutoResumeEntry) {
@@ -7936,6 +7947,7 @@ impl SessionManager {
             turn_local_owner_generation: None,
             non_local_input_rev: 0,
             stop_rev: 0,
+            stops_asked: 0,
             structured_callback_token: None,
             lent_grant_id: None,
             pending_api_error: None,
@@ -8546,6 +8558,20 @@ impl SessionManager {
             t.status = status;
             Ok(())
         });
+        if status == TabStatus::Waiting { self.bring_back(&sid); }
+    }
+
+    /// A session that wants the person is no longer set aside. Done here and
+    /// not in a window: a question can come and go with none open.
+    fn bring_back(&self, session_id: &str) {
+        // Most sessions are not: nothing is written for them.
+        if !index::load().is_ok_and(|mut sessions| !index::bring_back(&mut sessions, session_id).is_empty()) { return; }
+        match index::update(|sessions| Ok(index::bring_back(sessions, session_id))) {
+            Ok(back) => for id in back {
+                if let Ok(session) = index::get(&id) { self.sink.emit("session_updated", &session); }
+            },
+            Err(error) => log::warn!("bring back a session set aside: {error:#}"),
+        }
     }
 
     /// The log, with any ask the running child is not actually waiting on
@@ -12740,7 +12766,7 @@ impl SessionManager {
             let expected_rev = self.auto_resume.tab_revision(&session_id, &tab_id);
             let mgr = self.clone();
             // The turn's end is told to its swarm at once: it waits for what is found out here.
-            let deciding = lost.then(|| self.auto_resume.deciding(&session_id, &tab_id));
+            let deciding = self.auto_resume.deciding(&session_id, &tab_id);
             // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
             // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
             std::thread::spawn(move || {
@@ -12843,6 +12869,41 @@ impl SessionManager {
 
     /// Kill the agent but keep resume state, so the next prompt resumes.
     pub fn stop(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        // Counted before anything ends: see `restart_with_approvals`.
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        if let Some(runtime) = runtime {
+            let mut rt = runtime.lock().unwrap();
+            rt.stops_asked = rt.stops_asked.wrapping_add(1);
+        }
+        self.stop_now(session_id, tab_id)
+    }
+
+    /// Start the tab's agent again because the person asked for it, so that it
+    /// gets the secrets they approved for this tab and it has not had. Only
+    /// this restart keeps them; they end when they would have. A stop somebody
+    /// asks for meanwhile wins, and one that fails gives them up.
+    pub fn restart_with_approvals(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        use crate::enterprise_secrets::current_unix_ms;
+        self.accepting_work()?;
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let asked = rt_arc.lock().unwrap().stops_asked;
+        let approvals = self.secret_handles.take_unused_for_tab(session_id, tab_id, current_unix_ms());
+        anyhow::ensure!(!approvals.is_empty(), "This approval is no longer there: it was used, or its 5 minutes are over. The agent can ask again.");
+        self.stop_now(session_id, tab_id)?;
+        {
+            // Under the tab's lock, which a stop takes before it revokes anything.
+            let rt = rt_arc.lock().unwrap();
+            anyhow::ensure!(rt.stops_asked == asked, "The agent was stopped meanwhile, so it was not started again.");
+            anyhow::ensure!(self.secret_handles.put_back(approvals, current_unix_ms()) > 0, "The 5 minutes of this approval are over. The agent can ask again.");
+        }
+        if let Err(error) = self.accepting_work() {
+            self.secret_handles.revoke_for_tab(session_id, tab_id);
+            return Err(error);
+        }
+        self.ensure_started(session_id, tab_id)
+    }
+
+    fn stop_now(&self, session_id: &str, tab_id: &str) -> Result<()> {
         self.auto_resume.on_session_stopped(session_id, tab_id);
         // Before it ends, as with a message: from then on it only looks quiet.
         // Ending the whole runtime is no word about any one agent.
@@ -14478,7 +14539,7 @@ impl SessionManager {
     /// to resume on its next prompt); `false` when only the account was
     /// recorded.
     pub fn switch_account(&self, session_id: &str, tab_id: &str, account: &str) -> Result<bool> {
-        let restarted = self.switch_account_on(session_id, tab_id, account)?;
+        let restarted = self.switch_account_on(session_id, tab_id, account, true)?;
         self.auto_resume.on_account_switched(session_id, tab_id);
         // The person's own move: automatic switching leaves it there until
         // that account is full (#981).
@@ -14488,7 +14549,14 @@ impl SessionManager {
 
     /// [`Self::switch_account`]'s restart and resume, which automatic
     /// switching (#981) makes too.
-    fn switch_account_on(&self, session_id: &str, tab_id: &str, account: &str) -> Result<bool> {
+    fn switch_account_on(&self, session_id: &str, tab_id: &str, account: &str, by_hand: bool) -> Result<bool> {
+        let waited = self.queue_waits_for(session_id, tab_id);
+        let outcome = self.move_to_account(session_id, tab_id, account);
+        self.queue_after_switch(session_id, tab_id, waited, outcome.is_ok(), by_hand);
+        outcome
+    }
+
+    fn move_to_account(&self, session_id: &str, tab_id: &str, account: &str) -> Result<bool> {
         let account = crate::session_ops::requested_account(Some(account)).map_err(|error| anyhow!(error))?.context("Choose an account to switch to.")?;
         let entry = index::get(session_id)?;
         let tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab {tab_id} not found"))?;
@@ -16997,6 +17065,7 @@ impl SessionManager {
     /// [`Self::close_open_turn`].
     fn fail_open_turn(&self, rt: &mut TabRuntime, exit: &recovery::EarlyExit) {
         rt.setup_failed = true;
+        self.bring_back(&rt.session_id);
         if !rt.turn_open {
             return;
         }

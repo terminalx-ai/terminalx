@@ -1131,6 +1131,8 @@ export interface RuntimeSwarmMember {
   keptWorktree?: string | null;
   /** Messages wait for this member and it was not woken. */
   heldWake?: { since: string; unread: number; reason: "noPlace" | "undelivered" | "restart" } | null;
+  /** Its plan's limit ended its turn, and it goes on by itself then (epoch milliseconds). */
+  limitUntil?: number | null;
 }
 
 export interface RuntimeSwarmMessage {

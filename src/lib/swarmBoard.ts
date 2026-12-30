@@ -105,6 +105,8 @@ export interface SwarmWorker {
   lastActiveAt?: string;
   activeThreadId?: string;
   heldWake?: SwarmHeldWake | null;
+  /** Its plan's limit ended its turn, and it goes on by itself then (epoch milliseconds). */
+  limitUntil?: number | null;
 }
 
 export type SwarmThreadStatus = "active" | "blocked" | "completed";

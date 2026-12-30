@@ -95,6 +95,7 @@ import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } fr
 import { RecoveryBanner } from "./RecoveryBanner";
 import { otherCodeNotice } from "@/lib/recovery";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
+import { noteSecretApproved } from "@/lib/secretApprovals";
 import { CodexProjectNotice } from "./CodexProjectNotice";
 import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, resumeClock, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
@@ -1703,6 +1704,8 @@ export function TabView({
           () => backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId));
         if (outcome === "already_answered") {
           setPermissionNotice("This request was already answered or is no longer open.");
+        } else if (secretHandleId && local && outcome !== "sending") {
+          noteSecretApproved(secretHandleId, backend.logSessionId, tab.id);
         }
         return outcome;
       } catch (e) {
@@ -2243,7 +2246,8 @@ export function TabView({
     && autoResumeControl?.entry.cutOff?.cause === "restarted" && !!lastTurn && Date.parse(lastTurn.ts) <= autoResumeControl.entry.armedAtMs // Not one that somebody began since.
     && (["armed", "snoozed", "dispatching", "exhausted"].includes(autoResumeControl.entry.status)
       // Restarted once more before it went on: only the person says whether it still should.
-      || autoResumeControl.entry.cancelReason === "restart_requires_confirmation");
+      || autoResumeControl.entry.cancelReason === "restart_requires_confirmation"
+      || autoResumeControl.entry.cancelReason === "all_stopped");
   const failureSignIn = signInAgent
     ? {
         label: "Sign in & retry",
