@@ -18,8 +18,10 @@ import { cn } from "@/lib/cn";
 import type { WorkspaceTarget } from "@/lib/api";
 import type { SwarmWorker } from "@/lib/swarmBoard";
 import { normalizeHandle } from "@/lib/swarmBoard";
+import { findCloudWorkspace, useCloudCatalog } from "@/lib/cloudCatalog";
 import { useCloudDashboard } from "@/lib/cloudDashboard";
 import { useAllMachineSessions } from "@/lib/machineCatalog";
+import { useMachineConnections } from "@/lib/machineConnections";
 import { useSessionSelector } from "@/lib/sessions";
 import {
   listSwarms,
@@ -281,6 +283,20 @@ export function LiveSwarmBoard({
   const remoteSwarmSupported = explicitRpcSupported ?? probedRemoteSwarm;
   const resolvedRemoteArg = !isRemoteSession || remoteSwarmSupported ? remoteOptions : undefined;
 
+  const { machines } = useMachineConnections();
+  const cloudCatalog = useCloudCatalog();
+  const ledElsewhere = useMemo(() => {
+    if (!resolvedRemoteTarget || resolvedRemoteTarget.kind === "local") return null;
+    if (resolvedRemoteTarget.kind === "cloud") {
+      const { organizationId, workspaceId } = resolvedRemoteTarget;
+      return { name: findCloudWorkspace(cloudCatalog, organizationId, workspaceId)?.workspace.name?.trim() || "its cloud VM", hasWindow: false };
+    }
+    const { machineId } = resolvedRemoteTarget;
+    const machine = machines.find((each) => each.machineId === machineId);
+    // Until it was connected nobody knows whether it has the app: then it answers for itself.
+    return { name: machine?.name.trim() || "its machine", hasWindow: machine?.hasWindow !== false };
+  }, [resolvedRemoteTarget, machines, cloudCatalog]);
+
   const { swarmId: effectiveSwarmId, resolving } = useResolvedSwarmId(
     swarmId,
     sessionId,
@@ -425,13 +441,12 @@ export function LiveSwarmBoard({
     return null;
   }
 
-  const handleSendMessage = (draft: SwarmMessageDraft) => {
-    void sendMessage(draft.text, {
+  const handleSendMessage = (draft: SwarmMessageDraft) =>
+    sendMessage(draft.text, {
       author: currentHandle,
       threadId: draft.threadId,
       replyToSeq: draft.replyToSeq,
     });
-  };
 
   const handleAddWorker = async (draft: AddWorkerDraft) => {
     await addWorker({
@@ -442,6 +457,7 @@ export function LiveSwarmBoard({
       ...(draft.effort ? { effort: draft.effort } : {}),
       workspaceMode: draft.workspaceMode,
       ...(draft.machineTarget ? { machineTarget: draft.machineTarget } : {}),
+      ...(draft.project ? { project: draft.project } : {}),
     });
   };
 
@@ -501,6 +517,7 @@ export function LiveSwarmBoard({
       defaultWorkerAgent={effectiveSwarm.workerAgent}
       defaultWorkerModel={effectiveSwarm.workerModel}
       defaultWorkerEffort={effectiveSwarm.workerEffort}
+      ledElsewhere={ledElsewhere}
       defaultMachineTarget={effectiveSwarm.machineTarget}
       className={className}
     />

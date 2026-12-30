@@ -20,6 +20,9 @@ vi.mock("@/icons", () =>
 );
 import { answerConfirm, pendingConfirm } from "@/lib/confirm";
 import type { SwarmBoardState } from "@/lib/swarmBoard";
+import { resetSwarmBoards } from "@/lib/swarmBoardMemory";
+const machineProjects = vi.hoisted(() => ({ machines: {} as Record<string, { projects: { projectId: string; name: string; archived: boolean }[] }> }));
+vi.mock("@/lib/machineCatalog", async (original) => ({ ...(await original<typeof import("@/lib/machineCatalog")>()), useMachineCatalog: () => machineProjects }));
 const machineStore = vi.hoisted(() => ({ machines: [] as { machineId: string; name: string }[], states: {} as Record<string, { state: string }> }));
 vi.mock("@/lib/machineConnections", async (original) => ({ ...(await original<typeof import("@/lib/machineConnections")>()), useMachineConnections: () => ({ ready: true, connections: {}, attachErrors: {}, error: null, ...machineStore }) }));
 import { SwarmBoardView, type SwarmRunHistoryItem } from "./SwarmBoardView";
@@ -96,6 +99,7 @@ const mockBoardState: SwarmBoardState = {
 
 afterEach(() => {
   cleanup();
+  resetSwarmBoards();
 });
 
 describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
@@ -124,6 +128,254 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     serialize.mockClear();
     rerender(view(4));
     expect(serialize).not.toHaveBeenCalled();
+  });
+
+  it("comes back on the tab last shown for that team, and on the overview for another", () => {
+    const selected = (tab: string) => screen.getByTestId(`swarm-tab-${tab}`).getAttribute("aria-selected");
+    const first = render(<SwarmBoardView state={mockBoardState} />);
+    expect(selected("overview")).toBe("true");
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
+    first.unmount();
+
+    const other = render(<SwarmBoardView state={{ ...mockBoardState, swarmId: "swarm-other" }} />);
+    expect(selected("overview")).toBe("true");
+    other.unmount();
+
+    render(<SwarmBoardView state={mockBoardState} />);
+    expect(selected("board")).toBe("true");
+  });
+
+  it.each([
+    ["without the app", false],
+    ["with the app", true],
+  ])("offers for a team led on another machine %s only what that machine can use", async (_, hasWindow) => {
+    machineStore.machines = [{ machineId: "m-1", name: "Laptop" }];
+    try {
+      const onAddWorker = vi.fn().mockResolvedValue(undefined);
+      render(<SwarmBoardView state={mockBoardState} initialTab="members" onAddWorker={onAddWorker} ledElsewhere={{ name: "Orders VM", hasWindow }} defaultMachineTarget={{ kind: "machine", hostId: "m-1" }} />);
+      fireEvent.click(within(screen.getByTestId("swarm-member-row-coordinator")).getByRole("button"));
+      expect(screen.getByTestId("swarm-member-actions-coordinator").textContent).not.toContain("On this computer");
+      fireEvent.click(screen.getByTestId("swarm-add-worker-toggle"));
+      const target = screen.queryByTestId("swarm-add-worker-target") as HTMLSelectElement | null;
+      if (hasWindow) {
+        expect(Array.from(target!.options, (option) => option.value)).toEqual(["local", "auto"]);
+        expect([target!.value, target!.options[0]!.textContent]).toEqual(["local", "On Orders VM"]);
+      } else {
+        expect(target).toBeNull();
+        expect(screen.getByTestId("swarm-add-worker-place").textContent).toBe("Runs on Orders VM, where this team is led.");
+      }
+      fireEvent.change(screen.getByTestId("swarm-add-worker-name"), { target: { value: "verifier" } });
+      fireEvent.change(screen.getByTestId("swarm-add-worker-brief"), { target: { value: "Run the checks" } });
+      fireEvent.click(screen.getByTestId("swarm-add-worker-submit"));
+      await waitFor(() => expect(onAddWorker).toHaveBeenCalledOnce());
+      expect(onAddWorker.mock.calls[0][0].machineTarget).toEqual(hasWindow ? { kind: "local", hostId: "local" } : undefined);
+    } finally {
+      machineStore.machines = [];
+    }
+  });
+
+  it("keeps a message that could not be sent, and says why", async () => {
+    const onSendMessage = vi.fn().mockRejectedValueOnce("internal: The team is on another machine.").mockResolvedValueOnce(null);
+    render(<SwarmBoardView state={mockBoardState} initialTab="board" onSendMessage={onSendMessage} />);
+    fireEvent.click(screen.getByTestId("swarm-reply-btn-2"));
+    const input = () => screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement;
+    fireEvent.change(input(), { target: { value: "@p3-rpc please go on" } });
+    fireEvent.click(screen.getByTestId("swarm-composer-send"));
+    const form = await screen.findByTestId("swarm-composer-form");
+    expect((await within(form).findByRole("alert")).textContent).toBe("Not sent. The team is on another machine.");
+    expect(input().value).toBe("@p3-rpc please go on");
+    expect(screen.getByTestId("swarm-replying-banner").textContent).toContain("#2");
+
+    fireEvent.click(screen.getByTestId("swarm-composer-send"));
+    await waitFor(() => expect(onSendMessage).toHaveBeenCalledTimes(2));
+    expect(onSendMessage.mock.calls[1][0]).toMatchObject({ text: "@p3-rpc please go on", replyToSeq: 2 });
+    await waitFor(() => expect(input().value).toBe(""));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says that a message may have arrived when no answer came", async () => {
+    render(<SwarmBoardView state={mockBoardState} initialTab="board" onSendMessage={vi.fn().mockRejectedValue(new Error("RPC timed out: swarm.postMessage"))} />);
+    fireEvent.click(screen.getByTestId("swarm-compose-toggle"));
+    fireEvent.change(screen.getByTestId("swarm-composer-input"), { target: { value: "@p3-rpc go on" } });
+    fireEvent.click(screen.getByTestId("swarm-composer-send"));
+    expect((await screen.findByRole("alert")).textContent).toBe("It may not have arrived. Look at the messages before you send it again.");
+  });
+
+  it("keeps what is being written and the reading place when the board is drawn anew, for that team alone", async () => {
+    let refuse = (_: Error) => {};
+    const onSendMessage = vi.fn(() => new Promise((_, reject) => { refuse = reject; }));
+    const board = (swarmId = "swarm-1") => <SwarmBoardView state={{ ...mockBoardState, swarmId }} initialTab="board" onSendMessage={onSendMessage} onAddWorker={vi.fn()} />;
+    const first = render(board());
+    fireEvent.click(screen.getByTestId("swarm-reply-btn-2"));
+    fireEvent.change(screen.getByTestId("swarm-composer-input"), { target: { value: "@p3-rpc half a thought" } });
+    fireEvent.click(screen.getByTestId("swarm-composer-send"));
+    const feed = screen.getByTestId("swarm-feed");
+    Object.defineProperties(feed, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 }, scrollTop: { value: 300, writable: true } });
+    fireEvent.scroll(feed);
+    fireEvent.click(screen.getByTestId("swarm-tab-members"));
+    fireEvent.click(screen.getByTestId("swarm-add-worker-toggle"));
+    fireEvent.change(screen.getByTestId("swarm-add-worker-name"), { target: { value: "verifier" } });
+    first.unmount();
+    // The refusal comes while nobody looks.
+    await act(async () => refuse(new Error("No such team.")));
+
+    const other = render(board("swarm-other"));
+    expect(screen.queryByTestId("swarm-composer-form")).toBeNull();
+    other.unmount();
+
+    render(board());
+    expect((screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement).value).toBe("@p3-rpc half a thought");
+    expect(screen.getByRole("alert").textContent).toBe("Not sent. No such team.");
+    expect(screen.getByTestId("swarm-replying-banner").textContent).toContain("#2");
+    expect(screen.getByTestId("swarm-feed").scrollTop).toBe(300);
+    fireEvent.click(screen.getByTestId("swarm-tab-members"));
+    expect((screen.getByTestId("swarm-add-worker-name") as HTMLInputElement).value).toBe("verifier");
+  });
+
+  it("shows an agent whose chat waits for the person first on Overview, once, and not as working", () => {
+    const onOpenWorkerTab = vi.fn();
+    const workers = mockBoardState.workers.map((w) => (w.name === "p3-orchestration" ? { ...w, state: "working" as const, tabId: "tab-orch" } : w));
+    const waiting = new Set(["p3-orchestration"]);
+    const { rerender } = render(<SwarmBoardView state={{ ...mockBoardState, workers }} waitingHandles={waiting} questionPending onOpenWorkerTab={onOpenWorkerTab} />);
+    const needs = screen.getByTestId("swarm-overview-needs-you");
+    expect(screen.getByTestId("swarm-overview-needs-you-count").textContent).toBe("1");
+    expect(within(needs).getByTestId("swarm-overview-agent-p3-orchestration").textContent).toContain("Its chat waits for your answer");
+    expect(screen.getAllByTestId("swarm-overview-agent-p3-orchestration")).toHaveLength(1);
+    expect(screen.getByTestId("swarm-worker-pulse-p3-orchestration").getAttribute("data-status-pinwheel")).toBe("needs-you");
+    fireEvent.click(within(needs).getByRole("button"));
+    expect(onOpenWorkerTab).toHaveBeenCalledWith(expect.objectContaining({ name: "p3-orchestration" }));
+
+    rerender(<SwarmBoardView state={{ ...mockBoardState, workers }} waitingHandles={new Set()} onOpenWorkerTab={onOpenWorkerTab} />);
+    expect(screen.queryByTestId("swarm-overview-needs-you")).toBeNull();
+  });
+
+  it("shows only the chosen agent's work on Overview", () => {
+    const workers = mockBoardState.workers.map((w) => ({ ...w, state: w.name === "p3-rpc" ? ("waiting" as const) : ("working" as const) }));
+    render(<SwarmBoardView state={{ ...mockBoardState, workers }} />);
+    expect(screen.getByTestId("swarm-overview-running").textContent).toContain("p3-orchestration");
+    fireEvent.click(screen.getByTestId("swarm-worker-card-p3-rpc"));
+    expect(screen.queryByTestId("swarm-overview-running")).toBeNull();
+  });
+
+  it("lists work that was handed in under To review, counts it, and the map says the same as Overview", () => {
+    const state: SwarmBoardState = {
+      ...mockBoardState,
+      workers: mockBoardState.workers.map((w) => (w.name === "p3-rpc" ? { ...w, state: "killed" as const } : w)),
+      overview: { revision: 1, source: "coordinator", updatedAt: "2026-12-03T18:20:00Z", overview: { version: 1, goal: { title: "Goal" },
+        tasks: [
+          { id: "t-in", title: "Read the schema", owners: ["p3-orchestration"], state: "review" },
+          { id: "t-cut", title: "Write the calls", owners: ["p3-rpc"], state: "active" },
+          { id: "t-left", title: "Check the calls", owners: ["p3-rpc"], state: "review" },
+        ],
+        threads: [{ id: "th-a", title: "Schema", tasks: ["t-in", "t-left"] }, { id: "th-b", title: "Calls", tasks: ["t-cut"] }] } },
+    };
+    render(<SwarmBoardView state={state} />);
+    expect(screen.getByTestId("swarm-overview-review").textContent).toContain("Read the schema");
+    // Handed in before its agent was taken off: still to review, not failed.
+    expect(screen.getByTestId("swarm-overview-review").textContent).toContain("Check the calls");
+    expect(screen.queryByTestId("swarm-overview-running")?.textContent ?? "").not.toContain("Read the schema");
+    expect(screen.getByTestId("swarm-overview-progress").textContent).toContain("0 of 3 done, 2 to review");
+    expect(screen.getByTestId("swarm-overview-thread-th-a").textContent).toContain("To review");
+    // Its agent was stopped in the middle: failed, on both.
+    expect(screen.getByTestId("swarm-overview-task-t-cut").getAttribute("data-task-state")).toBe("failed");
+    fireEvent.click(screen.getByTestId("swarm-tab-graph"));
+    expect(screen.getByTestId("swarm-honeycomb-group-th-a").textContent).toContain("2 to review");
+    expect(screen.getByTestId("swarm-honeycomb-status-th-b").querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("failed");
+  });
+
+  it("leaves someone who reads older messages where they are, and offers the way to the newest", () => {
+    const feedAt = (el: HTMLElement, top: number) => {
+      Object.defineProperties(el, { scrollHeight: { value: 2000, configurable: true }, clientHeight: { value: 400, configurable: true }, scrollTop: { value: top, writable: true, configurable: true } });
+      fireEvent.scroll(el);
+    };
+    const more = (n: number): SwarmBoardState => ({ ...mockBoardState, messages: [...mockBoardState.messages, ...Array.from({ length: n }, (_, i) => ({ seq: 10 + i, sender: "p3-rpc", text: `Step ${i}`, createdAt: "2026-12-03T18:30:00Z" }))] });
+    const { rerender } = render(<SwarmBoardView state={more(1)} initialTab="board" />);
+    const feed = screen.getByTestId("swarm-feed");
+    feedAt(feed, 300);
+    rerender(<SwarmBoardView state={more(2)} initialTab="board" />);
+    expect(feed.scrollTop).toBe(300);
+    fireEvent.click(screen.getByTestId("swarm-feed-to-end"));
+    expect(feed.scrollTop).toBe(2000);
+    expect(screen.queryByTestId("swarm-feed-to-end")).toBeNull();
+    feedAt(feed, 1600);
+    rerender(<SwarmBoardView state={more(3)} initialTab="board" />);
+    expect(feed.scrollTop).toBe(2000);
+  });
+
+  it("takes the replay keys only in the map, and leaves a focused button its Space", () => {
+    render(<><button type="button">Beside</button><SwarmBoardView state={mockBoardState} initialTab="graph" /></>);
+    const said = () => screen.getByTestId("swarm-replay-telemetry").textContent;
+    const live = said();
+    for (const key of ["ArrowLeft", "Home", " "]) expect(fireEvent.keyDown(screen.getByText("Beside"), { key })).toBe(true);
+    fireEvent.keyDown(document.body, { key: "ArrowLeft" });
+    fireEvent.keyDown(screen.getByTestId("swarm-graph-mode-hive"), { key: " " });
+    expect(said()).toBe(live);
+    fireEvent.keyDown(screen.getByTestId("swarm-graph-panel"), { key: "ArrowLeft" });
+    expect(said()).toContain("2 of 3");
+  });
+
+  it("keeps names apart where there is little room, offers every agent at work to write to, and says what is unread", () => {
+    const names = ["review-api", "review-ui", "review-docs", "review-build", "release-notes", "review-tests", "review-types"];
+    const like = mockBoardState.workers[1];
+    const onMarkRead = vi.fn();
+    const workers = [mockBoardState.workers[0], ...names.map((name) => ({ ...like, id: name, name, state: name === "review-types" ? ("killed" as const) : ("waiting" as const) }))];
+    render(<SwarmBoardView state={{ ...mockBoardState, workers }} onSendMessage={vi.fn()} onMarkRead={onMarkRead} />);
+    const tile = screen.getByTestId("swarm-worker-card-review-api");
+    expect([tile.textContent, tile.title, tile.getAttribute("aria-label")]).toEqual(["api", "@review-api", "@review-api, Ready for more"]);
+    expect(screen.getByTestId("swarm-worker-card-release-notes").textContent).toBe("release-notes");
+
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
+    fireEvent.click(screen.getByTestId("swarm-compose-toggle"));
+    expect(screen.getByTestId("swarm-mention-pill-review-tests")).toBeTruthy();
+    expect(screen.queryByTestId("swarm-mention-pill-review-types")).toBeNull();
+    // Without opening the filters.
+    fireEvent.click(screen.getByTestId("swarm-mark-read"));
+    expect(onMarkRead).toHaveBeenCalledOnce();
+  });
+
+  it("can be reached by keyboard while the raw data is open", () => {
+    render(<SwarmBoardView state={mockBoardState} initialTab="raw" />);
+    expect(screen.getAllByRole("tab").filter((tab) => tab.tabIndex === 0)).toHaveLength(1);
+  });
+
+  it("asks which project an agent is for on a paired machine that has several, and only there", async () => {
+    machineStore.machines = [{ machineId: "m-many", name: "Studio" }, { machineId: "m-one", name: "Laptop" }];
+    machineProjects.machines = {
+      "m-many": { projects: [{ projectId: "p-1", name: "web", archived: false }, { projectId: "p-2", name: "api", archived: false }, { projectId: "p-3", name: "old", archived: true }] },
+      "m-one": { projects: [{ projectId: "p-9", name: "docs", archived: false }] },
+    };
+    try {
+      const onAddWorker = vi.fn().mockResolvedValue(undefined);
+      render(<SwarmBoardView state={mockBoardState} initialTab="members" onAddWorker={onAddWorker} />);
+      fireEvent.click(screen.getByTestId("swarm-add-worker-toggle"));
+      const field = (id: string) => screen.getByTestId(`swarm-add-worker-${id}`) as HTMLSelectElement;
+      const set = (id: string, value: string) => fireEvent.change(field(id), { target: { value } });
+      const asked = () => screen.queryByTestId("swarm-add-worker-project");
+      set("name", "verifier");
+      set("brief", "Run the checks");
+      for (const target of ["local", "auto", "machine:m-one"]) {
+        set("target", target);
+        expect(asked()).toBeNull();
+        expect(field("submit").disabled).toBe(false);
+      }
+
+      set("target", "machine:m-many");
+      expect(Array.from(field("project").options, (option) => option.textContent)).toEqual(["Project", "web", "api"]);
+      expect([field("project").required, field("project").value, field("submit").disabled]).toEqual([true, "", true]);
+      set("project", "p-2");
+      expect(field("submit").disabled).toBe(false);
+      // Another machine and back: the choice is made again.
+      set("target", "machine:m-one");
+      set("target", "machine:m-many");
+      expect([field("project").value, field("submit").disabled]).toEqual(["", true]);
+      set("project", "p-2");
+      fireEvent.click(field("submit"));
+      await waitFor(() => expect(screen.queryByTestId("swarm-add-worker-form")).toBeNull());
+      expect(onAddWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineTarget: { kind: "machine", hostId: "m-many" }, project: "p-2" }));
+    } finally {
+      machineStore.machines = [];
+      machineProjects.machines = {};
+    }
   });
 
   it("says why an agent was not added, and keeps what was typed", async () => {
@@ -168,6 +420,17 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     await act(async () => answerConfirm(pendingConfirm()!.id, "action"));
     expect((await within(row).findByRole("alert")).textContent).toBe("The device does not answer.");
     expect(within(screen.getByTestId("swarm-member-row-p3-orchestration")).queryByRole("alert")).toBeNull();
+  });
+
+  it("says on an agent's row that messages wait for it, and why, until it works again", () => {
+    const like = mockBoardState.workers[2];
+    const held = (reason: "noPlace" | "undelivered", unread: number) => ({ since: "2026-12-03T18:20:00Z", unread, reason });
+    const board = (state: "waiting" | "working"): SwarmBoardState => ({ ...mockBoardState, workers: [mockBoardState.workers[0], { ...like, id: "a", name: "queued", state, heldWake: held("noPlace", 2) }, { ...like, id: "b", name: "silent", state, heldWake: held("undelivered", 1) }] });
+    const { rerender } = render(<SwarmBoardView state={board("waiting")} initialTab="members" />);
+    expect(screen.getByTestId("swarm-worker-held-queued").textContent).toBe("Waits for a free place2 messages unread");
+    expect(screen.getByTestId("swarm-worker-held-silent").textContent).toBe("Could not be reached1 message unread");
+    rerender(<SwarmBoardView state={board("working")} initialTab="members" />);
+    expect(screen.queryByTestId("swarm-worker-held-queued")).toBeNull();
   });
 
   it("lists an agent that needs the person under Needs you, and under no other heading", () => {

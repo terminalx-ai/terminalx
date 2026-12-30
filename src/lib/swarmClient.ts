@@ -195,6 +195,8 @@ export interface AddSwarmWorkerInput {
   effort?: string;
   workspaceMode?: SwarmWorkspaceMode;
   machineTarget?: SwarmMachineTarget;
+  /** Which of the target machine's projects the worker is for: its id, name or path there. */
+  project?: string;
   ownedSlice?: string;
   threadId?: string;
   sessionId?: string;
@@ -553,6 +555,7 @@ export async function addSwarmWorker(
       ...(input.machineTarget !== undefined
         ? { machineTarget: input.machineTarget as unknown as RuntimeSwarmMachineTarget }
         : {}),
+      ...(input.project !== undefined ? { project: input.project } : {}),
       ...(input.ownedSlice !== undefined ? { ownedSlice: input.ownedSlice } : {}),
       ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
       ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
@@ -574,6 +577,7 @@ export async function addSwarmWorker(
     workspaceMode: input.workspaceMode ?? null,
     brief: input.brief,
     machineTarget: input.machineTarget ?? null,
+    ...(input.project !== undefined ? { project: input.project } : {}),
     ownedSlice: input.ownedSlice ?? null,
     threadId: input.threadId ?? null,
   });
@@ -803,7 +807,7 @@ export function applySwarmBoardEvent(
       const target = normalizeHandle(event.name);
       const workers = snapshot.workers.map((w) =>
         normalizeHandle(w.name) === target
-          ? { ...w, state: event.state, lastActiveAt: new Date().toISOString() }
+          ? { ...w, state: event.state, lastActiveAt: new Date().toISOString(), ...(event.state === "working" ? { heldWake: null } : {}) }
           : w,
       );
       return {
@@ -815,7 +819,7 @@ export function applySwarmBoardEvent(
     case "memberKilled": {
       const target = normalizeHandle(event.name);
       const workers = snapshot.workers.map((w) =>
-        normalizeHandle(w.name) === target ? { ...w, state: "killed" as const } : w,
+        normalizeHandle(w.name) === target ? { ...w, state: "killed" as const, heldWake: null } : w,
       );
       return {
         ...snapshot,

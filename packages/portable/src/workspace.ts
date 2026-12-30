@@ -1129,6 +1129,8 @@ export interface RuntimeSwarmMember {
   lastPostSeq: number;
   brief?: string;
   keptWorktree?: string | null;
+  /** Messages wait for this member and it was not woken. */
+  heldWake?: { since: string; unread: number; reason: "noPlace" | "undelivered" } | null;
 }
 
 export interface RuntimeSwarmMessage {
@@ -2934,6 +2936,8 @@ export class WorkspaceRpcClient {
       effort?: string;
       workspaceMode?: RuntimeSwarmWorkspaceMode;
       machineTarget?: RuntimeSwarmMachineTarget;
+      /** Which of the target machine's projects the worker is for: its id, name or path there. */
+      project?: string;
       ownedSlice?: string;
       threadId?: string;
       sessionId?: string;

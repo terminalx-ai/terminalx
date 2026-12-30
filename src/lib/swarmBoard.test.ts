@@ -138,6 +138,22 @@ describe("swarmBoard (PRO-616)", () => {
     expect(parseDoneMarker("almost done with tests")).toBe(false);
   });
 
+  it.each([
+    ["[done] All tests pass.", true],
+    ["@coordinator, @w2: [done] Ready", true],
+    ["**[done]** Ready", true],
+    ["What I did.\n\n[done] It works.", true],
+    ["The report is long. [done]", true],
+    ["The report is long. [done] @coordinator", true],
+    ["From a worker's [done] until the main agent wakes: 4 s", false],
+    ["- **[done] until the main agent wakes, 4 s:** two waits", false],
+    ['The text says "conclude with [done]"', false],
+    ["Write `[done]`", false],
+    ["```\n[done] example\n```", false],
+  ])("takes %j as a report of finished work: %s", (text, report) => {
+    expect(parseDoneMarker(text)).toBe(report);
+  });
+
   it("computes live status counts and unread counts (overall and per-worker)", () => {
     const state = sampleState();
     const counts = getSwarmStatusCounts(state);

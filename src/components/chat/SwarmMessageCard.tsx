@@ -4,6 +4,7 @@ import { swarmLaunchGoal } from "@terminalx/portable/transcript";
 import { ChevronRight, CodeSimple, Cpu, FolderGit2, MessageSquare, RefreshCw, Server, Users } from "@/icons";
 import { cn } from "@/lib/cn";
 import type { ChatLinkContext } from "@/lib/chatLinks";
+import { parseDoneMarker } from "@/lib/swarmBoard";
 import { deriveSwarmTitle, parseSwarmCommand } from "@/lib/swarmCommand";
 import { ChatLink } from "./ChatLink";
 import { LinkedText } from "./LinkedText";
@@ -204,7 +205,7 @@ export function parseSwarmChatMessage(rawText: string): ParsedSwarmChatMessage |
     const directTarget = relayMatch[3]?.trim();
     const body = relayMatch[4].trim();
     const mentions = extractMentions(directTarget ? `${directTarget} ${body}` : body);
-    const done = /\[done\]/i.test(body);
+    const done = parseDoneMarker(body);
     const cleanedBody = body
       .replace(/^(?:@[a-zA-Z0-9._-]+\s+)+/, "")
       .replace(/^\[done\]\s*/i, "")
