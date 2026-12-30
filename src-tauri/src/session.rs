@@ -12915,6 +12915,42 @@ impl SessionManager {
         }
     }
 
+    /// After [`Self::continue_cut_off_turns`]: the turns the runtime before this
+    /// one left open, and that nobody goes on with, are over
+    /// ([`crate::checkpoints::close_orphans`]). `started` is when this runtime
+    /// began, in microseconds. Only for the owner of the data directory. A chat
+    /// that waits to go on, or whose automation takes it up, is looked at again
+    /// for a while, in case it does not after all; then the next start sees to it.
+    pub fn close_orphaned_turns(&self, started: i64, kept: &HashSet<(String, String)>, taken_up: &HashSet<String>) {
+        const AGAIN: Duration = Duration::from_secs(60);
+        const LOOKS: usize = 30;
+        let mut waiting = None;
+        for _ in 0..LOOKS {
+            if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { return; }
+            match self.close_orphaned_turns_once(started, kept, taken_up, waiting) {
+                Ok(left) if left.is_empty() => return,
+                Ok(left) => waiting = Some(left),
+                Err(error) => {
+                    log::warn!("close the turns the last runtime left open: {error:#}");
+                    return;
+                }
+            }
+            std::thread::sleep(AGAIN);
+        }
+    }
+
+    /// One look, at every chat or only at those still `waiting`. Says who waits after it.
+    pub(crate) fn close_orphaned_turns_once(&self, started: i64, kept: &HashSet<(String, String)>, taken_up: &HashSet<String>,
+        waiting: Option<std::collections::BTreeSet<(String, String)>>) -> Result<std::collections::BTreeSet<(String, String)>> {
+        let goes_on = |session: &str, tab: &str| taken_up.contains(session) || self.auto_resume.goes_on(session, tab);
+        let closed = match waiting {
+            Some(tabs) => crate::checkpoints::close_tabs(started, tabs, goes_on),
+            None => crate::checkpoints::close_orphans(started, |session, tab| kept.contains(&(session.to_string(), tab.to_string())), goes_on)?,
+        };
+        for checkout in closed.checkouts { crate::git::checkpoints::schedule_trim(checkout.into()); }
+        Ok(closed.waiting)
+    }
+
     fn continue_cut_off_turn(&self, session_id: &str, tab_id: &str, seq: u64, place: usize) -> Result<bool> {
         // Before anything is read: whoever writes or stops meanwhile goes first.
         let expected_rev = self.auto_resume.tab_revision(session_id, tab_id);
