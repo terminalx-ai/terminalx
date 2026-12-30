@@ -20,6 +20,7 @@ import {
   type LiveStatusFilter,
   type SessionListFilter,
 } from "@mobile/data/session-list";
+import { useGoesOnRunOut } from "@mobile/data/use-goes-on";
 import { useWaitingAsks } from "@mobile/data/use-waiting-asks";
 import { useSessionLifecycle } from "@mobile/data/use-session-lifecycle";
 import { useSessionLifecycleSelection } from "@mobile/data/use-session-lifecycle-selection";
@@ -351,7 +352,8 @@ function SessionsScreen() {
   const [menuOpen, setMenuOpen] = useState(false);
   // Words typed in the search: results stay by project, pinned ones among them with their pin.
   const querying = query.trim().length > 0;
-  const rows = useMemo(() => chatRows(allSessions, query), [allSessions, query]);
+  const ranOut = useGoesOnRunOut(allSessions);
+  const rows = useMemo(() => chatRows(allSessions, query), [allSessions, query, ranOut]);
   const asks = useWaitingAsks({ api: app.api, hostId: activeHostId, connected: connected && !isUnified, rows, onAnswered: () => { void app.refreshSessions?.()?.catch?.(() => undefined); } });
   const cloudRows = useMemo(() => pinnedCloudRows(snapshot, pins.cloud), [pins.cloud, snapshot]);
   const counts = useMemo(() => sessionFilterCounts(rows), [rows]);
@@ -464,6 +466,7 @@ function SessionsScreen() {
     return [...byId.values()];
   }, [app.activeHost, app.connectionStage, app.sessions, menu.machines.paired, menu.nameOf, poolSnapshot]);
 
+  const unifiedRanOut = useGoesOnRunOut(useMemo(() => unifiedHostSources.flatMap((source) => source.sessions), [unifiedHostSources]));
   const unifiedModel = useMemo(
     () =>
       isUnified
@@ -472,7 +475,7 @@ function SessionsScreen() {
             query,
           })
         : null,
-    [isUnified, query, snapshot, unifiedGroupBy, unifiedHostSources],
+    [isUnified, query, snapshot, unifiedGroupBy, unifiedHostSources, unifiedRanOut],
   );
 
   const poolSummary = useMemo<MachineSwitcherPoolSummary>(() => {

@@ -22,6 +22,7 @@ import {
   type LiveActivityDismissalPolicy,
   type TxLiveActivitiesNativeModule,
 } from "../../modules/tx-live-activities";
+import { rowFacts, tabAsks } from "../data/goes-on";
 import type { SessionSummary } from "../data/host-api";
 import { AUTOMATION_FAILED, BOT_QUESTION, RUN_APPROVAL_GATE, SWARM_NEEDS_YOU, type HostNotification } from "./filter";
 import {
@@ -145,7 +146,7 @@ export function toAgentTurnStatus(state: LiveActivityTurnState): AgentTurnStatus
 /** Maps a `SessionSummary` snapshot into the canonical live activity model, or `null` when idle. */
 export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActivityTurnState | null {
   if (summary.rowStatus) {
-    const resolved = sessionStatus(summary.rowStatus);
+    const resolved = sessionStatus(rowFacts(summary));
     switch (resolved.id) {
       case "needs_permission":
       case "review_plan":
@@ -154,6 +155,7 @@ export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActiv
       case "needs_attention":
         return "needs_answer";
       case "working":
+      case "going_on":
       case "setting_up":
       case "stopping":
       case "background":
@@ -166,8 +168,8 @@ export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActiv
     }
   }
   const tabs = summary.tabs ?? [];
-  if (tabs.some((tab) => tab.status === "waiting")) return "needs_answer";
-  if (tabs.some((tab) => tab.status === "in_progress")) return "working";
+  if (tabs.some((tab) => tabAsks(tab) === "needs")) return "needs_answer";
+  if (tabs.some((tab) => tabAsks(tab) === "working")) return "working";
   if (tabs.some((tab) => tab.status === "completed")) return "done";
   return null;
 }
@@ -377,7 +379,7 @@ function payloadDisplayEquals(left: AgentLiveActivityPayload, right: AgentLiveAc
 
 function extractSummaryDetail(summary: SessionSummary, state: LiveActivityTurnState): string | null {
   if (summary.rowStatus) {
-    const resolved = sessionStatus(summary.rowStatus);
+    const resolved = sessionStatus(rowFacts(summary));
     if (resolved.detail && resolved.detail !== resolved.label) {
       return resolved.detail;
     }

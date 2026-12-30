@@ -5,9 +5,10 @@ import {
   type ManualStatus,
 } from "@terminalx/portable/manualStatus";
 import { pipelineGroup, pipelineListHeadline, type PipelineFacts } from "@terminalx/portable/pipelineSummary";
-import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type SessionStatusInput, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
+import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { isPlaceholderBranch } from "@terminalx/portable/worktreeNames";
 import { conversationLabel, providerName, tabTitle } from "./conversations";
+import { rowFacts, tabAsks } from "./goes-on";
 import type { SessionBot, SessionSummary } from "./host-api";
 import type { CloudWorkspaceItem } from "../cloud/api";
 
@@ -57,7 +58,7 @@ function pipelineMark(pipeline: PipelineFacts): RowMark {
  * its Autopilot pipeline is at, as the desktop's Overview says it.
  */
 function sessionRowStatus(session: SessionSummary): RowStatus {
-  const row = rowStatus(sessionStatus(statusInput(session)));
+  const row = rowStatus(sessionStatus(rowFacts(session)));
   const { pipeline } = session;
   if (!pipeline || needsYou(row.status) || row.status.id === "setup_failed") return row;
   const { label } = pipelineListHeadline(pipeline);
@@ -107,18 +108,19 @@ const LIVE_ACTIVITY_GROUP: Partial<Record<AgentActivity, "needs_attention" | "ru
  */
 export function liveStatusOf(session: SessionSummary): LiveStatusGroup {
   const tabs = session.tabs ?? [];
-  const statusTabs = session.rowStatus?.tabs ?? [];
+  const statusTabs = session.rowStatus ? rowFacts(session).tabs ?? [] : [];
   const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
   if (pipeline === "needs") return "needs_attention";
   let running = pipeline === "working";
 
   for (const tab of tabs) {
-    if (tab.status === "waiting") return "needs_attention";
-    if (tab.status === "in_progress") running = true;
+    const asks = tabAsks(tab);
+    if (asks === "needs") return "needs_attention";
+    if (asks === "working") running = true;
   }
 
-  const hasWaitingTab = tabs.some((tab) => tab.status === "waiting");
-  const hasInProgressTab = tabs.some((tab) => tab.status === "in_progress");
+  const hasWaitingTab = tabs.some((tab) => tabAsks(tab) === "needs");
+  const hasInProgressTab = tabs.some((tab) => tabAsks(tab) === "working");
   for (const tab of statusTabs) {
     if (tabs.length > 0) {
       if (tab.status === "waiting" && !hasWaitingTab) continue;
@@ -221,17 +223,10 @@ export function sessionDisplayTitle(session: SessionSummary, fallback = "Untitle
   return fallback;
 }
 
-/**
- * The facts the shared rules read for the session, as the Mac decided them.
- * An older Mac sends none: the tabs' own lifecycle stands in, which the rules
- * read the same way (a waiting tab with no activity needs the person).
- */
-const statusInput = (session: SessionSummary): SessionStatusInput => session.rowStatus ?? session;
-
 /** Each tab's agent facts, in the session's tab order; the Mac's when it sent one per tab. */
 function tabInputs(session: SessionSummary): StatusTab[] {
-  const sent = session.rowStatus?.tabs;
-  return session.tabs.map((tab, index) => sent && sent.length === session.tabs.length ? sent[index] : { status: tab.status });
+  const facts = rowFacts(session).tabs;
+  return session.tabs.map((tab, index) => facts && facts.length === session.tabs.length ? facts[index] : { status: tab.status });
 }
 
 /**
@@ -666,7 +661,7 @@ export function branchChats(session: SessionSummary, options?: { selectedTabId?:
       id: tab.id,
       name: own ? title : conversationLabel(tab, visible),
       harness: tab.harness,
-      state: tab.status === "waiting" ? "needs" : tab.status === "in_progress" ? "working" : "done",
+      state: tabAsks(tab),
       unread: tabUnread(tab),
     };
   });

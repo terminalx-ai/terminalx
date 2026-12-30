@@ -173,6 +173,7 @@ const NEEDS_YOU_STATUS_IDS = new Set([
 /** Status IDs from `sessionStatusRules.json` that represent active agent execution. */
 const WORKING_STATUS_IDS = new Set([
   "working",
+  "going_on",
   "setting_up",
   "stopping",
   "background",

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Bot, BotChat, BotTeamLine, NeedsYouEntry } from "@mobile/data/bots";
+import { tabAsks } from "@mobile/data/goes-on";
 import type { HostApi, SessionSummary } from "@mobile/data/host-api";
 import { sessionStatus } from "@terminalx/portable/sessionStatus";
 
@@ -87,7 +88,7 @@ function summaryState(summary: SessionSummary | undefined): {
   failed: boolean;
 } {
   if (!summary) return { running: false, unread: false, failed: false };
-  const running = summary.tabs.some((tab) => tab.status === "in_progress");
+  const running = summary.tabs.some((tab) => tabAsks(tab) === "working");
   const unread = summary.tabs.some((tab) => Boolean(tab.markedUnread));
   // The shared rule, as on every other row: a turn that ended in an error, until it is read or the next one starts.
   const failed = !!summary.rowStatus && sessionStatus(summary.rowStatus).id === "turn_failed";

@@ -2538,6 +2538,7 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         // when present so desktop and mobile always show the same session title.
         let own_title = session.title.trim();
         let bot = crate::bots::phone::row_bot(&bots, &session);
+        let goes_on: Vec<Option<i64>> = session.tabs.iter().map(|tab| tab.goes_on_at()).collect();
         let display_title = if session.tabs.len() > 1 && !own_title.is_empty() {
             own_title.to_string()
         } else {
@@ -2584,6 +2585,10 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
                 "modified": tab.modified,
             })).collect::<Vec<_>>(),
         });
+        // When a tab that was cut off goes on by itself, so the phone calls nobody for it. Left out otherwise.
+        for (tab, at) in goes_on.into_iter().enumerate() {
+            if let Some(at) = at { row["tabs"][tab]["goesOnAt"] = json!(at); }
+        }
         // Left out, not null, for a session with none: as an older host answers.
         if let Some(pipeline) = pipeline { row["pipeline"] = pipeline; }
         // The bot it works for, likewise; older phones ignore it.
@@ -9808,6 +9813,20 @@ mod tests {
         // One an older build stored as waiting although it had gone on is at work.
         standing("merge", true);
         assert_eq!(row("s-author")["pipeline"]["state"], "working");
+    }
+
+    /// A tab that goes on by itself says when, for the phone to call nobody meanwhile; any other says nothing of it.
+    #[test]
+    fn a_session_row_says_when_a_tab_goes_on_by_itself() {
+        let _home = store::temp_home();
+        let folder = tempfile::tempdir().unwrap();
+        let mut cut_off = session_entry("cut-off", "t-1", folder.path(), None, None);
+        cut_off.tabs[0].unknown.insert("goesOnAt".into(), json!(1_798_636_800_000_i64));
+        index::save(&[cut_off, session_entry("plain", "t-2", folder.path(), None, None)]).unwrap();
+        let list = summaries_with_row_statuses_filtered(Value::Null, false).unwrap();
+        let tab = |id: &str| list["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["tabs"][0].clone();
+        assert_eq!(tab("cut-off")["goesOnAt"], 1_798_636_800_000_i64);
+        assert!(tab("plain").get("goesOnAt").is_none(), "an older phone is sent nothing new");
     }
 
     /// A row names the bot its session works for, to a phone that is given that bot in its list of bots: none while

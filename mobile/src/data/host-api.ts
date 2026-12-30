@@ -366,6 +366,8 @@ export interface SessionSummary {
     harness: string;
     status: SessionStatus;
     markedUnread?: boolean;
+    /** When a chat that was cut off goes on by itself, in ms (`@terminalx/portable/goesOn`); absent when it does not, and from older Macs. */
+    goesOnAt?: number | null;
     /** When the tab was last active (RFC 3339); absent from older Macs. */
     modified?: string;
   }[];

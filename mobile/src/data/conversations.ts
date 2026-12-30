@@ -1,3 +1,4 @@
+import { tabAsks } from "./goes-on";
 import type { ColumnId } from "@terminalx/portable/dashboard";
 import type { SessionSummary } from "./host-api";
 
@@ -40,7 +41,7 @@ export function conversationRows(sessions: SessionSummary[], query = ""): Conver
   return sessions.flatMap((session) => session.tabs.map((tab): ConversationRow => ({
     key: JSON.stringify([session.id, tab.id]), session, tab,
     label: conversationLabel(tab, session.tabs),
-    column: tab.status === "waiting" ? "needs" : tab.status === "in_progress" ? "working" : "done",
+    column: tabAsks(tab),
   }))).filter(({ session, tab, label }) => {
     const value = [session.title, session.project, session.worktree, session.issueRef, label, tab.harness, tab.id].join(" ").toLowerCase();
     return words.every((word) => value.includes(word));

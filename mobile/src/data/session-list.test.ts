@@ -1,6 +1,7 @@
 import needsPersonCases from "../../../packages/portable/src/pipelineNeedsPersonCases.json";
 import { describe, expect, it } from "vitest";
 import { SESSION_STATUSES, sessionStatus, statusText, type SessionStatusInput, type StatusTab } from "@terminalx/portable/sessionStatus";
+import { GOES_ON_GRACE_MS } from "@terminalx/portable/goesOn";
 import type { SessionSummary } from "./host-api";
 import {
   activeRows,
@@ -556,5 +557,46 @@ describe("the bot a session works for", () => {
     for (const bot of [undefined, null, { ...atlas, name: " " }, { id: "b1" }]) {
       expect(one(session("a", { bot } as Partial<SessionSummary>)).bot).toBeNull();
     }
+  });
+});
+
+describe("a chat that goes on by itself", () => {
+  const cutOff = (goesOnAt: number | null | undefined, rowStatus: SessionStatusInput | undefined = { tabs: [{ status: "in_progress", activity: "going_on" }] }) =>
+    session("a", { rowStatus, tabs: [{ id: "t", harness: "claude", status: "waiting", ...(goesOnAt === undefined ? {} : { goesOnAt }) }] });
+  const soon = () => Date.now() + 10_000;
+
+  it("needs nobody: it is at work in the row, the groups, the filters and the tab strip", () => {
+    const row = one(cutOff(soon()));
+    expect(row).toMatchObject({ needsYou: false, liveStatus: "running" });
+    expect(row.status).toMatchObject({ mark: "working", words: "Working" });
+    expect(row.tabs[0].status.mark).toBe("working");
+    expect(filterCounts([row])).toMatchObject({ needs: 0, working: 1 });
+    expect(branchChats(cutOff(soon()))[0].state).toBe("working");
+  });
+
+  it("reads the same from a computer that sends no row facts with it", () => {
+    expect(one({ ...cutOff(soon()), rowStatus: undefined })).toMatchObject({ needsYou: false, liveStatus: "running" });
+  });
+
+  it("needs the person once its time has run out and nothing came: the computer may be gone", () => {
+    const row = one(cutOff(Date.now() - GOES_ON_GRACE_MS - 1));
+    expect(row).toMatchObject({ needsYou: true, liveStatus: "needs_attention" });
+    expect(row.status.words).toBe("Needs you");
+    expect(row.tabs[0].status.mark).toBe("answer");
+    expect(branchChats(row.session)[0].state).toBe("needs");
+  });
+
+  it("needs the person when it does not go on, as from an older computer", () => {
+    for (const goesOnAt of [undefined, null]) {
+      expect(one(cutOff(goesOnAt, { tabs: [{ status: "waiting", activity: null }] }))).toMatchObject({ needsYou: true, liveStatus: "needs_attention" });
+    }
+  });
+
+  it("still needs the person for what another of its chats asks", () => {
+    const asks = session("a", {
+      rowStatus: { tabs: [{ status: "in_progress", activity: "going_on" }, { status: "waiting", activity: "needs_answer" }] },
+      tabs: [{ id: "t", harness: "claude", status: "waiting", goesOnAt: soon() }, { id: "u", harness: "codex", status: "waiting" }],
+    });
+    expect(one(asks)).toMatchObject({ needsYou: true, liveStatus: "needs_attention", tabId: "u" });
   });
 });

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Bell, BellOff, ChevronLeft, FileDiff, MessageSquare, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, SquareTerminal, X } from "lucide-react-native";
 import { providerName } from "@mobile/data/conversations";
 import type { NewTabSettings, SessionSummary } from "@mobile/data/host-api";
 import { branchChats } from "@mobile/data/session-list";
+import { useGoesOnRunOut } from "@mobile/data/use-goes-on";
 import { useApp } from "@mobile/state/AppProvider";
 import type { ConnectionState } from "@mobile/state/connection-view";
 import { ConnectionLine } from "./ConnectionLine";
@@ -104,6 +105,7 @@ export function HeaderLine({ text, label, testID }: { text: string; label?: stri
  */
 export function ChatTabs({ session, selectedTabId, onSelect, onAdd, onClose, actionsDisabled = false }: { session: SessionSummary; selectedTabId: string; onSelect(tabId: string): void; onAdd?(): void; onClose?(tabId: string): void; actionsDisabled?: boolean }) {
   const { palette } = useTheme();
+  useGoesOnRunOut(useMemo(() => [session], [session]));
   const chats = branchChats(session, { selectedTabId });
   const scroll = useRef<ScrollViewInstance>(null);
   const offsets = useRef<Record<string, number>>({});

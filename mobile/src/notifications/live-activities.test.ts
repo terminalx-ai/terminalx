@@ -882,3 +882,18 @@ describe("local.ts & notification settings store runtime integration", () => {
     expect(live.liveActivitiesController.getActiveCount()).toBe(0);
   });
 });
+
+describe("a chat that goes on by itself", () => {
+  const cutOff = (goesOnAt: number) => ({
+    id: "s", title: "S", project: "p", worktree: "", modified: "",
+    rowStatus: { tabs: [{ status: "in_progress", activity: "going_on" }] },
+    tabs: [{ id: "t", harness: "claude", status: "waiting", goesOnAt }],
+  }) as Parameters<typeof mapSessionSummaryToLiveState>[0];
+
+  it("is at work on the lock screen, with and without row facts, and asks once its time has run out", () => {
+    const soon = cutOff(Date.now() + 10_000);
+    expect(mapSessionSummaryToLiveState(soon)).toBe("working");
+    expect(mapSessionSummaryToLiveState({ ...soon, rowStatus: undefined })).toBe("working");
+    expect(mapSessionSummaryToLiveState(cutOff(Date.now() - 60_000))).toBe("needs_answer");
+  });
+});
