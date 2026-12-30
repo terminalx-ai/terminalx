@@ -491,7 +491,7 @@ fn slow_codex_fixture(case: &str) {
 #[cfg(unix)]
 #[test]
 fn a_bots_gate_answers_native_codex_approvals() {
-    for case in ["bot-approval-refused", "bot-approval-asked", "bot-approval-own-chat"] {
+    for case in ["bot-approval-refused", "bot-approval-asked", "bot-approval-own-chat", "bot-approval-not-once"] {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "session::codex_stdio::tests::child_fixture", "--nocapture"])
             .env(CASE, case).output().unwrap();
@@ -522,6 +522,7 @@ fn bot_approval_fixture(case: &str) {
         assert!(request["params"].get(field).is_some(), "{field}");
         request["params"][field] = value;
     }
+    if case == "bot-approval-not-once" { request["params"]["availableDecisions"] = json!(["acceptForSession", "cancel"]); }
     std::fs::write(bin.join("request"), format!("{request}\n")).unwrap();
     let answers = "      printf '{\"method\":\"item/agentMessage/delta\"";
     let script = RESUMING_CODEX.replace(answers, &format!("      sed \"s/turn-now/turn-$id/\" \"$here/request\"\n      continue\n{answers}"));
@@ -551,6 +552,15 @@ fn bot_approval_fixture(case: &str) {
         }
     };
     manager.send("stdio-owner", "tab", "ship it".into(), Vec::new()).unwrap();
+    if case == "bot-approval-not-once" {
+        wait("the person told", &|| events().iter().any(|event| matches!(&event.payload, Payload::Status { text, .. } if text.contains("Nothing was approved"))));
+        wait("Codex told no", &|| frames().iter().any(|frame| frame["id"] == "approval" && frame["result"] == json!({"decision": "decline"})));
+        assert!(!events().iter().any(|event| matches!(event.payload, Payload::Error { .. } | Payload::Recovery { .. })), "no lost connection: {:?}", events());
+        let rt = manager.runtime("stdio-owner", "tab").unwrap();
+        let rt = rt.lock().unwrap();
+        assert!(rt.turn_open && rt.pending.is_empty(), "the turn goes on with nothing to press");
+        return;
+    }
     wait("the card", &|| events().iter().any(|event| matches!(event.payload, Payload::PermissionRequested { .. })));
     let reason = events().iter().find_map(|event| match &event.payload { Payload::PermissionRequested { reason, .. } => reason.clone(), _ => None }).unwrap_or_default();
     let rt = manager.runtime("stdio-owner", "tab").unwrap();
