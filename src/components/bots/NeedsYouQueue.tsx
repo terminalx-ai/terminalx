@@ -111,7 +111,7 @@ export function NeedsYouQueue({
         </div>
       ) : <h2 id="bots-needs-you" className="sr-only">Needs you</h2>}
       {!error && suggestions.length > 0 && (
-        <section aria-labelledby="bots-suggestions" className="min-w-0 rounded-xl border border-hairline" data-testid="bots-suggestions">
+        <section aria-labelledby="bots-suggestions" className="tx-quiet min-w-0 rounded-xl" data-testid="bots-suggestions">
           <h2 id="bots-suggestions" className="flex items-center gap-2 px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">Suggestions <span className="tabular-nums">{suggestions.length}</span></h2>
           <div className="px-1 pb-1">
             {(allSuggestions || suggestions.length <= LIMIT + 1 ? suggestions : suggestions.slice(0, LIMIT)).map((suggestion) => (

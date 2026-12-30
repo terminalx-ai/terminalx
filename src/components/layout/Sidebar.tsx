@@ -125,7 +125,8 @@ export const Sidebar = memo(function Sidebar({
   }, [sidebarWidth]);
 
   return (
-    <aside data-sidebar="" className="relative flex h-full min-h-0 w-(--sidebar-w) shrink-0 flex-col overflow-visible">
+    // The one line between the sidebar and the page, drawn over both so that it takes no room from either.
+    <aside data-sidebar="" className="relative flex h-full min-h-0 w-(--sidebar-w) shrink-0 flex-col overflow-visible after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:z-10 after:w-px after:bg-hairline">
       <div className="min-h-0 flex-1 overflow-hidden">
         <ProjectRail
           onHide={onToggle}

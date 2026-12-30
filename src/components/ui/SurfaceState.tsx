@@ -68,7 +68,7 @@ export function SkeletonRows({ rows = 3, avatar = false, className }: { rows?: n
 /** An inline failure inside a surface: what failed, what is safe, and one retry. */
 export function InlineError({ children, retry, className }: { children: ReactNode; retry?: Action; className?: string }) {
   return (
-    <div role="alert" className={cn("flex items-start gap-2 rounded-md border border-destructive/40 px-3 py-2 text-xs text-foreground", className)}>
+    <div role="alert" className={cn("flex items-start gap-2 rounded-md px-3 py-2 text-xs text-foreground bg-destructive/8", className)}>
       <CircleX aria-hidden className="mt-0.5 size-3.5 shrink-0 text-destructive" />
       <div className="min-w-0 flex-1 break-words">{children}</div>
       {retry && <Button size="xs" variant="outline" className="shrink-0" disabled={retry.disabled} onClick={retry.onAction}>{retry.label}</Button>}

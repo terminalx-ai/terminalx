@@ -6,7 +6,7 @@ import { openTeamArtifact, slugify, useTeamArtifacts, type TeamArtifact } from "
 import { ArtifactIcon, Face, PublishDialog, usePeopleNames, useTeamOrg } from "./shared";
 
 const section = "px-1 pb-2 text-xs font-medium text-faint";
-const card = "overflow-hidden rounded-xl border border-hairline bg-card";
+const card = "tx-quiet overflow-hidden rounded-xl";
 
 /** "2h ago", "yesterday", "4 days ago", then a date: the panel's own wording (13.17). */
 export function publishedAgo(iso: string, now = Date.now()): string {
@@ -57,7 +57,7 @@ export function TeamPanel({ orgId, selectedId, onCollapse }: { orgId: string; se
   const open = (artifact: TeamArtifact) => openTeamArtifact({ orgId, id: artifact.id, version: null });
   return (
     <aside className="flex h-full w-[368px] shrink-0 flex-col border-l border-hairline" aria-label="Team" data-testid="team-panel">
-      <header className="flex min-h-[52px] shrink-0 items-center gap-2 border-b border-hairline px-4">
+      <header className="flex min-h-[52px] shrink-0 items-center gap-2 px-4">
         <span className="text-xs font-medium text-foreground">Team</span>
         <span className="min-w-0 truncate text-xs text-muted-foreground">{org.name}</span>
         <PanelToggleButton side="right" open label="team panel" className="ml-auto" onToggle={onCollapse} />
@@ -72,7 +72,7 @@ export function TeamPanel({ orgId, selectedId, onCollapse }: { orgId: string; se
             {all.map((artifact) => <ArtifactRow key={artifact.id} artifact={artifact} name={nameOf(artifact.updatedBy ?? artifact.author)} selected={artifact.id === selectedId} onOpen={() => open(artifact)} />)}
           </div>
         ) : (
-          <div className="rounded-xl border border-dashed border-hairline bg-card/50 px-3 py-3 text-xs text-faint" data-testid="team-artifacts-empty">
+          <div className="tx-quiet rounded-xl px-3 py-3 text-xs text-faint" data-testid="team-artifacts-empty">
             {artifacts === null && loading ? "Loading…" : artifacts === null && error ? "Team artifacts could not be reached." : "Nothing published yet."}
           </div>
         )}

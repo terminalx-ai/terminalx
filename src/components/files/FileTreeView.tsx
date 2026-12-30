@@ -671,7 +671,7 @@ function RootedFileTreeView({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline bg-background px-3" data-testid="file-tree-header">
+      <div className="flex h-10 shrink-0 items-center gap-2 bg-background px-3" data-testid="file-tree-header">
         <FolderTree aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-[4rem] max-w-[52%] shrink truncate text-sm font-medium text-foreground" title={source ? rootName : root} data-testid="file-tree-name">
           {rootName}
@@ -726,8 +726,8 @@ function RootedFileTreeView({
         </div>
       </div>
       {canFilter && filterOpen && (
-        <div className="shrink-0 border-b border-hairline bg-background px-3 py-2" data-testid="file-tree-filter">
-          <div className="flex h-8 min-w-0 items-center gap-2 rounded-[8px] bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
+        <div className="shrink-0 bg-background px-3 py-2" data-testid="file-tree-filter">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-[8px] bg-well px-3 text-xs focus-within:ring-2 focus-within:ring-ring/40">
             <ListFilter className="size-3.5 shrink-0 text-faint" />
             <input
               ref={filterInput}
@@ -773,8 +773,8 @@ function RootedFileTreeView({
         </div>
       )}
       {creating && (
-        <div className="shrink-0 border-b border-hairline bg-background px-3 py-2" data-testid="file-tree-new-file">
-          <div className="flex h-8 min-w-0 items-center gap-2 rounded-[10px] bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
+        <div className="shrink-0 bg-background px-3 py-2" data-testid="file-tree-new-file">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-[10px] bg-well px-3 text-xs focus-within:ring-2 focus-within:ring-ring/40">
             {creating.kind === "folder" ? <FolderPlus className="size-3.5 shrink-0 text-faint" /> : <FilePlus className="size-3.5 shrink-0 text-faint" />}
             {creating.parent && <span className="max-w-[40%] shrink-0 truncate font-mono text-faint">{creating.parent}/</span>}
             <input
@@ -810,8 +810,8 @@ function RootedFileTreeView({
         </div>
       )}
       {renaming && (
-        <div className="shrink-0 border-b border-hairline bg-background px-3 py-2" data-testid="file-tree-rename">
-          <div className="flex h-8 min-w-0 items-center gap-2 rounded-[10px] bg-well px-3 text-xs shadow-hairline focus-within:ring-2 focus-within:ring-ring/40">
+        <div className="shrink-0 bg-background px-3 py-2" data-testid="file-tree-rename">
+          <div className="flex h-8 min-w-0 items-center gap-2 rounded-[10px] bg-well px-3 text-xs focus-within:ring-2 focus-within:ring-ring/40">
             <Pencil className="size-3.5 shrink-0 text-faint" />
             <input
               autoFocus

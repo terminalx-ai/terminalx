@@ -118,7 +118,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
     <section aria-label="VM details" className="min-w-0 space-y-3 text-xs">
       <h3 className="truncate text-sm font-medium">{w.name}</h3>
       {error ? <p role="alert">{error}</p> : !d ? <p role="status">Loading details…</p> : <>
-        <dl className="divide-y divide-hairline rounded-lg border border-hairline">
+        <dl className="tx-quiet divide-y divide-hairline rounded-lg">
           <DetailsRow label="Repository">{d.repositories.map((repo) => [repo.fullName ?? repo.identity ?? "Repository", repo.ref].filter(Boolean).join(" · ")).join(", ") || "None"}</DetailsRow>
           <DetailsRow label="Owner">{currentOwner?.createdBy
             ? <OwnerProfile orgId={w.orgId} userId={currentOwner.createdBy} name={currentOwner.creator?.displayName ?? "Owner"} />
@@ -129,7 +129,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
           {result.workspace.checkout && <DetailsRow label="Setup">{result.workspace.checkout.state === "ready" ? "Checkout ready" : "Checkout failed"}</DetailsRow>}
         </dl>
         <CloudAgentBrowserSwitch item={item} />
-        <section aria-label="VM health" className="rounded-lg border border-hairline">
+        <section aria-label="VM health" className="tx-quiet rounded-lg">
           <dl className="divide-y divide-hairline">
             <DetailsRow label="Status">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -145,7 +145,7 @@ export function CloudWorkspaceDetailsCard({ item, initialCopy, onInitialCopy, on
             {resources ? `Sampled at ${new Date(resources.observedAt).toLocaleTimeString()} · Refreshes every 10 seconds` : "Live resources are unavailable"}
           </p>
         </section>
-        <dl className="divide-y divide-hairline rounded-lg border border-hairline">
+        <dl className="tx-quiet divide-y divide-hairline rounded-lg">
           <DetailsRow label="Machine ID"><span className="font-mono">{d.machineId ?? "Unavailable"}</span></DetailsRow>
           <DetailsRow label="Runtime SHA256"><span className="break-all font-mono">{d.runtime?.sha256 ?? "Unavailable"}</span></DetailsRow>
           <DetailsRow label="Runtime installed">{d.runtime ? new Date(d.runtime.installedAt).toLocaleString() : "Unavailable"}</DetailsRow>

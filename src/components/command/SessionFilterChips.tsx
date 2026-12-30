@@ -59,7 +59,7 @@ export function SessionFilterChips({
     <div
       role="toolbar"
       aria-label="Session filters"
-      className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline px-3 py-2"
+      className="flex shrink-0 flex-wrap items-center gap-1.5 px-3 py-2"
     >
       {chips.map((chip) => {
         const active = chip.id === activeChipId;
@@ -138,7 +138,7 @@ export function SessionFilterChips({
             type="submit"
             disabled={!label.trim()}
             aria-label="Confirm save filter"
-            className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-selected px-2 text-xs text-foreground outline-none disabled:opacity-40"
+            className="tx-control inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs text-foreground outline-none disabled:opacity-40"
           >
             <Check className="size-3" aria-hidden />
             Save

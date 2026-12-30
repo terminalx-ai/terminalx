@@ -47,7 +47,7 @@
     box-shadow: var(--control-solid-edge);
   }
 }
-/* A ghost button that wears the material (New session in the sidebar): its own hover is the fill the material rests on. */
+/* A ghost button that wears the material: its own hover is the fill the material rests on. */
 .tx-control.hover\:bg-\(--control\):hover:not(:disabled, :active) {
   background: var(--control-hover);
 }
@@ -166,18 +166,34 @@
   }
 }
 
-/* What needs you, and what a page must tell you: a hairline of the tone, never a slab of it. */
+/*
+ * The quiet ground: what holds a group together where space alone does not (output, a card in a list, a tile). A tone a
+ * step off the page and no line around it, so ten of them on a screen are not ten boxes. In a layer, so a `bg-*` on the
+ * element (a state's tint, a hover) wins. Strong contrast and forced colours draw the edge again (accessibility.css).
+ */
+@layer components {
+  .tx-quiet {
+    background: var(--surface-well);
+  }
+}
+
+/* A group of settings reaches 16px past its words on both sides (SettingsCard.tsx); the lines between its rows do not. */
+.tx-setting-rows > * {
+  border-image: linear-gradient(to right, transparent 16px, var(--hairline) 16px calc(100% - 16px), transparent calc(100% - 16px)) 1;
+}
+
+/* What needs you, and what a page must tell you: a faint ground of the tone, no line around it. */
 .tx-needs-you {
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warning) 34%, transparent);
+  background: color-mix(in oklab, var(--warning) 8%, transparent);
 }
 .tx-notice {
-  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  background: var(--surface-well);
 }
 .tx-notice[data-tone="attention"] {
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--warning) 40%, transparent);
+  background: color-mix(in oklab, var(--warning) 9%, transparent);
 }
 .tx-notice[data-tone="failed"] {
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--destructive) 40%, transparent);
+  background: color-mix(in oklab, var(--destructive) 9%, transparent);
 }
 
 /* A place to type: an outline, so it never reads as a button. */

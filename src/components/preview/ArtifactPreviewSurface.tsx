@@ -163,11 +163,11 @@ export function ArtifactPreviewSurface({
       className={cn("flex h-full min-h-0 flex-col bg-background", className)}
     >
       {/* Calm AntiMatter preview chrome header */}
-      <header className="flex h-9 shrink-0 items-center gap-1.5 border-b border-hairline bg-raised/95 px-2.5">
+      <header className="flex h-9 shrink-0 items-center gap-1.5 px-2.5">
         <div
           data-testid="artifact-uri-pill"
           title={parsed?.raw ?? (trimmedUrl || "No artifact loaded")}
-          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-hairline bg-well px-2 py-1"
+          className="tx-quiet flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-1"
         >
           <FileCode2 aria-hidden className="size-3.5 shrink-0 text-accent" />
           {parsed ? (
@@ -187,7 +187,7 @@ export function ArtifactPreviewSurface({
           data-testid="artifact-sandbox-badge"
           title={`Iframe sandbox: ${sandbox || "maximum isolation"}`}
           className={cn(
-            "inline-flex shrink-0 items-center gap-1 rounded-md border border-hairline bg-veil px-1.5 py-0.5 font-mono text-3xs text-muted-foreground",
+            "tx-quiet inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-3xs text-muted-foreground",
             compact && "px-1",
           )}
         >
@@ -256,7 +256,7 @@ export function ArtifactPreviewSurface({
             data-testid="artifact-empty-state"
             className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
           >
-            <div className="flex size-9 items-center justify-center rounded-xl border border-hairline bg-card">
+            <div className="tx-quiet flex size-9 items-center justify-center rounded-xl">
               <FileCode2 aria-hidden className="size-4 text-muted-foreground" />
             </div>
             <div className="space-y-0.5">
@@ -272,7 +272,7 @@ export function ArtifactPreviewSurface({
             data-testid="artifact-error-state"
             className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
           >
-            <div className="flex size-9 items-center justify-center rounded-xl border border-destructive/30 bg-destructive/10">
+            <div className="flex size-9 items-center justify-center rounded-xl bg-destructive/10">
               <AlertCircle aria-hidden className="size-4 text-destructive" />
             </div>
             <div className="space-y-0.5">
@@ -310,7 +310,7 @@ export function ArtifactPreviewSurface({
               >
                 <div
                   className={cn(
-                    "inline-flex items-center gap-2 rounded-lg border border-hairline bg-card px-3 py-1.5 text-xs text-muted-foreground",
+                    "tx-quiet inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs text-muted-foreground",
                   )}
                 >
                   {timedOut ? <FileCode2 aria-hidden className="size-3.5 text-accent" /> : <ProcessingMark decorative />}
@@ -331,7 +331,7 @@ export function ArtifactPreviewSurface({
                 data-testid="artifact-error-state"
                 className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 bg-background/95 px-6 text-center"
               >
-                <div className="flex size-9 items-center justify-center rounded-xl border border-destructive/30 bg-destructive/10">
+                <div className="flex size-9 items-center justify-center rounded-xl bg-destructive/10">
                   <AlertCircle aria-hidden className="size-4 text-destructive" />
                 </div>
                 <div className="space-y-0.5">

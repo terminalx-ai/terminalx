@@ -167,7 +167,7 @@ export function DiffPane({ path, before, after, mode, base, originalPath, worksp
       <Button size="xs" variant="secondary" disabled={review?.busy} onClick={() => review?.start(selection)} title={`${bindingText("mod+shift+m")} on a line also adds a comment; Shift-click + for a range`}>Comment on selection</Button>
     </div>}
     <div ref={host} className={cn("diff-pane select-text", !stacked && "min-h-0 flex-1 overflow-auto scrollbar-thin")} />
-    {unplaced.length > 0 && <section ref={unplacedList} aria-label="Threads without a current diff line" className={cn("shrink-0 space-y-2 border-t border-hairline p-2", !stacked && "max-h-[40%] overflow-auto scrollbar-thin")}>
+    {unplaced.length > 0 && <section ref={unplacedList} aria-label="Threads without a current diff line" className={cn("shrink-0 space-y-2 p-2", !stacked && "max-h-[40%] overflow-auto scrollbar-thin")}>
       <p className="text-xs text-muted-foreground">Outdated threads and threads without a current diff line</p>
       {unplaced.map((thread) => <GitHubThreadComment key={thread.id} workspace={workspace} threadId={thread.id} />)}
     </section>}

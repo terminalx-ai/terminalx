@@ -2079,7 +2079,7 @@ export function NewSessionView({
           {/* One surface: where it runs at the top, the prompt, then how it runs. Only spacing keeps them apart. */}
           <div
             className={cn(
-              "relative overflow-hidden rounded-composer border-[0.5px] border-hairline-strong bg-composer shadow-[var(--shadow-composer),inset_0_0_0_0.5px_var(--card-edge,transparent)] transition-[border-color,box-shadow] focus-within:border-foreground/20",
+              "relative overflow-hidden rounded-composer border border-hairline-strong bg-composer shadow-(--shadow-composer) transition-[border-color,box-shadow] focus-within:border-foreground/20",
               currentSwarmProblem && "border-destructive/70 focus-within:border-destructive/70",
               attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
             )}

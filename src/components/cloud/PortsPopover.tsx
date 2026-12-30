@@ -67,7 +67,7 @@ export function PortsPopover(props: PortsInputs & { shortcut?: boolean; forwardi
           </PortSection>
           {props.forwardingError && <InlineError className="mx-3.5 mt-1">The forwarding switch could not be changed. Try again.</InlineError>}
           {model.previewCopiedToast && (
-            <p className="mx-3.5 mt-1 rounded-md border border-hairline bg-raised px-2.5 py-1.5 text-xs font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
+            <p className="tx-quiet mx-3.5 mt-1 rounded-md px-2.5 py-1.5 text-xs font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
               {PREVIEW_LINK_COPIED_TOAST}
             </p>
           )}
@@ -129,7 +129,7 @@ function WorkspacePortInput({ model, expanded, disabled, close }: { model: Ports
   const inputStyle = "w-full min-w-0 rounded-md border border-hairline bg-raised px-2.5 py-1.5 font-mono text-foreground outline-none focus-visible:border-accent placeholder:font-sans placeholder:text-faint disabled:opacity-50";
   return (
     <form
-      className="mx-3.5 my-2 grid gap-2 rounded-md border border-hairline p-2.5 text-xs"
+      className="tx-quiet mx-3.5 my-2 grid gap-2 rounded-md p-2.5 text-xs"
       onSubmit={(event) => {
         event.preventDefault();
         setSubmitted(true);

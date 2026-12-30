@@ -78,7 +78,7 @@ function IssueStateIcon({ issue }: { issue: Issue }) {
 /** An empty or failed list, said as a card: what it is, why, and what to do about it. */
 function StateCard({ role, icon, title, text, action }: { role: "status" | "alert"; icon: ReactNode; title: string; text: string; action?: { label: string; run: () => void } }) {
   return (
-    <div role={role} className="m-2 grid justify-items-center gap-0.5 rounded-lg border border-hairline px-4 py-4 text-center" data-testid="start-from-state">
+    <div role={role} className="tx-quiet m-2 grid justify-items-center gap-0.5 rounded-lg px-4 py-4 text-center" data-testid="start-from-state">
       <span className="text-faint [&_svg]:size-[18px]">{icon}</span>
       <p className="mt-1 text-xs font-medium text-foreground">{title}</p>
       <p className="max-w-[44ch] break-words text-xs leading-relaxed text-muted-foreground">{text}</p>
@@ -450,7 +450,7 @@ export function StartFromPicker({
           className="z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] w-[540px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-lg bg-popover text-popover-foreground shadow-surface hairline"
         >
           <Tabs.Root value={tab} onValueChange={(value) => setTab(value as StartFromTab)} className="flex min-h-0 flex-1 flex-col">
-            <div className="flex h-10 shrink-0 items-center gap-1 border-b border-hairline px-2">
+            <div className="flex h-10 shrink-0 items-center gap-1 px-2">
               <Tabs.List aria-label="Start from source" className="flex min-w-0 gap-1">
                 {TABS.map(([value, title, Icon]) => (
                   <Tabs.Trigger
@@ -486,7 +486,7 @@ export function StartFromPicker({
               </div>
             </div>
             <Tabs.Content value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
-              <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40">
+              <div className="flex h-9 shrink-0 items-center gap-2 px-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40">
                 <Search className="size-3.5 shrink-0 text-faint" aria-hidden />
                 <input
                   ref={input}
@@ -577,7 +577,7 @@ export function StartFromPicker({
               )}
             </Tabs.Content>
           </Tabs.Root>
-          <div className="flex h-8 shrink-0 items-center gap-3 border-t border-hairline px-3 text-2xs text-faint" data-testid="start-from-keys">
+          <div className="flex h-8 shrink-0 items-center gap-3 px-3 text-2xs text-faint" data-testid="start-from-keys">
             <span>↑↓ move</span>
             <span>↵ select</span>
             <span>Tab next list</span>

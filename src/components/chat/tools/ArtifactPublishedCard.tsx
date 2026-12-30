@@ -32,7 +32,7 @@ export function ArtifactPublishedCard({ call, sessionId: propSessionId, cwd }: T
   const run = (action: () => Promise<unknown>, failed: string) => void Promise.resolve(action()).catch((error) => showError(failed, error));
 
   return (
-    <div className="my-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl py-2.5 pr-2.5 pl-4 hairline" data-testid="artifact-published-card">
+    <div className="tx-quiet my-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl py-2.5 pr-2.5 pl-4" data-testid="artifact-published-card">
       <FileCode2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1 basis-48">
         <div className="truncate text-sm font-medium text-foreground" data-testid="artifact-card-title" title={input.path}>{title}</div>

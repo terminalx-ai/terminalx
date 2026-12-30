@@ -74,7 +74,7 @@ export function ToolStep({ testId, state, helper = false, icon: Icon, tone, verb
 /** What a tool printed: bounded, and red when it failed. */
 export function ToolOutput({ failed = false, children }: { failed?: boolean; children: ReactNode }) {
   return (
-    <pre className={cn("max-h-72 overflow-auto scrollbar-thin rounded-lg border border-hairline px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text", failed ? "text-destructive" : "text-muted-foreground")}>
+    <pre className={cn("tx-quiet max-h-72 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text", failed ? "text-destructive" : "text-muted-foreground")}>
       {children}
     </pre>
   );

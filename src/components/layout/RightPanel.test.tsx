@@ -1523,14 +1523,13 @@ it("animates Maximize unless the system asks for less motion, whether or not the
   }
 });
 
-it("fits the sheet it is in when maximized, so the corner buttons stay where they were", () => {
+it("takes the whole width beside the sidebar when maximized, so the corner buttons stay where they were", () => {
   const innerWidth = window.innerWidth;
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1600 });
   try {
-    // The sheet keeps a gutter to the window's edges; a panel as wide as the window would run past it.
-    render(<div data-inset-sheet-frame="" style={{ paddingLeft: "8px", paddingRight: "8px" }}><RightPanel cwd="/repo" isGit branch="main" sessionId="s-gutter" /></div>);
+    render(<RightPanel cwd="/repo" isGit branch="main" sessionId="s-gutter" />);
     fireEvent.click(screen.getByTestId("right-panel-maximize"));
-    expect(document.documentElement.style.getPropertyValue("--panel-w")).toBe("1584px");
+    expect(document.documentElement.style.getPropertyValue("--panel-w")).toBe("1600px");
   } finally {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: innerWidth });
   }

@@ -299,7 +299,7 @@ const projectNavClass = (selected: boolean) => cn(
 const subTabClass = (active: boolean) => cn(
   "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
   active
-    ? "bg-selected text-foreground shadow-[inset_0_0_0_0.5px_var(--border)]"
+    ? "bg-selected text-foreground"
     : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
 );
 
@@ -728,10 +728,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     <div
       data-testid={compactHeader ? "settings-narrow-search" : "settings-nav-search"}
       className={cn(
-        "flex h-8 w-full min-w-0 items-center gap-2 rounded-[10px] border px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
+        "flex h-8 w-full min-w-0 items-center gap-2 rounded-[10px] px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
         searchOpen || searching
-          ? "border-ring/40 bg-selected text-foreground"
-          : "border-hairline bg-well text-muted-foreground hover:border-border-control",
+          ? "bg-selected text-foreground"
+          : "bg-well text-muted-foreground",
       )}
     >
       <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
@@ -789,7 +789,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           <X />
         </Button>
       ) : (
-        <kbd className="shrink-0 rounded border border-hairline px-1 font-sans text-xs leading-4 text-faint">{bindingText("mod+f")}</kbd>
+        <kbd className="shrink-0 font-sans text-xs leading-4 text-faint">{bindingText("mod+f")}</kbd>
       )}
     </div>
   );
@@ -822,7 +822,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           data-testid="settings-modal"
           className="relative flex h-[min(740px,calc(100dvh-3.5rem))] w-full max-w-[1040px] min-h-0 min-w-0 flex-col overflow-hidden rounded-dialog border border-border-control bg-background text-foreground outline-none shadow-elevated min-[720px]:flex-row"
         >
-          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-hairline bg-chrome/95 px-3 pr-12 min-[720px]:hidden" data-testid="settings-narrow-header">
+          <div className="flex h-12 shrink-0 items-center gap-2 bg-chrome/95 px-3 pr-12 min-[720px]:hidden" data-testid="settings-narrow-header">
             <Button
               type="button"
               variant="ghost"
@@ -940,7 +940,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       id="settings-projects-list"
                       hidden={!projectsOpen}
                       className={cn(
-                        "ml-2.5 mt-1 flex flex-col gap-0.5 border-l border-hairline/70 pl-2",
+                        "ml-2.5 mt-1 flex flex-col gap-0.5 pl-3",
                         !projectsOpen && "hidden",
                       )}
                     >
@@ -1028,7 +1028,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       id="settings-organizations-list"
                       hidden={!organizationsOpen}
                       className={cn(
-                        "ml-2.5 mt-1 flex flex-col gap-0.5 border-l border-hairline/70 pl-2",
+                        "ml-2.5 mt-1 flex flex-col gap-0.5 pl-3",
                         !organizationsOpen && "hidden",
                       )}
                     >
@@ -1095,7 +1095,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     <span className="truncate">Give feedback</span>
                   </button>
                 </div>
-                <div className="border-t border-hairline px-3 py-2">
+                <div className="px-3 py-2">
                   <button
                     type="button"
                     aria-current={!searching && primaryTab === "account" ? "page" : undefined}
@@ -1107,7 +1107,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                         : "text-foreground/90 hover:bg-surface-hover hover:text-foreground",
                     )}
                   >
-                    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-[10px] border border-border-subtle bg-surface-subtle text-xs font-medium text-muted-foreground">
+                    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-[10px] bg-well text-xs font-medium text-muted-foreground">
                       {accountInitial ?? <UserRound className="size-3.5" />}
                     </span>
                     <span className="truncate">Account</span>
@@ -1130,7 +1130,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
 
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
             {showStickySubTabs && (
-              <div className="sticky top-0 z-10 shrink-0 border-b border-hairline bg-background pl-5 pr-12 min-[720px]:px-[3.25rem]">
+              <div className="sticky top-0 z-10 shrink-0 bg-background pl-5 pr-12 min-[720px]:px-[3.25rem]">
                 {/* Tabs that do not fit go on a second line: a row that scrolls hides them. */}
                 <div
                   role="tablist"
@@ -1348,7 +1348,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     key={`${primaryTab}:${dedicated ?? ""}:${together ? "swarm" : section}:${project?.path ?? ""}:${section === "repositories" ? page : ""}:${organization?.id ?? ""}:${organization ? organizationPageShown : ""}`}
                   >
                   {leaveWarning && (
-                    <p role="alert" className="mb-3 rounded-xl border border-pill-error-border bg-pill-error-bg px-3.5 py-2.5 text-xs text-pill-error-fg">
+                    <p role="alert" className="mb-3 rounded-xl bg-pill-error-bg px-3.5 py-2.5 text-xs text-pill-error-fg">
                       Save your changes before leaving Settings. If a save is in progress, wait for it to finish.
                     </p>
                   )}

@@ -400,7 +400,7 @@ function RoleHistory({ bot, bots, versions, current }: { bot: Bot; bots: Bot[]; 
   };
   const firstCurrent = versions.findIndex((version) => version.hash === current);
   return (
-    <div className="mt-3 rounded-lg border border-hairline" data-testid="bot-role-history">
+    <div className="tx-quiet mt-3 rounded-lg" data-testid="bot-role-history">
       {write.alert("px-3 pt-2 text-xs")}
       <ul className="divide-y divide-hairline">
         {versions.map((version, index) => {
@@ -443,7 +443,7 @@ function TemplateDiff({ bot, current }: { bot: Bot; current: string }) {
   if (!lines) return <p className="mt-3 text-xs text-faint">The role is too long to compare line by line.</p>;
   const changed = lines.filter((line) => line.kind !== "same").length;
   return (
-    <div className="mt-3 rounded-lg border border-hairline" data-testid="bot-role-template-diff">
+    <div className="tx-quiet mt-3 rounded-lg" data-testid="bot-role-template-diff">
       <p className="border-b border-hairline px-3 py-1.5 text-xs text-faint">{changed === 0 ? "Unchanged from the role it was built from." : `${changed} line${changed === 1 ? "" : "s"} differ from the role it was built from.`}</p>
       <pre className="max-h-72 overflow-auto py-1.5 font-mono text-xs leading-relaxed">
         {lines.map((line, index) => (
@@ -580,7 +580,7 @@ function PlaceNotes({ bot, place }: { bot: Bot; place: BotMemoryPlace }) {
     addNow();
   };
   return (
-    <div className="mt-3 rounded-lg border border-hairline" data-testid="bot-memory-notes">
+    <div className="tx-quiet mt-3 rounded-lg" data-testid="bot-memory-notes">
       <div className="flex min-w-0 items-center gap-2 border-b border-hairline px-3 py-1.5 text-xs">
         <span className="min-w-0 flex-1 truncate font-mono text-faint" title={place.path}>{place.path}</span>
         {/* A place's file is made with its first note: there is nothing to open before that. */}
@@ -639,9 +639,9 @@ function ChangesSection({ bot, bots, view }: { bot: Bot; bots: Bot[]; view: Role
       {write.alert("mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs")}
       {view.unreadableChanges > 0 && <Problem>{view.unreadableChanges} recorded change{view.unreadableChanges === 1 ? "" : "s"} cannot be read by this version. They are kept.</Problem>}
       {view.changes.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-hairline-strong px-4 py-3 text-xs text-faint">No changes yet. Every note {bot.name} learns or forgets, and every change to its role, is listed here with Undo.</p>
+        <p className="tx-quiet rounded-lg px-4 py-3 text-xs text-faint">No changes yet. Every note {bot.name} learns or forgets, and every change to its role, is listed here with Undo.</p>
       ) : (
-        <ul className="divide-y divide-hairline rounded-lg border border-hairline">
+        <ul className="tx-quiet divide-y divide-hairline rounded-lg">
           {view.changes.map((change) => (
             <li key={change.id} className="flex min-w-0 items-start gap-3 px-3 py-2 text-xs" data-testid="bot-change" data-kind={change.kind}>
               <span className="w-12 shrink-0 pt-px font-mono text-xs text-faint">{changeTime(change.at)}</span>

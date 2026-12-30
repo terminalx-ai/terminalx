@@ -721,7 +721,7 @@ function DeployStatusLine({
             <p className="mt-0.5 text-muted-foreground">{needUploadDetail(result.message)}</p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5 rounded-md border border-hairline bg-well px-2.5 py-1.5 font-mono text-xs text-foreground">
+        <div className="tx-quiet flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-mono text-xs text-foreground">
           <code className="min-w-0 flex-1 truncate" title={INSTALL_COMMAND}>{INSTALL_COMMAND}</code>
           <Button
             type="button"
@@ -780,7 +780,7 @@ function DeployStatusLine({
         />
       )}
       {machine && asksOldCopy && (
-        <div className="rounded-md border border-hairline bg-well px-2.5 py-2">
+        <div className="tx-quiet rounded-md px-2.5 py-2">
           <OldServerCopy
             machine={machine}
             client={() => resolveMachineClient(machine.machineId)}
@@ -811,7 +811,7 @@ function DeployStatusLine({
       {fallbackToManualPair && (
         <div
           data-testid="ssh-fleet-manual-pair-fallback"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-well px-2.5 py-1.5 text-xs text-foreground"
+          className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs text-foreground"
         >
           <span className="min-w-0 flex-1 text-muted-foreground">
             {fallbackReason?.trim() || "Legacy terminalx-serve detected — paste a pairing code to finish pairing."}

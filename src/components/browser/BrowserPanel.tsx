@@ -206,7 +206,7 @@ export function BrowserPanel({
           aria-label="Pages"
           aria-orientation="horizontal"
           onKeyDown={onTabListKeyDown}
-          className="scrollbar-none flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-b border-hairline bg-card px-2.5"
+          className="scrollbar-none flex h-10 shrink-0 items-center gap-1 overflow-x-auto px-2.5"
         >
           {pages.map((p, idx) => {
             const selected = !showStart && p.id === page?.id;
@@ -506,7 +506,7 @@ function StartPage({
               data-testid={`browser-port-chip-${item.port}`}
               data-live={item.live ? "true" : "false"}
               onClick={() => void openAddress(item.url)}
-              className="inline-flex h-7 items-center gap-1.5 rounded-[9px] border border-hairline bg-well px-2.5 text-xs text-foreground outline-none transition-colors hover:border-hairline-strong hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50"
+              className="tx-control inline-flex h-7 items-center gap-1.5 rounded-[9px] px-2.5 text-xs text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {item.live && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-add" />}
               <span className="font-mono text-xs tabular-nums">localhost:{item.port}</span>

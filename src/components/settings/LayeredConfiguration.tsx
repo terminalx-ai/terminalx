@@ -152,7 +152,7 @@ function ConfigurationEditor({ project, identityPath }: { project: string | null
     {(error || loadError) && <p role="alert" className="text-xs text-destructive">{error || loadError}</p>}
     {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
     {resolved?.warnings.map((warning) => <p key={warning} role="status" className="text-xs text-muted-foreground">{warning}</p>)}
-    {project && resolved?.trust?.required && <div className="rounded-md border border-hairline p-3">
+    {project && resolved?.trust?.required && <div className="tx-quiet rounded-md p-3">
       <p className="text-sm">This project’s shared settings can run commands. Look at them before work can start.</p>
       <p className="my-2 break-words font-mono text-xs">{resolved.trust.keys.join(", ")}</p>
       <Button size="sm" disabled={busy} onClick={() => void run(async () => {

@@ -93,7 +93,7 @@ export function LocalVmTaskCard({ task, destinationRoot, readOnly, manualControl
   }
 
   return (
-    <article aria-label={`Local VM task ${task.target.taskId}`} className="space-y-2 rounded-lg border border-border bg-card p-3">
+    <article aria-label={`Local VM task ${task.target.taskId}`} className="tx-quiet space-y-2 rounded-lg p-3">
       <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-medium">Local VM · {LOCAL_VM_STATUS[task.status]}</h4><span className="text-muted-foreground">{task.updatedAt}</span></div>
       <p className="whitespace-pre-wrap break-words">{task.input.prompt}</p>
       <p role="status" aria-label="Latest task progress" className="break-words"><span className="font-medium">Latest progress: </span>{progress ?? "No status, tool activity or text received yet."}</p>
@@ -113,7 +113,7 @@ export function LocalVmTaskCard({ task, destinationRoot, readOnly, manualControl
       {task.input.desktop ? <p className="text-muted-foreground">Open desktop opens an interactive viewer. The workflow may still control it; take over before changing apps. Closing the viewer never stops a task. Other workflows sharing this VM may also use its desktop.</p> : <p className="text-muted-foreground">This task uses the Linux guest shell and files. Attached desktop tools wait until this workflow releases the container.</p>}
       {manualControl ? <p role="status" aria-label="Manual desktop control" className="text-warning">Manual desktop control is held. Queued tasks in this VM wait until you return control. Closing the viewer does not release this hold, and returning control does not resume the canceled task.</p> : null}
       {finished ? <p className="text-muted-foreground">This task has ended. Submit a new selected task to continue work.</p> : null}
-      {approvals.map((approval) => <section key={approval.requestId} aria-label="Guest permission request" className="space-y-2 rounded border border-warning/50 p-2">
+      {approvals.map((approval) => <section key={approval.requestId} aria-label="Guest permission request" className="space-y-2 rounded p-2 bg-warning/8">
         <p className="font-medium">Guest permission: {approval.title}</p>
         <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(approval.input, null, 2)}</pre>
         <div className="flex flex-wrap gap-2">{approval.options.map((option) => <Button key={option.id} size="xs" variant="outline" disabled={!!busy || !canReply} onClick={() => void run("Sending guest permission decision", async () => {

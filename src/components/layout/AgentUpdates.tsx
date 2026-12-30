@@ -76,7 +76,7 @@ function CommandLine({ command }: { command: string }) {
     return () => window.clearTimeout(timer);
   }, [copied]);
   return (
-    <div className="mt-1.5 flex min-w-0 items-center gap-1.5 rounded-md bg-surface-terminal py-0.5 pl-2.5 pr-1 hairline">
+    <div className="mt-1.5 flex min-w-0 items-center gap-1.5 rounded-md bg-surface-terminal py-0.5 pl-2.5 pr-1">
       <code className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground" title={command}>{command}</code>
       <Button size="icon-xs" variant="ghost" aria-label={copied ? "Copied" : "Copy command"} onClick={() => void copyText(command).then(() => setCopied(true), (error) => showError("Couldn’t copy the command", error))}>
         {copied ? <Check /> : <Copy />}
@@ -203,7 +203,7 @@ export function AgentUpdatesCard() {
       onDismiss={dismissAgentUpdates}
       actions={<>
         {/* As wide as the card: under its icon and its cross too, since a row holds a name, two versions and a button. */}
-        {!simple && <div className="-ms-6.5 -me-7.5 max-h-[50dvh] shrink-0 basis-[calc(100%+3.5rem)] overflow-y-auto rounded-lg bg-veil-card/40 hairline scrollbar-thin"><AgentUpdateRows items={items} /></div>}
+        {!simple && <div className="tx-quiet -ms-6.5 -me-7.5 max-h-[50dvh] shrink-0 basis-[calc(100%+3.5rem)] overflow-y-auto rounded-lg scrollbar-thin"><AgentUpdateRows items={items} /></div>}
         {runs.length === 0 ? <>
           {simple ? <Button size="sm" variant="secondary" onClick={() => updateAgents([simple.harness])}>Update</Button> : <UpdateAll items={items} variant="secondary" />}
           <Button size="sm" variant="ghost" onClick={dismissAgentUpdates}>Later</Button>
@@ -235,7 +235,7 @@ export function AgentUpdatesButton({ className }: { className?: string }) {
         </PopoverTrigger>
       </WithTooltip>
       <PopoverContent label={label} side="top" align="start" className="w-95">
-        {items.length > 0 && <div className="rounded-lg bg-veil-card/40 hairline"><AgentUpdateRows items={items} /></div>}
+        {items.length > 0 && <div className="tx-quiet rounded-lg"><AgentUpdateRows items={items} /></div>}
         <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{NEW_TABS}</p>
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           <UpdateAll items={items} />
@@ -289,7 +289,7 @@ function UpdateOutput({ harness }: { harness: string }) {
     <DialogTitle className="pr-8 text-sm font-medium">{release.name} wasn’t updated</DialogTitle>
     <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">{reason}</DialogDescription>
     {release.offer && <CommandLine command={release.offer.command} />}
-    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-terminal p-3 font-mono text-2xs hairline scrollbar-thin" tabIndex={0} aria-label="What the updater printed">{output}</pre>
+    <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-terminal p-3 font-mono text-2xs scrollbar-thin" tabIndex={0} aria-label="What the updater printed">{output}</pre>
     <div className="mt-4 flex flex-wrap justify-end gap-2">
       <Button size="sm" variant="ghost" onClick={() => void copyText(output).catch((error) => showError("Couldn’t copy the output", error))}><Copy /> Copy output</Button>
       <Button size="sm" onClick={() => { closeAgentUpdateDialog(); retryAgentUpdate(release); }}>Try again</Button>

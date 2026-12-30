@@ -246,7 +246,7 @@ export function MachineTerminalDock({ cloud, onHideDock }: { cloud: CloudSession
   };
 
   return (
-    <section aria-label="Terminal" data-testid="machine-terminal-dock" className="@container relative flex shrink-0 flex-col border-t border-hairline-strong bg-chat" style={open ? { height, maxHeight: "75%" } : undefined}>
+    <section aria-label="Terminal" data-testid="machine-terminal-dock" className="@container relative flex shrink-0 border-t border-hairline flex-col bg-chat" style={open ? { height, maxHeight: "75%" } : undefined}>
       {open && (
         <div
           role="separator"

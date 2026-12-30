@@ -105,7 +105,7 @@ function Command({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <span className="mt-1.5 flex min-w-0 items-center gap-1.5">
-      <code className="min-w-0 flex-1 truncate rounded-lg border border-hairline bg-background/60 px-2 py-1 font-mono text-xs text-foreground">{text}</code>
+      <code className="tx-quiet min-w-0 flex-1 truncate rounded-lg px-2 py-1 font-mono text-xs text-foreground">{text}</code>
       <Button
         type="button"
         variant="ghost"

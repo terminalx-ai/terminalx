@@ -1789,7 +1789,7 @@ export function AutomationEditor({
         className="h-[min(48rem,calc(100dvh-2.5rem))] max-h-[calc(100dvh-2.5rem)] gap-0 overflow-hidden p-0"
       >
         <div className="automation-workspace flex min-h-0 flex-1 flex-col">
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-6 py-3.5">
+        <header className="flex shrink-0 items-center justify-between gap-3 px-6 py-3.5">
           <div className="min-w-0 flex-1">
             <DialogTitle className="truncate text-sm font-semibold tracking-tight text-foreground">
               {automation ? "Edit automation" : duplicateFrom ? "Duplicate automation" : "New automation"}

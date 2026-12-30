@@ -200,7 +200,7 @@ export function CloudGitView({
   return (
     <div className="flex min-h-0 flex-1" data-testid="cloud-git" data-unified-bridge={unifiedClient ? "active" : undefined}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-1.5">
           <GitBranch className="size-3.5 text-muted-foreground" />
           {repositories && repositories.length > 1 ? (
             <OnyxSelect
@@ -480,7 +480,7 @@ export function UnpublishedWork({ client, active, generation, tick }: { client: 
       {generation && facts === null && <p className="text-muted-foreground">{machine ? `The TerminalX on ${machine.name} does not report unpublished work.` : "This VM's runtime does not report unpublished work."}</p>}
       {facts && atRisk.length === 0 && facts.repositories.length > 0 && <p className="text-muted-foreground">Everything is committed and pushed.</p>}
       {atRisk.map((repo) => (
-        <div key={repo.path} className="rounded-lg border border-warning/25 px-2.5 py-2" data-testid="cloud-unpublished-repo">
+        <div key={repo.path} className="rounded-lg px-2.5 py-2 bg-warning/8" data-testid="cloud-unpublished-repo">
           <div className="font-mono">
             {repositoryLabel(repo)}
             {repo.branch ? ` · ${repo.branch}` : ""}

@@ -184,14 +184,14 @@ export function ManageSwarmToolCard({ call, defaultOpen, linkContext }: ToolCard
       {open && hasBody && (
         <div className="mb-1.5 ml-6 mr-1 space-y-1.5">
           {brief && (
-            <div className="rounded-lg border-[0.5px] border-hairline bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap break-words select-text">
+            <div className="tx-quiet rounded-lg px-3 py-2 text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap break-words select-text">
               <LinkedText text={brief} context={linkContext} />
             </div>
           )}
           {call.result?.text?.trim() && (failed || !brief) && (
             <pre
               className={cn(
-                "max-h-56 overflow-auto scrollbar-thin rounded-lg border-[0.5px] border-hairline bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+                "tx-quiet max-h-56 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
                 failed ? "border-pill-error-border text-destructive" : "text-muted-foreground",
               )}
             >
@@ -281,7 +281,7 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
       {open && hasBody && (
         <div className="mb-1.5 ml-6 mr-1 space-y-1.5">
           {text && (
-            <div className="rounded-lg border-[0.5px] border-hairline bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap break-words select-text">
+            <div className="tx-quiet rounded-lg px-3 py-2 text-xs leading-relaxed text-foreground/90 whitespace-pre-wrap break-words select-text">
               <LinkedText text={text} context={linkContext} />
             </div>
           )}
@@ -379,7 +379,7 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
       {open && hasBody && (
         <div className="mb-1.5 ml-6 mr-1">
           {messages && messages.length > 0 ? (
-            <div className="max-h-60 space-y-1.5 overflow-y-auto scrollbar-thin rounded-lg border-[0.5px] border-hairline bg-surface-subtle p-2.5 text-xs">
+            <div className="tx-quiet max-h-60 space-y-1.5 overflow-y-auto scrollbar-thin rounded-lg p-2.5 text-xs">
               {messages.map((entry, idx) => {
                 const rec = asRecord(entry);
                 const seq = typeof rec.seq === "number" ? rec.seq : null;
@@ -399,7 +399,7 @@ export function SwarmReadBoardCard({ call, defaultOpen, linkContext }: ToolCardP
           ) : (
             <pre
               className={cn(
-                "max-h-56 overflow-auto scrollbar-thin rounded-lg border-[0.5px] border-hairline bg-well px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
+                "tx-quiet max-h-56 overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
                 failed ? "border-pill-error-border text-destructive" : "text-muted-foreground",
               )}
             >

@@ -147,7 +147,7 @@ export function FoldedJson({
     <div className={cn("min-w-0", className)}>
       <pre
         className={cn(
-          "max-h-[280px] overflow-auto scrollbar-thin rounded-lg px-3 py-2 font-mono hairline text-xs leading-relaxed whitespace-pre-wrap select-text",
+          "max-h-[280px] overflow-auto scrollbar-thin rounded-lg tx-quiet px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap select-text",
           failed ? "text-destructive" : "text-muted-foreground",
         )}
         data-testid="folded-json"

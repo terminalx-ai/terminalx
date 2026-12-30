@@ -75,7 +75,7 @@ export function GitHubSetup({ status, onRefresh, onConnectingChange }: { status:
   const missing = status.state === "missing";
   const unavailable = status.state === "unavailable";
   const hostname = status.hostname ?? "github.com";
-  return <section aria-label="GitHub connection" className="m-3 rounded-lg border border-hairline p-5 text-center text-xs">
+  return <section aria-label="GitHub connection" className="tx-quiet m-3 rounded-lg p-5 text-center text-xs">
     <div className="mx-auto mb-3 grid size-9 place-items-center rounded-md bg-well"><GitPullRequest className="size-4" /></div>
     <h3 className="text-sm font-medium">{missing ? "Install GitHub CLI" : unavailable ? "Could not check GitHub" : "Connect GitHub to see pull requests"}</h3>
     <p className="mt-1 text-muted-foreground">{missing ? `Install the GitHub CLI to connect your account and work with pull requests.${ghInstallCommand() ? "" : " Its site has the package for your system."}` : unavailable ? `Check your connection to ${hostname} and try again.` : `Connect your account on ${hostname} through your browser using the GitHub CLI on this computer.`}</p>
@@ -101,7 +101,7 @@ export function GitLabSetup({ status, onRefresh }: { status: GitHubConnectionSta
   const missing = status.state === "missing";
   const unavailable = status.state === "unavailable";
   const host = status.hostname ? ` on ${status.hostname}` : "";
-  return <section aria-label="GitLab connection" className="m-3 rounded-lg border border-hairline p-5 text-center text-xs">
+  return <section aria-label="GitLab connection" className="tx-quiet m-3 rounded-lg p-5 text-center text-xs">
     <div className="mx-auto mb-3 grid size-9 place-items-center rounded-md bg-well"><GitPullRequest className="size-4" /></div>
     <h3 className="text-sm font-medium">{missing ? "Install GitLab CLI" : unavailable ? "Could not check GitLab" : "Sign in to GitLab to see merge requests"}</h3>
     <p className="mt-1 text-muted-foreground">{missing
@@ -164,7 +164,7 @@ export function AddRemote({ source, details, onDone }: { source: GitSource; deta
     source.githubStatus?.().then((status) => { if (!cancelled) setConnected(status.state === "connected"); }).catch(() => {});
     return () => { cancelled = true; current.current = false; };
   }, [source]);
-  return <section aria-label="Remote setup" className="m-3 rounded-lg border border-hairline p-4 text-xs">
+  return <section aria-label="Remote setup" className="tx-quiet m-3 rounded-lg p-4 text-xs">
     <h3 className="text-sm font-medium">{create ? "Create a GitHub repository" : "Add a remote"}</h3>
     <p className="mt-1 text-muted-foreground">{create ? "Create a repository and connect it as origin. Then push when you’re ready." : "Choose where to push this repository. Add the URL of an existing repository as origin."}</p>
     <form className="mt-3 flex flex-col gap-2" onSubmit={(event) => {

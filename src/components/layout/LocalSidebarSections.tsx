@@ -131,7 +131,7 @@ export function LocalSidebarSections({ groups, filtered, statusFiltered = false,
         role="status"
         data-testid="agent-sidebar-edit-toast"
         title={lastAgentEdit.summary}
-        className="mx-1 mt-1.5 mb-1 flex items-center gap-2 rounded-lg border border-border bg-surface-raised px-2.5 py-1.5 text-xs text-foreground shadow-sm"
+        className="mx-1 mt-1.5 mb-1 flex items-center gap-2 rounded-lg bg-surface-raised px-2.5 py-1.5 text-xs text-foreground shadow-sm"
       >
         <PanelLeftDashed className="size-3.5 shrink-0 text-violet-400" />
         <span className="min-w-0 flex-1 truncate">

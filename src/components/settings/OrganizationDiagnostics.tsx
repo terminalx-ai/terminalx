@@ -133,7 +133,7 @@ export function OrganizationDiagnostics({
   const operations = diagnostics?.operations ?? [];
   const workspaces = diagnostics?.workspaces ?? [];
   return (
-    <div className={cn(framed && "rounded-lg border border-hairline p-3")} data-testid="cloud-diagnostics">
+    <div className={cn(framed && "tx-quiet rounded-lg p-3")} data-testid="cloud-diagnostics">
       <div className="flex items-center justify-between gap-2">
         {/* A dialog names the view in its own title. */}
         <div className="min-w-0 truncate text-sm font-medium">{framed ? "Cloud diagnostics" : "Recent activity"}</div>
@@ -288,7 +288,7 @@ export function OrganizationDiagnostics({
         <p className="mt-1 text-xs text-muted-foreground">No relay closes recorded in this organization since TerminalX started. The last 50 across organizations are kept in memory only.</p>
       )}
 
-      <div className="mt-3 flex flex-col gap-1.5 rounded-md border border-hairline p-2">
+      <div className="tx-quiet mt-3 flex flex-col gap-1.5 rounded-md p-2">
         <p className="text-xs leading-relaxed text-muted-foreground">
           The export is written only to a file you choose and is never uploaded. It holds the app version, OS and architecture, the diagnostics above and{" "}
           {thisComputer}&apos;s connection closes in this organization, and nothing of any other organization. It leaves out API keys and provider credentials, access and refresh tokens, sign-in, device and pairing codes, relay

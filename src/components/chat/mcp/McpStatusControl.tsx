@@ -247,7 +247,7 @@ export function McpStatusControl({
             </div>
 
             {snapshot?.probeError && (
-              <div className="mx-3 mb-2 rounded-md border border-destructive/30 px-2.5 py-2 text-xs text-destructive" data-testid="mcp-probe-error">
+              <div className="mx-3 mb-2 rounded-md px-2.5 py-2 text-xs text-destructive bg-destructive/8" data-testid="mcp-probe-error">
                 {snapshot.probeError}
               </div>
             )}
@@ -370,7 +370,7 @@ export function McpStatusControl({
 
           <div className="mt-4 max-h-96 space-y-3 overflow-y-auto scrollbar-thin">
             {snapshot?.probeError && (
-              <div className="rounded-lg border border-destructive/30 p-3 text-xs">
+              <div className="rounded-lg p-3 text-xs bg-destructive/8">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-destructive">Probe failed</span>
                   <Button
@@ -423,7 +423,7 @@ export function McpStatusControl({
                 )}
 
                 {server.error && (
-                  <div className="mt-2 rounded-md border border-destructive/25 p-2">
+                  <div className="mt-2 rounded-md p-2 bg-destructive/8">
                     <pre className="whitespace-pre-wrap break-words font-mono text-2xs text-destructive" data-testid={`mcp-error-text-${server.name}`}>
                       {server.error}
                     </pre>

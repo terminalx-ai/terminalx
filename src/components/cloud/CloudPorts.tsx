@@ -638,7 +638,7 @@ export function PortInput({ model, autoFocus, className, onDone }: { model: Port
       }}
       data-testid="cloud-port-input"
     >
-      <div className="flex h-9 items-center gap-2 rounded-md border border-hairline bg-raised pl-2.5 pr-1.5 text-xs">
+      <div className="tx-quiet flex h-9 items-center gap-2 rounded-md pl-2.5 pr-1.5 text-xs">
         <Hash className="size-[13px] shrink-0 text-faint" aria-hidden />
         <input
           aria-label={fieldLabel}
@@ -802,7 +802,7 @@ export function CloudPortsView(props: PortsInputs) {
   const model = usePorts(props);
   const { machine } = model;
   const header = (
-    <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-raised/60 px-3.5 py-2.5 text-xs">
+    <div className="flex shrink-0 items-center gap-2 px-3.5 py-2.5 text-xs">
       <PlugZap className="size-[15px] shrink-0 text-add" aria-hidden />
       <span className="font-medium text-foreground">Ports and previews</span>
       {(model.usable || model.awayWithForwards) && (
@@ -826,7 +826,7 @@ export function CloudPortsView(props: PortsInputs) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-auto scrollbar-thin" data-testid="cloud-ports" data-unified-bridge={unifiedClient ? "active" : undefined}>
       {header}
-      <label className="flex shrink-0 items-center gap-2 border-b border-hairline px-3.5 py-2 text-xs text-foreground">
+      <label className="flex shrink-0 items-center gap-2 px-3.5 py-2 text-xs text-foreground">
         <ChevronsRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         Forward new ports automatically
         <span className="ml-auto flex items-center">
@@ -840,7 +840,7 @@ export function CloudPortsView(props: PortsInputs) {
       </label>
       {!model.connected && unavailable}
       {model.previewCopiedToast && (
-        <p className="mx-3.5 mt-2 rounded-md border border-hairline bg-raised px-2.5 py-1.5 text-xs font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
+        <p className="tx-quiet mx-3.5 mt-2 rounded-md px-2.5 py-1.5 text-xs font-medium text-foreground" role="status" data-testid="preview-link-copied-toast">
           {PREVIEW_LINK_COPIED_TOAST}
         </p>
       )}

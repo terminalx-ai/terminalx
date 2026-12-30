@@ -1283,7 +1283,7 @@ export function BrowserView({
     >
       <form
         onSubmit={submit}
-        className="@container/browser-toolbar flex h-11 shrink-0 items-center gap-1 border-b border-hairline bg-card px-2 @[460px]/browser-toolbar:gap-1.5 @[460px]/browser-toolbar:px-2.5"
+        className="@container/browser-toolbar flex h-11 shrink-0 items-center gap-1 px-2 @[460px]/browser-toolbar:gap-1.5 @[460px]/browser-toolbar:px-2.5"
       >
         <div className="flex shrink-0 items-center gap-0.5">
           <WithTooltip label="Back">
@@ -1387,7 +1387,7 @@ export function BrowserView({
             placeholder="localhost:5173 or a URL"
           />
           {isArtifact && (
-            <span className="hidden shrink-0 rounded-[12px] bg-selected px-2 py-0.5 text-xs font-medium text-foreground shadow-hairline @[460px]:inline-flex">
+            <span className="hidden shrink-0 rounded-[12px] bg-selected px-2 py-0.5 text-xs font-medium text-foreground @[460px]:inline-flex">
               Artifact
             </span>
           )}
@@ -2176,7 +2176,7 @@ export function BrowserView({
         />
       )}
 
-      <div className="flex h-7 shrink-0 items-center gap-2 border-t border-hairline bg-card px-3 text-xs text-muted-foreground">
+      <div className="flex h-7 shrink-0 items-center gap-2 px-3 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate" title={page.title || page.url}>
           {page.title || page.url}
         </span>

@@ -39,7 +39,7 @@ export function RunPlanCard({ bot, item }: { bot: Bot; item: BotItem }) {
   const run = (item.runViews ?? []).find((view) => view.id === item.question?.run);
   const merge = item.question?.purpose === "mergeRun";
   return (
-    <article className="flex min-w-0 flex-col overflow-hidden rounded-xl hairline" aria-label={`Run plan: ${run?.goal ?? item.title}`} data-testid="bot-run-plan" data-run={run?.id}>
+    <article className="tx-quiet flex min-w-0 flex-col overflow-hidden rounded-xl" aria-label={`Run plan: ${run?.goal ?? item.title}`} data-testid="bot-run-plan" data-run={run?.id}>
       <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 pb-1">
         {merge ? <GitMerge className="size-3.5 shrink-0 text-muted-foreground" /> : <Split className="size-3.5 shrink-0 text-muted-foreground" />}
         <span className="min-w-0 flex-1 basis-[12rem] truncate text-xs font-medium text-foreground" title={run?.goal}>
@@ -143,7 +143,7 @@ export function HandoffRow({ handoff }: { handoff: WorkerHandoff }) {
         <p className="mt-0.5 truncate text-xs text-muted-foreground" title={meta}>{meta}</p>
         {attempt.report && (
           <p className="mt-0.5 line-clamp-3 border-l-2 border-hairline-strong pl-2 text-xs break-words whitespace-pre-wrap text-muted-foreground" data-testid="bot-item-handoff-report">
-            <span className="rounded border border-hairline px-1.5 text-xs text-faint">the agent's report · not an approval</span> {attempt.report}
+            <span className="tx-quiet rounded px-1.5 text-xs text-faint">the agent's report · not an approval</span> {attempt.report}
           </p>
         )}
       </div>

@@ -84,7 +84,7 @@ export function MachineSetupPane({ cloud, runs }: { cloud: CloudSessionModel; ru
   else
     body = (
       <>
-        <pre data-testid="setup-script" className="max-h-32 shrink-0 overflow-auto rounded-md border border-hairline bg-veil-card px-3 py-2 font-mono text-xs leading-5 whitespace-pre text-foreground">
+        <pre data-testid="setup-script" className="tx-quiet max-h-32 shrink-0 overflow-auto rounded-md px-3 py-2 font-mono text-xs leading-5 whitespace-pre text-foreground">
           {text}
         </pre>
         {setup ? (
@@ -100,7 +100,7 @@ export function MachineSetupPane({ cloud, runs }: { cloud: CloudSessionModel; ru
         {setup && (
           <>
             <Label>Output</Label>
-            <div className="relative flex min-h-32 flex-1 flex-col overflow-hidden rounded-md border border-hairline" data-testid="setup-output">
+            <div className="tx-quiet relative flex min-h-32 flex-1 flex-col overflow-hidden rounded-md" data-testid="setup-output">
               {runs.setupTerminal && cloud.client ? (
                 <CloudTerminalPane
                   key={runs.setupTerminal.id}
@@ -168,7 +168,7 @@ export function MachineRunPane({ cloud, runs, onShow }: { cloud: CloudSessionMod
           const running = run?.state === "running";
           const state = runStateText(run);
           return (
-            <li key={action.id} data-action-id={action.id} className="flex min-w-0 items-center gap-2 rounded-md border border-hairline bg-veil-card px-2.5 py-1.5">
+            <li key={action.id} data-action-id={action.id} className="tx-quiet flex min-w-0 items-center gap-2 rounded-md px-2.5 py-1.5">
               <RepositoryIcon value={action.icon} />
               <div className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate text-xs text-foreground">{action.name}</span>

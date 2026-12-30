@@ -55,7 +55,7 @@ export function AppearanceCodeMarkdownRows() {
               data-code-preview=""
               data-testid="code-theme-preview"
               data-code-theme-id={prefs.codeTheme}
-              className="overflow-x-auto rounded-lg border border-hairline px-3 py-2.5 text-xs leading-relaxed select-text"
+              className="tx-quiet overflow-x-auto rounded-lg px-3 py-2.5 text-xs leading-relaxed select-text"
               style={{
                 backgroundColor: tokens.background,
                 color: tokens.foreground,
@@ -128,7 +128,7 @@ export function AppearanceCodeMarkdownRows() {
               data-testid="markdown-style-preview"
               data-markdown-style={prefs.markdownStyle}
               className={cn(
-                "prose-preview rounded-lg border border-hairline bg-card px-4 py-3 text-foreground",
+                "tx-quiet prose-preview rounded-lg px-4 py-3 text-foreground",
                 prefs.markdownStyle === "tufte" ? "font-serif" : "font-sans",
               )}
             >

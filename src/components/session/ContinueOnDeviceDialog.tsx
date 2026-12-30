@@ -233,7 +233,7 @@ function BuiltInModelSelector({
       </div>
 
       {isKeepCurrent ? (
-        <div className="flex items-center gap-2 rounded-lg border border-hairline bg-shell px-3 py-2 text-xs text-muted-foreground">
+        <div className="tx-quiet flex items-center gap-2 rounded-lg px-3 py-2 text-xs text-muted-foreground">
           <AgentMark id={source.currentAgent} className="size-3.5 shrink-0" decorative brand />
           <span className="truncate">{currentSummary}</span>
         </div>
@@ -620,7 +620,7 @@ export function ContinueOnDeviceDialog({
 
         {phaseState.kind === "conflict" ? (
           <div className="grid gap-4 px-5 py-4" data-testid="handoff-conflict-panel">
-            <div className="flex items-start gap-2.5 rounded-xl border border-warning/40 px-3.5 py-2.5 text-xs text-foreground">
+            <div className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 text-xs text-foreground bg-warning/8">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
               <div className="min-w-0 flex-1 leading-relaxed">
                 <p className="font-medium text-foreground">{phaseState.conflict.reason}</p>
@@ -633,7 +633,7 @@ export function ContinueOnDeviceDialog({
               </div>
             </div>
 
-            <div className="overflow-hidden rounded-xl border border-hairline bg-shell">
+            <div className="tx-quiet overflow-hidden rounded-xl">
               <div className="flex items-center justify-between gap-2 border-b border-hairline px-3.5 py-2 text-2xs">
                 <span className="font-medium text-foreground">
                   Conflicting files on {phaseState.targetLabel} ({phaseState.conflict.conflictingPaths.length})
@@ -689,13 +689,13 @@ export function ContinueOnDeviceDialog({
             {/* Source summary chip */}
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="text-faint">From</span>
-              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[8px] border border-hairline bg-raised px-2.5 py-0.5 text-foreground">
+              <span className="tx-quiet inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[8px] px-2.5 py-0.5 text-foreground">
                 <span className="truncate font-medium">{sourceOriginLabel(source)}</span>
                 <span aria-hidden className="text-faint">·</span>
                 <span className="truncate font-mono text-muted-foreground">{source.projectName}</span>
               </span>
               {source.branch && (
-                <span className="inline-flex max-w-[14rem] items-center gap-1 rounded-[8px] border border-hairline bg-well px-2 py-0.5 font-mono text-2xs text-muted-foreground">
+                <span className="tx-quiet inline-flex max-w-[14rem] items-center gap-1 rounded-[8px] px-2 py-0.5 font-mono text-2xs text-muted-foreground">
                   <GitBranch className="size-3 shrink-0 text-faint" aria-hidden />
                   <span className="truncate">{source.branch}</span>
                 </span>
@@ -898,7 +898,7 @@ export function ContinueOnDeviceDialog({
                 role="status"
                 aria-live="polite"
                 data-testid="handoff-progress"
-                className="grid gap-2 rounded-xl border border-hairline bg-shell px-3.5 py-3"
+                className="tx-quiet grid gap-2 rounded-xl px-3.5 py-3"
               >
                 <div className="flex items-center gap-2 text-xs text-foreground">
                   <ProcessingMark tone="current" decorative className="size-3.5 shrink-0" />
@@ -948,7 +948,7 @@ export function ContinueOnDeviceDialog({
               <div
                 role="alert"
                 data-testid="handoff-error"
-                className="rounded-xl border border-pill-error-border px-3 py-2 text-xs text-pill-error-fg"
+                className="rounded-xl px-3 py-2 text-xs text-pill-error-fg bg-pill-error-bg"
               >
                 <p>{phaseState.message}</p>
                 {phaseState.lockedBy && (

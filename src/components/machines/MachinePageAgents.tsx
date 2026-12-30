@@ -154,7 +154,7 @@ function SetupRun({ flow, row, machine, client, onRetry }: { flow: MachineSetupF
         </div>
       )}
       {flow.terminal && (
-        <div data-testid="machine-agent-setup-terminal" role="region" aria-label={`${row.name} setup output on ${machine.name}`} className="h-52 min-w-0 overflow-hidden rounded-md bg-background py-1 hairline">
+        <div data-testid="machine-agent-setup-terminal" role="region" aria-label={`${row.name} setup output on ${machine.name}`} className="h-52 min-w-0 overflow-hidden rounded-md bg-background py-1">
           <TerminalView id={flow.terminal} visible redraw={false} create={create} />
         </div>
       )}

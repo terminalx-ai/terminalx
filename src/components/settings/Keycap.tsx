@@ -19,6 +19,6 @@ export function ChordCap({ binding, className }: { binding: string; className?: 
   );
 }
 
-/** Settings → Shortcuts: a group's title above its bordered card of rows. */
+/** Settings → Shortcuts: a group's title above its rows. */
 export const SHORTCUT_GROUP_TITLE = "mb-2 text-xs font-medium text-foreground";
-export const SHORTCUT_CARD = "flex flex-col overflow-hidden rounded-xl border border-hairline bg-veil-card/40 [&>*+*]:border-t [&>*+*]:border-hairline";
+export const SHORTCUT_CARD = "tx-setting-rows -mx-4 flex flex-col divide-y divide-hairline";

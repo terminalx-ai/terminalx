@@ -196,7 +196,7 @@ export function RightPanelSubagentTab({
       data-testid={`panel-hub-subagent-${worker.name}`}
       className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto bg-background p-4 scrollbar-thin"
     >
-      <div className="flex items-start justify-between gap-2 rounded-xl border border-hairline bg-card p-3.5">
+      <div className="tx-quiet flex items-start justify-between gap-2 rounded-xl p-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <SwarmMascotAvatar
             state={worker.state}
@@ -210,13 +210,13 @@ export function RightPanelSubagentTab({
             </div>
           </div>
         </div>
-        <span className="shrink-0 rounded-[6px] border border-hairline bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground">
+        <span className="tx-quiet shrink-0 rounded-[6px] px-2 py-0.5 font-mono text-xs text-muted-foreground">
           {worker.model || "inherited"}
         </span>
       </div>
 
       {worker.ownedSlice && (
-        <div className="rounded-xl border border-hairline bg-card/80 p-3 text-xs">
+        <div className="tx-quiet rounded-xl p-3 text-xs">
           <div className="mb-1 text-xs font-semibold text-faint">
             Owned slice
           </div>
@@ -703,9 +703,32 @@ export function RightPanelNewTabHub({
       data-testid="right-panel-new-tab-hub"
       className="flex h-full min-h-0 flex-col gap-2 overflow-x-hidden overflow-y-auto bg-background px-2.5 py-2.5 scrollbar-thin"
     >
-      {/* Overview header + overflow menu */}
-      <div className="flex items-center justify-between gap-2 px-2">
-        <span className="text-xs font-medium text-muted-foreground">Overview</span>
+      {/* Search or a URL, with the rest of the panel's actions in the menu beside it */}
+      <div className="flex items-center gap-1 px-0.5">
+        <form onSubmit={handleSubmit} className="flex min-w-0 flex-1 items-center">
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[10px] bg-well px-2.5 transition-colors focus-within:ring-2 focus-within:ring-ring/40">
+            <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
+            <input
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={hasBrowser && !isCloudDesktop ? "Search or enter a URL" : "Search actions and files"}
+              aria-label={hasBrowser && !isCloudDesktop ? "Search or enter a URL" : "Search actions and files"}
+              data-testid="hub-search-input"
+              className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-placeholder outline-none"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setQuery("")}
+                className="grid size-4 shrink-0 place-items-center rounded-[10px] text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
+              >
+                <X aria-hidden className="size-3" />
+              </button>
+            )}
+          </div>
+        </form>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
@@ -763,32 +786,6 @@ export function RightPanelNewTabHub({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-
-      {/* Compact search / URL pill */}
-      <form onSubmit={handleSubmit} className="flex items-center px-0.5">
-        <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[10px] border border-hairline bg-well/60 px-2.5 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15">
-          <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
-          <input
-            type="text"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={hasBrowser && !isCloudDesktop ? "Search or enter a URL" : "Search actions and files"}
-            aria-label={hasBrowser && !isCloudDesktop ? "Search or enter a URL" : "Search actions and files"}
-            data-testid="hub-search-input"
-            className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-placeholder outline-none"
-          />
-          {query && (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={() => setQuery("")}
-              className="grid size-4 shrink-0 place-items-center rounded-[10px] text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
-            >
-              <X aria-hidden className="size-3" />
-            </button>
-          )}
-        </div>
-      </form>
 
       {/* Quick URL open row when typing a URL */}
       {launchUrl && hasBrowser && !isCloudDesktop && (
@@ -853,7 +850,7 @@ export function RightPanelNewTabHub({
 
       {/* Pull Requests */}
       {filteredPrs.length > 0 && (
-        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-prs">
+        <section className="flex flex-col gap-0.5 pt-3" data-testid="hub-section-prs">
           <OverviewSectionHeader
             label="Pull requests"
             count={filteredPrs.length}
@@ -912,7 +909,7 @@ export function RightPanelNewTabHub({
 
       {/* Subagents */}
       {filteredSubagents.length > 0 && (
-        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-subagents">
+        <section className="flex flex-col gap-0.5 pt-3" data-testid="hub-section-subagents">
           <OverviewSectionHeader
             label="Subagents"
             count={filteredSubagents.length}
@@ -960,7 +957,7 @@ export function RightPanelNewTabHub({
 
       {/* Background Tasks */}
       {filteredTasks.length > 0 && (
-        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-tasks">
+        <section className="flex flex-col gap-0.5 pt-3" data-testid="hub-section-tasks">
           <OverviewSectionHeader
             label="Background tasks"
             count={filteredTasks.length}
@@ -1027,7 +1024,7 @@ export function RightPanelNewTabHub({
 
       {/* Goals */}
       {filteredGoals.length > 0 && (
-        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-goals">
+        <section className="flex flex-col gap-0.5 pt-3" data-testid="hub-section-goals">
           <OverviewSectionHeader
             label="Goals"
             count={filteredGoals.length}
@@ -1077,7 +1074,7 @@ export function RightPanelNewTabHub({
 
       {/* Artifacts */}
       {filteredArtifacts.length > 0 && (
-        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-artifacts">
+        <section className="flex flex-col gap-0.5 pt-3" data-testid="hub-section-artifacts">
           <OverviewSectionHeader
             label="Artifacts"
             count={filteredArtifacts.length}
@@ -1128,7 +1125,7 @@ export function RightPanelNewTabHub({
 
       {/* Uploads */}
       {filteredUploads.length > 0 && (
-        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-uploads">
+        <section className="flex flex-col gap-0.5 pt-3" data-testid="hub-section-uploads">
           <OverviewSectionHeader
             label="Uploads"
             count={filteredUploads.length}
@@ -1169,7 +1166,7 @@ export function RightPanelNewTabHub({
 
       {/* Modified Files */}
       {filteredModifiedFiles.length > 0 && (
-        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-section-modified-files">
+        <section className="flex flex-col gap-0.5 pt-3" data-testid="hub-section-modified-files">
           <OverviewSectionHeader
             label="Changed files"
             count={normalizedQuery ? filteredModifiedFiles.length : (changesCount ?? filteredModifiedFiles.length)}
@@ -1212,7 +1209,7 @@ export function RightPanelNewTabHub({
 
       {/* Open Code Files */}
       {filteredOpenFiles.length > 0 && (
-        <section className="flex flex-col gap-0.5 border-t border-hairline pt-2" data-testid="hub-open-files-section">
+        <section className="flex flex-col gap-0.5 pt-3" data-testid="hub-open-files-section">
           <OverviewSectionHeader
             label="Open files"
             count={filteredOpenFiles.length}
@@ -1321,7 +1318,7 @@ export function RightPanelSideQuestionTab({
       data-testid="panel-hub-side-question"
       className="flex h-full min-h-0 flex-col bg-background"
     >
-      <div className="border-b border-hairline bg-card/70 px-3.5 py-2.5">
+      <div className="px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <MessageCircleQuestion aria-hidden className="size-4 shrink-0 text-accent" />
           <h3 className="text-xs font-semibold text-foreground">Side question</h3>
@@ -1332,7 +1329,7 @@ export function RightPanelSideQuestionTab({
                 data-testid="side-question-snapshot-toggle"
                 aria-expanded={showSnapshot}
                 onClick={() => setShowSnapshot((prev) => !prev)}
-                className="inline-flex items-center gap-1 rounded-[6px] border border-hairline bg-well px-2 py-0.5 text-xs text-muted-foreground transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="tx-control inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                 title="Inspect inherited session context snapshot"
               >
                 <span className="tabular-nums">
@@ -1390,7 +1387,7 @@ export function RightPanelSideQuestionTab({
       {showSnapshot && snapshot && (
         <div
           data-testid="side-question-snapshot-preview"
-          className="max-h-36 shrink-0 overflow-y-auto border-b border-hairline bg-well/60 px-3.5 py-2 text-xs text-muted-foreground scrollbar-thin"
+          className="max-h-36 shrink-0 overflow-y-auto px-3.5 py-2 text-xs text-muted-foreground scrollbar-thin"
         >
           {snapshot.turns.length === 0 ? (
             <p>No prior turns captured yet. Your side question will run with an empty context snapshot.</p>
@@ -1421,7 +1418,7 @@ export function RightPanelSideQuestionTab({
         {messages.length === 0 ? (
           <div
             data-testid="side-question-empty"
-            className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-hairline bg-card/50 px-4 py-8 text-center text-xs text-muted-foreground"
+            className="tx-quiet flex flex-col items-center justify-center gap-2 rounded-xl px-4 py-8 text-center text-xs text-muted-foreground"
           >
             <MessageCircleQuestion aria-hidden className="size-4 text-faint" />
             <p className="max-w-xs leading-relaxed">
@@ -1461,7 +1458,7 @@ export function RightPanelSideQuestionTab({
                     type="button"
                     data-testid={`side-question-insert-${msg.id}`}
                     onClick={() => handleInsertIntoChat(msg.id, msg.text)}
-                    className="inline-flex items-center gap-1 rounded-[6px] border border-hairline bg-well px-2.5 py-0.5 font-medium text-foreground transition-colors outline-none hover:bg-veil-strong focus-visible:ring-2 focus-visible:ring-ring/50"
+                    className="tx-control inline-flex items-center gap-1 rounded-[6px] px-2.5 py-0.5 font-medium text-foreground transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                   >
                     {insertedId === msg.id ? (
                       <Check aria-hidden className="size-3 text-add" />
@@ -1496,7 +1493,7 @@ export function RightPanelSideQuestionTab({
         )}
       </div>
 
-      <form onSubmit={(event) => void handleSubmit(event)} className="border-t border-hairline bg-card/80 p-3">
+      <form onSubmit={(event) => void handleSubmit(event)} className="p-3">
         <div className="flex items-end gap-2 rounded-2xl border border-hairline bg-background p-2 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25">
           <textarea
             rows={2}
@@ -1687,7 +1684,7 @@ export function RightPanelPluginsTab({
       data-testid="panel-hub-plugins"
       className="flex h-full min-h-0 flex-col bg-background"
     >
-      <div className="shrink-0 space-y-2.5 border-b border-hairline bg-card/70 px-3.5 py-3">
+      <div className="shrink-0 space-y-2.5 px-3.5 py-3">
         <div className="flex items-center gap-2">
           <Puzzle aria-hidden className="size-4 shrink-0 text-accent" />
           <h3 className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
@@ -1746,7 +1743,7 @@ export function RightPanelPluginsTab({
           <SectionHeader label="Installed" count={installedCount} />
 
           {skillsError && (
-            <p role="alert" className="rounded-lg border border-destructive/30 px-2.5 py-2 text-xs text-destructive">
+            <p role="alert" className="rounded-lg px-2.5 py-2 text-xs text-destructive bg-destructive/8">
               {skillsError}
             </p>
           )}
@@ -1754,7 +1751,7 @@ export function RightPanelPluginsTab({
           {loadingSkills && installedCount === 0 ? (
             <div className="space-y-1.5 px-1" role="status" data-testid="hub-plugins-loading">
               {[0, 1, 2].map((slot) => (
-                <div key={slot} className="rounded-xl border border-hairline bg-card p-2.5">
+                <div key={slot} className="tx-quiet rounded-xl p-2.5">
                   <div className="h-3 w-1/2 animate-pulse rounded bg-well" />
                   <div className="mt-1.5 h-2.5 w-4/5 animate-pulse rounded bg-well" />
                 </div>
@@ -1770,9 +1767,9 @@ export function RightPanelPluginsTab({
                     type="button"
                     data-testid="hub-plugin-item"
                     onClick={handleOpenCustomizations}
-                    className="group flex w-full items-start gap-2.5 rounded-xl border border-hairline bg-card p-2.5 text-left outline-none transition-colors hover:border-hairline-strong hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                    className="tx-control group flex w-full items-start gap-2.5 rounded-xl p-2.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                   >
-                    <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg border border-hairline bg-well text-accent">
+                    <span className="tx-quiet mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg text-accent">
                       {isPlugin ? <Puzzle aria-hidden className="size-3.5" /> : <Sparkles aria-hidden className="size-3.5" />}
                     </span>
                     <span className="min-w-0 flex-1">
@@ -1803,9 +1800,9 @@ export function RightPanelPluginsTab({
                   type="button"
                   data-testid="hub-plugin-mcp-item"
                   onClick={handleOpenCustomizations}
-                  className="group flex w-full items-start gap-2.5 rounded-xl border border-hairline bg-card p-2.5 text-left outline-none transition-colors hover:border-hairline-strong hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                  className="tx-control group flex w-full items-start gap-2.5 rounded-xl p-2.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
-                  <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg border border-hairline bg-well text-muted-foreground">
+                  <span className="tx-quiet mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg text-muted-foreground">
                     <Plug aria-hidden className="size-3.5" />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -1833,7 +1830,7 @@ export function RightPanelPluginsTab({
               ))}
             </div>
           ) : !needle ? (
-            <div className="rounded-xl border border-dashed border-hairline bg-card/50 px-3 py-4 text-center text-xs text-muted-foreground">
+            <div className="tx-quiet rounded-xl px-3 py-4 text-center text-xs text-muted-foreground">
               No workspace skills or plugins installed yet.
             </div>
           ) : null}
@@ -1850,9 +1847,9 @@ export function RightPanelPluginsTab({
                   type="button"
                   data-testid={`hub-plugin-available-${entry.name}`}
                   onClick={handleOpenCustomizations}
-                  className="flex w-full items-center gap-2.5 rounded-xl border border-hairline bg-card/70 px-2.5 py-2 text-left outline-none transition-colors hover:border-hairline-strong hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                  className="tx-control flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                 >
-                  <span className="grid size-6 shrink-0 place-items-center rounded-lg border border-hairline bg-well text-muted-foreground">
+                  <span className="tx-quiet grid size-6 shrink-0 place-items-center rounded-lg text-muted-foreground">
                     <Plug aria-hidden className="size-3.5" />
                   </span>
                   <span className="min-w-0 flex-1">

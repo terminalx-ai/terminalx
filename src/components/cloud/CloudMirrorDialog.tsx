@@ -148,7 +148,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
             </span>
             {viewOnly && (
               <span
-                className="rounded-[6px] bg-well px-2 py-0.5 text-xs text-muted-foreground hairline"
+                className="tx-quiet rounded-[6px] px-2 py-0.5 text-xs text-muted-foreground"
                 data-testid="cloud-mirror-view-only"
               >
                 One-way (view only)
@@ -157,7 +157,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           </div>
 
           {hasConflicts && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-well/40 px-3 py-2 hairline" data-testid="cloud-mirror-conflicts-banner">
+            <div className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2" data-testid="cloud-mirror-conflicts-banner">
               <div className="min-w-0 flex-1 space-y-0.5">
                 <p className="font-medium text-foreground">
                   {state.conflicts.length === 1 ? "1 file changed in both places" : `${state.conflicts.length} files changed in both places`}
@@ -177,7 +177,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           )}
 
           {state.phase === "failed" && (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg bg-well/40 px-3 py-2 hairline" data-testid="cloud-mirror-failed">
+            <div className="tx-quiet flex flex-wrap items-center gap-2 rounded-lg px-3 py-2" data-testid="cloud-mirror-failed">
               {state.error && (
                 <p className="min-w-0 flex-1 text-xs text-destructive" role="alert">
                   {state.error}
@@ -224,7 +224,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           {on && left && <p className="text-xs text-muted-foreground">{left}</p>}
 
           {state.phase === "diverged" && (
-            <div className="space-y-2 rounded-lg p-3 hairline" data-testid="cloud-mirror-diverged">
+            <div className="tx-quiet space-y-2 rounded-lg p-3" data-testid="cloud-mirror-diverged">
               <p>
                 Files in the mirror were changed on this computer. The mirror is not being updated, and nothing here was overwritten or sent to the VM. To sync again, choose what
                 happens to these {state.divergedTotal === 1 ? "" : `${state.divergedTotal} `}local {state.divergedTotal === 1 ? "change" : "changes"}:
@@ -282,7 +282,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
           )}
 
           {removing && (
-            <div className="space-y-2 rounded-lg p-3 hairline">
+            <div className="tx-quiet space-y-2 rounded-lg p-3">
               <p>Remove the mirrored files from this computer? Files you added to the mirror folder yourself are removed too. Copies you kept when resolving changes stay.</p>
               <div className="flex gap-2">
                 <Button

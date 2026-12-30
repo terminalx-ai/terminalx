@@ -187,8 +187,8 @@ describe("BrowserAnnotationOverlay: the Element tool (7.6)", () => {
 
   it("keeps the annotation toolbar single-row (flex-nowrap) and uses max-h-full for the frozen screenshot", () => {
     render(<Harness />);
-    const closeBtn = screen.getByTestId("annotation-close");
-    const toolbar = closeBtn.closest("div.border-b")!;
+    const toolbar = screen.getByTestId("annotation-toolbar");
+    expect(toolbar.contains(screen.getByTestId("annotation-close"))).toBe(true);
     expect(toolbar.className).toContain("flex-nowrap");
     expect(screen.getByTestId("annotation-frozen-image").className).toContain("max-h-full");
   });

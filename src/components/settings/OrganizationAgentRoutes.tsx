@@ -152,7 +152,7 @@ export function OrganizationAgentRoutes({
   };
 
   return (
-    <div className="rounded-lg border border-hairline p-3" data-testid="agent-routes">
+    <div className="tx-quiet rounded-lg p-3" data-testid="agent-routes">
       <div className="flex items-center justify-between">
         <div className="text-sm font-medium">Your model access in {organization}</div>
         <Button variant="ghost" size="icon-xs" aria-label="Refresh your model access" disabled={loading || busy} onClick={() => void load()}>
@@ -251,7 +251,7 @@ export function OrganizationAgentRoutes({
                   )}
 
                   {confirmRemove === agent && route && (
-                    <div className="mt-2 space-y-1.5 rounded-md border border-hairline bg-background p-2" data-testid="agent-route-confirm-remove">
+                    <div className="tx-quiet mt-2 space-y-1.5 rounded-md p-2" data-testid="agent-route-confirm-remove">
                       <p>
                         Switch {name} back to {organization}'s login? Your route{route.credentialStored ? " and its stored credential are" : " is"} deleted.
                         New sessions in your VMs use the organization's login; running sessions keep what they started with until restarted
@@ -329,7 +329,7 @@ function RouteEditor({
   const entering = !!template.credential && (!carries || edit.replaceCredential);
   const listId = `agent-route-models-${edit.agent}`;
   return (
-    <div className="mt-2 space-y-2 rounded-md border border-hairline bg-background p-2" data-testid="agent-route-edit">
+    <div className="tx-quiet mt-2 space-y-2 rounded-md p-2" data-testid="agent-route-edit">
       {templates.length > 1 && (
         <fieldset className="space-y-1">
           <legend className="mb-1 font-medium">How {NAMES[edit.agent]} reaches its model</legend>

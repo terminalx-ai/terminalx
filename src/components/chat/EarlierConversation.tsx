@@ -141,7 +141,7 @@ function EarlierTab({ tab, shown, sessionId, logSessionId, tabs, ...rest }: { ta
           Loading earlier messages…
         </div>
       ) : !remote && hiddenCount === 0 && log.olderLoadError ? (
-        <div role="alert" data-testid="earlier-load-more-error" className="mb-4 flex items-center justify-between gap-2 rounded-md border border-warning/35 px-3 py-2 text-xs text-foreground">
+        <div role="alert" data-testid="earlier-load-more-error" className="mb-4 flex items-center justify-between gap-2 rounded-md px-3 py-2 text-xs text-foreground bg-warning/8">
           <span className="flex min-w-0 items-center gap-1.5">
             <TriangleAlert className="size-3.5 shrink-0 text-warning" aria-hidden />
             <span className="truncate">Couldn't load earlier messages. Try again.</span>

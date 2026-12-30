@@ -1837,7 +1837,7 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     resetSavedSidebarScrollTop();
   });
 
-  it("marks pinned rows with a subtle Pin glyph and hairline separator when the Pinned header is hidden", async () => {
+  it("marks pinned rows with a subtle Pin glyph, and parts them with space, when the Pinned header is hidden", async () => {
     const at = new Date().toISOString();
     await boot([
       session("p1", "/repos/web", at, { branch: "feat/pinned", title: "Pinned thread", pinned: true }),
@@ -1846,7 +1846,8 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
 
     const first = mount();
     const pinnedGroup = screen.getByTestId("pinned-group");
-    expect(pinnedGroup.className).toContain("border-b");
+    expect(pinnedGroup.className).toContain("mb-3");
+    expect(pinnedGroup.className).not.toContain("border");
     expect(within(pinnedGroup).getByLabelText("Pinned")).toBeTruthy();
     first.unmount();
 

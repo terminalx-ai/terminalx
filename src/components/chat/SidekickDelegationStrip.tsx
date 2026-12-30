@@ -170,7 +170,7 @@ export function SidekickDelegationStrip({
                 <div
                   key={`${finding.location}-${index}`}
                   data-testid={`sidekick-finding-${index}`}
-                  className="flex flex-wrap items-baseline justify-between gap-2 rounded-control border border-hairline bg-card px-2.5 py-1.5"
+                  className="tx-quiet flex flex-wrap items-baseline justify-between gap-2 rounded-control px-2.5 py-1.5"
                 >
                   {onOpenLocation ? (
                     <button
@@ -192,7 +192,7 @@ export function SidekickDelegationStrip({
           {distilledText && (
             <p
               data-testid="sidekick-delegation-text"
-              className="rounded-control border border-hairline bg-card px-2.5 py-2 text-xs leading-relaxed text-secondary-foreground whitespace-pre-wrap"
+              className="tx-quiet rounded-control px-2.5 py-2 text-xs leading-relaxed text-secondary-foreground whitespace-pre-wrap"
             >
               {distilledText}
             </p>

@@ -202,7 +202,7 @@ export function useAutomationNavStatus(): { running: boolean; failures: number; 
 }
 
 /**
- * Top destinations in the left sidebar: New session (primary bordered pill), Overview,
+ * Top destinations in the left sidebar: New session (first, in full ink), Overview,
  * Bots (when experimental Bots is enabled), Automations, and Customizations by default. Home & Search live
  * in the compact 38px SidebarTitlebar. Issues stays wired and hidden behind
  * `SidebarVisibilityConfig` so every underlying feature remains intact and restorable.
@@ -337,7 +337,7 @@ type Destination = {
   badgeTone?: "error" | "add" | "warning" | "info";
 };
 
-/** The destinations as named rows: New session in the control material, then flat rows. */
+/** The destinations as named rows, all flat: New session is first and in full ink, not in a box of its own. */
 function DestinationList({ active, destinations, showKeycaps = false }: { active: string | null; destinations: Destination[]; showKeycaps?: boolean }) {
   const keycaps = useShortcutKeycaps();
   const keymap = useKeymap();
@@ -377,11 +377,7 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
             className={cn(
               "w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-sm font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
               destination.primary
-                ? cn(
-                    "tx-control h-8.5 justify-start rounded-[10px] font-medium text-foreground",
-                    destinations.length > 1 && "mb-1.5",
-                    pressed && "bg-selected text-foreground shadow-hairline",
-                  )
+                ? cn("h-8 rounded-[9px] border-transparent font-medium text-foreground hover:bg-surface-hover", pressed && "bg-selected")
                 : cn(
                     "h-8 rounded-[9px] border-transparent",
                     pressed

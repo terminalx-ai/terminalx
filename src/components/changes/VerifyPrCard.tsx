@@ -1070,7 +1070,7 @@ export function VerifyPrCard({
       {showWalkthrough && run?.walkthrough && (
         <div
           data-testid="verify-demo-player"
-          className="mt-4 overflow-hidden rounded-xl hairline bg-background"
+          className="tx-quiet mt-4 overflow-hidden rounded-xl"
         >
           <div className="relative aspect-video w-full overflow-hidden bg-black">
             {videoSrc ? (

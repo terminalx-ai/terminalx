@@ -104,7 +104,7 @@ function FavouriteEditorRow({
       )}
     >
       <Gripper aria-hidden className="size-3.5 shrink-0 cursor-grab text-faint" />
-      <span className="inline-flex min-w-12 shrink-0 items-center justify-center rounded-md border border-hairline bg-well px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+      <span className="tx-quiet inline-flex min-w-12 shrink-0 items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
         {shortcutText || `#${index + 1}`}
       </span>
       <div className="min-w-0 flex-1">
@@ -270,7 +270,7 @@ export function DefaultModelsSettings() {
       <RegisteredSetting setting="defaultModels.slots">
         <section aria-label="Favourites">
           <h3 className="mb-2 text-xs font-medium text-foreground">Favourites</h3>
-          <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+          <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
             <div className="flex items-start justify-between gap-3 px-4 py-3.5">
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium text-foreground">Models one key away</div>

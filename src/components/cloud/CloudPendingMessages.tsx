@@ -168,7 +168,7 @@ export function CloudPendingMessages({
           return (
             <div
               key={message.id}
-              className="my-3 rounded-panel border border-dashed border-border-control bg-surface-subtle px-3.5 py-2.5 text-xs text-muted-foreground"
+              className="tx-quiet my-3 rounded-panel px-3.5 py-2.5 text-xs text-muted-foreground"
               data-testid="queued-message"
               data-cloud-command={message.id}
               data-phase={message.phase}
@@ -213,7 +213,7 @@ export function CloudPendingMessages({
               <div className={cn("mb-3 flex flex-col", layout === "chat" ? "items-end" : "items-stretch")}>
                 <div
                   className={cn(
-                    "min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-[16px] border-[0.5px] border-hairline bg-raised/90 px-4 pt-3 pb-2.5 text-sm leading-relaxed shadow-[inset_0_0_0_0.5px_var(--card-edge,transparent)]",
+                    "tx-quiet min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-[16px] px-4 pt-3 pb-2.5 text-sm leading-relaxed",
                     layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
                   )}
                 >

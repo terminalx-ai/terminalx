@@ -56,7 +56,7 @@ export function MachinesSettings({ showIntroduction = true }: { showIntroduction
 /** What data privacy mode turns off here: the runtime opens no listener, and no machine connection is made. */
 function MachinesPrivacyState() {
   return (
-    <div role="status" className="grid gap-1 rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5 text-xs text-muted-foreground" data-testid="machines-privacy">
+    <div role="status" className="tx-quiet grid gap-1 rounded-xl px-4 py-3.5 text-xs text-muted-foreground" data-testid="machines-privacy">
       <p className="font-medium text-foreground">{PRIVACY_MESSAGE}</p>
       <p>{ThisComputer} neither operates other computers nor lets them operate it. Nothing listens for them, and no connection to a machine is made. Paired machines and computers stay paired for when it is off.</p>
     </div>
@@ -111,7 +111,7 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
       <SshFleetSection machineId={view?.status?.machineId ?? null} />
       <section aria-label={ThisComputer} className="mt-10">
         <h3 className={cn(heading, "mb-2.5")}>{ThisComputer}</h3>
-        <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40">
+        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
           <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
             <RegisteredSetting
               setting="machines.allowOperating"
@@ -355,7 +355,7 @@ function YourMachines({ onOpen }: { onOpen: (machineId: string) => void }) {
       </div>
       {store.error && <p role="alert" className="mt-2 text-xs text-destructive">{store.error}</p>}
       {store.machines.length > 0 && (
-        <ul className="mt-2.5 divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40" aria-label="Your machines">
+        <ul className="tx-quiet mt-2.5 divide-y divide-hairline overflow-hidden rounded-xl" aria-label="Your machines">
           {store.machines.map((machine) => (
             <MachineCard key={machine.machineId} machine={machine} onOpen={() => onOpen(machine.machineId)} onRemove={() => setRemoving(machine)} />
           ))}
@@ -376,7 +376,7 @@ function YourMachines({ onOpen }: { onOpen: (machineId: string) => void }) {
 function MachinesFirstRun() {
   const step = "text-xs leading-[18px] text-muted-foreground";
   return (
-    <div className="mt-2.5 rounded-xl border border-hairline bg-veil-card/40 px-4 py-3.5" data-testid="machines-first-run">
+    <div className="tx-quiet mt-2.5 rounded-xl px-4 py-3.5" data-testid="machines-first-run">
       <p className="text-sm font-medium">No machines yet</p>
       <p className={cn(soft, "mt-0.5")}>Add a Mac, a Windows PC or a Linux server that runs TerminalX. Its sessions run there, and {thisComputer} shows them in the sidebar.</p>
       <ol className="mt-3 grid gap-3" aria-label="How to add a machine">
@@ -516,7 +516,7 @@ export function MachineCard({ machine, onOpen, onRemove }: { machine: PairedMach
 function ComputerList({ computers, busy }: { computers: PairedComputer[]; busy: boolean }) {
   if (computers.length === 0) return <p className="mt-3 text-xs text-faint">No computer can operate {thisComputer}.</p>;
   return (
-    <ul className="mt-2.5 divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-veil-card/40" aria-label={`Computers that can operate ${thisComputer}`}>
+    <ul className="tx-quiet mt-2.5 divide-y divide-hairline overflow-hidden rounded-xl" aria-label={`Computers that can operate ${thisComputer}`}>
       {computers.map((computer) => (
         <ComputerRow key={computer.id} computer={computer} busy={busy} />
       ))}
@@ -687,7 +687,7 @@ function ActivityLog() {
       {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
       {entries && entries.length === 0 && !error && <p className="mt-2 text-xs text-faint">Nothing yet.</p>}
       {entries && entries.length > 0 && (
-        <ul className="mt-2 max-h-72 divide-y divide-hairline overflow-y-auto scrollbar-thin rounded-xl border border-hairline bg-veil-card/40" aria-label={`Activity on ${thisComputer}`}>
+        <ul className="tx-quiet mt-2 max-h-72 divide-y divide-hairline overflow-y-auto scrollbar-thin rounded-xl" aria-label={`Activity on ${thisComputer}`}>
           {entries.map((entry, index) => (
             <li key={`${entry.at}-${index}`} className="flex items-baseline gap-3 px-4 py-2 text-xs" data-kind={entry.kind}>
               <span className="min-w-0 flex-1 truncate">{activityText(entry)}</span>

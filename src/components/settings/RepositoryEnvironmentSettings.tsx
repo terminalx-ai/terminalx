@@ -46,7 +46,7 @@ function DocumentedVariables({ rows, onAdd }: { rows: EnvironmentRow[]; onAdd: (
       <span className="shrink-0">Documented variables <span className="text-faint">({documented.length})</span></span>
       <span className="ml-auto truncate pl-3 text-xs text-faint">Variables the agents read, with what each one does</span>
     </summary>
-    <ul className="mt-2 flex flex-col divide-y divide-hairline rounded-lg border border-hairline" aria-label="Documented variables">
+    <ul className="tx-quiet mt-2 flex flex-col divide-y divide-hairline rounded-lg" aria-label="Documented variables">
       {documented.map((v) => {
         const here = v.status === "Set in this project";
         const Icon = v.description ? KeyRound : FileText;

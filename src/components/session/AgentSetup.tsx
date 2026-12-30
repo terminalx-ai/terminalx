@@ -243,7 +243,7 @@ export function SetupRun({ harness, flow, card = false }: { harness: HarnessInfo
       <Button type="button" size="xs" variant="ghost" aria-label={`Cancel ${harness.name} setup`} onClick={() => cancelAgentSetup(harness.id)}>Cancel</Button>
     </div>}
     {pane && <div data-testid="agent-setup-terminal" aria-label={`${harness.name} setup output`} role="region"
-      className={cn("h-52 min-w-0 overflow-hidden rounded-md bg-background py-1 hairline", !(card && flow.phase !== "failed") && "mt-2")}>
+      className={cn("h-52 min-w-0 overflow-hidden rounded-md bg-background py-1", !(card && flow.phase !== "failed") && "mt-2")}>
       {host
         ? <TerminalView id={pane} visible redraw={false} />
         : <p className="flex h-full items-center justify-center px-3 text-center text-faint">The output is showing in the view in front.</p>}
