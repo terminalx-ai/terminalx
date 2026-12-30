@@ -13765,10 +13765,8 @@ impl SessionManager {
         }
         self.auto_resume.on_session_stopped(session_id, tab_id);
         // Let go by the app meanwhile, the tab is stopped below as one with no agent.
-        self.codex_stdio_let_go(&rt_arc);
-        if matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_)) {
-            return self.stop_codex_stdio(&rt_arc, keep_unread);
-        }
+        let codex = matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_));
+        if codex && self.stop_codex_stdio(&rt_arc, keep_unread)? { return Ok(()); }
         {
             let mut rt = rt_arc.lock().unwrap();
             if matches!(rt.engine, Engine::StructuredStdio(_)) {

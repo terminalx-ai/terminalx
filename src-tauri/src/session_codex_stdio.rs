@@ -1510,26 +1510,23 @@ impl SessionManager {
         }
     }
 
-    pub(super) fn stop_codex_stdio(&self, rt_arc: &Arc<Mutex<TabRuntime>>, keep_unread: bool) -> Result<()> {
-        if self.codex_stdio_let_go(rt_arc) { return Ok(()); }
-        self.end_codex_stdio(rt_arc, keep_unread, false)
-    }
-
-    /// A stop that comes while the app lets go of a connection that is over
-    /// ([`Self::retire_codex_stdio`]) waits for that instead of being refused:
-    /// both end the same Codex. Whether it was gone after such a wait. A move
-    /// off an organization route (PRO-310) goes on with what it carries, so a
-    /// stop of one is refused as ever.
-    pub(super) fn codex_stdio_let_go(&self, rt_arc: &Arc<Mutex<TabRuntime>>) -> bool {
+    /// End the tab's Codex for a stop. One that comes while the app lets go of
+    /// a connection that is over ([`Self::retire_codex_stdio`]) waits for that
+    /// instead of being refused: both end the same Codex. `false` where the app
+    /// had ended it by then. A move off an organization route (PRO-310) goes on
+    /// with what it carries, so a stop of one is refused as ever.
+    pub(super) fn stop_codex_stdio(&self, rt_arc: &Arc<Mutex<TabRuntime>>, keep_unread: bool) -> Result<bool> {
+        #[cfg(test)]
+        tests::before_stop();
         let deadline = Instant::now() + RESTART_WAIT;
-        let mut waited = false;
         loop {
             {
                 let rt = rt_arc.lock().unwrap();
-                let Engine::CodexStdio(engine) = &rt.engine else { return waited };
-                if !rt.stop_in_flight || !retiring(&rt, &engine.launch) || rt.route_notice.is_some() || Instant::now() >= deadline { return false; }
+                let Engine::CodexStdio(engine) = &rt.engine else { return Ok(false) };
+                let by_app = rt.stop_in_flight && retiring(&rt, &engine.launch) && rt.route_notice.is_none();
+                // Under the lock it was looked at with: the app may begin at any moment.
+                if !by_app || Instant::now() >= deadline { return self.end_codex_stdio_held(rt_arc, rt, keep_unread, false).map(|()| true); }
             }
-            waited = true;
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -1603,6 +1600,8 @@ impl SessionManager {
                 Default::default()
             }
         };
+        #[cfg(test)]
+        tests::before_retire();
         let retired = self.end_codex_stdio(rt_arc, false, true);
         let status = {
             let mut rt = rt_arc.lock().unwrap();
@@ -1646,8 +1645,13 @@ impl SessionManager {
     /// `retire`: the connection of a refused turn, let go with the tab left
     /// as it is, still showing the refusal.
     fn end_codex_stdio(&self, rt_arc: &Arc<Mutex<TabRuntime>>, keep_unread: bool, retire: bool) -> Result<()> {
+        self.end_codex_stdio_held(rt_arc, rt_arc.lock().unwrap(), keep_unread, retire)
+    }
+
+    /// [`Self::end_codex_stdio`] of the tab held as `rt`, which is let go.
+    fn end_codex_stdio_held(&self, rt_arc: &Arc<Mutex<TabRuntime>>, rt: std::sync::MutexGuard<'_, TabRuntime>, keep_unread: bool, retire: bool) -> Result<()> {
         let (launch, unconfirmed) = {
-            let mut rt = rt_arc.lock().unwrap();
+            let mut rt = rt;
             anyhow::ensure!(!rt.stop_in_flight, "Stop is already in progress");
             // Stopped before acknowledgement: delivery is uncertain, not
             // proof the prompt was never received. Decided now: the reader's

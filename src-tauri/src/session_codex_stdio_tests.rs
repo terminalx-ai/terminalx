@@ -18,6 +18,17 @@ type LineHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// Called with each line of Codex's before it is taken in, and before its end is.
 static BEFORE_LINE: Mutex<Option<LineHook>> = Mutex::new(None);
 static BEFORE_END: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+/// Called before a stop looks at the tab's Codex, and before the app ends one that is over.
+static BEFORE_STOP: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+static BEFORE_RETIRE: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+pub(super) fn before_stop() {
+    let hook = BEFORE_STOP.lock().unwrap().take();
+    if let Some(hook) = hook { hook(); }
+}
+pub(super) fn before_retire() {
+    let hook = BEFORE_RETIRE.lock().unwrap().take();
+    if let Some(hook) = hook { hook(); }
+}
 pub(super) fn before_line(line: &str) {
     let hook = BEFORE_LINE.lock().unwrap().clone();
     if let Some(hook) = hook { hook(line); }
@@ -645,6 +656,13 @@ fn a_connection_that_breaks_needs_no_stop_before_the_next_message() { tried_code
 #[test]
 fn a_stop_while_the_app_ends_a_broken_connection_waits_for_it() { tried_codex_case("tried-codex-stopped"); }
 
+/// The app begins to end it, or has ended it, just after the stop saw a Codex in the tab.
+#[cfg(unix)]
+#[test]
+fn a_stop_the_app_is_just_ahead_of_is_not_refused() {
+    for case in ["tried-codex-stopped-ending", "tried-codex-stopped-ended"] { tried_codex_case(case); }
+}
+
 /// An agent Codex started asks on the same connection: the person is shown its request, and the answer reaches it.
 #[cfg(unix)]
 #[test]
@@ -718,7 +736,7 @@ fn tried_codex_fixture(case: &str) {
         }
         _ => {}
     }
-    mode(match case { "tried-codex-leaves" | "tried-codex-leaves-unread" | "tried-codex-leaves-unseen" => "leave", "tried-codex-lingers" => "linger", "tried-codex-breaks" | "tried-codex-agent" => "open", "tried-codex-stopped" => "stubborn", _ => "answer" });
+    mode(match case { "tried-codex-leaves" | "tried-codex-leaves-unread" | "tried-codex-leaves-unseen" => "leave", "tried-codex-lingers" => "linger", "tried-codex-breaks" | "tried-codex-agent" | "tried-codex-stopped-ended" => "open", "tried-codex-stopped" | "tried-codex-stopped-ending" => "stubborn", _ => "answer" });
     send("first").unwrap();
     match case {
         "tried-codex-leaves-unseen" => {
@@ -834,6 +852,37 @@ fn tried_codex_fixture(case: &str) {
             send("second").unwrap();
             wait("the second turn ends", &|| ended(2));
             assert_eq!(launches(), 1, "over the same connection");
+        }
+        "tried-codex-stopped-ending" | "tried-codex-stopped-ended" => {
+            wait("the turn runs", &|| events().iter().any(|event| matches!(event.payload, Payload::TurnStarted { .. })));
+            let (go, held) = std::sync::mpsc::channel::<()>();
+            let (reached, at_the_end) = std::sync::mpsc::channel::<()>();
+            *BEFORE_RETIRE.lock().unwrap() = Some(Box::new(move || {
+                reached.send(()).unwrap();
+                let _ = held.recv_timeout(Duration::from_secs(8));
+            }));
+            let (tab, ending) = (rt.clone(), case == "tried-codex-stopped-ending");
+            *BEFORE_STOP.lock().unwrap() = Some(Box::new(move || {
+                go.send(()).unwrap();
+                let until = Instant::now() + Duration::from_secs(8);
+                loop {
+                    let there = { let rt = tab.lock().unwrap(); if ending { rt.stop_in_flight } else { matches!(rt.engine, Engine::None) } };
+                    if there { return; }
+                    assert!(Instant::now() < until, "the app never got ahead");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }));
+            say("no frame of Codex's\n");
+            at_the_end.recv_timeout(Duration::from_secs(10)).unwrap();
+            manager.stop("stdio-owner", "tab").unwrap();
+            {
+                let rt = rt.lock().unwrap();
+                assert!(matches!(rt.engine, Engine::None) && rt.recovery.is_none() && !rt.stopping && !rt.stop_in_flight);
+            }
+            mode("answer");
+            send("second").unwrap();
+            wait("the second turn ends", &|| ended(2));
+            assert_eq!((prompts(), launches()), (vec!["first".to_owned(), "second".into()], 2));
         }
         "tried-codex-stopped" => {
             wait("the turn runs", &|| events().iter().any(|event| matches!(event.payload, Payload::TurnStarted { .. })));
