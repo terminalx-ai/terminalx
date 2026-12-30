@@ -267,6 +267,8 @@ try {
         await shot(page, "no-limit-approval");
         const alerts = await summary.getByRole("alert").allTextContents();
         await summary.getByRole("button", { name: "Change limits" }).click();
+        // Pressed only once the fold is open: while it grows, a press can end beside the button it began on.
+        await summary.evaluate((node) => Promise.all(node.getAnimations({ subtree: true }).filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
         const checks = {
           "one warning says the run has no limit and what still stops it": alerts.length === 1 && alerts[0].includes("no limit on dollars or points") && alerts[0].includes("passes 85%"),
           "the limits say there is none for each": (await summary.textContent()).includes("Uses no limit on your subscription and no limit on API spend"),
