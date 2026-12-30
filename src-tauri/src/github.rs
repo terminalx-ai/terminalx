@@ -1,6 +1,7 @@
 //! Pull requests through the `gh` CLI, which already holds auth and host
 //! configuration. Absent `gh` is one readable line, not a broken panel.
 
+pub mod api_commit;
 pub mod conversation;
 pub mod reviews;
 pub mod stack;

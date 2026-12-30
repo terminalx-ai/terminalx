@@ -194,7 +194,7 @@ mod worktree_files;
 mod workspace_transfer_bundle;
 mod sparse_checkout;
 mod git_media;
-mod github;
+pub mod github;
 mod github_process;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod forge;
