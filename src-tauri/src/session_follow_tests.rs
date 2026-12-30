@@ -1209,6 +1209,32 @@ fn a_session_that_starts_to_wait_for_the_person_is_no_longer_set_aside() {
 }
 
 #[test]
+fn a_session_set_aside_at_work_comes_back_when_a_person_stops_all_agents() {
+    let _home = store::temp_home();
+    let new_manager = || SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(64)),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    let reason = |manager: &SessionManager| manager.auto_resume().get("started", "started-tab").and_then(|entry| entry.cancel_reason);
+    // An update stops them too, and they go on after it: nothing changes for the person.
+    save_set_aside("idle");
+    let (manager, life) = (new_manager(), crate::local_runtime::Lifetime::new(Duration::ZERO));
+    manager.auto_resume().note_own_turn("started", "started-tab", 1);
+    crate::local_runtime::stop_all(&manager, &life, json!({ "epoch": life.status()["epoch"] })).unwrap();
+    assert_eq!((set_aside(), reason(&manager)), (vec!["lead".to_string(), "quiet".into()], None));
+    // From the menu that is there with no window open.
+    let (manager, life) = (new_manager(), crate::local_runtime::Lifetime::new(Duration::ZERO));
+    manager.auto_resume().note_own_turn("started", "started-tab", 1);
+    crate::local_runtime::stop_all_for_person(&manager, &life).unwrap();
+    assert_eq!((set_aside(), reason(&manager).as_deref()), (vec!["quiet".to_string()], Some("all_stopped")));
+}
+
+#[test]
 fn a_terminal_chat_never_shows_the_secret_its_agent_still_holds() {
     let _home = store::temp_home();
     save_set_aside("idle");

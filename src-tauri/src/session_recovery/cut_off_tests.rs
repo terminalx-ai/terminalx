@@ -179,7 +179,7 @@ fn a_timer_that_ends_without_a_turn_is_told() {
 #[test]
 fn nothing_goes_on_after_a_person_stopped_all_agents() {
     // Ended by an update or a crash, each turn is taken up once.
-    let path = temp_store_path();
+    let path = temp_store_path("all-stopped");
     let (before, _) = worker(Some(path.clone()));
     before.note_own_turn("s", "t", 5);
     before.runtime_ends();
@@ -208,7 +208,7 @@ fn nothing_goes_on_after_a_person_stopped_all_agents() {
 
 #[test]
 fn that_all_were_stopped_is_written_once_more_when_the_first_time_failed() {
-    let path = temp_store_path();
+    let path = temp_store_path("all-stopped-again");
     // Nothing can be written where a folder stands.
     std::fs::create_dir_all(&path).unwrap();
     let (before, _) = worker(Some(path.clone()));
