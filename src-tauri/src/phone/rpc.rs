@@ -12190,7 +12190,7 @@ mod tests {
             assert!(!is_strictly_relative(Path::new(bad)), "{bad}");
         }
         #[cfg(windows)]
-        for bad in [r"C:\demo.mp4", "C:demo.mp4", r"\server\share\demo.mp4", r"\demo.mp4", r"out\..\..\demo.mp4"] {
+        for bad in [r"C:\demo.mp4", "C:demo.mp4", r"\\server\share\demo.mp4", r"\demo.mp4", r"out\..\..\demo.mp4"] {
             assert!(!is_strictly_relative(Path::new(bad)), "{bad}");
         }
         // There it is a letter of the name, and what a phone sends has none.
