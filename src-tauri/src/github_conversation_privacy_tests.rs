@@ -184,7 +184,8 @@ fn runtime_entrypoints(root: &Path, cwd: &Path, managed: bool) {
             let before = launches(root); policy(false, managed); assert_eq!(launches(root), before);
             runtime.block_on(ipc(operation)).unwrap();
         }
-        if operation == "approve" {
+        // Only from GitHub itself, with the person's own account: refused before anything is started.
+        if ["approve", "requestChanges"].contains(&operation) {
             let input = request(operation); let before = launches(root);
             let error = workspace.handle(input["method"].as_str().unwrap(), &input["params"]).unwrap().unwrap_err();
             assert!(error.message.contains("personal account")); assert_eq!(launches(root), before); continue;

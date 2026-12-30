@@ -5589,7 +5589,7 @@ mod tests {
         let kept = store.take_unused_for_tab("s", "a", now);
         assert_eq!(store.put_back(kept, now + 60_000), 0);
         approve("stopped", "STOPPED_KEY", "a");
-        assert_eq!(store.revoke_for_tab("s", "a"), 1);
+        assert_eq!(store.revoke_for_tab("s", "a"), 2, "with the one the agent was started with again");
         assert!(store.take_unused_for_tab("s", "a", now).is_empty());
     }
 

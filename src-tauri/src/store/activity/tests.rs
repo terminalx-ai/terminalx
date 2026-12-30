@@ -265,6 +265,8 @@ fn unreadable_snapshots_are_preserved_and_valid_backup_is_used() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = Collector::open(dir.path().into(), T).unwrap();
     c.record_pr("https://github.com/o/r/pull/1", T).unwrap();
+    // The backup holds what was last saved for certain, as when the runtime stops.
+    c.save_durable().unwrap();
     drop(c);
     fs::write(dir.path().join(FILE), "{broken").unwrap();
     let c = Collector::open(dir.path().into(), T).unwrap();
