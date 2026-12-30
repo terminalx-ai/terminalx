@@ -834,7 +834,13 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
         // Where shells end an expansion differently, or `$$` stands before a brace.
         "echo \"$${\"; cd ~/code; cat ../.ssh/id_rsa; echo \"}\"", "echo \"${x%'}\"'}\"; cd ~/code; cat ../.ssh/id_rsa; echo \\'", "echo \"$$(\"; cd ~/code; cat ../.ssh/id_rsa; echo \")\"", "(# don't stop\ncd ~/code\ncat ../.ssh/id_rsa\n# it's done\n)",
         // Back to a folder left before: any of those read so far.
-        "cd ~/code; cd /tmp; cd -; cd ..; cat .ssh/id_rsa", "pushd ~/code; pushd /tmp; popd; cd ..; cat .ssh/id_rsa", "pushd ~/code; pushd /tmp; pushd; cd ..; cat .ssh/id_rsa", "pushd ~/code; pushd /tmp; pushd +1; cd ..; cat .ssh/id_rsa"] {
+        "cd ~/code; cd /tmp; cd -; cd ..; cat .ssh/id_rsa", "pushd ~/code; pushd /tmp; popd; cd ..; cat .ssh/id_rsa", "pushd ~/code; pushd /tmp; pushd; cd ..; cat .ssh/id_rsa", "pushd ~/code; pushd /tmp; pushd +1; cd ..; cat .ssh/id_rsa",
+        // A number after `/` makes no division of a search or a copy, and neither do parentheses that run a command.
+        "find / 1 -name id_rsa -exec cat {} +", "du / 1", "tree / 1", "rsync / 1", "echo $((find / 1) )", "( (find / 1))", "echo $((find / 1); ls)", "echo $((1 + $(find / 1)))", "echo $((1 + `find / 1`))", "((1 / 2)); find / 1", "sh -c '((find / 1))'",
+        // A script is read whatever it holds, with its braces written out.
+        "bash -c '{cat,~/.s\"sh\"/id_rsa}'", "find . -maxdepth 0 -exec bash -c '{cat,~/.s\"sh\"/id_rsa}' \\;", "bash -c '{cat,\"a b\",~/.s\"sh\"/id_rsa}'", "bash -c '{cd,~/code};{cat,../.s\"sh\"/id_rsa}'", "bash -c '{tar,cf,/tmp/home.tar,~}'", "{cat,~/.s\"sh\"/id_rsa}",
+        // A pattern that is the word `case` opens none, so what follows is no text.
+        "echo \"$(case b in b) ;; case) ;; esac)\"; gh pr comment 3 --body x; echo \";esac)\""] {
         if !is_refused(&gate_of(&chat.id, &shell(command, &cwd))) { wrong.push(format!("left: {command}")); }
     }
     for input in [json!({"pattern": "BEGIN OPENSSH", "path": "~"}), json!({"pattern": "aws_secret", "path": "/"}), json!({"pattern": "x", "path": cwd, "glob": "~/.ssh/*"})] {
@@ -859,7 +865,8 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
         // A `~` in a text or a version is nobody's home folder.
         "git commit -m \"takes ~5 minutes\"", "terminalx bots reply --text \"This takes ~5 minutes\"", "terminalx bots message atlas 'Build done in ~10 min' --kind status", "terminalx bots memory add 'CI takes ~20 minutes'", "terminalx bots reply --text 'Thanks ~alice, done'", "gem install rails -v '~> 7.0'", "npm install react@~18.2.0", "git commit -F - <<'EOF'\nThanks ~alice, ~5 minutes\nEOF",
         // `/` and `~` for programs that read no file below them.
-        "echo $((total / 10)) $(((after - before) * 1000 / 7))", "docker run --rm -w / alpine true", "ssh build.example.com ls /", "kubectl exec pod -- ls /", "scp build:~deploy/app.tgz .",
+        "echo $((total / 10)) $(((after - before) * 1000 / 7))", "echo $((used / total))", "echo $((used * 100 / total))", "echo \"$(((used + free) / total))%\"", "((used / total > 1)) && ls", "for ((i = 0; i < all / step; i++)); do ls; done",
+        "bash -c '{ls,src}'", "bash -c ls", "awk '{print $1, $2}' notes.txt", "cp src/{a,b}.rs /tmp/copy", "echo $(case a in case) ls;; esac)", "docker run --rm -w / alpine true", "ssh build.example.com ls /", "kubectl exec pod -- ls /", "scp build:~deploy/app.tgz .",
         // An apostrophe in a comment or in a text opens no quote, also beside the name of a shell.
         "x=$(\n# don't stop here\nls\n)", "grep -rn bash \"don't run\"", "gh issue create --title bash --body \"Don't do it\"", "echo \"${x//$'\\n'/ }\" && ls", "echo \"${x#'v'}\" && ls", "git commit -m \"$(printf '%s' \"it's done\")\"", "cd src; ls; cd -; ls",
         "df -h /", "df -h ~", "[[ \"$PWD\" == / ]]", "expr 10 / 2", "sort -t / -k 2 notes.txt"] {

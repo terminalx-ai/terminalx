@@ -488,7 +488,24 @@ const GIT_VALUE_OPTIONS: &[&str] = &["-C", "-c", "--git-dir", "--work-tree", "--
 ///
 /// Properly parses combined flags and `--` on shell `-c` (`sh -xc '...'`, `sh -c -- '...'`).
 pub(crate) fn scan_command<T>(command: &str, matches: &dyn Fn(&str, &[&str]) -> Option<T>) -> CommandScan<T> {
-    scan_at(command, 0, matches)
+    scan_marked(command, &|program, args, _| matches(program, args))
+}
+
+/// [`scan_command`] that also tells whether the words stand in `$((…))` or
+/// `((…))`, where they are numbers and variables and `/` divides.
+pub(crate) fn scan_marked<T>(command: &str, matches: Matches<T>) -> CommandScan<T> {
+    scan_at(command, Within { depth: 0, plain_sh: false, arithmetic: false }, matches)
+}
+
+type Matches<'a, T> = &'a dyn Fn(&str, &[&str], bool) -> Option<T>;
+
+/// Where a command stands that is being scanned.
+#[derive(Clone, Copy)]
+struct Within {
+    depth: usize,
+    /// In a script for `sh` or `dash`, which may know no `((…))` and run it.
+    plain_sh: bool,
+    arithmetic: bool,
 }
 
 /// Compatibility wrapper returning `Some` only on an explicit match; security
@@ -501,8 +518,8 @@ pub(crate) fn find_command<T>(command: &str, matches: &dyn Fn(&str, &[&str]) -> 
     }
 }
 
-fn scan_at<T>(command: &str, depth: usize, matches: &dyn Fn(&str, &[&str]) -> Option<T>) -> CommandScan<T> {
-    if depth > 4 {
+fn scan_at<T>(command: &str, within: Within, matches: Matches<T>) -> CommandScan<T> {
+    if within.depth > 4 {
         return CommandScan::Opaque("shell nesting exceeds maximum inspectable depth");
     }
     let parsed = match parse_simple_commands(command) {
@@ -511,7 +528,12 @@ fn scan_at<T>(command: &str, depth: usize, matches: &dyn Fn(&str, &[&str]) -> Op
     };
     let mut opaque: Option<&'static str> = None;
     for simple in &parsed {
-        match scan_in_words(&simple.words, depth, matches) {
+        let arithmetic = match simple.arithmetic {
+            Arithmetic::No => false,
+            Arithmetic::Value => true,
+            Arithmetic::Command => !within.plain_sh,
+        };
+        match scan_in_words(&simple.words, Within { arithmetic, ..within }, matches) {
             CommandScan::Matched(found) => return CommandScan::Matched(found),
             CommandScan::Opaque(why) => {
                 opaque.get_or_insert(why);
@@ -571,10 +593,24 @@ pub(crate) struct Simple {
     pub(crate) unclear: bool,
     /// It stood in backticks. In a text, those more often mark code than run it.
     pub(crate) backticks: bool,
+    arithmetic: Arithmetic,
+    /// How many expansions and substitutions it stands in ([`Reader::nested`]).
+    level: usize,
+}
+
+/// Whether the words of a command are those of a calculation.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Arithmetic {
+    #[default]
+    No,
+    /// `$((…))`, to every shell.
+    Value,
+    /// `((…))`. A plain `sh` may read two subshells there and run it.
+    Command,
 }
 
 /// Inspect one simple command as its parsed words.
-fn scan_in_words<T>(mut words: &[Word], depth: usize, matches: &dyn Fn(&str, &[&str]) -> Option<T>) -> CommandScan<T> {
+fn scan_in_words<T>(mut words: &[Word], within: Within, matches: Matches<T>) -> CommandScan<T> {
     // `A=b git push`.
     while words.first().is_some_and(|word| is_assignment(&word.text)) {
         words = &words[1..];
@@ -597,7 +633,7 @@ fn scan_in_words<T>(mut words: &[Word], depth: usize, matches: &dyn Fn(&str, &[&
         }
         let mut opaque: Option<&'static str> = None;
         for at in 0..args.len() {
-            match scan_in_command(&args[at..], depth, matches) {
+            match scan_in_command(&args[at..], within, matches) {
                 CommandScan::Matched(found) => return CommandScan::Matched(found),
                 CommandScan::Opaque(why) => {
                 opaque.get_or_insert(why);
@@ -610,7 +646,7 @@ fn scan_in_words<T>(mut words: &[Word], depth: usize, matches: &dyn Fn(&str, &[&
             None => CommandScan::Clear,
         };
     }
-    scan_in_command(words, depth, matches)
+    scan_in_command(words, within, matches)
 }
 
 /// Extract the inline script argument from a POSIX/fish shell invocation,
@@ -689,7 +725,7 @@ fn extract_shell_script<'a>(args: &'a [Word]) -> ShellScript<'a> {
 
 /// Inspect a program and its arguments: a shell or `eval` by what it runs,
 /// any other program by itself.
-fn scan_in_command<T>(words: &[Word], depth: usize, matches: &dyn Fn(&str, &[&str]) -> Option<T>) -> CommandScan<T> {
+fn scan_in_command<T>(words: &[Word], within: Within, matches: Matches<T>) -> CommandScan<T> {
     let Some((program, args)) = words.split_first() else { return CommandScan::Clear };
     if program.dynamic || contains_dynamic_syntax(&program.text) {
         return CommandScan::Opaque("dynamic command name cannot be safely inspected");
@@ -700,11 +736,11 @@ fn scan_in_command<T>(words: &[Word], depth: usize, matches: &dyn Fn(&str, &[&st
             return CommandScan::Opaque("eval with dynamic arguments cannot be safely inspected");
         }
         let script = args.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-        return scan_at(&script, depth + 1, matches);
+        return scan_at(&script, Within { depth: within.depth + 1, ..within }, matches);
     }
     if SHELLS.contains(&base_prog) {
         return match extract_shell_script(args) {
-            ShellScript::Inline(script) => scan_at(&script.text, depth + 1, matches),
+            ShellScript::Inline(script) => scan_at(&script.text, Within { depth: within.depth + 1, plain_sh: matches!(base_prog, "sh" | "dash"), ..within }, matches),
             ShellScript::Opaque(why) => CommandScan::Opaque(why),
         };
     }
@@ -725,7 +761,7 @@ fn scan_in_command<T>(words: &[Word], depth: usize, matches: &dyn Fn(&str, &[&st
     } else {
         arg_texts
     };
-    match matches(base_prog, &arg_refs) {
+    match matches(base_prog, &arg_refs, within.arithmetic) {
         Some(found) => CommandScan::Matched(found),
         None => CommandScan::Clear,
     }
@@ -829,6 +865,24 @@ struct Reader<'a> {
     open: Open,
     /// How many expansions and substitutions the one being read stands in.
     nested: usize,
+    /// Where the words begin that have a brace outside quotes.
+    braced: Vec<usize>,
+    /// The lines in backticks that have such words ([`braced_words`]).
+    lines: Vec<BracedLine>,
+}
+
+/// A line, and where in it the words with a brace outside quotes stand.
+pub(crate) type BracedLine = (String, Vec<std::ops::Range<usize>>);
+
+/// The lines of a command that have words with a brace outside quotes: its
+/// own, also in its substitutions, and those in backticks. The commands read
+/// from it end at such a brace.
+pub(crate) fn braced_words(command: &str) -> Vec<BracedLine> {
+    let mut reader = Reader::new(command, 0);
+    // What it cannot read to its end is refused by who reads the commands.
+    let _ = reader.list(false);
+    reader.keep_braced();
+    reader.lines
 }
 
 /// The list of commands being read: the line's own, or that of a `$(…)` in it.
@@ -836,6 +890,8 @@ struct Reader<'a> {
 struct Open {
     simple: Simple,
     word: Option<Word>,
+    /// Where it begins, or the next one.
+    word_at: usize,
     /// A redirection operator was read, and the next word is what it points at.
     redirecting: bool,
     /// How many words stood before a `&>`. To bash and zsh it redirects; to a
@@ -843,12 +899,33 @@ struct Open {
     ends_in_sh: Option<usize>,
     /// What a `#` would be right after the character just read.
     hash: Hash,
-    /// How many `case` are open here, whose patterns end in a `)` of their own,
-    /// and how many were open around each `(` not closed yet.
+    /// How many `case` are open here, whose patterns end in a `)` of their own.
     cases: usize,
-    outer_cases: Vec<usize>,
+    /// A pattern of one is expected, where `case` is a word like any other.
+    pattern: Option<Pattern>,
+    /// The parentheses not closed yet, that of the `$(…)` itself first.
+    parens: Vec<Paren>,
     /// The word `case` stands where it may or may not begin one.
     odd_case: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pattern {
+    /// The first of a clause: an `esac` there ends the `case` instead.
+    First,
+    /// After a `|` or a `(`, where also `esac` is a word like any other.
+    Other,
+}
+
+/// A `(` that was read.
+struct Paren {
+    /// Where what it holds begins, in the line and among the commands.
+    at: usize,
+    commands: usize,
+    /// How many `case` were open around it.
+    cases: usize,
+    /// Where the `(` that follows it at once was closed.
+    inner: Option<usize>,
 }
 
 /// What a `#` is that no word stands before.
@@ -931,14 +1008,22 @@ impl<'a> Reader<'a> {
             self.open.simple.redirected.push(done);
             return;
         }
-        let before = |back: usize| self.open.simple.words.len().checked_sub(back).map(|at| self.open.simple.words[at].text.as_str());
+        let words = &self.open.simple.words;
+        let header = words.len().checked_sub(2).filter(|at| words[*at].text == "case");
+        let expected = self.open.pattern;
+        self.open.pattern = expected.map(|_| Pattern::Other);
         match done.text.as_str() {
             _ if done.quoted.is_some() => {}
-            "case" if self.begins() => self.open.cases += 1,
-            "esac" if self.begins() || before(3) == Some("case") => self.open.cases = self.open.cases.saturating_sub(1),
-            "in" if before(2) == Some("case") => {
-                let words = &self.open.simple.words;
-                self.open.odd_case |= !words[..words.len() - 2].iter().all(|word| INTRODUCE.contains(&word.text.as_str()));
+            "case" if expected.is_none() && self.begins() => self.open.cases += 1,
+            "esac" if expected == Some(Pattern::First) || (expected.is_none() && self.begins()) => {
+                self.open.cases = self.open.cases.saturating_sub(1);
+                self.open.pattern = None;
+            }
+            "in" if expected.is_none() => {
+                if let Some(at) = header {
+                    self.open.odd_case |= !words[..at].iter().all(|word| INTRODUCE.contains(&word.text.as_str()));
+                    self.open.pattern = Some(Pattern::First);
+                }
             }
             _ => {}
         }
@@ -952,13 +1037,30 @@ impl<'a> Reader<'a> {
             self.open.simple.unclear = true;
             self.open.simple.redirected.push(Word::default());
         }
-        let done = std::mem::take(&mut self.open.simple);
+        let level = self.nested;
+        let done = Simple { level, ..std::mem::take(&mut self.open.simple) };
         let rest = self.open.ends_in_sh.take().map(|at| done.words[at..].to_vec()).unwrap_or_default();
         if !done.words.is_empty() || !done.redirected.is_empty() {
             self.commands.push(done);
         }
         if rest.first().is_some_and(|program| !program.dynamic && !contains_dynamic_syntax(&program.text)) {
-            self.commands.push(Simple { words: rest, ..Simple::default() });
+            self.commands.push(Simple { words: rest, level, ..Simple::default() });
+        }
+    }
+
+    /// The `)` of `paren` was just read, that of a whole `$(…)` when `whole`.
+    /// Two that open together and close together hold a calculation, and in it
+    /// only what is substituted runs.
+    fn close(&mut self, paren: &Paren, whole: bool) {
+        let closed = self.at - 1;
+        if paren.inner.is_some_and(|inner| inner + 1 == closed) {
+            let level = self.nested;
+            for simple in self.commands[paren.commands..].iter_mut().filter(|simple| simple.level == level) {
+                simple.arithmetic = if whole { Arithmetic::Value } else { Arithmetic::Command };
+            }
+        }
+        if let Some(outer) = self.open.parens.last_mut().filter(|outer| outer.at + 1 == paren.at) {
+            outer.inner = Some(closed);
         }
     }
 
@@ -988,6 +1090,7 @@ impl<'a> Reader<'a> {
     fn substitution(&mut self) -> Result<(), &'static str> {
         self.nested = self.deeper()?;
         let around = std::mem::take(&mut self.open);
+        self.open.parens.push(Paren { at: self.at, commands: self.commands.len(), cases: 0, inner: None });
         let read = self.list(true);
         self.open = around;
         self.nested -= 1;
@@ -1012,8 +1115,24 @@ impl<'a> Reader<'a> {
         }
         let mut reader = Reader::new(&inner, self.deeper()?);
         let read = reader.list(false);
+        reader.keep_braced();
+        self.lines.append(&mut reader.lines);
         self.commands.extend(reader.commands.into_iter().map(|simple| Simple { backticks: true, ..simple }));
         read
+    }
+
+    /// Adds this line to [`Reader::lines`] when it has words with braces.
+    fn keep_braced(&mut self) {
+        let mut words: Vec<std::ops::Range<usize>> = Vec::new();
+        for at in std::mem::take(&mut self.braced) {
+            // A word has one entry, however many braces.
+            if words.last().is_none_or(|last| last.end <= at) {
+                words.push(at..at + word_length(&self.source[at..]));
+            }
+        }
+        if !words.is_empty() {
+            self.lines.push((self.source.to_string(), words));
+        }
     }
 
     /// The inside of `'…'` whose first quote was just read.
@@ -1196,6 +1315,9 @@ impl<'a> Reader<'a> {
     /// The commands up to the end of the line, or of the `$(…)` they stand in.
     fn list(&mut self, substituted: bool) -> Result<(), &'static str> {
         loop {
+            if self.open.word.is_none() {
+                self.open.word_at = self.at;
+            }
             let Some(c) = self.next() else {
                 self.end_command();
                 return if substituted { Err("unterminated command substitution cannot be safely inspected") } else { Ok(()) };
@@ -1264,6 +1386,9 @@ impl<'a> Reader<'a> {
                     while self.next().is_some_and(|c| c != '}') {}
                 }
                 '{' | '}' => {
+                    if c == '{' {
+                        self.braced.push(self.open.word_at);
+                    }
                     self.open.simple.unclear |= self.open.word.is_some() || (c == '{' && self.peek().is_some_and(|next| !next.is_whitespace()));
                     self.end_command();
                     self.open.hash = Hash::Word;
@@ -1272,20 +1397,31 @@ impl<'a> Reader<'a> {
                     let list = self.open.word.as_ref().map_or(self.begins(), |word| word.exact.ends_with('='));
                     self.end_command();
                     let cases = std::mem::take(&mut self.open.cases);
-                    self.open.outer_cases.push(cases);
+                    self.open.pattern = self.open.pattern.map(|_| Pattern::Other);
+                    self.open.parens.push(Paren { at: self.at, commands: self.commands.len(), cases, inner: None });
                     self.open.hash = if list { Hash::Comment } else { Hash::Flag };
                 }
                 ')' => {
                     self.end_command();
+                    self.open.pattern = None;
                     if self.open.cases > 0 {
                         // The end of a pattern: what it stands in goes on.
-                    } else if let Some(cases) = self.open.outer_cases.pop() {
-                        self.open.cases = cases;
-                    } else if substituted {
-                        return if self.open.odd_case { Err("a `case` in a substitution cannot be safely inspected") } else { Ok(()) };
+                    } else if let Some(paren) = self.open.parens.pop() {
+                        let whole = substituted && self.open.parens.is_empty();
+                        self.close(&paren, whole);
+                        self.open.cases = paren.cases;
+                        if whole {
+                            return if self.open.odd_case { Err("a `case` in a substitution cannot be safely inspected") } else { Ok(()) };
+                        }
                     }
                 }
-                ';' | '\n' | '|' | '&' => self.end_command(),
+                ';' | '\n' | '|' | '&' => {
+                    self.end_command();
+                    // `;;`, `;&` and `;|` end a clause.
+                    if c == ';' && self.open.cases > 0 && matches!(self.peek(), Some(';' | '&' | '|')) {
+                        self.open.pattern = Some(Pattern::First);
+                    }
+                }
                 '#' if self.open.word.is_none() && self.comments(hash)? => {
                     // A comment runs to the end of its line.
                     while self.peek().is_some_and(|next| next != '\n') {
@@ -1309,6 +1445,22 @@ impl<'a> Reader<'a> {
 /// brace were read differently.
 fn hides_commands(text: &str) -> bool {
     text.contains([';', '&', '|', '\n']) && text.contains(|c: char| c.is_whitespace() || "<>{},".contains(c))
+}
+
+/// How long the word is that a line begins with.
+fn word_length(line: &str) -> usize {
+    let mut quote = None;
+    let mut chars = line.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\\' if quote != Some('\'') => { chars.next(); }
+            _ if quote == Some(c) => quote = None,
+            '\'' | '"' if quote.is_none() => quote = Some(c),
+            _ if quote.is_none() && (c.is_whitespace() || ";&|()<>".contains(c)) => return at,
+            _ => {}
+        }
+    }
+    line.len()
 }
 
 /// Whether what follows in a `${…}` is a pattern, a replacement or an offset,
@@ -1877,10 +2029,12 @@ mod tests {
     /// The reader drops a comment and nothing else: what it took for one by mistake no gate would see.
     #[test]
     fn a_command_after_an_expansion_or_a_prefix_is_still_read() {
-        for push in ["echo ${#x}; git push", "echo ${x}#; git push", "echo ${#x[@]} ${x%%#*}; git push", "echo a{#}; git push", "echo {a,b}#c; git push", "echo ${x:-'}'}#; git push", "echo \"${x:-\"'\"}\"; git push; echo \"'\"", "echo $'\\''; git push; echo $'\\''", "echo ${x:-$(git push)}", "echo ${x:-$(echo \\); git push)}", "echo \"${x:-$(case a in a) git push;; esac)}\"", "echo $(case a in (a) echo;; b) git push;; esac)", "echo \"$(echo \"it's\")\"; git push; echo \"it's\"", "echo \"$${\"; git push; echo \"}\"", "(# don't stop\ngit push\n# it's done\n)", "a=(# don't\n1); git push # it's", "x=$(# don't\ngit push)", "echo `echo \\`git push\\``", "x+=1 git push", "a[0]=1 git push", "a[i]+=1 git push"] {
+        for push in ["echo ${#x}; git push", "echo ${x}#; git push", "echo ${#x[@]} ${x%%#*}; git push", "echo a{#}; git push", "echo {a,b}#c; git push", "echo ${x:-'}'}#; git push", "echo \"${x:-\"'\"}\"; git push; echo \"'\"", "echo $'\\''; git push; echo $'\\''", "echo ${x:-$(git push)}", "echo ${x:-$(echo \\); git push)}", "echo \"${x:-$(case a in a) git push;; esac)}\"", "echo $(case a in (a) echo;; b) git push;; esac)", "echo \"$(echo \"it's\")\"; git push; echo \"it's\"", "echo \"$${\"; git push; echo \"}\"", "(# don't stop\ngit push\n# it's done\n)", "a=(# don't\n1); git push # it's",
+            // `case` and `esac` are words like others where a pattern stands.
+            "echo \"$(case b in b) ;; case) ;; esac)\"; git push; echo \";esac)\"", "echo \"$(case b in case) ;; esac)\"; git push; echo \";esac)\"", "echo \"$(case b in a|case) ;; esac)\"; git push; echo \";esac)\"", "echo \"$(case b in (case) ;; esac)\"; git push; echo \";esac)\"", "echo \"$(case b in b) ;& case) ;; esac)\"; git push; echo \";esac)\"", "echo $(case esac in b|esac) git push;; esac)", "echo $(case esac in (esac) git push;; esac)", "echo \"$(case b in b) case b in b) ;; esac;; esac)\"; git push; echo \"it's\"", "x=$(# don't\ngit push)", "echo `echo \\`git push\\``", "x+=1 git push", "a[0]=1 git push", "a[i]+=1 git push"] {
             assert_eq!(limit_of(push), Some(Limit::Push), "{push}");
         }
-        for plain in ["x=$(\n# don't stop here\nls\n)", "ls *(#qN) (#i)readme*", "echo \"${x//$'\\n'/ } ${y#'v'} ${z:-it's}\"", "echo $(case a in a) ls;; esac)", "echo \"$(printf '%s' \"it's done\")\"", "echo ${x} # git push", "echo a#b ${x#y}", "echo \"${x:-\"a b\"}\"", "a=1 b+=2 cargo test"] {
+        for plain in ["x=$(\n# don't stop here\nls\n)", "ls *(#qN) (#i)readme*", "echo \"${x//$'\\n'/ } ${y#'v'} ${z:-it's}\"", "echo $(case a in a) ls;; esac)", "echo $(case a in case) ls;; b|esac) ls;; esac)", "echo \"$(printf '%s' \"it's done\")\"", "echo ${x} # git push", "echo a#b ${x#y}", "echo \"${x:-\"a b\"}\"", "a=1 b+=2 cargo test"] {
             assert_eq!(limit_of(plain), None, "{plain}");
         }
         // What shells read differently, or run inside an expansion, is refused.

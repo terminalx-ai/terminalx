@@ -1020,7 +1020,7 @@ fn own_settings(
         return Some(what);
     }
     folders.split(&command, cwd);
-    let Folders { places, changes, words, texts, work, .. } = folders;
+    let Folders { places, changes, words, texts, lines, work, .. } = folders;
     // Every word as it is written, and as the shell reads it: past its quotes,
     // and with what a redirection points at, which is no argument of a program.
     let mut once = HashSet::new();
@@ -1065,11 +1065,6 @@ fn own_settings(
         if STAYS.contains(&name.as_str()) {
             return None;
         }
-        // `$((total / 10))` divides.
-        let number = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_digit());
-        if number(&name) || matches!(name.as_str(), "*" | "+" | "%" | "") || matches!(args, ["/", by, ..] if number(by)) {
-            return None;
-        }
         // What runs in a container names folders there (`docker run -w /`, `kubectl exec pod -- ls /`).
         if matches!(name.as_str(), "docker" | "podman" | "kubectl") && plain.iter().take(2).any(|word| matches!(*word, "run" | "exec")) {
             return None;
@@ -1095,10 +1090,12 @@ fn own_settings(
         };
         starts.iter().find_map(|start| above(start)).or_else(|| here.then(|| above(".")).flatten())
     };
-    match guard::scan_command(&command, &|program, args| {
-        // Its words were read above, all of them.
-        walks(program, args)
-    }) {
+    // Their words were read above, all of them. In a calculation `/` divides.
+    let starts = |line: &str| guard::scan_marked(line, &|program, args, arithmetic| if arithmetic { None } else { walks(program, args) });
+    if let Some(what) = lines.iter().find_map(|line| match starts(line) { guard::CommandScan::Matched(what) => Some(what), _ => None }) {
+        return Some(what);
+    }
+    match starts(&command) {
         guard::CommandScan::Matched(what) => Some(what),
         guard::CommandScan::Opaque(why) => {
             if !allow_literal_heredoc {
@@ -1131,6 +1128,8 @@ struct Folders<'a> {
     words: Vec<String>,
     /// The same of the words that may be command lines for another program.
     texts: Vec<String>,
+    /// The lines that hold braces, with these written out ([`written_out`]).
+    lines: Vec<String>,
     /// It changes folder, or tells a program to.
     changes: bool,
     /// Where each text read as a command line leads, by where it starts.
@@ -1154,7 +1153,7 @@ impl<'a> Folders<'a> {
     const MOST_SPOTS: usize = 64;
 
     fn new(root: &'a Path, cwd: Option<&str>) -> Self {
-        Self { root, places: vec![cwd.map(str::to_owned)], words: Vec::new(), texts: Vec::new(), changes: false, seen: HashMap::new(), depth: 0, work: 0 }
+        Self { root, places: vec![cwd.map(str::to_owned)], words: Vec::new(), texts: Vec::new(), lines: Vec::new(), changes: false, seen: HashMap::new(), depth: 0, work: 0 }
     }
 
     /// Reads `command` from the folder `from`, and says where the shell stands
@@ -1180,6 +1179,7 @@ impl<'a> Folders<'a> {
             return Err(OPAQUE_SHELL);
         }
         self.depth += 1;
+        let start = from.clone();
         let mut here = from;
         for simple in &commands {
             here = self.step(simple, here, runs)?;
@@ -1189,6 +1189,13 @@ impl<'a> Folders<'a> {
             if self.work > MOST_WORK {
                 return Err(TOO_MUCH);
             }
+        }
+        // The parser ends a command at a brace, so a list in braces is read once more as the shell writes it out.
+        for line in if runs { written_out(command)? } else { Vec::new() } {
+            for spot in self.follow(&line, start.clone(), runs)? {
+                if !here.contains(&spot) { here.push(spot); }
+            }
+            self.lines.push(line);
         }
         self.depth -= 1;
         self.seen.insert(key, here.clone());
@@ -1319,7 +1326,8 @@ impl<'a> Folders<'a> {
                 break;
             }
             // A word that is a command line itself, for a program to run (`find -exec sh -c '…'`, `trap '…' EXIT`).
-            if word.line {
+            // Where a script stands it is one whatever it holds (`bash -c '{cat,x}'`).
+            if word.line || (script && at > program && !word.text.starts_with('-')) {
                 self.follow(&word.exact, inside.clone(), runs && script)?;
             }
         }
@@ -1407,6 +1415,27 @@ fn with_defaults(word: &str) -> Option<String> {
     any.then_some(word)
 }
 
+/// The lines of a command that have lists in braces, with these written out as
+/// the shell does (`{cat,a}/b` is `cat/b a/b`): its own line, and those that
+/// stand in backticks. An error when a list stands for more than can be read.
+fn written_out(command: &str) -> Result<Vec<String>, &'static str> {
+    let mut lines = Vec::new();
+    for (line, words) in guard::braced_words(command) {
+        let (mut out, mut at, mut any) = (String::new(), 0, false);
+        for word in words {
+            let mut stands_for = braces(&line[word.clone()]).ok_or(LONG_BRACES)?;
+            if stands_for.is_empty() { continue; }
+            stands_for.reverse();
+            out.push_str(&line[at..word.start]);
+            out.push_str(&stands_for.join(" "));
+            at = word.end;
+            any = true;
+        }
+        if any { lines.push(out + &line[at..]); }
+    }
+    Ok(lines)
+}
+
 /// The words a brace expansion stands for (`a/{b,c}/d`: `a/b/d`, `a/c/d`),
 /// lists only, and no more than a shell command would sensibly hold. A word
 /// with no list in braces stands for nothing here: it is read as it is
@@ -1419,19 +1448,19 @@ fn braces(word: &str) -> Option<Vec<String>> {
     let mut expanded = false;
     while let Some(word) = open.pop() {
         if done.len() + open.len() >= MOST { return None; }
-        let list = word.char_indices().filter(|(_, c)| *c == '{').find_map(|(start, _)| {
-            let mut depth = 0;
-            let mut commas = Vec::new();
-            for (at, c) in word[start..].char_indices() {
-                match c {
-                    '{' => depth += 1,
-                    '}' => { depth -= 1; if depth == 0 { return (!commas.is_empty()).then_some((start, start + at, commas)); } }
-                    ',' if depth == 1 => commas.push(start + at),
-                    _ => {}
-                }
+        // The first list in it: each brace with its own end and the commas between them, found in one pass.
+        let mut open_braces: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut list: Option<(usize, usize, Vec<usize>)> = None;
+        for (at, c) in word.char_indices() {
+            match c {
+                '{' => open_braces.push((at, Vec::new())),
+                ',' => if let Some((_, commas)) = open_braces.last_mut() { commas.push(at); },
+                '}' => if let Some((start, commas)) = open_braces.pop() {
+                    if !commas.is_empty() && list.as_ref().is_none_or(|(first, ..)| start < *first) { list = Some((start, at, commas)); }
+                },
+                _ => {}
             }
-            None
-        });
+        }
         let Some((start, end, commas)) = list else { done.push(word); continue };
         expanded = true;
         let mut from = start + 1;
