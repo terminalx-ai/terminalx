@@ -696,3 +696,22 @@ fn a_queue_loaded_after_a_restart_names_no_time_and_stays() {
     assert_eq!(loaded.waits_for_limit, Some(crate::session::held::LimitWait { until: None }));
     assert_eq!(loaded.items[0].text, "kept over a restart");
 }
+
+#[test]
+fn a_restart_with_an_approved_secret_gives_it_once_and_a_stop_gives_it_up() {
+    let rig = started();
+    let given = || rig.manager.secret_handles().given_to_tab(SESSION, TAB).len();
+    rig.manager.approve_secret_for_test(SESSION, TAB, "first");
+    assert_eq!(given(), 0, "a running agent does not get it");
+    assert!(rig.manager.restart_with_approvals(SESSION, TAB).unwrap(), "it was started with it");
+    assert!(rig.manager.is_running(SESSION, TAB));
+    assert_eq!(given(), 1);
+    assert!(rig.manager.restart_with_approvals(SESSION, TAB).unwrap_err().to_string().contains("no longer there"));
+    assert!(rig.manager.is_running(SESSION, TAB), "nothing to give, so nothing is stopped");
+
+    rig.manager.approve_secret_for_test(SESSION, TAB, "second");
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert!(rig.manager.restart_with_approvals(SESSION, TAB).is_err());
+    assert!(!rig.manager.is_running(SESSION, TAB));
+    assert_eq!(given(), 1, "the second was never given");
+}

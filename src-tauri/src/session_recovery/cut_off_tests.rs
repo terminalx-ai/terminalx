@@ -189,7 +189,7 @@ fn nothing_goes_on_after_a_person_stopped_all_agents() {
     // Stopped by a person: one at work, one that waited to go on, and one that begins while all are being stopped.
     after.note_own_turn("s", "t", 6);
     after.continue_cut_off(ArmAutoResumeRequest { tab_id: "waits".into(), ..request() }, cut_off(Cause::Disconnected), 0, after.tab_revision("s", "waits"), NOW).unwrap().unwrap();
-    after.all_stopped_by_a_person();
+    assert_eq!(after.all_stopped_by_a_person().into_iter().collect::<Vec<_>>(), ["s"]);
     after.note_own_turn("s", "late", 7);
     // What stopping each of them does afterwards changes nothing about it.
     after.runtime_ends();
@@ -204,6 +204,21 @@ fn nothing_goes_on_after_a_person_stopped_all_agents() {
         assert!(entry.cut_off.is_some() && !next.goes_on("s", tab), "{tab}");
     }
     assert!(next.get("s", "late").is_none());
+}
+
+#[test]
+fn that_all_were_stopped_is_written_once_more_when_the_first_time_failed() {
+    let path = temp_store_path();
+    // Nothing can be written where a folder stands.
+    std::fs::create_dir_all(&path).unwrap();
+    let (before, _) = worker(Some(path.clone()));
+    before.note_own_turn("s", "t", 5);
+    before.all_stopped_by_a_person();
+    std::fs::remove_dir(&path).unwrap();
+    before.runtime_ends();
+    let (after, _) = worker(Some(path));
+    assert!(after.take_cut_off_turns(|_, _| false).is_empty());
+    assert_eq!(after.get("s", "t").unwrap().cancel_reason.as_deref(), Some(ALL_STOPPED));
 }
 
 #[test]

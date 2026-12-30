@@ -140,7 +140,7 @@ impl Shared {
         }
         if !available && matches!(action,Action::Stop) {
             let _request = context.lifetime.enter_command(true).map_err(|error|anyhow::anyhow!(error.message))?;
-            super::stop_all(&context.manager, &context.lifetime, json!({"epoch":context.lifetime.status()["epoch"]}))
+            super::stop_all_for_person(&context.manager, &context.lifetime)
                 .map_err(|error|anyhow::anyhow!(error.message))?;
             return Ok(());
         }

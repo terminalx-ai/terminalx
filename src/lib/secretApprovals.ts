@@ -12,6 +12,8 @@ export interface SecretApproval {
   requestId: string;
   toolUseId: string | null;
   expiresAtMs: number;
+  /** The agent was started again for it: it has the secret, or gets it with the next message. */
+  given?: "now" | "withNextMessage";
 }
 
 let resolved = new Map<string, Pick<SecretApproval, "requestId" | "toolUseId" | "expiresAtMs">>();
@@ -29,6 +31,12 @@ export function noteSecretApproved(handleId: string, sessionId: string, tabId: s
   if (!known) return;
   resolved.delete(handleId);
   approvals = [...approvals.filter((one) => one.expiresAtMs > Date.now()), { ...known, sessionId, tabId }];
+  listeners.forEach((listener) => listener());
+}
+
+/** The tab's agent was started again. One start hands over all that was approved for the tab, so all its rows say so. */
+export function noteSecretsGiven(sessionId: string, tabId: string, given: "now" | "withNextMessage"): void {
+  approvals = approvals.map((one) => (one.sessionId === sessionId && one.tabId === tabId && one.given !== "now" && one.expiresAtMs > Date.now() ? { ...one, given } : one));
   listeners.forEach((listener) => listener());
 }
 

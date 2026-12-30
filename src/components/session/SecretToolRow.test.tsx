@@ -15,7 +15,7 @@ const approve = (expiresAtMs = Date.now() + 300_000) => act(() => {
   noteSecretApproved("h-1", "s", "t");
 });
 
-beforeEach(() => { resetSecretApprovalsForTests(); invoke.mockReset().mockResolvedValue(null); });
+beforeEach(() => { resetSecretApprovalsForTests(); invoke.mockReset().mockResolvedValue(true); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 it("says when the agent gets an approved secret, and starts it again with the restart that keeps the approval", async () => {
@@ -23,9 +23,9 @@ it("says when the agent gets an approved secret, and starts it again with the re
   expect(screen.queryByTestId("secret-approval-note")).toBeNull();
   approve();
   const note = screen.getByTestId("secret-approval-note");
-  expect(note.textContent).toContain("The agent gets it the next time it starts, within 5 minutes.");
+  expect(note.textContent).toContain("Start the agent again within 5 minutes to give it the secret. Stop gives the approval up.");
   fireEvent.click(screen.getByRole("button", { name: "Start it again" }));
-  await waitFor(() => expect(note.textContent).toContain("The agent starts again and gets the secret."));
+  await waitFor(() => expect(note.textContent).toContain("The agent has started again with the secret."));
   expect(invoke.mock.calls).toEqual([["restart_tab_with_approvals", { sessionId: "s", tabId: "t" }]]);
   expect(screen.queryByRole("button", { name: "Start it again" })).toBeNull();
 });
@@ -36,6 +36,33 @@ it("says why it did not start again", async () => {
   approve();
   fireEvent.click(screen.getByRole("button", { name: "Start it again" }));
   expect((await screen.findByRole("alert")).textContent).toContain("no longer there");
+});
+
+it("does not say that the agent has the secret where it starts with the next message", async () => {
+  invoke.mockResolvedValue(false);
+  row();
+  approve();
+  fireEvent.click(screen.getByRole("button", { name: "Start it again" }));
+  const note = screen.getByTestId("secret-approval-note");
+  await waitFor(() => expect(note.textContent).toMatch(/^The agent gets the secret with your next message, until .*\d/));
+  expect(screen.queryByRole("button", { name: "Start it again" })).toBeNull();
+});
+
+it("settles every approval of the chat with one start, and no other chat's", async () => {
+  row();
+  render(<SecretToolRow callId="call-2" request={{ ...request, requestId: "sec-2" }} state="approved" />);
+  render(<SecretToolRow callId="call-3" request={{ ...request, requestId: "sec-3" }} state="approved" />);
+  approve();
+  act(() => {
+    for (const [id, tab] of [["2", "t"], ["3", "another"]]) {
+      noteResolvedSecret({ ...handle(Date.now() + 300_000), handleId: `h-${id}` }, { requestId: `ask-${id}`, toolUseId: `call-${id}` });
+      noteSecretApproved(`h-${id}`, "s", tab!);
+    }
+  });
+  expect(screen.getAllByRole("button", { name: "Start it again" })).toHaveLength(3);
+  fireEvent.click(screen.getAllByRole("button", { name: "Start it again" })[0]!);
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "Start it again" })).toHaveLength(1));
+  expect(screen.getAllByTestId("secret-approval-note").map((note) => note.textContent!.startsWith("The agent has started again"))).toEqual([true, true, false]);
 });
 
 it("offers nothing once the approval is over", () => {

@@ -1244,6 +1244,30 @@ fn a_terminal_chat_never_shows_the_secret_its_agent_still_holds() {
 }
 
 #[test]
+fn an_agent_that_starts_with_the_next_message_is_not_said_to_have_the_secret_yet() {
+    let _home = store::temp_home();
+    save_set_aside("idle");
+    let (session, tab) = ("quiet", "quiet-tab");
+    index::update_tab(session, tab, |tab| { tab.harness = "cursor".into(); Ok(()) }).unwrap();
+    let manager = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(64)),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    let waits = || manager.secret_handles().has_unused_for_tab(session, tab, crate::enterprise_secrets::current_unix_ms());
+    manager.approve_secret_for_test(session, tab, "ask");
+    assert!(!manager.restart_with_approvals(session, tab).unwrap());
+    assert!(waits(), "its next message starts it with the secret");
+    manager.stop(session, tab).unwrap();
+    assert!(!waits(), "a stop gives the approval up");
+    assert!(manager.restart_with_approvals(session, tab).unwrap_err().to_string().contains("no longer there"));
+}
+
+#[test]
 fn a_conversation_is_blank_until_something_is_said_in_it() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("tab.jsonl");

@@ -4797,8 +4797,9 @@ pub async fn stop_tab(state: State<'_, AppState>, session_id: String, tab_id: St
 }
 
 /// Start a tab's agent again with the secrets the person approved for it.
+/// `false` where it gets them with the next message.
 #[tauri::command]
-pub async fn restart_tab_with_approvals(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
+pub async fn restart_tab_with_approvals(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<bool> {
     let m = state.sessions().map_err(err)?;
     tauri::async_runtime::spawn_blocking(move || m.restart_with_approvals(&session_id, &tab_id).map_err(err)).await.map_err(err)?
 }

@@ -3868,6 +3868,8 @@ impl Drop for Ticket {
 
 /// How long a restart waits for the outgoing CLI to let go of its conversation.
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+/// How long [`SessionManager::restart_with_approvals`] waits to see that the agent it started took them.
+const APPROVALS_TAKEN_WITHIN: Duration = Duration::from_secs(10);
 /// How long a stop waits, from its signal, for the agent's exit to be
 /// confirmed: what a tab's close tells the reader it waited (PRO-291).
 const STOP_CONFIRM_WAIT: Duration = Duration::from_secs(recovery::CLOSE_WAIT_SECS);
@@ -8568,7 +8570,7 @@ impl SessionManager {
 
     /// A session that wants the person is no longer set aside. Done here and
     /// not in a window: a question can come and go with none open.
-    fn bring_back(&self, session_id: &str) {
+    pub(crate) fn bring_back(&self, session_id: &str) {
         // Most sessions are not: nothing is written for them.
         if !index::load().is_ok_and(|mut sessions| !index::bring_back(&mut sessions, session_id).is_empty()) { return; }
         match index::update(|sessions| Ok(index::bring_back(sessions, session_id))) {
@@ -12890,7 +12892,10 @@ impl SessionManager {
     /// gets the secrets they approved for this tab and it has not had. Only
     /// this restart keeps them; they end when they would have. A stop somebody
     /// asks for meanwhile wins, and one that fails gives them up.
-    pub fn restart_with_approvals(&self, session_id: &str, tab_id: &str) -> Result<()> {
+    ///
+    /// `true` once the agent has them. `false` where it does not start before
+    /// it is written to: the next message then starts it with them, while they hold.
+    pub fn restart_with_approvals(&self, session_id: &str, tab_id: &str) -> Result<bool> {
         use crate::enterprise_secrets::current_unix_ms;
         self.accepting_work()?;
         let rt_arc = self.runtime(session_id, tab_id)?;
@@ -12908,7 +12913,29 @@ impl SessionManager {
             self.secret_handles.revoke_for_tab(session_id, tab_id);
             return Err(error);
         }
-        self.ensure_started(session_id, tab_id)
+        let started = self.ensure_started(session_id, tab_id);
+        // A chat over pipes starts on a thread of its own.
+        let until = Instant::now() + if started.is_ok() && self.starts_unasked(session_id, tab_id) { APPROVALS_TAKEN_WITHIN } else { Duration::ZERO };
+        let waits = || self.secret_handles.has_unused_for_tab(session_id, tab_id, current_unix_ms());
+        while waits() && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        if rt_arc.lock().unwrap().stops_asked != asked {
+            // The stop may have come before there was anything to end.
+            self.stop_now(session_id, tab_id)?;
+            bail!("The agent was stopped meanwhile, so it was not started again.");
+        }
+        started?;
+        if !waits() { return Ok(true); }
+        // A message sent while it was being stopped started it first, without them.
+        anyhow::ensure!(!self.is_running(session_id, tab_id), "The agent was started by a message meanwhile and does not have the secret yet. Start it again once it is done.");
+        Ok(false)
+    }
+
+    /// Whether [`Self::ensure_started`] starts this tab's agent, which some
+    /// kinds leave to the first message.
+    fn starts_unasked(&self, session_id: &str, tab_id: &str) -> bool {
+        index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(|tab| {
+            tab.transport == index::AgentTransport::StructuredStdio || (!codex_stdio::selected(tab) && pty_first(&tab.harness).is_some())
+        })).unwrap_or(false)
     }
 
     fn stop_now(&self, session_id: &str, tab_id: &str) -> Result<()> {
@@ -13456,6 +13483,7 @@ impl SessionManager {
         crate::session_ops::close_tab_entry(session_id, tab_id).map_err(anyhow::Error::msg)?;
         self.cleanup_tab_maps(session_id, tab_id, &pane);
         self.secret_handles.revoke_for_tab(session_id, tab_id);
+        self.secret_handles.forget_given_to_tab(session_id, tab_id);
         self.observer.automation_failed(session_id, tab_id, "Its tab was closed.");
         self.sink.emit("session_updated", &index::get(session_id)?);
         self.sink.emit("tab_state_changed", &index::tab_state()?);

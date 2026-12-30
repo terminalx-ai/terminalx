@@ -207,8 +207,9 @@ impl AutoResumeWorker {
     /// A turn the owner of this computer started, with the message `seq`, runs
     /// in this tab. Written by the background loop: the send does not wait.
     pub fn note_own_turn(&self, session_id: &str, tab_id: &str, seq: u64) {
-        if self.all_stopped.load(Ordering::SeqCst) { return; }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // Asked with the lock held, or one that begins just then would be noted after all others were taken.
+        if self.all_stopped.load(Ordering::SeqCst) { return; }
         state.own_turns.insert(entry_key(session_id, tab_id), seq);
         state.marks_unsaved = true;
         drop(state);
@@ -241,9 +242,11 @@ impl AutoResumeWorker {
     /// A person stopped all agents, which is no restart: nothing goes on by
     /// itself at the next start, and each chat that was at work can say why.
     /// On disk before any agent ends, so that it holds however the stop goes.
-    pub fn all_stopped_by_a_person(&self) {
+    /// Returns the sessions that would have gone on.
+    pub fn all_stopped_by_a_person(&self) -> std::collections::BTreeSet<String> {
         let now = now_epoch_ms();
         self.all_stopped.store(true, Ordering::SeqCst);
+        let mut stopped = std::collections::BTreeSet::new();
         let (rev, snapshot) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let working: Vec<String> = state.own_turns.drain().map(|(key, _)| key).collect();
@@ -253,11 +256,13 @@ impl AutoResumeWorker {
                 entry.status = AutoResumeStatus::Cancelled;
                 entry.cancel_reason = Some(ALL_STOPPED.into());
                 entry.updated_at_ms = now;
+                stopped.insert(entry.session_id.clone());
                 log::debug!("session_recovery: {} does not go on: all agents were stopped", key.replace('\0', "/"));
             }
             for key in working {
                 state.bump_tab_rev(&key);
                 let Some((session_id, tab_id)) = key.split_once('\0') else { continue };
+                stopped.insert(session_id.to_string());
                 let entry = AutoResumeEntry {
                     session_id: session_id.into(), tab_id: tab_id.into(), dispatch_id: format!("ar-stopped-{}", uuid::Uuid::new_v4().simple()),
                     status: AutoResumeStatus::Cancelled, resets_at_ms: now, resume_at_ms: now, armed_at_ms: now, updated_at_ms: now, window: None, capped: false,
@@ -268,7 +273,12 @@ impl AutoResumeWorker {
             }
             state.next_snapshot_persisted()
         };
-        self.persist_snapshot(rev, &snapshot);
+        if let Err(error) = self.persist_snapshot_durable(rev, &snapshot) {
+            // Tried once more as the runtime ends ([`Self::runtime_ends`]).
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).marks_unsaved = true;
+            log::warn!("session_recovery: that all agents were stopped could not be written down: {error:#}");
+        }
+        stopped
     }
 
     /// Write the marks when they changed. Tried again by the next round of the loop when it fails.

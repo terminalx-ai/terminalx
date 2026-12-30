@@ -196,8 +196,8 @@ export function SecretRequestApproval({
           data-testid="secret-request-handle-status"
           className="rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs text-muted-foreground"
         >
-          Approved. The agent gets <span className="font-mono">{resolvedHandle.envVar}</span> the next time it
-          starts, within 5 minutes.
+          Approved. Start the agent again within 5 minutes to give it{" "}
+          <span className="font-mono">{resolvedHandle.envVar}</span>. Stop gives the approval up.
         </p>
       )}
       {blockedReason && (

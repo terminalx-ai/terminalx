@@ -410,10 +410,10 @@ export function SecretRequestCard({
         >
           <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span>
-            Approving reads the secret from 1Password and keeps it for 5 minutes, for this chat only. The
-            agent gets it as <span className="font-mono">{envVar}</span> the next time it starts. TerminalX
-            does not show it, and puts <span className="font-mono">[REDACTED]</span> in its place in what
-            the agent prints.
+            Approving reads the secret from 1Password, for this chat only. The agent gets it
+            as <span className="font-mono">{envVar}</span> when you start it again within 5 minutes.
+            TerminalX does not show it, and puts <span className="font-mono">[REDACTED]</span> in its place
+            in what the agent prints.
           </span>
         </p>
 

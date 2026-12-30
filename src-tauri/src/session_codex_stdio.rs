@@ -914,7 +914,8 @@ impl SessionManager {
         let policy = collaboration_v2::current();
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { Self::check_collaboration_permit(permit, &rt_arc.lock().unwrap())?; }
-        let child = self.host.spawn(&key, SpawnSpec { program: &program, args: &native.args, cwd: Path::new(cwd), env: &env, unset: &native.unset }, sink);
+        // With the secrets the person approved for this tab, as every other agent starts.
+        let child = self.host.spawn_with_secret_scope(&key, SpawnSpec { program: &program, args: &native.args, cwd: Path::new(cwd), env: &env, unset: &native.unset }, session, Some(tab), sink);
         let Ok(child) = child else {
             return child.map(|_| ());
         };

@@ -2346,9 +2346,12 @@ pub struct ApprovedSecretHandleStore {
     handles: Mutex<HashMap<String, StoredSecretHandle>>,
     pending_requests: Mutex<HashMap<String, RegisteredSecretRequest>>,
     has_scrub_targets: AtomicBool,
-    /// What the running agent of each `(session, tab)` was started with, only
-    /// to clean what it says: it holds the value for as long as it runs, which
-    /// is longer than its approval. Never handed to another process.
+    /// What the agents of each `(session, tab)` were started with, only to
+    /// clean what is said there. An agent holds the value for as long as it
+    /// runs, which is longer than its approval, and may have written it into
+    /// its own history, from which a later start can say it again: so it is
+    /// kept until the tab is closed, not only until its agent is stopped. It
+    /// can only clean, and is never handed to another process.
     given: Mutex<HashMap<(String, String), Vec<RedactedSecret>>>,
 }
 
@@ -3024,8 +3027,10 @@ impl ApprovedSecretHandleStore {
                 snapshot.extend(entry.injection.snapshot_secrets());
             }
         }
-        if let Some(tab_id) = tab_id {
-            self.given.lock().entry((session_id.into(), tab_id.into())).or_default().extend(snapshot.iter().cloned());
+        if let Some(tab_id) = tab_id.filter(|_| !snapshot.is_empty()) {
+            let mut given = self.given.lock();
+            let known = given.entry((session_id.into(), tab_id.into())).or_default();
+            for secret in &snapshot { if !known.contains(secret) { known.push(secret.clone()); } }
         }
         Ok((env_names, snapshot))
     }
@@ -3402,8 +3407,8 @@ impl ApprovedSecretHandleStore {
         }
     }
 
-    /// The secrets the running agent of `(session_id, tab_id)` was started
-    /// with, whether or not their approval still holds.
+    /// The secrets the agents of `(session_id, tab_id)` were started with,
+    /// whether or not their approval still holds.
     pub(crate) fn given_to_tab(&self, session_id: &str, tab_id: &str) -> Vec<RedactedSecret> {
         let given = self.given.lock();
         if given.is_empty() { return Vec::new(); }
@@ -3847,10 +3852,14 @@ impl ApprovedSecretHandleStore {
         before.saturating_sub(map.len())
     }
 
-    /// Revokes and zeroizes all handles bound to `(session_id, tab_id)`, and
-    /// what its agent was started with: the agent has ended.
-    pub fn revoke_for_tab(&self, session_id: &str, tab_id: &str) -> usize {
+    /// The tab is closed: nothing more is said in it, so what its agents were
+    /// started with is no longer needed to clean it. Zeroized.
+    pub(crate) fn forget_given_to_tab(&self, session_id: &str, tab_id: &str) {
         self.given.lock().remove(&(session_id.to_string(), tab_id.to_string()));
+    }
+
+    /// Revokes and zeroizes all handles bound to `(session_id, tab_id)`.
+    pub fn revoke_for_tab(&self, session_id: &str, tab_id: &str) -> usize {
         let mut map = self.handles.lock();
         let before = map.len();
         map.retain(|_, entry| {
@@ -3876,6 +3885,12 @@ impl ApprovedSecretHandleStore {
         let taken = ids.into_iter().filter_map(|id| map.remove(&id).map(|entry| (id, entry))).collect();
         self.refresh_scrub_flag(&map);
         UnusedApprovals(taken)
+    }
+
+    /// Whether an approval bound to exactly this tab still waits for a process.
+    pub(crate) fn has_unused_for_tab(&self, session_id: &str, tab_id: &str, now_ms: u64) -> bool {
+        self.handles.lock().values().any(|entry| entry.metadata.expires_at_ms > now_ms && !entry.metadata.injected_into_child_env
+            && entry.scope.as_ref().is_some_and(|scope| scope.matches_exact(session_id, Some(tab_id))))
     }
 
     /// Puts back what [`Self::take_unused_for_tab`] took, with the scope and
@@ -5560,10 +5575,13 @@ mod tests {
         let kept = store.take_unused_for_tab("s", "a", now);
         assert!(store.metadata_for_handle(&unused, now).is_none() && store.metadata_for_handle(&other, now).is_some());
         assert_eq!(store.revoke_for_tab("s", "a"), 1, "what the old agent had goes with it");
+        assert!(!store.has_unused_for_tab("s", "a", now));
         assert_eq!(store.put_back(kept, now), 1);
+        assert!(store.has_unused_for_tab("s", "a", now) && !store.has_unused_for_tab("s", "a", now + 60_000));
         assert!(store.metadata_for_handle(&used, now).is_none());
         assert!(env("b", now).iter().all(|name| name == "OTHER_KEY"), "it is still that tab's alone");
         assert_eq!(env("a", now), ["NEW_KEY"]);
+        assert!(!store.has_unused_for_tab("s", "a", now));
         assert!(env("a", now).is_empty(), "once");
 
         // Its five minutes are not made longer, and an ordinary stop ends it.
@@ -5576,7 +5594,7 @@ mod tests {
     }
 
     #[test]
-    fn what_a_running_agent_was_given_is_cleaned_after_its_approval_is_over_until_it_ends() {
+    fn what_an_agent_was_given_is_cleaned_after_its_approval_and_after_a_stop_until_its_tab_is_closed() {
         let store = ApprovedSecretHandleStore::new();
         let (now, late) = (10_000, 10_000 + DEFAULT_SECRET_HANDLE_TTL_MS + 1);
         let start = |request: &str, value: &str, tab: &str| {
@@ -5598,8 +5616,13 @@ mod tests {
         assert!(said("a", "sk_first_000111").contains("the key is [REDACTED]"));
         // It is kept to clean with, and nothing else: the next start does not get it.
         assert!(store.apply_bound_handles_to_command("s", Some("a"), &[], &mut std::process::Command::new("echo"), late).unwrap().0.is_empty());
-        // The end of one agent lets go of its own only.
+        // Stopped and started again, it can still know the value from its own history.
         store.revoke_for_tab("s", "a");
+        assert!(said("a", "sk_first_000111").contains("the key is [REDACTED]"));
+        start("again", "sk_first_000111", "a");
+        assert_eq!(store.given_to_tab("s", "a").len(), 1, "kept once");
+        // A closed tab lets go of its own only.
+        store.forget_given_to_tab("s", "a");
         assert!(store.given_to_tab("s", "a").is_empty());
         assert!(said("b", "sk_second_000222").contains("[REDACTED]"));
         store.revoke_for_session("s");

@@ -550,7 +550,7 @@ impl Sessions {
     }
 
     /// See `SessionManager::restart_with_approvals`.
-    pub fn restart_with_approvals(&self, session: &str, tab: &str) -> Result<()> {
+    pub fn restart_with_approvals(&self, session: &str, tab: &str) -> Result<bool> {
         self.tab("restartWithApprovals", session, tab, json!({}))
     }
 

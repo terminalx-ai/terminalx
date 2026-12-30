@@ -1260,7 +1260,7 @@ mod program_starts_tests {
     #[test]
     fn agent_programs_are_started_by_command_for() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let start = regex::Regex::new(r"Command::new\(&?(?:[a-z_]+\.)?(?:program|binary|resolved|path|launcher|gt_bin|command|agent|cli)\)").unwrap();
+        let start = regex::Regex::new(r"Command::new\(&?(?:[a-z_]+\.)?(?:program|binary|resolved|path|launcher|gt_bin|command|agent|cli|npx|npm|pnpm|yarn|bun|node)\)").unwrap();
         let (mut folders, mut found) = (vec![root.clone()], Vec::new());
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {
