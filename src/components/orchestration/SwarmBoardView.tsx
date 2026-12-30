@@ -88,7 +88,7 @@ import {
   type SwarmWorker,
   type SwarmWorkerState,
 } from "@/lib/swarmBoard";
-import { readingPlace, rememberReadingPlace, rememberSwarmTab, shownSwarmTab, useTeamState } from "@/lib/swarmBoardMemory";
+import { readingPlace, rememberReadingPlace, rememberSwarmTab, shownSwarmTab, UNFOLDED_AGENT, useTeamState } from "@/lib/swarmBoardMemory";
 import type { SwarmPlanTask, SwarmWorkspaceMode } from "@/lib/swarmClient";
 import { parseMachineTargetToken } from "@/lib/swarmCommand";
 import { workerPlace } from "@/components/orchestration/workerPlace";
@@ -162,7 +162,7 @@ export interface SwarmBoardViewProps {
   onSendMessage?: (draft: SwarmMessageDraft) => unknown;
   /** Called when the user marks the board read up to the latest message seq. */
   onMarkRead?: (upToSeq: number) => void;
-  /** Called when a user clicks a worker tile/row/node to inspect or focus that worker. */
+  /** Called when a user clicks an agent on the map or beside a task. Its row and its tile show it on the board itself. */
   onSelectWorker?: (worker: SwarmWorker) => void;
   /**
    * Called when the user opens a worker's own agent tab from its Members row
@@ -749,7 +749,8 @@ export function SwarmBoardView({
   // A default set on this computer names machines the other one does not know.
   const defaultTargetToken = (!ledElsewhere && formatMachineTargetToken(defaultMachineTarget)) || "local";
   const [memberQuery, setMemberQuery] = useState("");
-  const [expandedMemberHandle, setExpandedMemberHandle] = useState<string | null>(null);
+  // Kept with the team: the panel takes the board away while it shows something else.
+  const [expandedMemberHandle, setExpandedMemberHandle] = useTeamState<string | null>(state.swarmId, UNFOLDED_AGENT, null);
   const [retiredOpen, setRetiredOpen] = useState(false);
   const defaultSelection = useMemo<ModelSelectionValue>(
     () => ({ agent: defaultWorkerAgent ?? null, model: defaultWorkerModel ?? null, effort: defaultWorkerEffort ?? null }),
@@ -857,7 +858,6 @@ export function SwarmBoardView({
 
   useEffect(() => {
     setSwitchingWorker(null);
-    setExpandedMemberHandle(null);
     setInspectedWorkerName(null);
     setSelectedTeamHandle(null);
     setReplayIndex(null);
@@ -1643,15 +1643,13 @@ export function SwarmBoardView({
         <div
           role="button"
           tabIndex={0}
-          onClick={() => {
-            setExpandedMemberHandle((prev) => (prev === handle ? null : handle));
-            onSelectWorker?.(worker);
-          }}
+          aria-expanded={isExpandedRow}
+          // Only unfolds: what can be done with the agent is in the row, and must stay in sight.
+          onClick={() => setExpandedMemberHandle((prev) => (prev === handle ? null : handle))}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               setExpandedMemberHandle((prev) => (prev === handle ? null : handle));
-              onSelectWorker?.(worker);
             }
           }}
           className="flex cursor-pointer items-start gap-3 text-left"
@@ -2341,7 +2339,6 @@ export function SwarmBoardView({
                     type="button"
                     data-testid="swarm-team-featured"
                     onClick={() => {
-                      onSelectWorker?.(featuredWorker);
                       setExpandedMemberHandle(normalizeHandle(featuredWorker.name));
                       setActiveTab("members");
                     }}
@@ -2418,10 +2415,7 @@ export function SwarmBoardView({
                         aria-label={`@${handle}, ${needsPerson(worker) ? "Needs you" : workerStateWord(worker.state)}`}
                         aria-pressed={selected}
                         title={`@${handle}`}
-                        onClick={() => {
-                          setSelectedTeamHandle((prev) => (prev === handle ? null : handle));
-                          onSelectWorker?.(worker);
-                        }}
+                        onClick={() => setSelectedTeamHandle((prev) => (prev === handle ? null : handle))}
                         className="group relative flex w-14 flex-col items-center gap-1 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
                       >
                         <div className="relative">

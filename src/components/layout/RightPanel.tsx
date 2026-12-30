@@ -61,7 +61,8 @@ import {
 } from "@/lib/swarmCommand";
 import { getSwarmSnapshot, type SwarmRpcClient, type SwarmTransportTarget } from "@/lib/swarmClient";
 import { setupActive, useWorkspaceSetup } from "@/lib/workspaceSetup";
-import type { SwarmWorker } from "@/lib/swarmBoard";
+import { normalizeHandle, type SwarmWorker } from "@/lib/swarmBoard";
+import { showSwarmAgent } from "@/lib/swarmBoardMemory";
 import { openTarget, setActiveTab } from "@/lib/sessions";
 import { closeReview, confirmEndShells, openSwarmWorkerTab } from "@/lib/tabActions";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
@@ -2787,6 +2788,10 @@ export const RightPanel = memo(function RightPanel({
             <RightPanelSubagentTab
               worker={activeSubagent}
               onFocusTab={() => focusWorkerSession(activeSubagent)}
+              onManage={effectiveSwarmId ? () => {
+                showSwarmAgent(effectiveSwarmId, normalizeHandle(activeSubagent.name));
+                openCoreTab("swarm");
+              } : undefined}
               onOpenSwarm={() => openCoreTab("swarm")}
             />
           )}
