@@ -845,6 +845,35 @@ mod tests {
     }
 
     #[test]
+    fn the_start_closes_open_turns_but_not_of_chats_handed_over_or_taken_up() {
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("checkout");
+        std::fs::create_dir(&cwd).unwrap();
+        let cwd = crate::paths::canonicalize(&cwd).unwrap();
+        for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "Initial"]] {
+            crate::git::run(&cwd, args).unwrap();
+        }
+        let chats = ["left", "handed-over", "taken-up"].map(|id| serde_json::from_value::<index::SessionEntry>(json!({"id":id, "projectPath":cwd,"cwd":cwd,"title":id, "created":"now", "modified":"now", "tabs":[{"id":format!("{id}-tab"),"harness":"claude","created":"now"}]})).unwrap());
+        index::save(&chats).unwrap();
+        for chat in &chats {
+            let mut event: Payload = serde_json::from_value(json!({"type":"user_message","text":"Go","images":[],"queued":false})).unwrap();
+            crate::checkpoints::observe(&chat.id, &chat.tabs[0].id, 1, &mut event).unwrap();
+        }
+        let said = |id: &str| crate::checkpoints::get(id, &format!("{id}-tab"), 1).unwrap().and_then(|turn| turn.unavailable_reason);
+        let kept = HashSet::from([("handed-over".to_string(), "handed-over-tab".to_string())]);
+        let started = crate::checkpoints::runtime_starts(kept.clone());
+        let m = manager();
+        let waiting = m.close_orphaned_turns_once(started, &kept, &HashSet::from(["taken-up".to_string()]), None).unwrap();
+        assert_eq!(waiting.iter().map(|(session, _)| session.as_str()).collect::<Vec<_>>(), ["taken-up"]);
+        assert!(said("left").is_some_and(|reason| reason.contains("couldn't be saved when it ended")));
+        assert_eq!((said("handed-over"), said("taken-up")), (None, None));
+        // Its automation did not take it up after all.
+        assert!(m.close_orphaned_turns_once(started, &kept, &HashSet::new(), Some(waiting)).unwrap().is_empty());
+        assert!(said("taken-up").is_some());
+        assert_eq!(said("handed-over"), None);
+    }
+
+    #[test]
     fn reset_switches_both_histories_and_undo_survives_runtime_restart() {
         let _home = store::temp_home();
         // A harmless stand-in accepts --resume but never calls a provider.

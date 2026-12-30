@@ -7,6 +7,7 @@ pub(crate) mod bytes;
 mod retention;
 #[cfg(test)]
 pub use retention::enforce_for_test as enforce_retention;
+pub(crate) use retention::schedule_trim;
 
 #[cfg(test)]
 thread_local! {

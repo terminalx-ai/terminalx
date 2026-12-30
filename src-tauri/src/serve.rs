@@ -796,6 +796,8 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     #[cfg(not(unix))]
     let going_on: std::collections::HashSet<String> = std::collections::HashSet::new();
     let handed_over = adopted_any(&adopted);
+    // Before anything here can begin a turn: what is open from before is not this runtime's.
+    let started = crate::checkpoints::runtime_starts(kept_tabs.clone());
     let lifetime = (options.runtime_kind == RuntimeKind::Local && !guest_mode).then(|| {
         crate::local_runtime::Lifetime::starting(crate::local_runtime::idle::clamp_idle_rest(
             Duration::from_secs(options.idle_grace_seconds),
@@ -963,6 +965,8 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
             let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || {
                 manager.continue_cut_off_turns(&kept, &automated);
                 drop(turns_taken_up);
+                // Last, once it is known who goes on.
+                manager.close_orphaned_turns(started, &kept, &automated);
             });
             if let Err(error) = spawned { log::error!("continue the turns that were cut off: {error}"); }
         }
