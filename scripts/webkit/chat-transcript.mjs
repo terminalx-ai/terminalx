@@ -15,6 +15,7 @@ const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Chat } from '/src/components/chat/Chat.tsx';
+import { TurnBlock } from '/src/components/chat/TurnBlock.tsx';
 import { ResetChatDialog } from '/src/components/session/ResetChatDialog.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { buildTranscript } from '/packages/portable/src/transcript.ts';
@@ -69,6 +70,13 @@ window.draw = ({ fold = true, reset = false, failed = false } = {}) => {
     {reset && <ResetChatDialog sessionId="s" tabId="t" endSeq={9} target={{ turn: 2, removed: [3, 4], files: 3 }} agent="Claude Code" onClose={() => {}} onWarning={() => {}} />}
   </div></TooltipProvider>);
 };
+// A message for each kind of last block, with its time under it, and one after it.
+const fence = String.fromCharCode(96).repeat(3);
+const endings = { paragraph: 'Words.', table: 'Words:\\n\\n| a | b |\\n|---|---|\\n| 1 | 2 |', code: 'Words:\\n\\n' + fence + 'js\\nlet a = 1;\\n' + fence, list: '- one\\n- two\\n  - nested', quote: '> Quoted.', heading: '## Heading', rule: 'Words.\\n\\n---', media: 'Saved to /repo/shot.svg', missing: 'Saved to /repo/gone.svg' };
+window.drawEndings = () => root.render(<TooltipProvider><main style={{ width: 720, padding: 16 }}>{Object.entries(endings).map(([kind, text]) => {
+  const turn = buildTranscript([ev(0, { type: 'user_message', text: 'q', queued: false }), ev(60, { type: 'assistant_text', text }), ev(300, { type: 'assistant_text', text: 'Next.' })], true).turns[0];
+  return <section key={kind} data-ending={kind}><TurnBlock turn={turn} sessionId="s" tabId="t" cwd="/repo" stream={[]} working /></section>;
+})}</main></TooltipProvider>);
 window.draw();
 `;
 
@@ -107,19 +115,18 @@ try {
     assert.equal((await fold.innerText()).replace(/\s+/g, ' ').trim(), 'Worked for 1m 12s 2 files edited, 1 command', 'calm Worked for <duration> label, then what it did');
     assert.equal(await fold.locator('svg').last().evaluate((el) => el === el.parentElement.lastElementChild), true, 'chevron trails the label');
 
-    // The reader's bubble: hairline border, right-aligned, about 560 wide at most; its time comes under it with the pointer.
+    // The reader's bubble: hairline border, right-aligned, about 560 wide at most, its time inside.
     const bubble = chat.getByTestId('reader-message').first().locator('> div').first();
     const box = await bubble.boundingBox();
     const column = await chat.locator('> div').boundingBox();
     assert.ok(box.width <= 561 && Math.abs(box.x + box.width - (column.x + column.width - 24)) < 2, `bubble right-aligned and ≤ 560: ${JSON.stringify(box)}`);
     assert.notEqual(await bubble.evaluate((el) => getComputedStyle(el).borderTopWidth), '0px');
-    assert.equal(await bubble.locator('time').count(), 0, 'no time inside the bubble');
-    await bubble.hover();
-    const sentAt = chat.getByTestId('reader-message').first().getByTestId('prompt-relative-time');
-    await page.waitForFunction((el) => getComputedStyle(el.closest('[data-testid=prompt-hover-actions]')).opacity === '1', await sentAt.elementHandle());
-    assert.ok((await sentAt.innerText()).trim() && /\d{1,2}:\d{2}/.test(await sentAt.getAttribute('title')), 'the time under the bubble, in full in its tooltip');
+    const sentAt = bubble.locator('time');
+    assert.equal(await sentAt.count(), 1, 'one time inside the bubble');
+    assert.ok(await sentAt.isVisible() && await sentAt.evaluate((el) => !el.closest('[data-testid=prompt-hover-actions]')), 'the time is there without the pointer');
+    assert.ok((await sentAt.innerText()).trim() && /\d{1,2}:\d{2}/.test(await sentAt.getAttribute('title')), 'the time, in full in its tooltip');
     const timeBox = await sentAt.boundingBox();
-    assert.ok(timeBox.y >= box.y + box.height - 1 && timeBox.x + timeBox.width <= box.x + box.width + 1, `the time stands under the bubble: ${JSON.stringify({ timeBox, box })}`);
+    assert.ok(timeBox.y + timeBox.height <= box.y + box.height && Math.abs(timeBox.x + timeBox.width - (box.x + box.width)) < 24, `the time ends the bubble at its right: ${JSON.stringify({ timeBox, box })}`);
     assert.equal(await chat.getByTestId('turn-divider').count(), 0, 'no day divider');
 
     // The footer: quiet timestamp (without repeating Worked/duration), copy and Second opinion. Cache hit and speed are a press on the time away.
@@ -245,6 +252,26 @@ try {
     await page.screenshot({ path: join(shots, `${theme}-reset.png`), fullPage: false });
 
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow');
+
+    // The time under an agent's message stands at one distance from it, whatever the message ends in.
+    await page.evaluate(() => {
+      const { answers } = window.__PW_STUB__;
+      answers.inspect_local_path = ({ path }) => { if (path.includes('gone')) throw new Error('not found'); return { kind: 'file', path, root: '/repo', rel: 'shot.svg', outsideWorkspace: false }; };
+      answers.read_text_file = { content: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40"/></svg>', binary: false, truncated: false, size: 100 };
+      window.drawEndings();
+    });
+    await page.locator('[data-ending=media] [data-testid=chat-media-item] img').waitFor();
+    await page.locator('[data-ending=table] table').waitFor();
+    await page.locator('[data-ending=code] pre').waitFor();
+    await page.waitForTimeout(300);
+    const gaps = await page.locator('[data-ending]').evaluateAll((sections) => sections.map((section) => {
+      const time = section.querySelector('[data-testid=turn-reply-content] time').parentElement;
+      const above = [...time.parentElement.querySelectorAll('*')].filter((el) => el !== time && !time.contains(el) && el.getClientRects().length);
+      return [section.dataset.ending, Math.round(time.getBoundingClientRect().top - Math.max(...above.map((el) => el.getBoundingClientRect().bottom)))];
+    }));
+    assert.equal(gaps.length, 9);
+    assert.ok(gaps.every(([, gap]) => gap === 4), `the time stands 4px under every kind of message: ${JSON.stringify(gaps)}`);
+    await page.screenshot({ path: join(shots, `${theme}-endings.png`), fullPage: true });
     assert.deepEqual(errors, []);
     await page.close();
   }

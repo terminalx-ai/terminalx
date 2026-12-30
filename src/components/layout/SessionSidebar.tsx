@@ -727,7 +727,7 @@ export function handleSidebarListKeyDown(event: KeyboardEvent<HTMLElement>) {
  * that belong to none. Workspaces and tabs are not levels here; a row names
  * its branch, and the full tree is one click away as the detailed sidebar.
  */
-export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenPortfolio, onOpenAutomations, onOpenSkills, footerStatus, visibility: visibilityOverrides }: RailProps) {
+export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSettings, onOpenAccount, onSearch, onOpenHome, onNewSession, onOpenIssues, onOpenAgents, onOpenPortfolio, onOpenAutomations, onOpenSkills, visibility: visibilityOverrides }: RailProps) {
   const visibility = useResolvedSidebarVisibility(visibilityOverrides);
   const store = useSessionStore();
   const order = useSidebarOrder();
@@ -1162,7 +1162,6 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         showAccountFooter={visibility.showAccountFooter}
         onOpenAccount={onOpenAccount}
         onOpenSettings={onOpenSettings}
-        status={footerStatus}
       />
     </div>
   );
@@ -1457,38 +1456,27 @@ const FOOTER_ICON =
   "size-7 shrink-0 rounded-lg text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4 @max-[260px]/sidebar-footer:size-6";
 
 /**
- * Usage, agents and the runtime, in the room the footer's buttons leave. What does not fit goes to a second line that
- * is cut off, the last first, so nothing is shown in half and the account at the far end is always there to press. In
- * the narrowest sidebar usage is its number alone.
- */
-const FOOTER_STATUS = "flex h-7 min-w-0 flex-wrap items-center gap-x-1 gap-y-7 overflow-hidden before:-me-1 before:h-7 before:content-[''] @max-[230px]/sidebar-footer:[&_[data-testid=sidebar-footer-usage]>svg]:hidden @max-[260px]/sidebar-footer:gap-x-0.5 @max-[260px]/sidebar-footer:before:-me-0.5";
-
-/**
- * The sidebar's footer: one quiet row. Settings leads, then Pull requests where there are any, then usage; Update and the
- * account sit at the far end. The full account bar stays behind `showAccountFooter`.
+ * The sidebar's footer: one quiet row. Settings leads, then Pull requests where there are any; Update and the
+ * account sit at the far end. Usage is the status bar's. The full account bar stays behind `showAccountFooter`.
  */
 export function SidebarFooter({
   showAccountFooter,
   onOpenAccount,
   onOpenSettings,
-  status,
 }: {
   showAccountFooter: boolean;
   onOpenAccount: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
-  /** Usage and resources: what the status bar says while the sidebar is closed. */
-  status?: ReactNode;
 }) {
   if (showAccountFooter) {
     return (
-      // The same container name as the icon row, so usage and resources tighten the same way in either.
+      // The same container name as the icon row, so the buttons tighten the same way in either.
       <div className="@container/sidebar-footer shrink-0 border-t border-hairline">
       <div className="flex items-center gap-1 overflow-hidden px-2.5 py-2 @max-[260px]/sidebar-footer:gap-0.5 @max-[260px]/sidebar-footer:px-1.5" data-testid="sidebar-account-row">
         {/* The account; Settings keeps the far end. */}
         <div className="min-w-8 flex-1">
           <AccountSidebarEntry onOpenAccount={onOpenAccount} />
         </div>
-        {status && <div className={FOOTER_STATUS}>{status}</div>}
         <AgentUpdatesButton className={FOOTER_ICON} />
         <UpdateButton compact />
         <WithTooltip label="Settings" shortcut="app.settings" side="top">
@@ -1500,17 +1488,15 @@ export function SidebarFooter({
       </div>
     );
   }
-  return <SidebarIconFooter onOpenAccount={onOpenAccount} onOpenSettings={onOpenSettings} status={status} />;
+  return <SidebarIconFooter onOpenAccount={onOpenAccount} onOpenSettings={onOpenSettings} />;
 }
 
 function SidebarIconFooter({
   onOpenAccount,
   onOpenSettings,
-  status,
 }: {
   onOpenAccount: () => void;
   onOpenSettings: (tab?: SettingsTab) => void;
-  status?: ReactNode;
 }) {
   const store = useSessionStore();
   const openSession = store.selectedSessionId != null ? store.sessions.find((entry) => entry.id === store.selectedSessionId) : undefined;
@@ -1551,7 +1537,6 @@ function SidebarIconFooter({
           </Button>
         </WithTooltip>
       )}
-      {status && <div className={FOOTER_STATUS}>{status}</div>}
       <span aria-hidden className="min-w-0 flex-1" data-testid="sidebar-footer-spacer" />
       <AgentUpdatesButton className={FOOTER_ICON} />
       <UpdateButton compact />

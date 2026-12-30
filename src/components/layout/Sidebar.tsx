@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { ProjectRail, type SidebarVisibilityConfig } from "./ProjectRail";
 
@@ -49,7 +49,6 @@ export const Sidebar = memo(function Sidebar({
   onOpenAutomations,
   onOpenSkills,
   onSearch,
-  footerStatus,
   visibility,
 }: {
   onToggle: () => void;
@@ -63,7 +62,6 @@ export const Sidebar = memo(function Sidebar({
   onOpenAutomations: () => void;
   onOpenSkills: () => void;
   onSearch: () => void;
-  footerStatus?: ReactNode;
   visibility?: Partial<SidebarVisibilityConfig>;
 }) {
   const { sidebarWidth } = usePrefs();
@@ -141,7 +139,6 @@ export const Sidebar = memo(function Sidebar({
           onOpenAutomations={onOpenAutomations}
           onOpenSkills={onOpenSkills}
           onSearch={onSearch}
-          footerStatus={footerStatus}
           visibility={visibility}
         />
       </div>

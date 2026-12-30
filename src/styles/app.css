@@ -836,6 +836,11 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
 .prose-chat > :last-child {
   margin-bottom: 0;
 }
+/* A message with its time under it: the last block, whatever it is, leaves no margin of its own (a table has none, a
+   paragraph 11px), so the time stands at one distance. Only the trailing edge: last children of last children. */
+.timed-message .prose-chat :last-child:not(.timed-message .prose-chat :not(:last-child) *) {
+  margin-bottom: 0;
+}
 .prose-chat p,
 .prose-chat ul,
 .prose-chat ol,

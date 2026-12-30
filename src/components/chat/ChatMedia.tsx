@@ -24,7 +24,7 @@ const SVG_MOST = 2 * 1024 * 1024;
 export function ChatMedia({ paths, context }: { paths: string[]; context: ChatLinkContext }) {
   if (!paths.length) return null;
   return (
-    <div className="mt-2 flex flex-col items-start gap-2" data-testid="chat-media">
+    <div className="mt-2 flex flex-col items-start gap-2 empty:hidden" data-testid="chat-media">
       {paths.map((path) => <MediaItem key={path} path={path} context={context} />)}
     </div>
   );

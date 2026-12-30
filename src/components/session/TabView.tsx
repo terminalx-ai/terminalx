@@ -55,6 +55,7 @@ import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
 import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
 import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
+import { useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
 import {
   buildUnifiedModelChoices,
   getModelLoadoutSlot,
@@ -1671,11 +1672,7 @@ export function TabView({
   }, [canAppSlashCommands, tab.harness, backend.setFastMode, local]);
 
   const favEnabled = focused && active && (local || canConfigureTab) && !continuationOpen && !terminalMode;
-  useShortcut("composer.favouriteModel1", () => applyFavouriteByIndex(0), { global: true, enabled: favEnabled });
-  useShortcut("composer.favouriteModel2", () => applyFavouriteByIndex(1), { global: true, enabled: favEnabled });
-  useShortcut("composer.favouriteModel3", () => applyFavouriteByIndex(2), { global: true, enabled: favEnabled });
-  useShortcut("composer.favouriteModel4", () => applyFavouriteByIndex(3), { global: true, enabled: favEnabled });
-  useShortcut("composer.favouriteModel5", () => applyFavouriteByIndex(4), { global: true, enabled: favEnabled });
+  useFavouriteModelShortcuts(applyFavouriteByIndex, { enabled: favEnabled });
 
   // The hard stop has no keys unless the reader gives it some. A cloud tab's terminal view passes those through too.
   useShortcut("session.stop", () => (takesKey() ? (actions.pressedWith("shortcut"), stop("chat"), true) : false), {
