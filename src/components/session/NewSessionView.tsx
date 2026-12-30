@@ -40,6 +40,7 @@ import {
   runtimeSupportsVendorCloud,
   vendorCloudSupportedOnHost,
 } from "@/lib/vendorCloud";
+import { claudeRootModeHint } from "@/lib/machineListen";
 import { LaunchAutoPrMenu } from "@/components/chat/AutoPrMenu";
 import { draftAiEditor } from "@/lib/aiEdit";
 import { AttachButton, DropHint, useAttachments } from "@/components/chat/useImageAttachments";
@@ -2610,6 +2611,7 @@ export function NewSessionView({
                       disabled={busy}
                       heading="What it may do without asking"
                       settingsMode={prefs.lastMode}
+                      bypassHint={claudeRootModeHint(machine?.machine?.runsAs, harness?.id)}
                       onChoose={menuSelection.selectMode}
                       testId="new-session-permission-mode"
                     />

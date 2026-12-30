@@ -215,6 +215,11 @@ async fn a_computer_pairs_by_code_once_the_machine_allows_it() {
     assert_eq!(machine.machine_id, rig.keypair.host_id());
     assert_eq!(machine.public_key_b64, rig.keypair.public_key_b64());
     assert_eq!(machine.route, MachineRoute::ThisNetwork);
+    assert!(
+        machine.other.get("runsAs").and_then(|value| value.get("user")).and_then(|value| value.as_str()).is_some_and(|user| !user.is_empty()),
+        "freshly paired machine carries sanitized runsAs from machine.describe: {:?}",
+        machine.other
+    );
     assert_eq!(machines.list().unwrap(), vec![(*machine).clone()]);
     assert!(machines.inspect(&encoded).unwrap().already_paired);
     use crate::keychain::SecretStore as _;

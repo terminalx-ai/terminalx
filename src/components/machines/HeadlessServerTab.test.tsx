@@ -64,6 +64,7 @@ describe("Add a machine: Headless server (screen 21.06)", () => {
     expect(within(steps[0]).getByText(INSTALL_COMMAND).tagName).toBe("CODE");
     expect(INSTALL_COMMAND).toBe("curl -fsSL https://terminalx.ai/install.sh | sh");
     expect(within(steps[0]).getByText("Linux x64 and arm64, and macOS. Installs a user service that starts at boot.")).toBeTruthy();
+    expect(within(steps[0]).getByText("Run as a non-root user so Claude Code can use Full access.")).toBeTruthy();
     expect(LOGIN_COMMAND).toBe("terminalx-serve login");
     expect(within(steps[1]).getByText(LOGIN_COMMAND).tagName).toBe("CODE");
     expect(within(steps[1]).getByText(PAIR_COMMAND).tagName).toBe("CODE");
