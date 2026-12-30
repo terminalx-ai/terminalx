@@ -8472,6 +8472,8 @@ impl Rig {
     fn asked_over_pipes() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {
         let (rig, engine) = Rig::chatting("opus");
         index::update_tab(SESSION, TAB, |tab| { tab.transport = index::AgentTransport::StructuredStdio; Ok(()) }).unwrap();
+        // Where the app itself reads a chat, as whoever waits for one does.
+        rig.rt.lock().unwrap().log_path = store::log_path(SESSION, TAB).unwrap();
         rig.manager.send_from_person(SESSION, TAB, "Fix the check.".into(), Vec::new(), None, Vec::new(), None).unwrap();
         assert!(rig.turn_open());
         (rig, engine)
