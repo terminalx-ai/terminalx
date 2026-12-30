@@ -4649,6 +4649,27 @@ impl SwarmManager {
         Ok(true)
     }
 
+    /// `name` goes on by itself with a turn that was cut off, so it stays at work and keeps its
+    /// place. A message it was woken for and has not read must not count as ignored when that turn
+    /// ends: it comes after it.
+    pub fn keep_at_work(&self, swarm_id: &str, name: &str) -> Result<()> {
+        let handle = normalize_handle(name);
+        {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == handle && m.is_live() && m.wake_mode == SwarmWakeMode::Working) else {
+                return Ok(());
+            };
+            if member.last_nudged_seq > member.last_read_seq {
+                member.last_nudged_seq = member.last_read_seq;
+                inst.persist_state_files()?;
+            }
+        }
+        self.release_held_wake(swarm_id, &handle, Some(HeldWakeReason::Restart))
+    }
+
     /// Take the wakes that were on their way when the runtime ended: whoever settles them asks
     /// each member's read mark whether they arrived.
     pub fn take_uncertain_deliveries(&self, swarm_id: &str) -> Vec<SwarmWake> {

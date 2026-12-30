@@ -6640,6 +6640,12 @@ impl SessionManager {
                     )?;
                     Ok(())
                 }
+
+                fn cut_off_timer(&self, entry: &crate::session_recovery::AutoResumeEntry) {
+                    // The runtime ends: what becomes of the turn is seen at the next start.
+                    if self.0.accepting_work().is_err() { return; }
+                    if let Some(host) = self.0.swarm_host_if_loaded() { host.cut_off_timer(entry); }
+                }
             }
             let mut dispatch_mgr = manager.clone();
             drop(dispatch_mgr.watcher_lifetime.take());
@@ -12723,9 +12729,12 @@ impl SessionManager {
             // this async observer even when no timer exists yet.
             let expected_rev = self.auto_resume.tab_revision(&session_id, &tab_id);
             let mgr = self.clone();
+            // The turn's end is told to its swarm at once: it waits for what is found out here.
+            let deciding = lost.then(|| self.auto_resume.deciding(&session_id, &tab_id));
             // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
             // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
             std::thread::spawn(move || {
+                let _deciding = deciding;
                 if reset.is_none() {
                     match mgr.goes_on_by_itself(&session_id, &tab_id) {
                         Ok(true) => {}

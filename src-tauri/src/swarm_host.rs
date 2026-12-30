@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::session_recovery::cut_off::Cause;
+use crate::session_recovery::{AutoResumeEntry, AutoResumeStatus};
 use crate::store::index::AgentTransport;
 use crate::swarm_board::{
     normalize_handle, normalize_swarm_agent, normalize_swarm_effort, parse_machine_target_token,
@@ -37,6 +39,12 @@ const STOP_LATE_WITHIN_HOURS: i64 = 1;
 const WAKE_RETRY_AFTER: [Duration; 3] = [Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(120)];
 /// After a start, how long agents that outlived it are given to be known as running again.
 const SETTLE_AFTER: Duration = Duration::from_secs(20);
+/// How much longer it waits to hear which turns go on by themselves, for which transcripts are read.
+const TAKEN_UP_WITHIN: Duration = Duration::from_secs(60);
+/// A message that ends a cut-off turn's timer starts a turn itself. Has none begun by then, it went nowhere.
+const MESSAGE_STARTS_WITHIN: Duration = Duration::from_secs(60);
+/// How long an agent that is being stopped may count as busy for it.
+const STOPS_WITHIN: Duration = Duration::from_secs(15);
 /// A turn cut off longer ago than this is put right without a word: its swarm may be long over.
 const CUT_OFF_WITHIN_HOURS: i64 = 12;
 /// The tries to wake one member that failed, one after another.
@@ -103,6 +111,7 @@ const REPORT_ON_THE_BOARD: &str = "@coordinator sees only what you post on the b
 const STOPPED_AND_OFF: &str = "@coordinator My turn was stopped before it finished, and I was taken off the team.";
 const STOPPED: &str = "@coordinator My turn was stopped before it finished. Send me a message if I should go on.";
 const CUT_OFF: &str = "@coordinator My turn was cut off before it finished: TerminalX was started again. Send me a message and I go on.";
+const LOST_CONNECTION: &str = "@coordinator My turn was cut off before it finished: the connection was lost. Send me a message and I go on.";
 
 /// Posted for a worker on this computer whose turn ended before it had put anything on the board.
 const ENDED_WITHOUT_A_REPORT: &str = "@coordinator My turn ended and I have posted no report. What I did stands only in my chat. Send me a message if you need one.";
@@ -415,6 +424,11 @@ pub trait SwarmSessionDriver: Send + Sync {
     /// Return `true` when `(session_id, tab_id)` is currently executing a turn or has pending work.
     fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool;
 
+    /// Whether `(session_id, tab_id)` waits to go on by itself with a turn that was cut off.
+    fn goes_on_by_itself(&self, _session_id: &str, _tab_id: &str) -> bool {
+        false
+    }
+
     /// Apply a model update to a live bound tab.
     fn set_tab_model(&self, _session_id: &str, _tab_id: &str, _model: &str) -> Result<()> {
         Ok(())
@@ -533,6 +547,10 @@ impl SwarmSessionDriver for crate::session::SessionManager {
 
     fn is_tab_busy(&self, session_id: &str, tab_id: &str) -> bool {
         self.is_tab_busy(session_id, tab_id)
+    }
+
+    fn goes_on_by_itself(&self, session_id: &str, tab_id: &str) -> bool {
+        self.auto_resume().goes_on(session_id, tab_id)
     }
 
     fn set_tab_model(&self, session_id: &str, tab_id: &str, model: &str) -> Result<()> {
@@ -1931,6 +1949,12 @@ impl SwarmHost {
         else {
             return Ok(None);
         };
+        // Cut off, and it goes on by itself: its turn is not over. Should it not go on after all,
+        // the end of its timer says so.
+        if matches!(outcome, SwarmTurnOutcome::Failed(_)) && self.driver.goes_on_by_itself(session_id, tab_id) {
+            self.manager.keep_at_work(&swarm_id, &member_name)?;
+            return Ok(None);
+        }
         // The same end can be told twice at once; the first takes the worker off, and is posted.
         let reporting = self.report_lock.lock().unwrap_or_else(|e| e.into_inner());
         if self.manager.lookup_member_by_tab(session_id, tab_id).is_none() {
@@ -2121,12 +2145,88 @@ impl SwarmHost {
         said
     }
 
-    /// [`Self::settle_after_restart`] once agents that outlived the start are known again.
-    pub fn settle_after_restart_soon(&self) {
+    /// The timer of a turn that was cut off, in any chat, was set or came to an end.
+    pub fn cut_off_timer(self: &Arc<Self>, entry: &AutoResumeEntry) {
+        let host = Arc::clone(self);
+        let (sid, tid) = (entry.session_id.clone(), entry.tab_id.clone());
+        let line = match (entry.status, entry.cancel_reason.as_deref()) {
+            (AutoResumeStatus::Armed, _) => {
+                std::thread::spawn(move || host.goes_on_soon(&sid, &tid));
+                return;
+            }
+            (AutoResumeStatus::Cancelled, Some("user_cancelled" | "session_stopped" | "tab_closed")) => STOPPED,
+            (AutoResumeStatus::Cancelled | AutoResumeStatus::Failed, _) => match entry.cut_off.as_ref().map(|cut_off| cut_off.cause) {
+                Some(Cause::Disconnected) => LOST_CONNECTION,
+                _ => CUT_OFF,
+            },
+            // Sent, it is a turn like any other. Out of tries, its end is told where it is seen.
+            _ => return,
+        };
+        let message = matches!(entry.cancel_reason.as_deref(), Some("manual_resume" | "superseded"));
+        std::thread::spawn(move || {
+            if message {
+                std::thread::sleep(MESSAGE_STARTS_WITHIN);
+            } else {
+                let until = Instant::now() + STOPS_WITHIN;
+                while host.driver.is_tab_busy(&sid, &tid) && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+            // Right after a start, settling may have passed it already, or tell of it itself.
+            let until = Instant::now() + SETTLE_AFTER + TAKEN_UP_WITHIN;
+            while host.settling.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            host.did_not_go_on(&sid, &tid, line);
+        });
+    }
+
+    /// A member's turn was cut off and goes on by itself.
+    fn goes_on_soon(&self, session_id: &str, tab_id: &str) {
+        let Some((swarm_id, name)) = self.manager.lookup_member_by_tab(session_id, tab_id) else { return };
+        if let Err(err) = self.manager.keep_at_work(&swarm_id, &name) {
+            log::warn!("keep '@{name}' at work until it goes on: {err:#}");
+        }
+    }
+
+    /// A member that was to go on by itself does not. It stands at work with no turn, where no
+    /// message would reach it: park it, and say `line` for it, once.
+    fn did_not_go_on(&self, session_id: &str, tab_id: &str, line: &str) {
+        let Some((swarm_id, name)) = self.manager.lookup_member_by_tab(session_id, tab_id) else { return };
+        let reporting = self.report_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.driver.is_tab_busy(session_id, tab_id) || self.driver.goes_on_by_itself(session_id, tab_id) {
+            return;
+        }
+        match self.manager.park_cut_off(&swarm_id, &name, true) {
+            Ok(true) => {
+                // Its row speaks of a start of the app.
+                if line != CUT_OFF {
+                    if let Err(err) = self.manager.release_held_wake(&swarm_id, &name, Some(HeldWakeReason::Restart)) {
+                        log::warn!("note why '@{name}' stands still: {err:#}");
+                    }
+                }
+                if name != "coordinator" {
+                    self.post_for(&swarm_id, &name, line);
+                }
+            }
+            Ok(false) => {}
+            Err(err) => log::warn!("park '@{name}', which does not go on: {err:#}"),
+        }
+        drop(reporting);
+        // Not itself: whoever stopped it does not want it at work again at once.
+        let mut skip = self.held_since_restart(&swarm_id);
+        skip.insert(name);
+        self.pump_skipping(&swarm_id, skip);
+    }
+
+    /// [`Self::settle_after_restart`] once agents that outlived the start are known again, and it
+    /// is known which cut-off turns go on by themselves: then the sender of `taken_up` is dropped.
+    pub fn settle_after_restart_soon(&self, taken_up: std::sync::mpsc::Receiver<()>) {
         let Some(me) = self.me.get().cloned() else { return };
         self.settling.store(true, std::sync::atomic::Ordering::SeqCst);
         std::thread::spawn(move || {
             std::thread::sleep(SETTLE_AFTER);
+            let _ = taken_up.recv_timeout(TAKEN_UP_WITHIN);
             if let Some(host) = me.upgrade() {
                 host.settle_after_restart();
             }
@@ -2136,8 +2236,8 @@ impl SwarmHost {
     /// Put right the members on this computer that stood at work, or were being woken, when the
     /// runtime ended: nothing else tells their coordinator, and no message would reach them.
     ///
-    /// Nobody is woken for it: whoever quit to stop everything must not find agents at work after
-    /// the next start. Their rows say it, and what waits goes out once a person writes.
+    /// One that goes on by itself stays at work and is not told: its turn is not over. Nobody else
+    /// is woken. Their rows say it, and what waits goes out once a person writes.
     pub fn settle_after_restart(&self) {
         for swarm in self.manager.list_swarms() {
             let swarm_id = swarm.swarm_id;
@@ -2148,11 +2248,25 @@ impl SwarmHost {
             }
             let Ok(snap) = self.manager.get_swarm_snapshot(&swarm_id) else { continue };
             let mut cut_off = false;
+            let mut coordinator_goes_on = false;
             for member in snap.workers.iter().filter(|m| m.is_live() && m.machine_target.kind.is_local()) {
                 let Some((sid, tid)) = member.session_id.as_deref().zip(member.tab_id.as_deref()) else { continue };
                 let at_work = member.wake_mode == SwarmWakeMode::Working;
                 let waited = on_their_way.contains(&member.name) || self.manager.has_unread_wake(&swarm_id, &member.name);
                 if !(at_work || waited) || self.driver.is_tab_busy(sid, tid) {
+                    continue;
+                }
+                if self.driver.goes_on_by_itself(sid, tid) {
+                    coordinator_goes_on |= member.name == "coordinator";
+                    // What it has not read comes after that turn.
+                    let kept = if at_work {
+                        self.manager.keep_at_work(&swarm_id, &member.name)
+                    } else {
+                        self.manager.requeue_unread(&swarm_id, &member.name).map(|_| ())
+                    };
+                    if let Err(err) = kept {
+                        log::warn!("keep '@{}' at work until it goes on: {err:#}", member.name);
+                    }
                     continue;
                 }
                 let recent = active_within(member, chrono::Utc::now(), CUT_OFF_WITHIN_HOURS);
@@ -2178,7 +2292,7 @@ impl SwarmHost {
                     cut_off = true;
                 }
             }
-            if cut_off {
+            if cut_off && !coordinator_goes_on {
                 // The line waits for it. One that outlived the start and works reads it by itself.
                 if let Err(err) = self.manager.hold_wake(&swarm_id, "coordinator", HeldWakeReason::Restart) {
                     log::warn!("note what waits for the coordinator of '{swarm_id}': {err:#}");
@@ -2378,7 +2492,8 @@ impl SwarmHost {
             let mut told = false;
             for (name, sid, tid, target) in pending_targets {
                 let busy = if target.kind.is_local() {
-                    self.driver.is_tab_busy(&sid, &tid)
+                    // A message now would take the place of the turn that goes on by itself.
+                    self.driver.is_tab_busy(&sid, &tid) || self.driver.goes_on_by_itself(&sid, &tid)
                 } else if let Some(ref d) = dispatcher {
                     let state = d.remote_tab_state(&target, &sid, &tid);
                     told |= self.tell_unreachable(swarm_id, &name, &tid, &target, state);
@@ -2867,7 +2982,10 @@ pub fn on_turn_completed(
     }
     let sid = session_id.to_string();
     let tid = tab_id.to_string();
+    let auto_resume = sessions.auto_resume();
     std::thread::spawn(move || {
+        // Whether a lost connection is the end of the turn is being found out.
+        auto_resume.wait_until_decided(&sid, &tid);
         if let Err(err) = host.on_turn_finished(&sid, &tid, outcome) {
             log::warn!("swarm on_turn_completed failed for {sid}/{tid}: {err:#}");
         }
@@ -2896,6 +3014,8 @@ mod tests {
         keeps_running: AtomicBool,
         /// Runs on every busy check, before it answers: what reading a tab's state waits on.
         on_busy: Mutex<Option<Box<dyn Fn() + Send>>>,
+        /// The tabs that wait to go on by themselves with a turn that was cut off.
+        goes_on: Mutex<HashSet<String>>,
     }
 
     impl MockSessionDriver {
@@ -2912,7 +3032,13 @@ mod tests {
                 fail_cancel: AtomicBool::new(false),
                 keeps_running: AtomicBool::new(false),
                 on_busy: Mutex::new(None),
+                goes_on: Mutex::new(HashSet::new()),
             }
+        }
+
+        fn set_goes_on(&self, tab_id: &str, goes_on: bool) {
+            let mut tabs = self.goes_on.lock().unwrap();
+            if goes_on { tabs.insert(tab_id.to_string()); } else { tabs.remove(tab_id); }
         }
 
         fn insert_tab(&self, meta: TabMeta, busy: bool) {
@@ -3013,6 +3139,10 @@ mod tests {
                 .get(&(session_id.to_string(), tab_id.to_string()))
                 .copied()
                 .unwrap_or(false)
+        }
+
+        fn goes_on_by_itself(&self, _session_id: &str, tab_id: &str) -> bool {
+            self.goes_on.lock().unwrap().contains(tab_id)
         }
     }
 
@@ -5610,6 +5740,133 @@ mod tests {
         assert_eq!(sent(), before, "there is nothing new to read");
         host.post_message_and_pump(&swarm_id, "coordinator", "@backend and this".into(), PostMessageOptions::default()).unwrap();
         assert_eq!(sent(), before + 1, "a new message still wakes it");
+    }
+
+    fn member(mgr: &SwarmManager, swarm_id: &str, name: &str) -> SwarmMember {
+        mgr.get_swarm_snapshot(swarm_id).unwrap().workers.into_iter().find(|m| m.name == name).unwrap()
+    }
+
+    /// What stands on the board in the name of the workers.
+    fn said_by_workers(mgr: &SwarmManager, swarm_id: &str) -> Vec<String> {
+        let board = mgr.read_board(swarm_id, None, None, None).unwrap();
+        board.into_iter().filter(|m| m.sender != "coordinator" && m.sender != HOST_HANDLE).map(|m| m.text).collect()
+    }
+
+    #[test]
+    fn agents_that_go_on_by_themselves_after_a_restart_are_not_told_as_cut_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, _mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        for name in ["frontend", "docs"] {
+            let input = SpawnWorkerInput { name: name.into(), brief: "A slice".into(), workspace_mode: Some(SwarmWorkspaceMode::Inherit), max_members: Some(4), ..Default::default() };
+            host.spawn_worker(&swarm_id, input).unwrap();
+        }
+        drop(host);
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let host = SwarmHost::new(mgr.clone(), driver.clone());
+        let names = ["backend", "frontend", "docs"];
+        let tabs = names.map(|name| member(&mgr, &swarm_id, name).tab_id.unwrap());
+        for tab in &tabs {
+            driver.set_busy("sess-1", tab, false);
+            driver.set_goes_on(tab, true);
+        }
+        // Long after the first ones could have begun again: the third still waits its turn.
+        host.settle_after_restart();
+        assert_eq!(said_by_workers(&mgr, &swarm_id), Vec::<String>::new());
+        for name in names {
+            let member = member(&mgr, &swarm_id, name);
+            assert_eq!((member.wake_mode, member.held_wake), (SwarmWakeMode::Working, None), "{name} keeps its place");
+        }
+        assert_eq!(member(&mgr, &swarm_id, "coordinator").held_wake, None);
+
+        // One of them does not go on after all, and only that one is told.
+        driver.set_goes_on(&tabs[0], false);
+        host.settle_after_restart();
+        assert_eq!(said_by_workers(&mgr, &swarm_id), [CUT_OFF]);
+        assert_eq!(member(&mgr, &swarm_id, "docs").wake_mode, SwarmWakeMode::Working);
+    }
+
+    #[test]
+    fn an_agent_that_goes_on_by_itself_gets_what_it_never_read_after_that_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id, tab) = cut_off_before_it_read(&tmp);
+        driver.set_goes_on(&tab, true);
+        host.settle_after_restart();
+        let sent = || driver.dispatched_prompts().iter().filter(|(_, to, _)| *to == tab).count();
+        let before = sent();
+        host.post_message_and_pump(&swarm_id, "coordinator", "@backend and this".into(), PostMessageOptions::default()).unwrap();
+        assert_eq!(sent(), before, "a message would take the place of its turn");
+
+        driver.set_goes_on(&tab, false);
+        host.on_turn_completed("sess-1", &tab, None).unwrap();
+        assert!(member(&mgr, &swarm_id, "backend").is_live(), "it was cut off before it could read");
+        assert_eq!(sent(), before + 1);
+    }
+
+    #[test]
+    fn an_agent_told_not_to_go_on_is_parked_and_that_is_said_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let (_, tab, _) = driver.dispatched_prompts()[0].clone();
+        driver.set_busy("sess-1", &tab, false);
+        driver.set_goes_on(&tab, true);
+        host.did_not_go_on("sess-1", &tab, STOPPED);
+        assert_eq!(said_by_workers(&mgr, &swarm_id), Vec::<String>::new(), "its timer was set anew");
+
+        driver.set_goes_on(&tab, false);
+        host.did_not_go_on("sess-1", &tab, STOPPED);
+        host.did_not_go_on("sess-1", &tab, STOPPED);
+        assert_eq!(said_by_workers(&mgr, &swarm_id), [STOPPED]);
+        let backend = member(&mgr, &swarm_id, "backend");
+        assert_eq!((backend.is_live(), backend.wake_mode, backend.held_wake), (true, SwarmWakeMode::Mentions, None));
+        assert_eq!(prompts_to_coordinator(&driver), 1, "whoever waits for it hears of it");
+        host.post_message_and_pump(&swarm_id, "coordinator", "@backend go on".into(), PostMessageOptions::default()).unwrap();
+        assert_eq!(driver.dispatched_prompts().last().unwrap().1, tab, "a message reaches it again");
+    }
+
+    #[test]
+    fn a_lost_connection_costs_an_agent_its_place_only_when_it_does_not_go_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
+        let (_, tab, _) = driver.dispatched_prompts()[0].clone();
+        driver.set_busy("sess-1", &tab, false);
+        // Cut off three times, and each time it goes on.
+        driver.set_goes_on(&tab, true);
+        for _ in 0..3 {
+            host.on_turn_completed("sess-1", &tab, Some("the connection was lost")).unwrap();
+        }
+        assert_eq!(said_by_workers(&mgr, &swarm_id), Vec::<String>::new());
+        let backend = member(&mgr, &swarm_id, "backend");
+        assert_eq!((backend.is_live(), backend.wake_mode), (true, SwarmWakeMode::Working));
+
+        // Out of tries.
+        driver.set_goes_on(&tab, false);
+        host.on_turn_completed("sess-1", &tab, Some("the connection was lost")).unwrap();
+        host.on_turn_completed("sess-1", &tab, Some("the connection was lost")).unwrap();
+        assert_eq!(said_by_workers(&mgr, &swarm_id), [failed_turn_report("the connection was lost")]);
+        assert!(!member(&mgr, &swarm_id, "backend").is_live());
+    }
+
+    #[test]
+    fn a_person_who_writes_while_an_agent_waits_to_go_on_takes_the_place_of_that_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id, tab) = cut_off_before_it_read(&tmp);
+        driver.set_goes_on(&tab, true);
+        host.settle_after_restart();
+        let sent = || driver.dispatched_prompts().iter().filter(|(_, to, _)| *to == tab).count();
+        let before = sent();
+
+        // The message ends the timer first, then the host hears of it, then the turn begins.
+        driver.set_goes_on(&tab, false);
+        host.person_wrote("sess-1", &tab);
+        driver.set_busy("sess-1", &tab, true);
+        host.did_not_go_on("sess-1", &tab, CUT_OFF);
+        assert_eq!(said_by_workers(&mgr, &swarm_id), Vec::<String>::new());
+        assert_eq!(sent(), before, "the person's turn is the only one");
+
+        driver.set_busy("sess-1", &tab, false);
+        host.on_turn_completed("sess-1", &tab, None).unwrap();
+        assert!(member(&mgr, &swarm_id, "backend").is_live());
+        assert_eq!(sent(), before + 1, "what it never read comes once, after that turn");
     }
 
     #[test]
