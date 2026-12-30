@@ -32,6 +32,7 @@ import {
   systemWakeGrace,
   type AttentionFocusTarget,
 } from "@/lib/attentionPolicy";
+import { noLongerWaits, unlessItGoesOn } from "@/lib/goesOnQuietly";
 import { playCoalescedTone, type CoalescedChimeOptions } from "@/lib/notificationAudio";
 import { flashNotificationTarget } from "@/lib/paneFlash";
 import { getTerminalState, selectSessionTab, setActiveTerminal, setSelectedAgent } from "@/lib/terminal";
@@ -471,8 +472,13 @@ function noteCompleted(sessionId: string, tabId: string) {
   playSound("done");
 }
 
-/** Called for every tab status change; decides what, if anything, to raise. */
-export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: TabStatus, next: TabStatus) {
+/**
+ * Called for every tab status change; decides what, if anything, to raise.
+ * `asks`: it waits for an answer the agent asked for. Otherwise its turn may
+ * have been cut off, and the chat may go on without anybody.
+ */
+export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: TabStatus, next: TabStatus, asks = true) {
+  if (next !== "waiting") noLongerWaits(session.id, tab.id);
   let kind: AttentionKind | null = null;
   if (next === "waiting" && prev !== "waiting") kind = "waiting";
   else if (next === "completed" && prev === "in_progress") kind = "done";
@@ -488,6 +494,13 @@ export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: Tab
     noteCompleted(session.id, tab.id);
     return;
   }
+  if (asks) {
+    noLongerWaits(session.id, tab.id);
+    raiseAttention(session, tab, kind);
+  } else unlessItGoesOn(session.id, tab.id, () => raiseAttention(session, tab, "waiting"));
+}
+
+function raiseAttention(session: SessionEntry, tab: TabEntry, kind: AttentionKind) {
   const { title, body } = summarise(session, tab, kind);
   if (kind === "waiting") noteNeedsReader(session.id, session.title);
   const onScreen = looking() && getSessions().selectedSessionId === session.id;

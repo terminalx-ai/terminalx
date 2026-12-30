@@ -26,6 +26,8 @@ async function raise(page) {
     for (let i = 0; i < 4; i++) {
       const tab = { sessionId: `many-s${i}`, tabId: `many-s${i}-t` };
       window.__PW_STUB__.emit("tab_status", { ...tab, status: "in_progress" });
+      // With what it asks: a chat that only waits may go on by itself, and is told a few seconds later.
+      window.__PW_STUB__.emit("agent_event", { ...tab, id: `ask-${i}`, seq: 900 + i, ts: new Date().toISOString(), harness: "codex", payload: { type: "permission_requested", requestId: `ask-${i}`, toolName: "Bash", input: { command: "pnpm test" }, options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] } });
       window.__PW_STUB__.emit("tab_status", { ...tab, status: "waiting" });
     }
   });

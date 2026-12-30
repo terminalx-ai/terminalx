@@ -22,9 +22,10 @@ const extra = `
 /** The in-app notices in the window's notice column, top right (#1499). */
 const toast = '[data-notice-column] [role="status"]';
 const painted = (page) => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-/** A tab of `sessionId` starts waiting for the reader. */
+/** A tab of `sessionId` asks the reader for an approval. With the request itself: a chat that only waits may go on by itself, and is told later. */
 const waits = (page, sessionId, tabId) => page.evaluate(({ sessionId, tabId }) => {
   window.__PW_STUB__.emit("tab_status", { sessionId, tabId, status: "in_progress" });
+  window.__PW_STUB__.emit("agent_event", { sessionId, tabId, id: `ask-${tabId}`, seq: 900, ts: new Date().toISOString(), harness: "claude", payload: { type: "permission_requested", requestId: `ask-${tabId}`, toolName: "Bash", input: { command: "pnpm test" }, options: [{ id: "allow", label: "Allow", kind: "allow_once" }, { id: "deny", label: "Deny", kind: "deny" }] } });
   window.__PW_STUB__.emit("tab_status", { sessionId, tabId, status: "waiting" });
 }, { sessionId, tabId });
 const refocus = (page) => page.evaluate(() => {

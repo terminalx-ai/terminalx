@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { agent, api, type EventsTailPage } from "@/lib/api";
 import { getSessions, patchTab, refreshWorkspaces } from "@/lib/sessions";
 import { noteStatusChange } from "@/lib/notify";
+import { recoveryFromEvents } from "@terminalx/portable/recovery";
 import { noteLocalComposerProgress } from "./composerSends";
 import { refreshSessionRowSoon, syncSessionTabStatus } from "./sessionRowStatus";
 import { onAppResume } from "@/lib/appResume";
@@ -1017,6 +1018,22 @@ export function tabStatusReports(sessionId: string, tabId: string): number {
 }
 
 /**
+ * Whether a tab that waits may go on by itself: not with a question or an
+ * approval open, nor after an error that asking again does not mend. Where
+ * the log does not say (events missed while the runtime was away), it may.
+ */
+function mayGoOn(events: readonly AgentEvent[]): boolean {
+  const open = new Set<string>();
+  for (const { payload: p } of events) {
+    if (p.type === "permission_requested" || p.type === "questions_asked") open.add(p.requestId);
+    else if (p.type === "permission_decided") open.delete(p.requestId);
+    else if (p.type === "turn_completed" || (p.type === "user_message" && !p.queued)) open.clear();
+  }
+  const last = recoveryFromEvents([...events]);
+  return !open.size && (last === null || last === "disconnected" || last === "failed");
+}
+
+/**
  * `turnFailed`: it is `completed` because its turn ended in an error. `goesOnAt`: it goes on by itself then. A change of
  * status ends the one before, so it is gone unless this one brings it.
  */
@@ -1041,7 +1058,7 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
       refreshSessionRowSoon(sessionId);
     }
   }
-  if (session && tab && prev !== status) noteStatusChange(session, { ...tab, status }, prev, status);
+  if (session && tab && prev !== status) noteStatusChange(session, { ...tab, status }, prev, status, !mayGoOn(log.events));
   // Once a turn ends the agent may have titled the conversation: it takes that name while it has a made-up one.
   if (session && prev === "in_progress" && status !== "in_progress") void Promise.resolve().then(() => api.adoptAgentTitle(session.id)).catch(() => {});
   // A turn may have switched branches or committed: the checkouts are read again once it ends.
