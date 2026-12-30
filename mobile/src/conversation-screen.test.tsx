@@ -771,6 +771,22 @@ describe("mobile transcript mount budget (#385)", () => {
 });
 
 describe("mobile conversation navigation", () => {
+  it("lets a driver run or cancel a bot's next check-in from its chat", async () => {
+    const checkIn = { id: "check-1", nextAt: new Date(Date.now() + 600_000).toISOString(), remaining: 2, sessionId: "worktree", reason: "Checks", state: "pending" };
+    const now = vi.fn(async () => ({ ok: true, value: {} })), cancel = vi.fn(async () => ({ ok: true, value: {} }));
+    Object.assign(mocks.app.api, { deviceScope: async () => "driver", botsCheckInNow: now, botsCheckInCancel: cancel });
+    // As the computer sends the row: the bot is named in `bot`.
+    mocks.app.sessions = [{ ...mocks.app.sessions[0], bot: { id: "bot-1", name: "Atlas", roleTemplateId: "engineer", chat: true }, checkIn }];
+    await render();
+    expect(container.querySelector('[data-testid="bot-checkin-text"]')?.textContent).toContain("Checks again in 10 min");
+    await click("Check-in actions");
+    await click("Check now");
+    expect(now).toHaveBeenCalledWith({ id: "bot-1", checkInId: "check-1", sessionId: "worktree" });
+    await click("Check-in actions");
+    await click("Cancel");
+    expect(cancel).toHaveBeenCalledWith({ id: "bot-1", checkInId: "check-1", sessionId: "worktree" });
+  });
+
   it("keeps the composer placeholder and draft stable while reconnecting", async () => {
     await render(); await type("Keep my draft");
     expect(input().placeholder).toBe("Message Claude Code");

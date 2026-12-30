@@ -330,8 +330,6 @@ export interface SessionSummary {
   }) | null;
   /** Scheduled bot check-in for this session, when applicable. */
   checkIn?: import("./bot-checkins").BotCheckIn | null;
-  /** Owning bot ID when this session is a bot conversation. */
-  botId?: string | null;
   id: string;
   /** `quick`: a quick chat, filed under "Quick chats" rather than a project. */
   kind?: "quick" | "project";

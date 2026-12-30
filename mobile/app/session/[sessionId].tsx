@@ -817,10 +817,10 @@ export function SessionDetailView({
                 canDrive={canDrive}
                 connected={linked}
                 onCheckNow={
-                  summary?.botId && typeof app.api?.botsCheckInNow === "function"
+                  summary?.bot && typeof app.api?.botsCheckInNow === "function"
                     ? async () => {
                         const res = await app.api.botsCheckInNow({
-                          id: summary.botId!,
+                          id: summary.bot!.id,
                           ...(sessionCheckIn.id ? { checkInId: sessionCheckIn.id } : {}),
                           sessionId,
                         });
@@ -829,10 +829,10 @@ export function SessionDetailView({
                     : undefined
                 }
                 onCancel={
-                  summary?.botId && typeof app.api?.botsCheckInCancel === "function"
+                  summary?.bot && typeof app.api?.botsCheckInCancel === "function"
                     ? async () => {
                         const res = await app.api.botsCheckInCancel({
-                          id: summary.botId!,
+                          id: summary.bot!.id,
                           ...(sessionCheckIn.id ? { checkInId: sessionCheckIn.id } : {}),
                           sessionId,
                         });
