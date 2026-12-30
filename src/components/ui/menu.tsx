@@ -160,7 +160,7 @@ export const DropdownMenuSubTrigger = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof Prim.SubTrigger>
 >(({ className, children, ...props }, ref) => (
   <Prim.SubTrigger ref={ref} className={cn(itemClass, "data-[state=open]:bg-(--control)", className)} {...props}>
-    <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
+    <span className="flex min-w-0 flex-1 items-center gap-2.5">{children}</span>
     <ChevronRight className="shrink-0 size-3.5! text-faint!" />
   </Prim.SubTrigger>
 ));
@@ -341,7 +341,7 @@ export const ContextMenuSubTrigger = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof Ctx.SubTrigger>
 >(({ className, children, ...props }, ref) => (
   <Ctx.SubTrigger ref={ref} className={cn(itemClass, "data-[state=open]:bg-(--control)", className)} {...props}>
-    <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
+    <span className="flex min-w-0 flex-1 items-center gap-2.5">{children}</span>
     <ChevronRight className="shrink-0 size-3.5! text-faint!" />
   </Ctx.SubTrigger>
 ));

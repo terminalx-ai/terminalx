@@ -2216,12 +2216,14 @@ function BranchRow({
           className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-sm pl-[calc(1rem+var(--indent,0px))] pr-1 text-left outline-none"
         >
           <BranchGlyph merged={merged} cleanup={cleanup} />
-          <span className="min-w-0 flex-1 truncate text-sm">{named ?? (branch || "No branch")}</span>
-          {removed && <span className="shrink-0 text-xs text-faint">removed</span>}
-          {wants.length > 0 && <>
-            <span id={wantsId} hidden>{notes.join(". ")}</span>
-            <RowStatusWord pill={wants[0].pill} />
-          </>}
+          <span className="@container/word flex min-w-0 flex-1 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-sm">{named ?? (branch || "No branch")}</span>
+            {removed && <span className="shrink-0 text-xs text-faint">removed</span>}
+            {wants.length > 0 && <>
+              <span id={wantsId} hidden>{notes.join(". ")}</span>
+              <RowStatusWord pill={wants[0].pill} beside />
+            </>}
+          </span>
           <span className={cn("shrink-0 font-mono text-xs tabular-nums text-faint", yieldsToRowActions)}>{sessions.length}</span>
           <ChevronDown className={cn("size-3.5 shrink-0 text-faint transition-transform", !expanded && "-rotate-90")} />
         </button>
@@ -2930,8 +2932,8 @@ export const ConversationRow = memo(function ConversationRow({
             aria-label={named === "branch" ? `${branchName ?? "No branch"}${removed ? " (workspace removed)" : merged ? " (merged)" : ""}, ${title}` : `${title}${removed ? " (workspace removed)" : session.archived && !inArchive ? " (archived)" : ""}`}
             className={shape === "two"
               // Two lines on the left, the right slot level with both.
-              ? "grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] content-center items-center gap-x-2 rounded-sm text-left outline-none"
-              : "flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none"}
+              ? "@container/word grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] content-center items-center gap-x-2 rounded-sm text-left outline-none"
+              : "@container/word flex min-w-0 flex-1 flex-col items-start rounded-sm text-left outline-none"}
           >
             <span className="flex w-full min-w-0 items-center gap-2">
               {/* Leading status icons stay behind visibility.showStatusMarks; multi-provider sessions show overlapping brand icons inline instead of nested child rows. */}

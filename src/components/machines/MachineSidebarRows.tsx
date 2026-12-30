@@ -249,7 +249,7 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
             onClick={() => selectCloudSession(row.key)}
             aria-describedby={statusDescriptionId}
             aria-current={selected ? "true" : undefined}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
+            className="@container/word flex min-w-0 flex-1 items-center gap-2 rounded-sm text-left outline-none"
           >
             <StatusMarkIcon status={status} decorative />
             <span id={statusDescriptionId} hidden>
@@ -259,7 +259,7 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
             <span className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint")}>{row.title}</span>
             {row.archived && <span className="shrink-0 text-xs text-faint">archived</span>}
             {unread && <span role="img" aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-info" />}
-            {wants ? <RowStatusWord pill={wants} /> : meta.kind === "pr" ? (
+            {wants ? <RowStatusWord pill={wants} tip /> : meta.kind === "pr" ? (
               <span data-row-meta="pr" className={cn("shrink-0 font-mono text-xs tabular-nums text-muted-foreground", yieldsToRowActions)}>
                 PR #{meta.number}
               </span>

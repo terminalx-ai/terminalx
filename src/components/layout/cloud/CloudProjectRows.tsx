@@ -913,7 +913,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
           }}
           aria-describedby={statusDescriptionId}
           aria-current={selected ? "true" : undefined}
-          className="flex h-full min-w-0 flex-1 flex-col justify-center rounded-sm text-left outline-none"
+          className="@container/word flex h-full min-w-0 flex-1 flex-col justify-center rounded-sm text-left outline-none"
         >
           <span className="flex w-full min-w-0 items-center gap-2">
           {/* Leading status icons stay behind visibility.showStatusMarks to match local ConversationRow; multi-provider sessions show overlapping brand icons inline. */}

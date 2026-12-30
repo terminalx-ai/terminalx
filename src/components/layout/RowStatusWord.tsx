@@ -71,11 +71,15 @@ export function rowStatusText(status: StatusDescription): string {
 /**
  * The word where a row's mark and time would be; it gives way to the row's actions as they do. A flex box: as text it
  * stood in a line box of its own, which made its row one pixel taller than the others.
+ *
+ * Where there is no room for a name beside it, only its dot is left: who wants something comes first. That is measured
+ * in the nearest `@container/word`, which every row has around its name. `beside`: what stands there is the name and the
+ * word alone, not a whole row, so less room is enough. `tip`: for a row without a hover card, which says the word too.
  */
-export function RowStatusWord({ pill, ...rest }: { pill: RowPill } & Record<`data-${string}`, string>) {
+export function RowStatusWord({ pill, beside = false, tip = false, ...rest }: { pill: RowPill; beside?: boolean; tip?: boolean } & { [data: `data-${string}`]: string }) {
   return (
-    <span aria-hidden data-testid="row-status-pill" data-status-tone={pill.tone} {...rest} className={cn("flex shrink-0 items-center whitespace-nowrap", yieldsToRowActions)}>
-      <StateWord tone={PILL_TONE[pill.tone]}>{pill.label}</StateWord>
+    <span aria-hidden title={tip ? pill.label : undefined} data-testid="row-status-pill" data-status-tone={pill.tone} {...rest} className={cn("flex shrink-0 items-center whitespace-nowrap", yieldsToRowActions)}>
+      <StateWord tone={PILL_TONE[pill.tone]} className={cn("[&>span:last-child]:hidden", beside ? "@[8.5rem]/word:[&>span:last-child]:block" : "@[11rem]/word:[&>span:last-child]:block")}>{pill.label}</StateWord>
     </span>
   );
 }

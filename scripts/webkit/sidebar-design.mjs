@@ -498,6 +498,52 @@ try {
     }, { widths });
     await page.close();
   }
+
+  // The word for what a chat wants gives way to its name: without room for both, only its coloured dot is left. The word
+  // is still read out, and stands in the hover card. Measured at the narrowest sidebar, just above where the later of the two changes (this list scrolls, so 8px less), and at 268.
+  {
+    const name = "names beside a word, dark";
+    const onMain = () => {
+      const { answers } = window.__PW_STUB__;
+      const [asks, , , , idle] = answers.list_sessions;
+      for (const [id, from] of [["m1", asks], ["m2", idle], ["m3", idle]]) {
+        answers.list_sessions.push({ ...from, id, title: `Main ${id}`, cwd: "/repos/terminalx", worktreeName: null, branch: "main", activeTab: `${id}-tab`, tabs: [{ ...from.tabs[0], id: `${id}-tab`, title: `Main ${id}` }] });
+      }
+      const listed = answers.list_workspaces;
+      answers.list_workspaces = (args) => [...new Map(listed(args).map((entry) => [entry.path, entry])).values()];
+    };
+    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ layout: "simple", secondLine: true })});(${onMain})();`, colorScheme: "dark" });
+    page.setDefaultTimeout(30_000);
+    const list = (await sidebar(page)).getByTestId("conversation-list");
+    await list.locator('[data-row-sessions~="s24"]').waitFor();
+    const at = async (width) => {
+      await page.evaluate((width) => document.documentElement.style.setProperty("--sidebar-w", `${width}px`), width);
+      await page.waitForFunction((width) => Math.round(document.querySelector('[data-testid="sidebar-rail"]').getBoundingClientRect().width) === width, width);
+      return page.evaluate(() => {
+        const box = (node) => node.getBoundingClientRect();
+        const read = (row, title) => {
+          const word = row.querySelector('[data-testid="row-status-pill"]');
+          const [dot, label] = word.firstElementChild.children;
+          const button = row.querySelector("button[data-row-trigger]");
+          const last = [...button.querySelectorAll(":scope > *")].at(-1);
+          return { name: Math.round(box(title).width), share: box(title).width / box(row).width, dot: box(dot).width > 0, word: box(label).width > 0, height: Math.round(box(row).height), end: Math.round(box(row).right - box(last).right), said: document.getElementById(button.getAttribute("aria-describedby"))?.textContent ?? "" };
+        };
+        const chat = document.querySelector('[data-testid="conversation-list"] [role="group"][aria-label="terminalx"] [data-row-sessions~="s24"]');
+        const line = [...document.querySelectorAll('[data-testid="conversation-list"] button[aria-expanded="false"]')].find((button) => /^main/.test(button.textContent));
+        return { chat: read(chat, chat.querySelector("[data-row-title]")), folded: read(line.parentElement, line.querySelector(".truncate")) };
+      });
+    };
+    const narrow = await at(200), above = await at(264), usual = await at(268);
+    const kinds = ["chat", "folded"];
+    failed += report(name, {
+      "at 200px only the dot is left, and the name has the room": kinds.every((kind) => narrow[kind].dot && !narrow[kind].word) && narrow.chat.share >= 0.6 && narrow.folded.share >= 0.33,
+      "just above the change the word is there and the name can still be read": kinds.every((kind) => above[kind].dot && above[kind].word) && above.chat.name >= 70 && above.folded.name >= 44,
+      "at 268px the word is there": kinds.every((kind) => usual[kind].word),
+      "the row's height and its end stay where they are": kinds.every((kind) => [narrow, above].every((width) => width[kind].height === usual[kind].height && width[kind].end === usual[kind].end)) && usual.chat.height === 48 && usual.folded.height === 32,
+      "a screen reader is told at every width": kinds.every((kind) => [narrow, above, usual].every((width) => /Needs you/.test(width[kind].said))),
+    }, { narrow, above, usual });
+    await page.close();
+  }
 } finally {
   await browser.close();
   server.close();
