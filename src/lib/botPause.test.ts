@@ -126,6 +126,19 @@ describe("botPause: words (23.12)", () => {
     expect(pause.pausedStatus({ ...iris, resumeRequest: { at: AT, by: "cli" } }, HELD)).toBe("Paused · asks to resume");
   });
 
+  it("says once that a bot waits for an answer, and what it was before beside anything else", () => {
+    const asked = bot("q", "Quiet", { paused: { at: AT, by: "owner", stopped: { was: "was waiting for your answer" } } } as never);
+    const waits = { ...HELD, entries: [], bots: [{ id: "q", inTurn: 0, needsYou: 1 }] };
+    expect([pause.wasSentence(asked, waits), pause.heldLine(asked, waits)]).toEqual(["", "Waits for your answer; it is used on resume"]);
+    // Answered since: what it was, and what became of it.
+    const answered = { ...HELD, entries: HELD.entries.filter((entry) => entry.source === "answer").map((entry) => ({ ...entry, botId: "q" })), bots: [{ id: "q", inTurn: 0, needsYou: 0 }] };
+    expect([pause.wasSentence(asked, answered), pause.heldLine(asked, answered)]).toEqual(["It was waiting for your answer.", "Your answer is kept and used on resume"]);
+    // Nothing read yet: it is still said.
+    expect(pause.wasSentence(asked, null)).toBe("It was waiting for your answer.");
+    expect(pause.wasSentence(atlas, HELD)).toBe("It was running 2 workers.");
+    expect(pause.wasSentence(bot("q", "Quiet", { paused: { at: AT, by: "owner", stopped: { was: "was quiet" } } } as never), null)).toBe("");
+  });
+
   it("names each held entry and what happens to it", () => {
     const [skipped, events, answer] = HELD.entries;
     expect(pause.heldEntryText(skipped, [atlas, iris])).toBe("Atlas · Stalled sessions and runs");

@@ -57,7 +57,7 @@ import {
   useNeedsYouError,
   useOpeningItem,
 } from "@/lib/botItems";
-import { heldLine, pausedBySentence, usePauseHeld } from "@/lib/botPause";
+import { heldLine, pausedBySentence, usePauseHeld, wasSentence } from "@/lib/botPause";
 import { dismissResume, reloadBots, resumeBot, useBotStore } from "@/lib/bots";
 import { clearBotInspectorRequest, showBotsTeam, useBotInspectorRequest, type BotInspectorTab } from "@/lib/botsPage";
 import { runQuestionsIn } from "@/lib/botRuns";
@@ -646,7 +646,7 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
   const bots = useBotStore().bots;
   const held = usePauseHeld();
   const by = pausedBySentence([bot], bots);
-  const was = bot.paused?.stopped?.was;
+  const was = wasSentence(bot, held);
   const holding = heldLine(bot, held);
   return (
     <div
@@ -664,7 +664,7 @@ function PausedBanner({ bot, busy, onResume, onDismiss }: { bot: Bot; busy: bool
         ) : (
           <>
             <span className="font-medium text-foreground">Paused.</span> <span data-testid="bot-paused-by">{by}</span>
-            {was && was !== "was quiet" ? ` It ${was}.` : ""}
+            {was && ` ${was}`}
             {holding !== "Nothing held" ? <span data-testid="bot-paused-held"> {holding}.</span> : null} It still answers you here, but changes and starts nothing until you resume it.
           </>
         )}
