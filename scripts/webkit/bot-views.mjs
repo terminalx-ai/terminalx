@@ -66,7 +66,10 @@ const measure = (page) => page.evaluate(() => {
     const right = Math.min(pane.right, own.right);
     return [...bar.querySelectorAll("button, button > *, [title] > *")].filter(seen).filter((node) => node.getBoundingClientRect().right > right + 1).map((node) => `${bar.dataset.testid.replace(/-[\w]*$/, "")}: ${node.getAttribute("aria-label") ?? node.textContent.trim()}`);
   });
+  // Which chat is open: its title in full, or cut to no less than a few letters.
+  const title = header?.querySelector('[data-testid="session-title"]');
   return {
+    titled: !title || (seen(title) && (title.scrollWidth <= title.clientWidth + 1 || title.clientWidth >= 32)),
     covered, cutOff,
     sideways: document.documentElement.scrollWidth > innerWidth + 1,
     outside: buttons.filter((one) => one.right > innerWidth + 1 || one.left < -1).map((one) => one.name),
@@ -100,12 +103,21 @@ try {
             "nothing leaves the window or covers another button": !seen.sideways && !seen.outside.length && !seen.overlaps.length && !seen.covered.length,
             "no pane cuts off its buttons or its line": !seen.cutOff.length,
             "says that the bot is paused": seen.paused,
+            "the header says which chat is open": seen.titled,
             ...extra(seen),
           }, { errors, ...seen });
         };
         const main = await openSession(page, "bot-home", "Kestrel, CTO");
         await page.getByText("split into three pieces").first().waitFor();
         await look("chat", (seen) => ({ "shows the chat, with Run beside it": seen.chats.length === 1 && seen.composers.length === 1 && seen.tabs.join() === "Run,Chat*" }));
+        // Narrower is what a wide sidebar leaves of the smallest window; wider, the bot's state and the run's keys come in.
+        for (const width of size === "narrow" ? [660, 700, 800, 900, 960] : []) {
+          await page.setViewportSize({ ...viewport, width });
+          await page.waitForTimeout(150);
+          const seen = await measure(page);
+          failed += report(`bot-views (header-${width}-${mode})`, { "the header says which chat is open": seen.titled, "nothing covers a button": !seen.overlaps.length && !seen.covered.length }, seen);
+        }
+        await page.setViewportSize(viewport);
 
         await main.getByTestId("run-strip").getByRole("tab", { name: "Run" }).click();
         await page.getByText("Write the notes").first().waitFor();

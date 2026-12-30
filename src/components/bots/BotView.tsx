@@ -480,8 +480,9 @@ function BotPlaceName({ bot, chat, onError }: { bot: Bot; chat: SessionEntry | n
   const source: BotSessionSource = chat ? botSessionSource(chat) : "home";
   const { label, icon: SourceIcon } = SOURCE_META[source];
   return (
-    // As wide as the name needs, up to its share: the chat's title is what gets shorter beside it.
-    <span className="flex max-w-[60%] shrink-0 items-center gap-1.5" data-testid="bot-header">
+    // As wide as the name needs, up to its share: the chat's title is what gets shorter beside it. Once only a few letters
+    // of that are left (SessionView keeps them), the name gives way too, and in the tightest header its picture stands for it.
+    <span className="flex max-w-[60%] min-w-16 shrink items-center gap-1.5 @max-[430px]/session-header:min-w-0 @max-[430px]/session-header:shrink-0" data-testid="bot-header">
       <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} className="size-5 shrink-0" />
       <BotMenu
         bot={bot}
@@ -490,12 +491,12 @@ function BotPlaceName({ bot, chat, onError }: { bot: Bot; chat: SessionEntry | n
         onDeleted={() => showBotsTeam(true)}
         trigger={
           <button type="button" title={`More for ${bot.name}`} className="-mx-1 flex h-6 min-w-0 items-center gap-1 rounded-md px-1 text-muted-foreground outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-surface-hover data-[state=open]:text-foreground" data-testid="bot-menu">
-            <span className="truncate">{bot.name}</span>
+            <span className="truncate @max-[430px]/session-header:sr-only">{bot.name}</span>
             <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />
           </button>
         }
       />
-      {chat && <span aria-hidden className="shrink-0 text-faint">/</span>}
+      {chat && <span aria-hidden className="shrink-0 text-faint @max-[430px]/session-header:hidden">/</span>}
       {chat && source !== "home" && source !== "chat" && (
         <span role="img" aria-label={`From ${label}`} title={label} className="flex shrink-0 text-muted-foreground" data-testid="bot-header-source" data-source={source}><SourceIcon aria-hidden className="size-3.5" /></span>
       )}
