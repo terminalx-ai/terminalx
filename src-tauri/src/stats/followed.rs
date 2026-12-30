@@ -39,14 +39,23 @@ struct Followed {
     offset: u64,
     /// The file's first bytes when it was first read, to tell a rewrite.
     head: Vec<u8>,
+    /// Monotonic access tick for LRU eviction so exceeding `KEPT` drops only the
+    /// single stalest entry instead of wiping every cached parser at once.
+    last_used: u64,
     state: State,
 }
 
 const HEAD: usize = 1024;
-/// Files kept; past it the oldest reads start again from scratch.
-const KEPT: usize = 512;
+/// Files kept; past it the single least-recently-used entry is evicted.
+const KEPT: usize = 2048;
 
-static FOLLOWED: Mutex<Option<HashMap<(PathBuf, Use), Followed>>> = Mutex::new(None);
+#[derive(Default)]
+struct FollowedCache {
+    tick: u64,
+    entries: HashMap<(PathBuf, Use), Followed>,
+}
+
+static FOLLOWED: Mutex<Option<FollowedCache>> = Mutex::new(None);
 
 fn fresh(path: &Path, purpose: Use) -> State {
     match purpose {
@@ -60,14 +69,19 @@ fn fresh(path: &Path, purpose: Use) -> State {
 /// of the shared map while the file is read, so other files are not held up.
 fn follow<R>(path: &Path, purpose: Use, skip: &HashSet<String>, answer: impl FnOnce(&State) -> R) -> Result<R> {
     let key = (path.to_path_buf(), purpose);
-    let held = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).remove(&key);
+    let held = FOLLOWED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(FollowedCache::default)
+        .entries
+        .remove(&key);
     let mut file = File::open(path).with_context(|| format!("open usage transcript {}", path.display()))?;
     let len = file.metadata()?.len();
     let mut head = vec![0; HEAD.min(len as usize)];
     file.read_exact(&mut head)?;
     let mut followed = match held {
         Some(followed) if followed.offset <= len && head.starts_with(&followed.head[..followed.head.len().min(head.len())]) && followed.head.len() <= head.len() => followed,
-        _ => Followed { offset: 0, head: head.clone(), state: fresh(path, purpose) },
+        _ => Followed { offset: 0, head: head.clone(), last_used: 0, state: fresh(path, purpose) },
     };
     // A file first read while shorter than `HEAD` keeps the longer head now.
     if followed.head.len() < head.len() {
@@ -95,12 +109,21 @@ fn follow<R>(path: &Path, purpose: Use, skip: &HashSet<String>, answer: impl FnO
         followed.offset += end as u64 + 1;
     }
     let result = answer(&followed.state);
-    let mut map = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
-    let map = map.get_or_insert_with(HashMap::new);
-    if map.len() >= KEPT {
-        map.clear();
+    let mut guard = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = guard.get_or_insert_with(FollowedCache::default);
+    cache.tick = cache.tick.wrapping_add(1);
+    followed.last_used = cache.tick;
+    if !cache.entries.contains_key(&key) && cache.entries.len() >= KEPT {
+        if let Some(oldest) = cache
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(k, _)| k.clone())
+        {
+            cache.entries.remove(&oldest);
+        }
     }
-    map.insert(key, followed);
+    cache.entries.insert(key, followed);
     Ok(result)
 }
 
@@ -133,5 +156,61 @@ pub(crate) fn claude_uuids(path: &Path) -> Result<HashSet<String>> {
 #[cfg(test)]
 pub(crate) fn offset(path: &Path) -> Option<u64> {
     let map = FOLLOWED.lock().unwrap_or_else(|e| e.into_inner());
-    map.as_ref()?.iter().find(|((held, _), _)| held == path).map(|(_, followed)| followed.offset)
+    map.as_ref()?
+        .entries
+        .iter()
+        .find(|((held, _), _)| held == path)
+        .map(|(_, followed)| followed.offset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn followed_cache_retains_hot_entries_past_previous_512_clear_cliff() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        let mut body = String::new();
+        for m in 0..20 {
+            body.push_str(&format!(
+                "{{\"type\":\"assistant\",\"uuid\":\"u-{m}\",\"timestamp\":\"2026-12-30T00:00:00Z\",\"message\":{{\"id\":\"m-{m}\",\"model\":\"claude-sonnet-4-6\",\"usage\":{{\"input_tokens\":100,\"output_tokens\":50}}}}}}\n"
+            ));
+        }
+        for i in 0..520 {
+            let p = dir.path().join(format!("t-{i:04}.jsonl"));
+            std::fs::write(&p, &body).unwrap();
+            paths.push(p);
+        }
+        let empty = HashSet::new();
+        let t0 = std::time::Instant::now();
+        for p in &paths[..500] {
+            let reqs = claude_requests(p, &empty).unwrap();
+            assert_eq!(reqs.len(), 20);
+        }
+        let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = std::time::Instant::now();
+        for p in &paths[..500] {
+            let _ = claude_requests(p, &empty).unwrap();
+        }
+        let warm_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        for p in &paths[500..520] {
+            let _ = claude_requests(p, &empty).unwrap();
+        }
+        let t2 = std::time::Instant::now();
+        for p in &paths {
+            let _ = claude_requests(p, &empty).unwrap();
+        }
+        let pass2_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "[R9 AFTER] stats::followed: 500 cold = {:.2} ms; 500 warm = {:.2} ms; 520 pass 2 (post-512) = {:.2} ms",
+            cold_ms, warm_ms, pass2_ms
+        );
+
+        // Previously, entry #512 cleared the entire cache; with KEPT=2048 + LRU, early entries stay cached.
+        assert_eq!(offset(&paths[0]), Some(body.len() as u64));
+        assert_eq!(offset(&paths[519]), Some(body.len() as u64));
+    }
 }

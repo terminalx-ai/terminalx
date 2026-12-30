@@ -435,6 +435,16 @@ fn format_progress_summary(milestones: &[WorkstreamMilestone]) -> String {
     }
 }
 
+/// Slack above `cap` before compacting large changelogs on disk so steady-state
+/// appends at the 5,000-entry retention ceiling avoid rewriting the entire file
+/// on every single write. `list_changelog_in` still enforces the logical cap.
+const CHANGELOG_ROTATION_HYSTERESIS: usize = 256;
+
+/// Conservative minimum byte size of a serialized `ChangelogEntry` JSON line.
+/// Any file smaller than `cap * MIN_CHANGELOG_LINE_BYTES` cannot hold more than
+/// `cap` valid JSON entries, letting appends skip the full-file read entirely.
+const MIN_CHANGELOG_LINE_BYTES: usize = 32;
+
 fn append_changelog_entries_locked(
     dir: &Path,
     entries: &[ChangelogEntry],
@@ -467,29 +477,68 @@ fn append_changelog_entries_locked(
         file.write_all(b"\n")?;
     }
     file.flush()?;
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
     drop(file);
 
-    // Check if the append-only log exceeded the retention cap; rotate atomically.
-    let raw = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let line_count = raw.lines().filter(|l| !l.trim().is_empty()).count();
-    if line_count > cap {
-        let mut parsed: Vec<ChangelogEntry> = raw
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .filter_map(|line| serde_json::from_str::<ChangelogEntry>(line).ok())
-            .collect();
-        if parsed.len() > cap {
-            let excess = parsed.len() - cap;
-            parsed.drain(0..excess);
+    // Small files cannot exceed `cap` valid JSONL entries, so skip reading the
+    // whole file back on every append while well below the retention ceiling.
+    if file_len <= cap.saturating_mul(MIN_CHANGELOG_LINE_BYTES) as u64 {
+        return Ok(());
+    }
+
+    // For large retention caps (such as the 5,000-entry default), allow a small
+    // hysteresis window before rewriting the full file so sustained writes do
+    // not turn into O(N) rewrite-and-fsync storms on every append.
+    let rotate_threshold = if cap >= CHANGELOG_ROTATION_HYSTERESIS {
+        cap.saturating_add(CHANGELOG_ROTATION_HYSTERESIS)
+    } else {
+        cap
+    };
+
+    let raw = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+    let mut non_empty_lines: Vec<&[u8]> = raw
+        .split(|&b| b == b'\n')
+        .map(trim_ascii_ws)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if non_empty_lines.len() > rotate_threshold {
+        let mut kept_rev: Vec<&[u8]> = Vec::with_capacity(cap);
+        for line in non_empty_lines.drain(..).rev() {
+            if serde_json::from_slice::<ChangelogEntry>(line).is_ok() {
+                kept_rev.push(line);
+                if kept_rev.len() >= cap {
+                    break;
+                }
+            }
         }
-        let mut buf = Vec::with_capacity(parsed.len().saturating_mul(160));
-        for entry in &parsed {
-            serde_json::to_writer(&mut buf, entry)?;
+        kept_rev.reverse();
+        let total_bytes: usize = kept_rev.iter().map(|l| l.len() + 1).sum();
+        let mut buf = Vec::with_capacity(total_bytes);
+        for line in kept_rev {
+            buf.extend_from_slice(line);
             buf.push(b'\n');
         }
         store::write_atomic(&path, &buf)?;
     }
     Ok(())
+}
+
+fn trim_ascii_ws(mut slice: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = slice.split_first() {
+        if first.is_ascii_whitespace() {
+            slice = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&last, rest)) = slice.split_last() {
+        if last.is_ascii_whitespace() {
+            slice = rest;
+        } else {
+            break;
+        }
+    }
+    slice
 }
 
 fn publish_report_in_authorized<E, F>(
@@ -854,54 +903,104 @@ where
 }
 
 fn list_changelog_in(dir: &Path, query: ChangelogQuery) -> Result<ChangelogPage> {
-    let all: Vec<ChangelogEntry> = store::read_lines(&changelog_path(dir))?;
-    // Reverse so newest entries appear first.
-    let mut rev: Vec<ChangelogEntry> = all.into_iter().rev().collect();
+    let path = changelog_path(dir);
+    let raw = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ChangelogPage {
+                entries: Vec::new(),
+                has_more: false,
+                next_before: None,
+            });
+        }
+        Err(err) => return Err(err).with_context(|| format!("read {}", path.display())),
+    };
 
     let section_filter = query
         .section_id
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-
-    // Apply `before` cursor on the full newest-first stream before filtering so
-    // cursors remain stable even across filtered queries.
-    if let Some(before) = query
+    let before = query
         .before
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if let Some(pos) = rev.iter().position(|entry| entry.id == before) {
-            rev = rev.split_off(pos + 1);
-        } else {
-            // Fallback: treat `before` as an RFC3339 timestamp cursor.
-            rev.retain(|entry| entry.ts.as_str() < before);
-        }
-    }
-
-    let filtered: Vec<ChangelogEntry> = rev
-        .into_iter()
-        .filter(|entry| {
-            section_filter.is_none_or(|sid| entry.section_id.as_deref() == Some(sid))
-                && query.kind.is_none_or(|kind| entry.kind == kind)
-        })
-        .collect();
-
+        .filter(|s| !s.is_empty());
     let limit = query
         .limit
         .unwrap_or(DEFAULT_CHANGELOG_LIMIT)
         .clamp(1, MAX_CHANGELOG_ENTRIES);
-    let has_more = filtered.len() > limit;
-    let entries: Vec<ChangelogEntry> = filtered.into_iter().take(limit).collect();
+
+    let matches_filters = |entry: &ChangelogEntry| -> bool {
+        section_filter.is_none_or(|sid| entry.section_id.as_deref() == Some(sid))
+            && query.kind.is_none_or(|kind| entry.kind == kind)
+    };
+
+    // Walk newest-first from the tail of the JSONL file within the logical
+    // MAX_CHANGELOG_ENTRIES retention window, stopping as soon as we have
+    // collected `limit + 1` matching entries so default page reads avoid
+    // deserializing the entire 5,000-entry history.
+    let mut seen_valid = 0usize;
+    let mut found_before_id = before.is_none();
+    let mut id_matched: Vec<ChangelogEntry> = Vec::with_capacity((limit + 1).min(256));
+    let mut ts_fallback: Vec<ChangelogEntry> = if before.is_some() {
+        Vec::with_capacity((limit + 1).min(256))
+    } else {
+        Vec::new()
+    };
+
+    for line in raw.split(|&b| b == b'\n').rev() {
+        let trimmed = trim_ascii_ws(line);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_slice::<ChangelogEntry>(trimmed) else {
+            continue;
+        };
+        seen_valid += 1;
+        if seen_valid > MAX_CHANGELOG_ENTRIES {
+            break;
+        }
+
+        if let Some(cursor) = before {
+            if !found_before_id {
+                if entry.id == cursor {
+                    found_before_id = true;
+                    continue;
+                }
+                if ts_fallback.len() <= limit
+                    && entry.ts.as_str() < cursor
+                    && matches_filters(&entry)
+                {
+                    ts_fallback.push(entry);
+                }
+                continue;
+            }
+        }
+
+        if matches_filters(&entry) {
+            id_matched.push(entry);
+            if id_matched.len() > limit {
+                break;
+            }
+        }
+    }
+
+    let mut collected = if found_before_id {
+        id_matched
+    } else {
+        ts_fallback
+    };
+    let has_more = collected.len() > limit;
+    collected.truncate(limit);
     let next_before = if has_more {
-        entries.last().map(|entry| entry.id.clone())
+        collected.last().map(|entry| entry.id.clone())
     } else {
         None
     };
 
     Ok(ChangelogPage {
-        entries,
+        entries: collected,
         has_more,
         next_before,
     })

@@ -252,9 +252,18 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 const MAX_CACHED_ROLLOUTS: usize = 512;
 
-fn rollout_cache() -> &'static Mutex<HashMap<(PathBuf, String), PathBuf>> {
-    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, String), PathBuf>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct RolloutCache {
+    tick: u64,
+    found: HashMap<(PathBuf, String), (PathBuf, u64)>,
+    missing: HashMap<(PathBuf, String), (std::time::Instant, u64)>,
+}
+
+const MISSING_ROLLOUT_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn rollout_cache() -> &'static Mutex<RolloutCache> {
+    static CACHE: OnceLock<Mutex<RolloutCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(RolloutCache::default()))
 }
 
 /// The rollout file for a conversation, under `<home>/sessions/YYYY/MM/DD/`.
@@ -262,15 +271,30 @@ fn rollout_cache() -> &'static Mutex<HashMap<(PathBuf, String), PathBuf>> {
 /// timestamp in front only orders the directory.
 ///
 /// Walks date directories in reverse chronological order, short-circuiting on
-/// the first (newest) match, and caches `(home, session_id) -> PathBuf` (P-81).
+/// the first (newest) match, and caches both hits (with LRU eviction) and
+/// short-lived misses so repeated quota/usage polls do not re-walk empty trees.
 pub fn find_rollout(home: &Path, session_id: &str) -> Option<PathBuf> {
     let key = (home.to_path_buf(), session_id.to_owned());
-    let cached = rollout_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
-    if let Some(cached) = cached {
-        if cached.is_file() {
-            return Some(cached);
+    let now = std::time::Instant::now();
+    {
+        let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        if let Some((path, used)) = cache.found.get_mut(&key) {
+            let candidate = path.clone();
+            *used = tick;
+            drop(cache);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            rollout_cache().lock().unwrap_or_else(|e| e.into_inner()).found.remove(&key);
+        } else if let Some((expires_at, used)) = cache.missing.get_mut(&key) {
+            if *expires_at > now {
+                *used = tick;
+                return None;
+            }
+            cache.missing.remove(&key);
         }
-        rollout_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
     }
 
     let suffix = format!("-{session_id}.jsonl");
@@ -288,12 +312,34 @@ pub fn find_rollout(home: &Path, session_id: &str) -> Option<PathBuf> {
             }
         }
     }
+    let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
     if let Some(ref path) = found {
-        let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if !cache.contains_key(&key) && cache.len() >= MAX_CACHED_ROLLOUTS {
-            cache.clear();
+        cache.missing.remove(&key);
+        if !cache.found.contains_key(&key) && cache.found.len() >= MAX_CACHED_ROLLOUTS {
+            if let Some(oldest) = cache
+                .found
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone())
+            {
+                cache.found.remove(&oldest);
+            }
         }
-        cache.insert(key, path.clone());
+        cache.found.insert(key, (path.clone(), tick));
+    } else {
+        if !cache.missing.contains_key(&key) && cache.missing.len() >= MAX_CACHED_ROLLOUTS {
+            if let Some(oldest) = cache
+                .missing
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone())
+            {
+                cache.missing.remove(&oldest);
+            }
+        }
+        cache.missing.insert(key, (now + MISSING_ROLLOUT_TTL, tick));
     }
     found
 }
@@ -337,10 +383,22 @@ pub fn copy_rollout(managed: &Path, user: &Path, session_id: &str) -> Result<boo
     })();
     if copied.is_err() { let _ = std::fs::remove_file(&temporary); }
     copied.with_context(|| format!("copy {} into the managed Codex home", source.display()))?;
-    rollout_cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert((managed.to_path_buf(), session_id.to_owned()), target);
+    let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    let key = (managed.to_path_buf(), session_id.to_owned());
+    cache.missing.remove(&key);
+    if !cache.found.contains_key(&key) && cache.found.len() >= MAX_CACHED_ROLLOUTS {
+        if let Some(oldest) = cache
+            .found
+            .iter()
+            .min_by_key(|(_, (_, used))| *used)
+            .map(|(k, _)| k.clone())
+        {
+            cache.found.remove(&oldest);
+        }
+    }
+    cache.found.insert(key, (target, tick));
     Ok(true)
 }
 
@@ -1266,5 +1324,25 @@ url = "https://example.test/mcp"
         assert!(meta.is_dir() && !meta.file_type().is_symlink(), "isolated pty sessions must be an ephemeral directory, not a symlink");
         assert!(!root.join("codex").join("sessions").exists());
         assert_eq!(std::fs::read_link(pty_home.join("auth.json")).unwrap(), auth_file);
+    }
+
+    #[test]
+    fn find_rollout_caches_misses_and_finds_existing_files_across_date_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-home");
+        let day = home.join("sessions/2026/12/30");
+        std::fs::create_dir_all(&day).unwrap();
+
+        let sid = format!("missing-{}", uuid::Uuid::new_v4());
+        assert!(find_rollout(&home, &sid).is_none());
+        // Second call hits negative cache without erroring.
+        assert!(find_rollout(&home, &sid).is_none());
+
+        let present_sid = format!("present-{}", uuid::Uuid::new_v4());
+        let file = day.join(format!("rollout-2026-12-30T10-00-00-{present_sid}.jsonl"));
+        std::fs::write(&file, "{}\n").unwrap();
+        assert_eq!(find_rollout(&home, &present_sid).as_deref(), Some(file.as_path()));
+        // Repeated lookup hits LRU cache.
+        assert_eq!(find_rollout(&home, &present_sid).as_deref(), Some(file.as_path()));
     }
 }
