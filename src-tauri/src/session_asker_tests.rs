@@ -29,7 +29,10 @@ struct Asked {
 impl Asked {
     fn new() -> Self {
         let heard = Arc::new(Answers::default());
-        Self { rig: Rig::observed(claude_tab(None), LISTENS, heard.clone()), heard }
+        let rig = Rig::observed(claude_tab(None), LISTENS, heard.clone());
+        // As the app does for its own runtime: built without `desktop`, as on Windows in CI, it starts switched off.
+        rig.manager.enable_local_auto_resume();
+        Self { rig, heard }
     }
 
     fn answers(&self) -> usize {
