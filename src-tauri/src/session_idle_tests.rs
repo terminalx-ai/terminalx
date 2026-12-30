@@ -478,6 +478,31 @@ fn reading_a_completed_tab_does_not_change_its_dashboard_order() {
     assert_eq!(rt.lock().unwrap().status, TabStatus::Idle);
 }
 
+/// A window that hears of a turn's end asks for the chat's name at once, and is sent the whole session as the index has
+/// it. Told before it was stored, the end was taken back by that: the chat said "Working" until its next turn.
+#[test]
+fn what_is_told_of_a_tab_is_in_the_index_by_then() {
+    let rig = Rig::new(json!({}));
+    let rt = rig.rt();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let into = heard.clone();
+    rig.manager.sink.listen("tab_status", Box::new(move |payload| {
+        let told: Value = serde_json::from_str(payload).unwrap();
+        let tab = index::get(SESSION).unwrap().tab(TAB).unwrap().clone();
+        into.lock().unwrap().push((told["status"].clone(), json!(tab.status), told["turnFailed"] == true, tab.turn_failed()));
+    }));
+    rig.manager.set_status(&mut rt.lock().unwrap(), TabStatus::InProgress);
+    rig.manager.apply(&mut rt.lock().unwrap(), Payload::TurnCompleted { status: TurnStatus::Error, final_text: Some("The request was refused.".into()), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }, None);
+    rig.manager.mark_read(SESSION, TAB).unwrap();
+    rig.manager.set_status(&mut rt.lock().unwrap(), TabStatus::InProgress);
+    rig.manager.set_status(&mut rt.lock().unwrap(), TabStatus::Completed);
+    let heard = heard.lock().unwrap();
+    assert!(heard.len() >= 5, "{heard:?}");
+    for (told, stored, told_failed, stored_failed) in heard.iter() {
+        assert_eq!((told, told_failed), (stored, stored_failed), "{heard:?}");
+    }
+}
+
 /// A native or structured agent's turn that ends in an error leaves its tab `Completed`, as one that went well does.
 /// The row tells them apart until the chat is read or the next turn starts, after a restart too.
 #[test]

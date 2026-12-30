@@ -8654,22 +8654,29 @@ impl SessionManager {
         }
     }
 
-    fn announce_display_status(&self, rt: &mut TabRuntime, status: TabStatus) -> bool {
+    /// Take `status` on in the runtime. What there is to tell of it, if anything: whether the status itself changed.
+    fn take_display_status(rt: &mut TabRuntime, status: TabStatus) -> Option<bool> {
         // A failed turn is `Waiting` from its warning on, and known as failed only once it has ended: that is told too.
         let changed = std::mem::replace(&mut rt.status, status) != status;
         let failed = told_failed(rt);
-        if !changed && rt.failure_told == failed { return false; }
+        if !changed && rt.failure_told == failed { return None; }
         rt.failure_told = failed;
+        Some(changed)
+    }
+
+    /// Tell what [`Self::take_display_status`] took on. Only once it is stored: whoever hears it may read the index at
+    /// once and pass on what it finds, as a window does that asks for the chat's name when a turn ends.
+    fn tell_display_status(&self, rt: &TabRuntime, changed: bool) {
+        let status = rt.status;
         if changed { self.observer.tab_status(rt.key(), status); }
         let event = TabStatusEvent { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), status };
         let goes_on_at = (status == TabStatus::Waiting).then(|| self.auto_resume.goes_on_at(&rt.session_id, &rt.tab_id)).flatten();
-        self.sink.emit("tab_status", &TabStatusTold { event, turn_failed: failed, goes_on_at });
+        self.sink.emit("tab_status", &TabStatusTold { event, turn_failed: rt.failure_told, goes_on_at });
         self.notify_waiters();
-        true
     }
 
     fn set_display_status(&self, rt: &mut TabRuntime, status: TabStatus) {
-        if !self.announce_display_status(rt, status) { return; }
+        let Some(changed) = Self::take_display_status(rt, status) else { return };
         let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
         // Serialize status writes under the runtime lock so an old running
         // write cannot overwrite a newer waiting/idle state.
@@ -8680,6 +8687,7 @@ impl SessionManager {
             if status != TabStatus::Waiting { t.set_goes_on_at(None); }
             Ok(())
         });
+        self.tell_display_status(rt, changed);
     }
 
     /// Keep with the tab when it goes on by itself, or that it does not any more, and tell the windows and phones.
@@ -15329,7 +15337,7 @@ impl SessionManager {
                 if ended {
                     // A read is not agent activity and must not reorder the dashboard. The warning of a failed turn
                     // stays with the chat (`rt.recovery`): only a new turn or the reader's own step takes it down.
-                    self.announce_display_status(rt, TabStatus::Idle);
+                    if let Some(changed) = Self::take_display_status(rt, TabStatus::Idle) { self.tell_display_status(rt, changed); }
                 }
             }
         }

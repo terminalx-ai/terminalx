@@ -3923,8 +3923,9 @@ pub async fn adopt_agent_title(app: AppHandle, session_id: String) -> CmdResult<
         let named = crate::session_ops::adopt_agent_title(&session_id)?;
         // Then its tabs, so a lone tab takes the session's new name.
         let tabs = crate::session_ops::adopt_tab_titles(&session_id)?;
-        if let Some(session) = tabs.or(named) {
-            let _ = app.emit("session_updated", &session);
+        if tabs.or(named).is_some() {
+            // As it is by now: a turn may have ended or begun since it was named, and the window takes over its state.
+            let _ = app.emit("session_updated", &index::get(&session_id).map_err(err)?);
         }
         Ok(())
     })
