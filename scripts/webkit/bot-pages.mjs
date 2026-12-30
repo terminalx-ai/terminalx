@@ -577,7 +577,7 @@ async function botRuns() {
       if (shots) await page.screenshot({ path: `${shots}/bot-run-plan-${viewport.width}-${colorScheme}.png` });
       const planProblems = await measure(page, "[data-testid=bot-run-plans]");
       const listProblems = await measure(page, "[data-testid=bot-inspector-panel]");
-      const [plansBox, panel] = await Promise.all([box(plans), box(view.locator("[data-conversation-column]"))]);
+      const [plansBox, panel] = await Promise.all([box(view.getByTestId("bot-notices")), box(view.locator("[data-conversation-column]"))]);
       const startedRuns = await view.getByTestId("bot-started-run").allTextContents();
       failed += report(`run plan card ${name}`, {
         "fits the view": planProblems.length === 0 && listProblems.length === 0,

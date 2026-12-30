@@ -258,26 +258,29 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   const planned = open ? runQuestionsIn(botItems?.items ?? [], open.id, !!open.bot?.home, chats).map((item) => item.number) : [];
   const bandEntries = askingEntries.filter((entry) => (entry.kind === "item" ? !planned.includes(entry.item.number) : entry.sessionId !== openId || entry.tabId !== openTab));
 
+  const pause = bot.paused && (
+    <PausedBanner
+      bot={bot}
+      busy={busy}
+      onResume={() => act(() => resumeBot(bot.id))}
+      onDismiss={() => act(() => dismissResume(bot.id))}
+    />
+  );
+  // One limit and one scroller for all that stands above the chat: each part with a limit of its own was cut to a strip
+  // with no whole line in it in a small window or at a large zoom, and several together covered the message box. What is
+  // left out is a composer whose controls wrap to two rows and the Latest button above it (15rem). The 6rem keep a first
+  // part readable where that leaves nothing. With nothing to say it has no height and no line.
   const notices = (
-    <>
+    <div className="flex max-h-[max(6rem,min(55%,calc(100%-15rem)))] shrink-0 flex-col overflow-y-auto scrollbar-thin empty:hidden" data-testid="bot-notices">
       {failure && <FailureStrip failure={failure} onDismiss={() => setFailure(null)} onFailed={(message) => setFailure({ ...failure, message })} />}
       {open && homeError !== null && <FailureStrip failure={{ message: `The home chat could not be opened: ${homeError}`, retry: openHomeAgain }} />}
-      {bot.paused && (
-        <PausedBanner
-          bot={bot}
-          busy={busy}
-          onResume={() => act(() => resumeBot(bot.id))}
-          onDismiss={() => act(() => dismissResume(bot.id))}
-        />
-      )}
+      {/* What waits for an answer first: in a small window the rest is scrolled to. */}
+      {bot.resumeRequest && pause}
       {bandEntries.length > 0 && <NeedsYouTopBar bot={bot} entries={bandEntries} onInspectItem={showItem} />}
-      {open && (
-        <ErrorBoundary label="what stands above the chat" resetKey={open.id}>
-          <HandoffStrip bot={bot} chatId={open.id} />
-          <RunPlanCards bot={bot} chatId={open.id} chats={chats} />
-        </ErrorBoundary>
-      )}
-    </>
+      {open && <ErrorBoundary label="the run's plan" resetKey={open.id}><RunPlanCards bot={bot} chatId={open.id} chats={chats} /></ErrorBoundary>}
+      {!bot.resumeRequest && pause}
+      {open && <ErrorBoundary label="the hand-offs" resetKey={open.id}><HandoffStrip bot={bot} chatId={open.id} /></ErrorBoundary>}
+    </div>
   );
   const place = <BotPlaceName bot={bot} chat={open} onError={onMenuError} />;
   const state = bot.paused ? <StateWord tone="neutral" className="ms-1 shrink-0 @max-[520px]/session-header:hidden">Paused</StateWord>
@@ -598,7 +601,7 @@ function NeedsYouTopBar({
       role="region"
       aria-label="Needs you"
       data-testid="bot-needs-you-bar"
-      className="flex max-h-[45%] shrink-0 flex-col gap-1.5 overflow-y-auto border-b border-hairline px-4 py-2 scrollbar-thin"
+      className="flex shrink-0 flex-col gap-1.5 border-b border-hairline px-4 py-2"
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className="shrink-0"><StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord></span>
