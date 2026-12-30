@@ -13,7 +13,7 @@ const { invoke, forge, session, openSettle } = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/projectForge", () => ({ useProjectForge: () => forge.value }));
 vi.mock("@/lib/dialogs", () => ({ openSettle }));
-vi.mock("@/lib/agentEvents", () => ({ applyEvent: vi.fn() }));
+vi.mock("@/lib/agentEvents", () => ({ applyEvent: vi.fn(), tabStatusReports: () => 0 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/lib/sessions", () => ({

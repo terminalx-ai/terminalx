@@ -284,6 +284,21 @@ pub(crate) fn windowless_console() {
     }
 }
 
+/// The time all processors together have worked, and have worked or idled, since the start: `(busy, total)`.
+pub(crate) fn processor_time() -> Option<(u64, u64)> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
+    let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 3];
+    let [idle, kernel, user] = &mut times;
+    // SAFETY: three places for the three times it writes.
+    if unsafe { GetSystemTimes(idle, kernel, user) } == 0 {
+        return None;
+    }
+    let [idle, kernel, user] = times.map(|time| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime));
+    // The kernel's time holds the idle time too.
+    let total = kernel.checked_add(user)?;
+    Some((total.checked_sub(idle)?, total))
+}
+
 /// This machine's memory as `(total, available)` in bytes.
 pub(crate) fn memory() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};

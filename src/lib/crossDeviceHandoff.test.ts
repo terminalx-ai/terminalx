@@ -459,10 +459,14 @@ describe("continueSessionOnDevice", () => {
       if (command === "sessions_handoff_device") throw new Error("unknown command sessions_handoff_device");
       return { ok: true };
     });
-    machineTarget(makeMachineClient(vi.fn(async () => { throw new Error("timed out"); })));
+    machineTarget(makeMachineClient(vi.fn(async () => { throw new Error("Workspace runtime did not reconnect"); })));
     mocks.transferProject.mockResolvedValueOnce(MOVED);
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => {});
     const failed = await continueSessionOnDevice({ source: LOCAL_SOURCE, target: "machine:box-2" }).catch((error: unknown) => error) as Error & { lockedBy?: string };
-    expect(failed.message).toMatch(/Dev Box.*may have started/);
+    expect(failed.message).toMatch(/Dev Box.*may have started.*at once\.$/);
+    // The reason names inner parts, so it is for the log.
+    expect(logged).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: "Workspace runtime did not reconnect" }));
+    logged.mockRestore();
     expect(failed.lockedBy).toBeTruthy();
     expect(isSourceTabFenced("tab-1")).toBe(true);
 

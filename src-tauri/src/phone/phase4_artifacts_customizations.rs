@@ -32,7 +32,7 @@ use crate::store::{self, index, projects};
 use super::rpc::{
     allowed_agent_media_roots, canonical_session_root, collect_log_path_hints_from_json,
     is_forbidden_external_document_path, is_forbidden_external_media_path,
-    is_raster_or_video_path, is_strictly_relative_path, is_windows_drive_path,
+    is_raster_or_video_path, is_strictly_relative, is_strictly_relative_path, is_windows_drive_path,
     normalize_media_path_input, parse_params, resolve_session_relative_media_path,
     session_tab_roots, strip_prefix_cross_platform, MobileConnection, MobileRuntime,
     PhoneRpcError, RelativeMediaResolution,
@@ -1015,7 +1015,7 @@ impl ChatFileResolver {
         };
 
         if let Some((root, relative)) = att_pair {
-            if !is_strictly_relative_path(relative.to_str().unwrap_or_default()) {
+            if !is_strictly_relative(&relative) {
                 return None;
             }
             let canonical = crate::paths::canonicalize(root.join(&relative)).ok()?;
@@ -1088,7 +1088,7 @@ impl ChatFileResolver {
                 (parent, name, true)
             };
 
-            if !is_strictly_relative_path(relative.to_str().unwrap_or_default()) {
+            if !is_strictly_relative(&relative) {
                 return None;
             }
             let canonical = crate::paths::canonicalize(root.join(&relative)).ok()?;

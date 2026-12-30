@@ -454,7 +454,7 @@ pub struct WindowKeyMissing;
 
 impl std::fmt::Display for WindowKeyMissing {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.write_str("The window consent key is missing from Keychain. In TerminalX, open Settings → Machines and choose Create pairing code: TerminalX restarts its runtime so it can verify the window, or offers Restart runtime there.")
+        out.write_str("The window consent key is missing from Keychain. In TerminalX, open Settings → Updates and devices → Machines and SSH and choose Create pairing code: TerminalX restarts its runtime so it can verify the window, or offers Restart runtime there.")
     }
 }
 
@@ -622,7 +622,7 @@ fn refused(message: impl Into<String>) -> ControlError {
     ControlError::new(
         "person_required",
         message,
-        Some("Only a person may let another computer operate this machine: in Settings → Machines, or with `terminalx-serve pair` in a terminal of their own.".into()),
+        Some("Only a person may let another computer operate this machine: in Settings → Updates and devices → Machines and SSH, or with `terminalx-serve pair` in a terminal of their own.".into()),
     )
 }
 
@@ -680,7 +680,7 @@ fn verify_peer(run: &Path, params: &mut Value, window: &Window, registering: boo
     if let Some(refusal) = refusal {
         log::warn!("refused a request that needs a person or the window from process {peer}: {}", refusal.says());
         if refusal == Refusal::UnsupportedDesktop {
-            return Err(ControlError::new("pairing_unavailable", refusal.says(), Some("In TerminalX on a supported desktop, open Settings → Machines and choose Create pairing code: TerminalX restarts its runtime so it can verify the window, or offers Restart runtime there. On a headless server, use `terminalx-serve pair` in your own terminal.".into())));
+            return Err(ControlError::new("pairing_unavailable", refusal.says(), Some("In TerminalX on a supported desktop, open Settings → Updates and devices → Machines and SSH and choose Create pairing code: TerminalX restarts its runtime so it can verify the window, or offers Restart runtime there. On a headless server, use `terminalx-serve pair` in your own terminal.".into())));
         }
         if registering {
             return Err(refused(format!("Only the TerminalX window registers as the window, and {}.", refusal.says())));

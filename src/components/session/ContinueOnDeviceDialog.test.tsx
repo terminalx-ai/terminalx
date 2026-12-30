@@ -202,6 +202,13 @@ describe("ContinueOnDeviceDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("says in plain words what it does", async () => {
+    render(<ContinueOnDeviceDialog open onClose={() => {}} source={SOURCE} />);
+    const dialog = await screen.findByTestId("continue-on-device-dialog");
+    expect(dialog.textContent).toContain("This chat goes on there, with your files and changes. Here it is locked, so that two copies do not work at once.");
+    expect(dialog.textContent).not.toMatch(/fences|scrubbed|\bscore\b/i);
+  });
+
   it("supports pluggable renderModelSelector prop", async () => {
     const captured: HandoffModelSelection[] = [];
     render(

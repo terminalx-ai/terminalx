@@ -98,7 +98,7 @@ export function machineWhereRow(input: MachineWhereInput, now = Date.now()): Mac
     case "updating":
       return { enabled: false, detail: "Updating · back in under a minute" };
     case "accessRemoved":
-      return { enabled: false, detail: `No longer allows ${thisComputer} · pair again in Settings → Machines` };
+      return { enabled: false, detail: `No longer allows ${thisComputer} · pair again in Settings → Updates and devices → Machines and SSH` };
     case "connecting":
       return { enabled: false, detail: "Connecting…" };
     case "reconnecting":

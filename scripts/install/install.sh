@@ -328,7 +328,7 @@ main() {
   say ""
   say "\`pair\` asks where this server should listen. The default opens no port: your computer reaches it"
   say "through the TerminalX relay, which is what \`login\` is for. It then shows a code: enter it in TerminalX"
-  say "under Settings → Machines → Add a machine → Headless server."
+  say "under Settings → Updates and devices → Machines and SSH → Add a machine → Headless server."
   if [ "$SERVE" != terminalx-serve ]; then
     say ""
     say "The full path is used above because $BIN_DIR is not on your PATH. To run \`terminalx-serve\` by name, add it:"

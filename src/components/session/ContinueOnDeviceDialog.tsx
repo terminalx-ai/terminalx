@@ -601,8 +601,8 @@ export function ContinueOnDeviceDialog({
             </div>
             <DialogDescription className="mt-1 text-xs leading-relaxed text-muted-foreground">
               {inConflict
-                ? `Handoff to ${phaseState.targetLabel} paused to protect dirty files. Review the conflicting paths and fingerprint before overwriting.`
-                : "Fences this session, syncs uncommitted changes and scrubbed transcripts, and launches your live session on the target device."}
+                ? `${phaseState.targetLabel} has changes of its own that would be lost. Look at the files below before you overwrite them.`
+                : "This chat goes on there, with your files and changes. Here it is locked, so that two copies do not work at once."}
             </DialogDescription>
           </div>
           <DialogClose asChild>
@@ -867,7 +867,7 @@ export function ContinueOnDeviceDialog({
                 >
                   <span className="block font-medium">Focused</span>
                   <span className="block text-3xs text-muted-foreground">
-                    Compact continuation summary
+                    A short summary of the chat
                   </span>
                 </button>
                 <button
@@ -886,7 +886,7 @@ export function ContinueOnDeviceDialog({
                 >
                   <span className="block font-medium">Full</span>
                   <span className="block text-3xs text-muted-foreground">
-                    Scrubbed transcript &amp; checkpoints
+                    The whole chat, with known secrets taken out
                   </span>
                 </button>
               </div>

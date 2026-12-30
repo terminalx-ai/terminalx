@@ -262,7 +262,7 @@ function MoveDialog({ bot, kind, onClose, onMove }: { bot: Bot; kind: "cloud" | 
         </DialogDescription>
         {choices.length === 0 ? (
           <p className="mt-3 text-xs text-muted-foreground" data-testid="bot-move-none">
-            {kind === "cloud" ? "You have no cloud VM yet. Create one under Cloud in the sidebar, then move the bot." : `No machine is paired with ${thisComputer}. Pair one in Settings → Machines, then move the bot.`}
+            {kind === "cloud" ? "You have no cloud VM yet. Create one under Cloud in the sidebar, then move the bot." : `No machine is paired with ${thisComputer}. Pair one in Settings → Updates and devices → Machines and SSH, then move the bot.`}
           </p>
         ) : (
           <div role="radiogroup" aria-label={`Choose a ${what}`} onKeyDown={moveBetweenRadios} className="mt-3 flex max-h-64 min-w-0 flex-col gap-1.5 overflow-y-auto">

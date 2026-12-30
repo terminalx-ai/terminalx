@@ -5,7 +5,7 @@ import type { ReviewComment } from "@/lib/reviewComments";
 
 const { invoke, send, patchTab, front } = vi.hoisted(() => ({ invoke: vi.fn(), send: vi.fn(), patchTab: vi.fn(), front: { value: "chat" } }));
 vi.mock("@/lib/api", () => ({ invoke, agent: { send }, api: { gitIdentity: async () => null }, errorMessage: (error: unknown) => error instanceof Error ? error.message : String(error) }));
-vi.mock("@/lib/agentEvents", () => ({ applyEvent: vi.fn() }));
+vi.mock("@/lib/agentEvents", () => ({ applyEvent: vi.fn(), tabStatusReports: () => 0 }));
 vi.mock("@/lib/sessions", () => ({ patchTab, useSessionStore: () => ({ sessions: [{ id: "s1", activeTab: "t1", tabs: [{ id: "t1", front: front.value }] }] }) }));
 import { ReviewCommentsProvider } from "./ReviewComments";
 import { getDraft, setDraft } from "@/lib/drafts";

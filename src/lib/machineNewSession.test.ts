@@ -69,7 +69,7 @@ describe("Where it runs: a machine's row", () => {
     expect(row({ state: "needsUpdate", version: "0.2.20", side: "machine" })).toEqual({ enabled: false, detail: "Needs update · it runs an older TerminalX" });
     expect(row({ state: "needsUpdate", version: "0.2.40", side: "thisMac" })).toEqual({ enabled: false, detail: "Needs update · it runs a newer TerminalX than this computer" });
     expect(row({ state: "updating", version: "0.2.34", since: 1 })).toEqual({ enabled: false, detail: "Updating · back in under a minute" });
-    expect(row({ state: "accessRemoved" })).toEqual({ enabled: false, detail: "No longer allows this computer · pair again in Settings → Machines" });
+    expect(row({ state: "accessRemoved" })).toEqual({ enabled: false, detail: "No longer allows this computer · pair again in Settings → Updates and devices → Machines and SSH" });
     expect(row({ state: "connecting", trying: ["lan"] })).toEqual({ enabled: false, detail: "Connecting…" });
     expect(row({ state: "reconnecting", lostAt: 1, attempt: 1, retryInMs: 1, trying: ["relay"] })).toEqual({ enabled: false, detail: "Reconnecting…" });
     expect(row({ state: "idle" })).toEqual({ enabled: false, detail: "Not connected" });
