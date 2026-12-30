@@ -44,6 +44,7 @@ import { isPtyFirst } from "@/lib/tabViews";
 import { selectSessionTab, type TerminalInstance } from "@/lib/terminal";
 import type { AgentEvent } from "@/types/events";
 import type { TabEntry, TabStatus } from "@/types/session";
+import type { MachineRunsAs } from "@/types/machines";
 import { localTurnCheckpoints, type TurnCheckpointApi } from "@/lib/turnCheckpoints";
 import type { HeldQueueChange } from "@/lib/heldQueue";
 
@@ -454,6 +455,8 @@ export interface SessionBackend {
   handoffOffMessage?: string | null;
   /** The workspace client for model discovery, independent of collaboration capabilities. */
   modelClient?: WorkspaceRpcClient | null;
+  /** Paired machine only: who the remote runtime runs as, from `machine.describe`. */
+  machineRunsAs?: MachineRunsAs | null;
   /**
    * Cloud only, PRO-30: where the workspace's presence, notes and tab leases
    * live, who this person is there (null when sharing does not apply, as on

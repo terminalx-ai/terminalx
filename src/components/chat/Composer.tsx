@@ -303,6 +303,7 @@ export function Composer({
   onAntigravitySignIn,
   onAskSideQuestion,
   onCancelSideQuestion,
+  bypassHint = null,
 }: {
   attachmentDraft?: AttachmentDraft;
   /** Optional MCP status popover trigger rendered in the toolbar (PRO-224). */
@@ -457,6 +458,8 @@ export function Composer({
   modelLockedReason?: string | null;
   /** The same for the permission mode. */
   modeLockedReason?: string | null;
+  /** Optional hint shown beside Full access in the permission menu (e.g. Claude Code running as root). */
+  bypassHint?: string | null;
   /** Said under the pickers when a chosen model, effort or mode has not reached the agent yet (a cloud tab: it rides with the next message). */
   settingsNote?: string | null;
   /** The note reports a change that was not applied, rather than one on its way. */
@@ -2653,6 +2656,7 @@ export function Composer({
               disabled={disabled}
               heading="What it may do without asking"
               settingsMode={getPrefs().lastMode}
+              bypassHint={bypassHint}
               planShortcut={planShortcut}
               onOpenChange={setModeMenuOpen}
               onChoose={(mode) => chooseMode(tab.harness, mode, onSetMode)}

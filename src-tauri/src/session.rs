@@ -5028,10 +5028,10 @@ impl SessionManager {
             }
         }
         let mut permission_mode = index::permission_mode_or_default(Some(&tab.permission_mode));
-        if provider == ProviderKind::Claude
-            && claude::root::instead_of(&permission_mode, Path::new(tab_cwd), claude::root::Start::Pipes).is_some()
-        {
-            permission_mode = self.leave_bypass_as_root(&mut rt_arc.lock().unwrap())?;
+        if provider == ProviderKind::Claude {
+            if let Some(fallback) = claude::root::instead_of(&permission_mode, Path::new(tab_cwd), claude::root::Start::Pipes) {
+                permission_mode = self.leave_bypass_as_root(&mut rt_arc.lock().unwrap(), fallback)?;
+            }
         }
         let StructuredLaunchInputs {
             mut env,
@@ -14712,16 +14712,16 @@ impl SessionManager {
 
     /// Take the tab out of Bypass, which Claude Code refuses as root
     /// (`claude::root`), and tell its reader. The mode it is in then.
-    fn leave_bypass_as_root(&self, rt: &mut TabRuntime) -> Result<String> {
+    fn leave_bypass_as_root(&self, rt: &mut TabRuntime, fallback: &str) -> Result<String> {
         let (before, after) = self.update_settings(rt, |s| {
             for mode in std::iter::once(&mut s.permission_mode).chain(s.requested_permission_mode.as_mut()) {
                 if claude::normalize_mode(mode) == settings::BYPASS_MODE {
-                    *mode = claude::root::MODE_INSTEAD.into();
+                    *mode = fallback.into();
                 }
             }
         })?;
         if before != after {
-            self.publish(rt, Payload::Status { text: claude::root::NOTICE.into(), handoff: None }, None);
+            self.publish(rt, Payload::Status { text: claude::root::notice(fallback).into(), handoff: None }, None);
         }
         Ok(after.permission_mode)
     }
@@ -15122,8 +15122,8 @@ impl SessionManager {
         let instead = entry.tab(tab_id)
             .filter(|tab| rt.harness == "claude" && (tab.transport == index::AgentTransport::StructuredStdio || matches!(rt.engine, Engine::StructuredStdio(_))))
             .and_then(|tab| claude::root::instead_of(mode, Path::new(tab.effective_cwd(&entry.cwd)), claude::root::Start::Pipes));
-        if instead.is_some() {
-            self.publish(&mut rt, Payload::Status { text: claude::root::NOTICE.into(), handoff: None }, None);
+        if let Some(fallback) = instead {
+            self.publish(&mut rt, Payload::Status { text: claude::root::notice(fallback).into(), handoff: None }, None);
         }
         let mode = instead.unwrap_or(mode);
         let turn_open = rt.turn_open;
@@ -15836,9 +15836,11 @@ impl SessionManager {
         self.hold_to_bot(rt, entry)?;
         let mut tab = index::get(&rt.session_id)?.tab(&rt.tab_id).cloned().unwrap_or_else(|| tab.clone());
         let next = tab.requested_permission_mode.as_deref().unwrap_or(&tab.permission_mode);
-        if kind == CliKind::Claude && claude::root::instead_of(next, Path::new(tab.effective_cwd(&entry.cwd)), claude::root::Start::Terminal).is_some() {
-            self.leave_bypass_as_root(rt)?;
-            tab = index::get(&rt.session_id)?.tab(&rt.tab_id).cloned().unwrap_or(tab);
+        if kind == CliKind::Claude {
+            if let Some(fallback) = claude::root::instead_of(next, Path::new(tab.effective_cwd(&entry.cwd)), claude::root::Start::Terminal) {
+                self.leave_bypass_as_root(rt, fallback)?;
+                tab = index::get(&rt.session_id)?.tab(&rt.tab_id).cloned().unwrap_or(tab);
+            }
         }
         let tab = &tab;
         // A model, effort or mode that was waiting for the process to be

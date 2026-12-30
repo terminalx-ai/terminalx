@@ -142,7 +142,7 @@ function MachinesList({ onOpen, showIntroduction }: { onOpen: (machineId: string
           {listenStatus && (
             <RegisteredSetting setting="machines.listen">
               <div className="px-4 py-3.5">
-                <MachineHosting name={ThisComputer} status={listenStatus} runsAs={view?.status?.runsAs ?? null} busy={host.busy} onChange={(listen, allowPublic) => void setMachineListen(listen, allowPublic)} />
+                <MachineHosting name={ThisComputer} sshHost={null} status={listenStatus} runsAs={view?.status?.runsAs ?? null} busy={host.busy} onChange={(listen, allowPublic) => void setMachineListen(listen, allowPublic)} />
               </div>
             </RegisteredSetting>
           )}
