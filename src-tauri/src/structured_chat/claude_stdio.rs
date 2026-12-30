@@ -762,10 +762,10 @@ impl ClaudeStreamParser {
                     if std::mem::replace(&mut self.failure_reported, true) {
                         return out;
                     }
+                    // The CLI's words ("Not logged in · Please run /login") say
+                    // more than its error code does.
+                    let said = error_message_text(v);
                     if looks_like_auth_error(err) {
-                        // The CLI's words ("Not logged in · Please run /login") say
-                        // more than its error code does.
-                        let said = error_message_text(v);
                         out.events.push(StructuredEvent::AuthRequired {
                             provider: "claude".to_string(),
                             message: if said.is_empty() { err.to_string() } else { said },
@@ -774,7 +774,7 @@ impl ClaudeStreamParser {
                     } else {
                         out.events.push(StructuredEvent::TurnFailed {
                             turn_id: None,
-                            message: err.to_string(),
+                            message: failed_with(err, said),
                             recoverable: true,
                         });
                     }
@@ -1039,6 +1039,16 @@ fn error_message_text(v: &Value) -> String {
         .join("\n")
         .trim()
         .to_owned()
+}
+
+/// Why a turn failed, in the CLI's own words: its code is "server_error" for a
+/// lost connection and "unknown" for a refused request. The code is said too
+/// where only it names a cause that is known here.
+fn failed_with(code: &str, said: String) -> String {
+    use crate::recovery::RecoveryKind;
+    if said.is_empty() { return code.to_string(); }
+    let only_the_code = RecoveryKind::classify(&said) == RecoveryKind::Failed && RecoveryKind::classify(code) != RecoveryKind::Failed;
+    if only_the_code { format!("{said} ({code})") } else { said }
 }
 
 /// What an error result says, as text a reader can follow: its `result`, or its
@@ -2171,6 +2181,28 @@ mod tests {
             .any(|e| matches!(e, StructuredEvent::TurnFailed { .. })));
         // The flag is consumed by the result and does not leak into the next turn.
         assert!(!parser.interrupt_requested());
+    }
+
+    /// Lines of the CLI, 2.1.358, over pipes: the code beside the words, then the same words as the result.
+    #[test]
+    fn a_failed_turn_says_why_in_the_clis_words_and_once() {
+        use crate::recovery::RecoveryKind;
+        for (code, words, message, kind) in [
+            ("unknown", "API Error: 400 The request was refused.", "API Error: 400 The request was refused.", RecoveryKind::Failed),
+            ("server_error", "API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.", "API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.", RecoveryKind::Disconnected),
+            ("rate_limit", "You've hit your session limit · resets 8pm", "You've hit your session limit · resets 8pm", RecoveryKind::UsageLimit),
+            ("rate_limit", "API Error: Request rejected (429) · Please try again later.", "API Error: Request rejected (429) · Please try again later.", RecoveryKind::Capacity),
+            ("rate_limit", "Please try again later.", "Please try again later. (rate_limit)", RecoveryKind::Capacity),
+            ("rate_limit", "", "rate_limit", RecoveryKind::Capacity),
+        ] {
+            let mut parser = ClaudeStreamParser::new("s1:t1");
+            parser.begin_prompt();
+            let said = json!({"type": "assistant", "error": code, "message": {"role": "assistant", "content": [{"type": "text", "text": words}]}});
+            let end = json!({"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error", "num_turns": 1, "result": words});
+            let events: Vec<StructuredEvent> = [said, end].iter().flat_map(|line| parser.parse_line(&line.to_string(), 1).events).collect();
+            assert_eq!(failures(&events), [format!("failed: {message}")], "{code}: {words}");
+            assert_eq!(RecoveryKind::classify(message), kind, "{message}");
+        }
     }
 
     #[test]
