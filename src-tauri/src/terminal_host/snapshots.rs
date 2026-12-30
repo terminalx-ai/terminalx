@@ -17,9 +17,11 @@ use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -194,11 +196,17 @@ pub struct LoadedTerminalSnapshot {
     pub recovered_from_fallback: bool,
 }
 
+type LatestSlotCache = HashMap<(String, String), (u64, SnapshotSlot)>;
+
 /// Double-buffered AES-256-GCM encrypted terminal snapshot store.
 #[derive(Clone)]
 pub struct TerminalSnapshotStore {
     root: PathBuf,
     key: SnapshotKey,
+    /// Process-local cache of the latest written `(generation, slot)` per
+    /// `(session_id, pane_id)` so repeated `save()` calls do not re-read and
+    /// decrypt both double-buffer slots on every snapshot.
+    latest_slots: Arc<Mutex<LatestSlotCache>>,
 }
 
 impl TerminalSnapshotStore {
@@ -217,7 +225,11 @@ impl TerminalSnapshotStore {
     pub fn new(root: impl Into<PathBuf>, key: SnapshotKey) -> Result<Self, SnapshotError> {
         let root = root.into();
         ensure_private_dir(&root)?;
-        Ok(Self { root, key })
+        Ok(Self {
+            root,
+            key,
+            latest_slots: Arc::new(Mutex::new(HashMap::new())),
+        })
     }
 
     /// Return the on-disk paths for slot A and slot B of `(session_id, pane_id)`.
@@ -245,13 +257,28 @@ impl TerminalSnapshotStore {
         validate_id(&payload.session_id, "session_id")?;
         validate_id(&payload.pane_id, "pane_id")?;
 
-        let existing = self.probe_valid_slots(&payload.session_id, &payload.pane_id)?;
-        let (next_generation, target_slot) = match existing.latest() {
-            Some((latest_slot, latest_payload)) => {
-                let gen = if payload.generation > latest_payload.generation {
+        let cache_key = (payload.session_id.clone(), payload.pane_id.clone());
+        let cached_latest = self
+            .latest_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&cache_key)
+            .copied();
+
+        let latest_on_disk = match cached_latest {
+            Some(pair) => Some(pair),
+            None => self
+                .probe_valid_slots(&payload.session_id, &payload.pane_id)?
+                .latest()
+                .map(|(slot, existing_payload)| (existing_payload.generation, slot)),
+        };
+
+        let (next_generation, target_slot) = match latest_on_disk {
+            Some((latest_gen, latest_slot)) => {
+                let gen = if payload.generation > latest_gen {
                     payload.generation
                 } else {
-                    latest_payload.generation.saturating_add(1)
+                    latest_gen.saturating_add(1)
                 };
                 (gen, latest_slot.opposite())
             }
@@ -279,6 +306,11 @@ impl TerminalSnapshotStore {
         };
         atomic_write_private(&target_path, &envelope)?;
 
+        self.latest_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(cache_key, (next_generation, target_slot));
+
         Ok(SavedSnapshotReceipt {
             session_id: payload.session_id,
             pane_id: payload.pane_id,
@@ -304,14 +336,33 @@ impl TerminalSnapshotStore {
         validate_id(pane_id, "pane_id")?;
 
         let probe = self.probe_valid_slots(session_id, pane_id)?;
+        let cache_key = (session_id.to_string(), pane_id.to_string());
         match probe.latest() {
-            Some((slot, payload)) => Ok(Some(LoadedTerminalSnapshot {
-                payload: payload.clone(),
-                slot,
-                recovered_from_fallback: probe.had_corrupt_slot,
-            })),
-            None if probe.any_file_existed => Err(SnapshotError::AuthenticationFailed),
-            None => Ok(None),
+            Some((slot, payload)) => {
+                self.latest_slots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(cache_key, (payload.generation, slot));
+                Ok(Some(LoadedTerminalSnapshot {
+                    payload: payload.clone(),
+                    slot,
+                    recovered_from_fallback: probe.had_corrupt_slot,
+                }))
+            }
+            None if probe.any_file_existed => {
+                self.latest_slots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&cache_key);
+                Err(SnapshotError::AuthenticationFailed)
+            }
+            None => {
+                self.latest_slots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&cache_key);
+                Ok(None)
+            }
         }
     }
 
@@ -319,6 +370,10 @@ impl TerminalSnapshotStore {
     pub fn delete(&self, session_id: &str, pane_id: &str) -> Result<bool, SnapshotError> {
         validate_id(session_id, "session_id")?;
         validate_id(pane_id, "pane_id")?;
+        self.latest_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(session_id.to_string(), pane_id.to_string()));
         let (path_a, path_b) = self.slot_paths(session_id, pane_id)?;
         let mut removed = false;
         for path in [path_a, path_b] {
@@ -721,5 +776,11 @@ mod tests {
         assert!(store.delete("sess-emu", "pane-term").unwrap());
         assert!(store.load("sess-emu", "pane-term").unwrap().is_none());
         assert!(!store.delete("sess-emu", "pane-term").unwrap());
+
+        // Saving again after delete must reset generation to 1 instead of reusing stale cache.
+        let fresh = store
+            .save(make_payload("sess-emu", "pane-term", "fresh-after-delete"))
+            .unwrap();
+        assert_eq!(fresh.generation, 1);
     }
 }
