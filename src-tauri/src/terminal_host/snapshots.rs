@@ -17,9 +17,11 @@ use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -194,11 +196,58 @@ pub struct LoadedTerminalSnapshot {
     pub recovered_from_fallback: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SlotFileSig {
+    len: u64,
+    modified_ns: u128,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+#[derive(Clone, Copy)]
+struct CachedLatestSlot {
+    generation: u64,
+    slot: SnapshotSlot,
+    sig_a: Option<SlotFileSig>,
+    sig_b: Option<SlotFileSig>,
+}
+
+fn slot_file_sig(path: &Path) -> Option<SlotFileSig> {
+    let meta = fs::metadata(path).ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    Some(SlotFileSig {
+        len: meta.len(),
+        modified_ns,
+        #[cfg(unix)]
+        dev,
+        #[cfg(unix)]
+        ino,
+    })
+}
+
+type LatestSlotCache = HashMap<(String, String), CachedLatestSlot>;
+
 /// Double-buffered AES-256-GCM encrypted terminal snapshot store.
 #[derive(Clone)]
 pub struct TerminalSnapshotStore {
     root: PathBuf,
     key: SnapshotKey,
+    /// Process-local cache of the latest verified `(generation, slot)` guarded by
+    /// both on-disk slot file signatures so external writes, separate store
+    /// instances, deletes, or truncations immediately trigger a full re-probe.
+    latest_slots: Arc<Mutex<LatestSlotCache>>,
 }
 
 impl TerminalSnapshotStore {
@@ -217,7 +266,11 @@ impl TerminalSnapshotStore {
     pub fn new(root: impl Into<PathBuf>, key: SnapshotKey) -> Result<Self, SnapshotError> {
         let root = root.into();
         ensure_private_dir(&root)?;
-        Ok(Self { root, key })
+        Ok(Self {
+            root,
+            key,
+            latest_slots: Arc::new(Mutex::new(HashMap::new())),
+        })
     }
 
     /// Return the on-disk paths for slot A and slot B of `(session_id, pane_id)`.
@@ -245,13 +298,38 @@ impl TerminalSnapshotStore {
         validate_id(&payload.session_id, "session_id")?;
         validate_id(&payload.pane_id, "pane_id")?;
 
-        let existing = self.probe_valid_slots(&payload.session_id, &payload.pane_id)?;
-        let (next_generation, target_slot) = match existing.latest() {
-            Some((latest_slot, latest_payload)) => {
-                let gen = if payload.generation > latest_payload.generation {
+        let (path_a, path_b) = self.slot_paths(&payload.session_id, &payload.pane_id)?;
+        let cur_sig_a = slot_file_sig(&path_a);
+        let cur_sig_b = slot_file_sig(&path_b);
+        let cache_key = (payload.session_id.clone(), payload.pane_id.clone());
+        let cached_latest = self
+            .latest_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&cache_key)
+            .copied()
+            .filter(|entry| {
+                let latest_still_present = match entry.slot {
+                    SnapshotSlot::A => cur_sig_a.is_some(),
+                    SnapshotSlot::B => cur_sig_b.is_some(),
+                };
+                latest_still_present && entry.sig_a == cur_sig_a && entry.sig_b == cur_sig_b
+            });
+
+        let latest_on_disk = match cached_latest {
+            Some(entry) => Some((entry.generation, entry.slot)),
+            None => self
+                .probe_valid_slots(&payload.session_id, &payload.pane_id)?
+                .latest()
+                .map(|(slot, existing_payload)| (existing_payload.generation, slot)),
+        };
+
+        let (next_generation, target_slot) = match latest_on_disk {
+            Some((latest_gen, latest_slot)) => {
+                let gen = if payload.generation > latest_gen {
                     payload.generation
                 } else {
-                    latest_payload.generation.saturating_add(1)
+                    latest_gen.saturating_add(1)
                 };
                 (gen, latest_slot.opposite())
             }
@@ -272,12 +350,26 @@ impl TerminalSnapshotStore {
         payload.generation = next_generation;
 
         let envelope = encrypt_envelope(&self.key, &payload)?;
-        let (path_a, path_b) = self.slot_paths(&payload.session_id, &payload.pane_id)?;
         let target_path = match target_slot {
-            SnapshotSlot::A => path_a,
-            SnapshotSlot::B => path_b,
+            SnapshotSlot::A => &path_a,
+            SnapshotSlot::B => &path_b,
         };
-        atomic_write_private(&target_path, &envelope)?;
+        atomic_write_private(target_path, &envelope)?;
+
+        let written_sig = slot_file_sig(target_path);
+        let (new_sig_a, new_sig_b) = match target_slot {
+            SnapshotSlot::A => (written_sig, cur_sig_b),
+            SnapshotSlot::B => (cur_sig_a, written_sig),
+        };
+        self.latest_slots.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            cache_key,
+            CachedLatestSlot {
+                generation: next_generation,
+                slot: target_slot,
+                sig_a: new_sig_a,
+                sig_b: new_sig_b,
+            },
+        );
 
         Ok(SavedSnapshotReceipt {
             session_id: payload.session_id,
@@ -303,15 +395,45 @@ impl TerminalSnapshotStore {
         validate_id(session_id, "session_id")?;
         validate_id(pane_id, "pane_id")?;
 
+        // Snapshot both on-disk slot signatures BEFORE probing so any concurrent
+        // write that lands during `probe_valid_slots` leaves a signature mismatch
+        // rather than pairing an older generation with newer post-write metadata.
+        let (path_a, path_b) = self.slot_paths(session_id, pane_id)?;
+        let pre_sig_a = slot_file_sig(&path_a);
+        let pre_sig_b = slot_file_sig(&path_b);
         let probe = self.probe_valid_slots(session_id, pane_id)?;
+        let cache_key = (session_id.to_string(), pane_id.to_string());
         match probe.latest() {
-            Some((slot, payload)) => Ok(Some(LoadedTerminalSnapshot {
-                payload: payload.clone(),
-                slot,
-                recovered_from_fallback: probe.had_corrupt_slot,
-            })),
-            None if probe.any_file_existed => Err(SnapshotError::AuthenticationFailed),
-            None => Ok(None),
+            Some((slot, payload)) => {
+                self.latest_slots.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    cache_key,
+                    CachedLatestSlot {
+                        generation: payload.generation,
+                        slot,
+                        sig_a: pre_sig_a,
+                        sig_b: pre_sig_b,
+                    },
+                );
+                Ok(Some(LoadedTerminalSnapshot {
+                    payload: payload.clone(),
+                    slot,
+                    recovered_from_fallback: probe.had_corrupt_slot,
+                }))
+            }
+            None if probe.any_file_existed => {
+                self.latest_slots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&cache_key);
+                Err(SnapshotError::AuthenticationFailed)
+            }
+            None => {
+                self.latest_slots
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&cache_key);
+                Ok(None)
+            }
         }
     }
 
@@ -319,6 +441,10 @@ impl TerminalSnapshotStore {
     pub fn delete(&self, session_id: &str, pane_id: &str) -> Result<bool, SnapshotError> {
         validate_id(session_id, "session_id")?;
         validate_id(pane_id, "pane_id")?;
+        self.latest_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(session_id.to_string(), pane_id.to_string()));
         let (path_a, path_b) = self.slot_paths(session_id, pane_id)?;
         let mut removed = false;
         for path in [path_a, path_b] {
@@ -721,5 +847,52 @@ mod tests {
         assert!(store.delete("sess-emu", "pane-term").unwrap());
         assert!(store.load("sess-emu", "pane-term").unwrap().is_none());
         assert!(!store.delete("sess-emu", "pane-term").unwrap());
+
+        // Saving again after delete must reset generation to 1 instead of reusing stale cache.
+        let fresh = store
+            .save(make_payload("sess-emu", "pane-term", "fresh-after-delete"))
+            .unwrap();
+        assert_eq!(fresh.generation, 1);
+    }
+
+    #[test]
+    fn save_reprobes_when_another_store_instance_writes_or_corrupts_a_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = SnapshotKey::generate();
+        let store1 = TerminalSnapshotStore::new(dir.path(), key.clone()).unwrap();
+        let store2 = TerminalSnapshotStore::new(dir.path(), key).unwrap();
+
+        // store1 writes gen 1, then a separate store instance writes gen 2 and gen 3.
+        let r1 = store1.save(make_payload("sess-ext", "pane-1", "gen-1")).unwrap();
+        assert_eq!(r1.generation, 1);
+        let r2 = store2.save(make_payload("sess-ext", "pane-1", "gen-2")).unwrap();
+        assert_eq!(r2.generation, 2);
+        let r3 = store2.save(make_payload("sess-ext", "pane-1", "gen-3")).unwrap();
+        assert_eq!(r3.generation, 3);
+
+        // store1's next save must detect the changed disk signatures and advance to gen 4 (not regress to 2).
+        let r4 = store1.save(make_payload("sess-ext", "pane-1", "gen-4")).unwrap();
+        assert_eq!(r4.generation, 4);
+        assert_ne!(r4.slot, r3.slot);
+        let loaded = store1.load("sess-ext", "pane-1").unwrap().unwrap();
+        assert_eq!(loaded.payload.generation, 4);
+        assert_eq!(loaded.payload.screen_lines, vec!["gen-4"]);
+
+        // Truncating the latest slot (gen 4) must force store1 to re-probe and overwrite the corrupt slot,
+        // keeping the previous valid fallback (gen 3) intact during the write.
+        let (path_a, path_b) = store1.slot_paths("sess-ext", "pane-1").unwrap();
+        let latest_path = match r4.slot {
+            SnapshotSlot::A => path_a,
+            SnapshotSlot::B => path_b,
+        };
+        let raw = fs::read(&latest_path).unwrap();
+        fs::write(&latest_path, &raw[..raw.len() / 2]).unwrap();
+
+        let r5 = store1.save(make_payload("sess-ext", "pane-1", "gen-5-after-corrupt")).unwrap();
+        assert_eq!(r5.generation, 4);
+        assert_eq!(r5.slot, r4.slot, "must overwrite the damaged slot rather than the valid fallback");
+        let recovered = store1.load("sess-ext", "pane-1").unwrap().unwrap();
+        assert_eq!(recovered.payload.screen_lines, vec!["gen-5-after-corrupt"]);
+        assert!(!recovered.recovered_from_fallback);
     }
 }

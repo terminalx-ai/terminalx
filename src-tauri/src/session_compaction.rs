@@ -107,7 +107,7 @@ impl SessionManager {
             anyhow::ensure!(matches!(self.commit_compaction(rt, evidence, false)?, Publication::Committed(_)), "compaction replacement append uncertain");
         }
         // Reconcile an earlier backend's open connections before a new binding.
-        let mut history = store::read_lines(&rt.log_path)?;
+        let mut history = read_compaction_lifecycle_events(&rt.log_path)?;
         self.reconcile_compactions(rt, &mut history)?;
         anyhow::ensure!(!rt.compaction.degraded, "compaction reconciliation uncertain");
         owner.connection = rt.seq.checked_add(1).context("compaction sequence exhausted")?;
@@ -156,11 +156,7 @@ impl SessionManager {
         let appended = if rt.compaction.degraded { Err(anyhow!("compaction continuity already uncertain")) } else {
             (|| -> Result<()> {
                 // A failed old append must not join a new record onto its tail.
-                match std::fs::read(&rt.log_path) {
-                    Ok(bytes) => anyhow::ensure!(bytes.is_empty() || bytes.last() == Some(&b'\n'), "incomplete event log tail"),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
-                    Err(e) => return Err(e.into()),
-                }
+                ensure_complete_log_tail(&rt.log_path)?;
                 store::append_line(&rt.log_path, &serde_json::to_string(&event)?)
             })()
         };
@@ -210,5 +206,134 @@ impl SessionManager {
             events.push(event);
         }
         Ok(())
+    }
+}
+
+/// Verify in O(1) I/O that an existing event log ends with a newline so a new
+/// compaction record is never fused onto a truncated line.
+fn ensure_complete_log_tail(path: &std::path::Path) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(());
+    }
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0u8; 1];
+    file.read_exact(&mut last)?;
+    anyhow::ensure!(last[0] == b'\n', "incomplete event log tail");
+    Ok(())
+}
+
+/// Stream the event log line-by-line and parse only `context_compaction_lifecycle`
+/// records so binding never materializes tens of megabytes of unrelated events.
+fn read_compaction_lifecycle_events(path: &std::path::Path) -> Result<Vec<AgentEvent>> {
+    use std::io::{BufRead, BufReader};
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut line = String::new();
+    let mut out = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.contains("\"context_compaction_lifecycle\"") {
+            continue;
+        }
+        if let Ok(event) = serde_json::from_str::<AgentEvent>(trimmed) {
+            if matches!(event.payload, Payload::ContextCompactionLifecycle { .. }) {
+                out.push(event);
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_complete_log_tail_checks_final_byte_without_rejecting_empty_or_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        ensure_complete_log_tail(&path).expect("missing file is complete");
+
+        std::fs::write(&path, b"").unwrap();
+        ensure_complete_log_tail(&path).expect("empty file is complete");
+
+        std::fs::write(&path, b"{\"seq\":1}\n").unwrap();
+        ensure_complete_log_tail(&path).expect("newline-terminated file is complete");
+
+        std::fs::write(&path, b"{\"seq\":1}\n{\"seq\":2").unwrap();
+        assert!(ensure_complete_log_tail(&path).is_err(), "truncated tail must error");
+    }
+
+    #[test]
+    fn read_compaction_lifecycle_events_skips_unrelated_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let scope = CompactionScope {
+            session_id: "s-1".into(),
+            tab_id: "t-1".into(),
+            conversation_id: None,
+            provider: "claude".into(),
+            thread_id: "th-1".into(),
+            subagent_id: None,
+        };
+        let lifecycle = AgentEvent {
+            id: "ev-2".into(),
+            session_id: "s-1".into(),
+            tab_id: "t-1".into(),
+            harness: "claude".into(),
+            seq: 2,
+            ts: "2026-12-30T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload: Payload::ContextCompactionLifecycle {
+                evidence: CompactionEvidence {
+                    scope,
+                    observation: CompactionObservation::ConnectionOpened { generation: 1 },
+                },
+                confirmed_start: false,
+                persisted: true,
+            },
+        };
+        let unrelated = AgentEvent {
+            id: "ev-1".into(),
+            session_id: "s-1".into(),
+            tab_id: "t-1".into(),
+            harness: "claude".into(),
+            seq: 1,
+            ts: "2026-12-30T00:00:00Z".into(),
+            message_ts: None,
+            prompt_request_id: None,
+            subagent: None,
+            payload: Payload::ContextCompacted {
+                pre_tokens: Some(100),
+                post_tokens: Some(20),
+            },
+        };
+        let body = format!(
+            "{}\n{}\n",
+            serde_json::to_string(&unrelated).unwrap(),
+            serde_json::to_string(&lifecycle).unwrap()
+        );
+        std::fs::write(&path, body).unwrap();
+
+        let events = read_compaction_lifecycle_events(&path).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].seq, 2);
     }
 }

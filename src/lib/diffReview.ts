@@ -8,7 +8,7 @@
  * formatting, and hash-keyed reviewed-file state.
  */
 
-import { useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { appendToDraftAndFocus } from "@/lib/drafts";
 
 // ---------------------------------------------------------------------------
@@ -359,20 +359,195 @@ interface RawEditOp {
   readonly content: string;
 }
 
-const MAX_LCS_CELLS = 1_500_000;
+const MAX_MYERS_D = 4096;
+
+interface MiddleSnake {
+  readonly prevX: number;
+  readonly prevY: number;
+  readonly editType: "add" | "delete";
+  readonly editAfterSnake: boolean;
+  readonly snakeStartX: number;
+  readonly snakeStartY: number;
+  readonly snakeEndX: number;
+  readonly snakeEndY: number;
+  readonly nextX: number;
+  readonly nextY: number;
+}
 
 /**
- * Computes line-level edit operations between `beforeLines` and `afterLines`,
- * trimming common prefix/suffix and falling back to a single replacement block
- * on very large inputs so rendering never stalls.
+ * Finds a middle snake for `beforeKeys[aStart..aEnd)` vs `afterKeys[bStart..bEnd)`
+ * using Myers' linear-space bidirectional O((N + M) * D) search. Returns null only
+ * when the shortest edit distance exceeds `2 * maxHalfD`.
+ */
+function findMiddleSnake(
+  beforeKeys: readonly string[],
+  aStart: number,
+  aEnd: number,
+  afterKeys: readonly string[],
+  bStart: number,
+  bEnd: number,
+  vf: Int32Array,
+  vb: Int32Array,
+  maxHalfD: number,
+): MiddleSnake | null {
+  const n = aEnd - aStart;
+  const m = bEnd - bStart;
+  const delta = n - m;
+  const odd = (delta & 1) !== 0;
+  const maxD = Math.min(Math.ceil((n + m) / 2), maxHalfD);
+  const offset = maxD + 1;
+
+  // Caller trims common prefix and suffix first, so both d = 0 snakes have length 0.
+  vf[offset] = 0;
+  vb[offset] = n;
+
+  for (let d = 1; d <= maxD; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      const hasDown = k !== d && vf[k + 1 + offset] >= 0;
+      const downX = hasDown ? vf[k + 1 + offset] : -1;
+      const downValid = hasDown && downX <= n && downX - k <= m;
+
+      const hasRight = k !== -d && vf[k - 1 + offset] >= 0;
+      const rightPrevX = hasRight ? vf[k - 1 + offset] : -1;
+      const rightX = rightPrevX + 1;
+      const rightValid = hasRight && rightX <= n && rightX - k <= m;
+
+      if (!downValid && !rightValid) {
+        vf[k + offset] = -1;
+        continue;
+      }
+
+      let prevX: number;
+      let prevY: number;
+      let x: number;
+      let editType: "add" | "delete";
+      if (downValid && (!rightValid || downX >= rightX)) {
+        prevX = downX;
+        prevY = downX - (k + 1);
+        x = downX;
+        editType = "add";
+      } else {
+        prevX = rightPrevX;
+        prevY = rightPrevX - (k - 1);
+        x = rightX;
+        editType = "delete";
+      }
+
+      let y = x - k;
+      const snakeStartX = x;
+      const snakeStartY = y;
+      while (x < n && y < m && beforeKeys[aStart + x] === afterKeys[bStart + y]) {
+        x++;
+        y++;
+      }
+      vf[k + offset] = x;
+
+      if (odd) {
+        const c = delta - k;
+        if (c >= -(d - 1) && c <= d - 1) {
+          const bx = vb[c + offset];
+          if (bx <= n && x >= bx) {
+            return {
+              prevX,
+              prevY,
+              editType,
+              editAfterSnake: false,
+              snakeStartX,
+              snakeStartY,
+              snakeEndX: x,
+              snakeEndY: y,
+              nextX: x,
+              nextY: y,
+            };
+          }
+        }
+      }
+    }
+
+    for (let c = -d; c <= d; c += 2) {
+      const k = delta - c;
+
+      const hasUp = c !== d && vb[c + 1 + offset] <= n;
+      const upX = hasUp ? vb[c + 1 + offset] : n + 1;
+      const upY = upX - k;
+      const upValid = hasUp && upX >= 0 && upY >= 0;
+
+      const hasLeft = c !== -d && vb[c - 1 + offset] <= n;
+      const leftPrevX = hasLeft ? vb[c - 1 + offset] : n + 1;
+      const leftX = leftPrevX - 1;
+      const leftY = leftX - k;
+      const leftValid = hasLeft && leftX >= 0 && leftY >= 0;
+
+      if (!upValid && !leftValid) {
+        vb[c + offset] = n + 1;
+        continue;
+      }
+
+      let nextX: number;
+      let nextY: number;
+      let x: number;
+      let editType: "add" | "delete";
+      if (upValid && (!leftValid || upX <= leftX)) {
+        nextX = upX;
+        nextY = upY + 1;
+        x = upX;
+        editType = "add";
+      } else {
+        nextX = leftPrevX;
+        nextY = leftY;
+        x = leftX;
+        editType = "delete";
+      }
+
+      let y = x - k;
+      const snakeEndX = x;
+      const snakeEndY = y;
+      while (x > 0 && y > 0 && beforeKeys[aStart + x - 1] === afterKeys[bStart + y - 1]) {
+        x--;
+        y--;
+      }
+      vb[c + offset] = x;
+
+      if (!odd && k >= -d && k <= d) {
+        const fx = vf[k + offset];
+        if (fx >= 0 && fx >= x) {
+          return {
+            prevX: x,
+            prevY: y,
+            editType,
+            editAfterSnake: true,
+            snakeStartX: x,
+            snakeStartY: y,
+            snakeEndX,
+            snakeEndY,
+            nextX,
+            nextY,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Computes minimal line-level edit operations between `beforeLines` and
+ * `afterLines` using prefix/suffix trimming and linear-space Myers O((N + M) * D)
+ * diff. Only genuinely pathological rewrites exceeding `MAX_MYERS_D` edits fall
+ * back to a single replacement block so diffing stays fast in kilobytes of memory.
  */
 function computeLineOps(
   beforeLines: readonly string[],
   afterLines: readonly string[],
   hideWhitespace: boolean,
 ): RawEditOp[] {
-  const beforeKeys = beforeLines.map((l) => lineKey(l, hideWhitespace));
-  const afterKeys = afterLines.map((l) => lineKey(l, hideWhitespace));
+  const beforeKeys = hideWhitespace
+    ? beforeLines.map((l) => lineKey(l, true))
+    : beforeLines;
+  const afterKeys = hideWhitespace
+    ? afterLines.map((l) => lineKey(l, true))
+    : afterLines;
 
   let start = 0;
   while (
@@ -411,61 +586,162 @@ function computeLineOps(
     for (let i = start; i < endA; i++) {
       ops.push({ type: "delete", oldIdx: i, newIdx: null, content: beforeLines[i] });
     }
-  } else if (rows * cols > MAX_LCS_CELLS) {
-    for (let i = start; i < endA; i++) {
-      ops.push({ type: "delete", oldIdx: i, newIdx: null, content: beforeLines[i] });
-    }
-    for (let j = start; j < endB; j++) {
-      ops.push({ type: "add", oldIdx: null, newIdx: j, content: afterLines[j] });
-    }
   } else {
-    const width = cols + 1;
-    const dp = new Uint32Array((rows + 1) * width);
-    for (let i = rows - 1; i >= 0; i--) {
-      const aKey = beforeKeys[start + i];
-      const rowOff = i * width;
-      const nextRowOff = (i + 1) * width;
-      for (let j = cols - 1; j >= 0; j--) {
-        if (aKey === afterKeys[start + j]) {
-          dp[rowOff + j] = dp[nextRowOff + j + 1] + 1;
-        } else {
-          const down = dp[nextRowOff + j];
-          const right = dp[rowOff + j + 1];
-          dp[rowOff + j] = down >= right ? down : right;
-        }
+    const maxHalfD = Math.min(Math.ceil((rows + cols) / 2), Math.ceil(MAX_MYERS_D / 2));
+    const bufLen = 2 * maxHalfD + 3;
+    const vf = new Int32Array(bufLen);
+    const vb = new Int32Array(bufLen);
+
+    const diffRange = (aStart: number, aEnd: number, bStart: number, bEnd: number): void => {
+      let prefix = 0;
+      while (
+        aStart + prefix < aEnd &&
+        bStart + prefix < bEnd &&
+        beforeKeys[aStart + prefix] === afterKeys[bStart + prefix]
+      ) {
+        prefix++;
       }
-    }
-    let i = 0;
-    let j = 0;
-    while (i < rows || j < cols) {
-      if (i < rows && j < cols && beforeKeys[start + i] === afterKeys[start + j]) {
+      for (let i = 0; i < prefix; i++) {
         ops.push({
           type: "context",
-          oldIdx: start + i,
-          newIdx: start + j,
-          content: afterLines[start + j],
+          oldIdx: aStart + i,
+          newIdx: bStart + i,
+          content: afterLines[bStart + i],
         });
-        i++;
-        j++;
-      } else if (
-        i < rows &&
-        (j === cols || dp[(i + 1) * width + j] >= dp[i * width + j + 1])
+      }
+      const midStartA = aStart + prefix;
+      const midStartB = bStart + prefix;
+
+      let suffix = 0;
+      while (
+        aEnd - suffix > midStartA &&
+        bEnd - suffix > midStartB &&
+        beforeKeys[aEnd - 1 - suffix] === afterKeys[bEnd - 1 - suffix]
       ) {
-        ops.push({
-          type: "delete",
-          oldIdx: start + i,
-          newIdx: null,
-          content: beforeLines[start + i],
-        });
-        i++;
+        suffix++;
+      }
+      const midEndA = aEnd - suffix;
+      const midEndB = bEnd - suffix;
+
+      const n = midEndA - midStartA;
+      const m = midEndB - midStartB;
+
+      if (n === 0) {
+        for (let j = midStartB; j < midEndB; j++) {
+          ops.push({ type: "add", oldIdx: null, newIdx: j, content: afterLines[j] });
+        }
+      } else if (m === 0) {
+        for (let i = midStartA; i < midEndA; i++) {
+          ops.push({ type: "delete", oldIdx: i, newIdx: null, content: beforeLines[i] });
+        }
       } else {
-        ops.push({
-          type: "add",
-          oldIdx: null,
-          newIdx: start + j,
-          content: afterLines[start + j],
-        });
-        j++;
+        const snake = findMiddleSnake(
+          beforeKeys,
+          midStartA,
+          midEndA,
+          afterKeys,
+          midStartB,
+          midEndB,
+          vf,
+          vb,
+          maxHalfD,
+        );
+        if (!snake) {
+          for (let i = midStartA; i < midEndA; i++) {
+            ops.push({ type: "delete", oldIdx: i, newIdx: null, content: beforeLines[i] });
+          }
+          for (let j = midStartB; j < midEndB; j++) {
+            ops.push({ type: "add", oldIdx: null, newIdx: j, content: afterLines[j] });
+          }
+        } else {
+          if (snake.prevX > 0 || snake.prevY > 0) {
+            diffRange(midStartA, midStartA + snake.prevX, midStartB, midStartB + snake.prevY);
+          }
+
+          if (!snake.editAfterSnake) {
+            if (snake.editType === "delete") {
+              ops.push({
+                type: "delete",
+                oldIdx: midStartA + snake.prevX,
+                newIdx: null,
+                content: beforeLines[midStartA + snake.prevX],
+              });
+            } else {
+              ops.push({
+                type: "add",
+                oldIdx: null,
+                newIdx: midStartB + snake.prevY,
+                content: afterLines[midStartB + snake.prevY],
+              });
+            }
+          }
+
+          const snakeLen = snake.snakeEndX - snake.snakeStartX;
+          for (let t = 0; t < snakeLen; t++) {
+            const oi = midStartA + snake.snakeStartX + t;
+            const ni = midStartB + snake.snakeStartY + t;
+            ops.push({ type: "context", oldIdx: oi, newIdx: ni, content: afterLines[ni] });
+          }
+
+          if (snake.editAfterSnake) {
+            if (snake.editType === "delete") {
+              ops.push({
+                type: "delete",
+                oldIdx: midStartA + snake.snakeEndX,
+                newIdx: null,
+                content: beforeLines[midStartA + snake.snakeEndX],
+              });
+            } else {
+              ops.push({
+                type: "add",
+                oldIdx: null,
+                newIdx: midStartB + snake.snakeEndY,
+                content: afterLines[midStartB + snake.snakeEndY],
+              });
+            }
+          }
+
+          if (snake.nextX < n || snake.nextY < m) {
+            diffRange(midStartA + snake.nextX, midEndA, midStartB + snake.nextY, midEndB);
+          }
+        }
+      }
+
+      for (let i = 0; i < suffix; i++) {
+        const oi = midEndA + i;
+        const ni = midEndB + i;
+        ops.push({ type: "context", oldIdx: oi, newIdx: ni, content: afterLines[ni] });
+      }
+    };
+
+    diffRange(start, endA, start, endB);
+
+    // Order deletions before additions inside each contiguous edit block so
+    // unified excerpts match git diffs and split view pairs lines horizontally.
+    let i = start;
+    while (i < ops.length) {
+      if (ops[i].type === "context") {
+        i++;
+        continue;
+      }
+      const blockStart = i;
+      let seenAdd = false;
+      let needsReorder = false;
+      while (i < ops.length && ops[i].type !== "context") {
+        if (ops[i].type === "add") seenAdd = true;
+        else if (seenAdd) needsReorder = true;
+        i++;
+      }
+      if (needsReorder) {
+        const deletes: RawEditOp[] = [];
+        const adds: RawEditOp[] = [];
+        for (let k = blockStart; k < i; k++) {
+          if (ops[k].type === "delete") deletes.push(ops[k]);
+          else adds.push(ops[k]);
+        }
+        let write = blockStart;
+        for (const op of deletes) ops[write++] = op;
+        for (const op of adds) ops[write++] = op;
       }
     }
   }
@@ -881,6 +1157,14 @@ export function clearReviewedFiles(
   return { ...state, records: {}, updatedAt: now };
 }
 
+const UNREVIEWED_FILE_STATUS: ReviewedFileStatus = Object.freeze({
+  status: "unreviewed",
+  reviewed: false,
+  stale: false,
+  reviewedHash: null,
+  reviewedAt: null,
+});
+
 /**
  * Evaluates a file's reviewed state against its current `contentHash`.
  * If an agent edits the file again (`record.contentHash !== currentContentHash`),
@@ -893,13 +1177,7 @@ export function getReviewedFileStatus(
 ): ReviewedFileStatus {
   const record = state.records[path];
   if (!record || !currentContentHash) {
-    return {
-      status: "unreviewed",
-      reviewed: false,
-      stale: false,
-      reviewedHash: null,
-      reviewedAt: null,
-    };
+    return UNREVIEWED_FILE_STATUS;
   }
   if (record.contentHash === currentContentHash) {
     return {
@@ -1082,27 +1360,36 @@ function getWorkspaceReviewedStore(workspaceKey: string): ReviewedFilesStore {
   return store;
 }
 
+const EMPTY_REVIEWED_FILES: ReadonlyArray<{ path: string; contentHash: string }> = [];
+
 /** React hook binding a workspace's reviewed-file tracker store. */
 export function useReviewedFiles(
   workspaceKey: string,
-  files: ReadonlyArray<{ path: string; contentHash: string }> = [],
+  files: ReadonlyArray<{ path: string; contentHash: string }> = EMPTY_REVIEWED_FILES,
   externalStore?: ReviewedFilesStore,
 ) {
   const store = externalStore ?? getWorkspaceReviewedStore(workspaceKey);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const progress = getReviewedProgress(state, files);
+  const progress = useMemo(() => getReviewedProgress(state, files), [state, files]);
+  const getStatus = useCallback(
+    (path: string, contentHash: string) => getReviewedFileStatus(state, path, contentHash),
+    [state],
+  );
+  const markAll = useCallback(() => store.markAll(files), [store, files]);
 
-  return {
-    state,
-    progress,
-    getStatus: (path: string, contentHash: string) =>
-      getReviewedFileStatus(state, path, contentHash),
-    markReviewed: store.markReviewed,
-    unmarkReviewed: store.unmarkReviewed,
-    toggleReviewed: store.toggleReviewed,
-    markAll: () => store.markAll(files),
-    clear: store.clear,
-  };
+  return useMemo(
+    () => ({
+      state,
+      progress,
+      getStatus,
+      markReviewed: store.markReviewed,
+      unmarkReviewed: store.unmarkReviewed,
+      toggleReviewed: store.toggleReviewed,
+      markAll,
+      clear: store.clear,
+    }),
+    [state, progress, getStatus, store, markAll],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1301,20 +1588,26 @@ const defaultCommentStore = createInlineDiffCommentStore();
 
 export function useInlineDiffComments(store: InlineDiffCommentStore = defaultCommentStore) {
   const comments = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const pending = comments.filter((c) => !c.resolved && c.sentAt === undefined);
-  return {
-    comments,
-    pending,
-    addComment: store.addComment,
-    updateComment: store.updateComment,
-    deleteComment: store.deleteComment,
-    setResolved: store.setResolved,
-    toggleResolve: store.toggleResolve,
-    markSent: store.markSent,
-    clear: store.clear,
-    getCommentsForFile: store.getCommentsForFile,
-    getCommentsForLine: store.getCommentsForLine,
-  };
+  const pending = useMemo(
+    () => comments.filter((c) => !c.resolved && c.sentAt === undefined),
+    [comments],
+  );
+  return useMemo(
+    () => ({
+      comments,
+      pending,
+      addComment: store.addComment,
+      updateComment: store.updateComment,
+      deleteComment: store.deleteComment,
+      setResolved: store.setResolved,
+      toggleResolve: store.toggleResolve,
+      markSent: store.markSent,
+      clear: store.clear,
+      getCommentsForFile: store.getCommentsForFile,
+      getCommentsForLine: store.getCommentsForLine,
+    }),
+    [comments, pending, store],
+  );
 }
 
 function quoteCodeExcerpt(excerpt: string): string {

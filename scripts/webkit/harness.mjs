@@ -70,6 +70,15 @@ const forceMac = `(() => {
   }
 })();`;
 
+// The other way round, for what only Windows draws: the window's own buttons at the top right (WindowControls.tsx) and
+// Ctrl and Alt in labels. The desktop app names its system before any page script (`platform_profile.rs`), and the page
+// reads that first (src/lib/platform.ts), so this says both. It runs after `forceMac`. The engine stays WebKit: what
+// WebView2 itself does is not seen here.
+const asWindows = `(() => {
+  window.__TERMINALX_PLATFORM__ = "windows";
+  Object.defineProperty(Navigator.prototype, "platform", { get: () => "Win32", configurable: true });
+})();`;
+
 /**
  * The key that moves focus to the next button. That is the engine's, so the host's: WebKit on macOS skips buttons on
  * Tab unless macOS has keyboard navigation turned on, and reaches them with Option+Tab; on Linux Tab reaches them.
@@ -132,12 +141,14 @@ const GUIDE_SKIPPED = `{
  * `colorScheme` the system appearance the page sees, and `reducedMotion`
  * ("reduce") the system's Reduce motion. `recordVideo` is Playwright's own:
  * the page is filmed, and the film is there once the page is closed.
+ * `platform: "windows"` draws the page as the Windows app; without it every page is the Mac's.
  */
-export async function open(browser, url, fixture, viewport, { extra = "", colorScheme, locale, reducedMotion, waitUntil = "load", navigationTimeout, now, recordVideo } = {}) {
+export async function open(browser, url, fixture, viewport, { extra = "", colorScheme, locale, reducedMotion, waitUntil = "load", navigationTimeout, now, recordVideo, platform } = {}) {
   const page = await browser.newPage({ viewport, ...(colorScheme ? { colorScheme } : {}), ...(locale ? { locale } : {}), ...(reducedMotion ? { reducedMotion } : {}), ...(recordVideo ? { recordVideo } : {}) });
   if (process.env.WEBKIT_TIMEOUT_MS) page.setDefaultTimeout(Number(process.env.WEBKIT_TIMEOUT_MS));
   // `now`: the page's Date reads this one instant (timers still run), before the fixture's script asks it the time.
   if (now) await page.clock.setFixedTime(now);
+  if (platform === "windows") await page.addInitScript(asWindows);
   await page.addInitScript(`window.__PW_FIXTURE__ = ${JSON.stringify(fixture)};\n${stub}\n${extra}\n${GUIDE_SKIPPED}`);
   await page.goto(url, { waitUntil, timeout: navigationTimeout });
   return page;

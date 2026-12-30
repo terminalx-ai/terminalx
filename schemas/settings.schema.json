@@ -482,7 +482,7 @@
           "type": "boolean"
         },
         "enabled": {
-          "description": "ChatGPT, Cursor, Claude Desktop and others can connect to TerminalX on this computer, with a one-time code or a token from here.",
+          "description": "Apps on the web need it, and “Connect an app” turns it on for them. Each one signs in, and you let it in here.",
           "type": "boolean"
         },
         "port": {
@@ -501,6 +501,21 @@
         "readOnly": {
           "description": "Connected apps can read projects, sessions, changes and terminals, and nothing more.",
           "type": "boolean"
+        },
+        "token": {
+          "additionalProperties": false,
+          "properties": {
+            "cloud": {
+              "type": "boolean"
+            },
+            "machines": {
+              "type": "boolean"
+            },
+            "work": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
         }
       },
       "type": "object"

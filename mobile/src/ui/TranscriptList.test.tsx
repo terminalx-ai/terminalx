@@ -6,15 +6,19 @@ import { revealShift, TranscriptList } from "./TranscriptList";
 
 const flipped = (style: any): boolean => [style].flat(Infinity).some((part) => part?.transform?.some?.((step: any) => step.scaleY === -1));
 
-vi.mock("./theme", () => ({ useTheme: () => ({ palette: {} }) }));
+const flatListProps = vi.hoisted(() => [] as any[]);
+
+vi.mock("./theme", () => ({ useTheme: () => ({ palette: { info: "#007aff", faint: "#888888", border: "#cccccc", ink: "#111111", card: "#ffffff" } }) }));
 vi.mock("react-native", () => {
   const View = ({ children, style }: { children?: ReactNode; style?: unknown }) => <div data-flipped={flipped(style) || undefined}>{children}</div>;
   return {
     View, Text: View, Pressable: View, Platform: { OS: "ios" },
-    StyleSheet: { create: (styles: unknown) => styles, compose: (a: unknown, b: unknown) => (a && b ? [a, b] : a ?? b) },
+    StyleSheet: { create: (styles: unknown) => styles, compose: (a: unknown, b: unknown) => (a && b ? [a, b] : a ?? b), hairlineWidth: 1 },
     // Like VirtualizedList: an inverted list flips its scroll view and counter-flips
     // the empty element by cloning it with the inversion added to its `style`.
-    FlatList: ({ data, inverted, ListEmptyComponent }: any) => {
+    FlatList: (props: any) => {
+      flatListProps.push(props);
+      const { data, inverted, ListEmptyComponent } = props;
       const inversion = inverted ? { transform: [{ scaleY: -1 }] } : null;
       const element = isValidElement<any>(ListEmptyComponent) ? ListEmptyComponent : ListEmptyComponent ? <ListEmptyComponent /> : null;
       return <div data-flipped={inverted || undefined}>{!data.length && element ? cloneElement(element, { style: [inversion, element.props.style] }) : null}</div>;
@@ -36,6 +40,7 @@ const upright = (text: string) => {
 };
 
 beforeEach(() => {
+  flatListProps.length = 0;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement("div");
   root = createRoot(container);
@@ -66,5 +71,111 @@ describe("bringing a view inside the transcript into sight", () => {
     expect(revealShift(380, 44, 100, 400)).toBe(-24);
     // Taller than the room: its top.
     expect(revealShift(150, 400, 100, 400)).toBe(-50);
+  });
+});
+
+describe("TranscriptList streaming render stability", () => {
+  it("keeps FlatList renderItem and extraData references stable across streaming data updates when Read aloud is enabled", () => {
+    const keyExtractor = (item: { id: string; role: string; text: string }) => item.id;
+    const renderItem = ({ item }: { item: { id: string; role: string; text: string } }) => <span>{item.text}</span>;
+
+    const tick1 = [
+      { id: "u-1", role: "user", text: "Hello" },
+      { id: "a-1", role: "assistant", text: "First reply" },
+    ];
+    act(() => root.render(
+      <TranscriptList
+        data={tick1}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        onReadAloud={() => undefined}
+        readingItemId={null}
+        readingPaused={false}
+      />,
+    ));
+    const props1 = flatListProps.at(-1)!;
+
+    // Streaming tick appends a new item and even passes a new inline onReadAloud callback.
+    const tick2 = [...tick1, { id: "a-2", role: "assistant", text: "Streaming reply" }];
+    act(() => root.render(
+      <TranscriptList
+        data={tick2}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        onReadAloud={() => undefined}
+        readingItemId={null}
+        readingPaused={false}
+      />,
+    ));
+    const props2 = flatListProps.at(-1)!;
+
+    expect(props2.renderItem).toBe(props1.renderItem);
+    expect(props2.extraData).toBe(props1.extraData);
+
+    // Changing readingItemId still updates extraData so the active row highlights without replacing renderItem.
+    act(() => root.render(
+      <TranscriptList
+        data={tick2}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        onReadAloud={() => undefined}
+        readingItemId="a-2"
+        readingPaused={false}
+      />,
+    ));
+    const props3 = flatListProps.at(-1)!;
+    expect(props3.renderItem).toBe(props1.renderItem);
+    expect(props3.extraData).not.toBe(props2.extraData);
+  });
+
+  it("invokes the latest onReadAloud callback when a cell does not re-render across loading-to-playing transitions", () => {
+    const keyExtractor = (item: { id: string; role: string; text: string }) => item.id;
+    const renderItem = ({ item }: { item: { id: string; role: string; text: string } }) => <span>{item.text}</span>;
+    const items = [{ id: "a-1", role: "assistant", text: "Hello voice" }];
+    const loadingCallback = vi.fn();
+    const playingCallback = vi.fn();
+
+    // Render while read-aloud is in loading state (readingItemId="a-1", readingPaused=false).
+    act(() => root.render(
+      <TranscriptList
+        data={items}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        onReadAloud={loadingCallback}
+        readingItemId="a-1"
+        readingPaused={false}
+      />,
+    ));
+    const cell = flatListProps.at(-1)!.renderItem({ item: items[0], index: 0 });
+
+    // Transition loading -> playing: onReadAloud changes, but readingItemId and readingPaused stay identical.
+    act(() => root.render(
+      <TranscriptList
+        data={items}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        onReadAloud={playingCallback}
+        readingItemId="a-1"
+        readingPaused={false}
+      />,
+    ));
+
+    // Find the Pressable inside the previously rendered cell and invoke its onPress without re-rendering the cell.
+    const findPressableOnPress = (node: any): (() => void) | undefined => {
+      if (!node || typeof node !== "object") return undefined;
+      if (node.props?.testID === "read-aloud-action-a-1") return node.props.onPress;
+      const kids = Array.isArray(node.props?.children) ? node.props.children : [node.props?.children];
+      for (const child of kids) {
+        const found = findPressableOnPress(child);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    const onPress = findPressableOnPress(cell);
+    expect(onPress).toBeTypeOf("function");
+    onPress!();
+
+    expect(loadingCallback).not.toHaveBeenCalled();
+    expect(playingCallback).toHaveBeenCalledWith("a-1", "Hello voice");
   });
 });

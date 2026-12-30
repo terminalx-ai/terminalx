@@ -13,7 +13,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (event: string, ha
 }) }));
 vi.mock("@/lib/sessions", () => ({ selectSession: mocks.select, setActiveTab: mocks.active, useSessionStore: () => ({ sessions: [{ id: "s1", title: "New workspace", activeTab: "t1", tabs: [{ id: "t1", harness: "codex" }] }] }) }));
 vi.mock("@/lib/sessionBackend", () => ({ localSessionBackend: () => ({ send: mocks.send, patchTab: mocks.patch }) }));
-vi.mock("@/lib/agentEvents", () => ({ applyEvent: vi.fn() }));
+vi.mock("@/lib/agentEvents", () => ({ applyEvent: vi.fn(), tabStatusReports: () => 0 }));
 vi.mock("./TerminalView", () => ({ TerminalView: ({ id }: { id: string }) => <div data-testid="setup-terminal">{id}</div> }));
 import { WorkspaceSetupToasts } from "./WorkspaceSetupNotice";
 import { WorkspaceSetupPane } from "./WorkspaceSetupPane";

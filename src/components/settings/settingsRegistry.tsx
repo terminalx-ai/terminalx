@@ -743,8 +743,14 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#securityProfiles.profiles" }, layout: "content", hideDescription: true,
   }),
   defineSetting({
-    id: "mcp.externalServer", section: "mcp", title: "Let other apps use TerminalX",
-    description: "ChatGPT, Cursor, Claude Desktop and others can connect to TerminalX on this computer, with a one-time code or a token from here.",
+    id: "mcp.connectApps", section: "mcp", title: "Use TerminalX in another app",
+    description: "Ask ChatGPT, Claude, Grok Bot or Cursor for something, and it starts and follows agents here.",
+    searchTerms: ["connect an app", "mcp", "external", "connector", "chatgpt", "codex", "claude", "claude desktop", "claude code", "grok", "bot", "dots", "cursor", "phone", "remote control"], scope: "user",
+    storage: { kind: "action", location: "The app's own list of MCP servers" },
+  }),
+  defineSetting({
+    id: "mcp.externalServer", section: "mcp", title: "Let apps connect at an address",
+    description: "Apps on the web need it, and “Connect an app” turns it on for them. Each one signs in, and you let it in here.",
     searchTerms: ["enable external mcp server", "connect chatgpt", "mcp", "external", "server", "http", "oauth", "chatgpt", "grok", "groq", "muse", "cursor", "claude", "tunnel", "pin"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#externalMcp.enabled" },
   }),

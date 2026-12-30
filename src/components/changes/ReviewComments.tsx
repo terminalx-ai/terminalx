@@ -4,10 +4,10 @@ import { Button } from "@/components/ui/button";
 import { ChevronRight, MessageSquarePlus } from "@/icons";
 import { useAccount } from "@/lib/account";
 import { agent, api, errorMessage } from "@/lib/api";
-import { applyEvent } from "@/lib/agentEvents";
 import { cn } from "@/lib/cn";
 import { getDraft, subscribeDrafts } from "@/lib/drafts";
-import { patchTab, useSessionStore } from "@/lib/sessions";
+import { useSessionStore } from "@/lib/sessions";
+import { trackSend } from "@/lib/trackSend";
 import { addReviewsToChat, onReviewsChanged, orderedComments, pendingReviewCount, reviewComments, reviewLocation, reviewVersion, reviewDraft, type ReviewAction, type ReviewAnchor, type ReviewComment } from "@/lib/reviewComments";
 import { threadInitials } from "@/lib/reviewThreads";
 import type { GitSource } from "@/lib/gitSource";
@@ -225,9 +225,9 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
       let queued: boolean;
       if (source.cloud) ({ queued } = await sendRemote!(reviewDraft(unsent)));
       else {
+        const settle = trackSend(session!.id, tabId);
         const result = await agent.send(session!.id, tabId, reviewDraft(unsent));
-        for (const event of result.events) applyEvent(event);
-        if (!result.queued) patchTab(session!.id, tabId, { status: "in_progress" });
+        settle(result);
         queued = result.queued;
       }
       // From here on they are the agent's, whatever becomes of the mark.

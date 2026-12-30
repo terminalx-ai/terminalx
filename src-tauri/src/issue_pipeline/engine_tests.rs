@@ -152,6 +152,7 @@ struct World {
     merge_error: Option<String>,
     /// Something that happens in the world while the pipeline is reading the diff.
     during_diff: Option<Hook>,
+    during_background_work: Option<Hook>,
     /// A commit something else makes in the checkout while the pipeline is reading the diff.
     commit_during_diff: Option<String>,
     /// A commit made at the moment of the push, after everything was read.
@@ -276,6 +277,7 @@ impl FakeHost {
             merge_answer: None,
             merge_error: None,
             during_diff: None,
+            during_background_work: None,
             commit_during_diff: None,
             commit_at_push: None,
             stale_reads: 0,
@@ -458,6 +460,10 @@ impl Host for FakeHost {
     }
 
     fn background_work(&self, who: &SessionRef) -> Option<String> {
+        let hook = self.world().during_background_work.take();
+        if let Some(hook) = hook {
+            hook();
+        }
         self.world().background.get(&key(who)).cloned()
     }
 
@@ -2142,6 +2148,24 @@ fn a_session_from_an_issue_starts_set_to_resolve_and_merge_unless_the_project_sa
     // Nor in a cloud workspace, which never merges.
     let pipeline = started(&cloud_host(&linear_issue()), None);
     assert!(!pipeline.auto_merge && pipeline.resolve_conflicts);
+
+    // What the session keeps as turned off holds for a run started by name, though the project would merge.
+    use super::{SwitchActor, Switches};
+    let kept_off = || {
+        let host = FakeHost::new(&github_issue());
+        host.world().sessions.get_mut("author").unwrap().auto_pr = super::auto_pr::Choice { on: Some(false), auto_merge: Some(false), resolve_conflicts: Some(false) };
+        host
+    };
+    let pipeline = started(&kept_off(), None);
+    assert!(!pipeline.auto_merge && !pipeline.resolve_conflicts);
+    // No agent turns the merge on over it, and a person does.
+    let merging = |actor: SwitchActor| {
+        let _home = crate::store::temp_home();
+        engine::start_with_switches(&kept_off(), "author", "t1", Switches { auto_merge: Some(true), ..Default::default() }, None, &actor)
+    };
+    let refused = merging(SwitchActor::Cli { session_id: Some("other".into()), tab_id: None }).unwrap_err();
+    assert_eq!(refused.downcast_ref::<engine::Refused>().unwrap().0, engine::PERSON_TURNS_ON);
+    assert!(merging(SwitchActor::Person).unwrap().auto_merge);
 }
 
 fn a_turn_ending_in_a_session_outside_any_pipeline_does_nothing() {

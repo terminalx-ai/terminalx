@@ -92,7 +92,7 @@ describe("Add a machine → On your account (screen 21.03)", () => {
     expect(within(mini).getByRole("button", { name: "Connect" })).toBeTruthy();
     expect(dev.textContent).toContain("Linux · headless · online now");
     expect(within(dev).getByRole("button", { name: "Connect" })).toBeTruthy();
-    expect(air.textContent).toContain("Remote operation is off on that Mac. Turn it on there in Settings → Machines.");
+    expect(air.textContent).toContain("Remote operation is off on that Mac. Turn it on there in Settings → Updates and devices → Machines and SSH.");
     expect(air.textContent).toContain("Not available");
     expect(within(air).queryByRole("button")).toBeNull();
     expect(studio.textContent).toMatch(/Offline · last seen yesterday at/);

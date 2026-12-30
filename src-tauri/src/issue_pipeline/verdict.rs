@@ -185,6 +185,9 @@ pub enum AuthorReport {
     NotReproducible { reason: Option<String> },
     /// Feature plan submitted for human approval before branching or editing code.
     Plan(super::FeaturePlan),
+    /// Not done yet: waiting on work it started (background commands,
+    /// subagents, or swarm workers) that will wake another turn.
+    Pending { reason: Option<String> },
     /// Not done: the agent's own reason, when it gave one.
     NotDone { reason: Option<String> },
     /// Nothing to carry: it was asked something, and answered (`prompts::standby_brief`).
@@ -270,6 +273,9 @@ pub fn author_report(message: &str) -> AuthorReport {
         let plan_files = string_list(&value, &["planFiles", "plan_files"]);
         let plan_note = text_field(&value, &["planNote", "plan_note", "summary"]);
         return AuthorReport::Plan(super::FeaturePlan { plan_steps, plan_files, plan_note, approved_at: None });
+    }
+    if status == "pending" {
+        return AuthorReport::Pending { reason: text_field(&value, &["reason", "summary"]) };
     }
     if status != "done" {
         return AuthorReport::NotDone { reason: text_field(&value, &["reason", "summary"]) };
@@ -411,6 +417,8 @@ mod tests {
         assert_eq!(author_report("```json\n{\"status\":\"done\"}\n```"), AuthorReport::Missing);
         assert_eq!(author_report("```terminalx-status\nnot json\n```"), AuthorReport::Missing);
         assert_eq!(author_report("```terminalx-status\n{\"status\":\"blocked\",\"reason\":\"Which database?\"}\n```"), AuthorReport::NotDone { reason: Some("Which database?".into()) });
+        assert_eq!(author_report("```terminalx-status\n{\"status\":\"pending\",\"reason\":\"Waiting on swarm worker starter\"}\n```"), AuthorReport::Pending { reason: Some("Waiting on swarm worker starter".into()) });
+        assert_eq!(author_report("```terminalx-status\n{\"status\":\"pending\"}\n```"), AuthorReport::Pending { reason: None });
     }
 
     #[test]

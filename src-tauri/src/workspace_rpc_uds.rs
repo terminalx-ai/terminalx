@@ -357,6 +357,14 @@ pub fn canonical_json_string(value: &Value) -> String {
 /// Advance the rolling SHA-256 chain by one [`WorkspaceEventEnvelope`].
 pub fn extend_event_chain_hash(prev_hash: &str, envelope: &WorkspaceEventEnvelope) -> String {
     let canonical_payload = canonical_json_string(&envelope.payload);
+    extend_event_chain_hash_with_canonical(prev_hash, envelope, &canonical_payload)
+}
+
+fn extend_event_chain_hash_with_canonical(
+    prev_hash: &str,
+    envelope: &WorkspaceEventEnvelope,
+    canonical_payload: &str,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(prev_hash.as_bytes());
     hasher.update(b"|");
@@ -374,6 +382,29 @@ pub fn extend_event_chain_hash(prev_hash: &str, envelope: &WorkspaceEventEnvelop
 // Bounded monotonic sequence event log
 // ---------------------------------------------------------------------------
 
+struct IndexedEventEntry {
+    envelope: WorkspaceEventEnvelope,
+    /// Cumulative global chain hash through this entry (inclusive).
+    global_hash: String,
+    /// Cumulative chain hash for each non-wildcard channel prefix matching
+    /// `envelope.channel` through this entry (inclusive).
+    channel_hashes: Vec<(String, String)>,
+}
+
+impl IndexedEventEntry {
+    fn hash_for_channel(&self, channel: &str, is_wildcard: bool) -> &str {
+        if is_wildcard {
+            &self.global_hash
+        } else {
+            self.channel_hashes
+                .iter()
+                .find(|(k, _)| k == channel)
+                .map(|(_, hash)| hash.as_str())
+                .unwrap_or(&self.global_hash)
+        }
+    }
+}
+
 struct EventLogState {
     latest_seq: u64,
     evicted_count: u64,
@@ -381,7 +412,9 @@ struct EventLogState {
     evicted_global_hash: String,
     evicted_channel_hashes: HashMap<String, String>,
     evicted_channel_latest_seq: HashMap<String, u64>,
-    entries: VecDeque<WorkspaceEventEnvelope>,
+    latest_global_hash: String,
+    latest_channel_hashes: HashMap<String, String>,
+    entries: VecDeque<IndexedEventEntry>,
 }
 
 pub struct BoundedEventLog {
@@ -431,9 +464,11 @@ impl BoundedEventLog {
                 latest_seq: 0,
                 evicted_count: 0,
                 evicted_global_latest_seq: 0,
-                evicted_global_hash: genesis,
+                evicted_global_hash: genesis.clone(),
                 evicted_channel_hashes: HashMap::new(),
                 evicted_channel_latest_seq: HashMap::new(),
+                latest_global_hash: genesis,
+                latest_channel_hashes: HashMap::new(),
                 entries: VecDeque::with_capacity(capacity.min(4096)),
             }),
             tx,
@@ -458,7 +493,7 @@ impl BoundedEventLog {
             .unwrap()
             .entries
             .front()
-            .map_or(0, |entry| entry.seq)
+            .map_or(0, |entry| entry.envelope.seq)
     }
 
     pub fn len(&self) -> usize {
@@ -493,27 +528,53 @@ impl BoundedEventLog {
                 timestamp_ms: now_epoch_ms(),
                 generation: self.generation,
             };
-            guard.entries.push_back(envelope.clone());
+            // Precompute cumulative global and ancestor-channel chain hashes once
+            // on publish so `hydrate_tail` and eviction are O(1) per hash lookup
+            // instead of re-hashing every prefix event on every page request.
+            let canonical_payload = canonical_json_string(&envelope.payload);
+            let global_hash = extend_event_chain_hash_with_canonical(
+                &guard.latest_global_hash,
+                &envelope,
+                &canonical_payload,
+            );
+            guard.latest_global_hash = global_hash.clone();
+
+            let ancestors: Vec<String> = channel_ancestors(&envelope.channel)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let mut channel_hashes = Vec::with_capacity(ancestors.len());
+            for ancestor in ancestors {
+                let prev_channel = guard
+                    .latest_channel_hashes
+                    .get(&ancestor)
+                    .cloned()
+                    .unwrap_or_else(transcript_chain_genesis_hash);
+                let next_channel = extend_event_chain_hash_with_canonical(
+                    &prev_channel,
+                    &envelope,
+                    &canonical_payload,
+                );
+                guard
+                    .latest_channel_hashes
+                    .insert(ancestor.clone(), next_channel.clone());
+                channel_hashes.push((ancestor, next_channel));
+            }
+
+            guard.entries.push_back(IndexedEventEntry {
+                envelope: envelope.clone(),
+                global_hash,
+                channel_hashes,
+            });
             while guard.entries.len() > self.capacity {
                 if let Some(evicted) = guard.entries.pop_front() {
-                    guard.evicted_global_hash =
-                        extend_event_chain_hash(&guard.evicted_global_hash, &evicted);
-                    guard.evicted_global_latest_seq = evicted.seq;
-                    let ancestors: Vec<String> = channel_ancestors(&evicted.channel)
-                        .into_iter()
-                        .map(str::to_owned)
-                        .collect();
-                    for ancestor in ancestors {
-                        let prev_channel = guard
-                            .evicted_channel_hashes
-                            .get(&ancestor)
-                            .cloned()
-                            .unwrap_or_else(transcript_chain_genesis_hash);
-                        let next_channel = extend_event_chain_hash(&prev_channel, &evicted);
+                    guard.evicted_global_hash = evicted.global_hash;
+                    guard.evicted_global_latest_seq = evicted.envelope.seq;
+                    for (ancestor, next_channel) in evicted.channel_hashes {
                         guard.evicted_channel_hashes.insert(ancestor.clone(), next_channel);
                         guard
                             .evicted_channel_latest_seq
-                            .insert(ancestor, evicted.seq);
+                            .insert(ancestor, evicted.envelope.seq);
                     }
                     guard.evicted_count += 1;
                 }
@@ -528,7 +589,10 @@ impl BoundedEventLog {
     pub fn replay_after(&self, channel: &str, after_sequence: u64) -> ReplayOutcome {
         let guard = self.state.lock().unwrap();
         let latest_sequence = guard.latest_seq;
-        let oldest_available_sequence = guard.entries.front().map_or(0, |entry| entry.seq);
+        let oldest_available_sequence = guard
+            .entries
+            .front()
+            .map_or(0, |entry| entry.envelope.seq);
 
         if after_sequence > latest_sequence {
             return ReplayOutcome {
@@ -562,8 +626,11 @@ impl BoundedEventLog {
         let events = guard
             .entries
             .iter()
-            .filter(|entry| entry.seq > after_sequence && channel_matches(&entry.channel, channel))
-            .cloned()
+            .filter(|entry| {
+                entry.envelope.seq > after_sequence
+                    && channel_matches(&entry.envelope.channel, channel)
+            })
+            .map(|entry| entry.envelope.clone())
             .collect();
 
         ReplayOutcome {
@@ -587,7 +654,10 @@ impl BoundedEventLog {
     pub fn hydrate_tail(&self, params: &TailHydrationParams) -> TailHydrationOutcome {
         let guard = self.state.lock().unwrap();
         let latest_sequence = guard.latest_seq;
-        let oldest_available_sequence = guard.entries.front().map_or(0, |entry| entry.seq);
+        let oldest_available_sequence = guard
+            .entries
+            .front()
+            .map_or(0, |entry| entry.envelope.seq);
         let tail_limit = params.tail_limit.clamp(1, MAX_TAIL_LIMIT);
         let tail_max_bytes = params
             .tail_max_bytes
@@ -609,72 +679,85 @@ impl BoundedEventLog {
             guard.evicted_channel_latest_seq.get(&params.channel).copied()
         };
 
-        let matching: Vec<&WorkspaceEventEnvelope> = guard
-            .entries
-            .iter()
-            .filter(|entry| {
-                channel_matches(&entry.channel, &params.channel)
-                    && params.before_seq.is_none_or(|before| entry.seq < before)
-            })
-            .collect();
-
-        let mut selected_rev: Vec<&WorkspaceEventEnvelope> = Vec::new();
+        let mut selected_rev: Vec<&IndexedEventEntry> = Vec::with_capacity(tail_limit.min(64));
         let mut total_bytes: usize = 0;
         let mut truncated_by_bytes = false;
         let mut oversized_item = false;
+        let mut oversized_newest: Option<&IndexedEventEntry> = None;
+        let mut prefix_entry: Option<&IndexedEventEntry> = None;
+        let mut page_full = false;
 
-        for entry in matching.iter().rev() {
-            if selected_rev.len() >= tail_limit {
+        for entry in guard.entries.iter().rev() {
+            if params
+                .before_seq
+                .is_some_and(|before| entry.envelope.seq >= before)
+            {
+                continue;
+            }
+            if !channel_matches(&entry.envelope.channel, &params.channel) {
+                continue;
+            }
+            if page_full {
+                prefix_entry = Some(entry);
                 break;
             }
-            let item_bytes = serde_json::to_vec(entry).map(|b| b.len()).unwrap_or(0);
+            let item_bytes = serde_json::to_vec(&entry.envelope)
+                .map(|b| b.len())
+                .unwrap_or(0);
             if total_bytes.saturating_add(item_bytes) > tail_max_bytes {
                 truncated_by_bytes = true;
                 if selected_rev.is_empty() {
                     oversized_item = true;
+                    oversized_newest = Some(entry);
+                    page_full = true;
+                    continue;
                 }
+                prefix_entry = Some(entry);
                 break;
             }
             total_bytes = total_bytes.saturating_add(item_bytes);
-            selected_rev.push(*entry);
+            selected_rev.push(entry);
+            if selected_rev.len() >= tail_limit {
+                page_full = true;
+            }
         }
 
-        let prefix_count = matching.len().saturating_sub(selected_rev.len());
-        let mut rolling = anchor_hash;
-        for prior in &matching[..prefix_count] {
-            rolling = extend_event_chain_hash(&rolling, prior);
-        }
-        let prefix_hash = rolling.clone();
+        let (prefix_hash, tail_hash) = if let Some(newest) = oversized_newest {
+            let hash = newest.hash_for_channel(&params.channel, is_wildcard).to_owned();
+            (hash.clone(), hash)
+        } else {
+            let prefix_hash = prefix_entry
+                .map(|entry| entry.hash_for_channel(&params.channel, is_wildcard).to_owned())
+                .unwrap_or(anchor_hash);
+            let tail_hash = selected_rev
+                .first()
+                .map(|newest| newest.hash_for_channel(&params.channel, is_wildcard).to_owned())
+                .unwrap_or_else(|| prefix_hash.clone());
+            (prefix_hash, tail_hash)
+        };
 
         selected_rev.reverse();
-        let mut events = Vec::with_capacity(selected_rev.len());
-        for item in selected_rev {
-            rolling = extend_event_chain_hash(&rolling, item);
-            events.push(item.clone());
-        }
-        let tail_hash = rolling;
+        let events: Vec<WorkspaceEventEnvelope> = selected_rev
+            .into_iter()
+            .map(|entry| entry.envelope.clone())
+            .collect();
 
         let has_evicted_for_channel = evicted_latest_seq.is_some();
         let crossed_evicted = evicted_latest_seq
             .zip(params.before_seq)
             .is_some_and(|(evicted_seq, before)| before <= evicted_seq.saturating_add(1));
 
+        let has_more = prefix_entry.is_some();
         let history_gap = if oversized_item {
-            matching.len() <= 1 && has_evicted_for_channel
+            !has_more && has_evicted_for_channel
         } else {
-            has_evicted_for_channel && (prefix_count == 0 || crossed_evicted)
-        };
-
-        let has_more = if oversized_item {
-            matching.len() > 1
-        } else {
-            prefix_count > 0
+            has_evicted_for_channel && (!has_more || crossed_evicted)
         };
 
         let before_seq = if !has_more {
             None
-        } else if oversized_item {
-            matching.last().map(|e| e.seq)
+        } else if let Some(newest) = oversized_newest {
+            Some(newest.envelope.seq)
         } else {
             events.first().map(|e| e.seq)
         };
@@ -1888,5 +1971,64 @@ mod tests {
         assert_eq!(page.events.len(), MAX_TAIL_LIMIT);
         assert!(page.total_bytes <= MAX_TAIL_MAX_BYTES);
         assert!(page.has_more);
+    }
+
+    #[test]
+    fn precomputed_chain_hashes_match_bruteforce_across_wildcard_and_channel_pagination() {
+        let log = BoundedEventLog::new(256, 1);
+        let mut all = Vec::new();
+        for i in 1..=60u64 {
+            let chan = if i % 3 == 0 {
+                "structuredChat:s-alpha:tab-1"
+            } else if i % 3 == 1 {
+                "structuredChat:s-alpha:tab-2"
+            } else {
+                "git:status"
+            };
+            all.push(log.publish(chan, "delta", json!({ "seq": i }), None));
+        }
+
+        // Brute-force full wildcard chain hash and verify back-scroll matches page by page.
+        let mut expected_global = transcript_chain_genesis_hash();
+        for env in &all {
+            expected_global = extend_event_chain_hash(&expected_global, env);
+        }
+
+        let mut before_seq = None;
+        let mut expected_tail = Some(expected_global);
+        let mut seen = 0usize;
+        loop {
+            let page = log.hydrate_tail(&TailHydrationParams {
+                channel: "*".into(),
+                tail_limit: 7,
+                tail_max_bytes: DEFAULT_TAIL_MAX_BYTES,
+                before_seq,
+                expected_tail_hash: expected_tail.clone(),
+            });
+            assert!(!page.prefix_hash_mismatch, "chain hash mismatch on wildcard page");
+            seen += page.events.len();
+            if !page.has_more {
+                assert_eq!(page.prefix_hash, transcript_chain_genesis_hash());
+                break;
+            }
+            before_seq = page.before_seq;
+            expected_tail = Some(page.prefix_hash);
+        }
+        assert_eq!(seen, 60);
+
+        // Verify ancestor channel chain hash continuity.
+        let mut expected_alpha = transcript_chain_genesis_hash();
+        for env in all.iter().filter(|e| channel_matches(&e.channel, "structuredChat:s-alpha")) {
+            expected_alpha = extend_event_chain_hash(&expected_alpha, env);
+        }
+        let alpha_page = log.hydrate_tail(&TailHydrationParams {
+            channel: "structuredChat:s-alpha".into(),
+            tail_limit: 5,
+            tail_max_bytes: DEFAULT_TAIL_MAX_BYTES,
+            before_seq: None,
+            expected_tail_hash: Some(expected_alpha),
+        });
+        assert!(!alpha_page.prefix_hash_mismatch);
+        assert_eq!(alpha_page.events.len(), 5);
     }
 }

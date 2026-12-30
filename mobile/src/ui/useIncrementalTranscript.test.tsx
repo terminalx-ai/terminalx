@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mergeAgentEvents, type AgentEvent } from "@terminalx/portable/events";
-import type { Transcript } from "@terminalx/portable/transcript";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isStrictEventAppend, mergeAgentEvents, type AgentEvent } from "@terminalx/portable/events";
+import { TranscriptReducer, type Transcript } from "@terminalx/portable/transcript";
+import { richTurnRows } from "./transcript-rows";
 import { useIncrementalTranscript } from "./useIncrementalTranscript";
 
 const makeEvent = (seq: number, payload: AgentEvent["payload"]): AgentEvent => ({
@@ -68,5 +69,52 @@ describe("useIncrementalTranscript (P-13, P-45)", () => {
     expect(latest!.turns[0].prompt?.text).toBe("Earlier prompt");
     expect(latest!.turns[1].prompt?.text).toBe("First prompt");
     expect(latest!.turns[2].prompt?.text).toBe("Second prompt");
+  });
+
+  it("maintains 100% incremental reduction and richTurnRowsCache WeakMap hits across sliding-500 streaming ticks", async () => {
+    let latest: Transcript | null = null;
+    function Probe({ events, live, continuity }: { events: readonly AgentEvent[]; live: boolean; continuity: boolean }) {
+      latest = useIncrementalTranscript(events, live, continuity);
+      return null;
+    }
+
+    const turnEvent = (seq: number): AgentEvent => {
+      const step = (seq - 1) % 4;
+      const turnIdx = Math.floor((seq - 1) / 4);
+      if (step === 0) return makeEvent(seq, { type: "user_message", text: `Prompt ${turnIdx}`, queued: false });
+      if (step === 1) return makeEvent(seq, { type: "reasoning", text: `Thinking ${turnIdx}` });
+      if (step === 2) return makeEvent(seq, { type: "assistant_text", text: `Reply ${turnIdx}` });
+      return makeEvent(seq, { type: "turn_completed", status: "ok", finalText: `Reply ${turnIdx}`, authFailed: false });
+    };
+
+    // Start with 2,500 events (simulating Load Earlier history).
+    let events = mergeAgentEvents([], Array.from({ length: 2500 }, (_, i) => turnEvent(i + 1)));
+    await act(async () => root.render(<Probe events={events} live={true} continuity={true} />));
+    const initialTurns = latest!.turns;
+    expect(initialTurns.length).toBeGreaterThan(500);
+    const cachedRowsByTurnKey = new Map(initialTurns.map((t) => [t.key, richTurnRows(t)]));
+
+    const pushSpy = vi.spyOn(TranscriptReducer.prototype, "push");
+    try {
+      // Stream 20 ticks using watchTranscript's sliding 500-event window merged into ChatPane's history.
+      for (let tick = 1; tick <= 20; tick++) {
+        const incoming = events.slice(-499).concat([turnEvent(2500 + tick)]);
+        const next = mergeAgentEvents(events, incoming);
+        expect(isStrictEventAppend(events, next)).toBe(true);
+        events = next;
+        await act(async () => root.render(<Probe events={events} live={true} continuity={true} />));
+
+        // Only the 1 newly appended event was pushed per tick (never a 2,500-event replay).
+        expect(pushSpy).toHaveBeenCalledTimes(tick);
+
+        // Every committed turn from the initial history keeps both its Turn reference and richTurnRows WeakMap entry.
+        for (let i = 0; i < initialTurns.length; i++) {
+          expect(latest!.turns[i]).toBe(initialTurns[i]);
+          expect(richTurnRows(latest!.turns[i])).toBe(cachedRowsByTurnKey.get(initialTurns[i].key));
+        }
+      }
+    } finally {
+      pushSpy.mockRestore();
+    }
   });
 });

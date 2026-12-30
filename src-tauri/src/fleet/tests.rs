@@ -113,7 +113,7 @@ impl ThreeHostTestbed {
                 online: true,
                 route: FleetRouteKind::Loopback,
                 cores: 8,
-                cpu_usage: 0.40,
+                cpu_usage: Some(0.40),
                 mem_total_bytes: 32 * GIB,
                 mem_available_bytes: 16 * GIB,
                 active_turns: 1,
@@ -138,7 +138,7 @@ impl ThreeHostTestbed {
                 online: true,
                 route: FleetRouteKind::Lan,
                 cores: 16,
-                cpu_usage: 0.15,
+                cpu_usage: Some(0.15),
                 mem_total_bytes: 64 * GIB,
                 mem_available_bytes: 48 * GIB,
                 active_turns: 0,
@@ -159,7 +159,7 @@ impl ThreeHostTestbed {
                 online: true,
                 route: FleetRouteKind::Tailnet,
                 cores: 24,
-                cpu_usage: 0.20,
+                cpu_usage: Some(0.20),
                 mem_total_bytes: 128 * GIB,
                 mem_available_bytes: 96 * GIB,
                 active_turns: 0,
@@ -334,7 +334,7 @@ fn heterogeneous_multi_agent_cross_device_swarm_end_to_end() {
     // demonstrating live load-aware auto target selection.
     bed.transport
         .update_host("cloud:acme:ws-gpu", |h| {
-            h.cpu_usage = 0.80;
+            h.cpu_usage = Some(0.80);
             h.active_turns = 4;
         })
         .expect("adjust host C load");
@@ -349,7 +349,7 @@ fn heterogeneous_multi_agent_cross_device_swarm_end_to_end() {
     // Restore Host C to healthy idle before spawning Codex Astra there.
     bed.transport
         .update_host("cloud:acme:ws-gpu", |h| {
-            h.cpu_usage = 0.20;
+            h.cpu_usage = Some(0.20);
             h.active_turns = 0;
         })
         .expect("restore host C load");
@@ -641,6 +641,41 @@ fn heterogeneous_multi_agent_cross_device_swarm_end_to_end() {
 }
 
 #[test]
+fn auto_takes_this_computer_and_says_nothing_of_a_load_it_does_not_know() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let agents = || vec!["claude".to_string()];
+    let mut this = local_candidate_from_resources(tmp.path(), "This computer", 0, agents());
+    // How busy the computer that runs this test is at the moment is not the point.
+    this.cpu_usage = None;
+    let now = this.observed_at_ms.expect("read just now");
+    let preview = choose_best_fleet_host(&[this.clone()], now, Some("claude"));
+    assert_eq!(preview.recommended_target.as_deref(), Some("local"), "{}", preview.explanation);
+    // A person reads this line.
+    assert!(preview.explanation.contains("GB memory free") && !preview.explanation.contains("score"), "{}", preview.explanation);
+
+    // The first reading has no load yet. That is not 0%.
+    let mut fresh = this.clone();
+    apply_lifecycle_resources(&mut fresh, &json!({ "v": 1, "cpu": { "cores": 8, "usage": null }, "observedAt": now }));
+    let shown = serde_json::to_value(choose_best_fleet_host(&[fresh], now, Some("claude"))).unwrap();
+    assert_eq!(shown["candidates"][0]["cpuUsage"], Value::Null);
+    assert_eq!(shown["candidates"][0]["eligible"], true);
+    assert!(!shown["explanation"].as_str().unwrap().contains("CPU"), "{shown}");
+
+    // Where the memory cannot be read, this computer comes last, but it is taken when it is the only one.
+    let mut unknown = this.clone();
+    (unknown.mem_total_bytes, unknown.mem_available_bytes) = (0, 0);
+    let mut far = this;
+    (far.host_id, far.target_token, far.kind, far.route) = ("far".into(), "machine:far".into(), FleetHostKind::Machine, FleetRouteKind::Relay);
+    let both = choose_best_fleet_host(&[unknown.clone(), far.clone()], now, Some("claude"));
+    assert_eq!(both.recommended_target.as_deref(), Some("machine:far"), "{}", both.explanation);
+    let alone = choose_best_fleet_host(&[unknown], now, Some("claude"));
+    assert_eq!(alone.recommended_target.as_deref(), Some("local"), "{}", alone.explanation);
+    // Another device that does not say it is still refused.
+    (far.mem_total_bytes, far.mem_available_bytes) = (0, 0);
+    assert_eq!(choose_best_fleet_host(&[far], now, Some("claude")).recommended_target, None);
+}
+
+#[test]
 fn auto_load_balanced_placement_scoring_rejections_and_route_tie_breaking() {
     let make_host = |id: &str, token: &str, kind: FleetHostKind, route: FleetRouteKind| {
         FleetHostCandidate {
@@ -651,7 +686,7 @@ fn auto_load_balanced_placement_scoring_rejections_and_route_tie_breaking() {
             online: true,
             route,
             cores: 8,
-            cpu_usage: 0.25,
+            cpu_usage: Some(0.25),
             mem_total_bytes: 32 * GIB,
             mem_available_bytes: 16 * GIB,
             active_turns: 0,
@@ -672,7 +707,7 @@ fn auto_load_balanced_placement_scoring_rejections_and_route_tie_breaking() {
 
     let mut cpu_hot = make_host("cpu-hot", "machine:cpu-hot", FleetHostKind::Machine, FleetRouteKind::Lan);
     cpu_hot.cores = 64;
-    cpu_hot.cpu_usage = 0.95;
+    cpu_hot.cpu_usage = Some(0.95);
 
     let mut ram_full = make_host("ram-full", "machine:ram-full", FleetHostKind::Machine, FleetRouteKind::Lan);
     ram_full.cores = 64;
@@ -688,7 +723,7 @@ fn auto_load_balanced_placement_scoring_rejections_and_route_tie_breaking() {
 
     let mut healthy_best = make_host("gpu-box", "machine:gpu-box", FleetHostKind::Machine, FleetRouteKind::Lan);
     healthy_best.cores = 16;
-    healthy_best.cpu_usage = 0.20;
+    healthy_best.cpu_usage = Some(0.20);
     healthy_best.mem_total_bytes = 64 * GIB;
     healthy_best.mem_available_bytes = 32 * GIB;
     healthy_best.active_turns = 1; // divisor = 1.25
@@ -783,7 +818,7 @@ fn auto_load_balanced_placement_scoring_rejections_and_route_tie_breaking() {
     });
     apply_lifecycle_resources(&mut local_cand, &sample_resources);
     assert_eq!(local_cand.cores, 12);
-    assert!((local_cand.cpu_usage - 0.35).abs() < 1e-9);
+    assert!((local_cand.cpu_usage.unwrap() - 0.35).abs() < 1e-9);
     assert_eq!(local_cand.mem_available_bytes, 20 * GIB);
     assert_eq!(local_cand.observed_at_ms, Some(FIXED_NOW_MS));
 
@@ -1138,7 +1173,7 @@ fn when_no_device_can_take_a_worker_each_one_says_why() {
         online,
         route: crate::fleet::FleetRouteKind::Lan,
         cores: 8,
-        cpu_usage: 0.1,
+        cpu_usage: Some(0.1),
         mem_total_bytes: 8 << 30,
         mem_available_bytes: 4 << 30,
         active_turns: 0,

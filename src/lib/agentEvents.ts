@@ -75,6 +75,7 @@ export interface TabLog {
 
 const EMPTY: TabLog = { loaded: false, events: [], stream: [], status: "idle", version: 0 };
 const EMPTY_EVENTS: { events: AgentEvent[]; version: number } = { events: EMPTY.events, version: 0 };
+const noopSubscribe = () => () => {};
 // Kept across flush's shallow object replacement, retired on drop/recreation.
 // A read must match both the cache incarnation and its invalidation generation.
 interface StoredLog extends TabLog {
@@ -85,6 +86,10 @@ interface StoredLog extends TabLog {
   eventsDirty?: boolean;
   eventsVersion: number;
   eventsSnapshot: { events: AgentEvent[]; version: number };
+  /** Committed log metadata and events snapshot, unchanged on stream-only delta frames. */
+  committedSnapshot: TabLog;
+  /** How often the tab's status was reported (`tabStatusReports`). */
+  statusReports?: number;
 }
 /** Maximum number of inactive (0-listener, non-streaming) tab logs retained in memory. */
 export const MAX_INACTIVE_TAB_LOGS = 20;
@@ -207,7 +212,45 @@ function flush() {
         eventsVersion += 1;
         eventsSnapshot = { events: log.events, version: eventsVersion };
       }
-      logs.set(k, { ...log, version: log.version + 1, eventsDirty: false, eventsVersion, eventsSnapshot });
+      const prevCommitted = log.committedSnapshot;
+      // Only publish a new committed snapshot when events or non-stream metadata changed,
+      // so 60fps streaming deltas do not cascade through TabView and Composer.
+      const committedChanged =
+        Boolean(log.eventsDirty) ||
+        prevCommitted.loaded !== log.loaded ||
+        prevCommitted.loadError !== log.loadError ||
+        prevCommitted.hasMoreOlder !== log.hasMoreOlder ||
+        prevCommitted.oldestLoadedSeq !== log.oldestLoadedSeq ||
+        prevCommitted.leadingConversation !== log.leadingConversation ||
+        prevCommitted.loadingOlder !== log.loadingOlder ||
+        prevCommitted.olderLoadError !== log.olderLoadError ||
+        prevCommitted.compactionContinuityKnown !== log.compactionContinuityKnown ||
+        (prevCommitted.events !== log.events && (prevCommitted !== EMPTY || log.events.length > 0)) ||
+        prevCommitted.firstMessage !== log.firstMessage ||
+        prevCommitted.firstTurnStartedAt !== log.firstTurnStartedAt ||
+        prevCommitted.status !== log.status ||
+        prevCommitted.permissionResponses !== log.permissionResponses;
+      const committedSnapshot: TabLog = committedChanged
+        ? {
+            firstMessage: log.firstMessage,
+            firstTurnStartedAt: log.firstTurnStartedAt,
+            loaded: log.loaded,
+            loadError: log.loadError,
+            hasMoreOlder: log.hasMoreOlder,
+            oldestLoadedSeq: log.oldestLoadedSeq,
+            leadingConversation: log.leadingConversation,
+            loadingOlder: log.loadingOlder,
+            olderLoadError: log.olderLoadError,
+            compactionContinuityKnown: log.compactionContinuityKnown,
+            events: log.events,
+            stream: EMPTY.stream,
+            lastProgressSeq: log.lastProgressSeq,
+            status: log.status,
+            version: prevCommitted.version + 1,
+            permissionResponses: log.permissionResponses,
+          }
+        : prevCommitted;
+      logs.set(k, { ...log, version: log.version + 1, eventsDirty: false, eventsVersion, eventsSnapshot, committedSnapshot });
     }
     for (const l of listeners.get(k) ?? []) l();
   }
@@ -231,7 +274,7 @@ function getLog(k: string): StoredLog {
     return l;
   }
   const events: AgentEvent[] = [];
-  l = { ...EMPTY, events, stream: [], admission: { generation: 0 }, eventsVersion: 0, eventsSnapshot: EMPTY_EVENTS };
+  l = { ...EMPTY, events, stream: [], admission: { generation: 0 }, eventsVersion: 0, eventsSnapshot: EMPTY_EVENTS, committedSnapshot: EMPTY };
   logs.set(k, l);
   evictInactiveLogs(k);
   return l;
@@ -959,10 +1002,16 @@ export function dropTabLog(sessionId: string, tabId: string) {
   clearTabLog(k);
 }
 
+/** A count that moves on with every status reported for the tab, so that a slower answer can tell whether it is still news. */
+export function tabStatusReports(sessionId: string, tabId: string): number {
+  return logs.get(key(sessionId, tabId))?.statusReports ?? 0;
+}
+
 export function setTabStatus(sessionId: string, tabId: string, status: TabStatus) {
   const k = key(sessionId, tabId);
   const log = getLog(k);
   log.status = status;
+  log.statusReports = (log.statusReports ?? 0) + 1;
   if (status !== "in_progress") closeOpenActivityStreams(log);
   const session = getSessions().sessions.find((s) => s.id === sessionId);
   const tab = session?.tabs.find((t) => t.id === tabId);
@@ -1022,6 +1071,50 @@ export function useTabLogEvents(sessionId: string, tabId: string): { events: Age
     subscribe,
     () => logs.get(k)?.eventsSnapshot ?? EMPTY_EVENTS,
     () => EMPTY_EVENTS,
+  );
+}
+
+/**
+ * Subscribe to committed tab events and metadata while ignoring 60fps streaming
+ * deltas so TabView and its Composer stay idle while text streams into Chat.
+ */
+export function useTabLogCommitted(sessionId: string, tabId: string): TabLog {
+  const k = key(sessionId, tabId);
+  const subscribe = useCallback((cb: () => void) => subscribeTabKey(k, cb), [k]);
+  return useSyncExternalStore(
+    subscribe,
+    () => logs.get(k)?.committedSnapshot ?? EMPTY,
+    () => EMPTY,
+  );
+}
+
+/** Subscribe only to the tab's live streaming blocks inside a narrow Chat wrapper. */
+export function useTabLogStream(sessionId: string, tabId: string): StreamBlock[] {
+  const k = key(sessionId, tabId);
+  const subscribe = useCallback((cb: () => void) => subscribeTabKey(k, cb), [k]);
+  return useSyncExternalStore(
+    subscribe,
+    () => logs.get(k)?.stream ?? EMPTY.stream,
+    () => EMPTY.stream,
+  );
+}
+
+/**
+ * True once the tab's progress sequence has moved past `afterSeq`. Stays
+ * unsubscribed while `afterSeq` is null so streaming deltas do no work when no
+ * local error is active.
+ */
+export function useTabLogProgressPast(sessionId: string, tabId: string, afterSeq: number | null): boolean {
+  const k = key(sessionId, tabId);
+  const active = afterSeq !== null;
+  const subscribe = useCallback(
+    (cb: () => void) => (active ? subscribeTabKey(k, cb) : noopSubscribe()),
+    [k, active],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => (afterSeq === null ? false : (logs.get(k)?.lastProgressSeq ?? 0) > afterSeq),
+    () => false,
   );
 }
 
@@ -1118,6 +1211,9 @@ export async function subscribeAgentEvents() {
       }),
       listen<SessionEntry>("session_updated", ({ payload: session }) => {
         for (const tab of session.tabs) {
+          // It carries the tab's status into the list; one not reported on its own before is news too.
+          const log = logs.get(key(session.id, tab.id));
+          if (log && log.status !== tab.status) log.statusReports = (log.statusReports ?? 0) + 1;
           if (syncHistoryGeneration(session.id, tab.id, tab.resetLogId) && listeners.get(key(session.id, tab.id))?.size) {
             void loadTab(session.id, tab.id, tab.resetLogId).catch(() => undefined);
           }

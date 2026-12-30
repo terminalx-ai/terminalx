@@ -233,7 +233,7 @@ pub fn author_brief_with(allow_session_merge: bool) -> String {
 - Before you report the work done, run the project's own checks (tests, type checks, linters) for what you changed.\n\
 - End every reply with a status block in exactly this form:\n\n\
 ```{STATUS_FENCE}\n{{\"status\": \"done\", \"checks\": \"passed\", \"summary\": \"One or two sentences on what changed and why.\"}}\n```\n\n\
-`status` is \"done\" only when the work is fully addressed and committed; otherwise \"blocked\", with a \"reason\" saying what you need. `checks` is \"passed\", \"failed\", or \"none\" when the project has nothing to run."
+`status` is \"done\" only when the work is fully addressed and committed, \"pending\" with a \"reason\" if you are ending this turn to wait on background commands, subagents or team workers you started and will resume automatically, or \"blocked\" with a \"reason\" if you need a person's answer or cannot finish. `checks` is \"passed\", \"failed\", or \"none\" when the project has nothing to run."
     )
 }
 
@@ -355,7 +355,15 @@ pub fn author_reminder() -> String {
     format!(
         "Your last reply did not end with the `{STATUS_FENCE}` block, so TerminalX cannot tell whether the work is done. Reply with the block and nothing else:\n\n\
 ```{STATUS_FENCE}\n{{\"status\": \"done\", \"checks\": \"passed\", \"summary\": \"...\"}}\n```\n\n\
-Use \"status\": \"blocked\" with a \"reason\" if the work is not finished or you are waiting for an answer."
+Use \"status\": \"pending\" with a \"reason\" if you are still waiting on background work you started, or \"status\": \"blocked\" with a \"reason\" if the work is not finished or you are waiting for an answer."
+    )
+}
+
+pub fn author_pending_reminder() -> String {
+    format!(
+        "Your last reply reported `pending`, but nothing you started appears to be running in the background to wake this conversation. If the work is finished and committed, report done; if it is still unfinished, continue now or report blocked with what you need:\n\n\
+```{STATUS_FENCE}\n{{\"status\": \"done\", \"checks\": \"passed\", \"summary\": \"...\"}}\n```\n\n\
+Use \"status\": \"blocked\" with a \"reason\" if you need a person's answer or cannot finish."
     )
 }
 
@@ -584,7 +592,7 @@ fn address_with(findings: &[Finding], commit: &str, pr_url: &str, round: u32, ma
 {}\n\n\
 Fix each finding on this branch. Where you are sure a finding is wrong, leave the code as it is and say why in your reply. Then run the project's checks and commit. Do not push: TerminalX pushes and has the new commit reviewed.\n\n\
 {policy}\n\n\
-End your reply with the `{STATUS_FENCE}` block as before.",
+End your reply with the `{STATUS_FENCE}` block as before (use \"status\": \"pending\" with a \"reason\" if you are pausing to wait on background commands, subagents or team workers you started).",
         short(commit),
         findings_markdown(findings),
     )
@@ -610,7 +618,7 @@ fn mend_small_with(findings: &[Finding], commit: &str, pr_url: &str, allow_sessi
 {}\n\n\
 Fix those that are right and small, on this branch, and nothing else. Leave a finding as it is when it is wrong, or when fixing it needs more than a few lines or a decision, and say why in your reply. If you change code, run the project's checks and commit. Do not push: TerminalX pushes and has the new commit reviewed. If you change nothing, commit nothing, and end with `done`: the reviewed commit is merged as it is. If you find something that has to hold the merge after all, or a person tells you here to wait, end with `blocked` and the reason: then nothing is merged and a person is asked.\n\n\
 {policy}\n\n\
-End your reply with the `{STATUS_FENCE}` block as before.",
+End your reply with the `{STATUS_FENCE}` block as before (use \"status\": \"pending\" with a \"reason\" if you are pausing to wait on background commands, subagents or team workers you started).",
         short(commit),
         findings_markdown(findings),
     )
@@ -938,8 +946,11 @@ mod tests {
         // What a session copies from its instructions must parse as a report.
         for brief in [author_brief_with(true), author_brief_with(false)] {
             assert_eq!(author_report(&brief), AuthorReport::Done { checks: LocalChecks::Passed, summary: Some("One or two sentences on what changed and why.".into()) });
+            assert!(brief.contains("\"pending\""), "{brief}");
         }
         assert!(matches!(author_report(&author_reminder()), AuthorReport::Done { .. }));
+        assert!(author_reminder().contains("\"pending\""));
+        assert!(matches!(author_report(&author_pending_reminder()), AuthorReport::Done { .. }));
         for prompt in [resolver_reminder(), resolver_deadline(30)] {
             assert!(matches!(author_report(&prompt), AuthorReport::Done { checks: LocalChecks::Passed, .. }), "{prompt}");
         }

@@ -215,7 +215,7 @@ pub enum SwitchActor {
 pub struct Event {
     pub at: String,
     pub stage: Stage,
-    /// `started`, `workDone`, `pullRequest`, `tracker`, `reviewRequested`,
+    /// `started`, `authorPending`, `workDone`, `pullRequest`, `tracker`, `reviewRequested`,
     /// `reviewPending`, `reviewAgain` (a review set aside because the branch
     /// moved during it, asked again in the same round), `verdict`, `findingsPosted`, `findingsSent`, `pushed`,
     /// `followUp` (an issue for the small findings a merge left open),

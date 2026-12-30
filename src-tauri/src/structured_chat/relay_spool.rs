@@ -190,11 +190,11 @@ impl ProviderRelaySpool {
 
     /// Append a new structured event, assigning the next monotonic `seq`.
     pub fn push(&self, event: StructuredEvent, ts_ms: u64) -> SpooledEvent {
+        let approx_bytes = approx_structured_event_bytes(&event);
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let seq = guard.next_seq;
         guard.next_seq = guard.next_seq.saturating_add(1);
         let item = SpooledEvent { seq, ts_ms, event };
-        let approx_bytes = serde_json::to_vec(&item).map(|v| v.len()).unwrap_or(64);
         guard.total_bytes = guard.total_bytes.saturating_add(approx_bytes);
         guard.ring.push_back(SpoolEntry {
             item: item.clone(),
@@ -300,9 +300,97 @@ pub struct CommandOutputFrame {
     pub finished: bool,
 }
 
+/// Estimate a serialized `SpooledEvent`'s byte footprint without allocating or
+/// JSON-encoding the event inside the spool lock.
+fn approx_json_value_bytes(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null => 4,
+        serde_json::Value::Bool(b) => if *b { 4 } else { 5 },
+        serde_json::Value::Number(_) => 12,
+        serde_json::Value::String(s) => s.len().saturating_add(2),
+        serde_json::Value::Array(items) => {
+            items.iter().fold(2usize, |acc, item| acc.saturating_add(approx_json_value_bytes(item)).saturating_add(1))
+        }
+        serde_json::Value::Object(map) => map.iter().fold(2usize, |acc, (k, v)| {
+            acc.saturating_add(k.len())
+                .saturating_add(approx_json_value_bytes(v))
+                .saturating_add(4)
+        }),
+    }
+}
+
+fn approx_structured_event_bytes(event: &StructuredEvent) -> usize {
+    const ENVELOPE_OVERHEAD: usize = 64;
+    let payload = match event {
+        StructuredEvent::TokenDelta { text, block_id }
+        | StructuredEvent::AssistantMessage { text, block_id }
+        | StructuredEvent::ThinkingDelta { text, block_id } => {
+            text.len().saturating_add(block_id.as_ref().map_or(0, String::len))
+        }
+        StructuredEvent::ToolUse { call_id, name, input, .. } => call_id
+            .len()
+            .saturating_add(name.len())
+            .saturating_add(approx_json_value_bytes(input)),
+        StructuredEvent::ToolResult { call_id, output, .. } => {
+            call_id.len().saturating_add(output.len()).saturating_add(24)
+        }
+        StructuredEvent::BackgroundTask { task_id, tool_use_id, label, output_file, .. } => task_id
+            .len()
+            .saturating_add(tool_use_id.as_ref().map_or(0, String::len))
+            .saturating_add(label.as_ref().map_or(0, String::len))
+            .saturating_add(output_file.as_ref().map_or(0, String::len)),
+        StructuredEvent::CommandOutputDelta { call_id, chunk } => {
+            call_id.len().saturating_add(chunk.len())
+        }
+        StructuredEvent::RuntimeRequest { request } => request
+            .request_id
+            .len()
+            .saturating_add(request.session_key.len())
+            .saturating_add(request.title.len())
+            .saturating_add(request.tool_name.as_ref().map_or(0, String::len))
+            .saturating_add(approx_json_value_bytes(&request.input))
+            .saturating_add(128),
+        StructuredEvent::RuntimeRequestResolved { request_id, reason } => {
+            request_id.len().saturating_add(reason.as_ref().map_or(0, String::len))
+        }
+        StructuredEvent::TurnStarted { turn_id, provider_session_id, model } => turn_id
+            .as_ref()
+            .map_or(0, String::len)
+            .saturating_add(provider_session_id.as_ref().map_or(0, String::len))
+            .saturating_add(model.as_ref().map_or(0, String::len)),
+        StructuredEvent::TurnCompleted { turn_id, final_text, .. } => turn_id
+            .as_ref()
+            .map_or(0, String::len)
+            .saturating_add(final_text.as_ref().map_or(0, String::len))
+            .saturating_add(64),
+        StructuredEvent::TurnFailed { turn_id, message, .. } => {
+            turn_id.as_ref().map_or(0, String::len).saturating_add(message.len())
+        }
+        StructuredEvent::ProviderExited { stderr, .. } => stderr.len().saturating_add(16),
+        StructuredEvent::AuthRequired { provider, message, .. } => {
+            provider.len().saturating_add(message.len())
+        }
+        StructuredEvent::Status { text } => text.len(),
+        StructuredEvent::SubagentUpdate { child_id, label, error, .. } => child_id
+            .len()
+            .saturating_add(label.as_ref().map_or(0, String::len))
+            .saturating_add(error.as_ref().map_or(0, String::len)),
+        StructuredEvent::ConfigOptionsUpdated { models, thinking_levels, modes, .. } => models
+            .len()
+            .saturating_mul(64)
+            .saturating_add(thinking_levels.len().saturating_mul(16))
+            .saturating_add(modes.len().saturating_mul(16)),
+        StructuredEvent::SlashCommandsUpdated { commands } => {
+            commands.iter().fold(0usize, |acc, c| acc.saturating_add(c.len()).saturating_add(3))
+        }
+        StructuredEvent::RetryNotice { cause } => cause.len(),
+    };
+    ENVELOPE_OVERHEAD.saturating_add(payload)
+}
+
 #[derive(Default)]
 struct TailBuffer {
-    bytes: Vec<u8>,
+    bytes: VecDeque<u8>,
     truncated: bool,
     total_bytes: usize,
 }
@@ -314,7 +402,18 @@ impl TailBuffer {
         }
         let raw = chunk.as_bytes();
         self.total_bytes = self.total_bytes.saturating_add(raw.len());
-        self.bytes.extend_from_slice(raw);
+        if raw.len() >= max_bytes {
+            // Only the trailing `max_bytes` of this chunk can remain in the ring.
+            self.truncated = true;
+            self.bytes.clear();
+            let mut start = raw.len() - max_bytes;
+            while start < raw.len() && (raw[start] & 0b1100_0000) == 0b1000_0000 {
+                start += 1;
+            }
+            self.bytes.extend(&raw[start..]);
+            return;
+        }
+        self.bytes.extend(raw);
 
         if self.bytes.len() > max_bytes {
             self.truncated = true;
@@ -328,7 +427,14 @@ impl TailBuffer {
     }
 
     fn text(&self) -> String {
-        String::from_utf8_lossy(&self.bytes).into_owned()
+        let (a, b) = self.bytes.as_slices();
+        if b.is_empty() {
+            return String::from_utf8_lossy(a).into_owned();
+        }
+        let mut flat = Vec::with_capacity(self.bytes.len());
+        flat.extend_from_slice(a);
+        flat.extend_from_slice(b);
+        String::from_utf8_lossy(&flat).into_owned()
     }
 }
 
@@ -383,17 +489,58 @@ impl CommandOutputHub {
         format!("{session_key}:{call_id}")
     }
 
+    /// Append a live stdout/stderr chunk without allocating a full 16 KiB tail
+    /// `String` snapshot when the caller only ingests streaming output.
+    pub fn append_quiet(&self, command_key: &str, chunk: &str) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let max_tail = guard.max_tail_bytes;
+        let max_live = guard.max_live;
+
+        if guard.live_order.back().map(String::as_str) != Some(command_key) {
+            if let Some(pos) = guard.live_order.iter().position(|k| k == command_key) {
+                guard.live_order.remove(pos);
+            }
+            guard.live_order.push_back(command_key.to_string());
+        }
+
+        let truncated = {
+            let buf = guard.live.entry(command_key.to_string()).or_default();
+            buf.append(chunk, max_tail);
+            buf.truncated
+        };
+
+        while guard.live.len() > max_live {
+            if let Some(oldest) = guard.live_order.pop_front() {
+                guard.live.remove(&oldest);
+                guard.channels.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+
+        if let Some(tx) = guard.channels.get(command_key) {
+            let _ = tx.send(CommandOutputFrame {
+                command_key: command_key.to_string(),
+                chunk: chunk.to_string(),
+                truncated,
+                finished: false,
+            });
+        }
+    }
+
     /// Append a live stdout/stderr chunk to the command's unpersisted 16 KiB tail.
     pub fn append(&self, command_key: &str, chunk: &str) -> CommandOutputSnapshot {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let max_tail = guard.max_tail_bytes;
         let max_live = guard.max_live;
 
-        // Touch LRU order.
-        if let Some(pos) = guard.live_order.iter().position(|k| k == command_key) {
-            guard.live_order.remove(pos);
+        // Touch LRU order only when not already most recent.
+        if guard.live_order.back().map(String::as_str) != Some(command_key) {
+            if let Some(pos) = guard.live_order.iter().position(|k| k == command_key) {
+                guard.live_order.remove(pos);
+            }
+            guard.live_order.push_back(command_key.to_string());
         }
-        guard.live_order.push_back(command_key.to_string());
 
         let buf = guard.live.entry(command_key.to_string()).or_default();
         buf.append(chunk, max_tail);
@@ -648,5 +795,24 @@ mod tests {
             after_2.events.iter().map(|e| e.seq).collect::<Vec<_>>(),
             vec![3, 4, 5, 6]
         );
+    }
+
+    #[test]
+    fn command_output_hub_append_quiet_matches_append_and_preserves_utf8_boundaries() {
+        let hub = CommandOutputHub::new(16, 4, 4);
+        hub.append_quiet("s1:c1", "hello ");
+        hub.append_quiet("s1:c1", "🦀🦀🦀🦀🦀");
+        let snap = hub.snapshot("s1:c1").expect("snapshot exists");
+        assert!(snap.truncated);
+        assert!(snap.text.len() <= 16);
+        assert!(snap.text.chars().all(|c| c == '🦀'));
+        assert!(!snap.text.is_empty());
+
+        // Single chunk larger than max_tail_bytes keeps only valid trailing UTF-8.
+        hub.append_quiet("s1:c2", "prefix-éééééééééé");
+        let snap2 = hub.snapshot("s1:c2").expect("snapshot 2 exists");
+        assert!(snap2.truncated);
+        assert!(snap2.text.len() <= 16);
+        assert!(snap2.text.ends_with("éé"));
     }
 }

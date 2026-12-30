@@ -1504,6 +1504,43 @@ export function replaceUsageEventInPlace(events: AgentEvent[], index: number, ne
 }
 
 /**
+ * Whether `events` still holds the same prefix through `consumed` (`firstSeen`
+ * at index 0 and `lastSeen` at `consumed - 1`), allowing tracked in-place
+ * `usage_update` coalescing at those positions without forcing an O(N) rescan.
+ */
+export function isAppendOnlyContinuation(
+  events: readonly AgentEvent[],
+  consumed: number,
+  firstSeen: AgentEvent | undefined,
+  lastSeen: AgentEvent | undefined,
+  usageReplacementVersion: number,
+): { ok: boolean; usageReplacementVersion: number } {
+  const meta = usageReplacements.get(events as AgentEvent[]);
+  const latestVersion = meta?.version ?? 0;
+  if (events.length < consumed) return { ok: false, usageReplacementVersion: latestVersion };
+  if (consumed === 0) return { ok: true, usageReplacementVersion: latestVersion };
+  if (events[0] === firstSeen && events[consumed - 1] === lastSeen) {
+    return { ok: true, usageReplacementVersion: latestVersion };
+  }
+  if (meta && meta.version > usageReplacementVersion) {
+    const oldestTracked = meta.updates[0]?.version ?? meta.version + 1;
+    if (usageReplacementVersion + 1 >= oldestTracked) {
+      let curFirst = firstSeen;
+      let curLast = lastSeen;
+      for (const u of meta.updates) {
+        if (u.version <= usageReplacementVersion) continue;
+        if (u.index === 0 && u.prior === curFirst) curFirst = u.next;
+        if (u.index === consumed - 1 && u.prior === curLast) curLast = u.next;
+      }
+      if (curFirst === events[0] && curLast === events[consumed - 1]) {
+        return { ok: true, usageReplacementVersion: meta.version };
+      }
+    }
+  }
+  return { ok: false, usageReplacementVersion: latestVersion };
+}
+
+/**
  * One conversation of a tab's log as the log grows (#727): its events and
  * its transcript, built on from what was there before. A log that was
  * replaced rather than appended to (a history read merged into it) is read
@@ -1512,13 +1549,16 @@ export function replaceUsageEventInPlace(events: AgentEvent[], index: number, ne
 export class ConversationView {
   private source: AgentEvent[] | null = null;
   private consumed = 0;
+  private firstSeen: AgentEvent | undefined;
   private lastSeen: AgentEvent | undefined;
   private usageReplacementVersion = 0;
   private under: string | null = null;
   private own: AgentEvent[] = [];
   private ownView: AgentEvent[] = [];
+  private ownViewDirty = false;
   private talked = new Set<string | null>();
   private talkedView: ReadonlySet<string | null> = new Set();
+  private talkedViewDirty = false;
   private reducer: TranscriptReducer;
 
   /**
@@ -1544,7 +1584,10 @@ export class ConversationView {
   /** Read what was appended to `events` since the last call. */
   update(events: AgentEvent[]): this {
     const meta = usageReplacements.get(events);
-    let appended = events === this.source && events.length >= this.consumed && (this.consumed === 0 || events[this.consumed - 1] === this.lastSeen);
+    let appended =
+      events === this.source &&
+      events.length >= this.consumed &&
+      (this.consumed === 0 || (events[0] === this.firstSeen && events[this.consumed - 1] === this.lastSeen));
     let appliedUsageUpdate = false;
 
     // Fast path: if `events` was mutated ONLY by in-place `usage_update`
@@ -1554,18 +1597,28 @@ export class ConversationView {
       const oldestTracked = meta.updates[0]?.version ?? meta.version + 1;
       if (this.usageReplacementVersion + 1 >= oldestTracked) {
         const pending = meta.updates.filter((u) => u.version > this.usageReplacementVersion);
+        let headMatches = this.consumed === 0 || events[0] === this.firstSeen;
         let tailMatches = this.consumed === 0 || events[this.consumed - 1] === this.lastSeen;
-        if (!tailMatches && this.consumed > 0) {
-          let cur: AgentEvent | undefined = this.lastSeen;
+        if ((!headMatches || !tailMatches) && this.consumed > 0) {
+          let curHead: AgentEvent | undefined = this.firstSeen;
+          let curTail: AgentEvent | undefined = this.lastSeen;
           for (const u of pending) {
-            if (u.index === this.consumed - 1 && u.prior === cur) cur = u.next;
+            if (u.index === 0 && u.prior === curHead) curHead = u.next;
+            if (u.index === this.consumed - 1 && u.prior === curTail) curTail = u.next;
           }
-          tailMatches = cur === events[this.consumed - 1];
+          headMatches = curHead === events[0];
+          tailMatches = curTail === events[this.consumed - 1];
         }
-        if (tailMatches) {
+        if (headMatches && tailMatches) {
           appended = true;
           for (const u of pending) {
             if (u.index < this.consumed) {
+              if (this.whole && this.own[u.index] === u.prior) {
+                this.own[u.index] = u.next;
+                this.reducer.push(u.next);
+                appliedUsageUpdate = true;
+                continue;
+              }
               for (let j = this.own.length - 1; j >= 0; j--) {
                 if (this.own[j] === u.prior) {
                   this.own[j] = u.next;
@@ -1576,21 +1629,32 @@ export class ConversationView {
               }
             }
           }
-          if (this.consumed > 0) this.lastSeen = events[this.consumed - 1];
+          if (this.consumed > 0) {
+            this.firstSeen = events[0];
+            this.lastSeen = events[this.consumed - 1];
+          }
           this.usageReplacementVersion = meta.version;
         }
+      } else {
+        // More usage replacements occurred than the rolling history window retains,
+        // so fall back to a full replay to ensure no interior update is missed.
+        appended = false;
       }
     }
 
     if (!appended) {
       this.source = events;
       this.consumed = 0;
+      this.firstSeen = undefined;
+      this.lastSeen = undefined;
       this.usageReplacementVersion = meta?.version ?? 0;
       this.under = this.initialConversation;
       this.own = [];
       this.ownView = [];
+      this.ownViewDirty = false;
       this.talked = new Set();
       this.talkedView = new Set();
+      this.talkedViewDirty = false;
       this.reducer = this.fresh();
     }
     const before = this.own.length;
@@ -1604,19 +1668,30 @@ export class ConversationView {
       this.reducer.push(event);
     }
     this.consumed = events.length;
+    this.firstSeen = events[0];
     this.lastSeen = events[events.length - 1];
-    if (this.own.length !== before || !appended || appliedUsageUpdate) this.ownView = this.own.slice();
-    if (this.talked.size !== talkedBefore || !appended) this.talkedView = new Set(this.talked);
+    // Defer copying `own` and `talked` until a caller actually reads them so
+    // transcript-only consumers avoid O(N) array copies on every appended event.
+    if (this.own.length !== before || !appended || appliedUsageUpdate) this.ownViewDirty = true;
+    if (this.talked.size !== talkedBefore || !appended) this.talkedViewDirty = true;
     return this;
   }
 
   /** This conversation's events (`conversationEvents`): the same array until one is added. */
   events(): AgentEvent[] {
+    if (this.ownViewDirty) {
+      this.ownView = this.own.slice();
+      this.ownViewDirty = false;
+    }
     return this.ownView;
   }
 
   /** The conversations of the log, this one or not, with a message in them. */
   conversationsWithMessages(): ReadonlySet<string | null> {
+    if (this.talkedViewDirty) {
+      this.talkedView = new Set(this.talked);
+      this.talkedViewDirty = false;
+    }
     return this.talkedView;
   }
 

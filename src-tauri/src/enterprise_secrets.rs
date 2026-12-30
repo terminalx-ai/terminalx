@@ -21,7 +21,7 @@
 //!   for sub-agents or remote machines may only request a strict subset of
 //!   their parent's scopes and may never extend expiry.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -528,18 +528,26 @@ fn build_secret_needles(secrets: &[&RedactedSecret]) -> Vec<Zeroizing<Vec<u8>>> 
 }
 
 fn replace_bytes_all(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Option<Vec<u8>> {
-    if needle.is_empty() || haystack.len() < needle.len() {
+    let nlen = needle.len();
+    if nlen == 0 || haystack.len() < nlen {
         return None;
     }
+    let first = needle[0];
+    let last = needle[nlen - 1];
+    let limit = haystack.len() - nlen + 1;
     let mut out: Option<Vec<u8>> = None;
     let mut i = 0;
     let mut last_copied = 0;
-    while i + needle.len() <= haystack.len() {
-        if &haystack[i..i + needle.len()] == needle {
+    while i < limit {
+        let Some(rel) = haystack[i..limit].iter().position(|&b| b == first) else {
+            break;
+        };
+        i += rel;
+        if haystack[i + nlen - 1] == last && &haystack[i..i + nlen] == needle {
             let buf = out.get_or_insert_with(|| Vec::with_capacity(haystack.len()));
             buf.extend_from_slice(&haystack[last_copied..i]);
             buf.extend_from_slice(replacement);
-            i += needle.len();
+            i += nlen;
             last_copied = i;
         } else {
             i += 1;
@@ -553,6 +561,17 @@ fn replace_bytes_all(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Opti
     }
 }
 
+#[inline]
+fn pair_bucket(b0: u8, b1: u8) -> usize {
+    (((b0 as usize).wrapping_mul(31)) ^ (b1 as usize)) & 1023
+}
+
+fn hash_raw_secret(raw: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(raw);
+    hasher.finalize().into()
+}
+
 /// Stateful per-stream redactor that catches raw and base64 secret echoes even when
 /// split across arbitrary chunk boundaries (PTY reads, streaming deltas, command output).
 ///
@@ -561,15 +580,40 @@ fn replace_bytes_all(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Opti
 /// interactive output streams with zero latency. All buffers are zeroized on drop.
 pub struct StreamingSecretScrubber {
     needles: Vec<Zeroizing<Vec<u8>>>,
+    /// SHA-256 digests of raw secret values registered on this scrubber (distinct
+    /// from derived base64 needles) so `merge_secrets` skips work only when every
+    /// incoming raw secret has already had its full needle set generated.
+    known_raw_hashes: HashSet<[u8; 32]>,
     pending: Zeroizing<Vec<u8>>,
+    /// True whenever `pending` is known to contain only valid UTF-8, enabling
+    /// O(1) char-boundary checks during `push_str` instead of re-validating
+    /// the entire prefix on every candidate hold length.
+    pending_valid_utf8: bool,
+    min_needle_len: usize,
+    first_byte_mask: [u64; 4],
+    pair_mask: [u64; 16],
 }
 
 impl StreamingSecretScrubber {
     pub fn new(secrets: &[&RedactedSecret]) -> Self {
-        Self {
-            needles: build_secret_needles(secrets),
-            pending: Zeroizing::new(Vec::new()),
+        let mut known_raw_hashes = HashSet::with_capacity(secrets.len());
+        for secret in secrets {
+            let raw = secret.expose_secret().as_bytes();
+            if !raw.is_empty() {
+                known_raw_hashes.insert(hash_raw_secret(raw));
+            }
         }
+        let mut scrubber = Self {
+            needles: build_secret_needles(secrets),
+            known_raw_hashes,
+            pending: Zeroizing::new(Vec::new()),
+            pending_valid_utf8: true,
+            min_needle_len: usize::MAX,
+            first_byte_mask: [0u64; 4],
+            pair_mask: [0u64; 16],
+        };
+        scrubber.rebuild_index();
+        scrubber
     }
 
     pub fn from_slice(secrets: &[RedactedSecret]) -> Self {
@@ -581,21 +625,106 @@ impl StreamingSecretScrubber {
         !self.needles.is_empty() || !self.pending.is_empty()
     }
 
+    fn rebuild_index(&mut self) {
+        self.min_needle_len = usize::MAX;
+        self.first_byte_mask = [0u64; 4];
+        self.pair_mask = [0u64; 16];
+        for needle in &self.needles {
+            if needle.is_empty() {
+                continue;
+            }
+            if needle.len() < self.min_needle_len {
+                self.min_needle_len = needle.len();
+            }
+            let b0 = needle[0] as usize;
+            self.first_byte_mask[b0 >> 6] |= 1u64 << (b0 & 63);
+            if needle.len() >= 2 {
+                let bucket = pair_bucket(needle[0], needle[1]);
+                self.pair_mask[bucket >> 6] |= 1u64 << (bucket & 63);
+            }
+        }
+    }
+
+    /// Single-pass prefilter that quickly rules out any secret match in the
+    /// common non-matching case before invoking longest-first replacement.
+    fn has_any_match(&self, haystack: &[u8]) -> bool {
+        let hlen = haystack.len();
+        if self.needles.is_empty() || hlen < self.min_needle_len {
+            return false;
+        }
+        if self.min_needle_len >= 2 {
+            let limit = hlen - self.min_needle_len;
+            let mut i = 0;
+            while i <= limit {
+                let b0 = haystack[i];
+                let b1 = haystack[i + 1];
+                let bucket = pair_bucket(b0, b1);
+                if (self.pair_mask[bucket >> 6] & (1u64 << (bucket & 63))) != 0 {
+                    for needle in &self.needles {
+                        let nlen = needle.len();
+                        if needle[0] == b0
+                            && needle[1] == b1
+                            && i + nlen <= hlen
+                            && haystack[i + nlen - 1] == needle[nlen - 1]
+                            && &haystack[i..i + nlen] == needle.as_slice()
+                        {
+                            return true;
+                        }
+                    }
+                }
+                i += 1;
+            }
+            false
+        } else {
+            for (i, &b0) in haystack.iter().enumerate() {
+                let idx = b0 as usize;
+                if (self.first_byte_mask[idx >> 6] & (1u64 << (idx & 63))) != 0 {
+                    for needle in &self.needles {
+                        let nlen = needle.len();
+                        if needle[0] == b0
+                            && i + nlen <= hlen
+                            && &haystack[i..i + nlen] == needle.as_slice()
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        }
+    }
+
     /// Merges any newly active secrets into this scrubber without dropping buffered state.
     pub fn merge_secrets(&mut self, secrets: &[&RedactedSecret]) {
         if secrets.is_empty() {
             return;
         }
+        // Only skip rebuilding when every incoming raw secret has itself been
+        // registered (not merely matched by another secret's base64 encoding).
+        let mut new_secrets: Vec<&RedactedSecret> = Vec::new();
+        for &secret in secrets {
+            let raw = secret.expose_secret().as_bytes();
+            if !raw.is_empty() && self.known_raw_hashes.insert(hash_raw_secret(raw)) {
+                new_secrets.push(secret);
+            }
+        }
+        if new_secrets.is_empty() {
+            return;
+        }
         let mut combined: Vec<Vec<u8>> = self.needles.iter().map(|n| n.as_slice().to_vec()).collect();
-        for n in build_secret_needles(secrets) {
+        for n in build_secret_needles(&new_secrets) {
             combined.push(n.as_slice().to_vec());
         }
         combined.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         combined.dedup();
         self.needles = combined.into_iter().map(Zeroizing::new).collect();
+        self.rebuild_index();
     }
 
     fn scrub_pending_in_place(&mut self) {
+        if !self.has_any_match(&self.pending) {
+            return;
+        }
         let replacement = REDACTED_PLACEHOLDER.as_bytes();
         for needle in &self.needles {
             if let Some(replaced) = replace_bytes_all(&self.pending, needle, replacement) {
@@ -605,8 +734,13 @@ impl StreamingSecretScrubber {
         }
     }
 
-    fn longest_matching_prefix_tail(&self, utf8_boundaries_only: bool) -> usize {
-        let len = self.pending.len();
+    fn longest_matching_prefix_tail_slice(
+        &self,
+        buf: &[u8],
+        utf8_boundaries_only: bool,
+        buf_is_valid_utf8: bool,
+    ) -> usize {
+        let len = buf.len();
         if len == 0 || self.needles.is_empty() {
             return 0;
         }
@@ -619,17 +753,27 @@ impl StreamingSecretScrubber {
             if max_k <= hold {
                 continue;
             }
+            let first = needle[0];
             for k in (hold + 1..=max_k).rev() {
+                let split_at = len - k;
+                if buf[split_at] != first {
+                    continue;
+                }
+                if buf[split_at..] != needle[..k] {
+                    continue;
+                }
                 if utf8_boundaries_only {
-                    let split_at = len - k;
-                    if std::str::from_utf8(&self.pending[..split_at]).is_err() {
+                    let is_boundary = if buf_is_valid_utf8 {
+                        split_at == 0 || split_at == len || (buf[split_at] & 0b1100_0000) != 0b1000_0000
+                    } else {
+                        std::str::from_utf8(&buf[..split_at]).is_ok()
+                    };
+                    if !is_boundary {
                         continue;
                     }
                 }
-                if self.pending[len - k..] == needle[..k] {
-                    hold = k;
-                    break;
-                }
+                hold = k;
+                break;
             }
         }
         hold
@@ -640,26 +784,42 @@ impl StreamingSecretScrubber {
         if self.needles.is_empty() && self.pending.is_empty() {
             return chunk.to_vec();
         }
+        if self.pending.is_empty() && !self.has_any_match(chunk) {
+            let hold = self.longest_matching_prefix_tail_slice(chunk, false, false);
+            if hold == 0 {
+                return chunk.to_vec();
+            }
+            let emit_len = chunk.len() - hold;
+            self.pending.extend_from_slice(&chunk[emit_len..]);
+            self.pending_valid_utf8 = false;
+            return chunk[..emit_len].to_vec();
+        }
         self.pending.extend_from_slice(chunk);
+        self.pending_valid_utf8 = false;
         self.scrub_pending_in_place();
-        let hold = self.longest_matching_prefix_tail(false);
+        let hold = self.longest_matching_prefix_tail_slice(&self.pending, false, false);
         let emit_len = self.pending.len() - hold;
         let emit = self.pending[..emit_len].to_vec();
         let remaining = self.pending[emit_len..].to_vec();
         self.pending.zeroize();
         *self.pending = remaining;
+        if self.pending.is_empty() {
+            self.pending_valid_utf8 = true;
+        }
         emit
     }
 
     /// Flushes and scrubs any held tail bytes at EOF or stream close.
     pub fn finish_bytes(&mut self) -> Vec<u8> {
         if self.pending.is_empty() {
+            self.pending_valid_utf8 = true;
             return Vec::new();
         }
         self.scrub_pending_in_place();
         let emit = self.pending.as_slice().to_vec();
         self.pending.zeroize();
         self.pending.clear();
+        self.pending_valid_utf8 = true;
         emit
     }
 
@@ -669,14 +829,32 @@ impl StreamingSecretScrubber {
         if self.needles.is_empty() && self.pending.is_empty() {
             return chunk.to_string();
         }
-        self.pending.extend_from_slice(chunk.as_bytes());
+        let chunk_bytes = chunk.as_bytes();
+        if self.pending.is_empty() && !self.has_any_match(chunk_bytes) {
+            let hold = self.longest_matching_prefix_tail_slice(chunk_bytes, true, true);
+            if hold == 0 {
+                return chunk.to_string();
+            }
+            let emit_len = chunk_bytes.len() - hold;
+            self.pending.extend_from_slice(&chunk_bytes[emit_len..]);
+            self.pending_valid_utf8 = true;
+            return chunk[..emit_len].to_string();
+        }
+        self.pending.extend_from_slice(chunk_bytes);
         self.scrub_pending_in_place();
-        let hold = self.longest_matching_prefix_tail(true);
+        let hold = self.longest_matching_prefix_tail_slice(
+            &self.pending,
+            true,
+            self.pending_valid_utf8,
+        );
         let emit_len = self.pending.len() - hold;
         let emit = String::from_utf8_lossy(&self.pending[..emit_len]).into_owned();
         let remaining = self.pending[emit_len..].to_vec();
         self.pending.zeroize();
         *self.pending = remaining;
+        if self.pending.is_empty() {
+            self.pending_valid_utf8 = true;
+        }
         emit
     }
 
@@ -5670,6 +5848,31 @@ mod tests {
             String::from_utf8(streamed).unwrap(),
             format!("a=[REDACTED] b=[REDACTED] tail={partial_prefix}")
         );
+
+        // Merging already-known secrets is idempotent, and multibyte UTF-8 + 1-byte needles remain accurate.
+        let mut multibyte_scrubber = StreamingSecretScrubber::from_slice(std::slice::from_ref(&secret));
+        multibyte_scrubber.merge_secrets(&[&secret]);
+        let mut out = multibyte_scrubber.push_str("café 🦀 ");
+        out.push_str(&multibyte_scrubber.push_str(&sentinel[..10]));
+        out.push_str(&multibyte_scrubber.push_str(&sentinel[10..]));
+        out.push_str(&multibyte_scrubber.push_str(" done"));
+        out.push_str(&multibyte_scrubber.finish_str());
+        assert_eq!(out, "café 🦀 [REDACTED] done");
+
+        let single = RedactedSecret::new("X");
+        let mut tiny = StreamingSecretScrubber::from_slice(std::slice::from_ref(&single));
+        let mut tiny_out = tiny.push_str("aXbXc");
+        tiny_out.push_str(&tiny.finish_str());
+        assert_eq!(tiny_out, "a[REDACTED]b[REDACTED]c");
+
+        // Merging secret B whose raw value equals base64(A) must still generate and scrub base64(B).
+        let secret_b = RedactedSecret::new(b64.clone());
+        let b64_of_b = STANDARD.encode(b64.as_bytes());
+        let mut nested = StreamingSecretScrubber::from_slice(std::slice::from_ref(&secret));
+        nested.merge_secrets(&[&secret_b]);
+        let mut nested_out = nested.push_str(&format!("double={b64_of_b};"));
+        nested_out.push_str(&nested.finish_str());
+        assert_eq!(nested_out, "double=[REDACTED];");
     }
 
     #[test]

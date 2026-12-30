@@ -42,6 +42,7 @@ import type { ChatAppService } from "@/types/botChatApps";
 import type { DutyState, QuietHours } from "@/types/botDuties";
 import type { BotItem } from "@/types/botItems";
 import { effectiveAccess, type Bot } from "@/types/bots";
+import { dutyRunFailed } from "./botSidebarGroups";
 import { ACCESS_NAMES } from "./botLabels";
 import type { Run } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
@@ -367,7 +368,8 @@ function HomeTab({
                     <button type="button" onClick={() => onOpenDrawer("duties")} className="tx-row-target block max-w-full truncate text-start text-sm text-foreground outline-none" title={`${duty.name}. ${when}. Reports to ${reportsToLabel(duty.bot?.reportsTo, bot, bots)}.`}>{duty.name}</button>
                     {running ? <span className="flex" data-testid="inspector-duty-running"><StateWord tone="working" live>Running</StateWord></span>
                       : quarantined ? <span className="flex" title="It came with a shell command from elsewhere, and does not run until you have read and saved it" data-testid="inspector-duty-quarantined"><StateWord tone="attention">Check its command first</StateWord></span>
-                      : <p className={cn("truncate text-xs", failed ? "text-destructive" : "text-muted-foreground")}>{when}{last ? ` · ${runOutcome(last, leadName)} ${clockOf(runAt(last))}` : ""}</p>}
+                      // A failure is read whole, over two lines where the panel is narrow: cut short, only its colour would say it.
+                      : <p className={cn("text-xs", failed ? "line-clamp-2 break-words text-destructive" : "truncate text-muted-foreground")}>{when}{last ? ` · ${runOutcome(last, leadName)} ${clockOf(runAt(last))}` : ""}</p>}
                   </div>
                   {/* Clear of the switch, which stays at the row's end. */}
                   <span className="tx-row-actions relative z-10 flex shrink-0 items-center [--row-actions-end:2.25rem]">
@@ -591,6 +593,13 @@ function ChatsTab({
     [dutyRuns, orderIndex],
   );
 
+  // Which run failed is in the run's own record; the duty's last outcome names no session.
+  const { runs: dutyRecords = {} } = useAutomationStore();
+  const dutyIds = [...new Set(sortedDutyRuns.map((chat) => chat.botDuty?.id))].join(",");
+  useEffect(() => {
+    for (const id of dutyIds.split(",").filter(Boolean)) void loadAutomationRuns(id).catch(() => {});
+  }, [dutyIds]);
+
   const { status } = useAccount();
   const places = botPlaces(bot, namedOrganizations(status));
   const placeOf = (chat: SessionEntry) => {
@@ -648,7 +657,7 @@ function ChatsTab({
       {sortedDutyRuns.length > 0 && (
         <SessionGroup label="Duty runs">
           {sortedDutyRuns.map((chat) => (
-            <ChatRow key={chat.id} chat={chat} selected={chat.id === openSessionId} onOpen={onOpenSession} home={false} />
+            <ChatRow key={chat.id} chat={chat} selected={chat.id === openSessionId} onOpen={onOpenSession} home={false} runFailed={dutyRunFailed(chat, dutyRecords)} />
           ))}
         </SessionGroup>
       )}
@@ -868,10 +877,11 @@ function ChannelRow({
   onAction: () => void;
 }) {
   return (
-    <li className="flex h-9 min-w-0 items-center gap-2.5 ps-2">
+    <li className="flex h-9 min-w-0 items-center gap-2.5 ps-2 @max-[260px]:gap-2">
       {icon}
       <span className="min-w-0 flex-1 truncate text-sm text-foreground">{name}</span>
-      {connected && <StateWord tone="done">On</StateWord>}
+      {/* The narrowest panel has room for the name or for this: the tick on the icon and Manage say it too. */}
+      {connected && <StateWord tone="done" className="shrink-0 @max-[260px]:hidden">On</StateWord>}
       <Button size="xs" variant={connected ? "ghost" : "secondary"} disabled={disabled} onClick={onAction} aria-label={`${actionLabel} ${name}`}>{actionLabel}</Button>
     </li>
   );

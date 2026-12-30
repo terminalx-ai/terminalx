@@ -3,6 +3,8 @@ import { LocalRuntimeNotice } from "@/components/LocalRuntimeNotice";
 import { StartupDiagnostics } from "@/components/StartupDiagnostics";
 import { ConfirmDialogHost } from "@/components/ui/ConfirmDialog";
 import { McpGatewayApprovalHost } from "@/components/mcp/McpGatewayApprovalHost";
+import { ConnectAppHost } from "@/components/mcp/ConnectAppDialog";
+import { SignInRequestHost } from "@/components/mcp/SignInRequestHost";
 import { TransferProjectDialogHost } from "@/components/transfer/transferDialogStore";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AppShell } from "@/components/layout/AppShell";
@@ -33,6 +35,8 @@ export default function App() {
         <>
           <AppShell />
           <McpGatewayApprovalHost />
+          <ConnectAppHost />
+          <SignInRequestHost />
           <Suspense fallback={null}>
             <IssueConfirmation />
             <SupportReportDialog />

@@ -58,8 +58,8 @@ function machine(history: Event[] = []) {
     listAgentTabs: vi.fn(async (): Promise<{ sessionId: string; tabId: string; status: string }[]> => []),
     closeAgentTab: vi.fn(async () => ({})),
   };
-  const send = (payload: Record<string, unknown>) => {
-    const event = { seq: history.length + 1, payload };
+  const send = (payload: Record<string, unknown>, more: Record<string, unknown> = {}) => {
+    const event = { seq: history.length + 1, payload, ...more };
     history.push(event);
     for (const { listener } of [...listeners]) listener(event);
   };
@@ -166,6 +166,251 @@ describe("a swarm worker on a paired machine", () => {
     expect(reports()).toEqual([
       { sessionId: "s1", tabId: "t1", summary: "@coordinator My turn was stopped on the device before it finished.", failed: false, error: null, turnSeq: 2 },
     ]);
+  });
+
+  describe("a turn cut off because the machine restarted", () => {
+    const CUT_OFF = "@coordinator My turn was cut off before it finished: my agent on the device no longer runs. Send me a message and I go on.";
+    const tabs = (client: ReturnType<typeof machine>["client"], process: string) => client.listAgentTabs.mockImplementation(async () => [{ sessionId: "s1", tabId: "t1", status: "waiting", process }] as never);
+    const cutOff = (send: ReturnType<typeof machine>["send"], kind = "disconnected") => {
+      send({ type: "user_message", text: "go on" });
+      send({ type: "recovery", kind });
+    };
+    /** A followed worker on a machine that says `process` of its agent. */
+    const worker = async (process: string) => {
+      const m = machine();
+      tabs(m.client, process);
+      mocks.connections.m1 = { client: m.client };
+      const fleet = await load();
+      await createWorker(fleet);
+      return { ...m, fleet };
+    };
+    const summaries = () => reports().map((report) => report.summary);
+
+    // What the machine writes depends on what the turn was at: a question that lapsed, a silence it had warned of.
+    it.each(["disconnected", "permission_expired", "timeout", "delivery_unconfirmed"])("is told whatever the machine calls it (%s), when no agent runs any more", async (kind) => {
+      const { send } = await worker("exited");
+      cutOff(send, kind);
+      await settle();
+      expect(summaries()).toEqual([CUT_OFF]);
+    });
+
+    it.each(["permission_expired", "timeout"])("is not told while the agent runs (%s)", async (kind) => {
+      const { send } = await worker("running");
+      cutOff(send, kind);
+      await settle();
+      expect(summaries()).toEqual([]);
+    });
+
+    it("is told once when the machine restarts again before the next message", async () => {
+      const first = await worker("exited");
+      cutOff(first.send);
+      await settle();
+      first.send({ type: "recovery", kind: "disconnected" });
+      await settle();
+      expect(summaries()).toEqual([CUT_OFF]);
+
+      // The same found in a replay, after a reload of the window.
+      first.send({ type: "recovery", kind: "disconnected" });
+      const again = machine(first.history);
+      tabs(again.client, "exited");
+      mocks.connections.m1 = { client: again.client };
+      swarmWith({ state: "waiting" });
+      await (await load()).followRemoteWorkers();
+      await settle();
+      again.send({ type: "recovery", kind: "disconnected" });
+      await settle();
+      expect(summaries()).toEqual([CUT_OFF]);
+    });
+
+    it.each([
+      ["does not answer", async () => { throw new Error("timed out"); }],
+      ["still counts the agent as running", async () => [{ sessionId: "s1", tabId: "t1", status: "waiting", process: "running" }]],
+    ])("asks again when the machine %s at first, and not without end", async (_when, first) => {
+      vi.useFakeTimers();
+      try {
+        const { client, send } = await worker("exited");
+        client.listAgentTabs.mockImplementationOnce(first as never).mockImplementationOnce(first as never);
+        cutOff(send);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(summaries()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(summaries()).toEqual([CUT_OFF]);
+
+        client.listAgentTabs.mockClear().mockImplementation(first as never);
+        cutOff(send);
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(client.listAgentTabs).toHaveBeenCalledTimes(5);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("stops asking once the turn ends by itself", async () => {
+      vi.useFakeTimers();
+      try {
+        const { client, send } = await worker("running");
+        cutOff(send);
+        await vi.advanceTimersByTimeAsync(500);
+        send({ type: "turn_completed", status: "ok", finalText: "[done] it went on" });
+        client.listAgentTabs.mockClear();
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(client.listAgentTabs).not.toHaveBeenCalled();
+        expect(summaries()).toEqual(["[done] it went on"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is told before the next message is sent there", async () => {
+      const { client, send, fleet } = await worker("exited");
+      let answer = () => {};
+      client.listAgentTabs.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve([{ sessionId: "s1", tabId: "t1", status: "waiting", process: "exited" }] as never); }));
+      cutOff(send);
+      const order: string[] = [];
+      mocks.invoke.mockImplementation(async (command: string) => void (command === "swarm_remote_turn_completed" && order.push("told")));
+      client.mutate.mockImplementation(async () => { order.push("sent"); return {}; });
+      const sent = fleet.answerFleetControl("rpc", rpc("machine.send", { sessionId: "s1", tabId: "t1", prompt: "next" }));
+      await settle();
+      answer();
+      await sent;
+      expect(order).toEqual(["told", "sent"]);
+    });
+
+    it.each<[string, string, Record<string, unknown>[]]>([
+      ["a silence it warned of was none, and the person went on", "timeout", [{ type: "recovery", kind: null }, { type: "user_message", text: "continue" }, { type: "turn_started" }]],
+      ["it could not confirm a prompt that was taken after all", "delivery_unconfirmed", [{ type: "turn_started" }, { type: "recovery", kind: null }]],
+      ["a lapsed question was none", "permission_expired", [{ type: "recovery", kind: null }]],
+      ["it takes the next message before it was asked", "disconnected", [{ type: "recovery", kind: null }, { type: "user_message", text: "kept meanwhile" }, { type: "turn_started" }]],
+    ])("is not told when %s", async (_when, kind, next) => {
+      const { send } = await worker("exited");
+      cutOff(send, kind);
+      for (const event of next) send(event);
+      await settle();
+      expect(summaries()).toEqual([]);
+      send({ type: "turn_completed", status: "ok", finalText: "[done] it went on" });
+      await settle();
+      expect(summaries()).toEqual(["[done] it went on"]);
+    });
+
+    it("does not hold the next message back when the board does not take the report", async () => {
+      vi.useFakeTimers();
+      try {
+        const { client, send, fleet } = await worker("exited");
+        mocks.invoke.mockImplementation((command: string) => (command === "swarm_remote_turn_completed" ? new Promise(() => {}) : Promise.resolve()));
+        cutOff(send);
+        void fleet.answerFleetControl("rpc", rpc("machine.send", { sessionId: "s1", tabId: "t1", prompt: "next" }));
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(client.mutate).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is told once, as no failure, also after a replay and a reload", async () => {
+      const first = machine();
+      tabs(first.client, "exited");
+      mocks.connections.m1 = { client: first.client };
+      await createWorker(await load());
+      cutOff(first.send);
+      await settle();
+      expect(called("swarm_resume_remote_workers").length).toBeGreaterThan(0);
+      first.replay();
+      await settle();
+      expect(reports()).toEqual([{ sessionId: "s1", tabId: "t1", summary: CUT_OFF, failed: false, error: null, turnSeq: 2 }]);
+
+      const again = machine(first.history);
+      tabs(again.client, "exited");
+      mocks.connections.m1 = { client: again.client };
+      swarmWith({ state: "waiting" });
+      await (await load()).followRemoteWorkers();
+      await settle();
+      expect(reports()).toHaveLength(1);
+    });
+
+    it.each([
+      ["with its last report known", true],
+      ["with none known, while its swarm still waits for it", false],
+    ])("is told after the window was away meanwhile, %s", async (_when, known) => {
+      const first = machine();
+      mocks.connections.m1 = { client: first.client };
+      await createWorker(await load());
+      first.listeners.length = 0;
+      cutOff(first.send);
+      const again = machine(first.history);
+      tabs(again.client, "exited");
+      mocks.connections.m1 = { client: again.client };
+      if (!known) localStorage.clear();
+      swarmWith({});
+      await (await load()).followRemoteWorkers();
+      await settle();
+      expect(reports().map((report) => report.summary)).toEqual([CUT_OFF]);
+    });
+
+    it("does not pass on what the turn had said as its report", async () => {
+      const { client, send } = machine();
+      tabs(client, "exited");
+      mocks.connections.m1 = { client };
+      await createWorker(await load());
+      send({ type: "turn_started" });
+      send({ type: "assistant_text", text: "[done] half of it" });
+      send({ type: "recovery", kind: "disconnected" });
+      await settle();
+      expect(reports().map((report) => report.summary)).toEqual([CUT_OFF]);
+    });
+
+    it.each<[string, Record<string, unknown>[], (string | null)[]]>([
+      ["the turn had ended before", [{ type: "user_message" }, { type: "turn_completed", status: "ok", finalText: "done" }, { type: "recovery", kind: "disconnected" }], ["done"]],
+      ["the turn had failed before", [{ type: "user_message" }, { type: "turn_completed", status: "error", detail: "connection closed" }, { type: "recovery", kind: "disconnected" }], [null]],
+      ["the turn ends by itself after it", [{ type: "user_message" }, { type: "recovery", kind: "disconnected" }, { type: "turn_completed", status: "ok", finalText: "[done] after all" }], ["[done] after all"]],
+      ["the machine takes a warning back", [{ type: "user_message" }, { type: "recovery", kind: null }], []],
+      ["the warning was a helper's", [{ type: "user_message" }, { type: "recovery", kind: "disconnected", helper: true }], []],
+    ])("says nothing more when %s", async (_when, events, expected) => {
+      const { client, send } = machine();
+      tabs(client, "exited");
+      mocks.connections.m1 = { client };
+      await createWorker(await load());
+      for (const { helper, ...event } of events) send(event, helper ? { subagent: "a1" } : {});
+      await settle();
+      expect(reports().map((report) => report.summary)).toEqual(expected);
+    });
+
+    it("waits for the real end while the agent still runs", async () => {
+      const { client, send } = machine();
+      tabs(client, "running");
+      mocks.connections.m1 = { client };
+      await createWorker(await load());
+      cutOff(send);
+      await settle();
+      expect(reports()).toHaveLength(0);
+      send({ type: "turn_completed", status: "ok", finalText: "[done] it went on" });
+      await settle();
+      expect(reports().map((report) => report.summary)).toEqual(["[done] it went on"]);
+    });
+
+    it("reports the next turn as usual", async () => {
+      const { client, send } = machine();
+      tabs(client, "exited");
+      mocks.connections.m1 = { client };
+      await createWorker(await load());
+      cutOff(send);
+      await settle();
+      send({ type: "user_message", text: "again" });
+      send({ type: "turn_started" });
+      send({ type: "turn_completed", status: "ok", finalText: "[done] now" });
+      await settle();
+      expect(reports().map((report) => report.summary)).toEqual([CUT_OFF, "[done] now"]);
+    });
+
+    it.each([
+      ["running", [], true],
+      ["exited", [{ requestId: "r1" }], true],
+      ["exited", [], false],
+    ])("counts a waiting chat as busy unless its agent is gone and nothing is asked (%s, %j)", async (process, pendingPermissions, busy) => {
+      const { client } = machine();
+      mocks.connections.m1 = { client };
+      client.listAgentTabs.mockResolvedValueOnce([{ sessionId: "s1", tabId: "t1", status: "waiting", process, pendingPermissions } as never]);
+      expect(await (await load()).answerFleetControl("rpc", rpc("machine.tabs.status", { sessionId: "s1", tabId: "t1" }))).toMatchObject({ ok: true, result: { busy } });
+    });
   });
 
   it("leaves no session behind for a worker that did not start", async () => {

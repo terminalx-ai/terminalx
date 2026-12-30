@@ -364,7 +364,7 @@ fn refused(message: impl Into<String>) -> ControlError {
     ControlError::new(
         "person_required",
         message,
-        Some("Only a person may let another computer operate this machine: in Settings → Machines, or with `terminalx-serve pair` in a terminal of their own.".into()),
+        Some("Only a person may let another computer operate this machine: in Settings → Updates and devices → Machines and SSH, or with `terminalx-serve pair` in a terminal of their own.".into()),
     )
 }
 
@@ -419,32 +419,32 @@ fn witness_pid(run: &Path, socket: &Path, nonce: &str) -> Result<Pid> {
     Ok(pid)
 }
 
-/// Whether `ancestor` started `pid`, or started what did. A recorded parent
-/// that started after its child is a later process with a reused pid, and
-/// ends the chain.
+/// Whether `ancestor` started `pid`, or started what did.
 pub fn descends_from(pid: Pid, ancestor: Pid) -> bool {
-    let Ok(table) = crate::win::process::processes() else { return false };
+    above(pid).is_ok_and(|line| line.contains(&ancestor))
+}
+
+/// The processes above `pid`, nearest first. A recorded parent that started
+/// after its child is a later process with a reused pid, and ends the line.
+pub fn above(pid: Pid) -> std::io::Result<Vec<Pid>> {
+    let table = crate::win::process::processes()?;
     let parent_of = |pid: Pid| table.iter().find(|entry| entry.pid == pid).map(|entry| entry.parent);
+    let mut line = Vec::new();
     let mut current = pid;
     let mut started = crate::win::process::started(pid);
-    for _ in 0..4096 {
-        let Some(parent) = parent_of(current) else { return false };
-        if parent == 0 || parent == current {
-            return false;
-        }
+    while line.len() < 4096 {
+        let Some(parent) = parent_of(current).filter(|parent| *parent != 0 && *parent != current) else { break };
         let parent_started = crate::win::process::started(parent);
         if let (Some(child), Some(parent)) = (started, parent_started) {
             if parent > child {
-                return false;
+                break;
             }
         }
-        if parent == ancestor {
-            return true;
-        }
+        line.push(parent);
         current = parent;
         started = parent_started;
     }
-    false
+    Ok(line)
 }
 
 /// What a console a process sits in can be hosted by when it is one of the

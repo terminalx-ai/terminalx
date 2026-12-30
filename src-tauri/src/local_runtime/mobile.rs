@@ -2047,7 +2047,7 @@ impl ShellObservations {
         let mut views = self.0.lock().unwrap();
         if views.len() >= 8 { bail!("Too many mobile terminal observations."); }
         let terminals = manager.terminals();
-        if terminals.read_output(pane).is_none() { bail!("Terminal output is unavailable."); }
+        if !terminals.has_output(pane) { bail!("Terminal output is unavailable."); }
         let token = uuid::Uuid::new_v4().to_string();
         let buffer = Arc::new(Mutex::new(ShellBuffer::default()));
         let output = buffer.clone();

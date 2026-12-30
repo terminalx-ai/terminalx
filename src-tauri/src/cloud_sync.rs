@@ -259,11 +259,19 @@ pub fn note_remote_delete(files_root: &Path, relative: &str) {
 }
 
 /// True if `relative` matches a recent cloud-to-local write/delete echo.
+#[cfg(test)]
 pub fn is_remote_echo(files_root: &Path, relative: &str, current_etag: Option<&str>) -> bool {
+    is_remote_echo_with_root(&canonical_root(files_root), relative, current_etag)
+}
+
+fn is_remote_echo_with_root(canonical_files_root: &Path, relative: &str, current_etag: Option<&str>) -> bool {
     let mut ledger = ECHOES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if ledger.entries.is_empty() {
+        return false;
+    }
     let now = Instant::now();
     ledger.entries.retain(|_, entry| entry.expires_at > now);
-    let key = (canonical_root(files_root), relative.to_string());
+    let key = (canonical_files_root.to_path_buf(), relative.to_string());
     let Some(entry) = ledger.entries.get(&key) else { return false };
     match (&entry.etag, current_etag) {
         (Some(expected), Some(actual)) => expected.eq_ignore_ascii_case(actual),
@@ -282,11 +290,10 @@ fn now_ms() -> u64 {
 /// Convert an absolute filesystem path under `files_root` into a plain
 /// workspace-relative `/`-separated path. Returns `None` if outside `files_root`,
 /// at the root itself, or traversing a symlink.
-fn relative_under(files_root: &Path, path: &Path) -> Option<String> {
-    let root = canonical_root(files_root);
-    let rel = path.strip_prefix(&root).or_else(|_| path.strip_prefix(files_root)).ok()?;
+fn relative_under_with_root(files_root: &Path, root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).or_else(|_| path.strip_prefix(files_root)).ok()?;
     let mut parts = Vec::new();
-    let mut cursor = root;
+    let mut cursor = root.to_path_buf();
     for component in rel.components() {
         let std::path::Component::Normal(part) = component else { return None };
         let name = part.to_str()?;
@@ -314,14 +321,15 @@ pub fn enqueue_changed_paths(mirror: &Mirror, changed_abs: &[PathBuf]) -> Result
         return Ok(0);
     }
     let files_root = mirror.files();
+    let canonical_files_root = canonical_root(&files_root);
     let ignore = LocalIgnore::load(&files_root);
-    let owned = mirror.owned_etags()?;
+    let owned = mirror.owned_signatures()?;
     let paused = mirror.paused_conflict_paths()?;
     let mut queue = UploadQueue::load(mirror.dir())?;
     let mut seen_rel = BTreeSet::new();
 
     for abs in changed_abs {
-        if let Some(rel) = relative_under(&files_root, abs) {
+        if let Some(rel) = relative_under_with_root(&files_root, &canonical_files_root, abs) {
             seen_rel.insert(rel);
         }
     }
@@ -351,12 +359,19 @@ pub fn enqueue_changed_paths(mirror: &Mirror, changed_abs: &[PathBuf]) -> Result
                 if meta.len() as usize > crate::cloud_mirror::MAX_FILE_BYTES_PUB {
                     continue;
                 }
+                // Fast path: untouched owned file whose `(size, modified_ns)` matches
+                // what the mirror last synced needs neither a read nor a SHA-256 hash.
+                if let Some((_, expected_sig)) = owned.get(&rel) {
+                    if crate::cloud_mirror::signature(&meta) == *expected_sig {
+                        continue;
+                    }
+                }
                 let Ok(bytes) = std::fs::read(&full) else { continue };
                 let content_etag = etag(&bytes);
-                if is_remote_echo(&files_root, &rel, Some(&content_etag)) {
+                if is_remote_echo_with_root(&canonical_files_root, &rel, Some(&content_etag)) {
                     continue;
                 }
-                if let Some(base_etag) = owned.get(&rel) {
+                if let Some((base_etag, _)) = owned.get(&rel) {
                     if base_etag.eq_ignore_ascii_case(&content_etag) {
                         // Content matches the last synced version: echo or untouched rewrite.
                         continue;
@@ -368,10 +383,10 @@ pub fn enqueue_changed_paths(mirror: &Mirror, changed_abs: &[PathBuf]) -> Result
             }
             Ok(_) => continue,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if is_remote_echo(&files_root, &rel, None) {
+                if is_remote_echo_with_root(&canonical_files_root, &rel, None) {
                     continue;
                 }
-                if let Some(base_etag) = owned.get(&rel) {
+                if let Some((base_etag, _)) = owned.get(&rel) {
                     if !upload_forbidden(&rel, false, &ignore) {
                         deleted_owned.push((rel, base_etag.clone()));
                     }
@@ -434,7 +449,7 @@ pub fn scan_local_into_queue(mirror: &Mirror) -> Result<UploadQueue> {
     }
     let files_root = mirror.files();
     let ignore = LocalIgnore::load(&files_root);
-    let owned = mirror.owned_etags()?;
+    let owned = mirror.owned_signatures()?;
     let mut discovered = Vec::new();
     let mut present_files = BTreeSet::new();
 
@@ -461,8 +476,19 @@ pub fn scan_local_into_queue(mirror: &Mirror) -> Result<UploadQueue> {
                     if upload_forbidden(&rel, false, &ignore) {
                         continue;
                     }
+                    // Skip re-statting and re-checking path components for owned files
+                    // whose `(size, modified_ns)` still matches the synced signature.
+                    let untouched = owned
+                        .get(&rel)
+                        .is_some_and(|(_, expected_sig)| {
+                            entry.metadata().ok().is_some_and(|meta| {
+                                crate::cloud_mirror::signature(&meta) == *expected_sig
+                            })
+                        });
                     present_files.insert(rel);
-                    discovered.push(entry.path());
+                    if !untouched {
+                        discovered.push(entry.path());
+                    }
                 }
             }
         }
@@ -476,7 +502,9 @@ pub fn scan_local_into_queue(mirror: &Mirror) -> Result<UploadQueue> {
         }
     }
 
-    enqueue_changed_paths(mirror, &discovered)?;
+    if !discovered.is_empty() {
+        enqueue_changed_paths(mirror, &discovered)?;
+    }
     UploadQueue::load(mirror.dir())
 }
 
@@ -800,5 +828,22 @@ mod tests {
         assert!(ops.iter().any(|op| matches!(op, SyncOp::Write { path, expected_etag: Some(_), .. } if path == "hello.txt")));
         watchers.stop("org-1", "ws-1");
         assert!(!watchers.is_watching("org-1", "ws-1"));
+    }
+
+    #[test]
+    fn scan_local_into_queue_skips_unchanged_owned_files_and_queues_edits_and_deletes() {
+        let (_dir, _home, mirror) = setup_mirror();
+        seed_remote(&mirror, &[("a.txt", "alpha"), ("b.txt", "bravo")]);
+
+        // Unchanged owned files produce an empty upload queue via signature fast-path.
+        let clean = scan_local_into_queue(&mirror).unwrap();
+        assert!(clean.ops.is_empty());
+
+        // Modifying one file and deleting another enqueues both changes accurately.
+        std::fs::write(mirror.files().join("a.txt"), "alpha-modified").unwrap();
+        std::fs::remove_file(mirror.files().join("b.txt")).unwrap();
+        let dirty = scan_local_into_queue(&mirror).unwrap();
+        assert!(dirty.ops.iter().any(|op| matches!(op, SyncOp::Write { path, .. } if path == "a.txt")));
+        assert!(dirty.ops.iter().any(|op| matches!(op, SyncOp::Delete { path, .. } if path == "b.txt")));
     }
 }

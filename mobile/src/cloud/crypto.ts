@@ -2,6 +2,7 @@ import { Buffer } from "buffer";
 import { gcm } from "@noble/ciphers/aes";
 import { sha256 } from "@noble/hashes/sha256";
 import { Gunzip } from "fflate";
+import { nativeOpen, nativeSha256Bytes } from "../data/native-seal";
 
 /**
  * What the phone encrypts and decrypts for a cloud workspace, under the
@@ -205,5 +206,42 @@ export function openCheckpoint(scope: CommandScope, envelope: CheckpointEnvelope
   if (ciphertext.length > MAX_CHECKPOINT_CIPHERTEXT) throw new CloudCryptoError("too-large");
   if (sha256Hex(ciphertext) !== envelope.sha256.toLowerCase()) throw new CloudCryptoError("integrity");
   const packed = open(key, envelope.iv, ciphertext, checkpointAad(scope.organizationId, scope.workspaceId, envelope.tabId, envelope.epoch, envelope.version, envelope.schemaVersion, envelope.keyId));
+  return parseV1(gunzip(packed, MAX_CHECKPOINT_PLAINTEXT));
+}
+
+/** Shorter than this, crossing to the native crypto module takes longer than pure JS. */
+const NATIVE_CHECKPOINT_FROM = 4_096;
+
+function standardBase64(text: string): string {
+  const trimmed = text.replace(/=+$/, "");
+  const standard = /[-_]/.test(trimmed) ? trimmed.replace(/-/g, "+").replace(/_/g, "/") : trimmed;
+  return standard.length % 4 ? standard + "=".repeat(4 - (standard.length % 4)) : standard;
+}
+
+/**
+ * Same contract as `openCheckpoint`, offloading SHA-256 and AES-256-GCM to the
+ * phone's native crypto module for checkpoints at or above `NATIVE_CHECKPOINT_FROM`
+ * bytes so large checkpoints do not block the JavaScript thread. Falls back to
+ * pure JavaScript automatically in builds or tests without native crypto.
+ */
+export async function openCheckpointAsync(scope: CommandScope, envelope: CheckpointEnvelope, key: Uint8Array): Promise<Record<string, unknown>> {
+  if (envelope.schemaVersion !== CHECKPOINT_SCHEMA) throw new CloudCryptoError("invalid");
+  if (![envelope.epoch, envelope.version].every((value) => Number.isSafeInteger(value) && value >= 0)) throw new CloudCryptoError("invalid");
+  const ciphertext = unb64(envelope.ciphertext);
+  if (ciphertext.length > MAX_CHECKPOINT_CIPHERTEXT) throw new CloudCryptoError("too-large");
+  const digest = ciphertext.length >= NATIVE_CHECKPOINT_FROM
+    ? (await nativeSha256Bytes(ciphertext)) ?? sha256Hex(ciphertext)
+    : sha256Hex(ciphertext);
+  if (digest !== envelope.sha256.toLowerCase()) throw new CloudCryptoError("integrity");
+  const additional = checkpointAad(scope.organizationId, scope.workspaceId, envelope.tabId, envelope.epoch, envelope.version, envelope.schemaVersion, envelope.keyId);
+  let packed: Uint8Array;
+  if (ciphertext.length >= NATIVE_CHECKPOINT_FROM) {
+    const nonce = unb64(envelope.iv);
+    if (key.length !== KEY_LEN || nonce.length !== IV_LEN) throw new CloudCryptoError("invalid");
+    const opened = await nativeOpen(key, nonce, standardBase64(envelope.ciphertext), additional);
+    packed = opened ?? open(key, envelope.iv, ciphertext, additional);
+  } else {
+    packed = open(key, envelope.iv, ciphertext, additional);
+  }
   return parseV1(gunzip(packed, MAX_CHECKPOINT_PLAINTEXT));
 }

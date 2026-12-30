@@ -99,7 +99,7 @@ impl Observations {
         let entry_tab = entry.tab(tab).context("The tab does not belong to this session.")?;
         let pane = manager.pane_of(session,tab).map(|pane|pane.pane_id).unwrap_or_else(||entry_tab.pane_id());
         let terminals = manager.terminals();
-        if terminals.read_output(&pane).is_none() { bail!("Terminal output is unavailable."); }
+        if !terminals.has_output(&pane) { bail!("Terminal output is unavailable."); }
         let token = uuid::Uuid::new_v4().to_string();
         let buffer = Arc::new(Mutex::new(Buffer::default()));
         let output = buffer.clone();

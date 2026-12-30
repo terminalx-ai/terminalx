@@ -7,6 +7,7 @@ vi.mock("@/lib/sessions", () => ({
   selectSession: mocks.selectSession,
   setActiveTab: mocks.setActiveTab,
   useSessionStore: () => ({ sessions: mocks.sessions }),
+  useSessionSelector: (selector: (store: { sessions: SessionEntry[] }) => unknown) => selector({ sessions: mocks.sessions }),
 }));
 
 import { ForkedFromLine, useParentChat } from "./ForkedFromLine";

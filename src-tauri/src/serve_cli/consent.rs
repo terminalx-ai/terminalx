@@ -454,7 +454,7 @@ pub struct WindowKeyMissing;
 
 impl std::fmt::Display for WindowKeyMissing {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.write_str("The window consent key is missing from Keychain. In TerminalX, open Settings → Machines and choose Create pairing code: TerminalX restarts its runtime so it can verify the window, or offers Restart runtime there.")
+        out.write_str("The window consent key is missing from Keychain. In TerminalX, open Settings → Updates and devices → Machines and SSH and choose Create pairing code: TerminalX restarts its runtime so it can verify the window, or offers Restart runtime there.")
     }
 }
 
@@ -622,7 +622,7 @@ fn refused(message: impl Into<String>) -> ControlError {
     ControlError::new(
         "person_required",
         message,
-        Some("Only a person may let another computer operate this machine: in Settings → Machines, or with `terminalx-serve pair` in a terminal of their own.".into()),
+        Some("Only a person may let another computer operate this machine: in Settings → Updates and devices → Machines and SSH, or with `terminalx-serve pair` in a terminal of their own.".into()),
     )
 }
 
@@ -680,7 +680,7 @@ fn verify_peer(run: &Path, params: &mut Value, window: &Window, registering: boo
     if let Some(refusal) = refusal {
         log::warn!("refused a request that needs a person or the window from process {peer}: {}", refusal.says());
         if refusal == Refusal::UnsupportedDesktop {
-            return Err(ControlError::new("pairing_unavailable", refusal.says(), Some("In TerminalX on a supported desktop, open Settings → Machines and choose Create pairing code: TerminalX restarts its runtime so it can verify the window, or offers Restart runtime there. On a headless server, use `terminalx-serve pair` in your own terminal.".into())));
+            return Err(ControlError::new("pairing_unavailable", refusal.says(), Some("In TerminalX on a supported desktop, open Settings → Updates and devices → Machines and SSH and choose Create pairing code: TerminalX restarts its runtime so it can verify the window, or offers Restart runtime there. On a headless server, use `terminalx-serve pair` in your own terminal.".into())));
         }
         if registering {
             return Err(refused(format!("Only the TerminalX window registers as the window, and {}.", refusal.says())));
@@ -783,6 +783,106 @@ pub fn descends_from(pid: libc::pid_t, ancestor: libc::pid_t) -> bool {
             _ => return false,
         }
     }
+    false
+}
+
+/// Whether something `app` started, or started what did, let `pid` go: no
+/// process above it and no session says so any more, but the system still
+/// counts it to `app` ([`same_group`]). One whose line still reaches `app` is
+/// placed by that line instead.
+pub fn left_behind_by(app: libc::pid_t, pid: libc::pid_t) -> bool {
+    let line = above(pid);
+    !line.contains(&app) && same_group(app, pid) && !started_by_launchd(line.last().copied().unwrap_or(pid))
+}
+
+/// The processes above `pid`, nearest first, up to the one the system itself started or took over.
+pub fn above(pid: libc::pid_t) -> Vec<libc::pid_t> {
+    let mut line = Vec::new();
+    let mut current = pid;
+    while line.len() < 4096 {
+        let Some(parent) = parent_of(current).filter(|parent| *parent > 1 && *parent != current) else { break };
+        line.push(parent);
+        current = parent;
+    }
+    line
+}
+
+/// Whether macOS counts `pid` to the same coalition as `app`: an app and all
+/// it starts, whatever that does (a session of its own, a parent that has
+/// exited, an empty environment). Only what launchd itself starts, as from
+/// the Dock, gets another. One that cannot be read is not said to be another's.
+#[cfg(target_os = "macos")]
+fn same_group(app: libc::pid_t, pid: libc::pid_t) -> bool {
+    const PROC_PIDCOALITIONINFO: libc::c_int = 20;
+    let coalition = |pid| kernel_numbers(pid, PROC_PIDCOALITIONINFO, 1).map(|numbers| numbers[0]);
+    match (coalition(app), coalition(pid)) {
+        (Some(own), Some(other)) => own == other,
+        (Some(_), None) => true,
+        (None, _) => {
+            log::warn!("macOS does not say which coalition this app is in: a process that left a tab behind is not recognised");
+            false
+        }
+    }
+}
+
+/// Whether `pid` was started by launchd, and not only passed on to it when
+/// the process that did start it exited. A TerminalX started from a terminal
+/// shares its coalition with that terminal, which launchd started.
+#[cfg(target_os = "macos")]
+fn started_by_launchd(pid: libc::pid_t) -> bool {
+    const PROC_PIDUNIQIDENTIFIERINFO: libc::c_int = 17;
+    // The fifth number holds two versions: the process's own, and that of the
+    // process that started it. Unlike the parent's number before them, it
+    // stays when a process passed on to launchd goes on as another program.
+    let versions = |pid| kernel_numbers(pid, PROC_PIDUNIQIDENTIFIERINFO, 5).map(|numbers| (numbers[4] as u32, (numbers[4] >> 32) as u32));
+    matches!((versions(1), versions(pid)), (Some((launchd, _)), Some((_, starter))) if starter == launchd)
+}
+
+/// What `proc_pidinfo` says of `pid` for `flavor`, when that is at least `needed` numbers.
+#[cfg(target_os = "macos")]
+fn kernel_numbers(pid: libc::pid_t, flavor: libc::c_int, needed: usize) -> Option<[u64; 32]> {
+    let mut numbers = [0u64; 32];
+    // SAFETY: the buffer is as long as the call is told, and it says how much it filled.
+    let read = unsafe { libc::proc_pidinfo(pid, flavor, 0, numbers.as_mut_ptr().cast(), std::mem::size_of_val(&numbers) as libc::c_int) };
+    (read >= (needed * 8) as libc::c_int).then_some(numbers)
+}
+
+/// Whether systemd keeps `pid` in the unit it started TerminalX in: a
+/// process stays in it whatever it does, and every other app and service has
+/// its own. A unit not named for TerminalX (a login session, a terminal, a
+/// container) holds the person's own programs too, so it says nothing.
+#[cfg(target_os = "linux")]
+fn same_group(app: libc::pid_t, pid: libc::pid_t) -> bool {
+    let groups = |pid: libc::pid_t| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok();
+    groups(app).is_some_and(|own| shares_the_apps_unit(&own, groups(pid).as_deref()))
+}
+
+/// [`same_group`] on what `/proc/<pid>/cgroup` says of the app and of the
+/// other process. One that cannot be read is not said to be in another unit.
+#[cfg(any(target_os = "linux", test))]
+fn shares_the_apps_unit(app: &str, other: Option<&str>) -> bool {
+    // The one hierarchy's path, or else the one systemd keeps for itself beside older ones.
+    let unit = |groups: &str| {
+        let of = |hierarchy: &str| groups.lines().find_map(|line| line.split_once(':')?.1.strip_prefix(hierarchy).map(str::to_owned));
+        of(":").filter(|path| path != "/").or_else(|| of("name=systemd:"))
+    };
+    let Some(own) = unit(app).filter(|path| path.rsplit('/').next().is_some_and(|name| name.to_ascii_lowercase().contains("terminalx"))) else { return false };
+    other.and_then(unit).is_none_or(|path| path == own || path.strip_prefix(&own).is_some_and(|below| below.starts_with('/')))
+}
+
+/// What systemd starts has a unit of its own, so it never comes to this question.
+#[cfg(target_os = "linux")]
+fn started_by_launchd(_pid: libc::pid_t) -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn same_group(_app: libc::pid_t, _pid: libc::pid_t) -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn started_by_launchd(_pid: libc::pid_t) -> bool {
     false
 }
 
@@ -1073,6 +1173,78 @@ pub(crate) mod tests {
     fn me() -> libc::pid_t {
         // SAFETY: getpid has no preconditions.
         unsafe { libc::getpid() }
+    }
+
+    /// A process that let go of all that could name this one: its parents have exited, its session is its own, its
+    /// environment is empty, and it may have gone on as another program. It ends with its input.
+    #[cfg(target_os = "macos")]
+    fn let_go(as_another_program: bool) -> (libc::pid_t, std::process::ChildStdin) {
+        let stay = "$| = 1; print \"$$\\n\"; <STDIN>";
+        let then = if as_another_program { format!("exec '/usr/bin/perl', '-e', '{stay}'") } else { stay.to_owned() };
+        let script = &format!("use POSIX; exit if fork; POSIX::setsid(); exit if fork; select(undef, undef, undef, 0.01) while getppid() != 1; {then}");
+        let mut first = std::process::Command::new("/usr/bin/perl").args(["-e", script]).env_clear()
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(first.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let input = first.stdin.take().unwrap();
+        first.wait().unwrap();
+        let pid = line.trim().parse().unwrap();
+        // SAFETY: getpid has no preconditions.
+        let me = unsafe { libc::getpid() };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while descends_from(pid, me) {
+            assert!(Instant::now() < deadline, "{pid} did not let go");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_ne!(session_of(pid), session_of(me));
+        (pid, input)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_that_let_go_of_everything_is_still_counted_to_the_app_that_started_it() {
+        // SAFETY: getpid has no preconditions.
+        let me = unsafe { libc::getpid() };
+        for as_another_program in [false, true] {
+            let (pid, _input) = let_go(as_another_program);
+            assert!(left_behind_by(me, pid), "as another program: {as_another_program}");
+        }
+
+        let mut child = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        assert!(!left_behind_by(me, child.id() as libc::pid_t), "its line says whose it is");
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        // Apps opened from the Dock are started by launchd, as these are.
+        let listed = std::process::Command::new("ps").args(["-xo", "pid=,ppid="]).output().unwrap();
+        let of_launchd: Vec<libc::pid_t> = String::from_utf8_lossy(&listed.stdout).lines()
+            .filter_map(|line| line.trim().split_once(char::is_whitespace))
+            .filter(|(_, parent)| parent.trim() == "1").filter_map(|(pid, _)| pid.parse().ok())
+            .filter(|pid| started_by_launchd(*pid)).collect();
+        assert!(!of_launchd.is_empty());
+        for other in of_launchd {
+            assert!(!left_behind_by(me, other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_linux_process_is_the_apps_only_in_a_unit_named_for_it() {
+        let desktop = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-TerminalX-4242.scope\n";
+        assert!(shares_the_apps_unit(desktop, Some(desktop)));
+        assert!(shares_the_apps_unit(desktop, None), "unreadable is not another's");
+        assert!(shares_the_apps_unit(desktop, Some("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-TerminalX-4242.scope/below\n")));
+        for other in ["app-gnome-cursor-77.scope", "app-gnome-TerminalX-42420.scope"] {
+            assert!(!shares_the_apps_unit(desktop, Some(&format!("0::/user.slice/user-1000.slice/user@1000.service/app.slice/{other}\n"))), "{other}");
+        }
+        let service = "0::/system.slice/terminalx-serve.service\n";
+        assert!(shares_the_apps_unit(service, Some(service)));
+        // Older systems: systemd's own hierarchy beside the others.
+        let older = "12:cpu:/\n1:name=systemd:/system.slice/terminalx-serve.service\n0::/\n";
+        assert!(shares_the_apps_unit(older, Some(older)) && !shares_the_apps_unit(older, Some("1:name=systemd:/system.slice/cron.service\n0::/\n")));
+        // These hold a person's own programs too.
+        for shared in ["0::/user.slice/user-1000.slice/session-3.scope\n", "0::/user.slice/user@1000.service/app.slice/vte-spawn-1.scope\n", "0::/\n", ""] {
+            assert!(!shares_the_apps_unit(shared, Some(shared)), "{shared:?}");
+        }
     }
 
     #[test]

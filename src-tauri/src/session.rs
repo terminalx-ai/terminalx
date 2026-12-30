@@ -1948,6 +1948,9 @@ struct CameFrom<'a> {
     resumes: Option<&'a str>,
     /// The Autopilot run whose own request it is, by its id. Never a person's.
     pipeline: Option<&'a str>,
+    /// A local swarm board wake that may consume `asker.pipeline_continuation`
+    /// atomically inside `note_sent` under the per-tab admission and runtime locks.
+    swarm_wake: bool,
     /// Revalidate at runtime admission that Portfolio is enabled and the target
     /// session is still the live, non-archived Portfolio Manager before admitting.
     require_live_portfolio_manager: bool,
@@ -1957,7 +1960,7 @@ struct CameFrom<'a> {
 /// they come in. Every other way in has to say so.
 impl From<crate::recovery_log::Origin> for CameFrom<'_> {
     fn from(origin: crate::recovery_log::Origin) -> Self {
-        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None, pipeline: None, require_live_portfolio_manager: false }
+        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None, pipeline: None, swarm_wake: false, require_live_portfolio_manager: false }
     }
 }
 
@@ -1969,6 +1972,11 @@ struct Asker {
     turn: bool,
     /// The Autopilot run whose request alone began it.
     pipeline: Option<String>,
+    /// Pipeline provenance carried across an unbroken background-work wakeup
+    /// (background task, subagent, or swarm board wake) when the prior turn
+    /// ended normally with active background work. Cleared on any intervening
+    /// prompt, error, or stop, and never restores `turn` (person authority).
+    pipeline_continuation: Option<String>,
     /// What the app sent and the agent may not have taken yet.
     sent: Vec<SentText>,
 }
@@ -2010,10 +2018,17 @@ impl Asker {
         self.turn = typed && !holds(false) && (only_a_persons || holds(true));
         // A run's request is its own only when it is the sole message and the
         // submitted prompt matches its exact words (unwrapping CLI paste tags,
-        // while still rejecting any pre-typed terminal text joined outside them).
-        self.pipeline = match self.sent.as_slice() {
-            [only] if typed && !only.text.is_empty() && (prompt == only.text || unwrapped == only.text) => only.pipeline.clone(),
-            _ => None,
+        // while still rejecting any pre-typed terminal text joined outside them),
+        // or when a CLI self-started turn continues a pipeline turn that paused
+        // with active background work and nothing else intervened.
+        self.pipeline = if !typed && self.sent.is_empty() {
+            self.pipeline_continuation.take()
+        } else {
+            self.pipeline_continuation = None;
+            match self.sent.as_slice() {
+                [only] if typed && !only.text.is_empty() && (prompt == only.text || unwrapped == only.text) => only.pipeline.clone(),
+                _ => None,
+            }
         };
         self.turn
     }
@@ -2029,6 +2044,7 @@ impl Asker {
         let found = self.sent.iter().position(|sent| sent.seq == Some(seq)).map(|idx| self.sent.remove(idx));
         self.turn = found.as_ref().is_some_and(|sent| sent.by_person);
         self.pipeline = found.and_then(|sent| sent.pipeline);
+        self.pipeline_continuation = None;
         self.turn
     }
 }
@@ -5507,7 +5523,7 @@ impl SessionManager {
                     rt.turn_started_at = Some(ActiveInstant::now());
                     // A provider-reopened turn was not initiated by a person prompt.
                     rt.asker.turn = false;
-                    rt.asker.pipeline = None;
+                    rt.asker.pipeline = rt.asker.pipeline_continuation.take();
                     reopened_turn = true;
                 }
                 if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
@@ -5532,7 +5548,7 @@ impl SessionManager {
                     rt.turn_started_at = Some(ActiveInstant::now());
                     // Reactive post-settle wakeups are never person-initiated turns.
                     rt.asker.turn = false;
-                    rt.asker.pipeline = None;
+                    rt.asker.pipeline = rt.asker.pipeline_continuation.take();
                     reopened_turn = true;
                     // Not kept above, where the turn was still closed: without
                     // it the reply would be saved with its beginning missing.
@@ -5833,6 +5849,9 @@ impl SessionManager {
                 }
             } else if matches!(event, StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) && !rt.turn_open {
                 rt.asker.turn = false;
+                if matches!(event, StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) {
+                    rt.asker.pipeline_continuation = None;
+                }
             }
             retire
         };
@@ -5861,15 +5880,18 @@ impl SessionManager {
         } else if let Some((status, final_text, detail, generation)) = automation_turn_done {
             match status {
                 TurnStatus::Ok => {
+                    self.arm_pipeline_continuation(rt_arc, session_id, tab_id, generation);
                     self.observer.automation_completed(session_id, tab_id, final_text, generation);
                 }
                 TurnStatus::Error => {
+                    rt_arc.lock().unwrap().asker.pipeline_continuation = None;
                     let message = detail
                         .or(final_text)
                         .unwrap_or_else(|| "The automation turn failed.".to_string());
                     self.observer.automation_failed(session_id, tab_id, &message);
                 }
                 TurnStatus::Aborted => {
+                    rt_arc.lock().unwrap().asker.pipeline_continuation = None;
                     // A detail says how its process ended. Without one a person stopped it, and
                     // that is said before the agent's own last words: a pipeline goes on after a
                     // turn that broke, not after one a person stopped.
@@ -9019,6 +9041,12 @@ impl SessionManager {
         PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(key_of(session_id, tab_id));
     }
 
+    /// Work a tab's agent left running when its turn ended, for tests of what waits for it.
+    #[cfg(test)]
+    pub(crate) fn leave_running_for_tests(&self, session_id: &str, tab_id: &str) {
+        self.runtime(session_id, tab_id).unwrap().lock().unwrap().structured_active_subagents.insert("left".into());
+    }
+
     /// An agent's question card open on a tab, as its agent's `tool` would raise one.
     #[cfg(test)]
     pub(crate) fn put_question_for_tests(&self, session_id: &str, tab_id: &str, tool: &str, input: serde_json::Value) {
@@ -9331,6 +9359,39 @@ impl SessionManager {
         })
     }
 
+    /// Whether process `pid` runs in one of this runtime's terminals or
+    /// agents, or was left behind by one, for what a tab may not do whoever
+    /// asks in it. One that cannot be told is taken to.
+    #[cfg(unix)]
+    pub(crate) fn runs_in_a_tab(&self, pid: i32) -> bool {
+        use crate::serve_cli::consent;
+        if !matches!(self.session_of_process(pid), Ok(None)) {
+            return true;
+        }
+        // What a terminal's program let go comes to the terminal's supervisor, beside the program and not below it.
+        #[cfg(target_os = "linux")]
+        if consent::above(pid).into_iter().any(|above| self.terminals.supervises(above as u32)) {
+            return true;
+        }
+        // SAFETY: getpid has no preconditions.
+        consent::left_behind_by(unsafe { libc::getpid() }, pid)
+    }
+
+    /// On Windows every pane and every agent runs in a job of its own, which
+    /// nothing started in it leaves. One whose job could not be made is told by the
+    /// processes above the caller.
+    #[cfg(windows)]
+    pub(crate) fn runs_in_a_tab(&self, pid: i32) -> bool {
+        let Ok(pid) = u32::try_from(pid) else { return true };
+        let held = crate::pty::pane_jobs::hold(pid).and_then(|held| Ok(held || crate::win::process::is_tied(pid)?));
+        if held.unwrap_or(true) {
+            return true;
+        }
+        let mut roots: std::collections::HashSet<u32> = self.terminals.panes().into_iter().filter_map(|pane| pane.pid).collect();
+        roots.extend(self.children.lock().unwrap_or_else(|e| e.into_inner()).values().copied());
+        roots.contains(&pid) || crate::serve_cli::consent::above(pid).map_or(true, |line| line.iter().any(|above| roots.contains(above)))
+    }
+
     /// The session and tab pane `pane` belongs to: a tab's own, or another
     /// terminal of its session (`<session>:…`, a workspace setup's included),
     /// in a session with tabs or none. A pane of no session (an agent's
@@ -9403,6 +9464,16 @@ impl SessionManager {
             map.insert(pane.to_owned(), (session.clone(), tab.clone()));
         }
         Ok(placed)
+    }
+
+    /// Take process `pid` for the agent of a tab, as [`Self::note_child`] does; `None` for none.
+    #[cfg(test)]
+    pub(crate) fn note_child_for_test(&self, session: &str, tab: &str, pid: Option<u32>) {
+        let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
+        match pid {
+            Some(pid) => children.insert(key_of(session, tab), pid),
+            None => children.remove(&key_of(session, tab)),
+        };
     }
 
     /// Keep [`Self::children`] as `rt.child_pid` says: called wherever it changes.
@@ -9549,6 +9620,7 @@ impl SessionManager {
         if runtimes.into_iter().any(|runtime| {
             let runtime = runtime.lock().unwrap();
             runtime.turn_open || !runtime.pending.is_empty() || !runtime.queued.is_empty()
+                || !runtime.structured_bg_tasks.is_empty()
                 || !runtime.structured_active_subagents.is_empty()
                 || runtime.stop_in_flight || runtime.restart_claim.is_some()
         }) {
@@ -10165,6 +10237,68 @@ impl SessionManager {
         self.send_pressed_inner(session_id, tab_id, text, Vec::new(), None, Vec::new(), None, None, CameFrom { pipeline: Some(pipeline), ..crate::recovery_log::Origin::Programmatic.into() })
     }
 
+    /// Deliver a swarm board wake to an idle member tab. When the tab's prior
+    /// pipeline-owned turn paused with active background work and nothing else
+    /// intervened, `note_sent` consumes `pipeline_continuation` atomically under
+    /// the per-tab admission and runtime locks without ever granting person
+    /// authority (`by_person` stays `false`).
+    pub(crate) fn send_from_swarm_wake(&self, session_id: &str, tab_id: &str, text: String) -> Result<SendOutcome> {
+        self.send_pressed_inner(
+            session_id,
+            tab_id,
+            text,
+            Vec::new(),
+            None,
+            Vec::new(),
+            None,
+            None,
+            CameFrom { swarm_wake: true, ..crate::recovery_log::Origin::Programmatic.into() },
+        )
+    }
+
+    fn has_pending_swarm_wake(&self, session_id: &str, tab_id: &str) -> bool {
+        let Some(host) = self.swarm_host_if_loaded() else {
+            return false;
+        };
+        host.manager().tab_has_pending_swarm_wake(session_id, tab_id)
+    }
+
+    /// When a pipeline-owned turn completes normally while work it started is
+    /// still running in the background, arm `asker.pipeline_continuation` so an
+    /// unbroken background wakeup (structured reactive wakeup, CLI self-started
+    /// turn, or swarm board wake) keeps `turn_for` without ever restoring person
+    /// authority.
+    fn arm_pipeline_continuation(&self, rt_arc: &Arc<Mutex<TabRuntime>>, session_id: &str, tab_id: &str, generation: u64) {
+        let candidate = {
+            let mut rt = rt_arc.lock().unwrap();
+            if rt.turn_open || rt.turn_generation != generation {
+                return;
+            }
+            settle_asker(&mut rt);
+            if !rt.asker.sent.is_empty() || !rt.queued.is_empty() || rt.held_queue.next.is_some() || !rt.held_queue.items.is_empty() {
+                rt.asker.pipeline_continuation = None;
+                return;
+            }
+            rt.asker.pipeline.clone()
+        };
+        let Some(pipeline_id) = candidate else { return };
+        if self.background_work(session_id, tab_id).is_none() && !self.has_pending_swarm_wake(session_id, tab_id) {
+            return;
+        }
+        let mut rt = rt_arc.lock().unwrap();
+        if !rt.turn_open && rt.turn_generation == generation {
+            settle_asker(&mut rt);
+            if rt.asker.sent.is_empty()
+                && rt.queued.is_empty()
+                && rt.held_queue.next.is_none()
+                && rt.held_queue.items.is_empty()
+                && rt.asker.pipeline.as_deref() == Some(pipeline_id.as_str())
+            {
+                rt.asker.pipeline_continuation = Some(pipeline_id);
+            }
+        }
+    }
+
     /// Whether the turn a tab is in, or was in last, began with that run's
     /// request and nothing else. Known only while the runtime lives.
     pub(crate) fn turn_by_pipeline(&self, session_id: &str, tab_id: &str, pipeline: &str) -> bool {
@@ -10622,8 +10756,21 @@ impl SessionManager {
         let prev_pipeline = rt.asker.pipeline.clone();
         let idle = !rt.turn_open_for_prompts();
         if idle { settle_asker(&mut rt); }
-        let pipeline = from.pipeline.map(str::to_owned);
         let alone = rt.asker.sent.is_empty();
+        let continuation = rt.asker.pipeline_continuation.take();
+        let pipeline = from.pipeline.map(str::to_owned).or_else(|| {
+            if from.swarm_wake
+                && idle
+                && alone
+                && rt.queued.is_empty()
+                && rt.held_queue.next.is_none()
+                && rt.held_queue.items.is_empty()
+            {
+                continuation
+            } else {
+                None
+            }
+        });
         rt.asker.sent.push(SentText { seq: None, by_person: from.by_person, pipeline: pipeline.clone(), text: bare(text) });
         // Only an idle send begins the active turn now; a mid-turn send is
         // either queued (and restores its per-message provenance via
@@ -11991,6 +12138,7 @@ impl SessionManager {
         rt.turn_open = false;
         rt.open_tool_calls.clear();
         rt.structured_active_subagents.clear();
+        rt.asker.pipeline_continuation = None;
     }
 
     /// Pop the next `StructuredStdio` queued message and mark its turn started.
@@ -12670,6 +12818,13 @@ impl SessionManager {
         Arc::clone(&self.auto_resume)
     }
 
+    /// Whether a tab with nothing running in it is to go on by itself
+    /// ([`crate::session_recovery::AutoResumeWorker::goes_on`]). Never where
+    /// automatic resumes are off: nothing would send them there.
+    pub(crate) fn will_go_on(&self, session_id: &str, tab_id: &str) -> bool {
+        self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed) && self.auto_resume.goes_on(session_id, tab_id)
+    }
+
     /// Enable automatic usage-limit recovery for local desktop runtimes (`RuntimeKind::Local`)
     /// where the user has direct countdown, snooze, and cancel controls. Remote/headless
     /// servers never call this and keep automatic arming/dispatch disabled.
@@ -12786,12 +12941,15 @@ impl SessionManager {
         let turns = self.auto_resume.take_cut_off_turns(|session, tab| kept.contains(&(session.to_string(), tab.to_string())));
         let mut place = 0;
         for (session_id, tab_id, seq) in turns {
-            if taken_up.contains(&session_id) { continue; }
-            match self.continue_cut_off_turn(&session_id, &tab_id, seq, place) {
-                Ok(true) => place += 1,
-                Ok(false) => {}
-                Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+            if !taken_up.contains(&session_id) {
+                match self.continue_cut_off_turn(&session_id, &tab_id, seq, place) {
+                    Ok(true) => place += 1,
+                    Ok(false) => {}
+                    Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+                }
             }
+            // Its timer is set by now, or it gets none.
+            self.auto_resume.settled(&session_id, &tab_id);
         }
     }
 
@@ -12928,7 +13086,7 @@ impl SessionManager {
     /// and the turn it wakes, an agent is as quiet as one with nothing to do.
     /// `None` when it left nothing, or is not running.
     pub(crate) fn background_work(&self, session_id: &str, tab_id: &str) -> Option<String> {
-        let (watch, leader, active_subagents) = {
+        let (watch, leader, active_subagents, active_bg_tasks) = {
             let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
             let rt = runtime.lock().unwrap();
             let leader = match &rt.engine {
@@ -12941,10 +13099,16 @@ impl SessionManager {
                 Engine::StructuredStdio(_) => self.structured_chat.own_child_pid(session_id, tab_id),
                 Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
             };
-            (rt.background.clone(), leader, !rt.structured_active_subagents.is_empty())
+            (rt.background.clone(), leader, !rt.structured_active_subagents.is_empty(), rt.structured_bg_tasks.len())
         };
         if active_subagents {
             return Some("active subagents".into());
+        }
+        if active_bg_tasks > 0 {
+            return Some(match active_bg_tasks {
+                1 => "a background task it has not heard back from".into(),
+                n => format!("{n} background tasks it has not heard back from"),
+            });
         }
         if self.has_active_swarm_work(session_id, tab_id) {
             return Some("active swarm workers".into());
@@ -13167,6 +13331,8 @@ impl SessionManager {
             // is deterministically fenced even after `stop_with` completes.
             rt.stop_rev = rt.stop_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
+            rt.asker.pipeline = None;
+            rt.asker.pipeline_continuation = None;
             self.pause_held_for_stop(&mut rt);
         }
         self.auto_resume.on_session_stopped(session_id, tab_id);
@@ -18617,9 +18783,13 @@ impl SessionManager {
         match result {
             Ok(final_message) => {
                 if let Some(watch) = watch { watch.lock().unwrap().automation_turn_completed(started, finished, final_message.as_deref()); }
+                self.arm_pipeline_continuation(rt_arc, &session, &tab, generation);
                 self.observer.automation_completed(&session, &tab, final_message, generation);
             }
-            Err(kind) => self.observer.automation_failed(&session, &tab, kind.message()),
+            Err(kind) => {
+                rt_arc.lock().unwrap().asker.pipeline_continuation = None;
+                self.observer.automation_failed(&session, &tab, kind.message());
+            }
         }
         drop(completion);
         crate::swarm_host::on_turn_completed(self, &session, &tab, swarm_outcome);

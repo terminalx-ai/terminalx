@@ -244,7 +244,7 @@ try {
         "the fingerprint is CEF4·2468 over FE26·9E4B": m.fingerprints.length === 1 && m.fingerprints[0].lines.join("|") === "CEF4·2468|FE26·9E4B",
         "the won't list and the shell line follow owner decision 2":
           m.text.includes("TerminalX won’t let it") && m.text.includes("Use this Mac’s built-in browser, computer use or dictation") && m.text.includes("Pair other computers or change who may operate this Mac") && m.text.includes("Its terminals and agents run as you, so they can reach anything your account can."),
-        "keep awake, revoke later, Don't allow and Allow": m.text.includes("Keep this Mac awake while it is connected") && m.text.includes("You can revoke it later in Settings → Machines.") && m.text.includes("Don’t allow") && m.text.includes("Allow"),
+        "keep awake, revoke later, Don't allow and Allow": m.text.includes("Keep this Mac awake while it is connected") && m.text.includes("You can revoke it later in Settings → Updates and devices → Machines and SSH.") && m.text.includes("Don’t allow") && m.text.includes("Allow"),
       }, m);
       await page.evaluate(() => window.__MACHINES__.host({ pending: { requestId: "req-8", label: "dev-laptop", platform: "linux", fingerprint: "7F3A·91C2·4E08·B6D1", transport: "relay", requestedAt: Date.now(), expiresAt: Date.now() + 118000 } }));
       const relayed = page.getByRole("dialog", { name: "Let dev-laptop operate this Mac?" });

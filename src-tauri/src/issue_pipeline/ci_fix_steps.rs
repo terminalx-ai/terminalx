@@ -648,15 +648,41 @@ impl Step<'_> {
             return self.stop_fixing("stopped", "Fixing CI was stopped: the author session's turn was not for this fix alone.".into(), None);
         }
         let names = list(&self.fix().checks.clone());
+        let background = self.host.background_work(&self.p.author);
         match report {
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => self.stop_fixing("blocked", format!("The author session could not fix {names}: it reports that the project's checks did not pass."), None),
             AuthorReport::Done { summary, .. } => {
                 if !self.fixing_on() { return self.stop_fixing("stopped", "Fixing CI was stopped.".into(), None); }
                 self.push_fix(summary.as_deref(), false, false)
             }
+            AuthorReport::Pending { reason } => {
+                if let Some(what) = background.as_deref() {
+                    self.ci_fix_pending(reason.as_deref(), what);
+                    Ok(())
+                } else if self.host.agent_busy(&self.p.author) {
+                    self.ci_fix_pending(reason.as_deref(), "its next turn");
+                    Ok(())
+                } else if !self.p.reminded {
+                    if self.halted() { return Ok(()); }
+                    if !self.fixing_on() { return self.stop_fixing("stopped", "Fixing CI was stopped.".into(), None); }
+                    self.p.reminded = true;
+                    let round = self.fix().round;
+                    self.fixing(format!("CI fix {round}: asked the author session again for its report."));
+                    self.save()?;
+                    let author = self.p.author.clone();
+                    self.host.send_fix(&author, &prompts::author_pending_reminder(), &self.p.id)
+                } else {
+                    let words = ci_fix::summary(reason.as_deref()).unwrap_or_else(|| "it reported pending with nothing running".into());
+                    self.stop_fixing("blocked", format!("The author session could not fix {names}: {}", sentence(&words)), None)
+                }
+            }
             AuthorReport::NotDone { reason } | AuthorReport::NotReproducible { reason } => {
                 let words = ci_fix::summary(reason.as_deref()).unwrap_or_else(|| "it did not say why".into());
                 self.stop_fixing("blocked", format!("The author session could not fix {names}: {}", sentence(&words)), None)
+            }
+            AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) if background.is_some() => {
+                self.ci_fix_pending(None, background.as_deref().unwrap());
+                Ok(())
             }
             AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) if !self.p.reminded => {
                 if self.halted() { return Ok(()); }
@@ -670,6 +696,18 @@ impl Step<'_> {
             }
             AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) => self.stop_fixing("blocked", format!("The author session could not fix {names}: it ended its turn without saying whether the work is done."), None),
         }
+    }
+
+    fn ci_fix_pending(&mut self, reason: Option<&str>, what: &str) {
+        self.p.reminded = false;
+        self.author_works();
+        let round = self.fix().round;
+        let detail = reason.map(str::trim).filter(|text| !text.is_empty()).map(|text| text.trim_end_matches('.'));
+        let note = match detail {
+            Some(detail) => format!("CI fix {round}: waiting on {what}: {detail}."),
+            None => format!("CI fix {round}: waiting on {what}."),
+        };
+        self.fixing(note);
     }
 
     /// Push the author's fix and have it reviewed. Whatever is in doubt stops

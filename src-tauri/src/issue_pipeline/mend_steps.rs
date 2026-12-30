@@ -95,11 +95,42 @@ impl Step<'_> {
         }
         // A turn from before the findings reached it, a person's chat for one.
         if !self.p.person_spoke && !self.host.turn_for(&author, &self.p.id) { return Ok(true); }
+        let background = self.host.background_work(&author);
         match report {
             AuthorReport::Done { .. } if verdict::says_checks_failed(message) => return Ok(false),
             AuthorReport::Done { checks, .. } => {
                 if *checks == LocalChecks::Passed { self.checks_passed_here(); }
                 self.merge_as_reviewed("The author session left the small findings as they are.")?;
+            }
+            AuthorReport::Pending { .. } if verdict::says_checks_failed(message) => return Ok(false),
+            AuthorReport::Pending { reason } => {
+                if let Some(what) = background.as_deref() {
+                    self.author_pending(reason.as_deref(), what);
+                } else if self.host.agent_busy(&author) {
+                    self.author_pending(reason.as_deref(), "its next turn");
+                } else if !self.p.person_spoke && !self.p.reminded {
+                    if self.halted() {
+                        return Ok(true);
+                    }
+                    self.doing = "Asking the session again";
+                    self.p.reminded = true;
+                    self.settle(State::Working, None, "Asked the author session again for its report.");
+                    self.save()?;
+                    self.host.send_fix(&author, &prompts::author_pending_reminder(), &self.p.id)?;
+                    self.record("reminder", "Asked the author session again: it reported pending, but nothing it started is still running.").session_id = Some(author.session_id);
+                } else {
+                    let detail = reason.clone().unwrap_or_else(|| {
+                        if self.p.person_spoke {
+                            "Somebody wrote to it while it looked at small findings, and it did not say that it is done.".into()
+                        } else {
+                            "It reported pending, but nothing it started is still running.".into()
+                        }
+                    });
+                    self.needs_you(StopReason::AuthorNotDone { detail });
+                }
+            }
+            AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) if background.is_some() => {
+                self.author_pending(None, background.as_deref().unwrap());
             }
             AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) if !self.p.person_spoke => self.merge_as_reviewed("The author session left the small findings as they are.")?,
             AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) => self.needs_you(StopReason::AuthorNotDone { detail: "Somebody wrote to it while it looked at small findings, and it did not say that it is done.".into() }),

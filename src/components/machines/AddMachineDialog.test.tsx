@@ -57,7 +57,7 @@ describe("Add a machine (screen 21.04)", () => {
     expect(tabs.map((tab) => [tab.textContent, tab.getAttribute("aria-selected")])).toEqual([["On your account", "false"], ["Pairing code", "true"], ["Headless server", "false"]]);
     // No stray source text (a leftover `return (` once rendered as a text node).
     expect(dialog.textContent).not.toMatch(/return \(|=>|\{\s*\}/);
-    expect(within(dialog).getByText("On the other computer, open Settings → Machines and choose Create pairing code.")).toBeTruthy();
+    expect(within(dialog).getByText("On the other computer, open Settings → Updates and devices → Machines and SSH and choose Create pairing code.")).toBeTruthy();
     // Only the first step: nothing about a fingerprint or a route before there is a code.
     expect(within(dialog).queryByTestId("machine-fingerprint")).toBeNull();
     expect(mocks.invoke.mock.calls.filter(([command]) => command !== "machines_account_list")).toEqual([]);

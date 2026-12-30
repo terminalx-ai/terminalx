@@ -117,6 +117,7 @@ import { HighlightedText } from "@/components/ui/HighlightedText";
 import { SETTINGS_SECTIONS as SETTINGS_PAGES, settingsSectionOffered } from "@/lib/settingsSections";
 import { searchSettings } from "@/lib/settingsSearch";
 import { openQuickSetup } from "@/lib/quickSetup";
+import { openConnectDialog } from "@/lib/outsideApps";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { requestProjectSettings } from "@/lib/projectAdded";
 import type { SettingsSection } from "@/components/settings/settingsRegistry";
@@ -1017,6 +1018,16 @@ export function CommandPalette({
         run: () => onOpenSettings("about.changelog"),
       }, ["changelog", "what's new", "release notes", "releases"]),
       indexPaletteItem({
+        id: "command:connect-app",
+        group: "commands" as const,
+        // It starts with the word people type, so it is the first result for it.
+        primary: "MCP: use TerminalX in another app",
+        secondary: "ChatGPT, Claude, Grok Bot, Cursor and others",
+        recentAt: 13,
+        icon: Plug,
+        run: () => openConnectDialog(),
+      }, ["mcp", "mcp server", "external mcp", "connector", "chatgpt", "codex", "claude", "claude desktop", "grok", "bot", "dots", "cursor", "connect an app", "remote control", "outside agent"]),
+      indexPaletteItem({
         id: "command:view-archived",
         group: "commands" as const,
         primary: "View archived sessions",
@@ -1813,14 +1824,20 @@ export function CommandPalette({
       { id: "session-actions", label: "This session", labelDetail: sessionTitle ?? undefined, rows: sessionMatches.map(commandRow) },
       { id: "commands", label: "App", rows: appMatches.map(commandRow) },
     ];
+    // “mcp” is how people look for connecting an app, and a project or its folder often has the word somewhere in its
+    // name. Only a title that starts with it is more likely meant.
+    const mcp = deferredQuery.trim().toLowerCase() === "mcp";
+    const connectFirst = mcp && ![...entityMatches.sessions, ...entityMatches.workspaces, ...entityMatches.projects].some(({ item }) => item.primary.toLowerCase().startsWith("mcp"));
     const settingsFirst = searched && (settingsMatches[0]?.score ?? Infinity) < Math.min(sessionMatches[0]?.score ?? Infinity, appMatches[0]?.score ?? Infinity);
+    const actionGroups = mcp ? [...commandGroups.reverse(), settingsGroup] : settingsFirst ? [settingsGroup, ...commandGroups] : [...commandGroups, settingsGroup];
     return [
       { id: "smart", label: "Smart input", rows: smartRows },
+      ...(connectFirst ? actionGroups : []),
       { id: "sessions", label: searched ? "Sessions" : "Recent sessions", rows: allSessionRows },
       { id: "workspaces", label: searched ? "Workspaces" : "Recent workspaces", rows: workspaceRows },
       { id: "projects", label: searched ? "Projects" : "Recent projects", rows: projectRows },
       { id: "files", label: activeProject ? `Files · ${activeProject.name}` : "Files", rows: fileRows },
-      ...(settingsFirst ? [settingsGroup, ...commandGroups] : [...commandGroups, settingsGroup]),
+      ...(connectFirst ? [] : actionGroups),
     ].filter((group) => paletteScopeShows(scope, group.id));
   }, [confirmRemoveId, confirmRemoveSession, runConfirmedRemoval, leaveSubview, moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, localSessionById, projectByPath, statusForSession, unreadForSession, openSessionTab, activeSessionChipId, filterState.saved, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap]);
 

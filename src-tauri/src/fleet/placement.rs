@@ -84,17 +84,6 @@ impl FleetRouteKind {
             Self::Relay => 4,
         }
     }
-
-    /// Human-readable route badge label.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Loopback => "Local",
-            Self::Lan => "LAN",
-            Self::Tailnet => "Tailnet",
-            Self::SshTunnel => "SSH Tunnel",
-            Self::Relay => "Relay",
-        }
-    }
 }
 
 /// Execution host category across the TerminalX device fleet.
@@ -135,9 +124,9 @@ pub struct FleetHostCandidate {
     pub route: FleetRouteKind,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub cores: u32,
-    /// Busy CPU fraction in `[0.0, 1.0]`.
-    #[serde(default, deserialize_with = "deserialize_null_default")]
-    pub cpu_usage: f64,
+    /// Busy CPU fraction in `[0.0, 1.0]`; none while it is not known, as at a device's first reading.
+    #[serde(default)]
+    pub cpu_usage: Option<f64>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub mem_total_bytes: u64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -240,11 +229,11 @@ pub fn apply_lifecycle_resources(candidate: &mut FleetHostCandidate, resources: 
             candidate.cores = u32::try_from(cores).unwrap_or(u32::MAX);
         }
         if let Some(usage) = cpu.get("usage").and_then(Value::as_f64) {
-            candidate.cpu_usage = usage.clamp(0.0, 1.0);
+            candidate.cpu_usage = Some(usage.clamp(0.0, 1.0));
         } else if cpu.get("usage").is_some_and(Value::is_null) {
             // `cloud_resources::observe` returns `usage: null` on the first reading
-            // before a delta tick exists; treat initial idle reading as 0.0.
-            candidate.cpu_usage = 0.0;
+            // before a delta tick exists. It counts as idle, and is not shown as 0%.
+            candidate.cpu_usage = None;
         }
     }
 
@@ -282,7 +271,7 @@ pub fn local_candidate_from_resources(
         online: true,
         route: FleetRouteKind::Loopback,
         cores: 0,
-        cpu_usage: 0.0,
+        cpu_usage: None,
         mem_total_bytes: 0,
         mem_available_bytes: 0,
         active_turns,
@@ -341,18 +330,28 @@ fn evaluate_candidate(
         return reject("It did not say how busy it is".to_string());
     }
 
-    if !candidate.cpu_usage.is_finite()
-        || candidate.cpu_usage < 0.0
-        || candidate.cpu_usage >= MAX_CPU_USAGE
+    let cpu_usage = candidate.cpu_usage.unwrap_or(0.0);
+    if !cpu_usage.is_finite() || !(0.0..MAX_CPU_USAGE).contains(&cpu_usage)
     {
         return reject(format!(
             "Its processor is full ({:.0}%)",
-            (candidate.cpu_usage * 100.0).clamp(0.0, 100.0)
+            (cpu_usage * 100.0).clamp(0.0, 100.0)
         ));
     }
 
     if candidate.mem_total_bytes == 0 {
-        return reject("It did not say how much memory it has".to_string());
+        let why = "It did not say how much memory it has";
+        // The computer in front of the person works without the figure. It comes after every device that gives one.
+        if candidate.kind == FleetHostKind::Local {
+            return FleetHostEvaluation {
+                candidate: candidate.clone(),
+                eligible: true,
+                rejection_reason: None,
+                score: Some(0.0),
+                explanation: why.to_string(),
+            };
+        }
+        return reject(why.to_string());
     }
 
     let free_mem_ratio = (candidate.mem_available_bytes as f64) / (candidate.mem_total_bytes as f64);
@@ -372,7 +371,7 @@ fn evaluate_candidate(
     let concurrency_divisor = 1.0 + (candidate.active_turns as f64) * 0.25;
     let score = candidate.weight
         * (candidate.cores as f64)
-        * (1.0 - candidate.cpu_usage)
+        * (1.0 - cpu_usage)
         * avail_mem_gb
         * route_bonus
         / concurrency_divisor;
@@ -381,13 +380,9 @@ fn evaluate_candidate(
         return reject("Host produced non-positive placement score".to_string());
     }
 
-    let explanation = format!(
-        "score={score:.2} ({cores} cores, {cpu_pct:.0}% CPU, {avail_mem_gb:.1} GiB free, {turns} active turns, route={route})",
-        cores = candidate.cores,
-        cpu_pct = candidate.cpu_usage * 100.0,
-        turns = candidate.active_turns,
-        route = candidate.route.label(),
-    );
+    let busy = candidate.cpu_usage.map(|usage| format!("{:.0}% CPU, ", usage * 100.0)).unwrap_or_default();
+    let working = if candidate.active_turns > 0 { format!(", {} at work", candidate.active_turns) } else { String::new() };
+    let explanation = format!("{} cores, {busy}{avail_mem_gb:.1} GB memory free{working}", candidate.cores);
 
     FleetHostEvaluation {
         candidate: candidate.clone(),
@@ -425,6 +420,7 @@ fn compare_evaluations(a: &FleetHostEvaluation, b: &FleetHostEvaluation) -> Orde
 /// Rejection rules:
 /// - offline hosts
 /// - missing or stale telemetry (`now_ms.saturating_sub(observed_at_ms) > 30_000`)
+/// - hosts other than this computer that do not say how much memory they have
 /// - overloaded hosts (`cpu_usage >= 0.95` or `mem_available_bytes / mem_total_bytes <= 0.05`)
 /// - missing `required_agent` (case-insensitive match against `available_agents`)
 ///

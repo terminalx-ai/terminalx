@@ -106,7 +106,7 @@ Root is allowed. The installer and `terminalx-serve service install` print a
 warning that every paired computer and every agent on the server will act as
 root, and carry on; the runtime logs the same warning each time it starts.
 `terminalx-serve service status` and the server's page on your computer
-(Settings → Machines → the server) say that it runs as root, and for any
+(Settings → Updates and devices → Machines and SSH → the server) say that it runs as root, and for any
 other user whether it has passwordless `sudo`.
 
 **Claude Code as root has no Bypass.** It refuses to start with *Bypass
@@ -129,7 +129,7 @@ terminalx-serve pair
 
 The first time, it asks where the server should listen (below); Enter takes
 the default, **Relay only**. It then shows a one-time code. On your computer,
-open TerminalX → **Settings → Machines → Add a machine → Headless server**
+open TerminalX → **Settings → Updates and devices → Machines and SSH → Add a machine → Headless server**
 and enter the code. The server's
 terminal then names your computer, shows a fingerprint, and asks
 `Allow? [y/N]`. Check that the fingerprint matches the one on your computer,
@@ -407,7 +407,7 @@ rm -rf ~/.terminalx ~/.local/bin/terminalx-serve
 
 This stops the service, removes it, and deletes the runtime and its data,
 including its sessions and the list of paired computers. On your computer,
-remove the machine from Settings → Machines. If you turned on lingering only
+remove the machine from Settings → Updates and devices → Machines and SSH. If you turned on lingering only
 for TerminalX, `sudo loginctl disable-linger "$USER"` turns it off.
 
 ## Troubleshooting

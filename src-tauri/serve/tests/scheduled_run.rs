@@ -339,7 +339,7 @@ fn a_first_question_nobody_foresaw_asks_a_person_with_its_own_words() {
     let serve = world.start_with(&[ON_A_NEW_MACHINE, ("ANTHROPIC_API_KEY", "an-invented-key-of-somebody-else")]);
     let asked = wait_until("the ticket to need a person", || world.statuses("csr_key").into_iter().find(|status| status["needs"] == "person"));
     let note = asked["pipeline"]["note"].as_str().unwrap();
-    assert!(note.contains("Its terminal asks \"Detected a custom API key in your environment\"") && note.ends_with("then press Send now on the held message."), "{note}");
+    assert!(note.contains("Its terminal asks \"Do you want to use this API key?\"") && note.ends_with("then press Send now on the held message."), "{note}");
     // Nobody pressed a key there: the question still stands, and nothing was sent into it.
     let run = world.mailbox.scheduled_run("csr_key");
     assert_eq!(run.state, "working", "{:?}", run.reports);

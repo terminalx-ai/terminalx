@@ -791,6 +791,9 @@ struct Step<'a> {
     /// The review about to be asked for is one a sleep cut off: the reviewer
     /// is given the whole request again, in the same round.
     review_cut_off: bool,
+    /// The author ended its turn while waiting on background work; do not
+    /// restore a prior `answered` stop in [`Self::answer_unsettled`].
+    author_waiting: bool,
 }
 
 /// The project's settings, as a ticket's run has them.
@@ -833,7 +836,7 @@ fn run_with(host: &dyn Host, id: &str, even_if_stopped: bool, on_error: OnError,
         Ok(settings) => (settings_for(&pipeline, settings), None),
         Err(error) => (settings_for(&pipeline, IssuePipelineSettings::default()), Some(format!("{error:#}"))),
     };
-    let mut step = Step { host, p: pipeline, cwd, author, settings, settings_error, doing: "This step", background: on_error == OnError::Background, looking: on_error != OnError::NeedsYou, ended: None, review_cut_off: false };
+    let mut step = Step { host, p: pipeline, cwd, author, settings, settings_error, doing: "This step", background: on_error == OnError::Background, looking: on_error != OnError::NeedsYou, ended: None, review_cut_off: false, author_waiting: false };
     if follow {
         step.follow_session();
     }
@@ -1053,7 +1056,11 @@ impl Step<'_> {
             AuthorReport::Done { checks: LocalChecks::Failed, summary } if not_run => AuthorReport::Done { checks: LocalChecks::None, summary },
             report => report,
         };
-        let checks = verdict::reported_checks(message).filter(|checks| *checks != LocalChecks::Failed || !not_run).or(match &report { AuthorReport::Done { checks, .. } => Some(*checks), _ => None });
+        let checks = if matches!(report, AuthorReport::Pending { .. }) {
+            verdict::says_checks_failed(message).then_some(LocalChecks::Failed)
+        } else {
+            verdict::reported_checks(message).filter(|checks| *checks != LocalChecks::Failed || !not_run).or(match &report { AuthorReport::Done { checks, .. } => Some(*checks), _ => None })
+        };
         // Before a PR exists, the work stage already enforces its report.
         // Pin later results without requiring a checkout just to say "none".
         if let Some(checks) = checks.filter(|checks| self.p.pr.is_some() && *checks != LocalChecks::None) {
@@ -1090,6 +1097,10 @@ impl Step<'_> {
             let empty = matches!(self.p.reason.as_ref().or(self.p.answered.as_ref()), Some(StopReason::NothingToReview));
             return match report {
                 AuthorReport::Done { checks, .. } if checks != LocalChecks::Failed => if self.came_up_empty()? { Ok(()) } else { self.open_pull_request() },
+                AuthorReport::Pending { .. } | AuthorReport::Missing if self.host.background_work(&self.p.author).is_some() => {
+                    self.author_waiting = true;
+                    Ok(())
+                }
                 _ if empty => self.came_up_empty().map(drop),
                 _ => Ok(()),
             };
@@ -1120,6 +1131,18 @@ impl Step<'_> {
                         detail: "The author reported done without a structured reproduction record. Reproduce the bug first or advance manually.".into(),
                     });
                 }
+                AuthorReport::Pending { reason } => {
+                    let background = self.host.background_work(&self.p.author);
+                    if let Some(what) = background.as_deref() {
+                        self.author_pending(reason.as_deref(), what);
+                    } else if self.host.agent_busy(&self.p.author) {
+                        self.author_pending(reason.as_deref(), "its next turn");
+                    } else {
+                        let detail = reason.unwrap_or_else(|| "It reported pending, but nothing it started is still running.".into());
+                        let otherwise = StopReason::AuthorNotDone { detail };
+                        self.remind(Role::Author, prompts::author_pending_reminder(), otherwise)?;
+                    }
+                }
                 AuthorReport::NotDone { reason } => {
                     self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
                 }
@@ -1147,6 +1170,18 @@ impl Step<'_> {
                         detail: "This feature requires plan approval before coding. Submit a terminalx-status block with status \"plan\" and planSteps first.".into(),
                     });
                 }
+                AuthorReport::Pending { reason } => {
+                    let background = self.host.background_work(&self.p.author);
+                    if let Some(what) = background.as_deref() {
+                        self.author_pending(reason.as_deref(), what);
+                    } else if self.host.agent_busy(&self.p.author) {
+                        self.author_pending(reason.as_deref(), "its next turn");
+                    } else {
+                        let detail = reason.unwrap_or_else(|| "It reported pending, but nothing it started is still running.".into());
+                        let otherwise = StopReason::AuthorNotDone { detail };
+                        self.remind(Role::Author, prompts::author_pending_reminder(), otherwise)?;
+                    }
+                }
                 AuthorReport::NotDone { reason } => {
                     self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
                 }
@@ -1173,6 +1208,7 @@ impl Step<'_> {
             return Ok(());
         }
         if self.standing_by(&report, message)? { return Ok(()); }
+        let background = self.host.background_work(&self.p.author);
         match report {
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => self.needs_you(StopReason::LocalChecksFailed),
             AuthorReport::Done { checks, summary } => {
@@ -1193,15 +1229,51 @@ impl Step<'_> {
             // Asked something on the way: the work goes on as it was. Sent findings, it was not asked
             // but told, and nobody asks a ticket's author: no other turn would follow.
             AuthorReport::Answered if self.p.stage == Stage::Work && !self.nobody_watches() => {}
+            AuthorReport::Pending { reason } => {
+                if let Some(what) = background.as_deref() {
+                    self.author_pending(reason.as_deref(), what);
+                } else if self.host.agent_busy(&self.p.author) {
+                    self.author_pending(reason.as_deref(), "its next turn");
+                } else if verdict::says_checks_failed(message) {
+                    self.needs_you(StopReason::LocalChecksFailed);
+                } else {
+                    let detail = reason.unwrap_or_else(|| "It reported pending, but nothing it started is still running.".into());
+                    let otherwise = StopReason::AuthorNotDone { detail };
+                    self.remind(Role::Author, prompts::author_pending_reminder(), otherwise)?;
+                }
+            }
             AuthorReport::NotDone { reason } | AuthorReport::NotReproducible { reason } => {
                 self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
             }
             AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) => {
-                let otherwise = StopReason::AuthorNotDone { detail: "It ended its turn without saying whether the work is done.".into() };
-                self.remind(Role::Author, prompts::author_reminder(), otherwise)?;
+                if let Some(what) = background.as_deref() {
+                    self.author_pending(None, what);
+                } else {
+                    let otherwise = StopReason::AuthorNotDone { detail: "It ended its turn without saying whether the work is done.".into() };
+                    self.remind(Role::Author, prompts::author_reminder(), otherwise)?;
+                }
             }
         }
         Ok(())
+    }
+
+    /// The author ended its turn while work it started (background commands,
+    /// subagents, or swarm workers) is still running and will wake another
+    /// turn. Keep the pipeline working without reminding or asking a person.
+    pub(super) fn author_pending(&mut self, reason: Option<&str>, what: &str) {
+        self.p.reminded = false;
+        self.author_works();
+        let detail = reason.map(str::trim).filter(|text| !text.is_empty()).map(|text| text.trim_end_matches('.'));
+        let note = match detail {
+            Some(detail) => format!("The author session is waiting on {what}: {detail}."),
+            None => format!("The author session is waiting on {what}."),
+        };
+        let same_note = self.p.state == State::Working && self.p.note.as_deref() == Some(note.as_str());
+        if !same_note {
+            let author = self.p.author.session_id.clone();
+            self.record("authorPending", note.clone()).session_id = Some(author);
+        }
+        self.settle(State::Working, None, note);
     }
 
     /// Whether the author finished without a commit, as a session does that was
@@ -1267,7 +1339,8 @@ impl Step<'_> {
     fn standing_by(&mut self, report: &AuthorReport, message: &str) -> Result<bool> {
         if !self.p.standby { return Ok(false); }
         // A reply in words that does not end as the instructions ask: the author does not have them.
-        let untold = *report == AuthorReport::Missing && !message.trim().is_empty();
+        // One waiting on background work has not finished its reply yet.
+        let untold = *report == AuthorReport::Missing && !message.trim().is_empty() && self.host.background_work(&self.p.author).is_none();
         if untold {
             let tab = self.p.author.tab_id.clone();
             self.p.told.retain(|told| *told != tab);
@@ -1429,7 +1502,7 @@ impl Step<'_> {
     /// on a thread of its own: a look in between would put the stop back, and
     /// the report would find nothing left to settle.
     fn answer_awaited(&self) -> bool {
-        if self.host.agent_busy(&self.p.author) {
+        if self.host.agent_busy(&self.p.author) || self.host.background_work(&self.p.author).is_some() {
             self.author_works();
             return true;
         }
@@ -1455,7 +1528,7 @@ impl Step<'_> {
     /// `fix_failed_checks` waits for the report itself.
     fn look_waits(&self) -> bool {
         if !self.p.ci_fix.as_ref().is_some_and(|fix| fix.is(super::ci_fix::FIXING)) { return self.answer_awaited(); }
-        let busy = self.host.agent_busy(&self.p.author);
+        let busy = self.host.agent_busy(&self.p.author) || self.host.background_work(&self.p.author).is_some();
         if busy { self.author_works(); }
         busy
     }
@@ -1464,7 +1537,7 @@ impl Step<'_> {
     /// (an author still not done with a pull request it could not open, a
     /// head the gate left as it was): stopped for the same reason again.
     fn answer_unsettled(&mut self) {
-        if self.p.state != State::Working {
+        if self.p.state != State::Working || self.author_waiting {
             return;
         }
         // Asked again for its report on a CI fix: its next turn settles it.
@@ -2110,7 +2183,7 @@ impl Step<'_> {
     /// reviewer are. Its turn is over for good, and judged, once that was
     /// asked, or when the pipeline was stopped.
     fn resolver_at_work(&mut self, message: &str) -> Result<bool> {
-        if verdict::author_report(message) != AuthorReport::Missing {
+        if !matches!(verdict::author_report(message), AuthorReport::Missing | AuthorReport::Pending { .. }) {
             return Ok(false);
         }
         let (_, stopped) = self.switches();
@@ -2192,6 +2265,7 @@ impl Step<'_> {
         match verdict::author_report(message) {
             AuthorReport::Done { checks: LocalChecks::Passed | LocalChecks::None, .. } => {}
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => { self.needs_you(StopReason::LocalChecksFailed); return Ok(false); }
+            AuthorReport::Pending { reason } => { self.needs_you(failed(reason.unwrap_or_else(|| "The resolver reported pending without finishing the merge.".into()))); return Ok(false); }
             AuthorReport::NotDone { reason } | AuthorReport::NotReproducible { reason } => { self.needs_you(failed(reason.unwrap_or_else(|| "The resolver could not complete the merge.".into()))); return Ok(false); }
             AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) => { self.needs_you(failed("The resolver ended without a status block.".into())); return Ok(false); }
         }
@@ -3799,6 +3873,15 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     // Left to the project, a session started from an issue starts with both
     // switches on unless the project turned them off (#700).
     let from_issue = issue.is_some();
+    // What the session keeps as turned off holds for a run started by name as well: only a switch
+    // named now turns it on again, and automatic merge only a person's.
+    let kept = session.auto_pr;
+    if !cloud && is_agent(actor) && switches.auto_merge == Some(true) && kept.auto_merge == Some(false) { return Err(Refused(PERSON_TURNS_ON.into()).into()); }
+    let switches = Switches {
+        auto_merge: switches.auto_merge.or(kept.auto_merge.filter(|on| !on)),
+        resolve_conflicts: switches.resolve_conflicts.or(kept.resolve_conflicts.filter(|on| !on)),
+        ..switches
+    };
     // A cloud workspace's pipeline has no switch to turn on: it never merges.
     if !cloud { may_start_merging(&settings, from_issue, switches.auto_merge, actor)?; }
     // A project in Trial starts its runs in it, whoever starts them and

@@ -18,7 +18,7 @@ vi.mock("@/lib/tabViews", async (importOriginal) => ({
 vi.mock("@/components/terminal/TerminalView", () => ({ TerminalView: () => null }));
 // The empty chat's canvas animation needs a 2D context jsdom does not have.
 vi.mock("@/components/raccoon/Raccoon", () => ({ RaccoonScene: () => null, RaccoonRunner: () => null }));
-vi.mock("@/components/chat/Composer", () => ({ Composer: ({ agentHandoff, onContinueOnDevice, disabledReason }: { disabledReason?: string | null; agentHandoff?: { name: string; run?: () => void; unavailable?: string }; onContinueOnDevice?: () => void }) => <><output data-testid="composer-reason">{disabledReason}</output>{onContinueOnDevice && <button onClick={onContinueOnDevice}>Continue on another device…</button>}{agentHandoff ? <button disabled={!agentHandoff.run} title={agentHandoff.unavailable} onClick={agentHandoff.run}>Hand off to {agentHandoff.name}</button> : null}</> }));
+vi.mock("@/components/chat/Composer", () => ({ Composer: ({ agentHandoff, onContinueOnDevice, disabledReason, disabledPlaceholder }: { disabledReason?: string | null; disabledPlaceholder?: string | null; agentHandoff?: { name: string; run?: () => void; unavailable?: string }; onContinueOnDevice?: () => void }) => <><output data-testid="composer-reason">{disabledReason}</output><output data-testid="composer-box">{disabledPlaceholder}</output>{onContinueOnDevice && <button onClick={onContinueOnDevice}>Continue on another device…</button>}{agentHandoff ? <button disabled={!agentHandoff.run} title={agentHandoff.unavailable} onClick={agentHandoff.run}>Hand off to {agentHandoff.name}</button> : null}</> }));
 
 import { TabDialogs } from "./TabDialogs";
 import { TabView } from "./TabView";
@@ -251,11 +251,17 @@ it("lets a moved chat be unlocked at once, and says where it went on, with no re
   act(() => fenceSourceTab(tab));
   expect(move()).toBeNull();
   expect(screen.getByTestId("composer-reason").textContent).toContain("being handed off");
+  expect(screen.getByTestId("composer-box").textContent).toBe("This chat is moving to another device");
+
+  act(() => settleSourceLock(tab, "unsure"));
+  expect(screen.getByTestId("composer-box").textContent).toBe("This chat may already run on another device");
 
   act(() => settleSourceLock(tab, "moved"));
   expect(screen.getByTestId("composer-reason").textContent).toContain("was continued on another device");
+  expect(screen.getByTestId("composer-box").textContent).toBe("This chat was continued on another device");
   fireEvent.click(move()!);
   fireEvent.click(await screen.findByRole("button", { name: "Unlock this chat" }));
   await waitFor(() => expect(screen.queryByTestId("continue-on-device-dialog")).toBeNull());
   expect(screen.getByTestId("composer-reason").textContent).toBe("");
+  expect(screen.getByTestId("composer-box").textContent).toBe("");
 });
