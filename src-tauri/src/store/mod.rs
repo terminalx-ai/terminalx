@@ -385,7 +385,7 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, abandon: impl FnOnc
         let _ = fs::remove_file(&tmp);
         return Ok(false);
     }
-    if let Err(error) = rename_with_retry(&tmp, path).with_context(|| format!("rename into {}", path.display())) {
+    if let Err(error) = replace_with_retry(&tmp, path, sync).with_context(|| format!("rename into {}", path.display())) {
         let _ = fs::remove_file(&tmp);
         return Err(error);
     }
@@ -429,7 +429,7 @@ fn is_transient_rename_error(error: &std::io::Error) -> bool {
 }
 
 #[cfg(windows)]
-fn move_file_replace_write_through(from: &Path, to: &Path) -> std::io::Result<()> {
+fn move_file_replace(from: &Path, to: &Path, write_through: bool) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     };
@@ -440,7 +440,7 @@ fn move_file_replace_write_through(from: &Path, to: &Path) -> std::io::Result<()
         MoveFileExW(
             from_w.as_ptr(),
             to_w.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            MOVEFILE_REPLACE_EXISTING | if write_through { MOVEFILE_WRITE_THROUGH } else { 0 },
         )
     } == 0
     {
@@ -452,12 +452,19 @@ fn move_file_replace_write_through(from: &Path, to: &Path) -> std::io::Result<()
 /// Rename `from` onto `to`, retrying briefly on Windows when a transient
 /// sharing/access lock (e.g. Defender, indexer, or a concurrent reader) holds `to`.
 pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    replace_with_retry(from, to, true)
+}
+
+/// [`rename_with_retry`]. Where Windows can wait until the disk holds the new name, it does so only with `durable`: a
+/// file written without a sync gains nothing from that wait, and its writer may hold up a message to an agent.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn replace_with_retry(from: &Path, to: &Path, durable: bool) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         const DELAYS_MS: [u64; 7] = [5, 10, 20, 40, 60, 80, 100];
         let mut attempt = 0usize;
         loop {
-            match move_file_replace_write_through(from, to) {
+            match move_file_replace(from, to, durable) {
                 Ok(()) => return Ok(()),
                 Err(error)
                     if attempt < DELAYS_MS.len()
