@@ -109,6 +109,26 @@ fn extracts_structured_rate_limit_reset_timestamps() {
     assert_eq!(retry_extracted.resets_at_ms, now + 180_000);
 }
 
+/// The first text is what Codex 0.180.0 answered to a plan's limit; the second is its form for another day.
+#[test]
+fn a_plans_limit_told_in_words_keeps_its_time() {
+    use chrono::{Local, TimeZone};
+    let at = |day: u32, hour: u32, minute: u32| Local.with_ymd_and_hms(2026, 6, day, hour, minute, 0).unwrap().timestamp_millis();
+    let limit = |said: &str| Payload::Error {
+        message: format!("You\u{2019}ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or {said}."),
+        fatal: false,
+        detail: None,
+    };
+    let now = at(15, 18, 18);
+    let reset = |said: &str| extract_rate_limit_reset(&limit(said), now).map(|reset| reset.resets_at_ms);
+    assert_eq!(reset("try again at 8:18 PM"), Some(at(15, 20, 19)));
+    assert_eq!(reset("try again at Jun 18th, 2026 12:05 AM"), Some(at(18, 0, 6)));
+    assert_eq!(reset("try again at 12:30 PM"), Some(at(15, 12, 31)), "past already: the limit is over");
+    for unclear in ["try again later", "try again at 20:18", "try again at 13:00 PM", "try again at 8:75 PM"] {
+        assert_eq!(reset(unclear), None, "{unclear}");
+    }
+}
+
 #[test]
 fn caps_wait_at_24h_and_dispatches_exact_continue_prompt_for_session_and_swarm() {
     let now = 1_800_000_000_000i64;

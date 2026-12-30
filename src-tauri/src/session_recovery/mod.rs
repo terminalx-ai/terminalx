@@ -266,7 +266,26 @@ pub fn parse_reset_timestamp_from_text(text: &str, now_ms: i64) -> Option<i64> {
         }
     }
 
-    None
+    clock_reset(text, now_ms)
+}
+
+/// The time Codex names in words when a plan's limit is reached: "try again at 8:18 PM", or, on another day, "try again
+/// at Dec 31st, 2026 8:18 PM", by this computer's clock. It leaves the seconds out, so the end of that minute is meant.
+fn clock_reset(text: &str, now_ms: i64) -> Option<i64> {
+    use chrono::{Local, NaiveDate, TimeZone};
+    static CLOCK_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let clock = CLOCK_RE.get_or_init(|| {
+        Regex::new(r"(?i)\btry again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2})\s([ap])m\b").expect("valid clock regex")
+    });
+    let said = clock.captures(text)?;
+    let hour: u32 = said[4].parse().ok().filter(|hour| (1..=12).contains(hour))?;
+    let afternoon = said[6].eq_ignore_ascii_case("p");
+    let day = match (said.get(1), said.get(2), said.get(3)) {
+        (Some(month), Some(day), Some(year)) => NaiveDate::parse_from_str(&format!("{} {} {}", month.as_str(), day.as_str(), year.as_str()), "%b %d %Y").ok()?,
+        _ => Local.timestamp_millis_opt(now_ms).single()?.date_naive(),
+    };
+    let minute = day.and_hms_opt(hour % 12 + if afternoon { 12 } else { 0 }, said[5].parse().ok()?, 0)?;
+    Some(Local.from_local_datetime(&minute).earliest()?.timestamp_millis() + 60_000)
 }
 
 /// Extract a structured usage-limit / rate-limit reset timestamp from a runtime event payload.
