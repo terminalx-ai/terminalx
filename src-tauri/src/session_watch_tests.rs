@@ -8198,6 +8198,70 @@ fn a_chats_turn_that_fails_waits_with_its_warning_unless_the_failure_is_a_genera
     }
 }
 
+/// What the lists say of each ending, now, once the agent has exited after it, and in the next runtime.
+#[test]
+fn the_row_of_a_chat_over_pipes_says_how_its_turn_ended() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let row = |manager: &SessionManager| {
+        let sessions = [index::get(SESSION).unwrap()];
+        row_status::select(&manager.row_statuses_among(&sessions, &sessions)[SESSION])["id"].as_str().unwrap().to_owned()
+    };
+    let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
+    for (end, said) in [
+        (failed(LOST), "needs_attention"),
+        (failed("You've hit your session limit · resets 8pm"), "needs_attention"),
+        (failed("Prompt is too long"), "needs_attention"),
+        (refused, "setup_failed"),
+        (failed("API Error: 400 The request was refused."), "turn_failed"),
+    ] {
+        let (rig, engine) = Rig::chatting("opus");
+        let tell = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &Mutex::new(String::new()));
+        rig.rt.lock().unwrap().open_turn();
+        rig.manager.set_status(&mut rig.rt.lock().unwrap(), TabStatus::InProgress);
+        tell(&end);
+        let warning = rig.recovery();
+        assert_eq!(row(&rig.manager), said, "{end:?}");
+        assert_eq!(rig.tab().turn_failed(), said == "turn_failed", "{end:?}");
+        // Its process ends with an error a while after the turn: no turn ended with it.
+        tell(&StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() });
+        assert_eq!((row(&rig.manager).as_str(), rig.recovery()), (said, warning), "{end:?}, then its agent exited");
+        let _ = engine.stop_session(SESSION, TAB);
+        // The next runtime tells a failed turn until it is read. It raises nothing for the others by itself.
+        rig.manager.stop_all_confirmed().unwrap();
+        idle_orphaned_tabs();
+        let later = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+            Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+        );
+        assert_eq!(row(&later) == "turn_failed", said == "turn_failed", "{end:?}, after a restart");
+        later.mark_read(SESSION, TAB).unwrap();
+        assert_ne!(row(&later), "turn_failed", "{end:?}, read");
+    }
+}
+
+/// While its timer runs, such a chat is at work in the lists, whether its agent still lives or not.
+#[test]
+fn a_chat_over_pipes_is_at_work_in_the_lists_until_it_goes_on() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let (rig, engine) = Rig::asked_over_pipes();
+    let tell = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &Mutex::new(String::new()));
+    let facts = || {
+        let sessions = [index::get(SESSION).unwrap()];
+        rig.manager.row_statuses_among(&sessions, &sessions)[SESSION]["tabs"][0].clone()
+    };
+    tell(&failed(LOST));
+    let armed = rig.timer().expect("it goes on by itself");
+    assert_eq!(facts(), json!({ "status": "in_progress", "activity": "going_on" }));
+    tell(&StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() });
+    assert_eq!(rig.timer().map(|still| still.dispatch_id), Some(armed.dispatch_id));
+    assert_eq!(facts(), json!({ "status": "in_progress", "activity": "going_on" }), "its agent exited meanwhile");
+    // Told not to: it needs the person, and did not fail.
+    rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+    assert_eq!(facts(), json!({ "status": "waiting", "activity": null }));
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
 impl Rig {
     /// A chat over pipes in a turn that the person at this computer asked for.
     fn asked_over_pipes() -> (Self, Arc<crate::structured_chat::StructuredChatEngine>) {

@@ -5914,7 +5914,7 @@ impl SessionManager {
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         claim_queued = true;
                     } else {
-                        self.settle_structured_end(&mut rt, ended_on);
+                        self.settle_structured_end(&mut rt, ended_on, turn_was_open);
                         if turn_was_open {
                             if let Some((status, final_text, detail)) = turn_done_parts {
                                 // The provider queue above has priority. Once it is empty,
@@ -5945,7 +5945,7 @@ impl SessionManager {
                 // Withdrawn meanwhile: the turn's end still settles the tab.
                 if next_queued.is_none() {
                     rt.asker.turn = false;
-                    self.settle_structured_end(&mut rt, ended_on);
+                    self.settle_structured_end(&mut rt, ended_on, true);
                 }
             } else if matches!(event, StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) && !rt.turn_open {
                 rt.asker.turn = false;
@@ -6020,10 +6020,13 @@ impl SessionManager {
     /// The state a structured turn's end leaves, by the rule of the other
     /// engines: a limit, a full context, a refused sign-in or a lost connection
     /// leaves its warning and waits for the reader, or for its timer. A general
-    /// failure is an end, told as failed.
-    fn settle_structured_end(&self, rt: &mut TabRuntime, ended_on: Option<(RecoveryKind, crate::recovery_log::Source)>) {
+    /// failure is an end, told as failed. An agent that exits after its turn
+    /// (`turn_was_open` is false) ends nothing: the warning of that turn stands,
+    /// and so does its timer, which the lists go by.
+    fn settle_structured_end(&self, rt: &mut TabRuntime, ended_on: Option<(RecoveryKind, crate::recovery_log::Source)>, turn_was_open: bool) {
         match ended_on {
             Some((kind, source)) => self.needs_recovery(rt, kind, source),
+            None if !turn_was_open && rt.recovery.is_some_and(|kind| !kind.is_guess()) => {}
             None => self.set_status(rt, TabStatus::Completed),
         }
     }
