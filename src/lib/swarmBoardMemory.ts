@@ -51,6 +51,16 @@ export function rememberSwarmTab(swarmId: string, tab: string): void {
   keep(swarmId, "tab", tab);
 }
 
+/** The agent whose row is unfolded on the Agents tab. */
+export const UNFOLDED_AGENT = "unfolded";
+
+/** Have a team's board stand on the Agents tab with this agent's row unfolded, when it is next on screen. */
+export function showSwarmAgent(swarmId: string, handle: string): void {
+  keep(swarmId, "tab", "members");
+  keep(swarmId, UNFOLDED_AGENT, handle);
+  for (const listener of [...listeners]) listener();
+}
+
 /** Where someone is reading older messages; null at the end, where new ones are followed. */
 export function readingPlace(swarmId: string): number | null {
   return read<number | null>(swarmId, "place", null);

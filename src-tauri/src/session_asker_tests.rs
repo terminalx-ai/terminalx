@@ -238,6 +238,30 @@ fn a_turn_that_lost_its_connection_goes_on_by_itself() {
     }
 }
 
+/// Its swarm is told of a turn's end at once, and must not take it off while it is not known whether it goes on.
+#[test]
+fn a_lost_connection_is_no_end_before_it_is_known_whether_the_turn_goes_on() {
+    let ended = |detail: &str| {
+        let asked = Asked::new();
+        asked.rig.manager.send(SESSION, TAB, TEXT.into(), Vec::new()).unwrap();
+        asked.rig.up();
+        asked.takes(TEXT);
+        let payload = Payload::TurnCompleted { status: TurnStatus::Error, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: Some(detail.into()) };
+        let rt = asked.rig.rt();
+        let resumes = asked.rig.manager.auto_resume();
+        let at_once = {
+            // What decides needs this lock, so it cannot have decided yet.
+            let mut rt = rt.lock().unwrap();
+            asked.rig.manager.apply(&mut rt, payload, None);
+            resumes.goes_on(SESSION, TAB)
+        };
+        resumes.wait_until_decided(SESSION, TAB);
+        (at_once, resumes.goes_on(SESSION, TAB))
+    };
+    assert_eq!(ended("API Error: Connection error."), (true, true));
+    assert_eq!(ended("The model does not exist."), (false, false));
+}
+
 /// A session that acts for a new bot, and the bot's id.
 fn of_a_bot(asked: &Asked) -> String {
     let mut settings = store::settings::load();

@@ -20,7 +20,7 @@ vi.mock("@/icons", () =>
 );
 import { answerConfirm, pendingConfirm } from "@/lib/confirm";
 import type { SwarmBoardState } from "@/lib/swarmBoard";
-import { resetSwarmBoards } from "@/lib/swarmBoardMemory";
+import { resetSwarmBoards, showSwarmAgent } from "@/lib/swarmBoardMemory";
 const machineProjects = vi.hoisted(() => ({ machines: {} as Record<string, { projects: { projectId: string; name: string; archived: boolean }[] }> }));
 vi.mock("@/lib/machineCatalog", async (original) => ({ ...(await original<typeof import("@/lib/machineCatalog")>()), useMachineCatalog: () => machineProjects }));
 const machineStore = vi.hoisted(() => ({ machines: [] as { machineId: string; name: string }[], states: {} as Record<string, { state: string }> }));
@@ -475,10 +475,51 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     const orchTile = screen.getByTestId("swarm-worker-card-p3-orchestration");
     expect(screen.getByTestId("swarm-worker-pulse-p3-orchestration").getAttribute("data-status-pinwheel")).toBe("working");
     fireEvent.click(orchTile);
-    expect(onSelectWorker).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "p3-orchestration" }),
-    );
     expect(screen.getByTestId("swarm-team-featured").textContent).toContain("@p3-orchestration");
+    // What it is shown on must not be covered by something else.
+    expect(onSelectWorker).not.toHaveBeenCalled();
+  });
+
+  it("unfolds an agent's row where it stands, with its buttons, and has it unfolded when the board comes back", () => {
+    const onSelectWorker = vi.fn();
+    const board = () => <SwarmBoardView state={mockBoardState} isLive onSelectWorker={onSelectWorker} onKillWorker={vi.fn()} onSwitchWorkerModel={vi.fn()} />;
+    const first = render(board());
+    fireEvent.click(screen.getByTestId("swarm-tab-members"));
+    const row = () => within(screen.getByTestId("swarm-member-row-p3-rpc")).getAllByRole("button")[0];
+    fireEvent.click(row());
+    expect(row().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("swarm-kill-worker-btn-p3-rpc")).toBeTruthy();
+    expect(screen.getByTestId("swarm-switch-model-btn-p3-rpc")).toBeTruthy();
+    expect(onSelectWorker).not.toHaveBeenCalled();
+
+    // The panel showed something else for a while.
+    first.unmount();
+    render(board());
+    expect(screen.getByTestId("swarm-tab-members").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("swarm-kill-worker-btn-p3-rpc")).toBeTruthy();
+
+    // With the keyboard it folds and unfolds the same way.
+    fireEvent.keyDown(row(), { key: "Enter" });
+    expect(screen.queryByTestId("swarm-member-actions-p3-rpc")).toBeNull();
+    fireEvent.keyDown(row(), { key: "Enter" });
+    expect(screen.getByTestId("swarm-member-actions-p3-rpc")).toBeTruthy();
+    expect(onSelectWorker).not.toHaveBeenCalled();
+  });
+
+  it("leads from the agent's card on Overview, and from its own page, to its unfolded row", () => {
+    const onSelectWorker = vi.fn();
+    const board = () => <SwarmBoardView state={mockBoardState} isLive onSelectWorker={onSelectWorker} onKillWorker={vi.fn()} />;
+    const first = render(board());
+    fireEvent.click(screen.getByTestId("swarm-worker-card-p3-orchestration"));
+    fireEvent.click(screen.getByTestId("swarm-team-featured"));
+    expect(screen.getByTestId("swarm-kill-worker-btn-p3-orchestration")).toBeTruthy();
+    expect(onSelectWorker).not.toHaveBeenCalled();
+
+    first.unmount();
+    showSwarmAgent("swarm-1", "p3-rpc");
+    render(board());
+    expect(screen.getByTestId("swarm-kill-worker-btn-p3-rpc")).toBeTruthy();
+    expect(screen.queryByTestId("swarm-member-actions-p3-orchestration")).toBeNull();
   });
 
   it("renders structured Overview facts (revision, goal, threads, tasks, progress, notes, and host telemetry)", () => {

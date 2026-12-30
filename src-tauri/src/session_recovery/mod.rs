@@ -175,6 +175,10 @@ pub trait AutoResumeDispatcher: Send + Sync + 'static {
     fn dispatch_auto_resume(&self, entry: &AutoResumeEntry, prompt: &str) -> Result<()>;
     /// A timer changed. Called with locks held: it must not wait for any.
     fn timer_changed(&self, _entry: &AutoResumeEntry) {}
+
+    /// The timer of a turn that was cut off was set, or came to an end: `entry` says how. Called
+    /// with the tab's lock held at times, so whoever needs more than a word does it elsewhere.
+    fn cut_off_timer(&self, _entry: &AutoResumeEntry) {}
 }
 
 /// Normalize an epoch timestamp that may be expressed in seconds or milliseconds.
@@ -376,6 +380,8 @@ struct WorkerState {
     own_turns: HashMap<String, u64>,
     /// `own_turns` changed since it was written.
     marks_unsaved: bool,
+    /// See [`AutoResumeWorker::deciding`]: how often each tab is being decided on.
+    deciding: HashMap<String, usize>,
 }
 
 impl WorkerState {
@@ -390,6 +396,7 @@ impl WorkerState {
             tab_invalidation_rev: HashMap::new(),
             own_turns: HashMap::new(),
             marks_unsaved: false,
+            deciding: HashMap::new(),
         }
     }
 
@@ -554,7 +561,11 @@ impl AutoResumeWorker {
             );
         }
         let dispatcher = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(dispatcher) = dispatcher { dispatcher.timer_changed(entry); }
+        if let Some(dispatcher) = dispatcher {
+            dispatcher.timer_changed(entry);
+            // Cleared after a turn that ended well, it says how an earlier one went.
+            if entry.cut_off.is_some() && action != "cleared" { dispatcher.cut_off_timer(entry); }
+        }
     }
 
     /// Persist `snapshot` only if its revision is strictly newer than the last persisted

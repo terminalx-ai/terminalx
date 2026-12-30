@@ -181,12 +181,16 @@ function splitFilePath(path: string): { name: string; dir: string } {
 export function RightPanelSubagentTab({
   worker,
   onFocusTab,
+  onManage,
   onOpenSwarm,
 }: {
   worker: SwarmWorker;
   onFocusTab?: () => void;
+  /** To its row on the team's board, where its model is switched and it is stopped. */
+  onManage?: () => void;
   onOpenSwarm: () => void;
 }) {
+  const isMainAgent = worker.name.toLowerCase() === "coordinator";
   return (
     <div
       data-testid={`panel-hub-subagent-${worker.name}`}
@@ -196,7 +200,7 @@ export function RightPanelSubagentTab({
         <div className="flex min-w-0 items-center gap-2.5">
           <SwarmMascotAvatar
             state={worker.state}
-            isCoordinator={worker.name.toLowerCase() === "coordinator"}
+            isCoordinator={isMainAgent}
             size={28}
           />
           <div className="min-w-0">
@@ -224,6 +228,11 @@ export function RightPanelSubagentTab({
         {worker.tabId && onFocusTab && (
           <Button size="xs" variant="accent" onClick={onFocusTab}>
             Focus session tab
+          </Button>
+        )}
+        {onManage && worker.state !== "killed" && (
+          <Button size="xs" variant="outline" onClick={onManage}>
+            {isMainAgent ? "Switch model" : "Switch model or stop"}
           </Button>
         )}
         <Button size="xs" variant="outline" onClick={onOpenSwarm}>

@@ -126,6 +126,57 @@ fn it_tries_three_times_with_growing_pauses_and_then_leaves_it_to_a_person() {
 }
 
 #[test]
+fn whoever_reports_the_end_of_a_turn_can_ask_whether_it_goes_on() {
+    let (worker, sent) = worker(None);
+    let cut = |now: i64| worker.continue_cut_off(request(), cut_off(Cause::Disconnected), 0, worker.tab_revision("s", "t"), now).unwrap().unwrap();
+    assert!(!worker.goes_on("s", "t"));
+    // Whoever asks while it is being found out waits for the answer.
+    let deciding = worker.deciding("s", "t");
+    assert!(worker.goes_on("s", "t") && !worker.goes_on("s", "another"));
+    let asking = { let worker = worker.clone(); std::thread::spawn(move || { worker.wait_until_decided("s", "t"); worker.goes_on("s", "t") }) };
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!asking.is_finished());
+    let mut now = cut(NOW).resume_at_ms;
+    drop(deciding);
+    assert!(asking.join().unwrap(), "it goes on");
+    // Looked at, and not set: the end is the end.
+    drop(worker.deciding("s", "another"));
+    worker.wait_until_decided("s", "another");
+    assert!(!worker.goes_on("s", "another"));
+
+    // Sent it is a turn like any other, and after the third try it is over.
+    for _ in 0..3 {
+        assert_eq!(worker.process_due(now), 1);
+        assert!(!worker.goes_on("s", "t"));
+        now = cut(now).resume_at_ms;
+    }
+    assert!(!worker.goes_on("s", "t"), "out of tries");
+    assert_eq!(sent.timers.lock().unwrap().last().unwrap().0, AutoResumeStatus::Exhausted);
+}
+
+#[test]
+fn a_timer_that_ends_without_a_turn_is_told() {
+    let (worker, sent) = worker(None);
+    let cut = || worker.continue_cut_off(request(), cut_off(Cause::Restarted), 0, worker.tab_revision("s", "t"), NOW).unwrap().unwrap();
+    let last = || sent.timers.lock().unwrap().last().cloned().unwrap();
+    cut();
+    assert_eq!(last(), (AutoResumeStatus::Armed, None));
+    worker.cancel("s", "t", "user_cancelled").unwrap();
+    assert_eq!(last(), (AutoResumeStatus::Cancelled, Some("user_cancelled".into())));
+    assert!(!worker.goes_on("s", "t"));
+    let due = cut().resume_at_ms;
+    *sent.fail_next.lock().unwrap() = true;
+    worker.process_due(due);
+    assert_eq!(last(), (AutoResumeStatus::Failed, None));
+    // Neither is a turn that ended well afterwards, nor a limit's own timer.
+    let known = sent.timers.lock().unwrap().len();
+    worker.on_turn_succeeded("s", "t");
+    worker.arm_at(ArmAutoResumeRequest { resets_at_ms: NOW, ..request() }, NOW).unwrap();
+    worker.cancel("s", "t", "user_cancelled").unwrap();
+    assert_eq!(sent.timers.lock().unwrap().len(), known);
+}
+
+#[test]
 fn a_stop_a_message_and_a_turn_of_its_own_go_before_it() {
     let (worker, _) = worker(None);
     let arm = || {

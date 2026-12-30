@@ -883,8 +883,11 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         lifetime.window.handed_over(adopted.record.window);
     }
     crate::workspace_setup::recover(&manager);
+    // Dropped once it is known which turns go on by themselves; at once where none is looked at.
+    let (turns_taken_up, taken_up_by) = std::sync::mpsc::channel::<()>();
+    let turns_taken_up = (options.runs_local_work() && !guest_mode).then_some(turns_taken_up);
     if !options.self_test {
-        manager.swarm_host().settle_after_restart_soon();
+        manager.swarm_host().settle_after_restart_soon(taken_up_by);
     }
     let hooked = manager.clone();
     // A cloud browser session never outlives its agent's CLI launch (PRO-209).
@@ -957,7 +960,10 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         if options.runtime_kind == RuntimeKind::Local && !options.self_test {
             // Their transcripts are read for it, which nothing here waits for.
             let (manager, kept) = (manager.clone(), kept_tabs.clone());
-            let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || manager.continue_cut_off_turns(&kept, &automated));
+            let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || {
+                manager.continue_cut_off_turns(&kept, &automated);
+                drop(turns_taken_up);
+            });
             if let Err(error) = spawned { log::error!("continue the turns that were cut off: {error}"); }
         }
         // Agents nobody is using are stopped, here where they run (#696).

@@ -156,6 +156,7 @@ vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
 const { computerPanel } = vi.hoisted(() => ({ computerPanel: vi.fn() }));
 vi.mock("@/components/computer/ComputerPanel", () => ({ ComputerPanel: (props: unknown) => { computerPanel(props); return <div>Computer panel</div>; } }));
 const { resetSwarmSessionCache, setActiveSwarmId } = await import("@/lib/swarmCommand");
+const { shownSwarmTab } = await import("@/lib/swarmBoardMemory");
 const { rememberPanelTab, resetPanelTabs, showPanelFile, showPanelTab } = await import("@/lib/panelTab");
 const { dropEditors, getEditors, isPanelEditor, isTabEditor, openPanelFile, setEditorDirty } = await import("@/lib/editors");
 const { answerConfirm, pendingConfirm } = await import("@/lib/confirm");
@@ -578,6 +579,12 @@ it("renders the first-class Swarm tab synced with activeSwarmId and inspects wor
   expect(openTargetMock).not.toHaveBeenCalled();
   expect(screen.getByTestId("panel-subagent-tab-worker-2")).toBeTruthy();
   expect(screen.getByTestId("panel-hub-subagent-worker-2")).toBeTruthy();
+
+  // An agent's page leads to where its model is switched and it is stopped, on the team's own tab.
+  fireEvent.click(screen.getByRole("button", { name: "Switch model or stop" }));
+  expect(screen.getByTestId("panel-swarm")).toBeTruthy();
+  expect(shownSwarmTab("swarm-live-77")).toBe("members");
+  fireEvent.click(screen.getByTestId("panel-subagent-tab-worker-2"));
 
   // Explicit "Focus session tab" action inside the subagent inspector still jumps on demand.
   fireEvent.click(screen.getByRole("button", { name: "Focus session tab" }));
