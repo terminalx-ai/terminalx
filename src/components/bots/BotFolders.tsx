@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDndContext, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type Modifier } from "@dnd-kit/core";
 import { getEventCoordinates } from "@dnd-kit/utilities";
@@ -162,6 +162,15 @@ const folderFirst: CollisionDetection = (args) => {
   return folder ? [folder] : hits;
 };
 
+/** Where a bot let go of at this point goes: into the folder there, or with null out of its own; undefined beside the list. */
+function dropAt(x: number, y: number): string | null | undefined {
+  const under = document.elementsFromPoint(x, y);
+  const list = under.map((element) => element.closest("[data-bot-list]")).find((element) => !!element);
+  if (!list) return undefined;
+  const folder = under.map((element) => element.closest<HTMLElement>("[data-folder]")).find((element) => !!element && list.contains(element));
+  return folder?.dataset.folder ?? null;
+}
+
 /**
  * Bots are dragged by their rows into a folder, and out of one onto the rest of the section. The dialog that names a
  * folder is here too, so that a menu which closes does not take it along.
@@ -171,13 +180,25 @@ export function BotFolderScope({ children }: { children: ReactNode }) {
   const [dragged, setDragged] = useState<Bot | null>(null);
   const { bots, folders } = useBotStore();
   const sensors = useSensors(useSensor(PointerSensor, POINTER));
+  // Read from the page as the pointer is let go: `over` is what the last redraw found, and on a busy computer the
+  // pointer has moved on since, so the bot would stay where it was or land in a folder it had left.
+  const released = useRef<string | null | undefined>(undefined);
+  const stopWatching = useRef(() => {});
+  const watchRelease = () => {
+    stopWatching.current();
+    released.current = undefined;
+    const note = (event: PointerEvent) => { released.current = dropAt(event.clientX, event.clientY); };
+    window.addEventListener("pointerup", note, true);
+    stopWatching.current = () => window.removeEventListener("pointerup", note, true);
+  };
+  useEffect(() => () => stopWatching.current(), []);
   const nameOf = (id: unknown) => folders.find((folder) => folder.id === id)?.name;
   const accessibility = {
     screenReaderInstructions: { draggable: "" },
     announcements: {
       onDragStart: ({ active }: { active: { id: string | number } }) => `Picked up ${bots.find((bot) => bot.id === active.id)?.name ?? "a bot"}.`,
       onDragOver: ({ over }: { over: { data: { current?: Record<string, unknown> } } | null }) => (nameOf(over?.data.current?.folder) ? `Over the folder ${nameOf(over?.data.current?.folder)}.` : undefined),
-      onDragEnd: ({ over }: { over: { data: { current?: Record<string, unknown> } } | null }) => (nameOf(over?.data.current?.folder) ? `Dropped in the folder ${nameOf(over?.data.current?.folder)}.` : "Dropped."),
+      onDragEnd: () => (nameOf(released.current) ? `Dropped in the folder ${nameOf(released.current)}.` : "Dropped."),
       onDragCancel: () => "Move cancelled.",
     },
   };
@@ -187,13 +208,20 @@ export function BotFolderScope({ children }: { children: ReactNode }) {
         sensors={sensors}
         collisionDetection={folderFirst}
         accessibility={accessibility}
-        onDragStart={({ active }) => setDragged(bots.find((bot) => bot.id === active.id) ?? null)}
-        onDragCancel={() => setDragged(null)}
-        onDragEnd={({ active, over }) => {
+        onDragStart={({ active }) => {
+          watchRelease();
+          setDragged(bots.find((bot) => bot.id === active.id) ?? null);
+        }}
+        onDragCancel={() => {
+          stopWatching.current();
+          setDragged(null);
+        }}
+        onDragEnd={({ active }) => {
+          stopWatching.current();
           setDragged(null);
           const bot = bots.find((value) => value.id === active.id);
-          if (!bot || !over) return;
-          const to = (over.data.current?.folder as string | null) ?? null;
+          const to = released.current;
+          if (!bot || to === undefined) return;
           // A pinned bot dropped outside the folders is where it was.
           if (to === (folderOf(bot, folders)?.id ?? null) && !(to && bot.pinned)) return;
           if (to === null && bot.pinned) return;
@@ -221,7 +249,7 @@ export function BotList({ children }: { children: ReactNode }) {
   const held = active && bots.find((bot) => bot.id === active.id);
   const from = held && !held.pinned ? folderOf(held, folders) : null;
   return (
-    <ul ref={drop.setNodeRef} className="flex flex-col gap-0.5" aria-label="Bots">
+    <ul ref={drop.setNodeRef} className="flex flex-col gap-0.5" aria-label="Bots" data-bot-list>
       {children}
       {from && <li className={cn("mx-2 my-1 rounded-md border border-dashed px-2.5 py-1.5 text-xs", drop.isOver ? "border-info/60 text-foreground" : "border-border/70 text-faint")} data-testid="bot-folder-out">Drop here to take it out of {from.name}</li>}
     </ul>

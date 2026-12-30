@@ -270,6 +270,41 @@ describe("folders and pins of the bots", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("puts a dragged bot where it is let go, also when the page was not redrawn since the pointer's last move", async () => {
+    mocks.bots = [bot("b1", "Atlas"), bot("b2", "Wren", { folder: "f1" })];
+    mocks.folders = [release, { id: "f2", name: "Later" }];
+    await show([]);
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-testid=bot-row][data-bot=${id}]`)!;
+    const folder = (id: string) => document.querySelector<HTMLElement>(`[data-folder=${id}]`)!;
+    let under: Element = document.body;
+    document.elementsFromPoint = () => { const all: Element[] = []; for (let node: Element | null = under; node; node = node.parentElement) all.push(node); return all; };
+    const pointer = (type: string, y: number) => new PointerEvent(type, { bubbles: true, cancelable: true, isPrimary: true, pointerId: 1, button: type === "pointermove" ? -1 : 0, buttons: type === "pointerup" ? 0 : 1, clientX: 20, clientY: y });
+    const drag = async (id: string, to: Element) => {
+      await act(async () => { row(id).dispatchEvent(pointer("pointerdown", 100)); });
+      await act(async () => { document.dispatchEvent(pointer("pointermove", 120)); });
+      under = to;
+      // Both in one go: nothing is drawn between them.
+      await act(async () => { document.dispatchEvent(pointer("pointermove", 300)); document.dispatchEvent(pointer("pointerup", 300)); });
+    };
+    try {
+      await drag("b1", folder("f2"));
+      expect(mocks.arranged).toEqual([{ do: "move", bot: "b1", folder: "f2" }]);
+      await drag("b2", row("b1"));
+      expect(mocks.arranged.at(-1)).toEqual({ do: "move", bot: "b2", folder: null });
+      // Beside the list, and back on its own folder: nothing is asked for.
+      await drag("b2", document.body);
+      await drag("b2", folder("f1"));
+      expect(mocks.arranged).toHaveLength(2);
+      // For a moment after a drop the next click is swallowed, so that the drop is none. The next test clicks.
+      const heard = vi.fn();
+      document.body.addEventListener("click", heard);
+      await vi.waitFor(() => { document.body.click(); expect(heard).toHaveBeenCalled(); });
+      document.body.removeEventListener("click", heard);
+    } finally {
+      delete (document as Partial<Document>).elementsFromPoint;
+    }
+  });
+
   it("renames a folder, and asks before it deletes one that holds bots", async () => {
     mocks.bots = [bot("b1", "Atlas", { folder: "f1" })];
     mocks.folders = [release];
