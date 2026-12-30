@@ -8235,6 +8235,61 @@ fn a_codex_chats_turn_that_fails_waits_with_its_warning_unless_the_failure_is_a_
     }
 }
 
+/// Codex's own words again, for what goes on by itself: after a lost connection within seconds, which the tab says. After
+/// a plan's limit when it ends, in hours, which its row says and which is no reason to tell the chat as at work.
+#[test]
+fn a_codex_chat_goes_on_when_its_own_words_say_it_can() {
+    use crate::structured_chat::{codex_pool::CodexProtocol, provider::ProviderKind};
+    let fails = |words: &str, before: &str| {
+        let (rig, engine) = Rig::asked_over_pipes();
+        if let Engine::StructuredStdio(state) = &mut rig.rt.lock().unwrap().engine { state.provider = ProviderKind::Codex; }
+        let mut agent = crate::structured_chat::tests::stand_in_agent(SESSION, None);
+        (agent.provider, agent.provider_session_id) = (ProviderKind::Codex, Some("thread".into()));
+        let mut codex = CodexProtocol::new(&agent);
+        for line in [
+            json!({ "method": "turn/started", "params": { "threadId": "thread", "turn": { "id": "turn", "status": "inProgress" } } }),
+            json!({ "method": "error", "params": { "threadId": "thread", "turnId": "turn", "willRetry": true, "error": { "message": before } } }),
+            json!({ "method": "error", "params": { "threadId": "thread", "turnId": "turn", "willRetry": false, "error": { "message": words } } }),
+            json!({ "method": "turn/completed", "params": { "threadId": "thread", "turn": { "id": "turn", "status": "failed", "error": { "message": words } } } }),
+        ] {
+            for event in codex.receive(Some(&line), 1).events { rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &Mutex::new(String::new())); }
+        }
+        (rig, engine)
+    };
+    {
+        let (rig, engine) = fails("stream disconnected before completion: Transport error: network error: error decoding response body", "Reconnecting... 1/1");
+        let armed = rig.timer().expect("it goes on by itself");
+        assert!(armed.cut_off.is_some());
+        let until = Instant::now() + Duration::from_secs(5);
+        while rig.tab().goes_on_at() != Some(armed.resume_at_ms) { assert!(Instant::now() < until, "the tab says when"); std::thread::sleep(MOMENT); }
+        assert_eq!(rig.manager.auto_resume().process_due(armed.resume_at_ms), 1);
+        assert_eq!((rig.times_it_went_on(), rig.status()), (1, TabStatus::InProgress));
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+    {
+        // The time stands only in these words.
+        let (rig, engine) = fails("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 8:35 PM.", "Reconnecting... 1/1");
+        let armed = rig.timer().expect("it goes on when the limit ends");
+        assert!(armed.cut_off.is_none());
+        let limit = rig.tab().usage_limit().expect("the row says so");
+        assert_eq!(limit.resets_at_ms, Some(armed.resets_at_ms));
+        assert_eq!((rig.tab().goes_on_at(), rig.status()), (None, TabStatus::Waiting));
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+}
+
+/// What fails while no turn runs, a conversation opened ahead say, cuts nothing off: the turn before it ended well.
+#[test]
+fn a_failure_after_the_turn_sets_no_timer() {
+    use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
+    let (rig, engine) = Rig::asked_over_pipes();
+    let tell = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &Mutex::new(String::new()));
+    tell(&StructuredEvent::TurnCompleted { turn_id: None, status: StructuredTurnStatus::Completed, final_text: Some("Done.".into()), usage: None });
+    tell(&failed(LOST));
+    assert_eq!(rig.timer(), None);
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
 /// What the lists say of each ending, now, once the agent has exited after it, and in the next runtime.
 #[test]
 fn the_row_of_a_chat_over_pipes_says_how_its_turn_ended() {

@@ -13130,8 +13130,8 @@ impl SessionManager {
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
         let reset = crate::session_recovery::extract_rate_limit_reset(payload, now_ms).filter(|_| !self.in_cloud_workspace.load(std::sync::atomic::Ordering::Relaxed));
-        // A message that waits goes on with the work itself, once it is sent.
-        let lost = reset.is_none() && !rt.stopping && rt.held_queue.items.is_empty() && rt.queued.is_empty() && cut_off::connection_lost(payload);
+        // A message that waits goes on with the work itself, once it is sent. And what fails after the turn cut nothing off.
+        let lost = reset.is_none() && rt.turn_open && !rt.stopping && rt.held_queue.items.is_empty() && rt.queued.is_empty() && cut_off::connection_lost(payload);
         if reset.is_some() || lost {
             let session_id = rt.session_id.clone();
             let tab_id = rt.tab_id.clone();
