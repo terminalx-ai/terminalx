@@ -2336,15 +2336,23 @@ mod tests {
 
         assert_eq!(parse_mcp_cli_args(&s(&[])).unwrap(), McpCliCommand::TabScopedStdio);
         assert_eq!(
+            parse_mcp_cli_args(&s(&["--full", "--data-dir", "/other/terminalx", "--read-only"])).unwrap(),
+            McpCliCommand::FullStdio { policy: ExternalMcpPolicy::cli_full(true, false, false), data_dir: Some("/other/terminalx".into()) }
+        );
+        assert!(parse_mcp_cli_args(&s(&["--full", "--data-dir"])).is_err());
+        assert!(parse_mcp_cli_args(&s(&["--data-dir", "/other/terminalx"])).is_err(), "a tab's own server always belongs to its app");
+        assert_eq!(
             parse_mcp_cli_args(&s(&["--full"])).unwrap(),
             McpCliCommand::FullStdio {
                 policy: ExternalMcpPolicy::cli_full(false, false, false),
+                data_dir: None,
             }
         );
         assert_eq!(
             parse_mcp_cli_args(&s(&["--full", "--read-only", "--allow-machines"])).unwrap(),
             McpCliCommand::FullStdio {
                 policy: ExternalMcpPolicy::cli_full(true, true, false),
+                data_dir: None,
             }
         );
         assert_eq!(

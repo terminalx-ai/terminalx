@@ -1965,10 +1965,13 @@ const MCP_HELP: &str = r#"terminalx mcp — expose TerminalX over the Model Cont
 
 Usage:
   terminalx mcp                                            Tab-scoped stdio MCP server (internal to TerminalX tabs)
-  terminalx mcp --full [--read-only] [--allow-machines] [--allow-cloud]
+  terminalx mcp --full [--read-only] [--allow-machines] [--allow-cloud] [--data-dir DIR]
                                                            Full TerminalX parity stdio MCP server for external agents
   terminalx mcp http [OPTIONS]                             Streamable HTTP + OAuth 2.1 MCP server (ChatGPT, Grok, Muse)
   terminalx mcp config [--http] [OPTIONS]                  Print ready-to-paste MCP client configuration JSON
+
+--full Options:
+  --data-dir DIR         Use the TerminalX that keeps its files in DIR (default: $TERMINALX_HOME, else ~/.raccoon)
 
 HTTP Options:
   --host IP              Bind address (default: 127.0.0.1; loopback-only unless --allow-remote)
@@ -2020,6 +2023,7 @@ pub enum McpCliCommand {
     TabScopedStdio,
     FullStdio {
         policy: crate::mcp_policy::ExternalMcpPolicy,
+        data_dir: Option<std::path::PathBuf>,
     },
     Http {
         host: std::net::IpAddr,
@@ -2134,9 +2138,15 @@ pub fn parse_mcp_cli_args(rest: &[String]) -> Result<McpCliCommand, String> {
     let mut read_only = false;
     let mut allow_machines = false;
     let mut allow_cloud = false;
-    for arg in rest {
+    let mut data_dir = None;
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--full" | "--external" => full = true,
+            "--data-dir" => {
+                let dir = args.next().filter(|dir| !dir.trim().is_empty()).ok_or("--data-dir requires a folder")?;
+                data_dir = Some(std::path::PathBuf::from(dir));
+            }
             "--read-only" => read_only = true,
             "--allow-machines" => allow_machines = true,
             "--allow-cloud" => allow_cloud = true,
@@ -2147,9 +2157,13 @@ pub fn parse_mcp_cli_args(rest: &[String]) -> Result<McpCliCommand, String> {
     if !full && (read_only || allow_machines || allow_cloud) {
         return Err("--read-only, --allow-machines, and --allow-cloud apply to `terminalx mcp --full` or `terminalx mcp http`.".into());
     }
+    if !full && data_dir.is_some() {
+        return Err("--data-dir applies to `terminalx mcp --full`.".into());
+    }
     if full {
         Ok(McpCliCommand::FullStdio {
             policy: crate::mcp_policy::ExternalMcpPolicy::cli_full(read_only, allow_machines, allow_cloud),
+            data_dir,
         })
     } else {
         Ok(McpCliCommand::TabScopedStdio)
@@ -2232,13 +2246,22 @@ pub fn run_mcp_cli() -> Option<i32> {
                 }
             }
         }
-        McpCliCommand::FullStdio { policy } => {
+        McpCliCommand::FullStdio { policy, data_dir } => {
             if inside_tab {
                 let _ = writeln!(
                     io::stderr(),
                     "terminalx mcp --full cannot be started from inside a TerminalX agent tab; use the tab's built-in MCP server."
                 );
                 return Some(1);
+            }
+            if let Some(dir) = data_dir {
+                // Every path resolves from this variable, and no thread has started yet. A folder that is gone is
+                // said here: made anew, it would be a TerminalX with no projects.
+                if !dir.is_dir() {
+                    let _ = writeln!(io::stderr(), "terminalx mcp --full: there is no folder {}. Connect this app again in TerminalX.", dir.display());
+                    return Some(1);
+                }
+                std::env::set_var("TERMINALX_HOME", &dir);
             }
             let executor = ControlExecutor::full_from_env();
             let stdin = io::stdin();

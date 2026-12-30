@@ -99,8 +99,10 @@ struct Places {
     config: PathBuf,
     applications: Vec<PathBuf>,
     program: PathBuf,
-    /// A TerminalX that keeps its files elsewhere has to be told so again when another app starts it.
-    env: BTreeMap<String, String>,
+    /// A TerminalX that keeps its files elsewhere has to be told so again when another app starts it. It is told by an
+    /// argument: ChatGPT starts the program without the variables its list names, and the program would then answer for
+    /// the TerminalX in the usual folder, without a word about it.
+    data_dir: Option<String>,
 }
 
 impl Places {
@@ -112,8 +114,11 @@ impl Places {
             Some(image) => PathBuf::from(image),
             None => std::env::current_exe().context("locate this app")?,
         };
-        let env = crate::store::state_home_env().filter(|home| !home.trim().is_empty()).map(|home| ("TERMINALX_HOME".to_string(), home)).into_iter().collect();
-        Ok(Self { config: dirs::config_dir().context("no settings folder")?, homes, applications, program, env })
+        let data_dir = match crate::store::state_home_env().filter(|home| !home.trim().is_empty()) {
+            Some(home) => Some(std::path::absolute(home).context("locate this app's files")?.to_string_lossy().into_owned()),
+            None => None,
+        };
+        Ok(Self { config: dirs::config_dir().context("no settings folder")?, homes, applications, program, data_dir })
     }
 
     fn file(&self, app: OutsideApp) -> PathBuf {
@@ -136,7 +141,17 @@ impl Places {
     }
 
     fn entry(&self, access: Access) -> Managed {
-        Managed::Command { command: self.program.to_string_lossy().into_owned(), args: access.args(), env: self.env.clone() }
+        let mut args = access.args();
+        if let Some(dir) = &self.data_dir {
+            args.extend(["--data-dir".to_string(), dir.clone()]);
+        }
+        Managed::Command { command: self.program.to_string_lossy().into_owned(), args, env: BTreeMap::new() }
+    }
+
+    /// Whether an entry of ours starts this copy of TerminalX, on the files this copy uses.
+    fn starts_this_one(&self, command: &str, args: &[String], env: &BTreeMap<String, String>) -> bool {
+        let data_dir = args.iter().position(|arg| arg == "--data-dir").and_then(|at| args.get(at + 1));
+        Path::new(command) == self.program && data_dir == self.data_dir.as_ref() && !env.contains_key("TERMINALX_HOME")
     }
 
     fn look(&self, app: OutsideApp) -> OutsideAppView {
@@ -147,7 +162,7 @@ impl Places {
             Ok(Some(FoundTarget::Url { .. })) => (Connection::TheirOwn, None),
             Ok(Some(FoundTarget::Command { command, args, env })) => match Access::of_args(&args) {
                 None => (Connection::TheirOwn, None),
-                Some(access) if Path::new(&command) == self.program && env == self.env => (Connection::Connected, Some(access)),
+                Some(access) if self.starts_this_one(&command, &args, &env) => (Connection::Connected, Some(access)),
                 Some(access) => (Connection::Outdated, Some(access)),
             },
         };
@@ -212,7 +227,7 @@ mod tests {
     const WORK: Access = Access { work: true, machines: false, cloud: false };
 
     fn places(home: &Path) -> Places {
-        Places { homes: Homes::in_home(home), config: home.join("config"), applications: vec![home.join("Applications")], program: home.join("TerminalX.app/raccoon"), env: BTreeMap::new() }
+        Places { homes: Homes::in_home(home), config: home.join("config"), applications: vec![home.join("Applications")], program: home.join("TerminalX.app/raccoon"), data_dir: None }
     }
 
     fn put(path: &Path, text: &str) {
@@ -290,8 +305,22 @@ mod tests {
         places.program = home.path().join("Moved/raccoon");
         assert_eq!(places.look(OutsideApp::ClaudeDesktop).connection, Connection::Outdated);
         assert_eq!(places.connect(OutsideApp::ClaudeDesktop, WORK).unwrap().connection, Connection::Connected);
-        places.env.insert("TERMINALX_HOME".into(), "/somewhere".into());
+        places.data_dir = Some("/somewhere".into());
         assert_eq!(places.look(OutsideApp::ClaudeDesktop).connection, Connection::Outdated, "it would open another TerminalX's files");
+    }
+
+    #[test]
+    fn files_kept_elsewhere_are_named_in_the_arguments_because_chatgpt_drops_the_variables() {
+        let home = tempfile::tempdir().unwrap();
+        let mut places = places(home.path());
+        places.data_dir = Some("/somewhere else".into());
+        for app in ALL {
+            let view = places.connect(app, WORK).unwrap();
+            assert_eq!((view.connection, view.access), (Connection::Connected, Some(WORK)), "{app:?}");
+            let Some(FoundTarget::Command { args, env, .. }) = places.found(app).unwrap() else { panic!("{app:?}") };
+            assert_eq!(args, ["mcp", "--full", "--data-dir", "/somewhere else"], "{app:?}");
+            assert!(env.is_empty(), "{app:?}");
+        }
     }
 
     #[test]
