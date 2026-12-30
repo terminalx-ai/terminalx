@@ -723,6 +723,31 @@ fn a_duty_switched_off_and_on_while_its_bot_is_paused_starts_again_from_then() {
     assert_eq!(runs(&duty).iter().filter(|run| run.session_id.is_some()).count(), 1, "what came while it was off never wakes it: {:?}", runs(&duty));
 }
 
+/// The same where the times cannot tell: a message left while the duty was off
+/// bears the time of the switch, or a later one. It is not news, and the one
+/// left after the switch is.
+#[test]
+fn what_a_bot_was_left_before_its_duty_was_switched_on_is_not_news_whatever_its_time_says() {
+    let rig = rig();
+    let atlas = rig.hire("cto", "Atlas");
+    let argus = rig.hire("watcher", "Argus");
+    let duty = rig.add(&argus, "Take it.", json!({"kind": "botMessage", "from": [atlas.id]}), None);
+    rig.bots("pause", json!({"id": argus.id})).unwrap();
+    rig.bots("dutySwitch", json!({"id": argus.id, "dutyId": duty.id, "on": false})).unwrap();
+    post(rig.sink.as_ref(), &atlas, &argus, MessageKind::Handoff, "While it was off", 1).unwrap();
+    let mut inbox = read_inbox().unwrap();
+    let later = (Utc::now() + chrono::TimeDelta::minutes(5)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    inbox.bots.get_mut(&argus.id).unwrap()[0]["at"] = json!(later);
+    write_inbox(&inbox).unwrap();
+    rig.bots("dutySwitch", json!({"id": argus.id, "dutyId": duty.id, "on": true})).unwrap();
+
+    let (_, waits) = post(rig.sink.as_ref(), &atlas, &argus, MessageKind::Handoff, "After it was on again", 1).unwrap();
+    assert!(waits, "what comes after the switch is waited for");
+    // Leaving one lets go of those no duty waits for.
+    let kept: Vec<String> = messages(&argus.id).unwrap().into_iter().map(|message| message.text).collect();
+    assert_eq!(kept, ["After it was on again"]);
+}
+
 /// By default what wakes a duty waits for its owner: nothing starts until it is
 /// approved, and then it starts once.
 #[test]
