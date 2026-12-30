@@ -6,6 +6,7 @@
  * Gracefully degrades to a safe no-op when `TxLiveActivities` is not linked
  * (Expo Go, Vitest, web) or OS Live Activities are disabled.
  */
+import { tabTurnFailed } from "@terminalx/portable/goesOn";
 import { sessionStatus } from "@terminalx/portable/sessionStatus";
 import {
   accentColorForStatus,
@@ -170,6 +171,7 @@ export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActiv
   const tabs = summary.tabs ?? [];
   if (tabs.some((tab) => tabAsks(tab) === "needs")) return "needs_answer";
   if (tabs.some((tab) => tabAsks(tab) === "working")) return "working";
+  if (tabs.some((tab) => tabTurnFailed(tab))) return "error";
   if (tabs.some((tab) => tab.status === "completed")) return "done";
   return null;
 }

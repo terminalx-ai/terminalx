@@ -600,3 +600,33 @@ describe("a chat that goes on by itself", () => {
     expect(one(asks)).toMatchObject({ needsYou: true, liveStatus: "needs_attention", tabId: "u" });
   });
 });
+
+describe("a chat whose last turn failed", () => {
+  const failed = (status: "waiting" | "completed", fields: Partial<SessionSummary> = {}, tab: Partial<SessionSummary["tabs"][number]> = {}) =>
+    session("a", { rowStatus: { tabs: [{ status: "completed", activity: "turn_failed" }] }, tabs: [{ id: "t", harness: "codex", status, turnFailed: true, ...tab }], ...fields });
+
+  it("is news and calls nobody, whether its warning stands in the chat or not", () => {
+    for (const status of ["waiting", "completed"] as const) {
+      const row = one(failed(status));
+      expect(row, status).toMatchObject({ needsYou: false, unread: true, liveStatus: "unread" });
+      expect(row.status, status).toMatchObject({ mark: "failed", words: "Failed" });
+      expect(row.tabs[0].status.mark, status).toBe("failed");
+      expect(filterCounts([row]), status).toMatchObject({ needs: 0, working: 0 });
+      expect(branchChats(row.session)[0], status).toMatchObject({ state: "done", unread: true });
+    }
+  });
+
+  it("reads the same from a computer that sends no row facts with it", () => {
+    expect(one(failed("waiting", { rowStatus: undefined }))).toMatchObject({ needsYou: false, unread: true, status: { words: "Failed" } });
+  });
+
+  it("goes on by itself first, and is failed once that time has run out", () => {
+    const facts = { rowStatus: { tabs: [{ status: "in_progress" as const, activity: "going_on" as const }] } };
+    expect(one(failed("waiting", facts, { goesOnAt: Date.now() + 10_000 }))).toMatchObject({ needsYou: false, unread: false, liveStatus: "running" });
+    expect(one(failed("waiting", facts, { goesOnAt: Date.now() - GOES_ON_GRACE_MS - 1 }))).toMatchObject({ needsYou: false, unread: true, status: { words: "Failed" } });
+  });
+
+  it("asks for the person when the computer does not say that it failed", () => {
+    expect(one(failed("waiting", { rowStatus: { tabs: [{ status: "waiting", activity: null }] } }, { turnFailed: undefined }))).toMatchObject({ needsYou: true, liveStatus: "needs_attention" });
+  });
+});

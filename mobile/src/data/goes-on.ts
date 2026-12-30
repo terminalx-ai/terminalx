@@ -1,4 +1,4 @@
-import { GOES_ON_GRACE_MS, goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
+import { GOES_ON_GRACE_MS, goesOnByItself, tabNeedsPerson, tabTurnFailed } from "@terminalx/portable/goesOn";
 import type { SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import type { SessionSummary } from "./host-api";
 
@@ -9,7 +9,8 @@ import type { SessionSummary } from "./host-api";
  *
  * That a chat goes on by itself holds only until its time has run out. The
  * computer says so itself while it is connected. When it is gone its last word
- * would stand for good, so past that time the chat waits for the person.
+ * would stand for good, so past that time the chat waits for the person, or is
+ * failed when its last turn was.
  */
 export function rowFacts(session: Pick<SessionSummary, "rowStatus" | "tabs">, now = Date.now()): SessionStatusInput {
   const facts: SessionStatusInput = session.rowStatus ?? session;
@@ -17,7 +18,10 @@ export function rowFacts(session: Pick<SessionSummary, "rowStatus" | "tabs">, no
   const tabs = facts.tabs?.map((fact, index) => {
     const goesOn = own ? goesOnByItself(session.tabs[index], now) : session.tabs.some((tab) => goesOnByItself(tab, now));
     const waits = own ? session.tabs[index].status === "waiting" : true;
-    if (fact.status === "in_progress" && fact.activity === "going_on" && waits && !goesOn) return { ...fact, status: "waiting" as const, activity: null };
+    const failed = own && tabTurnFailed(session.tabs[index], now);
+    const ranOut = fact.status === "in_progress" && fact.activity === "going_on" && waits && !goesOn;
+    if (failed && (ranOut || (!fact.activity && (fact.status === "waiting" || fact.status === "completed")))) return { ...fact, status: "completed" as const, activity: "turn_failed" as const };
+    if (ranOut) return { ...fact, status: "waiting" as const, activity: null };
     if (own && goesOn && fact.status === "waiting" && !fact.activity) return { ...fact, status: "in_progress" as const, activity: "going_on" as const };
     return fact;
   });

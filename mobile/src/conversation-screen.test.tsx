@@ -1833,6 +1833,25 @@ describe("the session screen's status line, keyboard and send feedback (#985)", 
     expect(document.activeElement).toBe(input());
   });
 
+  it("marks the open tab read when its turn fails before the reader's eyes, though the chat still waits with its warning", async () => {
+    const withTab = (fields: Record<string, unknown>) =>
+      (mocks.app.sessions as Array<{ id: string; tabs: Array<{ id: string; status: string }> }>).map((s) =>
+        s.id === "worktree" ? { ...s, tabs: s.tabs.map((t) => (t.id === "claude" ? { ...t, ...fields } : t)) } : s,
+      );
+    mocks.app = { ...mocks.app, sessions: withTab({ status: "in_progress" }) };
+    await render();
+    expect(mocks.app.api.markRead).toHaveBeenCalledTimes(1);
+    // The warning comes first, and only then that the turn failed.
+    mocks.app = { ...mocks.app, sessions: withTab({ status: "waiting" }) };
+    await render();
+    expect(mocks.app.api.markRead).toHaveBeenCalledTimes(1);
+    mocks.app = { ...mocks.app, sessions: withTab({ status: "waiting", turnFailed: true }) };
+    await render();
+    await render();
+    expect(mocks.app.api.markRead).toHaveBeenCalledTimes(2);
+    expect(mocks.app.api.markRead).toHaveBeenLastCalledWith("worktree", "claude");
+  });
+
   it("marks the open tab read again when a turn finishes while the reader is viewing it", async () => {
     const withStatus = (nextStatus: string) =>
       (mocks.app.sessions as Array<{ id: string; tabs: Array<{ id: string; status: string }> }>).map((s) =>

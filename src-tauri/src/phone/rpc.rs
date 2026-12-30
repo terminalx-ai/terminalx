@@ -2539,6 +2539,7 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         let own_title = session.title.trim();
         let bot = crate::bots::phone::row_bot(&bots, &session);
         let goes_on: Vec<Option<i64>> = session.tabs.iter().map(|tab| tab.goes_on_at()).collect();
+        let failed: Vec<bool> = session.tabs.iter().map(|tab| tab.turn_failed()).collect();
         let display_title = if session.tabs.len() > 1 && !own_title.is_empty() {
             own_title.to_string()
         } else {
@@ -2588,6 +2589,10 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         // When a tab that was cut off goes on by itself, so the phone calls nobody for it. Left out otherwise.
         for (tab, at) in goes_on.into_iter().enumerate() {
             if let Some(at) = at { row["tabs"][tab]["goesOnAt"] = json!(at); }
+        }
+        // A tab whose last turn failed, until somebody looks: it may still wait, with its warning, and asks nothing.
+        for (tab, _) in failed.into_iter().enumerate().filter(|(_, failed)| *failed) {
+            row["tabs"][tab]["turnFailed"] = json!(true);
         }
         // Left out, not null, for a session with none: as an older host answers.
         if let Some(pipeline) = pipeline { row["pipeline"] = pipeline; }
@@ -9827,6 +9832,29 @@ mod tests {
         let tab = |id: &str| list["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["tabs"][0].clone();
         assert_eq!(tab("cut-off")["goesOnAt"], 1_798_636_800_000_i64);
         assert!(tab("plain").get("goesOnAt").is_none(), "an older phone is sent nothing new");
+    }
+
+    /// A tab whose last turn failed says so beside either status it may be left in, and no longer once it was read.
+    #[test]
+    fn a_session_row_says_which_tab_ended_in_an_error() {
+        use crate::store::index::TabStatus;
+        let _home = store::temp_home();
+        let folder = tempfile::tempdir().unwrap();
+        let entry = |id: &str, status: TabStatus| {
+            let mut entry = session_entry(id, &format!("{id}-t"), folder.path(), None, None);
+            entry.tabs[0].status = status;
+            entry.tabs[0].set_turn_failed(id != "asks");
+            entry
+        };
+        index::save(&[entry("waits", TabStatus::Waiting), entry("ended", TabStatus::Completed), entry("asks", TabStatus::Waiting), entry("idle", TabStatus::Idle)]).unwrap();
+        let failed = |id: &str| {
+            let list = summaries_with_row_statuses_filtered(Value::Null, false).unwrap();
+            list["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["tabs"][0].get("turnFailed").cloned()
+        };
+        assert_eq!((failed("waits"), failed("ended")), (Some(json!(true)), Some(json!(true))));
+        assert_eq!((failed("asks"), failed("idle")), (None, None), "left out, as an older host answers");
+        index::set_tabs_unread(&[index::UnreadTab { session_id: "waits".into(), tab_id: "waits-t".into() }], false).unwrap();
+        assert_eq!(failed("waits"), None);
     }
 
     /// A row names the bot its session works for, to a phone that is given that bot in its list of bots: none while

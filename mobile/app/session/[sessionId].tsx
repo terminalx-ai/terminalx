@@ -8,6 +8,7 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppWindow, ArrowUp, ArrowUpRight, AudioLines, Bell, BellOff, Check, CornerDownLeft, FileText, Film, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, MessageSquare, Mic, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, SquareTerminal, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
+import { tabEndUnread } from "@terminalx/portable/goesOn";
 import { lateAnswer, type PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { heldQueueFrom } from "@terminalx/portable/heldQueue";
@@ -942,8 +943,10 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const answeringAsk = useRef(false);
   const currentTab = app.sessions.find((item) => item.id === sessionId)?.tabs.find((tab) => tab.id === tabId);
   const tabStatus = currentTab?.status;
+  // A turn that failed ends too, though its warning keeps the chat waiting.
+  const tabEnded = !!currentTab && tabEndUnread(currentTab);
   const tabMarkedUnread = currentTab?.markedUnread;
-  const lastMarkedRef = useRef<{ identity: string; status: string | undefined } | null>(null);
+  const lastMarkedRef = useRef<{ identity: string; ended: boolean } | null>(null);
   useEffect(() => {
     if (!connected) {
       lastMarkedRef.current = null;
@@ -951,12 +954,12 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     }
     const identity = `${sessionId}/${tabId}`;
     const entered = lastMarkedRef.current?.identity !== identity;
-    const completed = tabStatus === "completed" && lastMarkedRef.current?.status !== "completed";
-    lastMarkedRef.current = { identity, status: tabStatus };
-    if (entered || (completed && !tabMarkedUnread)) {
+    const justEnded = tabEnded && !lastMarkedRef.current?.ended;
+    lastMarkedRef.current = { identity, ended: tabEnded };
+    if (entered || (justEnded && !tabMarkedUnread)) {
       void app.api.markRead(sessionId, tabId).catch(() => {});
     }
-  }, [app.api, connected, sessionId, tabId, tabStatus, tabMarkedUnread]);
+  }, [app.api, connected, sessionId, tabId, tabEnded, tabMarkedUnread]);
   // Evict heavy transcript events from in-memory map on unmount; disk transcript-cache reloads them fast.
   useEffect(() => () => { evictConversationKey(`${stateKey}:events`); }, [stateKey]);
   // Whether this connection's watcher read the Mac's history to its end: only then is a compaction shown as running (#644).

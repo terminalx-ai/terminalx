@@ -34,3 +34,11 @@ it("waits for nothing when no chat goes on by itself, and does not spin on a tim
   await act(async () => { vi.advanceTimersByTime(1000); });
   expect(vi.getTimerCount()).toBe(1);
 });
+
+it("leaves no timer for a tab that failed and whose time to go on has passed", async () => {
+  const both = cutOff(Date.now() - GOES_ON_GRACE_MS - 1);
+  both[0].tabs[0].turnFailed = true;
+  await page.show(<List sessions={both} />);
+  expect(page.container.textContent).toBe("Failed");
+  expect(vi.getTimerCount()).toBe(0);
+});

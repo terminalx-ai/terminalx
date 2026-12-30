@@ -5,6 +5,7 @@ import {
   type ManualStatus,
 } from "@terminalx/portable/manualStatus";
 import { pipelineGroup, pipelineListHeadline, type PipelineFacts } from "@terminalx/portable/pipelineSummary";
+import { tabEndUnread } from "@terminalx/portable/goesOn";
 import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { isPlaceholderBranch } from "@terminalx/portable/worktreeNames";
 import { conversationLabel, providerName, tabTitle } from "./conversations";
@@ -192,8 +193,8 @@ export const QUICK_CHATS = "Quick chats";
 
 type SummaryTab = SessionSummary["tabs"][number];
 
-/** A conversation the reader has not seen since it finished, or one they marked unread on the Mac (PRO-179). */
-export const tabUnread = (tab: SummaryTab) => !!tab.markedUnread || tab.status === "completed";
+/** A conversation the reader has not seen since it finished or failed, or one they marked unread on the Mac (PRO-179). */
+export const tabUnread = (tab: SummaryTab) => !!tab.markedUnread || tabEndUnread(tab);
 
 export const isQuick = (session: SessionSummary) => session.kind === "quick" || (session.kind == null && session.project === QUICK_CHATS);
 const parsedTime = (value?: string) => { const time = value ? Date.parse(value) : NaN; return Number.isFinite(time) ? time : 0; };

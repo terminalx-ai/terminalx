@@ -368,6 +368,8 @@ export interface SessionSummary {
     markedUnread?: boolean;
     /** When a chat that was cut off goes on by itself, in ms (`@terminalx/portable/goesOn`); absent when it does not, and from older Macs. */
     goesOnAt?: number | null;
+    /** Its last turn ended in an error and nobody has looked since, also beside `waiting` (`tabTurnFailed`); absent otherwise, and from older Macs. */
+    turnFailed?: boolean;
     /** When the tab was last active (RFC 3339); absent from older Macs. */
     modified?: string;
   }[];
