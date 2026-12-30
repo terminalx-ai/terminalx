@@ -55,10 +55,18 @@ export interface ChatAppMessage {
   session?: string | null;
 }
 
+export interface SlackChatAppOptions {
+  /** Call Slack `assistant.threads.setStatus` while the bot is working in a thread. */
+  showStatusInThread: boolean;
+  /** React with `eyes` on pickup, `white_check_mark` on merge/resolve, and remove it on reopen. */
+  reactOnLifecycle: boolean;
+}
+
 export interface BotChatAppsView {
   services: ChatAppServiceView[];
   /** Only in the answer to `chatAppLink`. */
   made?: ChatAppMadeCode;
   alsoSendsTo: string[];
+  slackOptions?: SlackChatAppOptions;
   activity: ChatAppMessage[];
 }

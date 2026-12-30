@@ -44,6 +44,7 @@ import {
   startBotChat,
   type BotSessionSource,
 } from "@/lib/botChats";
+import { useSessionCheckins } from "@/lib/botCheckins";
 import {
   answerBotItem,
   entryAsks,
@@ -211,6 +212,8 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   // Any session of the bot's that was selected, one opened from the archive too.
   const open = (chatId ? store.sessions.find((chat) => chat.id === chatId && botOf(chat) === botId) : undefined) ?? chats[0] ?? null;
   const openId = open?.id ?? null;
+  const sessionCheckins = useSessionCheckins(bot?.id ?? null, openId);
+  const waitingOnCheckin = sessionCheckins.length > 0;
 
   const act = useCallback((action: () => Promise<unknown>) => {
     const forBot = activeBotId.current;
@@ -281,7 +284,9 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   );
   const place = <BotPlaceName bot={bot} chat={open} onError={onMenuError} />;
   const state = bot.paused ? <StateWord tone="neutral" className="ms-1 shrink-0 @max-[430px]/session-header:hidden">Paused</StateWord>
-    : working ? <span className="ms-1 flex shrink-0 @max-[430px]/session-header:hidden" data-testid="bot-header-working"><StateWord tone="working" live>Working</StateWord></span> : null;
+    : working ? <span className="ms-1 flex shrink-0 @max-[430px]/session-header:hidden" data-testid="bot-header-working"><StateWord tone="working" live>Working</StateWord></span>
+    : waitingOnCheckin ? <span className="ms-1 flex shrink-0 @max-[430px]/session-header:hidden" data-testid="bot-header-waiting"><StateWord tone="neutral">Waiting</StateWord></span>
+    : null;
   const actions = <NewChatButton bot={bot} busy={busy} onNewChat={newChat} />;
 
   return (

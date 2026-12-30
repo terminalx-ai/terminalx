@@ -215,6 +215,10 @@ Usage:
   terminalx bots reply --text TEXT [--json]
   terminalx bots message BOT TEXT [--kind handoff|question|status] [--json]
   terminalx bots duty-off DUTY [--bot BOT] [--json]
+  terminalx bots checkins add --title TITLE --prompt PROMPT --every DURATION --times N [--session SESSION] [--bot BOT] [--json]
+  terminalx bots checkins list [--bot BOT] [--session SESSION] [--all] [--json]
+  terminalx bots checkins run ID [--bot BOT] [--json]
+  terminalx bots checkins cancel ID [--bot BOT] [--json]
   terminalx automations list [--project PROJECT] [--include-duties] [--json]
   terminalx automations show AUTOMATION [--json]
   terminalx automations runs AUTOMATION [--limit N] [--json]
@@ -1875,7 +1879,7 @@ fn parse_pipelines(tokens: &mut Tokens) -> Result<Action, ControlError> {
 /// slug, id or name. The app answers `bots_off` while Settings → Experimental
 /// → Bots is off.
 fn parse_bots(tokens: &mut Tokens) -> Result<Action, ControlError> {
-    const COMMANDS: &str = "list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, handoff, tell, handoffs, suggest, fix, fixes, post, reply, message or duty-off";
+    const COMMANDS: &str = "list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, checkins, handoff, tell, handoffs, suggest, fix, fixes, post, reply, message or duty-off";
     let command = tokens.required_front(&format!("bots command ({COMMANDS})"))?;
     let said = |tokens: &mut Tokens, option: &str, what: &str| -> Result<String, ControlError> {
         match tokens.option(option)? {
@@ -1917,6 +1921,7 @@ fn parse_bots(tokens: &mut Tokens) -> Result<Action, ControlError> {
         }
         "memory" => parse_bot_memory(tokens),
         "items" => parse_bot_items(tokens),
+        "checkins" => parse_bot_checkins(tokens),
         "handoff" | "tell" | "handoffs" => parse_bot_handoffs(&command, tokens),
         "suggest" => parse_bot_suggest(tokens),
         "fix" | "fixes" => parse_bot_fixes(tokens),
@@ -2162,6 +2167,80 @@ fn parse_bot_items(tokens: &mut Tokens) -> Result<Action, ControlError> {
         other => return Err(invalid(format!("Unknown bots items command {other}. Use {ITEM_COMMANDS}."))),
     }
     rpc(&format!("bots.items.{action}"), params, tokens)
+}
+
+/// Bounded, self-scheduled bot check-ins (`terminalx bots checkins …`).
+fn parse_bot_checkins(tokens: &mut Tokens) -> Result<Action, ControlError> {
+    const CHECKIN_COMMANDS: &str = "add, list, run or cancel";
+    let action = tokens.required_front(&format!("bots checkins command ({CHECKIN_COMMANDS})"))?;
+    let mut params = json!({});
+    if let Some(bot) = tokens.option("--bot")? {
+        params["bot"] = json!(bot);
+    }
+    if let Some(caller) = calling_session() {
+        params["caller"] = caller;
+    }
+    match action.as_str() {
+        "add" => {
+            match tokens.option("--title")? {
+                Some(title) if !title.trim().is_empty() => params["title"] = json!(title),
+                _ => return Err(invalid("bots checkins add needs --title TITLE.")),
+            }
+            match tokens.option("--prompt")? {
+                Some(prompt) if !prompt.trim().is_empty() => params["prompt"] = json!(prompt),
+                _ => return Err(invalid("bots checkins add needs --prompt PROMPT.")),
+            }
+            match tokens.option("--every")? {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let secs = crate::bots::checkins::parse_every(&raw).map_err(|error| invalid(error.to_string()))?;
+                    params["every"] = json!(raw);
+                    params["everySeconds"] = json!(secs);
+                }
+                _ => return Err(invalid("bots checkins add needs --every DURATION (such as 5m or 1h).")),
+            }
+            match tokens.option("--times")? {
+                Some(raw) => {
+                    let times: u32 = raw
+                        .trim()
+                        .parse()
+                        .ok()
+                        .filter(|n| (crate::bots::checkins::MIN_TIMES..=crate::bots::checkins::MAX_TIMES).contains(n))
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "--times must be a whole number between {} and {}.",
+                                crate::bots::checkins::MIN_TIMES,
+                                crate::bots::checkins::MAX_TIMES
+                            ))
+                        })?;
+                    params["times"] = json!(times);
+                }
+                None => return Err(invalid("bots checkins add needs --times N.")),
+            }
+            if let Some(session) = tokens.option("--session")? {
+                params["session"] = json!(session);
+            }
+            if tokens.flag("--notify-chat-apps")? {
+                params["silentOnChatApps"] = json!(false);
+            }
+        }
+        "list" => {
+            if let Some(session) = tokens.option("--session")? {
+                params["session"] = json!(session);
+            }
+            if tokens.flag("--all")? {
+                params["all"] = json!(true);
+            }
+        }
+        "run" | "cancel" => {
+            let id = tokens.required_front("check-in id")?;
+            if id.trim().is_empty() {
+                return Err(invalid(format!("bots checkins {action} needs a check-in id.")));
+            }
+            params["id"] = json!(id);
+        }
+        other => return Err(invalid(format!("Unknown bots checkins command {other}. Use {CHECKIN_COMMANDS}."))),
+    }
+    rpc(&format!("bots.checkins.{action}"), params, tokens)
 }
 
 
@@ -3213,7 +3292,7 @@ mod tests {
         assert_eq!(inside[4], json!({"bot": "atlas", "caller": caller}));
         assert_eq!(inside[5], json!({"bot": "atlas", "caller": caller}));
         assert_eq!(inside[6], json!({"role": "cto", "name": "Echo", "caller": caller}));
-        assert!(parse(&args(&["bots", "hire"])).unwrap_err().message.contains("Use list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, handoff, tell, handoffs, suggest, fix, fixes, post, reply, message or duty-off"));
+        assert!(parse(&args(&["bots", "hire"])).unwrap_err().message.contains("Use list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, checkins, handoff, tell, handoffs, suggest, fix, fixes, post, reply, message or duty-off"));
         assert_eq!(
             rpc_of(&["bots", "fix", "log", "--title", "Cache cargo target", "--summary", "Fresh worktrees rebuild everything.", "--project", "terminalx", "--minutes", "12", "--json"]),
             ("bots.fixes.log".into(), json!({"title": "Cache cargo target", "summary": "Fresh worktrees rebuild everything.", "project": "terminalx", "minutes": 12}), short)
@@ -3230,6 +3309,26 @@ mod tests {
             rpc_of(&["bots", "fixes", "apply", "fix-123", "--pr-url", "https://github.com/acme/repo/pull/1", "--mark-applied"]),
             ("bots.fixes.apply".into(), json!({"id": "fix-123", "prUrl": "https://github.com/acme/repo/pull/1", "markApplied": true}), short)
         );
+        assert_eq!(
+            rpc_of(&["bots", "checkins", "add", "--title", "Check CI", "--prompt", "Check PR #12", "--every", "5m", "--times", "3", "--session", "s1", "--json"]),
+            ("bots.checkins.add".into(), json!({"title": "Check CI", "prompt": "Check PR #12", "every": "5m", "everySeconds": 300, "times": 3, "session": "s1"}), short)
+        );
+        assert_eq!(
+            rpc_of(&["bots", "checkins", "list", "--bot", "atlas", "--session", "s1", "--json"]),
+            ("bots.checkins.list".into(), json!({"bot": "atlas", "session": "s1"}), short)
+        );
+        assert_eq!(rpc_of(&["bots", "checkins", "run", "chk_123"]), ("bots.checkins.run".into(), json!({"id": "chk_123"}), short));
+        assert_eq!(rpc_of(&["bots", "checkins", "cancel", "chk_123"]), ("bots.checkins.cancel".into(), json!({"id": "chk_123"}), short));
+        for refused in [
+            &["bots", "checkins"][..],
+            &["bots", "checkins", "add", "--title", "Check CI", "--prompt", "x", "--every", "5s", "--times", "3"],
+            &["bots", "checkins", "add", "--title", "Check CI", "--prompt", "x", "--every", "5m", "--times", "0"],
+            &["bots", "checkins", "add", "--title", "Check CI", "--prompt", "x", "--every", "5m", "--times", "99"],
+            &["bots", "checkins", "run"],
+            &["bots", "checkins", "cancel"],
+        ] {
+            assert_eq!(parse(&args(refused)).unwrap_err().code, "invalid_arguments", "{refused:?}");
+        }
         // PRO-470: a bot's memory, from its own chat (the caller is sent for the app to check) or naming the bot.
         assert_eq!(rpc_of(&["bots", "memory", "add", "Status updates go in a table.", "--bot", "atlas"]), ("bots.memory.add".into(), json!({"bot": "atlas", "text": "Status updates go in a table."}), short));
         assert_eq!(rpc_of(&["bots", "memory", "forget", "--line", "3", "Twice", "--bot", "atlas"]), ("bots.memory.forget".into(), json!({"bot": "atlas", "line": "Twice", "number": 3}), short));

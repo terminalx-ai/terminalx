@@ -66,6 +66,7 @@ import { CrossAgentSwitchDialog } from "./CrossAgentSwitchDialog";
 import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
+import { BotChatCheckinFooter } from "@/components/bots/BotCheckinLine";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { parseSwarmCommand } from "@/lib/swarmCommand";
 import { sentMessages } from "@/components/chat/useComposerHistory";
@@ -2821,6 +2822,7 @@ export function TabView({
           waitingFor={waitingHandoff && !handoffTurnPrompt ? { agent: tab.harness, model: tab.model } : undefined}
         />
       }
+      afterTurns={local && typeof session.bot?.id === "string" ? <BotChatCheckinFooter botId={session.bot.id} sessionId={session.id} /> : undefined}
       hideEmptyState={!!waitingHandoff && !transcript.turns.length}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}

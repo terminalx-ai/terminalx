@@ -49,8 +49,8 @@ pub struct SubagentRef {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BotMessage {
-    /// `handoff`, `tell`, `answer`, `mention`, `stopped`, `failed`, `dropped` or `checkBack`. A kind a newer build
-    /// wrote is kept as it is.
+    /// `handoff`, `tell`, `answer`, `mention`, `stopped`, `failed`, `dropped`, `checkBack` or `checkin`. A kind a newer
+    /// build wrote is kept as it is.
     pub kind: String,
     /// Who sent it: a bot's id, `owner` for the owner's own act in the window, `terminalx` for the app's own word,
     /// or `person` for someone outside TerminalX (a mention).
@@ -110,6 +110,9 @@ pub struct BotMessage {
     /// Where a mention came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mention: Option<MentionSource>,
+    /// The scheduled check-in that fired this turn, when `kind` is `checkin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkin_id: Option<String>,
 }
 
 /// Where a mention of a bot came from (PRO-539): the service, who wrote it and where.

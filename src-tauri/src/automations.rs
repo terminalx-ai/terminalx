@@ -2855,6 +2855,7 @@ pub(crate) fn evaluate(app: &impl AutomationHost) -> Result<()> {
     if crate::bots::enabled_cached() {
         if let Ok(manager) = app.sessions() {
             crate::bots::runs::check_backs_due(&manager, now);
+            crate::bots::checkins::tick(&manager, now);
             // What a restart, a pause or a chat that could not start left waiting.
             crate::bots::upkeep::tick(&manager, now);
         }
@@ -3064,6 +3065,11 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost, taken_up: Vec<
                     }
                 }
                 let now = Utc::now();
+                if crate::bots::enabled_cached() {
+                    if let Ok(manager) = app.sessions() {
+                        crate::bots::checkins::tick(&manager, now);
+                    }
+                }
                 if let Err(error) = reconcile_deferred(&app, now) {
                     log::warn!("automation reconciliation: {error:#}");
                 }
