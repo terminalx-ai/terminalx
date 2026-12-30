@@ -2004,8 +2004,10 @@ export function NewSessionView({
     menuSelection.selectChoice(choice);
   };
   // The keys the model menu shows beside the favourites work with it closed too, as they do in a chat. As a dialog it
-  // stands over a chat that takes the same keys, and comes first.
+  // stands over a chat that takes the same keys, and comes first. Under Settings or a dialog nobody would see the change,
+  // which is saved for later sessions too: there the keys do nothing.
   useFavouriteModelShortcuts((index) => {
+    if (ref.current?.closest('[inert], [aria-hidden="true"]')) return;
     const favourite = getFavourites()[index];
     if (!favourite) return false;
     pickModelChoice({ provider: favourite.provider, model: favourite.model, effort: favourite.effort, fast: favourite.fast, source: "shortcut" });

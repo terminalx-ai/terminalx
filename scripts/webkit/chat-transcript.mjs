@@ -15,6 +15,7 @@ const entry = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Chat } from '/src/components/chat/Chat.tsx';
+import { TurnBlock } from '/src/components/chat/TurnBlock.tsx';
 import { ResetChatDialog } from '/src/components/session/ResetChatDialog.tsx';
 import { TooltipProvider } from '/src/components/ui/tooltip.tsx';
 import { buildTranscript } from '/packages/portable/src/transcript.ts';
@@ -69,6 +70,13 @@ window.draw = ({ fold = true, reset = false, failed = false } = {}) => {
     {reset && <ResetChatDialog sessionId="s" tabId="t" endSeq={9} target={{ turn: 2, removed: [3, 4], files: 3 }} agent="Claude Code" onClose={() => {}} onWarning={() => {}} />}
   </div></TooltipProvider>);
 };
+// A message for each kind of last block, with its time under it, and one after it.
+const fence = String.fromCharCode(96).repeat(3);
+const endings = { paragraph: 'Words.', table: 'Words:\\n\\n| a | b |\\n|---|---|\\n| 1 | 2 |', code: 'Words:\\n\\n' + fence + 'js\\nlet a = 1;\\n' + fence, list: '- one\\n- two\\n  - nested', quote: '> Quoted.', heading: '## Heading', rule: 'Words.\\n\\n---', media: 'Saved to /repo/shot.svg', missing: 'Saved to /repo/gone.svg' };
+window.drawEndings = () => root.render(<TooltipProvider><main style={{ width: 720, padding: 16 }}>{Object.entries(endings).map(([kind, text]) => {
+  const turn = buildTranscript([ev(0, { type: 'user_message', text: 'q', queued: false }), ev(60, { type: 'assistant_text', text }), ev(300, { type: 'assistant_text', text: 'Next.' })], true).turns[0];
+  return <section key={kind} data-ending={kind}><TurnBlock turn={turn} sessionId="s" tabId="t" cwd="/repo" stream={[]} working /></section>;
+})}</main></TooltipProvider>);
 window.draw();
 `;
 
@@ -244,6 +252,26 @@ try {
     await page.screenshot({ path: join(shots, `${theme}-reset.png`), fullPage: false });
 
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no horizontal overflow');
+
+    // The time under an agent's message stands at one distance from it, whatever the message ends in.
+    await page.evaluate(() => {
+      const { answers } = window.__PW_STUB__;
+      answers.inspect_local_path = ({ path }) => { if (path.includes('gone')) throw new Error('not found'); return { kind: 'file', path, root: '/repo', rel: 'shot.svg', outsideWorkspace: false }; };
+      answers.read_text_file = { content: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40"/></svg>', binary: false, truncated: false, size: 100 };
+      window.drawEndings();
+    });
+    await page.locator('[data-ending=media] [data-testid=chat-media-item] img').waitFor();
+    await page.locator('[data-ending=table] table').waitFor();
+    await page.locator('[data-ending=code] pre').waitFor();
+    await page.waitForTimeout(300);
+    const gaps = await page.locator('[data-ending]').evaluateAll((sections) => sections.map((section) => {
+      const time = section.querySelector('[data-testid=turn-reply-content] time').parentElement;
+      const above = [...time.parentElement.querySelectorAll('*')].filter((el) => el !== time && !time.contains(el) && el.getClientRects().length);
+      return [section.dataset.ending, Math.round(time.getBoundingClientRect().top - Math.max(...above.map((el) => el.getBoundingClientRect().bottom)))];
+    }));
+    assert.equal(gaps.length, 9);
+    assert.ok(gaps.every(([, gap]) => gap === 4), `the time stands 4px under every kind of message: ${JSON.stringify(gaps)}`);
+    await page.screenshot({ path: join(shots, `${theme}-endings.png`), fullPage: true });
     assert.deepEqual(errors, []);
     await page.close();
   }

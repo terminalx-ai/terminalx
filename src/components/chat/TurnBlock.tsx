@@ -1899,7 +1899,7 @@ const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateC
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
-      return <div className={showTime ? "mb-5" : "mb-3.5"}><div {...section}><Markdown text={item.text} linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>{!webLinksOnly && linkContext && <MentionedMedia text={item.text} linkContext={linkContext} />}{showTime && <BubbleTime ts={item.messageTs} side="start" />}</div>;
+      return <div className={showTime ? "timed-message mb-5" : "mb-3.5"}><div {...section}><Markdown text={item.text} linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>{!webLinksOnly && linkContext && <MentionedMedia text={item.text} linkContext={linkContext} />}{showTime && <BubbleTime ts={item.messageTs} side="start" />}</div>;
     case "reasoning":
       return <ReasoningRow name={item.key} text={item.text} durationMs={item.durationMs} linkContext={linkContext} compact={compactReasoning} />;
     case "tool":
@@ -2670,8 +2670,7 @@ function BubbleTime({ ts, inline = false, side = "end" }: { ts?: string; inline?
   );
   if (inline) return el;
   return (
-    // What the agent says ends in its last block's own margin: the time goes up into it, to stand with its message.
-    <div className={cn("flex whitespace-normal", side === "end" ? "mt-1 justify-end" : "-mt-1.5")}>
+    <div className={cn("mt-1 flex whitespace-normal", side === "end" && "justify-end")}>
       {el}
     </div>
   );

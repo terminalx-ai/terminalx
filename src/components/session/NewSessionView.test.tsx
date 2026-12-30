@@ -1092,6 +1092,21 @@ describe("what the new-session view says about the project and the agents (PRO-2
     expect(shortcuts.get("composer.favouriteModel3")!.handler()).toBe(false);
   });
 
+  it.each(["inert", "aria-hidden"])("leaves the favourites' keys without effect while something covers the form (%s)", async (attribute) => {
+    store.harnesses = [harness, { ...harness, id: "codex", name: "Codex" }];
+    savedAgent.favourites = [{ provider: "codex", model: "gpt-5.4", effort: null, fast: false }];
+    const { container } = renderView();
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
+    container.setAttribute(attribute, "true");
+    const press = () => act(() => { shortcuts.get("composer.favouriteModel1")!.handler(); });
+    press();
+    expect(savedAgent.lastAgent).toBe("claude");
+    expect(container.querySelector('[data-testid="agent-menu"]')!.getAttribute("title")).toBe("Claude · Bypass");
+    container.removeAttribute(attribute);
+    press();
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass"));
+  });
+
   it("keeps the notice and its open details through a re-check when no agent can start (#1064 review)", async () => {
     let release: (() => void) | null = null;
     let held = false;
