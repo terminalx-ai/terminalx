@@ -154,7 +154,7 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
               {sessions.length > 0 && <span>{sessions.length === 1 ? "1 session" : `${sessions.length} sessions`}</span>}
               {workers > 0 && <span title="Agents of its runs at work now" data-testid="bot-item-workers">{workers === 1 ? "1 agent" : `${workers} agents`}</span>}
               {(item.links ?? []).filter((link) => link.kind === "pullRequest" || link.kind === "ticket").slice(0, 3).map((link) => (
-                <span key={`${link.kind}:${link.target}`} title={link.title || link.target}>{link.target}</span>
+                <span key={`${link.kind}:${link.target}`} className="max-w-full truncate" title={link.title || link.target}>{link.target}</span>
               ))}
               <span>Started {relativeTime(item.created)}, asked by {askedBy(item, bot, bots)}</span>
             </div>
@@ -175,19 +175,27 @@ export function BotItemPage({ bot, number, onBack }: { bot: Bot; number: number;
 
           <section aria-label="Done means" className="flex min-w-0 flex-col gap-2" data-testid="bot-item-done-means">
             <div className="flex items-baseline gap-2">
-              <h2 className="text-sm font-medium text-foreground">Done means</h2>
+              <h2 className="shrink-0 text-sm font-medium text-foreground">Done means</h2>
               <span className="min-w-0 flex-1 truncate text-xs text-faint">{bot.name} marks each line met itself and closes the item once all are; you can reopen it</span>
               {lines.length > 0 && <span className="shrink-0 text-xs text-muted-foreground">{met} of {lines.length}</span>}
             </div>
             {lines.length > 0 ? (
               <ul className="flex flex-col">
-                {lines.map((line, index) => (
-                  <li key={index} className="flex min-w-0 items-center gap-3 py-1.5" data-testid="bot-item-done-line" data-met={line.met ? "true" : "false"}>
-                    {line.met ? <Check aria-label="Met" className="size-4 shrink-0 text-add" /> : <Circle aria-label="Not met" className="size-4 shrink-0 text-faint" />}
-                    <span className="min-w-0 flex-1 text-sm break-words text-foreground">{line.text}</span>
-                    <span className="shrink-0 text-xs text-faint">{[line.how, line.met && line.metAt ? clock(line.metAt) : ""].filter(Boolean).join(" · ")}</span>
-                  </li>
-                ))}
+                {lines.map((line, index) => {
+                  const metTime = line.met && line.metAt ? clock(line.metAt) : "";
+                  return (
+                    <li key={index} className="flex min-w-0 items-start gap-3 py-1.5" data-testid="bot-item-done-line" data-met={line.met ? "true" : "false"}>
+                      {line.met ? <Check aria-label="Met" className="mt-0.5 size-4 shrink-0 text-add" /> : <Circle aria-label="Not met" className="mt-0.5 size-4 shrink-0 text-faint" />}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 items-baseline justify-between gap-3">
+                          <span className="min-w-0 flex-1 text-sm break-words text-foreground">{line.text}</span>
+                          {metTime && <span className="shrink-0 text-xs whitespace-nowrap text-faint tabular-nums">{metTime}</span>}
+                        </div>
+                        {line.how && <p className="mt-0.5 text-xs leading-relaxed break-words text-faint">{line.how}</p>}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p className="text-xs text-muted-foreground">{bot.name} has not written what done means for this item yet.</p>

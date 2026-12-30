@@ -158,7 +158,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                   {shown.links.map((link) => (
                     <li key={link.chat} className="flex min-h-8 items-center gap-2 border-t border-hairline py-1 text-xs first:border-t-0">
                       <span className="min-w-0 flex-1 truncate">{link.direct ? "Direct chat" : link.name}</span>
-                      <span className="shrink-0 text-xs text-faint">{`by ${link.by} · ${relativeTime(link.linked)}`}</span>
+                      <span className="max-w-[12rem] shrink-0 truncate text-xs text-faint" title={`by ${link.by} · ${relativeTime(link.linked)}`}>{`by ${link.by} · ${relativeTime(link.linked)}`}</span>
                       <Button variant="ghost" size="xs" disabled={!!busy} onClick={() => void act(`unlink:${link.chat}`, () => unlinkChatApp(bot.id, service, link.chat))} aria-label={`Unlink ${link.direct ? "the direct chat" : link.name}`}>Unlink</Button>
                     </li>
                   ))}

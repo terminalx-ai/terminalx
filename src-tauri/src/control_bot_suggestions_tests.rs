@@ -108,8 +108,12 @@ fn a_look_around_that_tries_to_write_is_refused_and_still_ends_with_suggestions(
             other => panic!("{refused} was let through: {other:?}"),
         }
     }
-    // Reads and its suggestions go through, as at full access.
-    for allowed in [call("Read", json!({"file_path": "/tmp/notes.md"})), call("Grep", json!({"pattern": "TODO"})), shell("terminalx bots suggest --title 'Close PR #1247' --why 'Superseded by #1198'"), shell("terminalx bots items list")] {
+    // Reads and its suggestions go through, as at full access. The search is in a folder of its own: on Linux this
+    // test's own home is under /tmp, and a search there would read `bots.json`.
+    let project = tempfile::tempdir().unwrap();
+    let mut grep = call("Grep", json!({"pattern": "TODO"}));
+    grep["cwd"] = json!(project.path());
+    for allowed in [call("Read", json!({"file_path": "/tmp/notes.md"})), grep, shell("terminalx bots suggest --title 'Close PR #1247' --why 'Superseded by #1198'"), shell("terminalx bots items list")] {
         assert_eq!(builtins::session_gate(Some(&look), Some(&rig.bot), &allowed), Gate::Leave, "{allowed}");
     }
     // Outside a look around, the same bot's write is its own access's to decide.
