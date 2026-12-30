@@ -3613,18 +3613,26 @@ impl Terminals {
         // (`foreground::windows`): a command its shell runs is in front, and
         // is looked at as a full-screen program would be.
         #[cfg(windows)]
-        {
+        self.fronts_by(crate::foreground::windows::foregrounds)
+    }
+
+    /// [`Terminals::fronts`], with `look` telling what each of the shells has in front. It reads every process of the
+    /// computer, several times a second, so no pane is held meanwhile: a key typed into one would wait for it.
+    #[cfg(windows)]
+    fn fronts_by(&self, look: impl FnOnce(&[u32]) -> Vec<u32>) -> Vec<PaneFront> {
+        let (ids, shells): (Vec<String>, Vec<u32>) = {
             let panes = self.panes.lock().unwrap();
-            panes
-                .iter()
-                .filter(|(_, pane)| *pane.alive.lock().unwrap())
-                .filter_map(|(id, pane)| {
-                    let pid = pane.pid?;
-                    let foreground = crate::foreground::windows::foreground(pid);
-                    Some(PaneFront { id: id.clone(), pid, foreground, raw: foreground != pid, tty: None })
-                })
-                .collect()
+            panes.iter().filter(|(_, pane)| *pane.alive.lock().unwrap()).filter_map(|(id, pane)| Some((id.clone(), pane.pid?))).unzip()
+        };
+        if shells.is_empty() {
+            return Vec::new();
         }
+        let fronts = look(&shells);
+        ids.into_iter()
+            .zip(shells)
+            .zip(fronts)
+            .map(|((id, pid), foreground)| PaneFront { id, pid, foreground, raw: foreground != pid, tty: None })
+            .collect()
     }
 
     /// Where the pane was opened and when, if it is still listed.
@@ -5083,6 +5091,32 @@ time.sleep(60)
         // A pane whose program has gone has nothing in front.
         terminals.kill_all();
         assert!(terminals.fronts().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_key_goes_through_while_the_programs_in_front_are_looked_at() {
+        let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(64));
+        let terminals = Terminals::new();
+        let dir = tempfile::tempdir().unwrap();
+        assert!(terminals.fronts_by(|_| panic!("nothing is open")).is_empty());
+        for id in ["s:1", "s:2"] {
+            let spec = PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: Some("cmd.exe"), env: &[] };
+            terminals.spawn(sink.clone(), id, spec).unwrap();
+        }
+        // One look for all of them.
+        let mut looks = 0;
+        let fronts = terminals.fronts_by(|shells| {
+            looks += 1;
+            assert_eq!(shells.len(), 2);
+            assert!(terminals.panes.try_lock().is_ok(), "the panes are held while the computer's processes are read");
+            shells.iter().map(|pid| pid + 1).collect()
+        });
+        assert_eq!((looks, fronts.len()), (1, 2));
+        assert!(fronts.iter().all(|front| front.foreground == front.pid + 1 && front.raw));
+        // The real look: each shell is at its prompt, or has the program it starts in front.
+        assert_eq!(terminals.fronts().len(), 2);
+        terminals.kill_all();
     }
 
     #[test]
