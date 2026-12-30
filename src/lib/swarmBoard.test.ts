@@ -265,4 +265,21 @@ describe("swarmBoard (PRO-616)", () => {
     ).toBe("desired-model");
     expect(getWorkerEffectiveModel({ model: "fallback-model" })).toBe("fallback-model");
   });
+
+  it("keeps chronological seq order for unsorted and pre-sorted boards without mutating input messages", () => {
+    const base = sampleState();
+    const unsortedMessages = [base.messages[3], base.messages[0], base.messages[2], base.messages[1]];
+    const unsortedState: SwarmBoardState = { ...base, messages: unsortedMessages };
+
+    expect(filterSwarmMessages(unsortedState).map((m) => m.seq)).toEqual([1, 2, 3, 4]);
+    expect(unsortedState.messages.map((m) => m.seq)).toEqual([4, 1, 3, 2]);
+    expect(groupMessagesByThread(unsortedState)[0].messages.map((m) => m.seq)).toEqual([2, 4]);
+
+    // Repeated search queries reuse cached per-message search haystacks and still return exact matches.
+    const sorted = sampleState();
+    expect(filterSwarmMessages(sorted, { query: "phase 3" }).map((m) => m.seq)).toEqual([1]);
+    expect(filterSwarmMessages(sorted, { query: "@p3-orchestration" }).map((m) => m.seq)).toEqual([3]);
+    expect(filterSwarmMessages(sorted, { query: "#4" }).map((m) => m.seq)).toEqual([4]);
+    expect(filterSwarmMessages(sorted)).not.toBe(sorted.messages);
+  });
 });
