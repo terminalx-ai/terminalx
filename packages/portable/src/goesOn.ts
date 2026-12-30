@@ -18,9 +18,14 @@ export interface WaitingTab {
  */
 export const GOES_ON_GRACE_MS = 30_000;
 
+/** Whether a time to go on by itself still holds. */
+export function goesOnSoon(goesOnAt: number | null | undefined, now = Date.now()): boolean {
+  return typeof goesOnAt === "number" && now < goesOnAt + GOES_ON_GRACE_MS;
+}
+
 /** Whether the chat is about to go on by itself. */
 export function goesOnByItself(tab: WaitingTab, now = Date.now()): boolean {
-  return tab.status === "waiting" && typeof tab.goesOnAt === "number" && now < tab.goesOnAt + GOES_ON_GRACE_MS;
+  return tab.status === "waiting" && goesOnSoon(tab.goesOnAt, now);
 }
 
 /** Whether to say that the chat's last turn failed: until somebody looks at it, or it goes on. */

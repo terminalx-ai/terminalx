@@ -222,6 +222,20 @@ describe("useCloudSession & cloudSessionBackend (P0-7, P0-8, P1-3, P2)", () => {
     expect(result.current!.backend.outbox?.followUps("t-1")).toEqual([{ clientCommandId: "fu-1", text: "next" }]);
   });
 
+  it("knows from the runtime's session list when a chat goes on by itself, and that it no longer does", async () => {
+    let told!: (sessions: unknown[]) => void;
+    const heard = vi.spyOn(mocks.client, "onSessions").mockImplementation(((listener: (sessions: unknown[]) => void) => { told = listener; return () => {}; }) as never);
+    const { result } = renderHook(() => useCloudSession("cloud:org-1:ws-1:s-1"));
+    await waitFor(() => expect(result.current?.checkoutPath).toBe("/workspace/repo"));
+    const says = (tab: object) => act(() => told([{ id: "s-1", projectPath: "/workspace/repo", cwd: "/workspace/repo", title: "Fix bug", created: "", modified: "", archived: false, pinned: false, tabs: [{ id: "t-1", ...tab }] }]));
+    act(() => { applyLiveTabs(scope, [tabInfo({ status: "waiting", process: "exited" })]); });
+    says({ goesOnAt: 5_000 });
+    expect(result.current!.session.tabs[0].goesOnAt).toBe(5_000);
+    says({});
+    expect(result.current!.session.tabs[0].goesOnAt).toBeUndefined();
+    heard.mockRestore();
+  });
+
   it("forwards plan revision message through respondPermission and wires outbox.dismiss", async () => {
     const backend = cloudSessionBackend({
       key: "cloud:org-1:ws-1:s-1",

@@ -94,12 +94,12 @@ import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
 import { otherCodeNotice } from "@/lib/recovery";
-import { CutOffTurnNotice } from "./CutOffTurnNotice";
+import { CutOffTurnNotice, GoesOnSoonNotice } from "./CutOffTurnNotice";
 import { ProgressLine } from "@/components/chat/ProgressLine";
 import { offersContinue } from "@terminalx/portable/progress";
 import { useSessionProgress } from "@/lib/sessionProgress";
 import { CodexProjectNotice } from "./CodexProjectNotice";
-import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, timerCard, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
+import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, timerCard, useGoesOnSoon, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
 import { cloudSessionWebUrl } from "@/lib/cloudWorkspaceLinks";
@@ -2257,6 +2257,10 @@ export function TabView({
     && (!lastTurn || Date.parse(lastTurn.ts) <= autoResumeControl.entry.armedAtMs); // Not one that somebody began since.
   // A message nobody wrote is about to be sent: that comes before anything else this place could say.
   const aboutToGoOn = cutOffTurn && (isAutoResumePending(autoResumeControl.entry) || autoResumeControl.entry.status === "dispatching");
+  // On another computer the timer is out of reach: only that it runs is known. The time may be one left from before the
+  // chat went on, so a turn begun since, or one that ended well, says nothing of it.
+  const soonThere = useGoesOnSoon(local ? null : tab.goesOnAt) && !local && !readOnly && tab.status !== "in_progress" && !recovery && !transcript.pendingAsks.length
+    && (!lastTurn || (Date.parse(lastTurn.ts) < tab.goesOnAt! && lastTurn.completed?.status !== "ok"));
   const failureSignIn = signInAgent
     ? {
         label: "Sign in & retry",
@@ -2292,10 +2296,11 @@ export function TabView({
   }, [handoffOriginMeta, session.tabs, tab.id, backend.key]);
   const cutOffNotice = (placement: "top" | "composer") => (
     <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5", placement === "top" && "pt-2")}>
-      <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} automatic={cutOffTurn ? autoResumeControl : null} />
+      {soonThere ? <GoesOnSoonNotice busy={recovering || !backend.caps.write} onStop={() => stop("banner")} />
+        : <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} automatic={cutOffTurn ? autoResumeControl : null} />}
     </div>
   );
-  const banner = (placement: "top" | "composer") => aboutToGoOn ? cutOffNotice(placement) : terminalPrompt ? (placement === "top" ? null :
+  const banner = (placement: "top" | "composer") => aboutToGoOn || soonThere ? cutOffNotice(placement) : terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
         busy={recovering || answering || !backend.caps.write} blockedReason={backend.approveBlockedReason ?? null}

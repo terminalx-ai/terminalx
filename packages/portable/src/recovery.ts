@@ -15,6 +15,9 @@ export const RECOVERY_MESSAGES: Record<RecoveryKind, string> = {
   failed: "The agent encountered an error. Review the conversation before continuing.",
 };
 
+/** What is said of a chat that goes on by itself, where nobody can stop its timer: on the phone, and of a chat on another computer. */
+export const GOES_ON_SOON = { title: "Goes on soon", message: "This answer was cut off. The chat goes on by itself soon." } as const;
+
 /**
  * A native Codex tab (#644) has no terminal until it is moved to one: what
  * the messages above send the reader to a terminal for, it says here instead.
@@ -387,7 +390,7 @@ export function recoveryOffer(kind: RecoveryKind | null, { asks, limitReset = fa
 }): RecoveryOffer {
   const open = asks === 0;
   if (goesOn && open && kind === "disconnected") {
-    return { title: "Goes on soon", message: "This answer was cut off. The chat goes on by itself soon.",
+    return { ...GOES_ON_SOON,
       signIn: false, resend: false, compact: false, retry: null, sendContinue: false, chooseModel: false, continueInNewSession: false };
   }
   return {

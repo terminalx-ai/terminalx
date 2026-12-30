@@ -694,6 +694,8 @@ export interface RuntimeSessionTab {
   /** Latest verified user/assistant message time; absent for unverified history. */
   lastMessageAt?: string | null;
   hasMessages?: boolean;
+  /** When its chat goes on by itself after its turn was cut off, in ms; absent when it does not, and from an older runtime. */
+  goesOnAt?: number | null;
   /** Tokens and estimated cost by model as of its last turn end (PRO-273); absent until one is read. */
   usage?: RuntimeTabUsage | null;
   /** On a machine (`machine/8`): the account the tab runs on, only when its agent has several there. */

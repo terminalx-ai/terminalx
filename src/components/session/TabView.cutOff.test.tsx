@@ -63,6 +63,7 @@ vi.mock("@/lib/api", async importOriginal => {
   return { ...original, api: { ...original.api, cloudAgentLogins: mocks.logins } };
 });
 
+import { GOES_ON_GRACE_MS } from "@terminalx/portable/goesOn";
 import { TabView } from "./TabView";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { applyEvent } from "@/lib/agentEvents";
@@ -152,6 +153,59 @@ describe("an answer a workspace restart cut off", () => {
     emit({ type: "assistant_text", text: "Done" } as Payload);
     emit({ type: "turn_completed", status: "ok", authFailed: false } as Payload);
     expect(button()).toBeNull();
+  });
+});
+
+describe("a chat on a cloud workspace or another computer that goes on by itself", () => {
+  beforeEach(() => { send.mockClear(); });
+  const goesOn = (next: "idle" | "waiting" | "in_progress" | "completed", goesOnAt?: number) => act(() => upsertSession({ ...session, tabs: [{ ...session.tabs[0], status: next, goesOnAt }] }));
+  const buttons = () => screen.queryAllByRole("button").map((one) => one.textContent?.trim()).filter((label) => /Continue|Retry|Stop session/.test(label ?? ""));
+  const soon = () => !!screen.queryByText(/This answer was cut off\. The chat goes on by itself soon\./);
+  /** A turn that was cut off a minute ago. */
+  const cutOffEarlier = () => {
+    const ts = new Date(Date.now() - 60_000).toISOString();
+    for (const payload of [{ type: "user_message", text: "Write the list", queued: false }, { type: "assistant_text", text: "1 - apple" }, { type: "status", text: NOTICE }] as Payload[]) act(() => applyEvent({ ...event(payload), ts }));
+  };
+
+  it.each(["idle", "waiting"] as const)("says so, and offers nothing that sends a second time until that time has run out (%s)", async (now) => {
+    render(<Harness backend={cloudBackend()} />);
+    cutOffEarlier();
+    // Its time has come, and what is left of the grace after it runs out in a moment.
+    goesOn(now, Date.now() - GOES_ON_GRACE_MS + 400);
+    expect([soon(), buttons()]).toEqual([true, ["Stop session"]]);
+    await act(async () => { await new Promise((done) => setTimeout(done, 500)); });
+    expect([soon(), buttons()]).toEqual([false, ["Continue"]]);
+  });
+
+  it("says so to somebody who may only read, too, who cannot stop it", () => {
+    render(<Harness backend={cloudBackend({ caps: { ...localSessionBackend(session.id).caps, local: false, recovery: false, write: false } })} />);
+    cutOffEarlier();
+    goesOn("waiting", Date.now() + 10_000);
+    expect(soon()).toBe(true);
+    expect((screen.getByRole("button", { name: "Stop session" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("says it no more once the chat went on, whatever time is still known", () => {
+    render(<Harness backend={cloudBackend()} />);
+    cutOffEarlier();
+    const at = Date.now() - 1_000;
+    goesOn("waiting", at);
+    expect(soon()).toBe(true);
+    goesOn("in_progress", at);
+    expect(soon()).toBe(false);
+    // It went on and is through already; its time came before that turn.
+    emit({ type: "user_message", text: "Continue where you left off.", queued: false } as Payload);
+    emit({ type: "turn_completed", status: "ok", authFailed: false } as Payload);
+    goesOn("completed", at);
+    expect(soon()).toBe(false);
+  });
+
+  it("says nothing over a question, which comes first", () => {
+    render(<Harness backend={cloudBackend()} />);
+    cutOffEarlier();
+    emit({ type: "permission_requested", requestId: "p1", toolUseId: "u1", toolName: "Bash", input: { command: "ls" }, options: [{ id: "allow", kind: "allow_once", label: "Allow" }] } as unknown as Payload);
+    goesOn("waiting", Date.now() + 10_000);
+    expect(soon()).toBe(false);
   });
 });
 

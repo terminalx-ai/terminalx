@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { GOES_ON_GRACE_MS, goesOnSoon } from "@terminalx/portable/goesOn";
 import { formatResetCountdown } from "@/lib/statusTime";
 import type { RecoveryKind } from "@/types/events";
 
@@ -82,6 +83,18 @@ export function timerCard(entry: AutoResumeEntry | null | undefined, recovery: R
   if (entry.cutOff.cause === "disconnected") return recovery ? "warning" : stands ? "notice" : null;
   // Restarted once more before it went on: only the person says whether it still should.
   return stands || entry.status === "exhausted" || entry.cancelReason === "restart_requires_confirmation" ? "notice" : null;
+}
+
+/** Whether a time to go on by itself still holds; drawn again once it has run out. */
+export function useGoesOnSoon(goesOnAt: number | null | undefined): boolean {
+  const [, ranOut] = useState(0);
+  const soon = goesOnSoon(goesOnAt);
+  useEffect(() => {
+    if (!soon || goesOnAt == null) return;
+    const timer = setTimeout(() => ranOut((count) => count + 1), Math.min(Math.max(0, goesOnAt + GOES_ON_GRACE_MS - Date.now()), 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [soon, goesOnAt]);
+  return soon;
 }
 
 export function remainingAutoResumeBudget(entry: AutoResumeEntry): number {

@@ -448,7 +448,7 @@ export function useMachineSession(key: string): CloudSessionModel | null {
             // What the machine keeps of the tab in its session list: its usage and the account it runs on (PRO-408).
             const listed = runtimeSession?.tabs.find((candidate) => candidate.id === tab.tabId);
             return {
-              ...tabEntry(tab, false),
+              ...tabEntry(tab, false, listed),
               title: cloudTabTitle(tab.info.title, runtimeSession?.title, runtimeSession?.tabs.length ? runtimeSession.tabs[0].id === tab.tabId : index === 0),
               hasMessages: tab.info.hasMessages ?? listed?.hasMessages,
               usage: listed?.usage ?? null,
