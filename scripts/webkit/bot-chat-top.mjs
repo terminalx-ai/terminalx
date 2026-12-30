@@ -169,7 +169,11 @@ try {
   const jobs = states.filter(({ name }) => !process.argv[2] || name.includes(process.argv[2])).flatMap((state) => cases.map((size) => [state, size]));
   // Four pages at a time: each is its own, and the checks do not time anything.
   await Promise.all([0, 1, 2, 3].map(async () => {
-    for (let job = jobs.shift(); job; job = jobs.shift()) failed += await look(...job);
+    for (let job = jobs.shift(); job; job = jobs.shift()) {
+      // In two steps: `failed += await` would add to the count from before the wait, and lose what the others found.
+      const found = await look(...job);
+      failed += found;
+    }
   }));
 } finally {
   await browser.close();

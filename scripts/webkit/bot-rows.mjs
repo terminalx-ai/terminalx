@@ -226,7 +226,11 @@ try {
   const sizes = [[1280, 800], [760, 520]].flatMap(([width, height]) => ["dark", "light"].map((colorScheme) => ({ width, height, colorScheme })));
   const jobs = cases.filter(({ name }) => !process.argv[2] || name.includes(process.argv[2])).flatMap((entry) => sizes.map((size) => [entry, size]));
   await Promise.all([0, 1, 2, 3].map(async () => {
-    for (let job = jobs.shift(); job; job = jobs.shift()) failed += await look(...job);
+    for (let job = jobs.shift(); job; job = jobs.shift()) {
+      // In two steps: `failed += await` would add to the count from before the wait, and lose what the others found.
+      const found = await look(...job);
+      failed += found;
+    }
   }));
 } finally {
   await browser.close();
