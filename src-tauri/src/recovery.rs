@@ -917,7 +917,7 @@ mod lifecycle_tests {
         let long: String = (1..=40).map(|line| format!("line {line}\n")).collect();
         assert_eq!(kept(&long), "line 1\n…\nline 39\nline 40");
         let secret = kept("fatal: https://me:hunter2@example.com/private?token=abc\nAuthorization: Bearer abcdef0123456789\nPASSWORD=hunter2 in /Users/someone/work");
-        for hidden in ["hunter2", "abcdef0123456789", "token=abc", "someone"] { assert!(!secret.contains(hidden), "{hidden}: {secret}"); }
+        for hidden in ["hunter2", "abcdef0123456789", "token=abc", "someone"] { assert!(!secret.contains(hidden), "sanitization failed for expected redaction token: {hidden}"); }
         assert!(kept(&"x ".repeat(5_000)).chars().count() <= DETAIL_CHARS);
         assert_eq!(kept(" \n"), RecoveryKind::Tool.message(), "nothing was said");
     }
