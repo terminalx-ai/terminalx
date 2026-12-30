@@ -168,7 +168,7 @@ try {
   assert.equal(await page.getByText(/^rotate-b{72}$/).count(),0,'closing removes the rotated secret immediately');
   await dialog.getByRole('button',{name:'Show runs',exact:true}).click();
   await dialog.getByTestId('automation-run-webhook-failed').getByText(/prompt exceeded 32 KiB.*Webhook/).waitFor();
-  await dialog.getByTestId('automation-run-manual-completed').getByText(/Completed.*Manual/).waitFor();
+  await dialog.getByTestId('automation-run-manual-completed').getByText(/Completed.*Started by hand/).waitFor();
   await checkLayout(dialog,'rotated state and run history');
   assert.deepEqual(errors,[]);await page.close();console.log('ok cloud-automations '+width+'px: real form, single trigger, filters, authoritative IDs, fresh quote, run states and webhook create/rotate');
  }
