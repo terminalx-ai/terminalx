@@ -904,12 +904,12 @@ function ChannelRow({
   onAction: () => void;
 }) {
   return (
-    <li className="flex h-9 min-w-0 items-center gap-2.5 ps-2 @max-[260px]:gap-2">
+    <li className="flex h-9 min-w-0 items-center gap-2.5 ps-2 @max-[260px]:gap-1.5">
       {icon}
       <span className="min-w-0 flex-1 truncate text-sm text-foreground">{name}</span>
       {/* The narrowest panel has room for the name or for this: the tick on the icon and Manage say it too. */}
       {connected && <StateWord tone="done" className="shrink-0 @max-[260px]:hidden">On</StateWord>}
-      <Button size="xs" variant={connected ? "ghost" : "secondary"} disabled={disabled} onClick={onAction} aria-label={`${actionLabel} ${name}`}>{actionLabel}</Button>
+      <Button size="xs" variant={connected ? "ghost" : "secondary"} disabled={disabled} onClick={onAction} aria-label={`${actionLabel} ${name}`} className="@max-[260px]:px-1.5">{actionLabel}</Button>
     </li>
   );
 }
