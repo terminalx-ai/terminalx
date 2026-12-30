@@ -79,6 +79,7 @@ import {
   workerStateWord,
   type PublishedSwarmOverview,
   type SwarmBoardState,
+  type SwarmHeldWake,
   type SwarmHostStats,
   type SwarmMachineTarget,
   type SwarmMessage,
@@ -452,6 +453,13 @@ interface UnifiedThread {
 
 /** No answer is no refusal: the message may have arrived all the same. */
 const MAY_HAVE_ARRIVED_RE = /timed out|did not answer|outcome|connection (?:dropped|changed|lost|closed)/i;
+/** Why an agent stands still, on its row. */
+const HELD_WORDS: Record<SwarmHeldWake["reason"], string> = {
+  noPlace: "Waits for a free place",
+  undelivered: "Could not be reached",
+  restart: "Cut off when TerminalX closed. Write to it to go on.",
+};
+
 /** Where a failed "Add agent" is told: no agent's name can hold a space. */
 const ADD_FORM = "add form";
 const TERMINAL_WORKER_STATES = new Set<string>(["killed", "stopped", "done", "failed"]);
@@ -1705,9 +1713,9 @@ export function SwarmBoardView({
               {held && (
                 <span data-testid={`swarm-worker-held-${handle}`} title={`Since ${formatMessageTime(held.since)}`} className="inline-flex items-center gap-1.5">
                   <StateWord tone={held.reason === "undelivered" ? "failed" : "neutral"}>
-                    {held.reason === "undelivered" ? "Could not be reached" : "Waits for a free place"}
+                    {HELD_WORDS[held.reason]}
                   </StateWord>
-                  <span className="tabular-nums">{held.unread} {held.unread === 1 ? "message" : "messages"} unread</span>
+                  {held.unread > 0 && <span className="tabular-nums">{held.unread} {held.unread === 1 ? "message" : "messages"} unread</span>}
                 </span>
               )}
               {metaParts.length > 0 && (

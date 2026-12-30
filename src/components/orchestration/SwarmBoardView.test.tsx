@@ -424,11 +424,12 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
 
   it("says on an agent's row that messages wait for it, and why, until it works again", () => {
     const like = mockBoardState.workers[2];
-    const held = (reason: "noPlace" | "undelivered", unread: number) => ({ since: "2026-12-03T18:20:00Z", unread, reason });
-    const board = (state: "waiting" | "working"): SwarmBoardState => ({ ...mockBoardState, workers: [mockBoardState.workers[0], { ...like, id: "a", name: "queued", state, heldWake: held("noPlace", 2) }, { ...like, id: "b", name: "silent", state, heldWake: held("undelivered", 1) }] });
+    const held = (reason: "noPlace" | "undelivered" | "restart", unread: number) => ({ since: "2026-12-03T18:20:00Z", unread, reason });
+    const board = (state: "waiting" | "working"): SwarmBoardState => ({ ...mockBoardState, workers: [mockBoardState.workers[0], { ...like, id: "a", name: "queued", state, heldWake: held("noPlace", 2) }, { ...like, id: "b", name: "silent", state, heldWake: held("undelivered", 1) }, { ...like, id: "c", name: "cut", state, heldWake: held("restart", 0) }] });
     const { rerender } = render(<SwarmBoardView state={board("waiting")} initialTab="members" />);
     expect(screen.getByTestId("swarm-worker-held-queued").textContent).toBe("Waits for a free place2 messages unread");
     expect(screen.getByTestId("swarm-worker-held-silent").textContent).toBe("Could not be reached1 message unread");
+    expect(screen.getByTestId("swarm-worker-held-cut").textContent).toBe("Cut off when TerminalX closed. Write to it to go on.");
     rerender(<SwarmBoardView state={board("working")} initialTab="members" />);
     expect(screen.queryByTestId("swarm-worker-held-queued")).toBeNull();
   });

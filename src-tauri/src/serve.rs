@@ -883,6 +883,9 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         lifetime.window.handed_over(adopted.record.window);
     }
     crate::workspace_setup::recover(&manager);
+    if !options.self_test {
+        manager.swarm_host().settle_after_restart_soon();
+    }
     let hooked = manager.clone();
     // A cloud browser session never outlives its agent's CLI launch (PRO-209).
     let launches = manager.clone();

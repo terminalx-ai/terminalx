@@ -103,8 +103,35 @@ const BROADCAST_CAPACITY: usize = 256;
 const MEMBER_STATE_RUNNING: &str = "RUNNING";
 const MEMBER_STATE_KILLED: &str = "KILLED";
 
-static DONE_MARKER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|\s)\[done\](?:\s|$)").expect("valid done regex"));
+/// Code says nothing about the work itself: a marker in it is only quoted.
+static CODE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)```.*?(?:```|$)|`[^`\n]*`").expect("valid code regex"));
+static DONE_MARKER: LazyLock<Marker> = LazyLock::new(|| Marker::new("done"));
+static BLOCKED_MARKER: LazyLock<Marker> = LazyLock::new(|| Marker::new("blocked"));
+
+/// Where a word in square brackets is a member's report, and not only talked about. The window
+/// reads it by the same rule: `parseDoneMarker` in src/lib/swarmBoard.ts.
+struct Marker {
+    /// At the start of a line, after the names it is for.
+    first: Regex,
+    /// The last thing said, before the names it is for.
+    last: Regex,
+}
+
+impl Marker {
+    fn new(word: &str) -> Self {
+        let name = r"@#?[A-Za-z0-9_-]+";
+        Self {
+            first: Regex::new(&format!(r"(?im)^[ \t]*(?:{name}[,:]?[ \t]+)*(?:\*\*)?\[{word}\]")).expect("valid marker regex"),
+            last: Regex::new(&format!(r"(?i)(?:^|\s)(?:\*\*)?\[{word}\](?:\*\*)?[.!]?(?:\s+{name}[.,]?)*\s*$")).expect("valid marker regex"),
+        }
+    }
+
+    fn is_in(&self, text: &str) -> bool {
+        let said = CODE_RE.replace_all(text, "x");
+        self.first.is_match(&said) || self.last.is_match(&said)
+    }
+}
 
 fn default_member_state_running() -> String {
     MEMBER_STATE_RUNNING.to_string()
@@ -371,6 +398,31 @@ pub struct SwarmMember {
     /// stopped when the device answers again.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stop_pending: bool,
+    /// Messages wait for this member and the host has not woken it. Gone once it is woken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_wake: Option<HeldWake>,
+}
+
+/// Why messages wait for a member that is not working.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HeldWakeReason {
+    /// As many members are at work as may be at once.
+    NoPlace,
+    /// Every try to wake it failed.
+    Undelivered,
+    /// Its turn was cut off, or a message waited, when the runtime ended. Nothing starts it again
+    /// but a person who writes, or news after the start.
+    Restart,
+}
+
+/// A wake the host holds back or could not deliver, for the member's row on the board.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeldWake {
+    pub since: String,
+    pub unread: u64,
+    pub reason: HeldWakeReason,
 }
 
 impl SwarmMember {
@@ -432,6 +484,7 @@ impl SwarmMember {
         self.state = SwarmMemberState::Killed;
         self.desired_state = MEMBER_STATE_KILLED.to_string();
         self.phase = MEMBER_STATE_KILLED.to_string();
+        self.held_wake = None;
     }
 }
 
@@ -1421,9 +1474,20 @@ pub fn extract_channel_mentions(text: &str) -> Vec<String> {
     scan_mentions_and_channels(text).1
 }
 
-/// Whether `text` contains a standalone `[done]` completion marker (case-insensitive).
+/// Whether `text` reports finished work: `[done]` at the start of a line or as the last thing
+/// said. Inside a sentence, in quotation marks, after a list dash or in code it counts for nothing.
 pub fn parse_done_marker(text: &str) -> bool {
-    DONE_MARKER_RE.is_match(text)
+    DONE_MARKER.is_in(text)
+}
+
+/// Whether `text` says that its writer is stuck: `[blocked]`, by the rule of [`parse_done_marker`].
+pub fn parse_blocked_marker(text: &str) -> bool {
+    BLOCKED_MARKER.is_in(text)
+}
+
+/// Whether a member says with `message` that it is finished or stuck.
+fn is_report(message: &SwarmBoardMessage) -> bool {
+    message.is_done || parse_blocked_marker(&message.text)
 }
 
 /// Whether `message` is a control message (explicit flag or `"control"` tag).
@@ -1503,6 +1567,10 @@ pub fn concerned_by(
         SwarmWakeMode::Working => false,
         SwarmWakeMode::Anything => true,
         SwarmWakeMode::Mentions => {
+            // A worker that forgot to name the coordinator would leave it waiting for good.
+            if target == "coordinator" && is_report(message) {
+                return true;
+            }
             let (mentions, chan_mentions) = scan_mentions_and_channels(&message.text);
             let group_prefix = member_group_prefix(&target);
             if mentions
@@ -1534,7 +1602,7 @@ pub fn message_matches_waiter(
     if normalize_handle(&message.sender) == target {
         return false;
     }
-    if !mentions_only {
+    if !mentions_only || (target == "coordinator" && is_report(message)) {
         return true;
     }
     let mentions = if message.mentions.is_empty() {
@@ -1900,6 +1968,24 @@ impl SwarmInstance {
             .count()
     }
 
+    /// Members at work now, or being woken. One that only waits for a message takes no place from
+    /// another that has one to read, whatever it reported last.
+    fn members_at_work(&self) -> usize {
+        self.plan
+            .members
+            .iter()
+            .filter(|m| m.is_live() && (m.wake_mode == SwarmWakeMode::Working || self.leased.contains_key(&m.name)))
+            .count()
+    }
+
+    /// The messages that would wake `member` and that it has not read, oldest first.
+    fn unread_wakes(&self, member: &SwarmMember) -> Vec<&SwarmBoardMessage> {
+        self.messages_after(member.wait_since.max(member.last_read_seq))
+            .iter()
+            .filter(|msg| concerned_by(member, msg, &self.active_channels))
+            .collect()
+    }
+
     /// Refuse a new worker when `max_members` slots are already held.
     fn ensure_member_slot(&self, max_members: Option<usize>) -> Result<()> {
         let Some(max_members) = max_members else { return Ok(()) };
@@ -2114,8 +2200,8 @@ impl SwarmInstance {
             }
         }
         let seq = message.seq;
-        // The host posts a remote worker's report for it. That worker cannot read this board,
-        // so its report must not count what arrived during the turn as read.
+        // What the host posts for a worker (a remote one's report, or how a turn ended) says
+        // nothing of what that worker has read: messages that arrived during the turn still wait.
         let relayed = message.tags.iter().any(|tag| tag == REMOTE_RELAY_TAG);
         for member in &mut self.plan.members {
             if member.name == message.sender {
@@ -2126,6 +2212,7 @@ impl SwarmInstance {
                 }
                 member.last_read_seq = member.last_read_seq.max(seq);
                 member.wait_since = member.wait_since.max(seq);
+                member.held_wake = None;
                 if self.pending.get(&member.name).is_some_and(|&through| through <= member.wait_since) {
                     self.pending.remove(&member.name);
                 }
@@ -2439,6 +2526,7 @@ impl SwarmManager {
             last_post_seq: 0,
             brief: Some(goal.clone()),
             stop_pending: false,
+            held_wake: None,
         };
         coordinator.sync_model();
 
@@ -3327,6 +3415,7 @@ impl SwarmManager {
             last_post_seq: 0,
             brief: Some(brief.clone()),
             stop_pending: false,
+            held_wake: None,
         };
         member.sync_model();
 
@@ -3836,7 +3925,7 @@ impl SwarmManager {
         Ok(())
     }
 
-    /// A remote worker gets its brief as its first prompt, so the board's copy counts as read.
+    /// A worker gets its brief as its first prompt, so the board's copy counts as read.
     pub fn mark_brief_delivered(&self, swarm_id: &str, name: &str) -> Result<()> {
         let handle = normalize_handle(name);
         let brief_seq = {
@@ -4036,6 +4125,7 @@ impl SwarmManager {
         if next_read > prev_read {
             let now = Utc::now().to_rfc3339();
             inst.plan.members[member_idx].last_read_seq = next_read;
+            inst.plan.members[member_idx].held_wake = None;
             inst.plan.members[member_idx].last_active_at = Some(now.clone());
             inst.plan.updated_at = now;
             inst.persist_state_files()?;
@@ -4305,22 +4395,27 @@ impl SwarmManager {
         self.take_wake_capped(swarm_id, None, available_fn)
     }
 
-    /// [`Self::take_wake_if`]; with `max_members`, a wake for a member that holds no slot (a
-    /// worker parked after its done report) waits while the slots are full, since waking it
-    /// runs it again.
+    /// [`Self::take_wake_if`]; with `max_members`, a worker's wake waits while that many members
+    /// are at work, and the one whose messages came first goes first. The coordinator never
+    /// waits: the others' reports go to it.
     fn take_wake_capped<F>(&self, swarm_id: &str, max_members: Option<usize>, mut available_fn: F) -> Option<SwarmWake>
     where
         F: FnMut(&SwarmMember) -> bool,
     {
         let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
         let inst = swarms.get_mut(swarm_id)?;
-        let held = inst.held_member_slots();
+        let full = max_members.is_some_and(|max| inst.members_at_work() >= max);
+        let mut waiting: Vec<(String, u64)> = inst.pending.iter().map(|(name, &through)| (name.clone(), through)).collect();
+        if max_members.is_some() {
+            waiting.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        }
 
         // Collect dead/stale entries to prune and locate the first available member in sorted order.
         let mut stale_keys = Vec::new();
         let mut chosen: Option<(String, u64, Option<String>, Option<String>)> = None;
 
-        for (member_name, &through) in &inst.pending {
+        for (member_name, through) in &waiting {
+            let through = *through;
             let Some(member) = inst.plan.members.iter().find(|m| &m.name == member_name) else {
                 stale_keys.push(member_name.clone());
                 continue;
@@ -4335,7 +4430,7 @@ impl SwarmManager {
             if inst.leased.contains_key(member_name) {
                 continue;
             }
-            if max_members.is_some_and(|max| held >= max) && !holds_member_slot(member, &inst.messages) {
+            if full && member.name != "coordinator" {
                 continue;
             }
             if available_fn(member) {
@@ -4378,6 +4473,189 @@ impl SwarmManager {
         None
     }
 
+    /// The workers whose wake waits only because `max_members` members are at work already.
+    pub fn waiting_for_a_place(&self, swarm_id: &str, max_members: usize) -> Vec<String> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let Some(inst) = swarms.get(swarm_id).filter(|inst| inst.members_at_work() >= max_members) else {
+            return Vec::new();
+        };
+        inst.pending
+            .keys()
+            .filter(|name| name.as_str() != "coordinator" && !inst.leased.contains_key(*name))
+            .filter(|name| inst.plan.members.iter().any(|m| &m.name == *name && m.is_live() && m.wake_mode != SwarmWakeMode::Working))
+            .cloned()
+            .collect()
+    }
+
+    /// Note on `name` that messages wait for it and why. Returns the member that wrote the oldest of
+    /// them when this was not known yet, so that it is told once; `None` otherwise, when nothing
+    /// waits, or when only the board's own lines or a person's do.
+    pub fn hold_wake(&self, swarm_id: &str, name: &str, reason: HeldWakeReason) -> Result<Option<String>> {
+        let handle = normalize_handle(name);
+        let (updated, tx, sender) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let Some(idx) = inst.plan.members.iter().position(|m| m.name == handle && m.is_live()) else {
+                return Ok(None);
+            };
+            let waiting = inst.unread_wakes(&inst.plan.members[idx]);
+            if waiting.is_empty() {
+                return Ok(None);
+            }
+            let sender = waiting.iter().map(|msg| &msg.sender).find(|sender| inst.plan.members.iter().any(|m| m.is_live() && &m.name == *sender)).cloned();
+            let unread = waiting.len() as u64;
+            let now = Utc::now().to_rfc3339();
+            let known = inst.plan.members[idx].held_wake.take().filter(|held| held.reason == reason);
+            let same = known.as_ref().is_some_and(|held| held.unread == unread);
+            let is_new = known.is_none();
+            let since = known.map_or_else(|| now.clone(), |held| held.since);
+            inst.plan.members[idx].held_wake = Some(HeldWake { since, unread, reason });
+            if same {
+                return Ok(None);
+            }
+            inst.plan.updated_at = now;
+            inst.persist_state_files()?;
+            (inst.plan.members[idx].clone(), inst.tx.clone(), sender.filter(|_| is_new))
+        };
+        // The whole member: no smaller event carries this.
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::MemberAdded {
+                swarm_id: swarm_id.to_string(),
+                member: Box::new(updated),
+            },
+        );
+        Ok(sender)
+    }
+
+    /// `name` is at work, or a person wrote to it: nothing holds it any more. With `only`, just when
+    /// it was held for that reason.
+    pub fn release_held_wake(&self, swarm_id: &str, name: &str, only: Option<HeldWakeReason>) -> Result<()> {
+        let handle = normalize_handle(name);
+        let (updated, tx) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == handle) else {
+                return Ok(());
+            };
+            if !member.held_wake.as_ref().is_some_and(|held| only.is_none_or(|reason| held.reason == reason)) {
+                return Ok(());
+            }
+            member.held_wake = None;
+            let updated = member.clone();
+            inst.plan.updated_at = Utc::now().to_rfc3339();
+            inst.persist_state_files()?;
+            (updated, inst.tx.clone())
+        };
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::MemberAdded {
+                swarm_id: swarm_id.to_string(),
+                member: Box::new(updated),
+            },
+        );
+        Ok(())
+    }
+
+    /// Whether messages that concern `name` are unread while it is not working.
+    pub fn has_unread_wake(&self, swarm_id: &str, name: &str) -> bool {
+        let handle = normalize_handle(name);
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        swarms.get(swarm_id).is_some_and(|inst| {
+            inst.plan.members.iter().find(|m| m.name == handle).is_some_and(|m| !inst.unread_wakes(m).is_empty())
+        })
+    }
+
+    /// Queue what `name` has not read, to be sent with the next pump. `false` when it has read
+    /// all of it, works or is being woken: then an earlier try did arrive, and nothing is sent again.
+    pub fn requeue_unread(&self, swarm_id: &str, name: &str) -> Result<bool> {
+        let handle = normalize_handle(name);
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms
+            .get_mut(swarm_id)
+            .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        if inst.leased.contains_key(&handle) {
+            return Ok(false);
+        }
+        if let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == handle) {
+            member.wait_since = member.wait_since.max(member.last_read_seq);
+        }
+        inst.rescan_pending_for_member(&handle);
+        let waits = inst.pending.contains_key(&handle);
+        inst.persist_checkpoint()?;
+        Ok(waits)
+    }
+
+    /// The coordinator's last failed turn was a try of the host's own: it does not bring it
+    /// nearer to [`COORDINATOR_MAX_FAILED_TURNS`].
+    pub fn forgive_failed_turn(&self, swarm_id: &str, name: &str) {
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = swarms.get_mut(swarm_id).and_then(|inst| inst.failed_turns.get_mut(&normalize_handle(name))) {
+            *count = count.saturating_sub(1);
+        }
+    }
+
+    /// Park a member that stands at work though its turn no longer runs. With `requeue`, what it
+    /// has not read is queued for it, and its row says why it stands still. `false` when it was not
+    /// at work.
+    pub fn park_cut_off(&self, swarm_id: &str, name: &str, requeue: bool) -> Result<bool> {
+        let handle = normalize_handle(name);
+        let now = Utc::now().to_rfc3339();
+        let (updated, tx) = {
+            let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+            let inst = swarms
+                .get_mut(swarm_id)
+                .ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+            let Some(idx) = inst.plan.members.iter().position(|m| m.name == handle && m.is_live() && m.wake_mode == SwarmWakeMode::Working) else {
+                return Ok(false);
+            };
+            // Kept: when it was last at work says how long ago the turn was cut off.
+            let active = inst.plan.members[idx].last_active_at.clone();
+            inst.park_member_quietly(idx, &now);
+            inst.plan.members[idx].last_active_at = active;
+            inst.wake_turns.remove(&handle);
+            if requeue {
+                inst.rescan_pending_for_member(&handle);
+                let unread = inst.unread_wakes(&inst.plan.members[idx]).len() as u64;
+                inst.plan.members[idx].held_wake = Some(HeldWake { since: now.clone(), unread, reason: HeldWakeReason::Restart });
+            }
+            inst.refresh_host_busy_flag();
+            inst.plan.updated_at = now;
+            inst.persist_state_files()?;
+            inst.persist_host_stats()?;
+            (inst.plan.members[idx].clone(), inst.tx.clone())
+        };
+        self.emit_event(
+            Some(&tx),
+            SwarmBoardEvent::MemberStateChanged {
+                swarm_id: swarm_id.to_string(),
+                name: handle,
+                state: SwarmMemberState::Waiting,
+            },
+        );
+        if updated.held_wake.is_some() {
+            self.emit_event(
+                Some(&tx),
+                SwarmBoardEvent::MemberAdded {
+                    swarm_id: swarm_id.to_string(),
+                    member: Box::new(updated),
+                },
+            );
+        }
+        Ok(true)
+    }
+
+    /// Take the wakes that were on their way when the runtime ended: whoever settles them asks
+    /// each member's read mark whether they arrived.
+    pub fn take_uncertain_deliveries(&self, swarm_id: &str) -> Vec<SwarmWake> {
+        let mut swarms = self.swarms.write().unwrap_or_else(|e| e.into_inner());
+        swarms.get_mut(swarm_id).map(|inst| std::mem::take(&mut inst.uncertain_deliveries)).unwrap_or_default()
+    }
+
     /// Acknowledge or reject a previously leased [`SwarmWake`].
     ///
     /// - Verifies exact `wake.lease` match against the active lease.
@@ -4416,6 +4694,7 @@ impl SwarmManager {
                 let member_id = inst.plan.members.iter().find(|m| m.name == handle).map(|m| m.id.clone()).unwrap_or_default();
                 let turn_ended = inst.remote_records.get_mut(&member_id).and_then(|record| record.open_wake.take()).is_some_and(|open| open.turn_ended);
                 if let Some(member) = inst.plan.members.iter_mut().find(|m| m.name == handle) {
+                    member.held_wake = None;
                     if member.is_live() && turn_ended {
                         member.last_nudged_seq = member.last_nudged_seq.max(wake.through);
                         member.last_read_seq = member.last_read_seq.max(wake.through);
@@ -5123,6 +5402,8 @@ impl SwarmManager {
                     member.desired_state = MEMBER_STATE_RUNNING.to_string();
                     member.phase = MEMBER_STATE_RUNNING.to_string();
                     member.wake_mode = SwarmWakeMode::Working;
+                    // Also when a person wrote in its own chat: it does not wait for a place any more.
+                    member.held_wake = None;
                 }
                 SwarmMemberState::Waiting => {
                     member.desired_state = MEMBER_STATE_RUNNING.to_string();
@@ -6652,6 +6933,7 @@ mod tests {
             last_post_seq: 0,
             brief: None,
             stop_pending: false,
+            held_wake: None,
         }
     }
 
@@ -6694,6 +6976,32 @@ mod tests {
         assert!(parse_done_marker("@coordinator [done] Finished backend"));
         assert!(parse_done_marker("[DONE]"));
         assert!(!parse_done_marker("Not [done]yet"));
+    }
+
+    /// The texts of `parseDoneMarker` in src/lib/swarmBoard.test.ts, word for word: the board and
+    /// the window must never read one differently.
+    #[test]
+    fn a_marker_counts_where_it_reports_and_not_where_it_is_talked_about() {
+        for (text, report) in [
+            ("[done] All tests pass.", true),
+            ("@coordinator, @w2: [done] Ready", true),
+            ("**[done]** Ready", true),
+            ("What I did.\n\n[done] It works.", true),
+            ("The report is long. [done]", true),
+            ("The report is long. [done] @coordinator", true),
+            ("From a worker's [done] until the main agent wakes: 4 s", false),
+            ("- **[done] until the main agent wakes, 4 s:** two waits", false),
+            ("The text says \"conclude with [done]\"", false),
+            ("Write `[done]`", false),
+            ("```\n[done] example\n```", false),
+            ("The report is long. [done].", true),
+            ("```\n[done] in code that is never closed", false),
+        ] {
+            assert_eq!(parse_done_marker(text), report, "{text:?}");
+            let stuck = text.replace("[done]", "[blocked]");
+            assert_eq!(parse_blocked_marker(&stuck), report, "{stuck:?}");
+            assert!(!parse_done_marker(&stuck) && !parse_blocked_marker(text), "{text:?}");
+        }
     }
 
     #[test]
@@ -8108,6 +8416,7 @@ mod tests {
                 last_post_seq: 3,
                 brief: Some("Build RPC".into()),
                 stop_pending: false,
+                held_wake: None,
             }),
         };
 
@@ -8830,13 +9139,53 @@ mod tests {
         let done = mgr.post_message(&swarm.swarm_id, "alpha", "[done] shipped").unwrap();
         mgr.park(&swarm.swarm_id, "alpha", done.seq, SwarmWakeMode::Mentions).unwrap();
         mgr.post_message(&swarm.swarm_id, "coordinator", "@alpha one more thing").unwrap();
-        // Coordinator and beta hold the two slots; alpha finished and holds none.
+        // Only beta is at work: the coordinator waits for a message, and takes no place from alpha.
         assert!(
-            mgr.take_wake_within(&swarm.swarm_id, 2, |_| true).is_none(),
-            "a wake that would run a third member waits"
+            mgr.take_wake_within(&swarm.swarm_id, 1, |m| m.name != "coordinator").is_none(),
+            "a wake that would run a second member waits"
         );
-        let wake = mgr.take_wake_within(&swarm.swarm_id, 3, |_| true).expect("room for it");
+        assert_eq!(mgr.waiting_for_a_place(&swarm.swarm_id, 1), ["alpha"]);
+        assert!(mgr.waiting_for_a_place(&swarm.swarm_id, 2).is_empty());
+        // Said once, and kept on the member until it is woken.
+        let held = |mgr: &SwarmManager| {
+            let snap = mgr.get_swarm_snapshot(&swarm.swarm_id).unwrap();
+            snap.workers.into_iter().find(|m| m.name == "alpha").unwrap().held_wake
+        };
+        assert_eq!(mgr.hold_wake(&swarm.swarm_id, "alpha", HeldWakeReason::NoPlace).unwrap().as_deref(), Some("coordinator"));
+        assert_eq!(mgr.hold_wake(&swarm.swarm_id, "alpha", HeldWakeReason::NoPlace).unwrap(), None);
+        let first = held(&mgr).unwrap();
+        assert_eq!((first.unread, first.reason), (1, HeldWakeReason::NoPlace));
+        mgr.post_message(&swarm.swarm_id, "coordinator", "@alpha and another").unwrap();
+        assert_eq!(mgr.hold_wake(&swarm.swarm_id, "alpha", HeldWakeReason::NoPlace).unwrap(), None, "still the same wait");
+        let second = held(&mgr).unwrap();
+        assert_eq!((second.unread, &second.since), (2, &first.since));
+
+        // At work for another reason: it waits no more. The oldest message of a member is the one
+        // that is told about, never a line of the board.
+        mgr.update_member_state(&swarm.swarm_id, "alpha", SwarmMemberState::Working).unwrap();
+        assert_eq!(held(&mgr), None);
+        mgr.update_member_state(&swarm.swarm_id, "alpha", SwarmMemberState::Waiting).unwrap();
+        mgr.post_message(&swarm.swarm_id, "beta", "@alpha mine came later").unwrap();
+        mgr.post_message(&swarm.swarm_id, "terminalx", "@alpha a line of the board").unwrap();
+        assert_eq!(mgr.hold_wake(&swarm.swarm_id, "alpha", HeldWakeReason::NoPlace).unwrap().as_deref(), Some("coordinator"));
+
+        // A person writes in its own chat.
+        mgr.release_held_wake(&swarm.swarm_id, "alpha", Some(HeldWakeReason::Restart)).unwrap();
+        assert!(held(&mgr).is_some(), "held for another reason");
+        mgr.release_held_wake(&swarm.swarm_id, "alpha", None).unwrap();
+        assert_eq!(held(&mgr), None);
+        // Only the board's own line waits: nobody is told, the row says it.
+        let head = mgr.post_message(&swarm.swarm_id, "beta", "half way").unwrap().seq;
+        mgr.park(&swarm.swarm_id, "beta", head, SwarmWakeMode::Mentions).unwrap();
+        mgr.post_message(&swarm.swarm_id, "terminalx", "@beta a line of the board").unwrap();
+        assert_eq!(mgr.hold_wake(&swarm.swarm_id, "beta", HeldWakeReason::NoPlace).unwrap(), None);
+        let beta = mgr.get_swarm_snapshot(&swarm.swarm_id).unwrap().workers.into_iter().find(|m| m.name == "beta").unwrap();
+        assert_eq!(beta.held_wake.map(|h| h.unread), Some(1));
+
+        let wake = mgr.take_wake_within(&swarm.swarm_id, 2, |m| m.name == "alpha").expect("room for it");
         assert_eq!(wake.member, "alpha");
+        mgr.ack_wake(&swarm.swarm_id, &wake, true).unwrap();
+        assert_eq!(held(&mgr), None);
     }
 
     #[test]

@@ -1130,7 +1130,7 @@ export interface RuntimeSwarmMember {
   brief?: string;
   keptWorktree?: string | null;
   /** Messages wait for this member and it was not woken. */
-  heldWake?: { since: string; unread: number; reason: "noPlace" | "undelivered" } | null;
+  heldWake?: { since: string; unread: number; reason: "noPlace" | "undelivered" | "restart" } | null;
 }
 
 export interface RuntimeSwarmMessage {

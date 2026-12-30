@@ -10572,7 +10572,10 @@ impl SessionManager {
         let non_local_rev_before = found_and_rev.map(|(_, _, rev)| rev);
         let prev_pipeline = self.note_sent(session_id, tab_id, &prompt.agent, from)?;
         // Before the delivery: the turn it is sent into may end meanwhile.
-        if by_person { self.observer.person_sent(session_id, tab_id); }
+        if by_person {
+            self.observer.person_sent(session_id, tab_id);
+            if let Some(host) = self.swarm_host_if_loaded() { host.person_wrote(session_id, tab_id); }
+        }
         let outcome = self.deliver_admitted(
             admission,
             session_id,

@@ -196,11 +196,14 @@ const DONE_FIRST_RE = /^[ \t]*(?:@#?[\w-]+[,:]?[ \t]+)*(?:\*\*)?\[done\]/im;
 /** The last thing said, before the names it is for. */
 const DONE_LAST_RE = /(?:^|\s)(?:\*\*)?\[done\](?:\*\*)?[.!]?(?:\s+@#?[\w-]+[.,]?)*\s*$/i;
 
-/** Messages wait for an agent that was not woken: no place was free, or every try failed. Gone once it is woken. */
+/**
+ * Why an agent stands still: no place was free, every try to wake it failed, or it was cut off when TerminalX closed,
+ * after which only the person starts it again. Gone once it works.
+ */
 export interface SwarmHeldWake {
   since: string;
   unread: number;
-  reason: "noPlace" | "undelivered";
+  reason: "noPlace" | "undelivered" | "restart";
 }
 
 /** What an agent's state is called on screen, the same on every tab. */

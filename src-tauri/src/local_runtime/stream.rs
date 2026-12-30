@@ -265,6 +265,32 @@ fn ended(account: &Account, up: Duration, outcome: &anyhow::Error) -> (log::Leve
     (level, line)
 }
 
+/// Event connections open now, in this process: each is a desktop app's.
+static EVENT_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether a desktop app takes this runtime's events now, also one that found it running and did not start it.
+pub(crate) fn desktop_attached() -> bool {
+    EVENT_CONNECTIONS.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// Counted as an event connection until it is dropped.
+struct EventConnection(Arc<super::Lifetime>);
+
+impl EventConnection {
+    fn open(lifetime: Arc<super::Lifetime>) -> Self {
+        EVENT_CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        lifetime.event_connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(lifetime)
+    }
+}
+
+impl Drop for EventConnection {
+    fn drop(&mut self) {
+        EVENT_CONNECTIONS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.event_connections.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 struct Attached {
     terminals: Arc<Terminals>,
     window: String,
@@ -531,6 +557,7 @@ async fn connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'st
     // Terminal output never travels as events (`subscribe_app`), and a
     // terminal-output connection takes none at all.
     let mut events = (stream != Some(Stream::Terminals)).then(|| sink.subscribe_app());
+    let _counted = events.is_some().then(|| EventConnection::open(lifetime.clone()));
     let (output, mut rx) = Output::new();
     output.control(&json!({"type":"ready", "attachment":attached.lease}));
     let failure = output.failure.clone();
