@@ -516,14 +516,14 @@ impl ControlService {
         let inside = crate::hooks::caller_capability().is_some() || match crate::hooks::caller() {
             crate::hooks::Peer::InProcess => false,
             crate::hooks::Peer::Unreadable => true,
-            crate::hooks::Peer::Pid(pid) => self.manager.runs_in_a_tab(pid) || !process_runs(pid),
+            crate::hooks::Peer::Pid(pid) => runs_below_this_app(pid) || !process_runs(pid),
         };
         if !inside {
             return Ok(());
         }
         Err(ControlError::new(
             "forbidden",
-            "This server controls all of TerminalX for an app outside it, and it was started from a TerminalX tab, so it does nothing here. In a tab, use the tab's own TerminalX tools or the terminalx command. An app opened from a tab counts too: open it from the Dock, the Start menu or your own terminal.",
+            "This server controls all of TerminalX for an app outside it, and it was started from a TerminalX tab, so it does nothing here. In a tab, use the tab's own TerminalX tools or the terminalx command. An app opened from TerminalX counts too: open it from the Dock, the Start menu or your own terminal.",
             None::<String>,
         ))
     }
@@ -5835,6 +5835,23 @@ impl Caller {
 /// The parameter with which a server with full control (`terminalx mcp --full`) marks each request it sends.
 pub(crate) const FULL_CONTROL: &str = "fullControl";
 
+/// Whether this runtime started process `pid` or what it came from: a
+/// terminal, an agent of a chat, or anything of theirs. What a terminal let go
+/// is told too, on every system. What a chat's agent let go is told on macOS,
+/// and on Linux where TerminalX runs in a systemd unit of its own; elsewhere
+/// nothing the system keeps leads back to the agent.
+fn runs_below_this_app(pid: i32) -> bool {
+    use crate::serve_cli::consent;
+    #[cfg(windows)]
+    let Ok(pid) = u32::try_from(pid) else { return true };
+    #[cfg(windows)]
+    let runtime = std::process::id();
+    // SAFETY: getpid has no preconditions.
+    #[cfg(unix)]
+    let runtime = unsafe { libc::getpid() };
+    consent::judge(pid, runtime, &consent::runtime_terminals(runtime)).is_some() || consent::left_behind_by(runtime, pid)
+}
+
 /// Whether process `pid` still runs. One that has gone can no longer be placed.
 fn process_runs(pid: i32) -> bool {
     #[cfg(unix)]
@@ -6548,8 +6565,19 @@ mod tests {
         (ControlService::headless(sink.clone(), manager, endpoint, "test".into()), sink)
     }
 
+    /// A process this one has nothing to do with.
+    fn an_app_outside() -> i32 {
+        #[cfg(target_os = "macos")]
+        return crate::serve_cli::consent::tests::started_by_the_system()[0];
+        #[cfg(windows)]
+        return crate::win::process::processes().unwrap().into_iter().find(|entry| entry.pid == std::process::id()).unwrap().parent as i32;
+        // The tests themselves may run in a TerminalX tab: not their own parent, then, but the first process.
+        #[cfg(not(any(target_os = "macos", windows)))]
+        return 1;
+    }
+
     #[test]
-    fn a_server_with_full_control_gets_nothing_from_a_tab_and_its_answer_outside_one() {
+    fn a_server_with_full_control_gets_nothing_below_this_app_and_its_answer_outside_it() {
         let _home = crate::store::temp_home();
         let (service, _sink) = headless_service();
         let ask = |pid: i32, params: Value| {
@@ -6558,20 +6586,14 @@ mod tests {
             crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
             response.error.map(|error| error.code)
         };
-        let session: SessionEntry = serde_json::from_value(json!({
-            "id":"s1", "projectPath":"/fixture", "cwd":"/fixture", "title":"A session", "created":"now", "modified":"now",
-            "tabs":[{"id":"t1","harness":"claude","created":"now"}]
-        })).unwrap();
-        index::update(|entries| { entries.push(session.clone()); Ok(()) }).unwrap();
         let marked = || json!({ FULL_CONTROL: true });
+        assert_eq!(ask(an_app_outside(), marked()), None);
+        // Started as the agent of a chat is: by the runtime itself, in no terminal, and listed nowhere.
         let (program, args): (_, &[&str]) = if cfg!(windows) { ("ping", &["-n", "60", "127.0.0.1"]) } else { ("sleep", &["60"]) };
         let mut process = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn().unwrap();
         let pid = process.id() as i32;
-        assert_eq!(ask(pid, marked()), None, "no tab has it: an app outside");
-        service.manager.note_child_for_test("s1", "t1", Some(process.id()));
         assert_eq!(ask(pid, marked()).as_deref(), Some("forbidden"));
-        assert_eq!(ask(pid, json!({})), None, "a tab's own commands are held to its limits, as before");
-        service.manager.note_child_for_test("s1", "t1", None);
+        assert_eq!(ask(pid, json!({})), None, "what is not such a server is held to its own limits, as before");
         process.kill().unwrap();
         process.wait().unwrap();
         assert_eq!(ask(pid, marked()).as_deref(), Some("forbidden"), "one that is gone cannot be placed");

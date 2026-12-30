@@ -491,8 +491,8 @@ impl Owner {
     #[cfg(test)]
     pub(super) fn lose_for_test(&self) { self.lost("lost for a test"); }
 
-    /// The supervisor's process, to which whatever the launch started and let go comes.
-    pub(super) fn supervisor(&self) -> Option<u32> { self.state.lock().unwrap().supervisor }
+    #[cfg(test)]
+    pub(super) fn supervisor_for_test(&self) -> Option<u32> { self.state.lock().unwrap().supervisor }
 
     pub(super) fn pending(&self) -> bool { self.state.lock().unwrap().phase != Phase::Extinct }
 

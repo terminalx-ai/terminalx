@@ -92,6 +92,8 @@ async function check(colorScheme, viewport, name) {
     await dialog.getByRole("radio", { name: "ChatGPT app and Codex" }).waitFor();
   };
 
+  // The app takes the shortcut only once it has started: pressed at once on a busy machine, the key is lost.
+  await page.waitForFunction(() => window.__PW_STUB__.listeners("open_session") > 0);
   await fromPalette(true);
   await look("2-choose", "[data-testid=connect-app]");
   // The second Return: from the command palette to a connected app without the mouse.
