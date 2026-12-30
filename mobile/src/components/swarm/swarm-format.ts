@@ -51,7 +51,7 @@ export function memberStateMeta(state: SwarmMemberState): { label: string; tone:
     case "working":
       return { label: "working", tone: "info" };
     case "waiting":
-      return { label: "waiting", tone: "warning" };
+      return { label: "standing by", tone: "muted" };
     case "blocked":
       return { label: "blocked", tone: "warning" };
     case "done":
