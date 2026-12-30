@@ -3,7 +3,7 @@ import { KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, T
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Clock, Plus, X } from "lucide-react-native";
-import { ago, dutyOutcome, dutyWhen, type BotDuty, type BotHome, type BotItem } from "@mobile/data/bots";
+import { ago, dutyOutcome, dutyWhen, type BotDuty, type BotFix, type BotHome, type BotItem } from "@mobile/data/bots";
 import type { BotSuggestion } from "@mobile/data/host-api";
 import {
   BOTS_MANAGE_FORBIDDEN_MESSAGE,
@@ -19,6 +19,7 @@ import { Spinner } from "@mobile/ui/Spinner";
 import { useTheme } from "@mobile/ui/theme";
 import { BotBacklogPanel } from "./BotBacklogPanel";
 import { BotDutiesPanel } from "./BotDutiesPanel";
+import { BotFixesView, type BotFixActionResult } from "./BotFixesView";
 import { BotHandoffsPanel } from "./BotHandoffsPanel";
 import { BotMarkdownEditor } from "./BotMarkdownEditor";
 import { BotSettingsPanel, type MoveTargetOption } from "./BotSettingsPanel";
@@ -47,6 +48,7 @@ export interface BotInspectorSheetProps {
   onNewDuty(): void;
   onEditDuty(duty: BotDuty): void;
   onRefreshHome(): void;
+  onDismissFix?(fix: BotFix): Promise<BotFixActionResult> | BotFixActionResult | void;
   onDeleted(): void;
   onClose(): void;
 }
@@ -74,6 +76,7 @@ export function BotInspectorSheet({
   onNewDuty,
   onEditDuty,
   onRefreshHome,
+  onDismissFix,
   onDeleted,
   onClose,
 }: BotInspectorSheetProps) {
@@ -86,6 +89,8 @@ export function BotInspectorSheet({
 
   const bot = home.bot;
   const items = home.items.items;
+  const botFixes = home.fixes ?? manage.suggestionsResult?.fixes ?? [];
+  const appliedFixesCount = home.appliedFixesCount ?? manage.suggestionsResult?.appliedCount;
   const openSuggestionsCount = manage.suggestions.filter((s) => s.state === "open").length;
   const memoryPlaces = manage.memory?.memory.places ?? [];
   const activePlaceKey =
@@ -207,6 +212,15 @@ export function BotInspectorSheet({
               <View testID="inspector-work-view" style={styles.sectionStack}>
                 {manage.supported ? (
                   <>
+                    <BotFixesView
+                      embedded
+                      fixes={botFixes}
+                      appliedCount={appliedFixesCount}
+                      now={now}
+                      canDrive={manage.canDrive}
+                      connected={connected}
+                      onDismiss={onDismissFix}
+                    />
                     <BotSuggestionsCard
                       botName={bot.name}
                       suggestions={manage.suggestions}

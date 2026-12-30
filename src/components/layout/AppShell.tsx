@@ -142,6 +142,7 @@ const MachineMain = lazy(() => import("@/components/machines/MachineMain").then(
 const CloudSetupFlow = lazy(() => import("@/components/cloudSetup/CloudSetupFlow").then((module) => ({ default: module.CloudSetupFlow })));
 const IssuesView = lazy(() => import("@/components/issues/IssuesView").then((module) => ({ default: module.IssuesView })));
 const ProjectOverview = lazy(() => import("@/components/project/ProjectOverview").then((module) => ({ default: module.ProjectOverview })));
+const RepoSetupView = lazy(() => import("@/components/project/RepoSetupView").then((module) => ({ default: module.RepoSetupView })));
 const AgentDashboard = lazy(() => import("@/components/dashboard/AgentDashboard").then((module) => ({ default: module.AgentDashboard })));
 const PortfolioView = lazy(() => import("@/components/portfolio/PortfolioView"));
 const SkillsView = lazy(() => import("@/components/skills/SkillsView").then((module) => ({ default: module.SkillsView })));
@@ -914,7 +915,7 @@ function UnselectedWorkspace({
   return (
     <>
       {/* The project overview is one dark surface, top bar included, like the chat. */}
-      <main className={cn(MAIN, view === "project" && "bg-chat")}>
+      <main className={cn(MAIN, (view === "project" || view === "projectSetup") && "bg-chat")}>
         {zenMode ? (
           <ZenModeBar />
         ) : (
@@ -945,7 +946,7 @@ function UnselectedWorkspace({
           <span className="min-w-0 flex-1 truncate px-1 text-sm font-medium tracking-tight text-muted-foreground/90">
             {view === "issues"
               ? "Issues"
-              : view === "agents" || view === "portfolio" || view === "skills" || view === "project" || view === "bots" || view === "plans" || view === "automations" || view === "cloud"
+              : view === "agents" || view === "portfolio" || view === "skills" || view === "project" || view === "projectSetup" || view === "bots" || view === "plans" || view === "automations" || view === "cloud"
                 ? ""
                 : startScreen || view === "welcome"
                   ? ""
@@ -971,6 +972,10 @@ function UnselectedWorkspace({
             ) : view === "project" && store.selectedProject ? (
               <Suspense fallback={viewFallback}>
                 <ProjectOverview key={store.selectedProject} path={store.selectedProject} />
+              </Suspense>
+            ) : view === "projectSetup" && store.selectedProject ? (
+              <Suspense fallback={viewFallback}>
+                <RepoSetupView key={store.selectedProject} path={store.selectedProject} />
               </Suspense>
             ) : view === "agents" ? (
               <Suspense fallback={viewFallback}>

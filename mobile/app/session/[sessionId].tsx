@@ -70,9 +70,13 @@ import { ChatTabs, NewChatSheet, SessionHeader } from "@mobile/ui/SessionChrome"
 import { MenuSheet, type MenuGroup, type MenuItem } from "@mobile/ui/page";
 import { hostWorkspaceRpcClient, SessionChangesModal } from "@mobile/components/SessionChangesModal";
 import { SessionNotesDrawer } from "@mobile/components/SessionNotesDrawer";
+import { BotCheckInLine } from "@mobile/components/bots/BotCheckInLine";
+import { FeaturePlanApprovalCard } from "@mobile/components/issues/FeaturePlanApprovalCard";
 import { IssuePipelineDrawer } from "@mobile/components/issues/IssuePipelineDrawer";
 import { LinkedIssueChip } from "@mobile/components/issues/LinkedIssueChip";
 import { PipelineAttentionBanner, selectMobileAttentionPipeline } from "@mobile/components/issues/PipelineAttentionBanner";
+import { readBotCheckIn } from "@mobile/data/bot-checkins";
+import { readFeaturePlanApproval } from "@mobile/data/plan-approval";
 import { SessionSwarmRunPills } from "@mobile/components/swarm/SessionSwarmRunPills";
 import { RunActionsSetupSheet } from "@mobile/components/host-admin/RunActionsSetupSheet";
 import { PreviewsSnapshotsSheet } from "@mobile/components/stats-previews/PreviewsSnapshotsSheet";
@@ -752,21 +756,90 @@ export function SessionDetailView({
       />
     ) : null}
     {!available && !activeShellTab ? <Text style={{ color: palette.warning, paddingHorizontal: 16 }}>This conversation is no longer available on {words.the}.</Text> : null}
-    {!activeShellTab && !terminal ? (
-      <PipelineAttentionBanner
-        pipeline={selectMobileAttentionPipeline(summary?.pipeline, issuePipeline.pipeline)}
-        scopeKey={sessionId}
-        authorWorking={Boolean(
-          issuePipeline.pipeline?.author?.sessionId === sessionId
-          && summary?.tabs.find((t) => t.id === issuePipeline.pipeline!.author.tabId)?.status === "in_progress",
-        )}
-        onOpenDetails={hasIssuesPipeline && (summary?.issueRef || issuePipeline.pipeline || summary?.pipeline) ? () => {
-          issuePipeline.clearError();
-          void issuePipeline.refresh();
-          setPipelineDrawerOpen(true);
-        } : undefined}
-      />
-    ) : null}
+    {!activeShellTab && !terminal ? (() => {
+      const attentionPipeline = selectMobileAttentionPipeline(summary?.pipeline, issuePipeline.pipeline);
+      const planApproval = readFeaturePlanApproval({
+        pipeline: attentionPipeline ?? issuePipeline.pipeline,
+      });
+      const targetPipelineId = planApproval?.pipelineId ?? issuePipeline.pipeline?.id;
+      const sessionCheckIn = !embedded ? readBotCheckIn(summary?.checkIn) : null;
+      return (
+        <>
+          {planApproval ? (
+            <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+              <FeaturePlanApprovalCard
+                plan={planApproval}
+                canDrive={issuePipeline.canMutate}
+                busy={issuePipeline.busy}
+                onApprovePlan={
+                  targetPipelineId
+                    ? async () => {
+                        const res = await issuePipeline.approvePlan(targetPipelineId);
+                        return res.ok ? { ok: true } : { ok: false, message: res.message };
+                      }
+                    : undefined
+                }
+                onAskForChanges={
+                  targetPipelineId
+                    ? async (feedback) => {
+                        const res = await issuePipeline.requestPlanChanges(feedback, targetPipelineId);
+                        return res.ok ? { ok: true } : { ok: false, message: res.message };
+                      }
+                    : undefined
+                }
+              />
+            </View>
+          ) : (
+            <PipelineAttentionBanner
+              pipeline={attentionPipeline}
+              scopeKey={sessionId}
+              authorWorking={Boolean(
+                issuePipeline.pipeline?.author?.sessionId === sessionId
+                && summary?.tabs.find((t) => t.id === issuePipeline.pipeline!.author.tabId)?.status === "in_progress",
+              )}
+              onOpenDetails={hasIssuesPipeline && (summary?.issueRef || issuePipeline.pipeline || summary?.pipeline) ? () => {
+                issuePipeline.clearError();
+                void issuePipeline.refresh();
+                setPipelineDrawerOpen(true);
+              } : undefined}
+            />
+          )}
+          {sessionCheckIn ? (
+            <View style={{ paddingHorizontal: 16, paddingBottom: 6 }}>
+              <BotCheckInLine
+                checkIn={sessionCheckIn}
+                canDrive={canDrive}
+                connected={linked}
+                onCheckNow={
+                  summary?.botId && typeof app.api?.botsCheckInNow === "function"
+                    ? async () => {
+                        const res = await app.api.botsCheckInNow({
+                          id: summary.botId!,
+                          ...(sessionCheckIn.id ? { checkInId: sessionCheckIn.id } : {}),
+                          sessionId,
+                        });
+                        return res.ok ? { ok: true } : { ok: false, message: res.message };
+                      }
+                    : undefined
+                }
+                onCancel={
+                  summary?.botId && typeof app.api?.botsCheckInCancel === "function"
+                    ? async () => {
+                        const res = await app.api.botsCheckInCancel({
+                          id: summary.botId!,
+                          ...(sessionCheckIn.id ? { checkInId: sessionCheckIn.id } : {}),
+                          sessionId,
+                        });
+                        return res.ok ? { ok: true } : { ok: false, message: res.message };
+                      }
+                    : undefined
+                }
+              />
+            </View>
+          ) : null}
+        </>
+      );
+    })() : null}
     {activeShellTab ? (
       <TerminalPane
         key={`shell:${hostId}:${sessionId}:${activeShellTab.tabId}`}

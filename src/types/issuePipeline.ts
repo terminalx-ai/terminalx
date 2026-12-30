@@ -2,9 +2,25 @@ import type { PrCheck } from "@/lib/api";
 import type { IssueRef } from "@/types/session";
 
 /** Work, review, conflict resolution, and merge stages for a Git branch session. */
-export type PipelineStage = "work" | "pullRequest" | "review" | "address" | "resolve" | "merge";
-export type PipelineState = "working" | "waiting" | "readyToMerge" | "needsYou" | "merged" | "stopped";
+export type PipelineStage = "reproduce" | "plan" | "work" | "pullRequest" | "review" | "address" | "resolve" | "merge";
+export type PipelineState = "working" | "waiting" | "readyToMerge" | "needsYou" | "merged" | "stopped" | "answered";
+export type IssueKind = "bug" | "feature" | "question";
 export type FindingSeverity = "nit" | "low" | "medium" | "high" | "critical";
+
+/** Structured reproduction recorded before editing production code on a bug issue. */
+export interface ReproductionRecord {
+  reproLocation: string;
+  reproSummary: string;
+  reproOutput: string;
+}
+
+/** Structured feature plan submitted for human approval before branching or editing. */
+export interface FeaturePlan {
+  planSteps: string[];
+  planFiles: string[];
+  planNote?: string | null;
+  approvedAt?: string | null;
+}
 /** What the reviewer's own run of the project's checks came to. */
 export type ReviewChecks = "passed" | "failed" | "notRun";
 
@@ -187,6 +203,16 @@ export interface IssuePipeline {
   earlier?: EarlierPullRequest[];
   /** Conversations told the pipeline ended while in a turn; each one's agent is stopped when that turn ends. */
   releasing?: PipelineSessionRef[];
+  /** Intake triage classification for this issue, when known. */
+  issueKind?: IssueKind | null;
+  /** Structured reproduction captured before editing production code for a bug issue. */
+  reproduction?: ReproductionRecord | null;
+  /** Structured short feature plan waiting for or approved by a person. */
+  plan?: FeaturePlan | null;
+  /** Summary recorded when a question issue is answered directly without a branch. */
+  answerSummary?: string | null;
+  /** Run answers a question directly without opening a branch or pull request. */
+  noBranch?: boolean;
   events: PipelineEvent[];
   created: string;
   modified: string;
@@ -247,7 +273,7 @@ export type CloudMerge =
 /** What a person can do to a pipeline from the issue page. */
 /** What a person does about a stopped or running CI fix; stopping is anyone's. Never sent to a cloud workspace. */
 export type CiFixAction = "allowCiFix" | "approveCiFix" | "pushCiFix" | "stopCiFix";
-export type PipelineAction = "stop" | "resume" | "advance" | "review" | "merge" | "refresh" | "restartResolve" | "leaveTrial";
+export type PipelineAction = "stop" | "resume" | "advance" | "review" | "merge" | "refresh" | "restartResolve" | "leaveTrial" | "approvePlan" | "requestPlanChanges";
 
 export interface StartedIssuePipeline {
   pipeline: IssuePipeline;
@@ -293,4 +319,10 @@ export interface IssuePipelineSettings {
   reviewerModel?: string | null;
   /** The reviewer's effort; absent, the author's with the author's model, the model's default with a reviewer model. */
   reviewerEffort?: string | null;
+  /** For bug issues: require reproducing the bug before editing production code. */
+  reproduceBugsFirst?: boolean;
+  /** For feature issues: pause for human plan approval before branching or editing code. */
+  approveFeaturePlans?: boolean;
+  /** For question issues: answer directly without starting a branch or pull request. */
+  answerQuestionsWithoutBranch?: boolean;
 }

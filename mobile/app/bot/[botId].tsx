@@ -23,7 +23,10 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react-native";
-import { ago, type BotChat, type BotDuty } from "@mobile/data/bots";
+import { ago, type BotChat, type BotDuty, type BotFix } from "@mobile/data/bots";
+import { selectBotCheckIn } from "@mobile/data/bot-checkins";
+import { partitionBotFixes } from "@mobile/data/bot-fixes";
+import { BotCheckInLine } from "@mobile/components/bots/BotCheckInLine";
 import {
   formatSpendUsd,
   useBotManageDetail,
@@ -263,6 +266,25 @@ export function BotDetailView({
     : params.sessionTitle || "Home chat";
 
   const openSuggestionsCount = manage.suggestions.filter((s) => s.state === "open").length;
+  const botFixes = value?.fixes ?? manage.suggestionsResult?.fixes ?? [];
+  const fixesSummary = useMemo(
+    () => partitionBotFixes(botFixes, value?.appliedFixesCount ?? manage.suggestionsResult?.appliedCount),
+    [botFixes, value?.appliedFixesCount, manage.suggestionsResult?.appliedCount],
+  );
+  const activeCheckIn = useMemo(
+    () => selectBotCheckIn({ checkIn: value?.checkIn, chats, items }),
+    [value?.checkIn, chats, items],
+  );
+  const hasFixes = Boolean(
+    fixesSummary.needsYou || fixesSummary.moreNeedsYou.length > 0 || fixesSummary.suggested.length > 0 || fixesSummary.appliedCount > 0,
+  );
+  const fixesRowValue = fixesSummary.needsYou
+    ? "Needs you"
+    : fixesSummary.suggested.length > 0
+      ? `${fixesSummary.suggested.length} suggested`
+      : fixesSummary.appliedCount > 0
+        ? `${fixesSummary.appliedCount} applied`
+        : "";
   const openItemsCount = items.filter(
     (item) => item.state === "inProgress" || item.state === "waiting" || item.state === "planned",
   ).length;
@@ -349,6 +371,41 @@ export function BotDetailView({
     setPromptFeedback({ tone: "success", text: `Sent to ${bot.name}'s Home chat.` });
     void home.refresh();
   };
+
+  const handleCheckInNow =
+    bot && activeCheckIn && typeof app.api?.botsCheckInNow === "function"
+      ? async () => {
+          const res = await app.api.botsCheckInNow({
+            id: bot.id,
+            ...(activeCheckIn.id ? { checkInId: activeCheckIn.id } : {}),
+            ...(activeCheckIn.sessionId ? { sessionId: activeCheckIn.sessionId } : {}),
+          });
+          if (res.ok) void home.refresh();
+          return res.ok ? { ok: true as const } : { ok: false as const, message: res.message };
+        }
+      : undefined;
+
+  const handleCheckInCancel =
+    bot && activeCheckIn && typeof app.api?.botsCheckInCancel === "function"
+      ? async () => {
+          const res = await app.api.botsCheckInCancel({
+            id: bot.id,
+            ...(activeCheckIn.id ? { checkInId: activeCheckIn.id } : {}),
+            ...(activeCheckIn.sessionId ? { sessionId: activeCheckIn.sessionId } : {}),
+          });
+          if (res.ok) void home.refresh();
+          return res.ok ? { ok: true as const } : { ok: false as const, message: res.message };
+        }
+      : undefined;
+
+  const handleDismissFix =
+    bot && typeof app.api?.botsFixDismiss === "function"
+      ? async (fix: BotFix) => {
+          const res = await app.api.botsFixDismiss({ id: fix.botId ?? bot.id, fixId: fix.id });
+          if (res.ok) void Promise.all([home.refresh(), manage.supported ? manage.refresh() : Promise.resolve()]);
+          return res.ok ? { ok: true as const } : { ok: false as const, message: res.message };
+        }
+      : undefined;
 
   const openInspector = (tab: InspectorTab = "work", section?: SetupSection) => {
     setInspectorTab(tab);
@@ -467,7 +524,7 @@ export function BotDetailView({
       {/* Default Chat-First Canvas: on tablets/iPad/foldables embed the live conversation directly */}
       {embedsLiveChat && value && activeChat && host ? (
         <View testID="bot-embedded-live-chat" style={styles.embeddedChatRoot}>
-          {value.bot.paused || asking.length > 0 || chats.length > 1 || openSuggestionsCount > 0 ? (
+          {value.bot.paused || asking.length > 0 || chats.length > 1 || openSuggestionsCount > 0 || activeCheckIn ? (
             <View style={[styles.embeddedChatTopStrip, isCompactFoldable && styles.embeddedChatTopStripCompact, { borderBottomColor: palette.border }]}>
               {value.bot.paused ? (
                 <Card style={styles.paused}>
@@ -579,6 +636,17 @@ export function BotDetailView({
                   <ChevronRight size={15} color={palette.info} />
                 </Pressable>
               ) : null}
+
+              {activeCheckIn ? (
+                <BotCheckInLine
+                  checkIn={activeCheckIn}
+                  now={now}
+                  canDrive={manage.canDrive}
+                  connected={connected}
+                  onCheckNow={handleCheckInNow}
+                  onCancel={handleCheckInCancel}
+                />
+              ) : null}
             </View>
           ) : null}
 
@@ -668,6 +736,18 @@ export function BotDetailView({
               </View>
             ) : null}
 
+            {/* Single quiet check-in status line when scheduled (never repeated). */}
+            {activeCheckIn ? (
+              <BotCheckInLine
+                checkIn={activeCheckIn}
+                now={now}
+                canDrive={manage.canDrive}
+                connected={connected}
+                onCheckNow={handleCheckInNow}
+                onCancel={handleCheckInCancel}
+              />
+            ) : null}
+
             {/* Every conversation it has, its home chat first: a press opens one. */}
             {sessionRows.length > 0 ? (
               <>
@@ -697,8 +777,9 @@ export function BotDetailView({
 
             <BotSection>{`About ${value.bot.name}`}</BotSection>
             <Card>
-              {openSuggestionsCount > 0 ? <PickRow testID="bot-suggestions-teaser" first label="Suggestions" value={`${openSuggestionsCount} to review`} onPress={() => openInspector("work")} /> : null}
-              <PickRow testID="quick-open-work" first={openSuggestionsCount === 0} label="Work" value={openItemsCount > 0 ? `${openItemsCount} open` : ""} onPress={() => openInspector("work")} />
+              {hasFixes ? <PickRow testID="bot-fixes-row" first label="Fixes" value={fixesRowValue} onPress={() => openInspector("work")} /> : null}
+              {openSuggestionsCount > 0 ? <PickRow testID="bot-suggestions-teaser" first={!hasFixes} label="Suggestions" value={`${openSuggestionsCount} to review`} onPress={() => openInspector("work")} /> : null}
+              <PickRow testID="quick-open-work" first={!hasFixes && openSuggestionsCount === 0} label="Work" value={openItemsCount > 0 ? `${openItemsCount} open` : ""} onPress={() => openInspector("work")} />
               <PickRow testID="quick-open-duties" label="Duties" value={value.duties.length > 0 ? String(value.duties.length) : ""} onPress={() => openInspector("duties")} />
               <PickRow testID="quick-open-setup" label="Role, memory and settings" value="" onPress={() => openInspector("setup", "settings")} />
             </Card>
@@ -830,6 +911,7 @@ export function BotDetailView({
           onNewDuty={openNewDuty}
           onEditDuty={openEditDuty}
           onRefreshHome={() => void home.refresh()}
+          onDismissFix={handleDismissFix}
           onDeleted={() => {
             if (isEmbedded) {
               onDeleted?.();

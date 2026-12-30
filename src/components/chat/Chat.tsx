@@ -179,6 +179,7 @@ export const Chat = memo(function Chat({
   webLinksOnly = false,
   emptyState,
   beforeTurns,
+  afterTurns,
   hideEmptyState = false,
 }: {
   sessionId: string;
@@ -309,6 +310,8 @@ export const Chat = memo(function Chat({
   emptyState?: ReactNode;
   /** What was said before this conversation, drawn above its turns in the same scroller (a switch of agent). */
   beforeTurns?: ReactNode;
+  /** Quiet inline content drawn directly after the last turn in the same scroller (such as a bot's pending check-in). */
+  afterTurns?: ReactNode;
   /** No "nothing here yet": the conversation so far is drawn above (a switch waiting for the next message). */
   hideEmptyState?: boolean;
 }) {
@@ -1134,6 +1137,7 @@ export const Chat = memo(function Chat({
               <SignalLine signal={quietSignal} />
             </div>
           )}
+          {afterTurns}
           {firstMessage}
           {sending && <SendingMessage message={sending} cwd={remote ? undefined : cwd} onCancel={onCancelSending} />}
           {pending}

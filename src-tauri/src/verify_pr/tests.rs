@@ -89,6 +89,8 @@ fn sample_request(workspace_dir: &Path) -> VerifyPrRequest {
                     ],
                     timeout_secs: 60,
                     capture_screenshot: true,
+                    rehearse_before_record: false,
+                    narration_caption: None,
                 }),
             },
             VerifyStepSpec {
@@ -2320,4 +2322,370 @@ fn guest_http_health_requires_zero_curl_exit_and_cleanup_errors_and_provision_ca
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(final_rec.state, VerifyPrRunState::Cancelled);
+}
+
+#[test]
+fn recorder_trims_idle_gaps_writes_captions_vtt_and_falls_back_gracefully_without_tts_or_ffmpeg() {
+    use super::recorder::NarrationMode;
+
+    let runs_root = TempDir::new().unwrap();
+    let mut rec = WalkthroughRecorder::new(runs_root.path(), "vpr-trim-caption-only").unwrap();
+    let png = minimal_valid_png_bytes();
+
+    rec.record_frame_with_caption(
+        "Expired code check",
+        "expired-code-error",
+        png,
+        FrameFormat::Png,
+        Some("expired-code"),
+        "2026-12-30T10:00:00Z",
+        Some("An expired code shows an error and keeps focus in the field"),
+    )
+    .unwrap();
+    rec.record_frame_with_caption(
+        "Valid code check",
+        "valid-code-success",
+        png,
+        FrameFormat::Png,
+        Some("valid-code"),
+        "2026-12-30T10:00:45Z",
+        Some("Entering a fresh code completes sign-in cleanly"),
+    )
+    .unwrap();
+    rec.record_frame_with_caption(
+        "Redirect check",
+        "post-login-home",
+        png,
+        FrameFormat::Png,
+        Some("post-login"),
+        "2026-12-30T10:01:30Z",
+        Some("The dashboard loads without console errors"),
+    )
+    .unwrap();
+
+    let artifact = rec.finalize_with_options(true, None, None).unwrap();
+    assert_eq!(artifact.mode, WalkthroughMode::StoryboardFallback);
+    assert_eq!(artifact.narration_mode, NarrationMode::CaptionsOnly);
+    assert!(!artifact.has_audio_track);
+    assert!(artifact.audio_path.is_none());
+    assert!(
+        artifact.trimmed_idle_ms >= 80_000,
+        "expected >= 80s trimmed idle time, got {}ms",
+        artifact.trimmed_idle_ms
+    );
+    let total_duration = artifact.duration_ms.expect("assembled duration_ms");
+    assert!(
+        (4_500..=12_000).contains(&total_duration),
+        "expected tight trimmed duration between 4.5s and 12s, got {total_duration}ms"
+    );
+
+    assert_eq!(artifact.frames.len(), 3);
+    assert_eq!(
+        artifact.frames[0].caption.as_deref(),
+        Some("An expired code shows an error and keeps focus in the field")
+    );
+    assert_eq!(artifact.frames[0].offset_ms, Some(0));
+    let first_dur = artifact.frames[0].duration_ms.expect("first frame duration");
+    assert_eq!(artifact.frames[1].offset_ms, Some(first_dur));
+
+    let captions_path = artifact
+        .captions_path
+        .as_deref()
+        .expect("captions.vtt path");
+    let vtt = fs::read_to_string(captions_path).unwrap();
+    assert!(vtt.starts_with("WEBVTT"));
+    assert!(vtt.contains("An expired code shows an error and keeps focus in the field"));
+    assert!(vtt.contains("Entering a fresh code completes sign-in cleanly"));
+    assert!(vtt.contains("The dashboard loads without console errors"));
+}
+
+#[cfg(unix)]
+#[test]
+fn recorder_synthesizes_local_speech_track_and_assembles_compact_video_with_mock_tts_and_ffmpeg() {
+    use std::os::unix::fs::PermissionsExt;
+    use super::recorder::{NarrationMode, MAX_DEMO_VIDEO_BYTES};
+
+    let runs_root = TempDir::new().unwrap();
+    let bin_dir = TempDir::new().unwrap();
+
+    // Mock local on-device TTS binary (espeak-ng style: `-w <out.wav> <text>`) that
+    // also asserts no external API key env var is required or injected.
+    let mock_tts = bin_dir.path().join("espeak-ng");
+    fs::write(
+        &mock_tts,
+        "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-w\" ]; then\n    out=\"$2\"; shift 2; continue\n  fi\n  shift\ndone\nprintf 'RIFF$\\000\\000\\000WAVEfmt \\020\\000\\000\\000\\001\\000\\001\\000\\042\\126\\000\\000\\104\\254\\000\\000\\002\\000\\020\\000data\\000\\000\\000\\000' > \"$out\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&mock_tts, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Mock ffmpeg binary that records its args and writes a compact fake MP4 under 4 MB.
+    let args_log = bin_dir.path().join("ffmpeg-args.txt");
+    let mock_ffmpeg = bin_dir.path().join("ffmpeg");
+    fs::write(
+        &mock_ffmpeg,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nprintf 'ftypmp42compact-demo' > walkthrough.mp4\n",
+            args_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&mock_ffmpeg, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut rec = WalkthroughRecorder::new(runs_root.path(), "vpr-speech-video").unwrap();
+    let png = minimal_valid_png_bytes();
+    rec.record_frame_with_caption(
+        "Check",
+        "step-1",
+        png,
+        FrameFormat::Png,
+        Some("s1"),
+        "2026-12-30T10:00:00Z",
+        Some("Expired code keeps focus in the input"),
+    )
+    .unwrap();
+    rec.record_frame_with_caption(
+        "Check",
+        "step-2",
+        png,
+        FrameFormat::Png,
+        Some("s2"),
+        "2026-12-30T10:00:50Z",
+        Some("Valid code signs in and opens the dashboard"),
+    )
+    .unwrap();
+
+    let artifact = rec
+        .finalize_with_options(true, Some(&mock_ffmpeg), Some(&mock_tts))
+        .unwrap();
+    assert_eq!(artifact.mode, WalkthroughMode::Video);
+    assert_eq!(artifact.narration_mode, NarrationMode::CaptionsAndSpeech);
+    assert!(artifact.has_audio_track);
+    assert!(artifact.audio_path.as_deref().is_some_and(|p| Path::new(p).is_file()));
+    let video_size = artifact.video_byte_size.expect("video_byte_size");
+    assert!(video_size > 0 && video_size <= MAX_DEMO_VIDEO_BYTES);
+
+    // concat.txt should use tight trimmed durations (never the raw 50s gap).
+    let concat_txt = fs::read_to_string(rec.run_dir().join("concat.txt")).unwrap();
+    assert!(!concat_txt.contains("duration 50"));
+    assert!(concat_txt.contains("duration "));
+
+    let logged_args = fs::read_to_string(&args_log).unwrap();
+    assert!(logged_args.contains("narration.wav"));
+}
+
+#[test]
+fn rehearse_before_record_aborts_cleanly_on_failed_rehearsal_and_records_on_pass() {
+    struct RehearsalBackend {
+        fail_rehearsal: bool,
+        browser_calls: Mutex<Vec<bool>>,
+    }
+
+    impl VerifyExecutionBackend for RehearsalBackend {
+        fn provision_runtime(
+            &self,
+            ctx: &VerifyBackendContext,
+            _cancel: &AtomicBool,
+        ) -> Result<RuntimeProvisionHandle> {
+            Ok(RuntimeProvisionHandle {
+                runtime: ctx.plan.request.target_runtime,
+                runtime_id: "local-host-test".to_string(),
+                working_dir: ctx.plan.request.workspace_dir.clone(),
+                checked_out_sha: None,
+            })
+        }
+        fn checkout_branch(
+            &self,
+            ctx: &VerifyBackendContext,
+            _handle: &RuntimeProvisionHandle,
+            _cancel: &AtomicBool,
+        ) -> Result<CheckoutOutcome> {
+            Ok(CheckoutOutcome {
+                checked_out_sha: ctx.plan.request.head_sha.clone(),
+                working_dir: None,
+                boot_frame: None,
+            })
+        }
+        fn run_shell_step(
+            &self,
+            _ctx: &VerifyBackendContext,
+            _handle: &RuntimeProvisionHandle,
+            _step: &ShellCommandSpec,
+            _cancel: &AtomicBool,
+        ) -> Result<StepExecutionOutcome> {
+            unreachable!()
+        }
+        fn run_http_health_check(
+            &self,
+            _ctx: &VerifyBackendContext,
+            _handle: &RuntimeProvisionHandle,
+            _step: &HttpHealthCheckSpec,
+            _cancel: &AtomicBool,
+        ) -> Result<StepExecutionOutcome> {
+            unreachable!()
+        }
+        fn run_browser_flow(
+            &self,
+            _ctx: &VerifyBackendContext,
+            _handle: &RuntimeProvisionHandle,
+            step: &BrowserFlowSpec,
+            _cancel: &AtomicBool,
+        ) -> Result<StepExecutionOutcome> {
+            self.browser_calls
+                .lock()
+                .unwrap()
+                .push(step.capture_screenshot);
+            if !step.capture_screenshot && self.fail_rehearsal {
+                return Ok(StepExecutionOutcome {
+                    passed: false,
+                    exit_code: None,
+                    http_status: Some(200),
+                    stdout: String::new(),
+                    stderr: "Expected error banner not found".to_string(),
+                    frames: Vec::new(),
+                    error: Some("Assertion failed during rehearsal".to_string()),
+                });
+            }
+            let frames = if step.capture_screenshot {
+                vec![CapturedFramePayload {
+                    label: "expired-code".to_string(),
+                    bytes: minimal_valid_png_bytes().to_vec(),
+                    format: FrameFormat::Png,
+                }]
+            } else {
+                Vec::new()
+            };
+            Ok(StepExecutionOutcome {
+                passed: true,
+                exit_code: None,
+                http_status: Some(200),
+                stdout: "CHECK_PASS: An expired code shows an error and keeps focus in the field"
+                    .to_string(),
+                stderr: String::new(),
+                frames,
+                error: None,
+            })
+        }
+        fn run_visual_assert(
+            &self,
+            _ctx: &VerifyBackendContext,
+            _handle: &RuntimeProvisionHandle,
+            _step: &VisualAssertSpec,
+            _cancel: &AtomicBool,
+        ) -> Result<StepExecutionOutcome> {
+            unreachable!()
+        }
+        fn publish_pr_comment(&self, _req: &PublishCommentRequest) -> Result<PrCommentPublication> {
+            unreachable!()
+        }
+        fn ffmpeg_binary(&self) -> Option<PathBuf> {
+            None
+        }
+        fn tts_binary(&self) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    let workspace = TempDir::new().unwrap();
+    let runs_root = TempDir::new().unwrap();
+    let make_req = || VerifyPrRequest {
+        repo_slug: "acme/auth-web".to_string(),
+        pr_number: 418,
+        branch: "feat/expired-code".to_string(),
+        head_sha: "abcdef1234567890abcdef1234567890abcdef12".to_string(),
+        workspace_dir: workspace.path().display().to_string(),
+        target_runtime: VerifyTargetRuntime::LocalHost,
+        checklist: vec![VerifyStepSpec {
+            id: "expired-code".to_string(),
+            label: "Expired code flow".to_string(),
+            kind: VerifyStepKind::BrowserFlow(BrowserFlowSpec {
+                url: "http://127.0.0.1:4173/login".to_string(),
+                actions: vec![
+                    BrowserFlowAction::AssertText {
+                        text: "Code expired".to_string(),
+                        selector: None,
+                    },
+                    BrowserFlowAction::CaptureScreenshot {
+                        label: "expired-code-shot".to_string(),
+                    },
+                ],
+                timeout_secs: 30,
+                capture_screenshot: true,
+                rehearse_before_record: true,
+                narration_caption: Some(
+                    "An expired code shows an error and keeps focus in the field".to_string(),
+                ),
+            }),
+        }],
+        record_video: true,
+        attach_to_pr: false,
+        vm_id: None,
+        github_host: None,
+    };
+
+    // Case 1: failed rehearsal aborts BEFORE recording pass runs.
+    let fail_backend = Arc::new(RehearsalBackend {
+        fail_rehearsal: true,
+        browser_calls: Mutex::new(Vec::new()),
+    });
+    let coord_fail = VerifyPrCoordinator::new(runs_root.path().to_path_buf(), fail_backend.clone());
+    let failed_rec = coord_fail.execute_run_sync(make_req()).unwrap();
+    assert_eq!(failed_rec.state, VerifyPrRunState::Failed);
+    assert_eq!(*fail_backend.browser_calls.lock().unwrap(), vec![false]);
+    assert!(failed_rec.steps[0].frame_paths.is_empty());
+    assert!(failed_rec.steps[0].passed_checks.is_empty());
+    assert!(failed_rec
+        .walkthrough
+        .as_ref()
+        .is_none_or(|wt| wt.frames.is_empty()));
+
+    // Case 2: passing rehearsal proceeds to recording pass, populates plain-word checks & clean redaction.
+    let pass_backend = Arc::new(RehearsalBackend {
+        fail_rehearsal: false,
+        browser_calls: Mutex::new(Vec::new()),
+    });
+    let coord_pass = VerifyPrCoordinator::new(runs_root.path().to_path_buf(), pass_backend.clone());
+    let passed_rec = coord_pass.execute_run_sync(make_req()).unwrap();
+    assert_eq!(passed_rec.state, VerifyPrRunState::Passed);
+    assert_eq!(
+        *pass_backend.browser_calls.lock().unwrap(),
+        vec![false, true]
+    );
+    assert_eq!(
+        passed_rec.steps[0].passed_checks,
+        vec!["An expired code shows an error and keeps focus in the field".to_string()]
+    );
+    assert!(passed_rec.redaction_clean);
+    assert_eq!(passed_rec.private_strings_found, 0);
+    let wt = passed_rec.walkthrough.as_ref().expect("walkthrough");
+    assert_eq!(wt.frames.len(), 1);
+    assert_eq!(
+        wt.frames[0].caption.as_deref(),
+        Some("An expired code shows an error and keeps focus in the field")
+    );
+
+    let md = render_pr_verification_markdown(&passed_rec);
+    assert!(md.contains("An expired code shows an error and keeps focus in the field"));
+    assert!(md.contains("captions.vtt"));
+    assert!(!md.contains(&workspace.path().display().to_string()));
+}
+
+#[test]
+fn redaction_summary_counts_scrubbed_secrets_and_marks_run_not_clean() {
+    let workspace = TempDir::new().unwrap();
+    let runs_root = TempDir::new().unwrap();
+    let backend = Arc::new(MockVerifyBackend {
+        fail_shell_with_secret: true,
+        ..Default::default()
+    });
+    let coord = VerifyPrCoordinator::new(runs_root.path().to_path_buf(), backend);
+    let mut req = sample_request(workspace.path());
+    req.attach_to_pr = false;
+    let record = coord.execute_run_sync(req).unwrap();
+
+    assert!(!record.redaction_clean);
+    assert!(
+        record.private_strings_found >= 3,
+        "expected >= 3 scrubbed secrets, got {}",
+        record.private_strings_found
+    );
 }

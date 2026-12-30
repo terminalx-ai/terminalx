@@ -23,9 +23,9 @@ pub use plan::{
     VerifyStepKind, VerifyStepSpec, VerifyTargetRuntime, VisualAssertSpec,
 };
 pub use recorder::{
-    ensure_private_dir, minimal_valid_png_bytes, prune_old_runs, prune_old_runs_preserving,
-    FrameFormat, WalkthroughArtifact, WalkthroughFrame, WalkthroughMode, WalkthroughRecorder,
-    DEFAULT_MAX_RETAINED_RUNS,
+    detect_local_tts_binary, ensure_private_dir, minimal_valid_png_bytes, prune_old_runs,
+    prune_old_runs_preserving, FrameFormat, NarrationMode, WalkthroughArtifact, WalkthroughFrame,
+    WalkthroughMode, WalkthroughRecorder, DEFAULT_MAX_RETAINED_RUNS, MAX_DEMO_VIDEO_BYTES,
 };
 pub use report::{
     publish_idempotent_pr_comment, publish_idempotent_pr_comment_with,
@@ -33,13 +33,13 @@ pub use report::{
     PR_COMMENT_MARKER,
 };
 pub use runner::{
-    bounded_redacted_tail, posix_shell_quote, redact_secrets, verify_pr_runtime_availability,
-    CapturedFramePayload, CheckoutOutcome, GuestCommandOutput, GuestCommandTransport,
-    GuestExecRequest, GuestVmSession, LocalAndVmVerifyBackend, PinnedSshConfig,
-    RuntimeProvisionHandle, StepExecutionOutcome, TerminalXGuestTransport, VerifyBackendContext,
-    VerifyExecutionBackend, VerifyPrCoordinator, VerifyPrRunRecord, VerifyPrRunState,
-    VerifyPrRunSummary, VerifyStateTransition, VerifyStepResult, VerifyStepStatus,
-    DEFAULT_OUTPUT_TAIL_BYTES,
+    bounded_redacted_tail, posix_shell_quote, redact_secrets, redact_secrets_with_count,
+    scrub_private_paths, verify_pr_runtime_availability, CapturedFramePayload, CheckoutOutcome,
+    GuestCommandOutput, GuestCommandTransport, GuestExecRequest, GuestVmSession,
+    LocalAndVmVerifyBackend, PinnedSshConfig, RuntimeProvisionHandle, StepExecutionOutcome,
+    TerminalXGuestTransport, VerifyBackendContext, VerifyExecutionBackend, VerifyPrCoordinator,
+    VerifyPrRunRecord, VerifyPrRunState, VerifyPrRunSummary, VerifyStateTransition,
+    VerifyStepResult, VerifyStepStatus, DEFAULT_OUTPUT_TAIL_BYTES,
 };
 
 /// Default private artifact root under `~/.raccoon/verify-pr/runs`.

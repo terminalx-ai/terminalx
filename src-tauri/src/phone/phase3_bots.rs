@@ -502,6 +502,24 @@ struct BotSetQuietHoursParams {
     quiet_hours: Option<QuietHoursParam>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BotFixDismissParams {
+    #[serde(default)]
+    id: Option<String>,
+    fix_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BotCheckInActionParams {
+    id: String,
+    #[serde(default)]
+    check_in_id: Option<String>,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // Phone RPC Dispatch Handlers (called from `phone/rpc.rs`)
 // ---------------------------------------------------------------------------
@@ -892,6 +910,29 @@ pub(super) fn bots_set_quiet_hours(connection: &MobileConnection, params: Value)
     let p: BotSetQuietHoursParams = parse_params(params)?;
     let qh = p.quiet_hours.map(|q| json!({ "from": q.from, "to": q.to }));
     call_runtime(connection, "setQuietHours", json!({ "id": p.id, "quietHours": qh }))
+}
+
+pub(super) fn bots_fix_dismiss(connection: &MobileConnection, params: Value) -> Result<Value> {
+    let p: BotFixDismissParams = parse_params(params)?;
+    call_runtime(connection, "fixDismiss", json!({ "id": p.id, "fixId": p.fix_id }))
+}
+
+pub(super) fn bots_checkin_now(connection: &MobileConnection, params: Value) -> Result<Value> {
+    let p: BotCheckInActionParams = parse_params(params)?;
+    call_runtime(
+        connection,
+        "checkInNow",
+        json!({ "id": p.id, "checkInId": p.check_in_id, "sessionId": p.session_id }),
+    )
+}
+
+pub(super) fn bots_checkin_cancel(connection: &MobileConnection, params: Value) -> Result<Value> {
+    let p: BotCheckInActionParams = parse_params(params)?;
+    call_runtime(
+        connection,
+        "checkInCancel",
+        json!({ "id": p.id, "checkInId": p.check_in_id, "sessionId": p.session_id }),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1375,6 +1416,46 @@ pub(crate) fn runtime_execute(
                 "botId": id,
                 "quietHours": res.get("quietHours").cloned().unwrap_or(Value::Null),
             }))
+        }
+        "fixDismiss" => {
+            let fix_id = str_field("fixId")?;
+            let fix = bots::fixes::dismiss(manager.sink().as_ref(), fix_id)
+                .map_err(map_bot_err_tagged)?;
+            Ok(json!({
+                "fixId": fix.id,
+                "dismissed": true,
+            }))
+        }
+        "checkInNow" | "checkInCancel" => {
+            let bot_id = str_field("id")?;
+            let bot = bots::get(bot_id).map_err(map_bot_err_tagged)?;
+            let session_id = payload.get("sessionId").and_then(Value::as_str);
+            let checkin_id = match payload
+                .get("checkInId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(explicit) => explicit.to_string(),
+                None => bots::checkins::list(Some(&bot.id), session_id, false)
+                    .map_err(map_bot_err_tagged)?
+                    .into_iter()
+                    .next()
+                    .map(|c| c.id)
+                    .ok_or_else(|| tag_err("not_found", "No active check-in found for this bot."))?,
+            };
+            let now = chrono::Utc::now();
+            if operation == "checkInNow" {
+                let updated = bots::checkins::run_now(manager, &checkin_id, Some(&bot.id), now)
+                    .map_err(map_bot_err_tagged)?;
+                let check_in = (updated.state == bots::checkins::CheckinState::Pending)
+                    .then(|| bots::phone::sanitize_checkin(&updated));
+                Ok(json!({ "ok": true, "checkIn": check_in }))
+            } else {
+                bots::checkins::cancel(manager.sink().as_ref(), &checkin_id, Some(&bot.id), now)
+                    .map_err(map_bot_err_tagged)?;
+                Ok(json!({ "ok": true, "checkIn": Value::Null }))
+            }
         }
         other => bail!("unsupported botsManage operation '{other}'"),
     }

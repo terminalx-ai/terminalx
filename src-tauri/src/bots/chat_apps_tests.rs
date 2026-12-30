@@ -602,3 +602,44 @@ fn slack_people_cache_bounds_size_and_evicts_stale_or_oldest_entries() {
     assert!(!people.contains_key("U0019"));
     assert!(people.contains_key(&format!("U{:04}", MAX_SLACK_PEOPLE + 19)));
 }
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn slack_options_default_safely_persist_and_clear_on_forget_bot() {
+    let _home = bots_on();
+    let bot = bot_with(json!([]));
+    let mut store = Store::default();
+    assert_eq!(
+        store.slack_options(&bot.id),
+        SlackOptions { show_status_in_thread: false, react_on_lifecycle: false, unknown: BTreeMap::new() }
+    );
+
+    set_slack_options(
+        &mut store,
+        &bot.id,
+        SlackOptions { show_status_in_thread: true, react_on_lifecycle: true, unknown: BTreeMap::new() },
+    );
+    assert!(store.slack_options(&bot.id).show_status_in_thread);
+    assert!(store.slack_options(&bot.id).react_on_lifecycle);
+
+    // Turning both back off compacts the map cleanly.
+    set_slack_options(&mut store, &bot.id, SlackOptions::default());
+    assert!(store.slack_options.is_empty());
+
+    // Persisted store and view expose slackOptions; forget_bot cleans them up.
+    change(|stored| {
+        set_slack_options(
+            stored,
+            &bot.id,
+            SlackOptions { show_status_in_thread: true, react_on_lifecycle: false, unknown: BTreeMap::new() },
+        );
+        Ok(())
+    })
+    .unwrap();
+    let shown = view(&bot).unwrap();
+    assert_eq!(shown["slackOptions"]["showStatusInThread"], true);
+    assert_eq!(shown["slackOptions"]["reactOnLifecycle"], false);
+
+    forget_bot(&bot.id).unwrap();
+    assert!(read().unwrap().slack_options.is_empty());
+}

@@ -67,6 +67,8 @@ pub use verdict::Verdict;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Stage {
+    Reproduce,
+    Plan,
     Work,
     PullRequest,
     Review,
@@ -89,6 +91,67 @@ pub enum State {
     Merged,
     /// A person stopped it.
     Stopped,
+    /// Question issue answered directly without creating a branch or pull request.
+    Answered,
+}
+
+/// What kind of issue intake triage classified this run as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IssueKind {
+    Bug,
+    Feature,
+    Question,
+}
+
+/// Structured reproduction recorded by the author before editing production code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReproductionRecord {
+    pub repro_location: String,
+    pub repro_summary: String,
+    #[serde(default)]
+    pub repro_output: String,
+}
+
+/// Structured short feature plan submitted for human approval before branching or editing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeaturePlan {
+    pub plan_steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<String>,
+}
+
+/// Classify an issue from its labels first, then its title when labels do not specify a kind.
+pub fn infer_issue_kind(title: &str, labels: &[String]) -> Option<IssueKind> {
+    for label in labels {
+        let normalized = label.trim().to_ascii_lowercase();
+        if matches!(normalized.as_str(), "bug" | "defect" | "regression" | "crash" | "fix") {
+            return Some(IssueKind::Bug);
+        }
+        if matches!(normalized.as_str(), "feature" | "enhancement" | "feat" | "proposal" | "rfc") {
+            return Some(IssueKind::Feature);
+        }
+        if matches!(normalized.as_str(), "question" | "support" | "help" | "help wanted" | "q&a") {
+            return Some(IssueKind::Question);
+        }
+    }
+    let lowered = title.trim().to_ascii_lowercase();
+    if lowered.starts_with("bug:") || lowered.starts_with("[bug]") || lowered.starts_with("fix:") {
+        return Some(IssueKind::Bug);
+    }
+    if lowered.starts_with("feat:") || lowered.starts_with("feature:") || lowered.starts_with("[feature]") {
+        return Some(IssueKind::Feature);
+    }
+    if lowered.ends_with('?') || lowered.starts_with("question:") || lowered.starts_with("[question]") {
+        return Some(IssueKind::Question);
+    }
+    None
 }
 
 /// One conversation: a session and the tab in it the pipeline talks to.
@@ -386,6 +449,21 @@ pub struct Pipeline {
     /// Each one's agent is stopped when that turn ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub releasing: Vec<SessionRef>,
+    /// Intake triage classification for this issue, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_kind: Option<IssueKind>,
+    /// Structured reproduction captured before editing production code for a bug issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reproduction: Option<ReproductionRecord>,
+    /// Structured feature plan submitted for human approval before branching or editing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<FeaturePlan>,
+    /// Summary recorded when a question issue is answered directly without a branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_summary: Option<String>,
+    /// Run answers a question directly without opening a branch or pull request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_branch: bool,
     #[serde(default)]
     pub events: Vec<Event>,
     pub created: String,
@@ -506,6 +584,9 @@ pub struct LaunchOptions {
     /// On by default rather than asked for; see [`Pipeline::standby`].
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub standby: bool,
+    /// Optional intake triage classification passed when starting from an issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_kind: Option<IssueKind>,
 }
 
 impl LaunchOptions {
@@ -525,6 +606,8 @@ pub struct Switches {
     pub fix_checks: Option<bool>,
     /// See [`Pipeline::standby`].
     pub standby: bool,
+    /// Optional intake triage classification passed when starting from an issue.
+    pub issue_kind: Option<IssueKind>,
 }
 
 /// One verified push destination. Store a digest rather than a URL that may
@@ -580,7 +663,7 @@ pub fn needs_person(pipeline: &Pipeline) -> bool {
     match pipeline.state {
         State::ReadyToMerge => true,
         State::NeedsYou => !matches!(pipeline.reason, Some(StopReason::PullRequestClosed)),
-        State::Working | State::Waiting | State::Merged | State::Stopped => false,
+        State::Working | State::Waiting | State::Merged | State::Stopped | State::Answered => false,
     }
 }
 

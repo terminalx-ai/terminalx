@@ -2,7 +2,8 @@ import { CircleDot, Link2 } from "@/icons";
 import { cn } from "@/lib/cn";
 import { relativeTime } from "@/lib/time";
 import type { Issue } from "@/lib/api";
-import { PipelineStatus } from "@/components/issues/IssuePipelinePanel";
+import { StateWord } from "@/components/ui/page";
+import { pipelineHeadline, pipelineStateWordTone } from "@/lib/issuePipeline";
 import { AvatarStack } from "@/components/issues/People";
 import { IssueWorkChip } from "@/components/issues/IssueWork";
 import type { IssueWorker } from "@/lib/issueWork";
@@ -83,7 +84,14 @@ export function IssueListItem({
           ))}
           {outOfFilter && <span className="text-warning" title="It leaves the list on the next refresh.">{outOfFilter}</span>}
           {issue.updatedAt && <span>{issue.state ? "· " : ""}{relativeTime(issue.updatedAt)}</span>}
-          {pipeline && <PipelineStatus pipeline={pipeline} />}
+          {pipeline && (() => {
+            const headline = pipelineHeadline(pipeline);
+            return (
+              <StateWord tone={pipelineStateWordTone(headline.tone)} live={headline.tone === "info"}>
+                {headline.label}
+              </StateWord>
+            );
+          })()}
           {workers.length > 0 ? <IssueWorkChip workers={workers} now={now} /> : !pipeline && linked && <span className="flex items-center gap-1 text-info"><Link2 className="size-3" /> Session</span>}
         </div>
       </div>

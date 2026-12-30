@@ -4688,7 +4688,7 @@ impl WorkspaceRpc {
         if (p.issue.is_some() || p.pipeline == Some(true)) && p.pipeline != Some(false) {
             let started = self.pipeline_host().map_err(|error| anyhow::anyhow!(error.message)).and_then(|host| {
                 let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
-                    crate::issue_pipeline::Switches { auto_merge: Some(false), resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial), fix_checks: p.pipeline_options.as_ref().and_then(|options| options.fix_checks), standby: p.pipeline_options.as_ref().is_some_and(|options| options.standby) },
+                    crate::issue_pipeline::Switches { auto_merge: Some(false), resolve_conflicts: None, trial: p.pipeline_options.as_ref().and_then(|options| options.trial), fix_checks: p.pipeline_options.as_ref().and_then(|options| options.fix_checks), standby: p.pipeline_options.as_ref().is_some_and(|options| options.standby), issue_kind: p.pipeline_options.as_ref().and_then(|options| options.issue_kind) },
                     p.issue_body.as_deref(), &crate::issue_pipeline::SwitchActor::Person)?;
                 match p.pipeline_options.as_ref() {
                     Some(options) => crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts),
@@ -4844,7 +4844,7 @@ impl WorkspaceRpc {
     fn pipeline_act(&self, params: Value) -> Result<Value, RpcError> {
         use crate::issue_pipeline::engine::{self, Action};
         let pipeline = self.own_pipeline(&params)?;
-        let action: Action = serde_json::from_value(params.get("action").cloned().unwrap_or(Value::Null)).map_err(|_| RpcError::invalid("action must be stop, resume, advance, review or refresh"))?;
+        let action: Action = serde_json::from_value(params.get("action").cloned().unwrap_or(Value::Null)).map_err(|_| RpcError::invalid("action must be stop, resume, advance, review, refresh, approvePlan or requestPlanChanges"))?;
         // The person's switch for its session, as where the run is.
         if matches!(action, Action::Resume) {
             if let Ok(manager) = self.manager() {
@@ -4852,7 +4852,8 @@ impl WorkspaceRpc {
             }
         }
         let host = self.pipeline_host()?;
-        let acted = engine::act(&host, &pipeline.id, action).map_err(|error| RpcError::new("conflict", format!("{error:#}")))?;
+        let feedback = params.get("feedback").and_then(Value::as_str);
+        let acted = engine::act_with_options(&host, &pipeline.id, action, None, feedback).map_err(|error| RpcError::new("conflict", format!("{error:#}")))?;
         Ok(json!({ "pipeline": pipeline_on_the_wire(json!(acted)) }))
     }
 

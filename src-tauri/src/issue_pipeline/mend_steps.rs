@@ -129,12 +129,12 @@ impl Step<'_> {
                     self.needs_you(StopReason::AuthorNotDone { detail });
                 }
             }
-            AuthorReport::Missing | AuthorReport::Answered if background.is_some() => {
+            AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) if background.is_some() => {
                 self.author_pending(None, background.as_deref().unwrap());
             }
-            AuthorReport::Missing | AuthorReport::Answered if !self.p.person_spoke => self.merge_as_reviewed("The author session left the small findings as they are.")?,
-            AuthorReport::Missing | AuthorReport::Answered => self.needs_you(StopReason::AuthorNotDone { detail: "Somebody wrote to it while it looked at small findings, and it did not say that it is done.".into() }),
-            AuthorReport::NotDone { reason } => self.needs_you(StopReason::AuthorNotDone { detail: reason.clone().unwrap_or_else(|| "It did not say what it needs.".into()) }),
+            AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) if !self.p.person_spoke => self.merge_as_reviewed("The author session left the small findings as they are.")?,
+            AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) => self.needs_you(StopReason::AuthorNotDone { detail: "Somebody wrote to it while it looked at small findings, and it did not say that it is done.".into() }),
+            AuthorReport::NotDone { reason } | AuthorReport::NotReproducible { reason } => self.needs_you(StopReason::AuthorNotDone { detail: reason.clone().unwrap_or_else(|| "It did not say what it needs.".into()) }),
         }
         Ok(true)
     }

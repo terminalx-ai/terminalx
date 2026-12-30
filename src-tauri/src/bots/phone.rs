@@ -95,6 +95,50 @@ pub fn workspace_call(manager: &SessionManager, operation: &str, params: &Value,
     }
 }
 
+/// Phone-safe check-in summary: omits the internal stateless `prompt` so it never leaks to mobile UI.
+pub(crate) fn sanitize_checkin(checkin: &super::checkins::BotCheckin) -> Value {
+    json!({
+        "id": checkin.id,
+        "nextAt": checkin.next_at,
+        "remaining": checkin.remaining,
+        "sessionId": checkin.session_id,
+        "reason": checkin.title,
+        "state": checkin.state,
+    })
+}
+
+fn fixes_for_phone(allowed_bots: Option<&[&super::Bot]>) -> (Vec<Value>, usize) {
+    let Ok(listed) = super::fixes::listing() else {
+        return (Vec::new(), 0);
+    };
+    let matches_bot = |fix: &super::fixes::BotFix, bot: &super::Bot| {
+        fix.bots.iter().any(|name| {
+            name.eq_ignore_ascii_case(&bot.id)
+                || name.eq_ignore_ascii_case(&bot.slug)
+                || name.eq_ignore_ascii_case(&bot.name)
+        })
+    };
+    let mut visible = Vec::new();
+    let mut applied = 0usize;
+    for fix in listed.fixes {
+        if let Some(bots) = allowed_bots {
+            if !bots.iter().any(|bot| matches_bot(&fix, bot)) {
+                continue;
+            }
+        }
+        if fix.state == super::fixes::BotFixState::Dismissed {
+            continue;
+        }
+        if fix.state == super::fixes::BotFixState::Applied {
+            applied += 1;
+        }
+        if let Ok(val) = serde_json::to_value(&fix) {
+            visible.push(val);
+        }
+    }
+    (visible, applied)
+}
+
 /// The Bots tab: every bot, what needs the owner across them, and a line on what each is doing.
 ///
 /// `working` is its most recently changed item in progress; with none, what its
@@ -127,7 +171,15 @@ fn list(manager: &SessionManager, only: Option<&BTreeSet<String>>) -> Result<Val
             })
         })
         .collect();
-    Ok(json!({"bots": listing, "needsYou": needs_you, "team": team}))
+    let bot_refs: Vec<&super::Bot> = listing.bots.iter().collect();
+    let (fixes, applied_fixes_count) = fixes_for_phone(only.map(|_| bot_refs.as_slice()));
+    Ok(json!({
+        "bots": listing,
+        "needsYou": needs_you,
+        "team": team,
+        "fixes": fixes,
+        "appliedFixesCount": applied_fixes_count,
+    }))
 }
 
 /// The soonest next run of each bot's duties that are on, by bot id.
@@ -148,7 +200,26 @@ fn next_checks() -> BTreeMap<String, String> {
 fn home(manager: &SessionManager, id: &str) -> Result<Value> {
     let bot = super::get(id)?;
     let list = items::listing(&bot.id)?;
-    let chats: Vec<Value> = chats_of(&bot.id).iter().take(CHATS).map(|entry| chat(manager, entry)).collect();
+    let pending_checkins = super::checkins::list(Some(&bot.id), None, false).unwrap_or_default();
+    let active_checkin = pending_checkins.first().map(sanitize_checkin);
+    let mut checkins_by_session: BTreeMap<String, Value> = BTreeMap::new();
+    for checkin in &pending_checkins {
+        checkins_by_session
+            .entry(checkin.session_id.clone())
+            .or_insert_with(|| sanitize_checkin(checkin));
+    }
+    let chats: Vec<Value> = chats_of(&bot.id)
+        .iter()
+        .take(CHATS)
+        .map(|entry| {
+            let mut row = chat(manager, entry);
+            if let Some(ci) = checkins_by_session.get(&entry.id) {
+                row["checkIn"] = ci.clone();
+            }
+            row
+        })
+        .collect();
+    let (fixes, applied_fixes_count) = fixes_for_phone(Some(&[&bot]));
     let duties: Vec<Value> = super::duties::duties_of(&bot.id)?
         .iter()
         .map(|duty| {
@@ -171,7 +242,19 @@ fn home(manager: &SessionManager, id: &str) -> Result<Value> {
         }
         Err(error) => json!({"unreadable": format!("{error:#}")}),
     };
-    Ok(json!({"bot": bot, "items": list, "chats": chats, "duties": duties, "role": role}))
+    let mut out = json!({
+        "bot": bot,
+        "items": list,
+        "chats": chats,
+        "duties": duties,
+        "role": role,
+        "fixes": fixes,
+        "appliedFixesCount": applied_fixes_count,
+    });
+    if let Some(checkin) = active_checkin {
+        out["checkIn"] = checkin;
+    }
+    Ok(out)
 }
 
 /// The bot's chats and bot-started sessions that are not archived, the home chat first and then the newest.

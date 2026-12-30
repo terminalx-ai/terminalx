@@ -35,6 +35,7 @@ export type VerifyStepStatus =
 
 export type FrameFormat = "png" | "jpeg";
 export type WalkthroughMode = "video" | "storyboardFallback" | "disabled";
+export type NarrationMode = "captionsOnly" | "captionsAndSpeech" | "none";
 
 export type BrowserFlowAction =
   | { action: "navigate"; url: string }
@@ -74,6 +75,8 @@ export interface BrowserFlowStepSpec {
   actions?: BrowserFlowAction[];
   timeoutSecs?: number;
   captureScreenshot?: boolean;
+  rehearseBeforeRecord?: boolean;
+  narrationCaption?: string | null;
 }
 
 export interface VisualAssertStepSpec {
@@ -159,6 +162,8 @@ export interface VerifyStepResult {
   stderrTail: string;
   outputTruncated: boolean;
   framePaths: string[];
+  passedChecks?: string[];
+  outcomeSummary?: string | null;
   error?: string | null;
 }
 
@@ -174,6 +179,9 @@ export interface WalkthroughFrame {
   absolutePath: string;
   byteSize: number;
   sha256: string;
+  caption?: string | null;
+  offsetMs?: number | null;
+  durationMs?: number | null;
 }
 
 export interface WalkthroughArtifact {
@@ -181,8 +189,15 @@ export interface WalkthroughArtifact {
   artifactDir: string;
   videoPath?: string | null;
   videoMime?: string | null;
+  videoByteSize?: number | null;
   storyboardPath?: string | null;
   contactSheetPath?: string | null;
+  captionsPath?: string | null;
+  audioPath?: string | null;
+  hasAudioTrack?: boolean;
+  narrationMode?: NarrationMode;
+  durationMs?: number | null;
+  trimmedIdleMs?: number;
   frames: WalkthroughFrame[];
   fallbackReason?: string | null;
 }
@@ -208,6 +223,8 @@ export interface VerifyPrRunRecord {
   walkthrough?: WalkthroughArtifact | null;
   markdownReport?: string | null;
   prComment?: PrCommentPublication | null;
+  redactionClean?: boolean;
+  privateStringsFound?: number;
   error?: string | null;
 }
 

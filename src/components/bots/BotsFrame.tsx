@@ -6,13 +6,20 @@ import { PageHeader } from "@/components/ui/page";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { handoffChains } from "@/lib/botHandoffChains";
 import { useAllBotHandoffs } from "@/lib/botHandoffs";
-import { focusTaken, openNewBotModal, showBotsDuties, showBotsHandoffs, showBotsTeam, showTeamBrief } from "@/lib/botsPage";
+import { openFixCount, useBotFixes } from "@/lib/botFixes";
+import { focusTaken, openNewBotModal, showBotsDuties, showBotsFixes, showBotsHandoffs, showBotsTeam, showTeamBrief } from "@/lib/botsPage";
 import { bindingText, useKeymap } from "@/lib/shortcuts";
 
-/** The four ways to look at the team. They are one page: its name, its button and its switch stay where they are. */
-export type BotsTab = "team" | "duties" | "handoffs" | "brief";
+/** The five ways to look at the team. They are one page: its name, its button and its switch stay where they are. */
+export type BotsTab = "team" | "duties" | "handoffs" | "fixes" | "brief";
 
-const OPEN: Record<BotsTab, () => void> = { team: () => showBotsTeam(), duties: showBotsDuties, handoffs: () => showBotsHandoffs(), brief: showTeamBrief };
+const OPEN: Record<BotsTab, () => void> = {
+  team: () => showBotsTeam(),
+  duties: showBotsDuties,
+  handoffs: () => showBotsHandoffs(),
+  fixes: showBotsFixes,
+  brief: showTeamBrief,
+};
 
 export interface FleetControls {
   allPaused: boolean;
@@ -32,13 +39,15 @@ export function BotsFrame({ tab, lead, focus = false, fleet, children }: {
   children: ReactNode;
 }) {
   const { list, error } = useAllBotHandoffs();
-  // Left out until the hand-offs are read, and when they cannot be: the view itself says why.
+  const { list: fixesList, error: fixesError } = useBotFixes();
+  // Left out until read, and when reading failed: the view itself says why.
   const open = list && !error ? handoffChains(list.handoffs).filter((chain) => chain.open).length : 0;
+  const openFixes = fixesList && !fixesError ? openFixCount(fixesList.fixes) : 0;
   const pauseKeys = useKeymap()["app.pauseAllBots"] ?? [];
   const label = (id: BotsTab, text: string, count = 0) => (
     <span data-testid={`bots-tab-${id}`}>
       {text}
-      {count > 0 && <span className="ms-1.5 text-faint tabular-nums" data-testid="bots-handoffs-open-count">{count}</span>}
+      {count > 0 && <span className="ms-1.5 text-faint tabular-nums" data-testid={`bots-${id}-open-count`}>{count}</span>}
     </span>
   );
   return (
@@ -72,6 +81,7 @@ export function BotsFrame({ tab, lead, focus = false, fleet, children }: {
                 { value: "team", label: label("team", "Team") },
                 { value: "duties", label: label("duties", "Duties") },
                 { value: "handoffs", label: label("handoffs", "Hand-offs", open), "aria-label": open > 0 ? `Hand-offs, ${open} open` : "Hand-offs" },
+                { value: "fixes", label: label("fixes", "Fixes", openFixes), "aria-label": openFixes > 0 ? `Fixes, ${openFixes} open` : "Fixes" },
                 { value: "brief", label: label("brief", "Team brief") },
               ]}
             />

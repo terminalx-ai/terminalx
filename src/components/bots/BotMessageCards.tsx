@@ -167,6 +167,16 @@ export function BotMessageCard({ message, queued = false, className }: { message
   const card = message.bot;
   const ts = message.messageTs ?? message.ts;
   if (!card) return <LegacyCard message={message} ts={ts} className={className} />;
+  if (card.kind === "checkin") {
+    return (
+      <div className={cn("flex min-w-0 items-center gap-2 py-1 text-xs text-muted-foreground", className)} data-testid="bot-checkin-message">
+        <span className="min-w-0 flex-1 truncate">
+          Checked in{card.title ? ` · ${card.title}` : ""}
+        </span>
+        <At ts={ts} />
+      </div>
+    );
+  }
   if (card.kind === "mention" && card.mention) return <MentionCard card={card} source={card.mention} text={message.text} seq={message.seq} ts={ts} queued={queued} className={className} />;
   if (card.kind === "handoff" && card.from === OWNER) return <OwnerHandedCard card={card} text={message.text} seq={message.seq} ts={ts} queued={queued} className={className} />;
   if ((card.kind === "handoff" || card.kind === "tell" || card.kind === "answer") && card.from !== OWNER && card.from !== TERMINALX) {
