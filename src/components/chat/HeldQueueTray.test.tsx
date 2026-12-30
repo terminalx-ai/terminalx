@@ -288,7 +288,7 @@ it("omits the drag handle spacer when only one message is queued", () => {
 describe("at the plan's limit", () => {
   const until = new Date();
   until.setHours(until.getHours() + 3, 10, 0, 0);
-  const at = until.toLocaleString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const at = until.toLocaleTimeString(undefined, { timeStyle: "short" });
   const show = (change: Partial<HeldQueue>) => {
     const onChange = vi.fn(async (_change: HeldQueueChange) => {});
     render(<HeldQueueTray queue={{ ...initial, ...change }} busy={false} onChange={onChange} />);

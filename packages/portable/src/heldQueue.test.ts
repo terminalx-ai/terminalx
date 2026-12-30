@@ -4,6 +4,7 @@ import {
   EMPTY_HELD_QUEUE,
   enqueueHeldIdempotent,
   heldQueueFrom,
+  limitTime,
   limitWaitText,
   markHeldDeliveryUncertain,
   reconcileHeldAfterCrash,
@@ -148,6 +149,11 @@ describe("idempotent heldQueue with resume_token and uncertain delivery state", 
 describe("a queue at the plan's limit", () => {
   const now = new Date(2026, 9, 12, 23, 41).getTime();
   const at = (day: number) => ({ waitsForLimit: { until: new Date(2026, 9, day, 2, 10).getTime() } });
+
+  it("writes the time as the place does", () => {
+    expect(limitTime(at(13).waitsForLimit.until, now, "en-US").replace(/\s/g, " ")).toBe("2:10 AM");
+    expect(limitTime(at(13).waitsForLimit.until, now, "en-GB")).toBe("02:10");
+  });
 
   it("names the time it goes out, and the day when that is not the next one", () => {
     expect(limitWaitText(at(13), now, "en-GB")).toBe("Goes out at 02:10, when the limit resets");

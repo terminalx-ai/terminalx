@@ -200,10 +200,13 @@ export function resolveUncertainHeld(
   };
 }
 
-/** A time the plan's limit ends, "02:10"; with its day when it is a day or more off, which the time alone would not say. */
+/** A time of day as this computer's place writes it: "02:10" or "2:10 AM". */
+export const clockTime = (at: number, locale?: string): string => new Date(at).toLocaleTimeString(locale, { timeStyle: "short" });
+
+/** A time the plan's limit ends, as this computer writes it, "02:10" or "2:10 AM"; with its day when it is a day or more off, which the time alone would not say. */
 export function limitTime(until: number, now = Date.now(), locale?: string): string {
   const day = until - now >= 24 * 60 * 60 * 1000;
-  return new Date(until).toLocaleString(locale, { ...(day ? { weekday: "short" } : {}), hour: "2-digit", minute: "2-digit" });
+  return `${day ? `${new Date(until).toLocaleDateString(locale, { weekday: "short" })} ` : ""}${clockTime(until, locale)}`;
 }
 
 /** What a queue at the plan's limit says; null while it does not wait for one. */

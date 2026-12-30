@@ -2626,11 +2626,12 @@ function ReaderMessageBody({
 
 /**
  * Which of the agent's messages say when they were written. Of several within one minute the last says it for all, and
- * the footer says it for the answer of a turn that ended well.
+ * the footer says it for the answer of a turn that ended well, or was stopped in the very minute of its last words.
  */
 function repliesWithTime(turn: Turn, shown: (item: Extract<WorkItem, { kind: "text" }>) => boolean): ReadonlySet<string> {
   const timed = new Set<string>();
   const footerSaysIt = turn.completed ? turn.completed.status === "ok" : !turn.live;
+  const stoppedAt = turn.completed?.status === "aborted" ? messageTime(turn.completed.ts)?.iso.slice(0, 16) : undefined;
   let nextMinute: string | null = null;
   let last = true;
   for (let i = turn.work.length - 1; i >= 0; i--) {
@@ -2639,7 +2640,7 @@ function repliesWithTime(turn: Turn, shown: (item: Extract<WorkItem, { kind: "te
     if (item.kind === "message") nextMinute = null;
     if (item.kind !== "text" || !shown(item)) continue;
     const minute = messageTime(item.messageTs)?.iso.slice(0, 16) ?? null;
-    if (minute && minute !== nextMinute && !(last && footerSaysIt)) timed.add(item.key);
+    if (minute && minute !== nextMinute && !(last && (footerSaysIt || minute === stoppedAt))) timed.add(item.key);
     nextMinute = minute;
     last = false;
   }

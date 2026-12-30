@@ -1,3 +1,4 @@
+import { clockTime } from "@terminalx/portable/heldQueue";
 import { useEffect, useState } from "react";
 import type { RecoveryKind } from "@/types/events";
 import { recoveryOffer } from "@/lib/recovery";
@@ -29,11 +30,11 @@ export type UsageLimit = { status?: string; resetsAt?: number; window?: string }
 
 const WINDOW_NAMES: Record<string, string> = { five_hour: "5-hour limit", seven_day: "Weekly limit" };
 
-/** "Weekly limit · resets Sat 11 Oct, 11:00 pm (in 23h 5m)", or as much of it as is known. */
+/** "Weekly limit · resets Sat, Oct 11, 11:00 PM (in 23h 5m)", or as much of it as is known. The time is written as in the rest of the card. */
 export function usageLimitText(limit: UsageLimit, now: number): string | null {
   const name = WINDOW_NAMES[limit.window ?? ""] ?? "Usage limit";
   if (limit.resetsAt == null) return null;
-  const when = new Date(limit.resetsAt).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  const when = `${new Date(limit.resetsAt).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })}, ${clockTime(limit.resetsAt)}`;
   const countdown = formatResetCountdown(limit.resetsAt, now, "");
   return `${name} · resets ${when}${countdown === "now" ? " (now)" : countdown ? ` (in ${countdown})` : ""}`;
 }

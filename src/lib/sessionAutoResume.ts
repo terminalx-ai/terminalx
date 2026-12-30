@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { limitTime } from "@terminalx/portable/heldQueue";
 import { formatResetCountdown } from "@/lib/statusTime";
 
 /** Exact prompt dispatched once a rate-limit reset window passes. */
@@ -91,7 +92,7 @@ export function formatAutoResumeCountdown(resumeAtMs: number, nowMs: number): st
 
 /** "2:10 AM", with its day when that is a day or more off: the time alone could be read as the next one. The queue says it the same way (`limitWaitText`). */
 export function resumeClock(atMs: number, nowMs = Date.now()): string {
-  return new Date(atMs).toLocaleString(undefined, { ...(atMs - nowMs >= 24 * 60 * 60 * 1000 ? { weekday: "short" } : {}), hour: "2-digit", minute: "2-digit" });
+  return limitTime(atMs, nowMs);
 }
 
 /** When the chat goes on by itself: at a time after a limit, in some seconds after a connection that was lost. */

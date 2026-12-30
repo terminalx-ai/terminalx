@@ -632,6 +632,15 @@ describe("a settled turn's header and footer", () => {
       rerender(<TurnBlock turn={ended("aborted")} sessionId="s" stream={[]} working={false} />);
       expect(shown()).toEqual(["00:01:00", "00:05:00"]);
     });
+
+    it("is said once when the turn was stopped in the minute of its last words", () => {
+      const stopped = (at: string) => ({ ...working([text("a2", "00:01:00"), text("a3", "00:05:10")]), live: false, completed: { status: "aborted", ts: at, seq: 9 } }) as unknown as Turn;
+      const { rerender } = render(<TurnBlock turn={stopped("2026-10-03T00:05:40Z")} sessionId="s" stream={[]} working={false} />);
+      expect(shown()).toEqual(["00:01:00"]);
+      expect(screen.getByTestId("turn-footer").textContent).toMatch(/\d{1,2}:\d{2}/);
+      rerender(<TurnBlock turn={stopped("2026-10-03T00:06:00Z")} sessionId="s" stream={[]} working={false} />);
+      expect(shown()).toEqual(["00:01:00", "00:05:10"]);
+    });
   });
 });
 
