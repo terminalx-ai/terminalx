@@ -28,6 +28,8 @@ export interface StreamBlock {
   startedAt?: number;
   toolName?: string;
   toolId?: string;
+  /** Its turn was cut off here: it can be read until the chat goes on, and is no part of what follows. */
+  cut?: boolean;
 }
 
 export interface FirstMessagePreview {
@@ -405,7 +407,9 @@ function sameBlock(a: BlockRef, b: BlockRef) {
  * block, so the memoised turn drawing it (and anything memoised under it)
  * sees new props and draws the new text at the next frame.
  */
-function setStreamBlock(log: TabLog, old: StreamBlock | undefined, next: StreamBlock) {
+function setStreamBlock(log: TabLog, old: StreamBlock | undefined, block: StreamBlock) {
+  // One that still grows was not cut off after all.
+  const next = block.cut ? { ...block, cut: false } : block;
   log.stream = old ? log.stream.map((s) => (s === old ? next : s)) : [...log.stream, next];
 }
 
@@ -453,6 +457,11 @@ function retirePreviews(log: TabLog, p: AgentEvent["payload"], late = false) {
   }
   if (!late && p.type === "recovery" && p.kind != null) {
     closeOpenActivityStreams(log);
+    if (p.kind === "disconnected") log.stream = log.stream.map((s) => ({ ...s, cut: true }));
+  }
+  // The next message does not say this for every agent: native Codex records each one as queued.
+  if (!late && p.type === "recovery" && p.kind === null && log.stream.some((s) => s.cut)) {
+    log.stream = log.stream.filter((s) => !s.cut);
   }
   if (!late && (p.type === "turn_completed" || (p.type === "user_message" && !p.queued))) {
     log.stream = [];
