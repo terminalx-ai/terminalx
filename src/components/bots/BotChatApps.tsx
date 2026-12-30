@@ -10,12 +10,13 @@ import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Hash, Send } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/controls";
 import { CopySwap } from "@/components/ui/CopySwap";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
-import { chatAppName, connectChatApp, disconnectChatApp, linkChatApp, refreshChatApps, setChatAppAlsoSends, unlinkChatApp, useChatApps } from "@/lib/botChatApps";
+import { chatAppName, connectChatApp, disconnectChatApp, linkChatApp, refreshChatApps, setChatAppAlsoSends, setSlackOptions, unlinkChatApp, useChatApps } from "@/lib/botChatApps";
 import { cn } from "@/lib/cn";
 import { confirmInApp } from "@/lib/confirm";
 import { relativeTime } from "@/lib/time";
@@ -189,6 +190,7 @@ export function ChatAppDialog({ bot, service, onClose }: { bot: Bot; service: Ch
                 {shown.code && <span className="text-xs text-faint">A code made earlier still waits; a new one replaces it.</span>}
               </div>
             )}
+            {service === "slack" && view && <SlackPresenceSwitches bot={bot} view={view} />}
             <Activity view={view} service={service} />
             {error && <p role="alert" className="text-xs text-destructive" data-testid="bot-chat-app-error">{error}</p>}
             <div className="flex items-center justify-between gap-2">
@@ -279,5 +281,77 @@ export function AlsoSendsTo({ botId }: { botId: string }) {
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/**
+ * Two plain Slack switches for a bot: thread status (`assistant.threads.setStatus`) and
+ * lifecycle reactions (`eyes` on pickup, `white_check_mark` on merge/resolve, removed on reopen).
+ */
+export function SlackPresenceSwitches({
+  bot,
+  view,
+  compact = false,
+}: {
+  bot: Pick<Bot, "id" | "name">;
+  view: BotChatAppsView;
+  compact?: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const current = view.slackOptions ?? { showStatusInThread: false, reactOnLifecycle: false };
+
+  const update = (patch: Partial<{ showStatusInThread: boolean; reactOnLifecycle: boolean }>) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const next = {
+      showStatusInThread: patch.showStatusInThread ?? current.showStatusInThread,
+      reactOnLifecycle: patch.reactOnLifecycle ?? current.reactOnLifecycle,
+    };
+    void setSlackOptions(bot.id, next)
+      .catch((cause) => {
+        setError(errorMessage(cause));
+        void refreshChatApps(bot.id);
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const statusLabel = `Show what ${bot.name} is doing in the thread`;
+  const reactLabel = "React when it starts and when the change is merged";
+
+  return (
+    <div
+      className={cn("flex min-w-0 flex-col gap-2", compact ? "ps-7 pe-2 pb-2" : "border-t border-hairline pt-3")}
+      data-testid="bot-slack-presence-switches"
+    >
+      <label className="flex min-w-0 items-center justify-between gap-3 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1 leading-snug text-foreground">{statusLabel}</span>
+        <Switch
+          size="sm"
+          checked={current.showStatusInThread}
+          disabled={busy}
+          aria-label={statusLabel}
+          onCheckedChange={(checked) => update({ showStatusInThread: checked })}
+          data-testid="bot-slack-status-switch"
+        />
+      </label>
+      <label className="flex min-w-0 items-center justify-between gap-3 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1 leading-snug text-foreground">{reactLabel}</span>
+        <Switch
+          size="sm"
+          checked={current.reactOnLifecycle}
+          disabled={busy}
+          aria-label={reactLabel}
+          onCheckedChange={(checked) => update({ reactOnLifecycle: checked })}
+          data-testid="bot-slack-react-switch"
+        />
+      </label>
+      {error && (
+        <p role="alert" className="text-xs text-destructive" data-testid="bot-slack-options-error">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }

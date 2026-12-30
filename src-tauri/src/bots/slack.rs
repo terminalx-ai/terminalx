@@ -37,6 +37,12 @@ pub const PART_CHARS: usize = 3500;
 /// A section block's text is at most 3,000 characters; a button's label at most 75.
 pub const SECTION_CHARS: usize = 2900;
 pub const LABEL_CHARS: usize = 75;
+/// Slack assistant thread status text is clipped to at most 50 characters.
+pub const STATUS_CHARS: usize = 50;
+/// Reaction added when a bot picks up a Slack thread or request.
+pub const REACTION_STARTED: &str = "eyes";
+/// Reaction added when a change or item from Slack is merged or resolved.
+pub const REACTION_MERGED: &str = "white_check_mark";
 /// The prefix of a button's `action_id`: `terminalx_answer_<n>`.
 pub const ACTION: &str = "terminalx_answer_";
 /// How often a quiet socket checks whether it is still wanted.
@@ -199,6 +205,76 @@ impl Client {
         });
         self.post("chat.update", &self.bot_token, &body).map(|_| ())
     }
+
+    /// Show what the bot is doing in a Slack thread (`assistant.threads.setStatus`), clipped to at most [`STATUS_CHARS`]
+    /// characters. Passing an empty status clears the indicator.
+    pub fn set_thread_status(&self, channel: &str, thread_ts: &str, status: &str) -> Result<(), Error> {
+        let clipped = clip_status(status);
+        let body = json!({
+            "channel_id": channel,
+            "thread_ts": thread_ts,
+            "status": clipped,
+        });
+        self.post("assistant.threads.setStatus", &self.bot_token, &body).map(|_| ())
+    }
+
+    /// Add an emoji reaction (`reactions.add`) to a message. Treating `already_reacted` as success keeps retries idempotent.
+    pub fn add_reaction(&self, channel: &str, timestamp: &str, name: &str) -> Result<(), Error> {
+        let body = json!({
+            "channel": channel,
+            "timestamp": timestamp,
+            "name": name,
+        });
+        match self.post("reactions.add", &self.bot_token, &body) {
+            Ok(_) => Ok(()),
+            Err(Error::Api { ref error, .. }) if error == "already_reacted" => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Remove an emoji reaction (`reactions.remove`) from a message. Treating `no_reaction` as success keeps retries idempotent.
+    pub fn remove_reaction(&self, channel: &str, timestamp: &str, name: &str) -> Result<(), Error> {
+        let body = json!({
+            "channel": channel,
+            "timestamp": timestamp,
+            "name": name,
+        });
+        match self.post("reactions.remove", &self.bot_token, &body) {
+            Ok(_) => Ok(()),
+            Err(Error::Api { ref error, .. }) if error == "no_reaction" => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Add the pickup reaction (`eyes`) when the bot starts working on a Slack message.
+    pub fn react_pickup(&self, channel: &str, timestamp: &str) -> Result<(), Error> {
+        self.add_reaction(channel, timestamp, REACTION_STARTED)
+    }
+
+    /// Add the completion reaction (`white_check_mark`) when the change is merged or resolved.
+    pub fn react_merged(&self, channel: &str, timestamp: &str) -> Result<(), Error> {
+        self.add_reaction(channel, timestamp, REACTION_MERGED)
+    }
+
+    /// Remove the completion reaction (`white_check_mark`) when work is reopened.
+    pub fn react_reopened(&self, channel: &str, timestamp: &str) -> Result<(), Error> {
+        self.remove_reaction(channel, timestamp, REACTION_MERGED)
+    }
+}
+
+/// Collapse whitespace and clip a Slack thread status to at most [`STATUS_CHARS`] characters.
+pub fn clip_status(text: &str) -> String {
+    let single = super::chat_apps::one_line(text);
+    let collapsed = single.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= STATUS_CHARS {
+        return collapsed;
+    }
+    let mut clipped: String = collapsed.chars().take(STATUS_CHARS.saturating_sub(1)).collect();
+    while clipped.ends_with(' ') {
+        clipped.pop();
+    }
+    clipped.push('…');
+    clipped
 }
 
 /// `text` as Slack reads it: `&`, `<` and `>` escaped, so nothing in it becomes a mention or a link of Slack's.

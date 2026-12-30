@@ -3000,6 +3000,43 @@ export const botsApi = {
   chatAppLink: (id: string, service: string) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_link", { id, service }),
   chatAppUnlink: (id: string, service: string, chat: string) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_unlink", { id, service, chat }),
   chatAppAlsoSends: (id: string, services: string[]) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_also_sends", { id, services }),
+  chatAppSlackOptions: (id: string, options: { showStatusInThread?: boolean; reactOnLifecycle?: boolean }) =>
+    invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_slack_options", {
+      id,
+      showStatusInThread: options.showStatusInThread ?? null,
+      reactOnLifecycle: options.reactOnLifecycle ?? null,
+    }),
+  /** Bounded, self-scheduled bot check-ins. */
+  checkinsList: (opts?: { id?: string | null; sessionId?: string | null; includeClosed?: boolean }) =>
+    invoke<{ checkins: import("@/types/botCheckins").BotCheckin[] }>("bot_checkins_list", {
+      id: opts?.id ?? null,
+      sessionId: opts?.sessionId ?? null,
+      includeClosed: opts?.includeClosed ?? false,
+    }),
+  checkinAdd: (args: {
+    id: string;
+    sessionId?: string | null;
+    tabId?: string | null;
+    title: string;
+    prompt: string;
+    everySeconds: number;
+    times: number;
+    silentOnChatApps?: boolean;
+  }) =>
+    invoke<{ checkin: import("@/types/botCheckins").BotCheckin }>("bot_checkin_add", {
+      id: args.id,
+      sessionId: args.sessionId ?? null,
+      tabId: args.tabId ?? null,
+      title: args.title,
+      prompt: args.prompt,
+      everySeconds: args.everySeconds,
+      times: args.times,
+      silentOnChatApps: args.silentOnChatApps ?? true,
+    }),
+  checkinRunNow: (checkinId: string) =>
+    invoke<{ checkin: import("@/types/botCheckins").BotCheckin }>("bot_checkin_run_now", { checkinId }),
+  checkinCancel: (checkinId: string) =>
+    invoke<{ checkin: import("@/types/botCheckins").BotCheckin }>("bot_checkin_cancel", { checkinId }),
 };
 
 /** What an error says, for a person to read. A refusal of the cloud or of a machine may carry only a code, which is named. */

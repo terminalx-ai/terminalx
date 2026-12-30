@@ -1233,6 +1233,7 @@ impl ControlService {
             "bots.post" | "bots.reply" => self.bot_channels(command, params),
             "bots.message" => self.bot_message(params),
             "bots.dutyOff" => self.bot_duty_off(params),
+            "bots.checkins.add" | "bots.checkins.list" | "bots.checkins.run" | "bots.checkins.cancel" => self.bot_checkins(command, params),
             "automations.list"
             | "automations.show"
             | "automations.runs"
@@ -2194,6 +2195,137 @@ impl ControlService {
         // cannot be read, none. The owner's read (`--bot`) sees them all.
         let place = caller.verified_bot().map(|_| caller.session.as_deref().and_then(|session| index::get(session).ok()).map_or(crate::bots::memory::Place::Bot, |entry| crate::bots::chat::session_place(&bot, &entry)));
         crate::bots::items::cli(self.sink.as_ref(), &bot, caller.session.clone(), place.as_ref(), action, &params).map_err(failed)
+    }
+
+    /// Bounded, self-scheduled bot check-ins (`terminalx bots checkins …`).
+    /// From one of a bot's sessions, every operation is scoped to that bot; from
+    /// the owner's terminal, `--bot` selects a bot (or `list`/`run`/`cancel`
+    /// act across bots by session or check-in id).
+    fn bot_checkins(&self, command: &str, params: Value) -> Result<Value, ControlError> {
+        use crate::bots::{self, checkins, BotError, Named};
+        if !bots::enabled() {
+            return Err(ControlError::new(
+                "bots_off",
+                bots::off_message(),
+                Some("Ask the person to turn Bots on; do not edit settings.json for them.".into()),
+            ));
+        }
+        let failed = |error: anyhow::Error| match bots::refusal(&error) {
+            Some(BotError::Refused(message)) => ControlError::invalid(message.clone()),
+            Some(BotError::NotFound(_)) => ControlError::not_found(format!("{error}")),
+            Some(BotError::Off) => ControlError::new("bots_off", bots::off_message(), None::<String>),
+            None => ControlError::internal(error),
+        };
+        let action = command.trim_start_matches("bots.checkins.");
+        let caller = Caller::of(&self.manager, &params);
+        caller.refuse_gone()?;
+        let named = match optional_string(&params, "bot") {
+            Some(selector) => Some(match bots::named(&selector).map_err(failed)? {
+                Named::One(bot) => *bot,
+                Named::Several => {
+                    return Err(ControlError::new(
+                        "ambiguous_selector",
+                        bots::several_named(&selector),
+                        Some("Use the id from `terminalx bots list --json`.".into()),
+                    ))
+                }
+                Named::Nobody => return Err(ControlError::not_found(bots::nobody_named(&selector))),
+            }),
+            None => None,
+        };
+        let verified_bot = match (caller.verified_bot(), caller.bot.as_deref()) {
+            (Some(own), _) => {
+                if let Some(ref asked) = named {
+                    if asked.id != own {
+                        return Err(caller.forbidden("read or change another bot's check-ins"));
+                    }
+                }
+                Some(bots::get(&own).map_err(failed)?)
+            }
+            (None, Some(_)) => {
+                return Err(ControlError::new(
+                    "unauthorized",
+                    "This command says it runs in a bot's session, but its tab could not prove it.",
+                    Some("Run it from the bot's own session as TerminalX started it.".into()),
+                ));
+            }
+            (None, None) => None,
+        };
+        let scoped_bot_id = verified_bot.as_ref().map(|b| b.id.as_str());
+        let now = chrono::Utc::now();
+        match action {
+            "list" => {
+                let bot_filter = verified_bot.as_ref().or(named.as_ref()).map(|b| b.id.as_str());
+                let session_filter = optional_string(&params, "session");
+                let include_closed = params["all"].as_bool().unwrap_or(false);
+                let rows = checkins::list(bot_filter, session_filter.as_deref(), include_closed).map_err(failed)?;
+                Ok(json!({ "checkins": rows }))
+            }
+            "add" => {
+                if verified_bot.is_some() {
+                    caller.refuse_while_paused("schedule a check-in")?;
+                }
+                let bot = verified_bot
+                    .or(named)
+                    .ok_or_else(|| ControlError::invalid("Name the bot with --bot BOT, or run this from one of the bot's sessions."))?;
+                let title = optional_string(&params, "title").unwrap_or_default();
+                let prompt = optional_string(&params, "prompt").unwrap_or_default();
+                let every_seconds = if let Some(secs) = params["everySeconds"].as_u64() {
+                    secs
+                } else if let Some(raw) = params["every"].as_str() {
+                    checkins::parse_every(raw).map_err(failed)?
+                } else {
+                    return Err(ControlError::invalid("bots checkins add needs --every DURATION (such as 5m)."));
+                };
+                let max_times = params["times"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or_else(|| ControlError::invalid("bots checkins add needs --times N."))?;
+                let silent_on_chat_apps = params["silentOnChatApps"].as_bool().unwrap_or(true);
+                let caller_tab = params["caller"]["tab"].as_str().map(str::to_owned);
+                let session_arg = optional_string(&params, "session").or_else(|| caller.session.clone());
+                let tab_arg = optional_string(&params, "tab").or(caller_tab);
+                let (session_id, tab_id) = checkins::resolve_target(
+                    self.sink.as_ref(),
+                    &bot,
+                    session_arg.as_deref(),
+                    tab_arg.as_deref(),
+                )
+                .map_err(failed)?;
+                let created = checkins::add(
+                    self.sink.as_ref(),
+                    checkins::NewCheckin {
+                        bot_id: bot.id,
+                        session_id,
+                        tab_id,
+                        title,
+                        prompt,
+                        every_seconds,
+                        max_times,
+                        silent_on_chat_apps,
+                    },
+                    now,
+                )
+                .map_err(failed)?;
+                Ok(json!({ "checkin": created }))
+            }
+            "run" => {
+                if verified_bot.is_some() {
+                    caller.refuse_while_paused("run a check-in")?;
+                }
+                let id = optional_string(&params, "id")
+                    .ok_or_else(|| ControlError::invalid("bots checkins run needs the check-in's id."))?;
+                let updated = checkins::run_now(&self.manager, &id, scoped_bot_id, now).map_err(failed)?;
+                Ok(json!({ "checkin": updated }))
+            }
+            "cancel" => {
+                let id = optional_string(&params, "id")
+                    .ok_or_else(|| ControlError::invalid("bots checkins cancel needs the check-in's id."))?;
+                let updated = checkins::cancel(self.sink.as_ref(), &id, scoped_bot_id, now).map_err(failed)?;
+                Ok(json!({ "checkin": updated }))
+            }
+            other => Err(ControlError::invalid(format!("Unknown bots checkins action {other}."))),
+        }
     }
 
     /// Switch one of a bot's duties off (`terminalx bots duty-off`, PRO-492).
@@ -4403,7 +4535,7 @@ fn runtime_read(command: &str, params: &Value) -> bool {
     if let Some(method) = command.strip_prefix("runtime.session.") {
         return match method {
             // `memoryView` and `memoryLook` record edits found outside the app: not reads.
-            "bots" => matches!(params["operation"].as_str(), Some("list" | "get" | "templates" | "roleRead" | "spentToday" | "memoryText" | "roleDiff" | "items" | "item" | "needsYou")),
+            "bots" => matches!(params["operation"].as_str(), Some("list" | "get" | "templates" | "roleRead" | "spentToday" | "memoryText" | "roleDiff" | "items" | "item" | "needsYou" | "checkinsList")),
             "list" | "log" | "automations" | "automationRuns" | "automationIssues" | "paneAgents" | "resourceOverview" | "resourceSample" | "usage" | "quotaPace"
             | "activity" | "events" | "eventsTail" | "eventsOpen" | "eventsChunk" | "eventsClose" | "status" | "pane" | "queued" | "rowStatuses" | "accountSupport" => true,
             // `questions` answers pending requests and `heldQueue` sends to an idle tab: neither is a read.
@@ -4707,6 +4839,10 @@ const BOT_SELF_SERVICE_COMMANDS: &[&str] = &[
     "bots.reply",
     "bots.message",
     "bots.dutyOff",
+    "bots.checkins.add",
+    "bots.checkins.list",
+    "bots.checkins.run",
+    "bots.checkins.cancel",
     "bots.pause",
     "bots.pauseAll",
 ];

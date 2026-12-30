@@ -607,6 +607,28 @@ pub struct Asked {
     pub unknown: BTreeMap<String, Value>,
 }
 
+/// Per-bot Slack presence and lifecycle reaction settings (backwards-compatible: both default false).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlackOptions {
+    /// Call Slack `assistant.threads.setStatus` while the bot works in a thread.
+    #[serde(default)]
+    pub show_status_in_thread: bool,
+    /// Add `eyes` on pickup, `white_check_mark` on merge/resolve, and remove it on reopen.
+    #[serde(default)]
+    pub react_on_lifecycle: bool,
+    #[serde(flatten, default)]
+    pub unknown: BTreeMap<String, Value>,
+}
+
+/// Lifecycle moments that trigger Slack message reactions when `react_on_lifecycle` is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlackLifecycleEvent {
+    Pickup,
+    Merged,
+    Reopened,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Store {
@@ -624,6 +646,9 @@ pub struct Store {
     /// "Also sends to", by bot: the services its home chat's replies to the owner also go to.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub also: BTreeMap<String, Vec<String>>,
+    /// Per-bot Slack thread status and lifecycle reaction preferences.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub slack_options: BTreeMap<String, SlackOptions>,
     /// The last turn of a home chat whose reply went out for "Also sends to", by `session:tab`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub forwarded: BTreeMap<String, u64>,
@@ -659,6 +684,11 @@ impl Store {
     /// The owner's direct chats with `bot`, where its reports and questions go.
     pub fn direct_links(&self, bot: &str) -> Vec<Link> {
         self.links().filter(|link| link.bot == bot && link.direct).cloned().collect()
+    }
+
+    /// Slack status and reaction preferences for `bot`, defaulting to both off.
+    pub fn slack_options(&self, bot: &str) -> SlackOptions {
+        self.slack_options.get(bot).cloned().unwrap_or_default()
     }
 
     fn trim(&mut self) {
@@ -1287,6 +1317,56 @@ pub fn also_sends(store: &Store, bot: &str) -> Vec<String> {
     store.also.get(bot).map(|services| services.iter().filter(|service| store.links().any(|link| link.bot == bot && link.direct && link.service == **service)).cloned().collect()).unwrap_or_default()
 }
 
+/// Update `bot`'s Slack status and lifecycle reaction preferences.
+pub fn set_slack_options(store: &mut Store, bot: &str, options: SlackOptions) -> SlackOptions {
+    if !options.show_status_in_thread && !options.react_on_lifecycle && options.unknown.is_empty() {
+        store.slack_options.remove(bot);
+    } else {
+        store.slack_options.insert(bot.into(), options.clone());
+    }
+    options
+}
+
+/// Update Slack thread status when `bot` has `show_status_in_thread` enabled and Slack connected.
+pub fn apply_slack_thread_status(bot: &str, channel: &str, thread_ts: &str, status: &str) -> Result<bool> {
+    if channel.is_empty() || thread_ts.is_empty() {
+        return Ok(false);
+    }
+    let store = read()?;
+    if !store.slack_options(bot).show_status_in_thread {
+        return Ok(false);
+    }
+    let logins = read_logins()?;
+    let Some(login) = logins.get(bot, SLACK) else {
+        return Ok(false);
+    };
+    let client = slack_client_for(bot, login);
+    client.set_thread_status(channel, thread_ts, status)?;
+    Ok(true)
+}
+
+/// Apply a Slack lifecycle reaction when `bot` has `react_on_lifecycle` enabled and Slack connected.
+pub fn apply_slack_lifecycle(bot: &str, channel: &str, message_ts: &str, event: SlackLifecycleEvent) -> Result<bool> {
+    if channel.is_empty() || message_ts.is_empty() {
+        return Ok(false);
+    }
+    let store = read()?;
+    if !store.slack_options(bot).react_on_lifecycle {
+        return Ok(false);
+    }
+    let logins = read_logins()?;
+    let Some(login) = logins.get(bot, SLACK) else {
+        return Ok(false);
+    };
+    let client = slack_client_for(bot, login);
+    match event {
+        SlackLifecycleEvent::Pickup => client.react_pickup(channel, message_ts)?,
+        SlackLifecycleEvent::Merged => client.react_merged(channel, message_ts)?,
+        SlackLifecycleEvent::Reopened => client.react_reopened(channel, message_ts)?,
+    }
+    Ok(true)
+}
+
 /// The turns that ended in bots' tabs since the pump last looked: (bot, session, tab).
 static TURNS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 
@@ -1337,8 +1417,8 @@ pub fn pump(manager: &SessionManager) {
             return;
         }
     };
-    deliver(manager);
-    collect_replies(manager);
+    deliver(manager, &logins);
+    collect_replies(manager, &logins);
     forward_owner_turns(manager);
     send_outbox(&logins);
 }
@@ -1368,7 +1448,7 @@ enum DeliverOutcome {
 /// Hand each waiting message to its bot's chat, oldest first: the owner's direct message to the home chat, any
 /// other to the chat its thread or group has, or a new one. None goes to a paused bot (the chat is told once), nor
 /// past [`PER_HOUR`] a bot.
-fn deliver(manager: &SessionManager) {
+fn deliver(manager: &SessionManager, logins: &Logins) {
     let Ok(store) = read() else { return };
     let waiting: Vec<Inbound> = store.messages().filter(|message| message.state == WAITING).cloned().collect();
     if waiting.is_empty() {
@@ -1417,6 +1497,25 @@ fn deliver(manager: &SessionManager) {
             Ok((session, tab, after)) => {
                 if !message.direct {
                     opened_places.insert((bot.id.clone(), place_key(&message)), session.clone());
+                }
+                if message.service == SLACK {
+                    let options = store.slack_options(&bot.id);
+                    if let Some(login) = logins.get(&bot.id, SLACK) {
+                        let client = slack_client_for(&bot.id, login);
+                        if options.react_on_lifecycle && !message.message.is_empty() {
+                            if let Err(error) = client.react_pickup(&message.chat, &message.message) {
+                                log::warn!("bot chat apps: Slack pickup reaction for {}: {error}", bot.id);
+                            }
+                        }
+                        if options.show_status_in_thread {
+                            let thread_ts = if !message.thread.is_empty() { &message.thread } else { &message.message };
+                            if !thread_ts.is_empty() {
+                                if let Err(error) = client.set_thread_status(&message.chat, thread_ts, "Working on it…") {
+                                    log::warn!("bot chat apps: Slack thread status for {}: {error}", bot.id);
+                                }
+                            }
+                        }
+                    }
                 }
                 updates.push(DeliverOutcome::Delivered {
                     id: message.id.clone(),
@@ -1618,7 +1717,7 @@ pub(crate) fn scrub_secrets_with(text: &str, secrets: &[String]) -> String {
 }
 
 /// Queue the reply of each message whose turn has ended, to where it was asked; give up on one after [`REPLY_HOURS`].
-fn collect_replies(manager: &SessionManager) {
+fn collect_replies(manager: &SessionManager, logins: &Logins) {
     let Ok(store) = read() else { return };
     let open: Vec<Inbound> = store.messages().filter(|message| message.state == DELIVERED && message.replied.is_none()).cloned().collect();
     if open.is_empty() {
@@ -1652,6 +1751,17 @@ fn collect_replies(manager: &SessionManager) {
             (None, false) => None,
         };
         let Some(text) = text else { continue };
+        if message.service == SLACK && store.slack_options(&message.bot).show_status_in_thread {
+            let thread_ts = if !message.thread.is_empty() { &message.thread } else { &message.message };
+            if !thread_ts.is_empty() {
+                if let Some(login) = logins.get(&message.bot, SLACK) {
+                    let client = slack_client_for(&message.bot, login);
+                    if let Err(error) = client.set_thread_status(&message.chat, thread_ts, "") {
+                        log::warn!("bot chat apps: clear Slack thread status for {}: {error}", message.bot);
+                    }
+                }
+            }
+        }
         let out = outgoing(&message.bot, &message.service, &message.chat, "reply", text, &message.message, &message.thread);
         queued.push((message.id, message.bot, out));
     }
@@ -2257,6 +2367,7 @@ pub fn forget_bot(id: &str) -> Result<()> {
         store.outbox.retain(|kept| kept.known().is_none_or(|out| out.bot != id));
         store.offsets.retain(|key, _| !offset_of_bot(id, key));
         store.also.remove(id);
+        store.slack_options.remove(id);
         Ok(())
     })?;
     change_logins(|logins| {
@@ -2312,7 +2423,12 @@ pub fn view(bot: &Bot) -> Result<Value> {
         .collect();
     activity.reverse();
     activity.truncate(20);
-    Ok(json!({"services": services, "alsoSendsTo": also_sends(&store, &bot.id), "activity": activity}))
+    Ok(json!({
+        "services": services,
+        "alsoSendsTo": also_sends(&store, &bot.id),
+        "slackOptions": store.slack_options(&bot.id),
+        "activity": activity,
+    }))
 }
 
 fn code_expires(code: &Code) -> Option<String> {
@@ -2329,7 +2445,7 @@ fn made(bot: &Bot, service: &str, code: &Code) -> Result<Value> {
 /// The window's calls about a bot's chat apps, or `None` for another operation: the view, a link code, unlinking a
 /// chat, and "Also sends to". The tokens are not among them: the window saves those itself ([`connect`]).
 pub fn runtime_call(manager: &SessionManager, operation: &str, params: &Value) -> Option<Result<Value>> {
-    if !matches!(operation, "chatApps" | "chatAppLink" | "chatAppUnlink" | "chatAppAlsoSends") {
+    if !matches!(operation, "chatApps" | "chatAppLink" | "chatAppUnlink" | "chatAppAlsoSends" | "chatAppSlackOptions") {
         return None;
     }
     Some(super::require_enabled().and_then(|()| {
@@ -2364,6 +2480,19 @@ pub fn runtime_call(manager: &SessionManager, operation: &str, params: &Value) -
                     let kept = also_sends(store, &bot.id);
                     set_also(store, &bot.id, &kept);
                     Ok(())
+                })?;
+                view(&bot)
+            }
+            "chatAppSlackOptions" => {
+                change(|store| {
+                    let mut current = store.slack_options(&bot.id);
+                    if let Some(show) = params["showStatusInThread"].as_bool() {
+                        current.show_status_in_thread = show;
+                    }
+                    if let Some(react) = params["reactOnLifecycle"].as_bool() {
+                        current.react_on_lifecycle = react;
+                    }
+                    Ok(set_slack_options(store, &bot.id, current))
                 })?;
                 view(&bot)
             }

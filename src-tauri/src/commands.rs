@@ -9949,6 +9949,85 @@ pub async fn bot_chat_app_also_sends(state: State<'_, AppState>, id: String, ser
     bots_call(state, "chatAppAlsoSends", serde_json::json!({"id": id, "services": services})).await
 }
 
+/// Per-bot Slack presence and lifecycle reaction settings.
+#[tauri::command]
+pub async fn bot_chat_app_slack_options(
+    state: State<'_, AppState>,
+    id: String,
+    show_status_in_thread: Option<bool>,
+    react_on_lifecycle: Option<bool>,
+) -> CmdResult<serde_json::Value> {
+    bots_call(
+        state,
+        "chatAppSlackOptions",
+        serde_json::json!({
+            "id": id,
+            "showStatusInThread": show_status_in_thread,
+            "reactOnLifecycle": react_on_lifecycle,
+        }),
+    )
+    .await
+}
+
+/// Bounded, self-scheduled bot check-ins.
+#[tauri::command]
+pub async fn bot_checkins_list(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    session_id: Option<String>,
+    include_closed: Option<bool>,
+) -> CmdResult<serde_json::Value> {
+    bots_call(
+        state,
+        "checkinsList",
+        serde_json::json!({
+            "id": id,
+            "sessionId": session_id,
+            "includeClosed": include_closed.unwrap_or(false),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn bot_checkin_add(
+    state: State<'_, AppState>,
+    id: String,
+    session_id: Option<String>,
+    tab_id: Option<String>,
+    title: String,
+    prompt: String,
+    every_seconds: u64,
+    times: u32,
+    silent_on_chat_apps: Option<bool>,
+) -> CmdResult<serde_json::Value> {
+    bots_call(
+        state,
+        "checkinAdd",
+        serde_json::json!({
+            "id": id,
+            "sessionId": session_id,
+            "tabId": tab_id,
+            "title": title,
+            "prompt": prompt,
+            "everySeconds": every_seconds,
+            "times": times,
+            "silentOnChatApps": silent_on_chat_apps.unwrap_or(true),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn bot_checkin_run_now(state: State<'_, AppState>, checkin_id: String) -> CmdResult<serde_json::Value> {
+    bots_call(state, "checkinRunNow", serde_json::json!({"checkinId": checkin_id})).await
+}
+
+#[tauri::command]
+pub async fn bot_checkin_cancel(state: State<'_, AppState>, checkin_id: String) -> CmdResult<serde_json::Value> {
+    bots_call(state, "checkinCancel", serde_json::json!({"checkinId": checkin_id})).await
+}
+
 // Hand-offs between bots and the team brief (PRO-475).
 
 /// The hand-offs a bot gave or was given (every bot's with no `id`).

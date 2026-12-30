@@ -38,7 +38,7 @@ mod project_overview;
 mod desktop_links;
 mod automations;
 pub mod background_tasks;
-mod bots;
+pub mod bots;
 mod binpath;
 mod graphite;
 mod chat_link;
@@ -1303,6 +1303,11 @@ pub fn run() {
             commands::bot_chat_app_link,
             commands::bot_chat_app_unlink,
             commands::bot_chat_app_also_sends,
+            commands::bot_chat_app_slack_options,
+            commands::bot_checkins_list,
+            commands::bot_checkin_add,
+            commands::bot_checkin_run_now,
+            commands::bot_checkin_cancel,
             commands::bot_handoff_stop,
             commands::bot_handoff_resend,
             commands::bot_item_hand,

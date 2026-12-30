@@ -412,7 +412,7 @@ export function interruptUnanswered(events: readonly AgentEvent[], interruptedAt
  * with nothing to say is absent.
  */
 export type BotMessage = {
-  /** `handoff`, `tell`, `answer`, `mention`, `stopped`, `failed`, `dropped` or `checkBack`; a newer runtime may send another. */
+  /** `handoff`, `tell`, `answer`, `mention`, `stopped`, `failed`, `dropped`, `checkBack` or `checkin`; a newer runtime may send another. */
   kind: string;
   /** A bot's id, `owner` for the owner's own act in the window, `terminalx` for the app's own word, `person` for a mention. */
   from: string;
@@ -447,6 +447,8 @@ export type BotMessage = {
   fromAccess?: string;
   toAccess?: string;
   mention?: MentionSource;
+  /** The scheduled check-in that fired this turn, when `kind` is `checkin`. */
+  checkinId?: string;
 };
 
 /** Where a mention of a bot came from (`events::MentionSource`). */

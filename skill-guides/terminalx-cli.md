@@ -2311,6 +2311,23 @@ terminalx bots duty-off <duty> [--bot <bot>] --json
 - Switching off gives a bot nothing, so it needs no person; switching a duty on, or changing
   one, is the owner's, in the window.
 
+#### Check-ins
+
+Schedule bounded, self-managed follow-up check-ins in a bot's chat (for example, checking back on CI or a deploy a few times without polling forever):
+
+```text
+terminalx bots checkins add --title "<title>" --prompt "<instruction>" --every 5m --times 3 [--session <session>] [--bot <bot>] [--json]
+terminalx bots checkins list [--bot <bot>] [--session <session>] [--all] [--json]
+terminalx bots checkins run <id> [--bot <bot>] [--json]
+terminalx bots checkins cancel <id> [--bot <bot>] [--json]
+```
+
+- `--every` accepts bounded durations between `30s` and `7d` (such as `90s`, `5m`, `2h`, `1d`).
+- `--times` is bounded between `1` and `20` so a check-in always finishes and never runs indefinitely.
+- `--prompt` is a stateless instruction sent to the bot when the check-in runs; it is not shown verbatim in the chat UI.
+- By default check-ins are silent on connected chat apps (`silentOnChatApps: true`).
+- From a bot's own session, check-ins default to that bot and chat session; a bot can only list, add, run, or cancel its own check-ins.
+
 ### Automations
 
 Manage scheduled and event-triggered automations through the live app (never edit
