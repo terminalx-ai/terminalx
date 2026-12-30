@@ -273,7 +273,8 @@ impl Host {
         *v
     }
 
-    /// Spawn a child for `key`, evicting any previous one.
+    /// Spawn a child for `key` with no secrets, evicting any previous one.
+    #[cfg(test)]
     pub fn spawn(&self, key: &str, spec: SpawnSpec<'_>, sink: Arc<dyn Sink>) -> Result<Arc<LiveChild>> {
         self.spawn_inner(key, spec, None, sink)
     }

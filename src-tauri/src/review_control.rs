@@ -228,6 +228,7 @@ pub(crate) fn line_range(value: &str) -> anyhow::Result<(usize, usize)> {
 /// Whether the agent of this chat may answer the notes the person sends to it, by what [`Caller::gate`] refuses: not in
 /// a conversation that began from outside text, not for a bot without full access, and not an agent that only checks.
 /// Asked before a message tells it to. What cannot be read may not.
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 pub(crate) fn may_answer(session_id: &str, tab_id: &str) -> bool {
     let Ok(entry) = index::get(session_id) else { return false };
     let Some(tab) = entry.tab(tab_id) else { return false };
