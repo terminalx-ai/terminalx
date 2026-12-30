@@ -67,6 +67,27 @@ fn fork_lost_status_envelope(session_id: &str, tab_id: &str, harness: &str, next
     })
 }
 
+/// End the turn a copied log leaves open. It runs on in the original; the
+/// copy has no agent at work in it. Left open, the copy would say at every
+/// opening that its connection was lost. The original's warning about that
+/// turn goes with it; cards it left open are cancelled when the copy is read.
+fn settle_copied_turn(values: &mut Vec<serde_json::Value>, session_id: &str, tab_id: &str, harness: &str) {
+    use crate::events::{Payload, TurnStatus};
+    let events: Vec<crate::events::AgentEvent> = values.iter().filter_map(|value| serde::Deserialize::deserialize(value).ok()).collect();
+    if !crate::recovery::turn_left_open(&events) { return; }
+    let last = values.iter().filter_map(|value| value["seq"].as_u64()).max().unwrap_or(0);
+    let ended = [
+        Payload::Recovery { kind: None },
+        Payload::TurnCompleted { status: TurnStatus::Aborted, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: None },
+    ];
+    for (seq, payload) in (last + 1..).zip(ended) {
+        values.push(serde_json::json!({
+            "id": uuid::Uuid::now_v7().to_string(), "sessionId": session_id, "tabId": tab_id, "harness": harness,
+            "seq": seq, "ts": index::now(), "payload": payload,
+        }));
+    }
+}
+
 /// Refuse to fork from a Git checkout whose HEAD is detached so the user gets a clear
 /// recovery instruction rather than an unnamed commit fork.
 pub(crate) fn ensure_not_detached_head(cwd: &Path) -> Result<(), String> {
@@ -208,6 +229,7 @@ pub(crate) fn fork_into_tab_latest_contents(session_id: &str, tab_id: &str) -> R
         .and_then(|from| std::fs::read_to_string(&from).ok())
         .map(|text| text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
         .unwrap_or_default();
+    settle_copied_turn(&mut values, session_id, &new_tab.id, &new_tab.harness);
     if codex_fork_lost {
         let next_seq = values.iter().filter_map(|v| v["seq"].as_u64()).max().unwrap_or(0) + 1;
         values.push(fork_lost_status_envelope(session_id, &new_tab.id, &new_tab.harness, next_seq));
@@ -493,6 +515,7 @@ pub(crate) fn fork_session_contents(session_id: &str, tab_id: &str, at: Option<u
                     .ok()
                     .map(|text| text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
                     .unwrap_or_default();
+                settle_copied_turn(&mut values, &id, &new_tab.id, &new_tab.harness);
                 if codex_fork_lost {
                     let next_seq = values.iter().filter_map(|v| v["seq"].as_u64()).max().unwrap_or(0) + 1;
                     values.push(fork_lost_status_envelope(&id, &new_tab.id, &new_tab.harness, next_seq));
@@ -726,6 +749,41 @@ mod fork_notice_tests {
         assert_eq!(latest.unknown.get("forkedFromTitle"), Some(&json!("Fix duplicate permission cards")));
         assert!(!latest.unknown.contains_key("forkedFromTurn"));
         assert_eq!(session.tab("t-claude").unwrap().status, TabStatus::InProgress);
+    }
+
+    #[test]
+    fn a_copy_made_mid_turn_does_not_take_the_running_turn_with_it() {
+        use crate::events::{AgentEvent, Payload, TurnStatus};
+        let _home = store::temp_home();
+        let cwd = store::root().unwrap().join("mid-turn");
+        std::fs::create_dir(&cwd).unwrap();
+        let entry: SessionEntry = serde_json::from_value(json!({
+            "id": "mid", "kind": "project", "projectPath": cwd, "cwd": cwd, "title": "Mid turn", "created": "now", "modified": "now",
+            "tabs": [{"id": "a", "harness": "claude", "status": "in_progress", "created": "now"}]
+        })).unwrap();
+        index::save(std::slice::from_ref(&entry)).unwrap();
+        let log = store::log_path("mid", "a").unwrap();
+        for (seq, payload) in [
+            (1, json!({"type":"user_message","text":"Look around","images":[],"queued":false})),
+            (2, json!({"type":"tool_call_started","callId":"c1","name":"Bash","toolType":"shell","input":{"command":"ls"},"title":"ls"})),
+            (3, json!({"type":"permission_requested","requestId":"r1","toolUseId":"c1","toolName":"Bash","input":{"command":"ls"},"options":[]})),
+        ] {
+            store::append_line(&log, &json!({"id":format!("m{seq}"),"sessionId":"mid","tabId":"a","harness":"claude","seq":seq,"ts":"2026-11-07T10:56:21.941Z","payload":payload}).to_string()).unwrap();
+        }
+        let before = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(store::read_lines::<AgentEvent>(&log).unwrap().len(), 3, "every line is an event the app reads");
+        assert_eq!(crate::recovery::from_history(&store::read_lines::<AgentEvent>(&log).unwrap()), Some(crate::recovery::RecoveryKind::Disconnected), "the original's own turn is open");
+
+        let (session, tab) = fork_into_tab_latest_contents("mid", "a").unwrap();
+        let (other, _) = fork_session_contents("mid", "a", None).unwrap();
+        for (session, tab) in [(session.id, tab), (other.id.clone(), other.tabs[0].id.clone())] {
+            let events = store::read_lines::<AgentEvent>(&store::log_path(&session, &tab).unwrap()).unwrap();
+            assert_eq!(crate::recovery::from_history(&events), None, "{events:?}");
+            assert!(matches!(events.last().unwrap().payload, Payload::TurnCompleted { status: TurnStatus::Aborted, .. }), "{events:?}");
+            assert!(events.windows(2).all(|pair| pair[0].seq < pair[1].seq), "{events:?}");
+            assert!(events.iter().all(|event| event.session_id == session && event.tab_id == tab), "{events:?}");
+        }
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), before, "the original goes on untouched");
     }
 
     #[test]

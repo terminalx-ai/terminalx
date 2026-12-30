@@ -577,7 +577,9 @@ fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
     let mut buf = Vec::with_capacity(16 * 1024);
     let mut max_seq = 0u64;
     let mut events = Vec::new();
+    // Also after a lost connection was taken down: work after it reopens the turn (`recovery::from_history`).
     let mut timeout_recovery_open = false;
+    let mut lost = false;
     loop {
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf)?;
@@ -600,7 +602,8 @@ fn scan_reconciliation_events(path: &Path) -> Result<(u64, Vec<AgentEvent>)> {
                         if ev.subagent.is_none() {
                             match &ev.payload {
                                 Payload::Recovery { kind } => {
-                                    timeout_recovery_open = *kind == Some(RecoveryKind::Timeout);
+                                    timeout_recovery_open = *kind == Some(RecoveryKind::Timeout) || (kind.is_none() && lost);
+                                    lost = *kind == Some(RecoveryKind::Disconnected);
                                 }
                                 Payload::UserMessage { queued: false, .. }
                                 | Payload::TurnStarted { .. }

@@ -8245,3 +8245,32 @@ fn a_claude_in_a_terminal_set_to_bypass_starts_in_auto_as_root() {
         assert_eq!(rig.notices().iter().any(|text| text == claude::root::NOTICE), !sandbox);
     }
 }
+
+/// A cold open reads the log with a scan that skips what an agent said and did.
+/// It has to reach what the whole log says of a lost connection.
+#[test]
+fn the_quick_scan_and_the_whole_log_agree_on_a_lost_connection_that_was_taken_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let asked = serde_json::json!({ "type": "user_message", "text": "p", "images": [], "queued": false });
+    let lost = serde_json::json!({ "type": "recovery", "kind": "disconnected" });
+    let taken_down = serde_json::json!({ "type": "recovery", "kind": null });
+    let said = serde_json::json!({ "type": "assistant_text", "text": "on it" });
+    let ended = serde_json::json!({ "type": "turn_completed", "status": "aborted" });
+    for (at, (payloads, expected)) in [
+        (vec![&asked, &lost], Some(RecoveryKind::Disconnected)),
+        (vec![&asked, &lost, &taken_down], None),
+        (vec![&asked, &lost, &taken_down, &said], Some(RecoveryKind::Disconnected)),
+        (vec![&asked, &lost, &taken_down, &said, &ended], None),
+        (vec![&asked, &lost, &taken_down, &ended, &said], None),
+    ].into_iter().enumerate() {
+        let path = dir.path().join(format!("{at}.jsonl"));
+        for (seq, payload) in payloads.iter().enumerate() {
+            let line = serde_json::json!({ "id": format!("e{seq}"), "sessionId": "s", "tabId": "t", "harness": "claude", "seq": seq + 1, "ts": "2026-11-07T10:56:21.941Z", "payload": payload });
+            crate::store::append_line(&path, &line.to_string()).unwrap();
+        }
+        let whole = crate::store::read_lines::<AgentEvent>(&path).unwrap();
+        assert_eq!(whole.len(), payloads.len(), "case {at}: every line is an event the app reads");
+        assert_eq!(recovery::from_history(&whole), expected, "case {at}, the whole log");
+        assert_eq!(recovery::from_history(&super::scan_reconciliation_events(&path).unwrap().1), expected, "case {at}, the scan");
+    }
+}

@@ -538,11 +538,26 @@ pub fn is_stale(working: bool, quiet: std::time::Duration, limit: Option<std::ti
 pub const SESSION_CLOSED_MESSAGE: &str = "Session closed. Untracked or remote commands may still be running; verify their outcome before continuing.";
 
 pub fn from_history(events: &[crate::events::AgentEvent]) -> Option<RecoveryKind> {
+    let (recovery, open) = replay(events);
+    recovery.or(open.then_some(RecoveryKind::Disconnected))
+}
+
+/// Whether the log's last turn never ended, as far as the log says.
+pub fn turn_left_open(events: &[crate::events::AgentEvent]) -> bool { replay(events).1 }
+
+fn replay(events: &[crate::events::AgentEvent]) -> (Option<RecoveryKind>, bool) {
     let mut recovery = None;
     let mut open = false;
     let mut unconfirmed = false;
+    // A lost connection was taken down, so the turn it was about is over,
+    // though nothing in the log ended it. Only the agent's own work after it,
+    // or a wait for it, says that the turn went on.
+    let mut let_go = false;
     for event in events.iter().filter(|event| event.subagent.is_none()) {
+        let ran = is_timeout_clearing_progress(&event.payload) || matches!(event.payload, Payload::Recovery { kind: Some(RecoveryKind::Timeout) });
+        if let_go && ran { open = true; let_go = false; }
         match &event.payload {
+            Payload::Recovery { kind: None } if recovery == Some(RecoveryKind::Disconnected) => { open = false; recovery = None; let_go = true; }
             // Older logs raised one for every failed tool, mid-turn (#400).
             Payload::Recovery { kind } => recovery = kind.filter(|kind| *kind != RecoveryKind::Tool)
                 .map(|kind| if kind == RecoveryKind::Unsent && unconfirmed { RecoveryKind::DeliveryUnconfirmed } else { kind }),
@@ -557,14 +572,15 @@ pub fn from_history(events: &[crate::events::AgentEvent]) -> Option<RecoveryKind
             }
             Payload::TurnCompleted { status, auth_failed, .. } => {
                 open = false;
+                let_go = false;
                 if *status == TurnStatus::Ok && !*auth_failed {
                     recovery = None;
                 }
             }
-            Payload::Status { text, .. } if text == SESSION_CLOSED_MESSAGE => { open = false; recovery = None; unconfirmed = false; }
+            Payload::Status { text, .. } if text == SESSION_CLOSED_MESSAGE => { open = false; recovery = None; unconfirmed = false; let_go = false; }
             // Another conversation took the tab's terminal (#437): whatever
             // was owed to the one before is not owed by this one.
-            Payload::Conversation { .. } => { open = false; recovery = None; unconfirmed = false; }
+            Payload::Conversation { .. } => { open = false; recovery = None; unconfirmed = false; let_go = false; }
             Payload::PermissionDecided { label, .. } if label == "Lapsed" => recovery = Some(RecoveryKind::PermissionExpired),
             payload if recovery == Some(RecoveryKind::Timeout) && is_timeout_clearing_progress(payload) => {
                 recovery = None;
@@ -572,7 +588,7 @@ pub fn from_history(events: &[crate::events::AgentEvent]) -> Option<RecoveryKind
             _ => {}
         }
     }
-    recovery.or(open.then_some(RecoveryKind::Disconnected))
+    (recovery, open)
 }
 
 /// Real agent progress that disproves a prior silence/timeout warning when
@@ -862,6 +878,19 @@ mod lifecycle_tests {
         assert_eq!(from_history(&events), None);
         events.push(event(Payload::TurnCompleted { status: TurnStatus::Ok, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }));
         assert_eq!(from_history(&events), None);
+    }
+    #[test]
+    fn a_lost_connection_that_was_taken_down_does_not_come_back_at_the_next_opening() {
+        let asked = || event(Payload::UserMessage { author: None, bot: None, text: "p".into(), images: vec![], files: Vec::new(), baseline: None, queued: false, cwd: None });
+        let warned = |kind| event(Payload::Recovery { kind });
+        let said = || event(Payload::AssistantText { text: "on it".into(), block: None });
+        let lost = [asked(), warned(Some(RecoveryKind::Disconnected)), warned(None)];
+        assert_eq!(from_history(&lost), None);
+        // The agent went on after all, and then the runtime ended under it.
+        assert_eq!(from_history(&[&lost[..], &[said()]].concat()), Some(RecoveryKind::Disconnected));
+        assert_eq!(from_history(&[&lost[..], &[warned(Some(RecoveryKind::Timeout)), said(), warned(None)]].concat()), Some(RecoveryKind::Disconnected));
+        // A guess that was taken back says nothing about the turn, which still ran.
+        assert_eq!(from_history(&[asked(), warned(Some(RecoveryKind::Timeout)), warned(None)]), Some(RecoveryKind::Disconnected));
     }
     /// A tab follows its terminal (#437): what was owed to the conversation
     /// it held before is not owed by the one that took its place.
