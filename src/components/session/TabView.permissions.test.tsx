@@ -20,8 +20,9 @@ vi.mock("./ContinuationDialog", () => ({ ContinuationDialog: () => null }));
 
 import { TabView } from "./TabView";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { applyEvent, dropTabLog, getTabLog } from "@/lib/agentEvents";
-import { upsertSession } from "@/lib/sessions";
+import { applyEvent, dropTabLog, getTabLog, setTabStatus } from "@/lib/agentEvents";
+import { getPrefs, setPrefs } from "@/lib/prefs";
+import { getSessions, upsertSession, useSessionStore } from "@/lib/sessions";
 
 let session: SessionEntry;
 let request: AgentEvent;
@@ -81,4 +82,110 @@ it.each(["HTTP 500", "transport failure"])("lets the same desktop retry after an
   await act(async () => delivery("delivered"));
   await waitFor(() => expect(screen.queryByRole("button", { name: /^Deny/ })).toBeNull());
   expect(getTabLog(session.id, session.tabs[0].id).events.filter(e => e.payload.type === "permission_decided")).toHaveLength(1);
+});
+
+/** The tab as the window's own list has it, so that its status changes as in the app. */
+function LiveTab({ id }: { id: string }) {
+  const live = useSessionStore().sessions.find((candidate) => candidate.id === id)!;
+  return <TooltipProvider><TabView session={live} tab={live.tabs[0]} active /></TooltipProvider>;
+}
+/**
+ * A tab with `status`, in which `begin` sends something by `command`. The runtime's answer is held back until `answer`,
+ * so that what the agent does meanwhile (`report`) comes first.
+ */
+async function sendUnanswered(command: string, status: SessionEntry["tabs"][number]["status"], begin: (composer: HTMLTextAreaElement) => void, before: AgentEvent[] = []) {
+  const tabId = session.tabs[0].id;
+  upsertSession({ ...session, tabs: [{ ...session.tabs[0], harness: "claude", status }] });
+  let seq = 0;
+  const event = (payload: AgentEvent["payload"]): AgentEvent => ({ ...request, harness: "claude", id: `event-${++seq}`, seq, payload });
+  const prompt = event({ type: "user_message", text: "Run the tests", queued: false });
+  let resolve: ((out: { queued: boolean; events: AgentEvent[] }) => void) | undefined;
+  mocks.invoke.mockImplementation((name: string) => {
+    if (name === command) return new Promise((done) => { resolve = done; });
+    return Promise.resolve(name.startsWith("list_") || name === "load_tab_events" ? [] : null);
+  });
+  const { container } = render(<LiveTab id={session.id} />);
+  const composer = await waitFor(() => {
+    const found = container.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
+    expect(found).toBeTruthy();
+    return found!;
+  });
+  await act(async () => before.forEach((known) => applyEvent({ ...known, ...event(known.payload) })));
+  begin(composer);
+  await waitFor(() => expect(resolve).toBeTypeOf("function"));
+  return {
+    /** The turn begins, and then the agent does this and the tab has that status. */
+    report: (payload: AgentEvent["payload"], then: SessionEntry["tabs"][number]["status"]) => act(async () => {
+      setTabStatus(session.id, tabId, "in_progress");
+      applyEvent(prompt);
+      setTabStatus(session.id, tabId, then);
+      applyEvent(event(payload));
+    }),
+    answer: () => act(async () => resolve!({ queued: false, events: [prompt] })),
+    status: () => getSessions().sessions.find((s) => s.id === session.id)!.tabs[0].status,
+  };
+}
+const typeAndSend = (composer: HTMLTextAreaElement) => {
+  fireEvent.change(composer, { target: { value: "Run the tests" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+};
+const approvalShown = () => {
+  expect(screen.getByRole("button", { name: /^Allow/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Deny/ })).toBeTruthy();
+};
+
+it("keeps an approval on screen when the agent asks before the send is answered", async () => {
+  const { report, answer, status } = await sendUnanswered("send_message", "idle", typeAndSend);
+  await report(request.payload, "waiting");
+  approvalShown();
+  await answer();
+  approvalShown();
+  expect(status()).toBe("waiting");
+});
+
+it("keeps a question on screen when the agent asks it before the send is answered", async () => {
+  const { report, answer, status } = await sendUnanswered("send_message", "idle", typeAndSend);
+  await report({ type: "questions_asked", requestId: "question", toolUseId: "tool", questions: [
+    { question: "Which database?", multiSelect: false, freeText: false, options: [{ label: "Postgres" }, { label: "SQLite" }] },
+  ] }, "waiting");
+  expect(screen.getByText("Which database?")).toBeTruthy();
+  await answer();
+  expect(screen.getByText("Which database?")).toBeTruthy();
+  expect(status()).toBe("waiting");
+});
+
+it("leaves a turn ended that was over before the send was answered", async () => {
+  const { report, answer, status } = await sendUnanswered("send_message", "idle", typeAndSend);
+  await report({ type: "turn_completed", status: "ok" } as AgentEvent["payload"], "completed");
+  await answer();
+  expect(status()).toBe("completed");
+  expect(screen.queryByTestId("working-line")).toBeNull();
+});
+
+it("keeps an approval on screen when the agent asks before a resend is answered", async () => {
+  const unsent = [{ ...request, payload: { type: "recovery", kind: "unsent" } as AgentEvent["payload"] }];
+  const { report, answer, status } = await sendUnanswered("resend_unsent", "waiting", () => fireEvent.click(screen.getByRole("button", { name: "Resend last prompt" })), unsent);
+  await act(async () => applyEvent({ ...request, harness: "claude", id: "resumed", seq: 3, payload: { type: "recovery", kind: null } as AgentEvent["payload"] }));
+  await report(request.payload, "waiting");
+  await answer();
+  approvalShown();
+  expect(status()).toBe("waiting");
+});
+
+it("keeps an approval on screen when the agent asks before a held message is answered", async () => {
+  const { followUps } = getPrefs();
+  setPrefs({ followUps: "hold" });
+  try {
+    const { report, answer, status } = await sendUnanswered("change_held_queue", "in_progress", typeAndSend);
+    await report(request.payload, "waiting");
+    await answer();
+    approvalShown();
+    expect(status()).toBe("waiting");
+  } finally { setPrefs({ followUps }); }
+});
+
+it("shows the tab as working once the send is answered, when nothing newer was reported", async () => {
+  const { answer, status } = await sendUnanswered("send_message", "idle", typeAndSend);
+  await answer();
+  expect(status()).toBe("in_progress");
 });

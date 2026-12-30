@@ -3,9 +3,9 @@ import { Button } from "@/components/ui/button";
 import { CornerNotice } from "@/components/ui/CornerNotice";
 import { CircleX } from "@/icons";
 import { errorMessage } from "@/lib/api";
-import { applyEvent } from "@/lib/agentEvents";
 import { localSessionBackend } from "@/lib/sessionBackend";
 import { selectSession, setActiveTab, useSessionStore } from "@/lib/sessions";
+import { trackSend } from "@/lib/trackSend";
 import { setPrefs } from "@/lib/prefs";
 import { dismissSetup, revealSetup, setupFixPrompt, setupLog, setupRunKey, useWorkspaceSetups, type WorkspaceSetup } from "@/lib/workspaceSetup";
 import { isTerminalTab } from "@/lib/tabFront";
@@ -39,9 +39,9 @@ function SetupFailure({ run }: { run: WorkspaceSetup }) {
     try {
       const log = await setupLog(run.sessionId, run.paneId);
       const backend = localSessionBackend(run.sessionId);
+      const settle = trackSend(run.sessionId, tab.id, backend.patchTab);
       const outcome = await backend.send(tab.id, setupFixPrompt(run, log), []);
-      for (const event of outcome.events) applyEvent(event);
-      if (!outcome.queued) backend.patchTab(tab.id, { status: "in_progress" });
+      settle(outcome);
       selectSession(run.sessionId);
       void setActiveTab(run.sessionId, tab.id).catch(() => {});
       dismissSetup(run);

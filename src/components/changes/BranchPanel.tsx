@@ -9,13 +9,13 @@ import { localGitSource } from "@/lib/gitSource";
 import { useProjectForge } from "@/lib/projectForge";
 import { isGitlab } from "@/lib/forgeWords";
 import { localMergePrompt } from "@/lib/localMerge";
-import { applyEvent } from "@/lib/agentEvents";
 import { openSettle } from "@/lib/dialogs";
 import { turnLive } from "@/lib/workspaceRemoval";
 import { confirmInApp } from "@/lib/confirm";
 import { getDraft, setDraft } from "@/lib/drafts";
 import { showPanelTab } from "@/lib/panelTab";
-import { patchTab, useSessionSelector } from "@/lib/sessions";
+import { useSessionSelector } from "@/lib/sessions";
+import { trackSend } from "@/lib/trackSend";
 import { relativeTime } from "@/lib/time";
 import { cn } from "@/lib/cn";
 import type { CommitInfo } from "@/types/session";
@@ -217,9 +217,9 @@ export function BranchPanel({
     setActionError(null);
     setDone(null);
     try {
+      const settle = trackSend(session.id, session.activeTab);
       const result = await agent.send(session.id, session.activeTab, localMergePrompt(cwd, branch, baseName, overview.mainCheckout));
-      for (const event of result.events) applyEvent(event);
-      if (!result.queued) patchTab(session.id, session.activeTab, { status: "in_progress" });
+      settle(result);
       setDone(result.queued ? "Merge request queued in the active agent tab." : "Merge request sent to the active agent tab.");
     } catch (error) {
       setActionError(errorMessage(error));
