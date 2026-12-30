@@ -1460,10 +1460,9 @@ fn project_usage_scope(projects: impl IntoIterator<Item = PathBuf>) -> UsageScop
             }
             // git::run fixes LC_ALL=C. Only this specific diagnostic describes
             // a valid ordinary directory, not a broken repository or I/O error.
-            Err(error)
-                if error.to_string().contains(
-                    "fatal: not a git repository (or any of the parent directories): .git",
-                ) => {}
+            // It goes on with "of the parent directories", or with "parent up to
+            // mount point" where the directory is on a disk of its own.
+            Err(error) if error.to_string().contains("fatal: not a git repository (or any ") => {}
             Err(error) => warnings.push(format!(
                 "Could not discover worktrees for {}: {error:#}",
                 root.display()

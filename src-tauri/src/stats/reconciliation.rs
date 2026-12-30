@@ -110,6 +110,20 @@ fn mixed_projects_recover_claude_and_refresh_without_double_counting() {
     assert!(partial.discovery_warnings[0].contains("Could not discover worktrees"));
 }
 
+/// Git words it differently where the search for a repository ends at a mount point, as on an external disk.
+#[cfg(unix)]
+#[test]
+fn a_plain_folder_on_a_disk_of_its_own_raises_no_warning_and_a_broken_repository_does() {
+    // Its own file system on macOS and Linux, and in no repository.
+    let scope = project_usage_scope([PathBuf::from("/dev")]);
+    assert!(scope.warnings.is_empty(), "{:?}", scope.warnings);
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(".git"), "gitdir: /nowhere/at/all\n").unwrap();
+    let scope = project_usage_scope([dir.path().to_path_buf()]);
+    assert_eq!(scope.warnings.len(), 1, "{:?}", scope.warnings);
+}
+
 #[test]
 fn codex_whitespace_resumes_forks_model_switches_and_resets_reconcile() {
     let dir = tempfile::tempdir().unwrap();
