@@ -7684,7 +7684,7 @@ impl WorkspaceRpc {
         let saved = serde_json::to_value(&turn).map_err(RpcError::internal)?;
         // Only what the card shows: the checkpoint's trees and paths stay on the runtime.
         let mut checkpoint = serde_json::Map::new();
-        for key in ["number", "reviewed", "undone", "files", "restored", "backupRef", "unavailableReason"] {
+        for key in ["number", "reviewed", "undone", "files", "restored", "backupRef", "unavailableReason", "unrecorded"] {
             if let Some(value) = saved.get(key) {
                 checkpoint.insert(key.into(), value.clone());
             }
