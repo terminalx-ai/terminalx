@@ -764,6 +764,9 @@ struct Step<'a> {
     /// The review about to be asked for is one a sleep cut off: the reviewer
     /// is given the whole request again, in the same round.
     review_cut_off: bool,
+    /// The author ended its turn while waiting on background work; do not
+    /// restore a prior `answered` stop in [`Self::answer_unsettled`].
+    author_waiting: bool,
 }
 
 /// The project's settings, as a ticket's run has them.
@@ -806,7 +809,7 @@ fn run_with(host: &dyn Host, id: &str, even_if_stopped: bool, on_error: OnError,
         Ok(settings) => (settings_for(&pipeline, settings), None),
         Err(error) => (settings_for(&pipeline, IssuePipelineSettings::default()), Some(format!("{error:#}"))),
     };
-    let mut step = Step { host, p: pipeline, cwd, author, settings, settings_error, doing: "This step", background: on_error == OnError::Background, looking: on_error != OnError::NeedsYou, ended: None, review_cut_off: false };
+    let mut step = Step { host, p: pipeline, cwd, author, settings, settings_error, doing: "This step", background: on_error == OnError::Background, looking: on_error != OnError::NeedsYou, ended: None, review_cut_off: false, author_waiting: false };
     if follow {
         step.follow_session();
     }
@@ -1025,7 +1028,11 @@ impl Step<'_> {
             AuthorReport::Done { checks: LocalChecks::Failed, summary } if not_run => AuthorReport::Done { checks: LocalChecks::None, summary },
             report => report,
         };
-        let checks = verdict::reported_checks(message).filter(|checks| *checks != LocalChecks::Failed || !not_run).or(match &report { AuthorReport::Done { checks, .. } => Some(*checks), _ => None });
+        let checks = if matches!(report, AuthorReport::Pending { .. }) {
+            None
+        } else {
+            verdict::reported_checks(message).filter(|checks| *checks != LocalChecks::Failed || !not_run).or(match &report { AuthorReport::Done { checks, .. } => Some(*checks), _ => None })
+        };
         // Before a PR exists, the work stage already enforces its report.
         // Pin later results without requiring a checkout just to say "none".
         if let Some(checks) = checks.filter(|checks| self.p.pr.is_some() && *checks != LocalChecks::None) {
@@ -1051,6 +1058,13 @@ impl Step<'_> {
                 let summary = match &report { AuthorReport::Done { summary, .. } => summary.clone(), _ => None };
                 return self.push_sent_on(summary.as_deref());
             }
+            if matches!(report, AuthorReport::Pending { .. } | AuthorReport::Missing)
+                && self.p.answered.is_some()
+                && self.host.background_work(&self.p.author).is_some()
+            {
+                self.author_waiting = true;
+                return Ok(());
+            }
             return if fixed { self.push_ci_fix() } else { self.evaluate(Merger::Pipeline) };
         }
 
@@ -1061,6 +1075,10 @@ impl Step<'_> {
         if self.p.stage == Stage::PullRequest && (self.p.state == State::NeedsYou || self.p.answered.is_some()) {
             return match report {
                 AuthorReport::Done { checks, .. } if checks != LocalChecks::Failed => self.open_pull_request(),
+                AuthorReport::Pending { .. } | AuthorReport::Missing if self.host.background_work(&self.p.author).is_some() => {
+                    self.author_waiting = true;
+                    Ok(())
+                }
                 _ => Ok(()),
             };
         }
@@ -1070,6 +1088,7 @@ impl Step<'_> {
             return Ok(());
         }
         if self.standing_by(&report, message)? { return Ok(()); }
+        let background = self.host.background_work(&self.p.author);
         match report {
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => self.needs_you(StopReason::LocalChecksFailed),
             AuthorReport::Done { checks, summary } => {
@@ -1090,15 +1109,49 @@ impl Step<'_> {
             // Asked something on the way: the work goes on as it was. Sent findings, it was not asked
             // but told, and nobody asks a ticket's author: no other turn would follow.
             AuthorReport::Answered if self.p.stage == Stage::Work && !self.nobody_watches() => {}
+            AuthorReport::Pending { reason } => {
+                if let Some(what) = background.as_deref() {
+                    self.author_pending(reason.as_deref(), what);
+                } else if self.host.agent_busy(&self.p.author) {
+                    self.author_pending(reason.as_deref(), "its next turn");
+                } else {
+                    let detail = reason.unwrap_or_else(|| "It reported pending, but nothing it started is still running.".into());
+                    let otherwise = StopReason::AuthorNotDone { detail };
+                    self.remind(Role::Author, prompts::author_pending_reminder(), otherwise)?;
+                }
+            }
             AuthorReport::NotDone { reason } => {
                 self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
             }
             AuthorReport::Missing | AuthorReport::Answered => {
-                let otherwise = StopReason::AuthorNotDone { detail: "It ended its turn without saying whether the work is done.".into() };
-                self.remind(Role::Author, prompts::author_reminder(), otherwise)?;
+                if let Some(what) = background.as_deref() {
+                    self.author_pending(None, what);
+                } else {
+                    let otherwise = StopReason::AuthorNotDone { detail: "It ended its turn without saying whether the work is done.".into() };
+                    self.remind(Role::Author, prompts::author_reminder(), otherwise)?;
+                }
             }
         }
         Ok(())
+    }
+
+    /// The author ended its turn while work it started (background commands,
+    /// subagents, or swarm workers) is still running and will wake another
+    /// turn. Keep the pipeline working without reminding or asking a person.
+    pub(super) fn author_pending(&mut self, reason: Option<&str>, what: &str) {
+        self.p.reminded = false;
+        self.author_works();
+        let detail = reason.map(str::trim).filter(|text| !text.is_empty()).map(|text| text.trim_end_matches('.'));
+        let note = match detail {
+            Some(detail) => format!("The author session is waiting on {what}: {detail}."),
+            None => format!("The author session is waiting on {what}."),
+        };
+        let same_note = self.p.state == State::Working && self.p.note.as_deref() == Some(note.as_str());
+        if !same_note {
+            let author = self.p.author.session_id.clone();
+            self.record("authorPending", note.clone()).session_id = Some(author);
+        }
+        self.settle(State::Working, None, note);
     }
 
     /// Whether a run that is only on by default has nothing to carry yet, so
@@ -1110,7 +1163,8 @@ impl Step<'_> {
     fn standing_by(&mut self, report: &AuthorReport, message: &str) -> Result<bool> {
         if !self.p.standby { return Ok(false); }
         // A reply in words that does not end as the instructions ask: the author does not have them.
-        let untold = *report == AuthorReport::Missing && !message.trim().is_empty();
+        // One waiting on background work has not finished its reply yet.
+        let untold = *report == AuthorReport::Missing && !message.trim().is_empty() && self.host.background_work(&self.p.author).is_none();
         if untold {
             let tab = self.p.author.tab_id.clone();
             self.p.told.retain(|told| *told != tab);
@@ -1269,7 +1323,7 @@ impl Step<'_> {
     /// on a thread of its own: a look in between would put the stop back, and
     /// the report would find nothing left to settle.
     fn answer_awaited(&self) -> bool {
-        if self.host.agent_busy(&self.p.author) {
+        if self.host.agent_busy(&self.p.author) || self.host.background_work(&self.p.author).is_some() {
             self.author_works();
             return true;
         }
@@ -1295,7 +1349,7 @@ impl Step<'_> {
     /// `fix_failed_checks` waits for the report itself.
     fn look_waits(&self) -> bool {
         if !self.p.ci_fix.as_ref().is_some_and(|fix| fix.is(super::ci_fix::FIXING)) { return self.answer_awaited(); }
-        let busy = self.host.agent_busy(&self.p.author);
+        let busy = self.host.agent_busy(&self.p.author) || self.host.background_work(&self.p.author).is_some();
         if busy { self.author_works(); }
         busy
     }
@@ -1304,7 +1358,7 @@ impl Step<'_> {
     /// (an author still not done with a pull request it could not open, a
     /// head the gate left as it was): stopped for the same reason again.
     fn answer_unsettled(&mut self) {
-        if self.p.state != State::Working {
+        if self.p.state != State::Working || self.author_waiting {
             return;
         }
         // Asked again for its report on a CI fix: its next turn settles it.
@@ -1949,7 +2003,7 @@ impl Step<'_> {
     /// reviewer are. Its turn is over for good, and judged, once that was
     /// asked, or when the pipeline was stopped.
     fn resolver_at_work(&mut self, message: &str) -> Result<bool> {
-        if verdict::author_report(message) != AuthorReport::Missing {
+        if !matches!(verdict::author_report(message), AuthorReport::Missing | AuthorReport::Pending { .. }) {
             return Ok(false);
         }
         let (_, stopped) = self.switches();
@@ -2031,6 +2085,7 @@ impl Step<'_> {
         match verdict::author_report(message) {
             AuthorReport::Done { checks: LocalChecks::Passed | LocalChecks::None, .. } => {}
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => { self.needs_you(StopReason::LocalChecksFailed); return Ok(false); }
+            AuthorReport::Pending { reason } => { self.needs_you(failed(reason.unwrap_or_else(|| "The resolver reported pending without finishing the merge.".into()))); return Ok(false); }
             AuthorReport::NotDone { reason } => { self.needs_you(failed(reason.unwrap_or_else(|| "The resolver could not complete the merge.".into()))); return Ok(false); }
             AuthorReport::Missing | AuthorReport::Answered => { self.needs_you(failed("The resolver ended without a status block.".into())); return Ok(false); }
         }

@@ -9433,6 +9433,7 @@ impl SessionManager {
         if runtimes.into_iter().any(|runtime| {
             let runtime = runtime.lock().unwrap();
             runtime.turn_open || !runtime.pending.is_empty() || !runtime.queued.is_empty()
+                || !runtime.structured_bg_tasks.is_empty()
                 || !runtime.structured_active_subagents.is_empty()
                 || runtime.stop_in_flight || runtime.restart_claim.is_some()
         }) {
@@ -12763,7 +12764,7 @@ impl SessionManager {
     /// and the turn it wakes, an agent is as quiet as one with nothing to do.
     /// `None` when it left nothing, or is not running.
     pub(crate) fn background_work(&self, session_id: &str, tab_id: &str) -> Option<String> {
-        let (watch, leader, active_subagents) = {
+        let (watch, leader, active_subagents, active_bg_tasks) = {
             let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned()?;
             let rt = runtime.lock().unwrap();
             let leader = match &rt.engine {
@@ -12776,10 +12777,16 @@ impl SessionManager {
                 Engine::StructuredStdio(_) => self.structured_chat.own_child_pid(session_id, tab_id),
                 Engine::CodexStdio(_) | Engine::Acp(_) | Engine::OpenCode(_) => rt.child_pid,
             };
-            (rt.background.clone(), leader, !rt.structured_active_subagents.is_empty())
+            (rt.background.clone(), leader, !rt.structured_active_subagents.is_empty(), rt.structured_bg_tasks.len())
         };
         if active_subagents {
             return Some("active subagents".into());
+        }
+        if active_bg_tasks > 0 {
+            return Some(match active_bg_tasks {
+                1 => "a background task it has not heard back from".into(),
+                n => format!("{n} background tasks it has not heard back from"),
+            });
         }
         if self.has_active_swarm_work(session_id, tab_id) {
             return Some("active swarm workers".into());

@@ -265,3 +265,86 @@ fn the_notes_of_these_stops_are_the_ones_the_screens_read() {
     run.host.world().pr.as_mut().unwrap().head_sha = text(&moved["head"]);
     assert_eq!(run.answered_turn(&done("Fixed.")).note, Some(text(&moved["note"])));
 }
+
+#[test]
+fn an_author_waiting_on_background_work_stays_working_until_its_followup_turn_reports() {
+    let pending = |reason: &str| format!("Still waiting.\n\n```terminalx-status\n{{\"status\": \"pending\", \"checks\": \"running\", \"reason\": \"{reason}\"}}\n```");
+
+    // Stage::Address: author pauses on active swarm workers / background tests with pending, then finishes.
+    let run = Run::start(&github_issue(), false);
+    run.to_review();
+    run.reviewer(&reviewed(C1, "changes", r#"[{"severity":"medium","title":"Missing guard"}]"#));
+    assert_eq!((run.pipeline().stage, run.pipeline().state), (Stage::Address, State::Working));
+
+    run.host.left_running(&author_tab(), Some("active swarm workers"));
+    let waiting = run.author(&pending("Codex approval fixes are still in work"));
+    assert_eq!((waiting.stage, waiting.state, waiting.reason.clone()), (Stage::Address, State::Working, None));
+    assert_eq!(waiting.note.as_deref(), Some("The author session is waiting on active swarm workers: Codex approval fixes are still in work."));
+    assert!(waiting.failed_local_checks.is_empty(), "pending checks must not poison failed_local_checks");
+    assert_eq!(run.host.prompts_to("author").len(), 1, "no reminder while background work is active");
+    assert_eq!(waiting.events.last().unwrap().kind, "authorPending");
+
+    // Ending another intermediate turn without a status block while background work continues also stays Working.
+    let still_waiting = run.author("Lint finished; waiting for starter.");
+    assert_eq!((still_waiting.stage, still_waiting.state, still_waiting.reason.clone()), (Stage::Address, State::Working, None));
+    assert_eq!(still_waiting.note.as_deref(), Some("The author session is waiting on active swarm workers."));
+    assert_eq!(run.host.prompts_to("author").len(), 1, "still no reminder");
+
+    // Once background work finishes and the follow-up turn reports done, the fix is pushed and reviewed.
+    run.host.left_running(&author_tab(), None);
+    run.host.commit(C2);
+    let reviewed_again = run.author(&done("Fixed all findings."));
+    assert_eq!((reviewed_again.stage, reviewed_again.state), (Stage::Review, State::Working));
+    assert_eq!(run.host.world().pushes, [C1, C2]);
+    drop(run);
+
+    // Stage::Work: explicit blocked still asks a person even if background work exists.
+    let run = Run::start(&github_issue(), false);
+    run.host.left_running(&author_tab(), Some("a background task it has not heard back from"));
+    let blocked = run.author(&not_done("Which table holds the plans?"));
+    assert_eq!((blocked.stage, blocked.state), (Stage::Work, State::NeedsYou));
+    assert_eq!(blocked.reason, Some(StopReason::AuthorNotDone { detail: "Which table holds the plans?".into() }));
+    drop(run);
+
+    // Reporting pending when nothing is running reminds once, then asks a person on a second miss.
+    let run = Run::start(&github_issue(), false);
+    let reminded = run.author(&pending("Waiting for tests"));
+    assert_eq!((reminded.stage, reminded.state), (Stage::Work, State::Working));
+    assert_eq!(run.host.prompts_to("author").len(), 1);
+    assert!(run.host.prompts_to("author")[0].contains("nothing you started appears to be running"));
+    let stopped = run.author(&pending("Still waiting"));
+    assert_eq!((stopped.stage, stopped.state), (Stage::Work, State::NeedsYou));
+    assert_eq!(stopped.reason, Some(StopReason::AuthorNotDone { detail: "Still waiting".into() }));
+    drop(run);
+
+    // Stage::PullRequest (answered): pausing on background work preserves answered and does not restore NeedsYou prematurely.
+    let run = Run::start(&github_issue(), false);
+    run.host.world().workspace.dirty = vec!["draft.rs".into()];
+    assert_eq!(run.author(&done("Done.")).stage, Stage::PullRequest);
+    assert_eq!(run.pipeline().state, State::NeedsYou);
+    run.host.agent(&author_tab(), true);
+    author_started(&run.host, "author", "t1");
+    run.host.agent(&author_tab(), false);
+    run.host.left_running(&author_tab(), Some("a background task it has not heard back from"));
+    let still_pr = run.author(&pending("Running tests before committing"));
+    assert_eq!((still_pr.stage, still_pr.state, still_pr.reason.clone()), (Stage::PullRequest, State::Working, None));
+    assert!(still_pr.answered.is_some());
+    run.host.left_running(&author_tab(), None);
+    run.host.world().workspace.dirty.clear();
+    assert_eq!(run.author(&done("Committed everything.")).stage, Stage::Review);
+    drop(run);
+
+    // Small findings mending: pausing on background work does not prematurely merge the PR.
+    let run = Run::start(&github_issue(), true);
+    run.host.world().settings.small_findings = Some("mend".into());
+    run.to_review();
+    run.reviewer(&reviewed(C1, "merge", r#"[{"severity":"low","title":"Rename helper"}]"#));
+    assert_eq!((run.pipeline().stage, run.pipeline().state), (Stage::Address, State::Working));
+    run.host.left_running(&author_tab(), Some("a background task it has not heard back from"));
+    let mending = run.author(&pending("Running tests on the small fix"));
+    assert_eq!((mending.stage, mending.state), (Stage::Address, State::Working));
+    assert!(run.merges().is_empty(), "must not merge while background work is still running");
+    run.host.left_running(&author_tab(), None);
+    run.host.commit(C2);
+    assert_eq!(run.author(&done("Renamed helper.")).stage, Stage::Review);
+}
