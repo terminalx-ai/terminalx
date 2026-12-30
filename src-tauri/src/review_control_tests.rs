@@ -229,6 +229,7 @@ fn user_and_agent_comments_share_edit_sent_and_outdated_lifecycle() {
         &workspace,
         Action::Sent {
             comments: vec![revision()],
+            to: None,
         },
     )
     .unwrap();
@@ -693,4 +694,34 @@ fn only_the_leads_own_tab_proved_by_its_secret_takes_a_piece_of_an_approved_plan
     // The lead's own tab with its secret is past the approval: its unreadable checkout is what stops it.
     assert_eq!(take(caller, &format!("secret-{tab}")), "lead_not_found");
     assert_eq!(crate::orchestration::store::get("run-approved").unwrap().piece("cli").unwrap().state, crate::orchestration::PieceState::Blocked);
+}
+
+#[test]
+fn an_agent_answers_only_the_notes_the_person_sent_to_its_own_tab() {
+    let _home = crate::store::temp_home();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("foo.ts"), "first\nsecond\nthird").unwrap();
+    let session = session(root.path());
+    // An ordinary chat, not a pipeline's reviewer.
+    let (tab, other) = (&session.tabs[1].id, &session.tabs[0].id);
+    let (service, _) = headless_service();
+    let store = crate::store::root().unwrap();
+    let workspace = review_comments::workspace_key(Path::new(&session.cwd)).unwrap();
+    let anchor = Anchor { path: "foo.ts".into(), side: Side::After, start_line: 2, end_line: 2, line_text: "second".into(), base: Some("a".repeat(40)), original_path: None, context_before: vec![], context_after: vec![] };
+    let note = review_comments::apply(&store, &workspace, Action::Save { anchor: Box::new(anchor), note: "Why?".into(), expected: None, author: Author::default() }).unwrap().remove(0);
+    let to = review_comments::Recipient { session_id: session.id.clone(), tab_id: tab.clone() };
+    review_comments::apply(&store, &workspace, Action::Sent { comments: vec![review_comments::Revision { id: note.id.clone(), revision: note.revision }], to: Some(to) }).unwrap();
+    let ask = |tab: &str, token: &str| service.execute("review.answer", json!({"hookToken": format!("secret-{token}"), "caller": {"session": session.id, "tab": tab}, "note": note.id[note.id.len() - 8..], "body": "It sorts by date."}), "one");
+
+    assert_eq!(ask(tab, other).unwrap_err().code, "unauthorized", "another tab's secret");
+    assert_eq!(ask(other, other).unwrap_err().code, "invalid_arguments", "a note sent to another tab");
+    assert!(service.manager.load_events(&session.id, other).unwrap().is_empty());
+    let result = ask(tab, tab).unwrap();
+    assert_eq!(result["comment"]["answers"][0]["text"], "It sorts by date.");
+    assert_eq!(result["comment"]["answers"][0]["author"]["kind"], "agent");
+    let events = service.manager.load_events(&session.id, tab).unwrap();
+    assert!(matches!(&events[0].payload, Payload::ToolCallStarted { name, input, .. } if name == "terminalx.review.answer"
+        && input["noteId"] == note.id.as_str() && input["path"] == "foo.ts" && input["startLine"] == 2 && input["text"] == "It sorts by date."));
+    assert_eq!(events.len(), 2);
+    assert!(!serde_json::to_string(&(&events, &result)).unwrap().contains("secret-"));
 }

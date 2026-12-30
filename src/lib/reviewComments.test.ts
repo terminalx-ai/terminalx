@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn(async () => []) }));
 vi.mock("@/lib/api", () => ({ invoke }));
-import { addReviewsToChat, captureReviewSend, markReviewsSent, moveReviewRanges, pendingReviewCount, pendingReviews, removeReviewFromChat, restoreReviewSend, reviewDraft, reviewEntry, type ReviewComment } from "./reviewComments";
+import { addReviewsToChat, ANSWER_HINT, captureReviewSend, markReviewsSent, moveReviewRanges, pendingReviewCount, pendingReviews, removeReviewFromChat, restoreReviewSend, reviewDraft, reviewEntry, type ReviewComment } from "./reviewComments";
 import { getDraft, setDraft } from "./drafts";
 const comment = (props: Partial<ReviewComment> = {}): ReviewComment => ({ id: "c1", revision: 1, path: "src/a.ts", side: "after", startLine: 2, endLine: 3, lineText: "const old = 1;\nold++;", note: "Rename old.\nKeep the increment.", sent: false, outdated: false, ...props });
 beforeEach(() => { invoke.mockClear(); setDraft("tab", ""); });
@@ -88,6 +88,47 @@ it("caps long quotes by lines and characters while retaining the location and no
   expect(minified.length).toBeLessThan(4200);
   expect(minified).toContain("remaining text omitted");
   expect(minified).toContain("Rename old.");
+});
+
+describe("answers under a comment", () => {
+  const a = comment({ id: "0198aaaa-0000-7000-8000-00003f2a91c0" });
+  const b = comment({ id: "0198aaaa-0000-7000-8000-00005b6c7d8e", path: "src/b.ts" });
+
+  it("names each comment for the agent and says once, at the end, how to answer", () => {
+    setDraft("tab", "Please look.");
+    addReviewsToChat("local:/repo", "tab", [a], "session");
+    addReviewsToChat("local:/repo", "tab", [b], "session");
+    const text = getDraft("tab");
+    expect(text).toContain("src/a.ts:2-3 (after) · note 3f2a91c0\n");
+    expect(text).toContain("src/b.ts:2-3 (after) · note 5b6c7d8e\n");
+    expect(text.split(ANSWER_HINT)).toHaveLength(2);
+    expect(text.endsWith(ANSWER_HINT)).toBe(true);
+    for (const e of pendingReviews("tab", text)) expect(text.slice(e.from, e.to)).toBe(reviewEntry(e.id === a.id ? a : b, true));
+  });
+
+  it("marks them as sent to that chat", async () => {
+    addReviewsToChat("local:/repo", "tab", [a, b], "session");
+    await markReviewsSent(captureReviewSend("tab", getDraft("tab")));
+    expect(invoke).toHaveBeenCalledWith("review_comments", { workspace: "local:/repo", action: { type: "sent", comments: [{ id: a.id, revision: 1 }, { id: b.id, revision: 1 }], to: { sessionId: "session", tabId: "tab" } } });
+  });
+
+  it("takes the line away with the last comment, and leaves what was typed", () => {
+    setDraft("tab", "Please look.");
+    addReviewsToChat("local:/repo", "tab", [a, b], "session");
+    removeReviewFromChat("tab", pendingReviews("tab", getDraft("tab"))[0]);
+    expect(getDraft("tab").endsWith(ANSWER_HINT)).toBe(true);
+    removeReviewFromChat("tab", pendingReviews("tab", getDraft("tab"))[0]);
+    expect(getDraft("tab")).toBe("Please look.");
+  });
+
+  it("asks for no answers where no agent could give one, nor to a reviewer agent's comment", () => {
+    addReviewsToChat("cloud:org:workspace", "tab", [a], "session");
+    expect(getDraft("tab")).toBe(reviewEntry(a));
+    setDraft("tab", "");
+    addReviewsToChat("local:/repo", "tab", [comment({ author: { kind: "agent", role: "reviewer", name: "Reviewer" } })], "session");
+    expect(getDraft("tab")).not.toContain("note ");
+    expect(getDraft("tab")).not.toContain(ANSWER_HINT);
+  });
 });
 
 describe("ready to send (PRO-392)", () => {

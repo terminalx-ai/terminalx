@@ -1481,6 +1481,19 @@ tab's current `RACCOON_HOOK_TOKEN`; the CLI sends it automatically. Author tabs,
 chats and calls claiming a different tab are refused. Listing remains available to other
 agent tabs. The commands work on the headless local owner too. Cloud workspaces return `unsupported` until they share the desktop comment store.
 
+From the chat a person sent their review notes to, on this computer:
+
+```text
+terminalx review answer 3f2a91c0 --body "It sorts by date, so the newest order is first."
+```
+
+Each note in the message carries its name (`note 3f2a91c0`). The answer is saved under that note
+and shows there with the tab's name; the person resolves it or replies. Only a note the person
+wrote and sent to this very tab takes an answer, at most 20. An answer adds text: it cannot
+edit, delete or resolve a note. It needs the tab's `RACCOON_HOOK_TOKEN` as `review comment` does,
+and `--body` has the same limit. If the note is not marked as sent to this chat yet, try again in
+a moment.
+
 `--file` is relative to that workspace root, or an absolute path inside it. Parent traversal
 and symlinks resolving outside it are refused. `--line` is one-based and inclusive on the
 current file (the after side), and must not exceed its last line. Empty, binary, non-UTF-8

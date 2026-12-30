@@ -16,9 +16,10 @@ import { ShellCommandText } from "./Markdown";
 import type { ChatLinkContext } from "@/lib/chatLinks";
 import { useDisclosure, useSearchRevealed, useSearchSection } from "./disclosures";
 import { editLineCounts } from "@/lib/turnChanges";
-import { ReviewCommentCard, reviewComment } from "./ReviewCommentCard";
+import { reviewAnswer, ReviewAnswerCard, ReviewCommentCard, reviewComment } from "./ReviewCommentCard";
 import { extractCodexPlan, extractPlanText, ReadOnlyPlanCard } from "./PlanCard";
-import { extractSecretRequestFromToolCall, SecretRequestCard } from "@/components/session/SecretRequestCard";
+import { extractSecretRequestFromToolCall } from "@/components/session/SecretRequestCard";
+import { SecretToolRow } from "@/components/session/SecretToolRow";
 import { resolveToolRenderer, ToolErrorBoundary, type ToolCardProps } from "./tools/registry";
 import { humanizeToolSearchQuery } from "./tools/OneLineToolCards";
 import { McpServerBadge, mcpServerBadgeInfo, parseMcpToolName } from "./mcp/mcpIcons";
@@ -333,13 +334,11 @@ export function ToolCallRow({
 }: ToolCardProps) {
   const comment = reviewComment(call);
   if (comment) return <ReviewCommentCard call={call} comment={comment} linkContext={linkContext} />;
+  const answer = reviewAnswer(call);
+  if (answer) return <ReviewAnswerCard call={call} answer={answer} linkContext={linkContext} />;
   const secretCall = extractSecretRequestFromToolCall(call);
   if (secretCall) {
-    return (
-      <div className="my-2">
-        <SecretRequestCard request={secretCall.data} state={secretCall.state} />
-      </div>
-    );
+    return <SecretToolRow callId={call.callId} request={secretCall.data} state={secretCall.state} />;
   }
   if (call.name === "update_plan" && extractCodexPlan(call.input)) {
     return (

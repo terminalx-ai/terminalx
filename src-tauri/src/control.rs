@@ -178,7 +178,7 @@ pub fn call(
         })?;
     // The tab's own secret, for commands whose answer depends on which agent tab asks: the
     // session and tab a caller names are only claims.
-    if matches!(command, "review.comment" | "runs.takeOver" | "runs.merge" | "runs.finish" | "artifacts.publish") || command.starts_with("bots.") {
+    if matches!(command, "review.comment" | "review.answer" | "runs.takeOver" | "runs.merge" | "runs.finish" | "artifacts.publish") || command.starts_with("bots.") {
         params["hookToken"] = json!(std::env::var(crate::hooks::TOKEN_ENV).unwrap_or_default());
     }
     let request = ControlRequest {
@@ -1202,7 +1202,7 @@ impl ControlService {
                 serde_json::to_value(renamed).map_err(ControlError::internal)
             }
             "worktrees.delete" => self.worktree_delete(params, sender),
-            "review.comment" | "review.comments" => self.review_comments(command, params),
+            "review.comment" | "review.comments" | "review.answer" => self.review_comments(command, params),
             "workstreams.report.get"
             | "workstreams.report.publish"
             | "workstreams.changelog.list"
@@ -5234,14 +5234,14 @@ impl Caller {
             if self.bot.is_some() && BOT_SELF_SERVICE_COMMANDS.contains(&command) {
                 return Ok(());
             }
-            // Allow `review.comment` and local `artifacts.publish` scoped to the caller's own session/tab.
+            // Allow `review.comment`, `review.answer` and local `artifacts.publish` scoped to the caller's own session/tab.
             if command == "artifacts.publish" && !crate::artifacts::is_team_publish(params) {
                 let target_session = params["caller"]["session"].as_str();
                 if target_session.is_none_or(|s| s == cap.session_id) {
                     return Ok(());
                 }
             }
-            if command == "review.comment" && !is_verifier {
+            if matches!(command, "review.comment" | "review.answer") && !is_verifier {
                 let target_session = params["sessionId"].as_str().or(params["session"].as_str());
                 let target_tab = params["tabId"].as_str().or(params["tab"].as_str());
                 if target_session.is_none_or(|s| s == cap.session_id)
@@ -5564,7 +5564,7 @@ impl Caller {
                 | "runs.merge" | "runs.stop" | "runs.finish" | "runs.note" | "runs.skip" | "runs.cleanup" => Ok(()),
                 "pipelines.autoMerge" | "pipelines.resolveConflicts" | "pipelines.act" => Ok(()),
                 "issues.comment" | "issues.create" | "issues.status" | "issues.assign" | "issues.label" => Ok(()),
-                "artifacts.publish" | "review.comment" | "mcp.memory_write" | "mcp.memory_delete"
+                "artifacts.publish" | "review.comment" | "review.answer" | "mcp.memory_write" | "mcp.memory_delete"
                 | "workstreams.report.publish" | "workstreams.changelog.append" => Ok(()),
                 "projects.add" | "worktrees.rename" => Ok(()),
                 // Exact safe browser RPCs registered in `local_runtime/window.rs`
@@ -5637,6 +5637,10 @@ impl Caller {
                 } else {
                     Err(self.forbidden_but("prompt a session that does not work for the same bot", "To reach another bot, use `terminalx bots tell --to BOT --text \"…\"` or hand it the work with `terminalx bots handoff`. For work of your own, start a session (`terminalx sessions create`). A session of your owner's is theirs: tell them in this chat."))
                 }
+            }
+            "review.answer" => {
+                self.refuse_while_paused("answer review notes")?;
+                Err(self.forbidden_but("answer review notes without full access", "Answer in this chat, naming the file and line of each note."))
             }
             "review.comment" => {
                 self.refuse_while_paused("post review comments")?;

@@ -4,12 +4,17 @@ import { getDraft, setDraft, subscribeDrafts } from "@/lib/drafts";
 export type LineCommentSide = "before" | "after";
 export interface ReviewAnchor { path: string; side: LineCommentSide; startLine: number; endLine: number; lineText: string; base?: string; originalPath?: string; contextBefore?: string[]; contextAfter?: string[] }
 export interface CommentAuthor { kind: "user" | "agent" | "github"; sessionId?: string; tabId?: string; name?: string; login?: string; [key: string]: unknown }
-export interface ReviewComment extends ReviewAnchor { author?: CommentAuthor; createdAt?: string; textHash?: string; anchorHash?: string; id: string; revision: number; note: string; sent: boolean; outdated: boolean }
+/** The chat a comment was sent to. Only its agent may answer. */
+export interface ReviewRecipient { sessionId: string; tabId: string }
+/** What the agent wrote under a comment (`terminalx review answer`). It is only ever added to. */
+export interface ReviewAnswer { id: string; text: string; author?: CommentAuthor; at?: string }
+export interface ReviewComment extends ReviewAnchor { sentTo?: ReviewRecipient; answers?: ReviewAnswer[]; resolved?: boolean; author?: CommentAuthor; createdAt?: string; textHash?: string; anchorHash?: string; id: string; revision: number; note: string; sent: boolean; outdated: boolean }
 export interface ReviewRevision { id: string; revision: number }
 export type ReviewAction = { type: "list" }
   | { type: "save"; anchor: ReviewAnchor; note: string; expected: ReviewRevision | null }
   | { type: "delete"; expected: ReviewRevision }
-  | { type: "sent"; comments: ReviewRevision[] }
+  | { type: "sent"; comments: ReviewRevision[]; to?: ReviewRecipient }
+  | { type: "resolve"; expected: ReviewRevision; resolved: boolean }
   | { type: "reconcile"; path: string; base: string; before: string | null; after: string | null; comments: ReviewRevision[] };
 
 export function reviewComments(workspace: string, action: ReviewAction): Promise<ReviewComment[]> {
@@ -33,19 +38,28 @@ export function quotedReviewText(text: string): string {
   return clipped.split("\n").map((line) => `> ${line}`).join("\n")
     + (lines.length > 20 || preview.length > 4000 ? `\n> … (${omitted} omitted)` : "");
 }
-export function reviewEntry(c: ReviewComment): string {
+/** What an agent calls a comment by: the end of its id, as `terminalx review answer` looks it up. */
+export const noteName = (c: Pick<ReviewComment, "id">): string => c.id.slice(-8);
+/** One line after the comments, so that the agent answers under each and not only in the chat. */
+export const ANSWER_HINT = "Answer each note where it stands: `terminalx review answer <note> --body \"…\"`";
+/** Only the person's own comments take answers; one from a reviewer agent is not theirs to be answered to. */
+const takesAnswers = (c: ReviewComment) => !c.author || c.author.kind === "user";
+
+/** `answerable`: it goes to a chat on this computer, whose agent can answer under it. */
+export function reviewEntry(c: ReviewComment, answerable = false): string {
   const author = c.author?.kind === "agent" && c.author.role === "reviewer" ? `Reviewer agent: ${c.author.name ?? "Reviewer"}\n` : "";
-  return `${reviewLocation(c)} (${reviewVersion(c)}${c.outdated ? ", outdated" : ""})\n${author}${quotedReviewText(c.lineText)}\n\n${c.note}`;
+  return `${reviewLocation(c)} (${reviewVersion(c)}${c.outdated ? ", outdated" : ""})${answerable && takesAnswers(c) ? ` · note ${noteName(c)}` : ""}\n${author}${quotedReviewText(c.lineText)}\n\n${c.note}`;
 }
 export function orderedComments(comments: ReviewComment[]): ReviewComment[] {
   return [...comments].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
     || a.startLine - b.startLine || a.endLine - b.endLine || a.side.localeCompare(b.side) || a.id.localeCompare(b.id));
 }
-export function reviewDraft(comments: ReviewComment[]): string {
-  return orderedComments(comments.filter((c) => !c.sent)).map(reviewEntry).join("\n\n");
+export function reviewDraft(comments: ReviewComment[], answerable = false): string {
+  const going = orderedComments(comments.filter((c) => !c.sent));
+  return [...going.map((c) => reviewEntry(c, answerable)), ...(answerable && going.some(takesAnswers) ? [ANSWER_HINT] : [])].join("\n\n");
 }
 
-export interface DraftReview extends ReviewRevision { workspace: string; from: number; to: number; location?: string }
+export interface DraftReview extends ReviewRevision { workspace: string; from: number; to: number; location?: string; recipient?: ReviewRecipient }
 const pending = new Map<string, { text: string; entries: DraftReview[] }>();
 
 /** Follow a text edit so editing a note keeps its receipt, while removing it does not. */
@@ -80,17 +94,33 @@ subscribeDrafts((tabId, text) => {
   else pending.delete(tabId);
 });
 
-export function addReviewsToChat(workspace: string, tabId: string, comments: ReviewComment[]) {
-  let text = getDraft(tabId);
+/** Take `from` to `to` out of a draft, with the comments' places in what is left. */
+function cutOut(text: string, entries: DraftReview[], from: number, to: number): { text: string; entries: DraftReview[] } {
+  const gone = to - from;
+  return { text: text.slice(0, from) + text.slice(to), entries: entries.map((e) => (e.from >= to ? { ...e, from: e.from - gone, to: e.to - gone } : e)) };
+}
+/** Without the line that says how to answer: it stands once, after the last comment. */
+function withoutHint(text: string, entries: DraftReview[]): { text: string; entries: DraftReview[] } {
+  const at = text.indexOf(ANSWER_HINT);
+  if (at < 0) return { text, entries };
+  const from = text.slice(0, at).endsWith("\n\n") ? at - 2 : at;
+  return cutOut(text, entries, from, at + ANSWER_HINT.length);
+}
+
+/** `sessionId`: the chat is one on this computer, so its agent can answer under each comment. */
+export function addReviewsToChat(workspace: string, tabId: string, comments: ReviewComment[], sessionId?: string) {
   const held = pending.get(tabId);
-  const entries = held ? moveReviewRanges(held.text, text, held.entries) : [];
+  const draft = getDraft(tabId);
+  const answerable = !!sessionId && workspace.startsWith("local:");
+  let { text, entries } = withoutHint(draft, held ? moveReviewRanges(held.text, draft, held.entries) : []);
   for (const comment of orderedComments(comments)) {
     if (entries.some((e) => e.workspace === workspace && e.id === comment.id && e.revision === comment.revision)) continue;
     text += text.trim() ? "\n\n" : "";
     const from = text.length;
-    text += reviewEntry(comment);
-    entries.push({ workspace, id: comment.id, revision: comment.revision, from, to: text.length, location: `${reviewLocation(comment)} (${comment.side}` });
+    text += reviewEntry(comment, answerable);
+    entries.push({ workspace, id: comment.id, revision: comment.revision, from, to: text.length, location: `${reviewLocation(comment)} (${comment.side}`, ...(answerable ? { recipient: { sessionId, tabId } } : {}) });
   }
+  if (answerable && comments.some(takesAnswers)) text += `\n\n${ANSWER_HINT}`;
   setDraft(tabId, text);
   pending.set(tabId, { text, entries });
 }
@@ -120,8 +150,8 @@ export function removeReviewFromChat(tabId: string, review: ReviewRevision & { w
   let { from, to } = gone;
   if (text.startsWith("\n\n", to)) to += 2;
   else if (to === text.length && text.slice(0, from).endsWith("\n\n")) from -= 2;
-  const next = text.slice(0, from) + text.slice(to);
-  const rest = entries.filter((e) => e !== gone).map((e) => (e.from >= to ? { ...e, from: e.from - (to - from), to: e.to - (to - from) } : e));
+  let { text: next, entries: rest } = cutOut(text, entries.filter((e) => e !== gone), from, to);
+  if (!rest.length) ({ text: next, entries: rest } = withoutHint(next, rest));
   // Said before the draft changes, so that nothing has to be worked out from the two texts.
   if (rest.length) pending.set(tabId, { text: next, entries: rest });
   else pending.delete(tabId);
@@ -145,7 +175,10 @@ export function onReviewsChanged(listener: (workspace?: string) => void): () => 
 export function notifyReviewsChanged(workspace?: string) { for (const listener of listeners) listener(workspace); }
 export async function markReviewsSent(entries: DraftReview[]): Promise<void> {
   for (const workspace of new Set(entries.map((e) => e.workspace))) {
-    await reviewComments(workspace, { type: "sent", comments: entries.filter((e) => e.workspace === workspace).map(({ id, revision }) => ({ id, revision })) });
+    const sent = entries.filter((e) => e.workspace === workspace);
+    // One message goes to one chat, so all of them have the same recipient.
+    const to = sent.find((e) => e.recipient)?.recipient;
+    await reviewComments(workspace, { type: "sent", comments: sent.map(({ id, revision }) => ({ id, revision })), ...(to ? { to } : {}) });
   }
 }
 export function restoreReviewSend(tabId: string, text: string, entries: DraftReview[]) {

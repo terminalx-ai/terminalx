@@ -5,10 +5,11 @@ import { ChevronRight, MessageSquarePlus } from "@/icons";
 import { useAccount } from "@/lib/account";
 import { agent, api, errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { getDraft, subscribeDrafts } from "@/lib/drafts";
+import { appendToDraftAndFocus, getDraft, subscribeDrafts } from "@/lib/drafts";
 import { useSessionStore } from "@/lib/sessions";
+import { relativeTime } from "@/lib/time";
 import { trackSend } from "@/lib/trackSend";
-import { addReviewsToChat, onReviewsChanged, orderedComments, pendingReviewCount, reviewComments, reviewLocation, reviewVersion, reviewDraft, type ReviewAction, type ReviewAnchor, type ReviewComment } from "@/lib/reviewComments";
+import { addReviewsToChat, onReviewsChanged, orderedComments, pendingReviewCount, reviewComments, reviewLocation, reviewVersion, reviewDraft, type ReviewAction, type ReviewAnchor, type ReviewComment, type ReviewRecipient, noteName, quotedReviewText } from "@/lib/reviewComments";
 import { threadInitials } from "@/lib/reviewThreads";
 import type { GitSource } from "@/lib/gitSource";
 import { GitHubThreadComment } from "./ReviewThreads";
@@ -45,6 +46,9 @@ interface ReviewContext {
   start(anchor: ReviewAnchor, original?: ReviewComment): void;
   remove(comment: ReviewComment): void;
   add(comments: ReviewComment[]): void;
+  resolve(comment: ReviewComment, resolved: boolean): void;
+  /** Writes back to the agent that answered. Null where its chat is not open here. */
+  reply(comment: ReviewComment): (() => void) | null;
   busy: boolean;
   canAdd: boolean;
   refresh(): void;
@@ -62,14 +66,20 @@ export function reviewLines(anchor: Pick<ReviewAnchor, "startLine" | "endLine" |
  * Comments the agent already has, though marking them as sent failed: by workspace, then comment, the revision that was
  * sent. Outside the component, so that closing the panel does not offer them again.
  */
-const sentUnmarked = new Map<string, Map<string, number>>();
+const sentUnmarked = new Map<string, Map<string, { revision: number; to?: ReviewRecipient }>>();
 /** Mark what is owed. It throws while that still fails; then the comments stay out of what is offered to send. */
 async function markSent(workspace: string): Promise<boolean> {
   const owed = sentUnmarked.get(workspace);
   if (!owed?.size) return false;
   const batch = [...owed];
-  await reviewComments(workspace, { type: "sent", comments: batch.map(([id, revision]) => ({ id, revision })) });
-  for (const [id, revision] of batch) if (owed.get(id) === revision) owed.delete(id);
+  // Each chat gets its own: only the one a comment was sent to may answer it.
+  const chats = new Map<string, typeof batch>();
+  for (const item of batch) { const key = JSON.stringify(item[1].to ?? null); chats.set(key, [...(chats.get(key) ?? []), item]); }
+  for (const items of chats.values()) {
+    const to = items[0][1].to;
+    await reviewComments(workspace, { type: "sent", comments: items.map(([id, { revision }]) => ({ id, revision })), ...(to ? { to } : {}) });
+    for (const [id, sent] of items) if (owed.get(id) === sent) owed.delete(id);
+  }
   return true;
 }
 
@@ -92,7 +102,7 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
   }, [owner, source.key]);
   const [stored, setComments] = useState<ReviewComment[]>([]);
   // Written again since it was sent, a comment is a new one to send.
-  const comments = stored.map((comment) => !comment.sent && sentUnmarked.get(source.key)?.get(comment.id) === comment.revision ? { ...comment, sent: true } : comment);
+  const comments = stored.map((comment) => !comment.sent && sentUnmarked.get(source.key)?.get(comment.id)?.revision === comment.revision ? { ...comment, sent: true } : comment);
   const draft = useSyncExternalStore(subscribeDraft, () => drafts.get(source.key) ?? null);
   useEffect(() => {
     const held = drafts.get(source.key);
@@ -205,7 +215,7 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
   };
   const add = (items: ReviewComment[]) => {
     if (!tabId) return;
-    addReviewsToChat(source.key, tabId, items);
+    addReviewsToChat(source.key, tabId, items, source.cloud ? undefined : session?.id);
     setNotice(reviewDraft(items).length > 32000 ? "Added a large batch to the chat draft. Review and shorten it in the composer before sending." : "Added to the chat draft. Edit it in the composer before sending.");
     onAdd?.();
     requestAnimationFrame(() => [...document.querySelectorAll<HTMLTextAreaElement>("[data-composer]")].find((el) => el.getClientRects().length)?.focus({ preventScroll: true }));
@@ -213,7 +223,8 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
   const unsent = comments.filter((c) => !c.sent);
   // Straight to the agent as one message: this computer's, or through `sendRemote` one in a cloud workspace or on a
   // machine. Where neither is there, the notes go into the composer, which knows how to reach its agent.
-  const session = useSessionStore()?.sessions?.find((s) => s.tabs?.some((tab) => tab.id === tabId));
+  const sessions = useSessionStore()?.sessions;
+  const session = sessions?.find((s) => s.tabs?.some((tab) => tab.id === tabId));
   const inDraft = useSyncExternalStore(subscribeDrafts, () => tabId ? pendingReviewCount(tabId, getDraft(tabId)) : 0);
   const canSend = !!tabId && inDraft === 0 && (source.cloud ? !!sendRemote : !!session && session.tabs.find((tab) => tab.id === tabId)?.front !== "terminal");
   const [sending, setSending] = useState(false);
@@ -226,13 +237,14 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
       if (source.cloud) ({ queued } = await sendRemote!(reviewDraft(unsent)));
       else {
         const settle = trackSend(session!.id, tabId);
-        const result = await agent.send(session!.id, tabId, reviewDraft(unsent));
+        const result = await agent.send(session!.id, tabId, reviewDraft(unsent, source.key.startsWith("local:")));
         settle(result);
         queued = result.queued;
       }
       // From here on they are the agent's, whatever becomes of the mark.
-      const owed = sentUnmarked.get(source.key) ?? new Map<string, number>();
-      for (const { id, revision } of unsent) owed.set(id, revision);
+      const owed = sentUnmarked.get(source.key) ?? new Map<string, { revision: number; to?: ReviewRecipient }>();
+      const to = !source.cloud && source.key.startsWith("local:") ? { sessionId: session!.id, tabId } : undefined;
+      for (const { id, revision } of unsent) owed.set(id, { revision, to });
       sentUnmarked.set(source.key, owed);
       try { await markSent(source.key); }
       catch (e) { throw new Error(`The agent has them, but they could not be marked as sent: ${errorMessage(e)}. They are not sent again.`); }
@@ -260,6 +272,16 @@ export function ReviewCommentsProvider({ source, tabId, active = true, onAdd, se
       if (draft?.original?.id === comment.id) whenDiscarded(del); else del();
     },
     add,
+    resolve: (comment, resolved) => void run({ type: "resolve", expected: { id: comment.id, revision: comment.revision }, resolved }),
+    reply: (comment) => {
+      const to = comment.sentTo;
+      const last = comment.answers?.at(-1);
+      if (!to || !last || !sessions?.some((s) => s.id === to.sessionId && s.tabs?.some((tab) => tab.id === to.tabId && tab.front !== "terminal"))) return null;
+      return () => {
+        appendToDraftAndFocus(to.tabId, `${reviewLocation(comment)} (${reviewVersion(comment)}) · note ${noteName(comment)}\n${quotedReviewText(last.text)}`);
+        setNotice("Added to the chat draft. Write your reply under it.");
+      };
+    },
   };
   // The draft goes under its line. Only when no diff here shows that line is it drawn above them, so it is never lost;
   // that waits a moment for the diff to place it first (its editor may be rebuilt to draw it), so it does not flash.
@@ -374,6 +396,10 @@ export function ReviewCommentCard({ comment: c, workspace }: { comment: ReviewCo
   if (!review) return null;
   const name = c.author?.kind === "agent" ? c.author.name ?? "Reviewer agent" : c.author?.name ?? you;
   const others = review.unsent.length;
+  const answers = c.answers ?? [];
+  const reply = answers.length ? review.reply(c) : null;
+  // Written again since it was sent, it is a draft once more, whatever was answered before.
+  const state = !c.sent ? "Draft" : c.resolved ? "Resolved" : answers.length ? "Answered" : "Sent";
   return <article tabIndex={-1} data-review-comment={c.id} className="mx-2 my-1.5 min-w-0 max-w-3xl rounded-lg border border-hairline bg-card font-sans text-xs whitespace-normal outline-none focus-visible:ring-1 focus-visible:ring-ring [overflow-wrap:anywhere]" aria-label={`Comment on ${reviewLocation(c)}`}>
     <div className="flex h-8 min-w-0 items-center gap-2 border-b border-hairline px-3">
       <Avatar name={name} tone={c.author?.kind === "agent" ? "info" : "accent"} />
@@ -381,11 +407,23 @@ export function ReviewCommentCard({ comment: c, workspace }: { comment: ReviewCo
       <span className="min-w-0 truncate text-faint">on {reviewLines(c)}</span>
       <span className="ml-auto flex shrink-0 gap-2 text-xs">
         {c.outdated && <span className="text-warning">Outdated</span>}
-        <span className="text-muted-foreground">{c.sent ? "Sent" : "Draft"}</span>
+        <span className={state === "Answered" || state === "Resolved" ? "text-success" : "text-muted-foreground"}>{state}</span>
       </span>
     </div>
     <p className="whitespace-pre-wrap break-words px-3 py-2 text-xs text-foreground">{c.note}</p>
+    {answers.length > 0 && <ul aria-label="Answers" className="border-t border-hairline">
+      {answers.map((answer) => <li key={answer.id} data-testid="review-answer" className="px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Avatar name={answer.author?.name ?? "Agent"} tone="info" />
+          <span className="min-w-0 truncate font-medium text-foreground">{answer.author?.name ?? "Agent"}</span>
+          {answer.at && <time dateTime={answer.at} title={new Date(answer.at).toLocaleString()} className="shrink-0 text-faint">{relativeTime(answer.at)}</time>}
+        </div>
+        <p className="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-foreground scrollbar-thin">{answer.text}</p>
+      </li>)}
+    </ul>}
     <div className="flex flex-wrap items-center gap-2 px-3 pb-2.5">
+      {c.sent && (answers.length > 0 || c.resolved) && <Button size="sm" variant="secondary" disabled={review.busy} onClick={() => review.resolve(c, !c.resolved)}>{c.resolved ? "Open again" : "Resolve"}</Button>}
+      {reply && !c.resolved && <Button size="sm" variant="ghost" onClick={reply}>Reply</Button>}
       <Button size="sm" variant="secondary" disabled={!review.canAdd} onClick={() => review.add([c])}><MessageSquarePlus />Add to chat</Button>
       {others > 1 && <Button size="sm" variant="ghost" disabled={!review.canAdd || review.busy} onClick={() => review.add(review.unsent)}>Add all {others} comments</Button>}
       <span className="ml-auto flex items-center gap-1 text-faint">

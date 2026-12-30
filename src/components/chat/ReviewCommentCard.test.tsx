@@ -67,3 +67,12 @@ it("mounts only a bounded preview of large or legacy quotes when expanded", () =
   expect(preview.textContent).toContain("quoted 19");
   expect(preview.textContent).not.toContain("quoted 20");
 });
+
+it("shows an agent's answer to a comment, and says it was given only once it was", () => {
+  const answered: ToolCall = { ...call, callId: "review-answer:1", name: "terminalx.review.answer", input: { noteId: "comment-1", path: "src/foo.ts", startLine: 40, endLine: 41, text: "Done, and there is a test." } };
+  const { rerender } = render(<ToolCallRow call={answered} />);
+  expect(screen.getByTestId("review-answer-card").textContent).toContain("Answered your comment on src/foo.ts:40-41");
+  expect(screen.getByText("Done, and there is a test.")).toBeDefined();
+  rerender(<ToolCallRow call={{ ...answered, result: { text: "This comment was not sent to this chat.", isError: true } }} />);
+  expect(screen.getByText("Couldn't answer your comment on")).toBeDefined();
+});
