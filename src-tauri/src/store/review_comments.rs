@@ -1032,6 +1032,7 @@ mod tests {
             "w",
             Action::Sent {
                 comments: vec![revision(&saved)],
+                to: None,
             },
         )
         .unwrap();

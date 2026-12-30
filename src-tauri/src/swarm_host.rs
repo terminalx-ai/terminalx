@@ -5948,7 +5948,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
         let (_, tab, _) = driver.dispatched_prompts()[0].clone();
-        let until = Utc::now().timestamp_millis() + 3 * 60 * 60 * 1000;
+        let until = chrono::Utc::now().timestamp_millis() + 3 * 60 * 60 * 1000;
         driver.set_busy("sess-1", &tab, false);
         driver.set_limit(&tab, Some(until));
         // The same end can be told twice.
@@ -5982,7 +5982,7 @@ mod tests {
         let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
         let (_, tab, _) = driver.dispatched_prompts()[0].clone();
         driver.set_busy("sess-1", &tab, false);
-        driver.set_limit(&tab, Some(Utc::now().timestamp_millis() + 60 * 60 * 1000));
+        driver.set_limit(&tab, Some(chrono::Utc::now().timestamp_millis() + 60 * 60 * 1000));
         driver.limit_ends_when_read.store(true, Ordering::SeqCst);
         host.on_turn_completed("sess-1", &tab, Some("You've hit your usage limit.")).unwrap();
         assert_eq!(member(&mgr, &swarm_id, "backend").limit_until, None);

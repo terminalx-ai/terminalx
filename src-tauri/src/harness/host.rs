@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
@@ -723,7 +723,7 @@ fn taskkill(pid: u32) {
     use std::os::windows::process::CommandExt;
     // System32's taskkill, never one from PATH or the current folder.
     let Some(taskkill) = crate::binpath::system_tool("taskkill") else { return };
-    let _ = Command::new(taskkill).args(["/PID", &pid.to_string(), "/T", "/F"])
+    let _ = std::process::Command::new(taskkill).args(["/PID", &pid.to_string(), "/T", "/F"])
         .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW).output();
 }
 
@@ -775,9 +775,9 @@ mod tests {
     fn process_probe_distinguishes_running_from_confirmed_exit() {
         assert!(is_alive(std::process::id()));
         #[cfg(windows)]
-        let mut child = Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap();
+        let mut child = std::process::Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap();
         #[cfg(not(windows))]
-        let mut child = Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", "exit 0"]).spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
         assert!(!is_alive(pid));
