@@ -2294,13 +2294,13 @@ export function TabView({
         onContinue={continueElsewhere} orgLimit={orgLimit} />
   );
   // Above the composer, what stopped the turn comes first and a late question under it: the question can wait, and must
-  // not take the place of Sign in, Stop or "Don't continue". The two scroll together where the window is low. The
-  // wrapper is always there, so what is chosen on the card stays when a warning appears over it.
+  // not take the place of Sign in, Stop or "Don't continue". Where the window is low the question gives way, and scrolls.
+  // Each has its own place, so neither starts anew when the other comes or goes: a sign-in goes on, a choice stays.
   const composerBanners = (
-    <div className={lateQuestion ? "flex max-h-[60vh] shrink-0 flex-col overflow-y-auto" : "contents"}>
+    <>
       {recoveryBanner("composer")}
       {lateQuestion && !terminalPrompt && (
-        <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
+        <div data-testid="late-question" className="mx-auto max-h-[60vh] min-h-24 w-full max-w-[var(--conversation-max-width,780px)] shrink overflow-y-auto bg-chat px-6 pb-2 @max-[520px]:px-3.5">
           <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
             expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
             onAnswer={async (answers) => {
@@ -2311,7 +2311,7 @@ export function TabView({
             }} />
         </div>
       )}
-    </div>
+    </>
   );
 
   // Memoize derived transcript and TurnBlock/Chat callbacks so memo(TurnBlock) hits on streaming frames.

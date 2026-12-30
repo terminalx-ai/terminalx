@@ -151,6 +151,16 @@ describe("a question the agent went on without, in a chat that needs recovery", 
     expect((screen.getByRole("button", { name: /^Answer/ }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("leaves the warning as it is, with what was begun in it, when the question is put away", async () => {
+    lapse();
+    emit({ type: "recovery", kind: "signed_out" });
+    const banner = () => screen.getByRole("region", { name: "Session recovery" });
+    const before = banner();
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    await waitFor(() => expect(screen.queryByText(/went on without an answer/)).toBeNull());
+    expect(banner()).toBe(before);
+  });
+
   it("still says that the terminal asks for something, and how to stop, above the question", () => {
     lapse();
     // The agent went on, and its CLI now asks in its own terminal: the tab waits, and nothing else says on what.
