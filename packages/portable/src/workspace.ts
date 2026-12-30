@@ -645,6 +645,8 @@ export interface RemoteTurnCheckpoint {
   restored?: boolean;
   backupRef?: string | null;
   unavailableReason?: string | null;
+  /** Nothing is kept for this turn, not even which files it changed; `unavailableReason` says why. */
+  unrecorded?: boolean;
   /** An unreviewed turn whose Undo is about to expire: how many more turns in this workspace it lasts. */
   expiresIn?: number | null;
 }
