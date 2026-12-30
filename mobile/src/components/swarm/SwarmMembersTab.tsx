@@ -36,6 +36,7 @@ import type {
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Button, EmptyState } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
+import { useGoesOnRunOut } from "@mobile/data/use-goes-on";
 import { useApp } from "@mobile/state/AppProvider";
 import { openable, useMemberPlace, worksElsewhere } from "./member-place";
 import { initialsOf, memberStateMeta, shortModelName, toneColors } from "./swarm-format";
@@ -102,6 +103,7 @@ export function SwarmMembersTab({
 
   const placeOf = useMemberPlace(members);
   const { sessions } = useApp();
+  useGoesOnRunOut(sessions);
   // A chat that waits for an answer or an approval, by the desktop's rule. Of one on another machine the computer tells the phone nothing.
   const needsYou = (member: SanitizedSwarmMember) =>
     member.state !== "killed" && member.state !== "stopped" && !worksElsewhere(member) && !!member.tabId &&
