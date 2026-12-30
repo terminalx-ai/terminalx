@@ -104,6 +104,7 @@ try {
             over: line ? line.getBoundingClientRect().bottom > composer.top + 1 : false,
             overlap: row ? [...row.children].map((part) => part.getBoundingClientRect()).filter((box) => box.width).some((box, i, all) => i > 0 && box.left < all[i - 1].right - 0.5) : false,
             page: document.documentElement.scrollWidth > innerWidth + 1,
+            countCut: (() => { const count = line?.querySelector('[data-testid="progress-count"]'); if (!count) return false; const text = document.createRange(); text.selectNodeContents(count); return text.getBoundingClientRect().width > count.getBoundingClientRect().width + 0.02; })(),
             lists: document.querySelectorAll('[data-testid="running-steps-box"]').length,
             offers: [...(line?.querySelectorAll("button") ?? [])].filter((button) => button.textContent.trim() === "Continue").map((button) => {
               const box = button.getBoundingClientRect();
@@ -116,6 +117,7 @@ try {
           "says what is known": expected instanceof RegExp ? expected.test(seen.text ?? "") : seen.text === expected,
           "takes one line, or no room": expected ? seen.height > 0 && seen.height <= 36 : seen.height === 0,
           "stays inside its column, over the message box": !seen.cut && !seen.over && !seen.page && !seen.overlap,
+          "keeps the count whole: what comes next gives way first": !seen.countCut,
           "shows the running steps in one place": seen.lists === 0,
           "offers Continue beside the line only where the agent ended with steps open": state === "open" ? seen.offers.length === 1 && seen.offers[0] : seen.offers.length === 0,
         };

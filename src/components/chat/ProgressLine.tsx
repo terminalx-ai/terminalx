@@ -26,20 +26,21 @@ export function ProgressLine({ progress, tabId, action }: {
   const { steps, facts, count, next, unchangedSince } = progress;
   const text = progressText(progress);
   const parts = progressParts({ ...progress, count: undefined, next: undefined, facts: [] });
+  // What comes next and the age take only the room the count leaves, so in a narrow pane the count is cut last.
   const line = (
     <>
       <StateWord tone={TONES[progress.tone]} live={progress.tone === "working"} className="shrink-0 font-medium">{progress.word}</StateWord>
-      {count && <span className="shrink-0 tabular-nums text-foreground" data-testid="progress-count">{progress.scope ? `${progress.scope}: ${count}` : count}</span>}
+      {count && <span className="min-w-0 truncate tabular-nums text-foreground" data-testid="progress-count">{progress.scope ? `${progress.scope}: ${count}` : count}</span>}
       {next && (
         // An old step says less than how old it is: in a narrow chat the age stays and the step waits in the fold.
-        <span className={cn("min-w-0 truncate", unchangedSince && "@max-[520px]:hidden")} data-testid="progress-next">
+        <span className={cn("min-w-0 max-w-max flex-1 truncate", unchangedSince && "@max-[520px]:hidden")} data-testid="progress-next">
           <span className="text-faint">{next.label}: </span><span className="text-foreground">{next.title}</span>
         </span>
       )}
       {facts.length > 0 && (
         <span className={cn("min-w-0 truncate tabular-nums", next ? "max-w-[45%] shrink-0 @max-[520px]:hidden" : "flex-1")} data-testid="progress-facts">{facts.join(" · ")}</span>
       )}
-      {parts.length > 0 && <span className="shrink-0 tabular-nums" data-testid="progress-age">{parts[0]}</span>}
+      {parts.length > 0 && <span className="min-w-0 max-w-max flex-1 truncate tabular-nums" data-testid="progress-age">{parts[0]}</span>}
     </>
   );
   const row = "flex h-7 min-w-0 flex-1 items-center gap-2.5 text-left text-xs text-muted-foreground";

@@ -93,6 +93,7 @@ export const checks = [
   "home-skills-parity",
   "chat-composer-parity",
   "progress-line",
+  "bot-views",
   "composer-command-chip",
 ];
 

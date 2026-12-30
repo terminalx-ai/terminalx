@@ -280,8 +280,8 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
     </>
   );
   const place = <BotPlaceName bot={bot} chat={open} onError={onMenuError} />;
-  const state = bot.paused ? <StateWord tone="neutral" className="ms-1 shrink-0 @max-[430px]/session-header:hidden">Paused</StateWord>
-    : working ? <span className="ms-1 flex shrink-0 @max-[430px]/session-header:hidden" data-testid="bot-header-working"><StateWord tone="working" live>Working</StateWord></span> : null;
+  const state = bot.paused ? <StateWord tone="neutral" className="ms-1 shrink-0 @max-[520px]/session-header:hidden">Paused</StateWord>
+    : working ? <span className="ms-1 flex shrink-0 @max-[520px]/session-header:hidden" data-testid="bot-header-working"><StateWord tone="working" live>Working</StateWord></span> : null;
   const actions = <NewChatButton bot={bot} busy={busy} onNewChat={newChat} />;
 
   return (
