@@ -13,6 +13,7 @@
 //   replacement nothing is sent to them and their views are told they ended;
 // - subscriptions resume from their last offset or cursor after a
 //   reconnect, and resync from a snapshot when the runtime generation moved.
+import type { LiveText } from "./events";
 import { randomUuid } from "./randomId";
 import { PortableRpcClient, type RpcCallResult, type RpcErrorData, type RpcResponse, type RpcWireRequest } from "./rpc";
 
@@ -1483,9 +1484,10 @@ export interface SessionSubscribeOptions {
   /**
    * The runtime's replay was handed to `onEvent` (or `onEvents`): everything
    * its history holds after the cursor is here now. Again after each resume
-   * (a reconnect, a new runtime generation).
+   * (a reconnect, a new runtime generation). `live` is the text of an answer
+   * still being written; an older runtime sends none.
    */
-  onReplayed?(): void;
+  onReplayed?(live?: LiveText): void;
   /**
    * Called when an older runtime repeatedly drops the connection while
    * answering `session.subscribe` (oversized history frame) and auto-resume
@@ -1632,6 +1634,14 @@ const PERMANENT_SUBSCRIBE_REFUSALS = new Set([
   "invalid_params",
   "method_not_found",
 ]);
+
+/**
+ * Notifications kept while the answer that names their subscription is on its
+ * way. The runtime sends up to 1024 events of a tab at once, just before it
+ * answers `session.subscribe` (`MAX_BUFFERED_SESSION_EVENTS`): losing the
+ * first ones leaves a hole in the running text.
+ */
+const MAX_UNROUTED = 2048;
 
 function unsubscribeMethod(method: Subscription["method"]): "pty.detach" | "fs.unwatch" | "session.unsubscribe" {
   return method === "pty.attach" ? "pty.detach" : method === "fs.watch" ? "fs.unwatch" : "session.unsubscribe";
@@ -2119,7 +2129,7 @@ export class WorkspaceRpcClient {
       onPage: deliverReplay,
       onReplay: (result) => {
         deliverReplay(result);
-        options.onReplayed?.();
+        options.onReplayed?.(result.live as LiveText | undefined);
       },
       listener: (notification) => {
         if (notification.event === "session.status") {
@@ -3434,7 +3444,7 @@ export class WorkspaceRpcClient {
       // anything else is for a stream this client already ended.
       if (!routed && target && this.resuming > 0) {
         this.unrouted.push(notification);
-        if (this.unrouted.length > 256) this.unrouted.shift();
+        if (this.unrouted.length > MAX_UNROUTED) this.unrouted.shift();
       }
     }
   }

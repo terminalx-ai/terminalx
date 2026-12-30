@@ -3,7 +3,7 @@ import { markMentionsRead } from "@/lib/mentionMarks";
 import { keepMessageTime, newestMessageTime } from "@/lib/messageActivity";
 import { useCallback, useSyncExternalStore } from "react";
 import { WorkspaceRpcError, type RuntimeIssuePipeline, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { applyEvent, clearStream, dropTabLog, getTabLog, lastSeq, mergeTabEvents, replaceTabEvents, setFeedContinuity, tabLogShown } from "@/lib/agentEvents";
+import { applyEvent, clearStream, dropTabLog, getTabLog, holdPiece, holdPieces, lastSeq, mergeTabEvents, replaceTabEvents, setFeedContinuity, showLiveText, tabLogShown } from "@/lib/agentEvents";
 import type { FileInput, ImageInput } from "@/lib/api";
 import { CLOUD_FILES_NEED_CONNECTION, CLOUD_FILES_OLD_RUNTIME, CLOUD_IMAGES_NEED_CONNECTION, CloudImageError, cloudFilesBlocked, cloudImagesBlocked, uploadAgentFiles, uploadCloudImages } from "@/lib/cloudComposer";
 import type { CloudFileRef, CloudImageRef } from "@/lib/cloudAgentApi";
@@ -20,7 +20,7 @@ import {
   type OutboxPayload,
   type WakeResult,
 } from "@/lib/cloudAgentApi";
-import type { AgentEvent } from "@/types/events";
+import type { AgentEvent, LiveText } from "@/types/events";
 import { inputRefusalText } from "@/lib/cloudCollab";
 import { DEFAULT_PERMISSION_MODE } from "@/lib/models";
 import { clearDrafts, getDraft, setDraft, subscribeDrafts } from "@/lib/drafts";
@@ -1045,6 +1045,8 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
       clearRestartTimer();
       caught(false);
       clearStream(sessionId, tabId);
+      // The resume reads the history after the cursor, and the running text with it.
+      if (!ended) holdPieces(sessionId, tabId);
     }
   });
   const end = () => {
@@ -1067,6 +1069,7 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     if (!ev || typeof ev !== "object" || !ev.payload) return;
     if (replaceOnReplay) {
       if (ev.payload.type !== "delta") replayBuffer.push(ev);
+      else holdPiece(ev);
       return;
     }
     const current = s.tabs.get(tabId);
@@ -1121,8 +1124,10 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     scheduleSave(s, tabId);
   };
   // The replay has been merged: the conversation is what is shown now.
-  const replayed = () => {
-    clearStream(sessionId, tabId);
+  const replayed = (live: LiveText | undefined) => {
+    if (live) showLiveText(sessionId, tabId, live);
+    // An older runtime does not say what is being written: the pieces seen so far may lack the beginning.
+    else clearStream(sessionId, tabId);
     const current = s.tabs.get(tabId);
     if (current) {
       const changed = !current.live || !current.historyRead || current.historyError !== null;
@@ -1137,6 +1142,7 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
     didReplay = false;
     replaceOnReplay = replace;
     replayBuffer = [];
+    holdPieces(sessionId, tabId);
     const current = () => !ended && mine === attempt && stores.get(cloudAgentsKey(scope)) === s;
     return client.subscribeSession(sessionId, tabId, (raw) => { if (current()) onEvent(raw); }, {
       sinceCursor,
@@ -1158,7 +1164,7 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
         publish(s);
         scheduleSave(s, tabId);
       },
-      onReplayed: () => {
+      onReplayed: (live) => {
         if (!current()) return;
         didReplay = true;
         if (replaceOnReplay) {
@@ -1175,7 +1181,7 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
           }
         }
         caught(client.connection.state === "connected");
-        replayed();
+        replayed(live);
       },
       onOversized: () => {
         if (!current()) return;

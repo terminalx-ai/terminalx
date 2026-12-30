@@ -205,6 +205,10 @@ pub struct EventsTailPage {
     /// tail slice without needing the earlier `Payload::Conversation` marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leading_conversation: Option<String>,
+    /// The newest page only: the text of an answer still being written. An
+    /// older runtime sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<LiveText>,
 }
 
 /// Select a contiguous newest-first suffix of events (strictly before `before` when set)
@@ -276,7 +280,7 @@ pub fn select_events_tail(
     }
     events.reverse();
     let oldest_seq = events.first().map(|event| event.seq);
-    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation })
+    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None })
 }
 
 /// Skip a JSON string starting at the opening `"` byte. Returns false if unterminated.
@@ -932,6 +936,7 @@ fn read_tail_page_from_disk(
                     has_more_older: false,
                     oldest_seq: None,
                     leading_conversation: None,
+                    live: None,
                 });
             }
             Err(_) => None,
@@ -950,6 +955,7 @@ fn read_tail_page_from_disk(
                 has_more_older: false,
                 oldest_seq: None,
                 leading_conversation: None,
+                live: None,
             });
         }
         Err(error) => return Err(error.into()),
@@ -1028,7 +1034,7 @@ fn read_tail_page_from_disk(
     }
     events.reverse();
     let oldest_seq = events.first().map(|event| event.seq);
-    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation })
+    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None })
 }
 
 #[cfg(test)]
@@ -3016,6 +3022,8 @@ pub struct TabRuntime {
     source_timestamp: Option<String>,
     /// First text chunk per block, retained until its committed event is saved.
     message_times: HashMap<String, String>,
+    /// The text of the blocks not finished yet, for a window that joins now.
+    live_text: crate::live_text::Running,
     compaction: compaction::Admission,
     stdio_compaction: Option<compaction::Token>,
     stdio_starting: bool,
@@ -7941,6 +7949,7 @@ impl SessionManager {
             compact_boundary_at: None,
             source_timestamp: None,
             message_times: HashMap::new(),
+            live_text: Default::default(),
             compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
             stdio_retiring: None,
             codex_project_left_out: false,
@@ -8188,6 +8197,7 @@ impl SessionManager {
             prompt_request_id,
             payload,
         };
+        rt.live_text.note(&ev);
         if matches!(
             &ev.payload,
             Payload::PermissionRequested { .. }
@@ -8725,7 +8735,46 @@ impl SessionManager {
     /// reconciliation without deserializing bulk log payloads, then reads only
     /// the newest window directly from disk; warm opens and older-page fetches
     /// (`before: Some(seq)`) seek backwards directly from the JSONL file.
+    ///
+    /// The newest page also has the text of an answer still being written. It
+    /// is taken before the log is read: a block that finishes in between is
+    /// then in both, and the window shows the finished one.
     pub fn load_events_tail(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        before: Option<u64>,
+        limit: Option<usize>,
+        strip_copies: bool,
+    ) -> Result<EventsTailPage> {
+        let live = before.is_none().then(|| self.live_text(session_id, tab_id));
+        let page = self.read_events_tail(session_id, tab_id, before, limit, strip_copies)?;
+        Ok(EventsTailPage { live, ..page })
+    }
+
+    /// The text of a tab's answer still being written, and the newest seq the
+    /// tab has given out. The tab is locked only for the copy.
+    pub fn live_text(&self, session_id: &str, tab_id: &str) -> LiveText {
+        let runtime = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key_of(session_id, tab_id)).cloned();
+        let (running, seq) = match runtime {
+            Some(runtime) => {
+                let rt = runtime.lock().unwrap();
+                (rt.live_text.clone(), rt.seq)
+            }
+            // Nothing has been written in this process yet.
+            None => Default::default(),
+        };
+        running.hand_over(seq, |text| {
+            if self.secret_handles.has_scrub_targets() {
+                let out = self.secret_handles.scrub_text(text, &[], crate::enterprise_secrets::current_unix_ms());
+                if out.redactions_applied {
+                    *text = out.scrubbed_text;
+                }
+            }
+        })
+    }
+
+    fn read_events_tail(
         &self,
         session_id: &str,
         tab_id: &str,
@@ -9303,6 +9352,13 @@ impl SessionManager {
         let runtime = self.runtime(session_id, tab_id).unwrap();
         let mut rt = runtime.lock().unwrap();
         self.set_status(&mut rt, status);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn publish_for_tests(&self, session_id: &str, tab_id: &str, payload: Payload) -> u64 {
+        let runtime = self.runtime(session_id, tab_id).unwrap();
+        let mut rt = runtime.lock().unwrap();
+        self.publish_event(&mut rt, payload, None, None).seq
     }
 
     /// Runs `f` while another thread holds the tab's lock, as a tab mid-launch or wedged would.
@@ -12711,6 +12767,7 @@ impl SessionManager {
     }
 
     fn set_stopped_status(&self, rt: &mut TabRuntime) {
+        rt.live_text.clear();
         if rt.recovery == Some(RecoveryKind::SignedOut) {
             // Stopping the process does not authenticate it. Keep the same
             // incident (and banner) until a new authenticated turn starts.

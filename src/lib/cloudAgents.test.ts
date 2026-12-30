@@ -592,6 +592,73 @@ describe("cloud agent tabs store", () => {
     expect(getCloudAgents(scope).tabs[0]!.cursor).toBe("8:3");
   });
 
+  describe("the text of an answer still being written", () => {
+    const block = { messageId: "m1", index: 0 };
+    const piece = (seq: number, text: string) => ev(seq, { type: "delta", delta: "text_delta", block, text });
+    const live = (seq: number, text: string) => ({ seq, blocks: [{ block, kind: "text", text }] });
+    const texts = () => getTabLog("s-1", "t-1").stream.map((shown) => shown.text);
+    type Replayed = { onReplayed: (live?: unknown) => void };
+
+    it("is shown to a window that joins, with the pieces that came during the read", async () => {
+      applyLiveTabs(scope, [tabInfo()]);
+      const client = fakeClient();
+      client.subscribeSession.mockImplementation(async (_s, _t, on, options) => {
+        for (const seq of [7, 8, 9]) on(piece(seq, `${seq} `));
+        (options as Replayed).onReplayed(live(8, "begin 7 8 "));
+        on(piece(8, "8 "));
+        on(piece(10, "10"));
+        return () => undefined;
+      });
+      const stop = await attachCloudAgentTab(scope, "t-1", client);
+      expect(texts()).toEqual(["begin 7 8 9 10"]);
+      stop();
+    });
+
+    it("is replaced, not added to, when the connection comes back", async () => {
+      applyLiveTabs(scope, [tabInfo()]);
+      const client = fakeClient();
+      const stop = await attachCloudAgentTab(scope, "t-1", client);
+      const [, , on, options] = client.subscribeSession.mock.calls[0]!;
+      on(piece(3, "one "));
+      client.moveTo("reconnecting");
+      expect(texts()).toEqual([]);
+      client.moveTo("connected");
+      (options as unknown as Replayed).onReplayed(live(6, "one two three "));
+      on(piece(7, "four"));
+      expect(texts()).toEqual(["one two three four"]);
+      stop();
+    });
+
+    it("is not lost while a reset's new history is read", async () => {
+      applyLiveTabs(scope, [tabInfo({ lastSeq: 1, history: "h1" })]);
+      const client = fakeClient();
+      const stop = await attachCloudAgentTab(scope, "t-1", client);
+      client.subscribeSession.mockImplementationOnce(async (_s, _t, on, options) => {
+        on(ev(1, { type: "user_message", text: "again", queued: false }));
+        on(piece(4, "four"));
+        (options as Replayed).onReplayed(live(3, "three "));
+        return () => undefined;
+      });
+      applyLiveTabs(scope, [tabInfo({ lastSeq: 1, history: "h2" })]);
+      await vi.waitFor(() => expect(texts()).toEqual(["three four"]));
+      stop();
+    });
+
+    it("is cleared after the read, as before, when an older runtime does not send it", async () => {
+      applyLiveTabs(scope, [tabInfo()]);
+      const client = fakeClient();
+      client.subscribeSession.mockImplementation(async (_s, _t, on, options) => {
+        on(piece(7, "seven "));
+        (options as Replayed).onReplayed();
+        on(piece(8, "eight"));
+        return () => undefined;
+      });
+      const stop = await attachCloudAgentTab(scope, "t-1", client);
+      expect(texts()).toEqual(["eight"]);
+      stop();
+    });
+  });
+
   it("keeps old messages until the new history replays, then replaces them after a reset (#1326)", async () => {
     applyLiveTabs(scope, [tabInfo({ lastSeq: 5 })]);
     const client = fakeClient();

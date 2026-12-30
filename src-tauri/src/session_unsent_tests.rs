@@ -84,6 +84,8 @@ impl Rig {
             crate::hooks::prepare_control().unwrap(),
         );
         manager.follow_pane_exits();
+        // As the app's own runtime does. A build without the desktop part, as in the Windows tests, starts with it off.
+        manager.enable_local_auto_resume();
         let checkout = dir.path().join("checkout");
         std::fs::create_dir(&checkout).unwrap();
         let entry: index::SessionEntry = serde_json::from_value(json!({

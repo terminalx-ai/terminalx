@@ -806,6 +806,7 @@ impl SessionManager {
         }
         rt.left_at = None;
         rt.message_times.clear();
+        rt.live_text.clear();
         rt.recovery = None;
         rt.prepared_baseline = None;
         rt.last_settings_report = None;
