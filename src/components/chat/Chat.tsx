@@ -133,6 +133,7 @@ export const Chat = memo(function Chat({
   onCancelAsk,
   onHandOffPlan,
   onSavePlan,
+  stepsInLine = false,
   onLeavePlanMode,
   answering,
   answerBlockedReason,
@@ -209,6 +210,8 @@ export const Chat = memo(function Chat({
   onAnswerQuestions: (requestId: string, answers: Record<string, string>) => void | Promise<void>;
   onCancelAsk?: () => void;
   onHandOffPlan?: (plan: string) => void;
+  /** The footer's standing line shows the running turn's steps, so the turn does not. */
+  stepsInLine?: boolean;
   onSavePlan?: (filename: string, content: string) => Promise<string | null>;
   onLeavePlanMode?: () => void;
   answering: boolean;
@@ -1054,6 +1057,7 @@ export const Chat = memo(function Chat({
                 consecutiveInvalidRequestCount={isLast ? countConsecutiveInvalidRequestFailures(turns) : undefined}
                 swarmBoardId={rawTurn === boardTurn ? streamingBoard ?? board?.id : null}
                 liveSteps={isLast && t.live ? liveSteps : undefined}
+                stepsInLine={stepsInLine}
                 cwd={cwd}
                 sessionId={sessionId}
                 linkSessionId={linkSessionId}

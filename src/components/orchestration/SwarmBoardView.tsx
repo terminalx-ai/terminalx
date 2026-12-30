@@ -5,6 +5,7 @@
  * is. Beside that overview are what the agents say to each other (Messages), who they are and what can be done with
  * each (Agents), and how they hang together (Map). The raw data behind it is in the header's menu.
  */
+import { reconcileTeamTask } from "@terminalx/portable/groupProgress";
 import {
   memo,
   useCallback,
@@ -1286,14 +1287,7 @@ function reconcileOverviewTaskState(
   owners: readonly string[],
   workerByHandle: ReadonlyMap<string, SwarmWorker>,
 ): SwarmOverviewTaskState | undefined {
-  if (rawState !== "active" && rawState !== "review") return rawState;
-  const resolved = owners
-    .map((handle) => workerByHandle.get(normalizeHandle(handle)))
-    .filter((worker): worker is SwarmWorker => Boolean(worker));
-  if (resolved.length === 0) return rawState;
-  if (resolved.some((worker) => !TERMINAL_WORKER_STATES.has(worker.state))) return rawState;
-  if (resolved.every((worker) => worker.state === "done")) return "done";
-  return "failed";
+  return reconcileTeamTask(rawState, owners, (handle) => workerByHandle.get(handle)?.state);
 }
 
 function planStatusToOverviewState(status: SwarmPlanTask["status"]): SwarmOverviewTaskState {

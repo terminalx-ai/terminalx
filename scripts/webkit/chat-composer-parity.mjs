@@ -278,7 +278,7 @@ try {
 
     await sidebar(page);
     await page.locator('[data-testid="conversation-list"]').getByText(/Polish chat composer/).first().click();
-    await page.getByTestId("running-steps-box").waitFor({ timeout: 10000 });
+    await page.getByTestId("progress-line").waitFor({ timeout: 10000 });
     await page.getByTestId("secret-request-card").waitFor({ timeout: 10000 });
     await page.getByTestId("chat-background-tasks-toggle").waitFor({ timeout: 10000 });
     await settle(page, 200);
@@ -420,14 +420,14 @@ try {
 
     // Check SecretRequestCard, RunningStepsBox landmark, screen-reader log, and zero native <select>
     const surfaceMetrics = await page.evaluate(() => {
-      const steps = document.querySelector('[data-testid="running-steps-box"]');
+      const steps = document.querySelector('[data-testid="progress-line"]');
       const secret = document.querySelector('[data-testid="secret-request-card"]');
       const composer = document.querySelector("[data-composer-box]");
       const srAnnouncer = document.querySelector('[data-testid="screen-reader-announcer"]');
       const nativeSelects = [...document.querySelectorAll("select")].filter((el) => el.getBoundingClientRect().width > 0).length;
       const nativeCheckboxes = [...document.querySelectorAll('input[type="checkbox"]')].filter((el) => getComputedStyle(el).appearance !== "none" && el.getBoundingClientRect().width > 0).length;
       return {
-        stepsRegionRole: steps?.getAttribute("role"),
+        stepsRegionRole: steps?.tagName === "SECTION" && steps.getAttribute("aria-label") ? "region" : null,
         stepsOverflowX: steps ? steps.scrollWidth > steps.clientWidth + 1 : true,
         secretPresent: !!secret,
         secretOverflowX: secret ? secret.scrollWidth > secret.clientWidth + 1 : true,
@@ -567,7 +567,7 @@ try {
     // Open session directly via native open_session event when sidebar is closed
     await page.waitForFunction(() => window.__PW_STUB__.listeners("open_session") > 0, null, { timeout: 10000 });
     await page.evaluate(() => window.__PW_STUB__.emit("open_session", { sessionId: "chat-p3" }));
-    await page.getByTestId("running-steps-box").waitFor({ timeout: 10000 });
+    await page.getByTestId("progress-line").waitFor({ timeout: 10000 });
     await page.getByTestId("chat-background-tasks-toggle").waitFor({ timeout: 10000 });
     await settle(page, 220);
 
@@ -606,7 +606,7 @@ try {
     await settle(page, 150);
 
     const narrowMetrics = await page.evaluate(() => {
-      const steps = document.querySelector('[data-testid="running-steps-box"]');
+      const steps = document.querySelector('[data-testid="progress-line"]');
       const secret = document.querySelector('[data-testid="secret-request-card"]');
       const tasks = document.querySelector('[data-testid="chat-background-tasks"]');
       const tasksList = document.querySelector('[data-testid="chat-background-tasks-list"]');

@@ -80,8 +80,11 @@ import { LinkedText } from "@mobile/ui/LinkedText";
 import { CompactingLine, PermissionCard, QuestionCard, TranscriptRow, TranscriptToolsContext } from "@mobile/ui/transcript";
 import { useIncrementalTranscript } from "@mobile/ui/useIncrementalTranscript";
 import { SessionControls } from "@mobile/ui/SessionControls";
-import { StatusLine, statusLineState } from "@mobile/ui/StatusLine";
-import { ComposerStepsPanel, latestTurnSteps, type RunningStepItem } from "@mobile/ui/RunningStepsBox";
+import { progressPhase, StatusLine, statusLineState } from "@mobile/ui/StatusLine";
+import { ProgressLine } from "@mobile/ui/ProgressLine";
+import { useChatProgress } from "@mobile/ui/use-chat-progress";
+import { openSteps, type Progress } from "@terminalx/portable/progress";
+import { useSessionTeam, type SessionTeam } from "@mobile/data/use-session-team";
 import { useMessageQueue } from "@mobile/ui/useMessageQueue";
 import { pendingSendRows, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
 import { conversationItems, queuedRows, type ConversationItem } from "@mobile/ui/conversation-items";
@@ -256,6 +259,7 @@ export function SessionDetailView({
   const hasShellTerminals = features?.shellTerminals === 1 && typeof app.api?.hasShellTerminals === "function";
   const hasIssuesPipeline = features?.issuesPipeline === 1 && typeof app.api?.hasIssuesPipeline === "function";
   const hasSwarmOrchestration = features?.swarmOrchestration === 1 && typeof app.api?.hasSwarmOrchestration === "function";
+  const team = useSessionTeam(app.api, sessionId, linked && hasSwarmOrchestration);
   const hasArtifacts = features?.artifacts === 1 && typeof app.api?.hasArtifacts === "function";
   const hasHostAdmin = features?.hostAdmin === 1 && typeof app.api?.hasHostAdmin === "function";
   const hasPreviewsSnapshots = features?.previewsSnapshots === 1 && typeof app.api?.hasPreviewsSnapshots === "function";
@@ -508,8 +512,7 @@ export function SessionDetailView({
     <MenuSheet testID="session-menu-sheet" visible={menuFor !== null} title={named} groups={menuGroups} onClose={() => setMenuFor(null)} />
     {hasSwarmOrchestration ? (
       <SessionSwarmRunPills
-        api={app.api}
-        sessionId={sessionId}
+        team={team}
         enabled={linked && hasSwarmOrchestration}
         onOpenSwarm={(swarmId) => {
           router.push({
@@ -802,6 +805,7 @@ export function SessionDetailView({
         hasArtifacts={hasArtifacts}
         hasSwarmOrchestration={hasSwarmOrchestration}
         hasVoiceDuplex={hasVoiceDuplex}
+        team={team}
         onSelectTab={select}
         tools={chatTools}
       />
@@ -888,7 +892,7 @@ const NO_CHAT_TOOLS: ChatTools = { find: null, turns: null, turnCount: 0, side: 
 const MAX_JUMP_BACKFILL_PAGES = 15;
 const MESSAGE_JUMP_HIGHLIGHT_MS = 3200;
 
-function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasArtifacts, hasSwarmOrchestration, hasVoiceDuplex, onSelectTab, tools }: {
+function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected, state, machine, epoch, answersQuestions, canDrive, deviceScope, hasComposerExtras, hasTranscriptTools, hasArtifacts, hasSwarmOrchestration, hasVoiceDuplex, team, onSelectTab, tools }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -906,6 +910,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   hasArtifacts: boolean;
   hasSwarmOrchestration: boolean;
   hasVoiceDuplex: boolean;
+  team: SessionTeam;
   onSelectTab?: (next: string) => void;
   /** Where the session's menu finds what this chat offers. */
   tools?: RefObject<ChatTools | null>;
@@ -1092,8 +1097,11 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     const extra = queuedRows(queue, transcript.pendingAsks.length > 0).concat(pendingSendRows(pendingSends, queue, connected));
     return extra.length ? history.concat(extra) : history;
   }, [history, queue, pendingSends, connected, transcript.pendingAsks.length]);
-  const activeSteps = useMemo(() => latestTurnSteps(transcript.turns), [transcript.turns]);
-  const status = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
+  const said = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
+  const branch = app.sessions.find((item) => item.id === sessionId)?.rowStatus;
+  const progress = useChatProgress({ transcript, tabId, phase: progressPhase(said), branch, team });
+  const unfinished = said?.kind === "done" && !progress?.scope && !progress?.earlier && openSteps(progress).length > 0;
+  const status = useMemo(() => unfinished && said?.kind === "done" ? { ...said, open: true } : said, [said, unfinished]);
 
   // PRO-631 Transcript Tools (ChatFind, Prompt map, Side question, Checkpoints/Reset/Fork, Media Preview).
   const chatFind = useChatFind(events);
@@ -1566,7 +1574,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     hasVoiceDuplex={hasVoiceDuplex}
     agentLabel={agentLabel}
     readAloud={readAloud}
-    activeSteps={activeSteps}
+    progress={progress}
     onQueuedSend={recordQueued}
     onHeightChange={setComposerHeight}
     onNotePosted={addNote}
@@ -1580,7 +1588,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
  * re-render `ChatPane` or `TranscriptList`. Draft writes to `AsyncStorage`
  * are debounced and flushed on unmount.
  */
-const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, hasVoiceDuplex, agentLabel, readAloud, activeSteps, onQueuedSend, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
+const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, hasVoiceDuplex, agentLabel, readAloud, progress, onQueuedSend, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -1599,7 +1607,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   hasVoiceDuplex: boolean;
   agentLabel: string;
   readAloud: ReturnType<typeof useReadAloud>;
-  activeSteps: { turnKey: string; steps: RunningStepItem[]; active: boolean } | null;
+  progress: Progress | null;
   onQueuedSend(entry: PendingQueuedSend): Promise<void>;
   onHeightChange(height: number): void;
   onNotePosted(note: ChatNote): void;
@@ -2382,10 +2390,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
           </Pressable>
         </View>
       ) : null}
-      {/* Pinned collapsible tasks checklist above the composer, mirroring desktop's running steps panel. */}
-      {activeSteps ? (
-        <ComposerStepsPanel turnKey={activeSteps.turnKey} steps={activeSteps.steps} active={activeSteps.active} />
-      ) : null}
+      {/* What is done, open and next, as the desktop's standing line says it. */}
+      <ProgressLine key={stateKey} progress={progress} chatKey={stateKey} stateBelow={connected && !!status} />
       {/* What the agent is doing now, right under the latest card and over the composer (22.03). Not connected, the line would only repeat what was true when the phone last heard: it goes, and the connection says why (22.01). */}
       {connected ? <StatusLine state={status} onStop={controls && !isViewer ? controls.interrupt : undefined} onStopSession={isViewer ? undefined : stopSession} stopping={!!controls?.working} /> : null}
       {/* PRO-642: Active Full-Duplex Voice Mode bar (phases, waveform, barge-in, PTT, recovery). */}

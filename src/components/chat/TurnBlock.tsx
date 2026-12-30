@@ -117,6 +117,8 @@ interface TurnProps {
   /** Chat selects one turn for the whole transcript. Standalone blocks resolve their own board. */
   swarmBoardId?: string | null;
   liveSteps?: ReturnType<typeof extractTurnSteps>;
+  /** The standing line over the message box shows the running turn's steps. */
+  stepsInLine?: boolean;
   sessionId: string;
   /** Composite session key (`cloud:...` / `machine:...`) for Right Sidebar file & review routing. */
   linkSessionId?: string;
@@ -209,6 +211,7 @@ function TurnBody({
   turn,
   swarmBoardId,
   liveSteps,
+  stepsInLine = false,
   sessionId,
   linkSessionId,
   fileSourceKey,
@@ -673,7 +676,7 @@ function TurnBody({
   const foldCounts = useMemo(() => (turn.live ? null : turnCounts(turn)), [turn]);
   const showWorkingLine =
     working && !liveFoldable && !streamText.length && !streamThinking.length && !hasActiveTool;
-  const runningStepsNode = turnSteps ? (
+  const runningStepsNode = turnSteps && !(turn.live && stepsInLine) ? (
     <RunningStepsBox steps={turnSteps.items} active={isLiveActivelyWorking} />
   ) : null;
 

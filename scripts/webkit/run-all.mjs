@@ -92,6 +92,7 @@ export const checks = [
   "ask-question-card",
   "home-skills-parity",
   "chat-composer-parity",
+  "progress-line",
   "composer-command-chip",
 ];
 

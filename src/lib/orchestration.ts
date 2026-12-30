@@ -1,3 +1,4 @@
+import { pieceGroup, unresolvedMerge, type PieceGroup } from "@terminalx/portable/groupProgress";
 import { useEffect, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { orchestration } from "@/lib/api";
@@ -653,11 +654,7 @@ export function holdText(run: { limits: RunLimits }, hold: RunHold): string {
   }
 }
 
-/** A piece whose accepted result did not get into the lead's branch: it conflicts, failed the integration check, or git could not merge it. */
-export function unresolvedMerge(piece: RunPiece): boolean {
-  const state = currentMerge(piece)?.state;
-  return state === "conflict" || state === "integrationFailed" || state === "failed";
-}
+export { unresolvedMerge };
 
 /** Pieces counted as done: accepted, and not stopped at the merge (18.04 counts a conflicted piece as not done). */
 export function donePieces(run: Pick<Run, "pieces">): RunPiece[] {
@@ -707,29 +704,7 @@ export function afterText(run: Pick<Run, "pieces">, piece: Pick<RunPiece, "depen
   return on.length ? `After ${numberList(on)}` : null;
 }
 
-/** The four groups a person thinks of a run's pieces in; the Board's columns and the progress line follow them. */
-export type PieceGroup = "needsYou" | "working" | "waiting" | "settled";
-export function pieceGroup(piece: RunPiece): PieceGroup {
-  if (unresolvedMerge(piece)) return "needsYou";
-  switch (piece.state) {
-    case "blocked":
-      return goesToLead(piece) ? "working" : "needsYou";
-    case "failed":
-      return "needsYou";
-    case "verifying":
-      return pieceCheck(piece)?.review?.verifiers.some((verifier) => verifier.waiting && !verifier.verdict && !verifier.problem) ? "needsYou" : "working";
-    case "running":
-    case "stalled":
-    case "lead":
-      return "working";
-    case "queued":
-      return "waiting";
-    case "done":
-    case "skipped":
-    case "stopped":
-      return "settled";
-  }
-}
+export { pieceGroup, type PieceGroup };
 
 /** How far a started run is, in a sentence: `2 of 6 done, 3 under way, 1 waiting`. */
 export function progressText(run: Pick<Run, "pieces">): string {

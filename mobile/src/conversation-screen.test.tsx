@@ -169,6 +169,38 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 
+describe("the standing line over the message box", () => {
+  const at = (minute: number) => `2026-09-15T00:${String(minute).padStart(2, "0")}:00Z`;
+  const say = (seq: number, payload: object) => ({ ...event("claude", "", seq), ts: at(seq), payload });
+  const plan = (seq: number) => [
+    say(seq, { type: "tool_call_started", callId: `c${seq}`, name: "TodoWrite", toolType: "plan", input: { todos: [{ content: "Find the fault", status: "completed" }, { content: "Mend it", status: "in_progress" }, { content: "Update the guide", status: "pending" }] } }),
+    say(seq + 1, { type: "tool_call_completed", callId: `c${seq}`, result: { text: "ok", isError: false } }),
+  ];
+  const line = () => container.querySelector('[data-testid="progress-line"]');
+
+  it("keeps the open steps when a later message brought no new list, and does not call the work done", async () => {
+    mocks.app.sessions[0].tabs[0].status = "completed";
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Mend it"), ...plan(2), say(4, { type: "turn_completed", status: "ok" })], hasMore: false });
+    await render();
+    // The status line right under it has the state.
+    expect(line()?.textContent).toBe("1 of 3 done, 2 open · Next: Mend it");
+    expect(container.textContent).toMatch(/Ended · /);
+    await act(async () => { for (const next of [say(5, { type: "user_message", text: "How is it going?", queued: false }), say(6, { type: "turn_completed", status: "ok" })]) mocks.sessionListeners.get("claude")!(next); });
+    await waitFor(() => expect(line()?.textContent).toMatch(/^1 of 3 done, 2 open · unchanged since .+ · Next: Mend it$/));
+  });
+
+  it("says the pull request of a chat without a plan, and nothing where nothing is known", async () => {
+    mocks.app.sessions[0].tabs[0].status = "completed";
+    const talk = [event("claude", "Open a pull request"), say(2, { type: "turn_completed", status: "ok" })];
+    mocks.app.api.tail.mockResolvedValue({ events: talk, hasMore: false });
+    await render();
+    expect(line()).toBeNull();
+    mocks.app.sessions = [{ ...mocks.app.sessions[0], rowStatus: { tabs: [], branch: "feature", branchStatus: { branch: "feature", checked: true, headMatches: true, pr: { number: 7, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", checks: "PENDING", inMergeQueue: false } } } }];
+    await render();
+    expect(line()?.textContent).toBe("PR #7 checks running");
+  });
+});
+
 describe("mobile transcript presentation (#388)", () => {
   it("makes bare URLs clickable in prompts, reasoning, and notes", async () => {
     mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Open https://example.com/prompt"), {

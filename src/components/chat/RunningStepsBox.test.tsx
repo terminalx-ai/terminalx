@@ -245,16 +245,18 @@ describe("RunningStepsBox and TurnBlock live step box", () => {
         { title: "Step 3", status: "done" },
         { title: "Step 4", status: "done" },
       ]),
-    ).toEqual({ done: 4, failed: 0, total: 4, allDone: true, label: "4/4 steps" });
+    ).toEqual({ done: 4, inProgress: 0, pending: 0, failed: 0, total: 4, allDone: true, label: "4/4 steps" });
     expect(
       summarizeTurnSteps([
         { title: "Step 1", status: "done" },
         { title: "Step 2", status: "failed" },
         { title: "Step 3", status: "pending" },
       ]),
-    ).toEqual({ done: 1, failed: 1, total: 3, allDone: false, label: "1/3 steps" });
+    ).toEqual({ done: 1, inProgress: 0, pending: 1, failed: 1, total: 3, allDone: false, label: "1/3 steps" });
     expect(summarizeTurnSteps([{ title: "Only step", status: "done" }])).toEqual({
       done: 1,
+      inProgress: 0,
+      pending: 0,
       failed: 0,
       total: 1,
       allDone: true,

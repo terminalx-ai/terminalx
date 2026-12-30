@@ -1,0 +1,52 @@
+import { useEffect, useMemo, useState } from "react";
+import { withRun, withTeam } from "@terminalx/portable/groupProgress";
+import { progressInput, progressOf, type Progress } from "@terminalx/portable/progress";
+import type { Transcript } from "@/lib/transcript";
+import { useRun } from "@/lib/orchestration";
+import { useSessionSwarmInfo } from "@/lib/swarmCommand";
+import { useLiveSwarmBoard, type SwarmRpcClient } from "@/lib/swarmClient";
+import type { SessionEntry, TabEntry } from "@/types/session";
+
+/** Now, moving on by the minute while `ticking`: how old the steps are is said in minutes. */
+function useMinute(ticking: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+/**
+ * What the standing line of a chat says: its agent's steps, or the whole team
+ * or run it leads, and the facts the session's row already holds. `null` when
+ * nothing is known.
+ */
+export function useSessionProgress({ transcript, session, tab, working, local, enabled, client }: {
+  transcript: Transcript;
+  session: SessionEntry;
+  tab: TabEntry;
+  working: boolean;
+  local: boolean;
+  /** Off for a chat that is not on screen, is not running here, or is only being started. */
+  enabled: boolean;
+  /** The runtime of a session elsewhere, which its team is asked from. */
+  client?: SwarmRpcClient | null;
+}): Progress | null {
+  const remote = useMemo(() => !local && client?.hasCapability("swarm/1") ? { client } : undefined, [client, local]);
+  const { swarmId } = useSessionSwarmInfo(enabled && (local || remote) ? session.id : undefined, undefined, remote);
+  const { snapshot: team } = useLiveSwarmBoard(enabled ? swarmId : null, "coordinator", remote);
+  const found = useRun(session.id, enabled && local);
+  const run = found?.lead && (!found.lead.tabId || found.lead.tabId === tab.id) ? found : null;
+  const now = useMinute(enabled && (working || tab.status === "waiting"));
+
+  return useMemo(() => {
+    if (!enabled) return null;
+    const own = progressInput(transcript, { working, now, ...(tab.status === "waiting" ? { phase: "waiting" as const } : {}) });
+    if (!own) return null;
+    const input = { ...own, branch: session.rowStatus };
+    return progressOf(run ? withRun(input, run, transcript.turns) : team && !team.supersededBy ? withTeam(input, team, transcript.turns, tab.id) : input);
+  }, [enabled, transcript, working, now, tab.status, tab.id, session.rowStatus, run, team]);
+}

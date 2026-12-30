@@ -164,7 +164,8 @@ export function isFocusToolName(name: string): boolean {
 // for interrupted turns so streaming a follow-up never recopies long tool logs.
 const priorStepEvents = new WeakMap<Turn, WorkItem[]>();
 
-function checklistEvents(turn: Turn): WorkItem[] {
+/** The calls of a turn that carry steps or tasks. */
+export function checklistEvents(turn: Turn): WorkItem[] {
   const cached = priorStepEvents.get(turn);
   if (cached) return cached;
   const relevant = (call: ToolCall) => call.name === "TaskCreate" || call.name === "TaskUpdate" || isStepListToolName(call.name);

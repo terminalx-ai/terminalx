@@ -35,6 +35,9 @@
     "./workspaceGit": "./src/workspaceGit.ts",
     "./workspaceMirror": "./src/workspaceMirror.ts",
     "./sessionStatus": "./src/sessionStatus.ts",
+    "./progress": "./src/progress.ts",
+    "./groupProgress": "./src/groupProgress.ts",
+    "./steps": "./src/steps.ts",
     "./supportReports": "./src/supportReports.ts"
   },
   "dependencies": {

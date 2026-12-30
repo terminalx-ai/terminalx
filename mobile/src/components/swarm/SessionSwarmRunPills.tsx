@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { ChevronRight, GitFork, Hexagon } from "lucide-react-native";
-import type { HostApi, SanitizedRun, SanitizedSwarmOverview } from "@mobile/data/host-api";
+import type { SessionTeam } from "@mobile/data/use-session-team";
 import { useTheme } from "@mobile/ui/theme";
 import { runStateMeta, selectPrimarySessionRun, shortRunLabel, toneColors } from "./swarm-format";
 
 export interface SessionSwarmRunPillsProps {
-  api: HostApi;
-  sessionId: string;
+  team: SessionTeam;
   enabled: boolean;
   onOpenSwarm(swarmId: string): void;
   onOpenRun(runId: string): void;
@@ -16,70 +15,15 @@ export interface SessionSwarmRunPillsProps {
 /**
  * Compact header pills inside `mobile/app/session/[sessionId].tsx` (Superdesign 39.01):
  * renders only when `hasSwarmOrchestration` is enabled and the session has an active
- * Swarm and/or Orchestrator run. Stays live via coalesced `swarm.changed` and `runs.changed`.
+ * Swarm and/or Orchestrator run. `useSessionTeam` keeps both live.
  */
 export function SessionSwarmRunPills({
-  api,
-  sessionId,
+  team: { swarm, runs },
   enabled,
   onOpenSwarm,
   onOpenRun,
 }: SessionSwarmRunPillsProps) {
   const { palette } = useTheme();
-  const [swarm, setSwarm] = useState<SanitizedSwarmOverview | null>(null);
-  const [runs, setRuns] = useState<SanitizedRun[]>([]);
-  const genRef = useRef(0);
-
-  const load = useCallback(async () => {
-    const gen = ++genRef.current;
-    if (!enabled) return;
-    try {
-      const supported = await api.hasSwarmOrchestration();
-      if (!supported || gen !== genRef.current) {
-        if (gen === genRef.current) {
-          setSwarm(null);
-          setRuns([]);
-        }
-        return;
-      }
-      const [swarmRes, runsRes] = await Promise.all([
-        api.swarmOverview({ sessionId }).catch(() => ({ swarm: null })),
-        api.runsList({ sessionId }).catch(() => ({ runs: [] })),
-      ]);
-      if (gen !== genRef.current) return;
-      setSwarm(swarmRes.swarm ?? null);
-      setRuns(runsRes.runs ?? []);
-    } catch {
-      // Quiet failure on header pill: session chat stays unaffected.
-    }
-  }, [api, sessionId, enabled]);
-
-  useEffect(() => {
-    if (!enabled) {
-      setSwarm(null);
-      setRuns([]);
-      return;
-    }
-    void load();
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const schedule = () => {
-      if (timer !== null) return;
-      timer = setTimeout(() => {
-        timer = null;
-        void load();
-      }, 0);
-    };
-    const offSwarm = typeof api.onSwarmChanged === "function" ? api.onSwarmChanged(schedule) : () => {};
-    const offRuns = typeof api.onRunsChanged === "function" ? api.onRunsChanged(schedule) : () => {};
-    const offFeatures = typeof api.onFeaturesChanged === "function" ? api.onFeaturesChanged(schedule) : () => {};
-    return () => {
-      offSwarm();
-      offRuns();
-      offFeatures();
-      if (timer !== null) clearTimeout(timer);
-    };
-  }, [api, enabled, load]);
-
   const primaryRun = useMemo(() => selectPrimarySessionRun(runs), [runs]);
 
   if (!enabled || (!swarm && !primaryRun)) return null;

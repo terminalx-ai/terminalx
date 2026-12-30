@@ -4,7 +4,10 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolCall, Turn, WorkItem } from "@terminalx/portable/transcript";
-import { ComposerStepsPanel, extractTurnSteps, latestTurnSteps } from "./RunningStepsBox";
+import { progressOf } from "@terminalx/portable/progress";
+import { conversationSteps } from "@terminalx/portable/steps";
+import { ProgressLine } from "./ProgressLine";
+import { extractTurnSteps } from "./RunningStepsBox";
 import { MOBILE_ACTIVITY_MAX_HEIGHT, TurnActivityFold, activityFoldLabel } from "./TurnActivityFold";
 import { richTurnRows } from "./transcript-rows";
 import { hasLocalTtsSupport } from "@mobile/voice/read-aloud";
@@ -67,7 +70,7 @@ const makeCall = (overrides: Partial<ToolCall>): ToolCall => ({
   ...overrides,
 });
 
-describe("Mobile RunningStepsBox, ComposerStepsPanel, TurnActivityFold, and Read Aloud gating", () => {
+describe("Mobile RunningStepsBox, ProgressLine, TurnActivityFold, and Read Aloud gating", () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -125,7 +128,7 @@ describe("Mobile RunningStepsBox, ComposerStepsPanel, TurnActivityFold, and Read
       editedFiles: 0,
       live: true,
     };
-    expect(latestTurnSteps([turn])?.steps).toHaveLength(3);
+    expect(conversationSteps([turn])?.items).toHaveLength(3);
   });
 
   it("resumes interrupted steps under the follow-up and applies task updates to the original IDs", () => {
@@ -148,39 +151,36 @@ describe("Mobile RunningStepsBox, ComposerStepsPanel, TurnActivityFold, and Read
       key: "next", seq: 8, ts, live: true, prompt: { seq: 8, ts, text: "Also check mobile" },
       work: [], toolCount: 0, editedFiles: 0,
     };
-    expect(latestTurnSteps([first, next])).toMatchObject({
-      turnKey: "next", active: true, steps: [{ title: "Inspect", status: "done" }, { title: "Fix", status: "in_progress" }],
+    expect(conversationSteps([first, next])).toMatchObject({
+      earlier: true, items: [{ title: "Inspect", status: "done" }, { title: "Fix", status: "in_progress" }],
     });
-    expect(latestTurnSteps([first, { ...next, work: [update("2", "completed")] }])?.steps.map(s => s.status))
+    expect(conversationSteps([first, { ...next, work: [update("2", "completed")] }])?.items.map(s => s.status))
       .toEqual(["done", "done"]);
-    expect(latestTurnSteps([{ ...first, completed: { ts, status: "ok" } }, next])).toBeNull();
-    expect(latestTurnSteps([{ ...first, work: [...first.work, update("2", "completed")] }, next])).toBeNull();
+    // Steps left open by a turn that ended stay open; a finished list goes with the next message.
+    expect(conversationSteps([{ ...first, completed: { ts, status: "ok" } }, next])?.items).toHaveLength(2);
+    expect(conversationSteps([{ ...first, work: [...first.work, update("2", "completed")] }, next])).toBeNull();
   });
 
-  it("renders ComposerStepsPanel with done/working/pending counts and toggles open/closed", async () => {
-    const steps = [
-      { title: "Audit desktop CSS", status: "done" as const },
-      { title: "Build mobile work fold", activeTitle: "Building mobile work fold", status: "in_progress" as const },
-      { title: "Publish v0.2.63", status: "pending" as const },
-    ];
-    await act(async () => {
-      root.render(<ComposerStepsPanel turnKey="t1" steps={steps} active={true} />);
-    });
+  it("says the standing line in one row and unfolds it to the steps", async () => {
+    const progress = progressOf({ phase: "ended", now: 0, endedAt: "2026-12-13T12:00:00.000Z", steps: { changedAt: "2026-12-13T10:00:00.000Z", items: [
+      { title: "Audit desktop CSS", status: "done" }, { title: "Build mobile work fold", status: "in_progress" }, { title: "Publish", status: "pending" },
+    ] } }, "en-GB", "UTC");
+    await act(async () => { root.render(<ProgressLine progress={progress} chatKey="t1" />); });
+    // Cut off at its end on a narrow phone: how old the steps are stands before what they call next.
+    expect(byId("progress-toggle")?.textContent).toBe("Ended · 1 of 3 done, 2 open · unchanged since 10:00 · Next: Build mobile work fold");
+    expect(byId("progress-steps")).toBeNull();
+    await tap(byId("progress-toggle"));
+    expect(byId("progress-steps")?.textContent).toContain("Publish");
+    await tap(byId("progress-toggle"));
+    expect(byId("progress-steps")).toBeNull();
+  });
 
-    expect(byId("composer-steps-panel")).not.toBeNull();
-    expect(byId("composer-steps-counts")?.textContent).toContain("1/3");
-    expect(byId("composer-steps-counts")?.textContent).toContain("1 done");
-    expect(byId("composer-steps-counts")?.textContent).toContain("1 working");
-    expect(byId("composer-steps-counts")?.textContent).toContain("1 pending");
-    // Open by default while live with incomplete tasks
-    expect(byId("composer-steps-list")).not.toBeNull();
-    expect(container.textContent).toContain("Building mobile work fold");
-
-    await tap(byId("composer-steps-toggle"));
-    expect(byId("composer-steps-list")).toBeNull();
-
-    await tap(byId("composer-steps-toggle"));
-    expect(byId("composer-steps-list")).not.toBeNull();
+  it("takes no room without anything to say, and nothing to press without steps", async () => {
+    await act(async () => { root.render(<ProgressLine progress={null} chatKey="t2" />); });
+    expect(container.innerHTML).toBe("");
+    await act(async () => { root.render(<ProgressLine progress={progressOf({ phase: "ended", now: 0, tests: { outcome: "passed" } })} chatKey="t2" stateBelow />); });
+    expect(byId("progress-line")?.textContent).toBe("Tests passed");
+    expect(byId("progress-toggle")).toBeNull();
   });
 
   it("ticks live Working for Xs and expands 2 levels (steps -> actual command & output) with bounded 240px maxHeight", async () => {

@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Check, CircleAlert, CircleHelp, CircleX, ShieldAlert, Square } from "lucide-react-native";
 import { Spinner } from "./Spinner";
 import type { AgentEvent, RecoveryKind } from "@terminalx/portable/events";
+import type { ProgressPhase } from "@terminalx/portable/progress";
 import { recoveryFromEvents } from "@terminalx/portable/recovery";
 import { sessionStatus, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { messageTime, type Transcript } from "@terminalx/portable/transcript";
@@ -18,7 +19,8 @@ export type StatusLineState =
   /** `since`: when the agent asked (ms). */
   | { kind: "needs_answer" | "needs_approval"; since?: number }
   /** `at`: when the turn ended (RFC 3339). */
-  | { kind: "done"; at: string }
+  /** `open`: the agent's own steps are not all done, so the turn is over but the work is not. */
+  | { kind: "done"; at: string; open?: boolean }
   | { kind: "stopped" | "failed"; reason: string | null; at?: string }
   /** The Mac says the tab waits on the reader for something the transcript does not show. */
   | { kind: "needs_you" };
@@ -118,7 +120,7 @@ export function statusLineText(state: StatusLineState, now: number, locales?: st
     case "needs_answer": return { label: "Needs your answer", detail: state.since !== undefined ? elapsed(state.since, now) : null };
     case "needs_approval": return { label: listLabel({ status: "waiting", activity: "needs_permission" }), detail: state.since !== undefined ? elapsed(state.since, now) : null };
     case "needs_you": return { label: listLabel({ status: "waiting", activity: null }), detail: null };
-    case "done": return { label: "Done", detail: time(state.at) };
+    case "done": return { label: state.open ? "Ended" : "Done", detail: time(state.at) };
     case "stopped": return { label: "Stopped", detail: state.reason ?? time(state.at) };
     case "failed": return { label: "Failed", detail: state.reason ?? time(state.at) };
   }
@@ -166,7 +168,7 @@ export function StatusLine({ state, onStop, onStopSession, stopping = false }: {
     : state.kind === "needs_answer" ? <CircleHelp size={16} color={palette.warning} />
       : state.kind === "needs_approval" ? <ShieldAlert size={16} color={palette.warning} />
         : state.kind === "needs_you" ? <CircleAlert size={16} color={palette.warning} />
-          : state.kind === "done" ? <Check size={16} color={palette.success} />
+          : state.kind === "done" ? <Check size={16} color={state.open ? palette.muted : palette.success} />
             : state.kind === "stopped" ? <Square size={14} color={palette.muted} />
               : <CircleX size={16} color={palette.danger} />;
   const spoken = detail ? `${label} · ${detail}` : label;
@@ -192,3 +194,13 @@ const styles = StyleSheet.create({
   stop: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 34, borderRadius: 10, borderCurve: "continuous", paddingHorizontal: 12 },
   stopText: { fontSize: 15, fontWeight: "600" },
 });
+
+/** The standing line's word for the same state; `undefined` where the transcript alone has to say. */
+export function progressPhase(state: StatusLineState | null): ProgressPhase | undefined {
+  switch (state?.kind) {
+    case undefined: return undefined;
+    case "needs_answer": case "needs_approval": case "needs_you": return "waiting";
+    case "done": return "ended";
+    default: return state!.kind as ProgressPhase;
+  }
+}

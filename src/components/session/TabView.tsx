@@ -95,6 +95,8 @@ import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } fr
 import { RecoveryBanner } from "./RecoveryBanner";
 import { otherCodeNotice } from "@/lib/recovery";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
+import { ProgressLine } from "@/components/chat/ProgressLine";
+import { useSessionProgress } from "@/lib/sessionProgress";
 import { CodexProjectNotice } from "./CodexProjectNotice";
 import { DEFAULT_AUTO_RESUME_SNOOZE_MS, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
@@ -2823,6 +2825,8 @@ export function TabView({
     void loadAllOlderTabEvents(backend.logSessionId, tab.id);
   }, [backend.logSessionId, tab.id]);
 
+  const progress = useSessionProgress({ transcript, session, tab, working, local, enabled: active && !readOnly && !optimistic, client: backend.modelClient });
+
   const chat = (
     <RecoveryReports.Provider value={reporter}>
     <StreamingChat
@@ -2837,6 +2841,7 @@ export function TabView({
       checkpointTabId={(turnActions || backend.checkpoints) && !readOnly ? tab.id : undefined}
       checkpoints={turnActions?.checkpoints ?? backend.checkpoints}
       transcript={chatTranscript}
+      stepsInLine={!!progress?.steps.length && !progress.scope}
       active={active}
       takesKeys={focused && active && !continuationOpen && !terminalMode}
       askDetail
@@ -2957,6 +2962,7 @@ export function TabView({
         <>
         <AccountSwitchNote tabId={tab.id} reportedModel={transcript.model} modelName={(id) => modelLabel(tab.harness, id)} />
         {recovery !== "signed_out" && <AccountGoneNotice gone={accountSwitch.gone} targets={tab.providerSessionId ? accountSwitch.targets : []} switching={accountSwitch.switching} error={accountSwitch.error} onSwitch={(account) => void accountSwitch.switchTo(account)} />}
+        <ProgressLine key={tab.id} progress={progress} tabId={tab.id} />
         {banner("composer")}
         {local && !readOnly && tab.harness === "codex" && (
           <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden @max-[520px]:px-3.5">
