@@ -1773,7 +1773,7 @@ describe("while the chat waits for its usage limit", () => {
 
   it("sends past the wait only when that is chosen", async () => {
     const { onSend, onSendWithTrack } = waiting();
-    fireEvent.pointerDown(screen.getByTestId("sends-at-chip"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(screen.getByTestId("sends-at-chip"));
     fireEvent.click(await screen.findByRole("menuitem", { name: /^Send now/ }));
     await waitFor(() => expect(onSendWithTrack).toHaveBeenCalledExactlyOnceWith("interrupt", "Then add the tests", [], undefined));
     expect(onSend).not.toHaveBeenCalled();

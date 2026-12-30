@@ -16,7 +16,7 @@ const { NoticeColumn } = await import("./NoticeColumn");
 const { dismissNotice, noteSessionStarted, noteStatusChange, useNotices } = await import("@/lib/notify");
 const { useNoticeDeferral } = await import("@/lib/noticeDeferral");
 const { dismissError, getErrorToasts } = await import("@/lib/errorToasts");
-const { replaceTabEvents } = await import("@/lib/agentEvents");
+const { dropTabLog, replaceTabEvents } = await import("@/lib/agentEvents");
 const { getSessions, openIssues, selectSession, upsertSession } = await import("@/lib/sessions");
 
 const session: SessionEntry = {
@@ -52,6 +52,8 @@ afterEach(() => {
   const { result } = renderHook(useNotices);
   act(() => result.current.forEach((notice) => dismissNotice(notice.id)));
   cleanup();
+  // The tab remembers which requests were answered, and every test here asks with the same one.
+  dropTabLog(session.id, "ask-tab");
   vi.clearAllTimers();
   vi.useRealTimers();
 });

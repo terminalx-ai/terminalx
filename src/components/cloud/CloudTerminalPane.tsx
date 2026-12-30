@@ -74,7 +74,7 @@ export function CloudTerminalPane({
       const size = (box && terminalSize(instance.term, box)) ?? instance.fit.proposeDimensions();
       await takeControl(workspace, rpcClient, terminal.id, size && size.cols > 0 && size.rows > 0 ? { cols: size.cols, rows: size.rows } : null);
     } catch (e) {
-      setError(inputErrorText(errorCode(e), Boolean(terminal.tabId), machine?.name));
+      setError(`You could not take control: ${inputErrorText(errorCode(e), Boolean(terminal.tabId), machine?.name)}`);
     } finally {
       setBusy(false);
     }

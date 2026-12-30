@@ -834,6 +834,7 @@ describe("renaming from the sidebar", () => {
       "Rename",
       expect.stringMatching(/^Pin$/),
       "Mark as unread",
+      "Set aside",
       expect.stringMatching(/^New session on/),
       "Fork into a new session",
       "Share…",
@@ -1751,8 +1752,9 @@ describe("calm sidebar status pills", () => {
 
 describe("what a waiting session wants (A036)", () => {
   const at = "2026-12-30T09:00:00Z";
+  // Each on a branch of its own: chats on one branch share a row.
   const wanting = (id: string, activity: string | null, status = "waiting") => session(id, "/repos/web", at, {
-    title: `Talk ${id}`,
+    title: `Talk ${id}`, branch: id, worktreeName: id, cwd: `/repos/web/.worktrees/${id}`,
     rowStatus: { tabs: [{ status, activity }] } as never,
     tabs: [{ id: `${id}-tab`, title: `Talk ${id}`, harness: "claude", model: "", permissionMode: "auto", status, activity, created: at, modified: at } as never],
   });
@@ -1792,7 +1794,7 @@ describe("the second line of a row (A065)", () => {
     });
     await boot([
       session("asks", "/repos/web", at, { branch: "dates", tabs: tabOf("asks", "waiting", { activity: "needs_answer" }) }),
-      session("unread", "/repos/web", at, { branch: "main", tabs: tabOf("unread", "completed", { markedUnread: true }) }),
+      session("unread", "/repos/web", at, { worktreeName: "prices", cwd: "/repos/web/.worktrees/prices", branch: "prices", tabs: tabOf("unread", "completed", { markedUnread: true }) }),
       session("failing", "/repos/web", at, { worktreeName: "sort-orders", branch: "sort-orders", rowStatus: pr("sort-orders", "FAILURE") as never }),
       session("calm", "/repos/web", at, { branch: "main" }),
     ]);

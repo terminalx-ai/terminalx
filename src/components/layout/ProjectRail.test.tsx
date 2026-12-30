@@ -188,7 +188,8 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   );
   const toolbar = screen.getByRole("toolbar", { name: "Destinations" });
   const buttons = toolbar.querySelectorAll<HTMLButtonElement>("button");
-  expect(buttons).toHaveLength(6);
+  // "New team" stands after "New session".
+  expect(buttons).toHaveLength(7);
   for (const button of buttons) {
     const label = button.querySelector("[data-destination-label]");
     expect(label).toBeTruthy();
@@ -201,11 +202,11 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   fireEvent.keyDown(buttons[0], { key: "ArrowDown" });
   expect(document.activeElement).toBe(buttons[1]);
   fireEvent.keyDown(buttons[1], { key: "End" });
-  expect(document.activeElement).toBe(buttons[5]);
-  fireEvent.keyDown(buttons[5], { key: "Home" });
+  expect(document.activeElement).toBe(buttons[6]);
+  fireEvent.keyDown(buttons[6], { key: "Home" });
   expect(document.activeElement).toBe(buttons[0]);
   fireEvent.keyDown(buttons[0], { key: "ArrowUp" });
-  expect(document.activeElement).toBe(buttons[5]);
+  expect(document.activeElement).toBe(buttons[6]);
 });
 
 it("highlights active Automations and Plugins destinations cleanly with inset focus rings", () => {

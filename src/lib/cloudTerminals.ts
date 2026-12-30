@@ -181,7 +181,7 @@ export function inputErrorText(code: string, agent = false, machineName?: string
     case "conflict":
     case "busy":
     case "backpressure":
-      return `${machineName ?? "the VM"} is busy. Try again in a moment.`;
+      return `${machineName ?? "the VM"} has too much to do right now. Try again in a moment.`;
     default:
       if (notConnected(code)) return machineName ? `not connected to ${machineName}.` : "not connected to the VM.";
       return isSentence(code) ? code : "it did not go through. Try again.";
@@ -235,7 +235,7 @@ export function terminalErrorText(act: "open" | "close" | "list", error: unknown
     case "conflict":
     case "busy":
     case "backpressure":
-      return say(`${place} is busy. Try again in a moment.`);
+      return say(`${place} has too much to do right now. Try again in a moment.`);
   }
   // An error of this computer, such as a folder that is gone, comes as a sentence without a code.
   if (code === message && isSentence(message)) return say(/[.!?]$/.test(message) ? message : `${message}.`);

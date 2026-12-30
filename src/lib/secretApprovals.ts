@@ -40,9 +40,14 @@ export function noteSecretsGiven(sessionId: string, tabId: string, given: "now" 
   listeners.forEach((listener) => listener());
 }
 
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 /** The approval that answered this tool call, if this window gave it. */
 export function useSecretApproval(call: { callId: string; requestId: string }): SecretApproval | null {
-  const all = useSyncExternalStore((listener) => { listeners.add(listener); return () => listeners.delete(listener); }, () => approvals);
+  const all = useSyncExternalStore(subscribe, () => approvals);
   return all.find((one) => (one.toolUseId !== null && one.toolUseId === call.callId) || one.requestId === call.requestId) ?? null;
 }
 
