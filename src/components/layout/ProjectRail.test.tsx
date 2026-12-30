@@ -193,6 +193,13 @@ it("truncates destination labels for narrow widths and supports ArrowDown/ArrowU
   for (const button of buttons) {
     const label = button.querySelector("[data-destination-label]");
     expect(label).toBeTruthy();
+    if (button.getAttribute("aria-label") === "New team") {
+      // It gives way whole: only its icon stays beside "New session" until both words fit.
+      expect(label?.className.split(" ")).toEqual(["hidden", "whitespace-nowrap", "@[15rem]/destination-pair:inline"]);
+      expect(button.querySelector("svg")).toBeTruthy();
+      expect(button.closest("[data-destination-pair]")?.className).toContain("@container/destination-pair");
+      continue;
+    }
     expect(label?.className).toContain("min-w-0");
     expect(label?.className).toContain("truncate");
   }
