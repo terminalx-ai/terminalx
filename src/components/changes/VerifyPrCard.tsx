@@ -26,6 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/menu";
 import { Notice, StateWord, type Tone } from "@/components/ui/page";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { errorMessage } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -786,17 +787,18 @@ export function VerifyPrCard({
           )}
           {run && (
             <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label="More actions"
-                  title="More actions"
-                  data-testid="verify-overflow-menu-button"
-                >
-                  <EllipsisVertical />
-                </Button>
-              </DropdownMenuTrigger>
+              <WithTooltip label="More actions">
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label="More actions"
+                    data-testid="verify-overflow-menu-button"
+                  >
+                    <EllipsisVertical />
+                  </Button>
+                </DropdownMenuTrigger>
+              </WithTooltip>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem
                   disabled={!canCopy}
@@ -831,15 +833,16 @@ export function VerifyPrCard({
             </DropdownMenu>
           )}
           {onClose && (
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label="Close verification panel"
-              title="Close"
-              onClick={onClose}
-            >
-              <X />
-            </Button>
+            <WithTooltip label="Close">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label="Close verification panel"
+                onClick={onClose}
+              >
+                <X />
+              </Button>
+            </WithTooltip>
           )}
         </div>
       </header>
@@ -1113,16 +1116,17 @@ export function VerifyPrCard({
             data-testid="verify-demo-controls"
             className="flex items-center gap-2 border-t border-hairline px-3 py-2"
           >
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={playing ? "Pause demo" : "Play demo"}
-              title={playing ? "Pause" : "Play"}
-              data-testid="verify-demo-play-toggle"
-              onClick={togglePlayback}
-            >
-              {playing ? <Pause /> : <Play />}
-            </Button>
+            <WithTooltip label={playing ? "Pause" : "Play"}>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={playing ? "Pause demo" : "Play demo"}
+                data-testid="verify-demo-play-toggle"
+                onClick={togglePlayback}
+              >
+                {playing ? <Pause /> : <Play />}
+              </Button>
+            </WithTooltip>
 
             <input
               type="range"
@@ -1143,32 +1147,34 @@ export function VerifyPrCard({
               {formatClockMs(elapsedMs)} / {formatClockMs(totalDurationMs)}
             </span>
 
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={captionsVisible ? "Hide captions" : "Show captions"}
-              aria-pressed={captionsVisible}
-              title={captionsVisible ? "Hide captions" : "Show captions"}
-              data-testid="verify-demo-captions-toggle"
-              onClick={() => setCaptionsVisible((prev) => !prev)}
-              className={cn(captionsVisible ? "text-foreground" : "text-faint")}
-            >
-              <Captions />
-            </Button>
-
-            {Boolean(videoSrc && run.walkthrough.hasAudioTrack) && (
+            <WithTooltip label={captionsVisible ? "Hide captions" : "Show captions"}>
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={muted ? "Unmute demo" : "Mute demo"}
-                aria-pressed={muted}
-                title={muted ? "Unmute" : "Mute"}
-                data-testid="verify-demo-mute-toggle"
-                onClick={() => setMuted((prev) => !prev)}
-                className={cn(muted ? "text-faint" : "text-foreground")}
+                aria-label={captionsVisible ? "Hide captions" : "Show captions"}
+                aria-pressed={captionsVisible}
+                data-testid="verify-demo-captions-toggle"
+                onClick={() => setCaptionsVisible((prev) => !prev)}
+                className={cn(captionsVisible ? "text-foreground" : "text-faint")}
               >
-                {muted ? <Mute /> : <Unmute />}
+                <Captions />
               </Button>
+            </WithTooltip>
+
+            {Boolean(videoSrc && run.walkthrough.hasAudioTrack) && (
+              <WithTooltip label={muted ? "Unmute" : "Mute"}>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={muted ? "Unmute demo" : "Mute demo"}
+                  aria-pressed={muted}
+                  data-testid="verify-demo-mute-toggle"
+                  onClick={() => setMuted((prev) => !prev)}
+                  className={cn(muted ? "text-faint" : "text-foreground")}
+                >
+                  {muted ? <Mute /> : <Unmute />}
+                </Button>
+              </WithTooltip>
             )}
           </div>
         </div>
