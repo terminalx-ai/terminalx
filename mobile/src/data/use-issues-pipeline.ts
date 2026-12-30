@@ -5,6 +5,7 @@
  * Strictly gated on `sync.capabilities.issuesPipeline === 1` and Driver scope for mutations.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isPlanNeedsYou, PLAN_NEEDS_YOU_LABEL } from "./plan-approval";
 import type {
   DeviceScope,
   HostApi,
@@ -201,19 +202,21 @@ export function pipelineProgressSummary(pipeline: SanitizedPipeline): PipelinePr
     waiting: "Waiting on checks",
     readyToMerge: "Ready to merge",
     needsYou: "Needs you",
+    planNeedsYou: PLAN_NEEDS_YOU_LABEL,
     merged: "Merged",
     stopped: "Paused",
   };
   const isTerminal = pipeline.state === "merged";
   const isPaused = pipeline.stopped || pipeline.state === "stopped";
+  const planNeedsYou = isPlanNeedsYou({ pipeline });
   return {
     stageIndex,
     stageCount: PIPELINE_STAGES.length,
     stageLabel,
-    stateLabel: stateLabels[pipeline.state] ?? pipeline.state,
+    stateLabel: planNeedsYou ? PLAN_NEEDS_YOU_LABEL : stateLabels[pipeline.state] ?? pipeline.state,
     isTerminal,
     canPause: !isTerminal && !isPaused,
-    canResume: !isTerminal && (isPaused || pipeline.state === "needsYou"),
+    canResume: !isTerminal && (isPaused || pipeline.state === "needsYou" || pipeline.state === "planNeedsYou"),
     canCancel: !isTerminal,
   };
 }
@@ -793,6 +796,8 @@ export interface IssuePipelineController {
   resume(pipelineId?: string): Promise<RpcMutationResult<PipelineControlResult>>;
   cancel(pipelineId?: string): Promise<RpcMutationResult<PipelineCancelResult>>;
   configure(params: PipelineConfigureParams): Promise<RpcMutationResult<PipelineConfigureResult>>;
+  approvePlan(pipelineId?: string): Promise<RpcMutationResult<PipelineControlResult>>;
+  requestPlanChanges(feedback: string, pipelineId?: string): Promise<RpcMutationResult<PipelineControlResult>>;
 }
 
 /**
@@ -972,6 +977,29 @@ export function useIssuePipeline(
     [pipeline?.id, pipelineId, projectId, runMutation, upsertPipeline],
   );
 
+  const approvePlan = useCallback(
+    (idOverride?: string): Promise<RpcMutationResult<PipelineControlResult>> => {
+      const targetId = idOverride ?? pipeline?.id ?? pipelineId;
+      if (!targetId) return Promise.resolve({ ok: false, message: "No active pipeline selected.", code: "invalid_params" });
+      return runMutation((host) => host.pipelineApprovePlan(targetId), (val) => upsertPipeline(val.pipeline));
+    },
+    [pipeline?.id, pipelineId, runMutation, upsertPipeline],
+  );
+
+  const requestPlanChanges = useCallback(
+    (feedback: string, idOverride?: string): Promise<RpcMutationResult<PipelineControlResult>> => {
+      const targetId = idOverride ?? pipeline?.id ?? pipelineId;
+      if (!targetId) return Promise.resolve({ ok: false, message: "No active pipeline selected.", code: "invalid_params" });
+      const clean = feedback.trim();
+      if (!clean) return Promise.resolve({ ok: false, message: "Describe what should change in the plan.", code: "invalid_params" });
+      return runMutation(
+        (host) => host.pipelineRequestPlanChanges({ pipelineId: targetId, feedback: clean }),
+        (val) => upsertPipeline(val.pipeline),
+      );
+    },
+    [pipeline?.id, pipelineId, runMutation, upsertPipeline],
+  );
+
   const progress = useMemo(() => (pipeline ? pipelineProgressSummary(pipeline) : null), [pipeline]);
   const clearError = useCallback(() => setError(null), []);
 
@@ -994,5 +1022,7 @@ export function useIssuePipeline(
     resume,
     cancel,
     configure,
+    approvePlan,
+    requestPlanChanges,
   };
 }

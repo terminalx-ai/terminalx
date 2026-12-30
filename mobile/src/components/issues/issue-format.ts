@@ -201,6 +201,8 @@ export const PIPELINE_DRAWER_STAGES: readonly { id: PipelineStage; label: string
   { id: "merge", label: "Ready to merge / merged" },
 ];
 
+import { isPlanNeedsYou, PLAN_NEEDS_YOU_LABEL } from "@mobile/data/plan-approval";
+
 export function pipelineStateTone(state: PipelineState, stopped: boolean): IssueSemanticTone {
   if (stopped || state === "stopped") return "warning";
   switch (state) {
@@ -208,6 +210,7 @@ export function pipelineStateTone(state: PipelineState, stopped: boolean): Issue
     case "readyToMerge":
       return "success";
     case "needsYou":
+    case "planNeedsYou":
       return "warning";
     case "working":
     case "waiting":
@@ -216,8 +219,15 @@ export function pipelineStateTone(state: PipelineState, stopped: boolean): Issue
   }
 }
 
-export function pipelineBadgeLabel(state: PipelineState, stopped: boolean): string {
+export function pipelineBadgeLabel(
+  state: PipelineState,
+  stopped: boolean,
+  context?: { stage?: string | null; reason?: { kind?: string } | string | null },
+): string {
   if (stopped || state === "stopped") return "Paused";
+  if (isPlanNeedsYou({ pipeline: { state, stage: context?.stage, reason: context?.reason } })) {
+    return PLAN_NEEDS_YOU_LABEL;
+  }
   switch (state) {
     case "working":
       return "Autopilot running";
