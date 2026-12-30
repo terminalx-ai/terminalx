@@ -98,7 +98,7 @@ import { showRunView, useRunsByLead } from "@/lib/orchestration";
 import { familyHolds, nestWorkers, workerTitle } from "@/lib/runFamily";
 import { rowMeta, StatusMarkIcon } from "@/components/ui/SessionStatus";
 import type { StatusDescription } from "@terminalx/portable/sessionStatus";
-import { useSessionRowStatus } from "@/lib/sessionRowStatus";
+import { useSessionRowFacts, useSessionRowStatus } from "@/lib/sessionRowStatus";
 import { AppDestinations, ProjectAppearance, ProjectGlyph, SidebarVisibilityContext, useResolvedSidebarVisibility, useSidebarVisibility, type RailProps } from "./ProjectRail";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { MachinesSection } from "@/components/machines/MachinesSection";
@@ -2420,10 +2420,11 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
 
   // A bot's chats are listed under the bot, and a worker goes with its lead: neither has a place of its own to leave.
   const canSetAside = !standing && !session.archived && !session.bot && !isHiddenWorkerSession(session);
-  const stands = store.sessions.filter((entry) => ids.includes(entry.id));
-  const rowStatus = useSessionRowStatus(stands.length ? stands : [session]);
+  const standsFor = ids.join(" ");
+  const stands = useMemo(() => store.sessions.filter((entry) => standsFor.split(" ").includes(entry.id)), [store.sessions, standsFor]);
+  const rowFacts = useSessionRowFacts(stands);
   const pipelines = useSessionPipelines();
-  const wantsYou = stands.some((entry) => wantsPerson(entry, rowStatus, pipelines.get(entry.id)));
+  const wantsYou = stands.some((entry) => wantsPerson(entry, rowFacts[entry.id] ?? entry.rowStatus, pipelines.get(entry.id)));
   const putAside = (until: Date | null) => void setAsideWithUndo(ids, until).catch(reportError(`Couldn't set “${title}” aside`));
 
   const stopRunning = async () => {

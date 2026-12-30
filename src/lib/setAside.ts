@@ -1,5 +1,5 @@
 import type { PipelineSummary } from "@terminalx/portable/pipelineSummary";
-import type { StatusDescription } from "@terminalx/portable/sessionStatus";
+import { sessionStatus, type SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import type { SessionEntry } from "@/types/session";
 
 /**
@@ -18,19 +18,27 @@ type AsideSession = Pick<SessionEntry, "archived" | "setAside"> & {
   tabs: readonly (Pick<SessionEntry["tabs"][number], "status" | "modified"> & { lastMessageAt?: string | null })[];
 };
 
-/** Whether a chat in this state wants something from the person: the states a sidebar row has a word for. */
-export function wantsPerson(session: Pick<AsideSession, "tabs">, status: Pick<StatusDescription, "icon"> | undefined, pipeline?: Pick<PipelineSummary, "group"> | null): boolean {
+const WANTS = new Set(["approval", "attention", "failing"]);
+
+/**
+ * Whether a chat wants something from the person: the states a sidebar row has
+ * a word for. Its pull request is looked at by itself too, since a row says
+ * "Working" for a chat at work whose checks fail or whose branch conflicts.
+ * Without `facts` only what its tabs say is known.
+ */
+export function wantsPerson(session: Pick<AsideSession, "tabs">, facts: SessionStatusInput | null | undefined, pipeline?: Pick<PipelineSummary, "group"> | null): boolean {
   return session.tabs.some((tab) => tab.status === "waiting")
     || pipeline?.group === "needs"
-    || status?.icon === "approval" || status?.icon === "attention" || status?.icon === "failing";
+    || (!!facts && (WANTS.has(sessionStatus(facts).icon) || WANTS.has(sessionStatus({ ...facts, tabs: [] }).icon)));
 }
 
 /**
  * Whether the list leaves the chat out now. A mark that cannot be read, a time
  * that has come, a wish of the chat, and an answer or an end since it was put
- * aside each bring it back: in doubt it is shown.
+ * aside each bring it back. The runtime takes the mark off as well (it sees a question
+ * that comes and goes with no window open); this is the second net.
  */
-export function isSetAside(session: AsideSession, now: number, status?: Pick<StatusDescription, "icon">, pipeline?: Pick<PipelineSummary, "group"> | null): boolean {
+export function isSetAside(session: AsideSession, now: number, facts?: SessionStatusInput | null, pipeline?: Pick<PipelineSummary, "group"> | null): boolean {
   const mark = session.setAside;
   if (!mark || session.archived) return false;
   const at = Date.parse(mark.at);
@@ -39,7 +47,7 @@ export function isSetAside(session: AsideSession, now: number, status?: Pick<Sta
     const until = Date.parse(mark.until);
     if (Number.isNaN(until) || until <= now) return false;
   }
-  if (wantsPerson(session, status, pipeline)) return false;
+  if (wantsPerson(session, facts, pipeline)) return false;
   const since = (time: string | null | undefined) => !!time && Date.parse(time) > at;
   return !session.tabs.some((tab) => (tab.status !== "in_progress" && since(tab.lastMessageAt)) || (tab.status === "completed" && since(tab.modified)));
 }

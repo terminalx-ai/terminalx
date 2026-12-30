@@ -575,6 +575,21 @@ impl SetAside {
     }
 }
 
+/// Take the set-aside mark off a session that wants the person, and off those
+/// it was started from: the list leaves a session out together with what it
+/// started, so the mark that hides it can sit on any of them. Returns the ids
+/// that had one.
+pub fn bring_back(sessions: &mut [SessionEntry], id: &str) -> Vec<String> {
+    let (mut back, mut seen) = (Vec::new(), std::collections::HashSet::new());
+    let mut next = Some(id.to_string());
+    while let Some(id) = next.take().filter(|id| seen.insert(id.clone())) {
+        let Some(session) = sessions.iter_mut().find(|session| session.id == id) else { break };
+        if session.set_aside.take().is_some() { back.push(id); }
+        next = session.parent.as_ref().map(|parent| parent.session_id.clone());
+    }
+    back
+}
+
 /// As [`stored_manual_status`]: one that cannot be read is none, and costs nothing else.
 fn stored_set_aside<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<SetAside>, D::Error> {
     let value = serde_json::Value::deserialize(d)?;

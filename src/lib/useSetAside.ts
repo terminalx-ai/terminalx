@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSessionPipelines } from "@/lib/issuePipeline";
-import { useSessionRowStatuses } from "@/lib/sessionRowStatus";
+import { useRowStatesUnreadable, useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { bringSessionBack } from "@/lib/sessions";
 import { isSetAside, wantsPerson } from "@/lib/setAside";
 import type { SessionEntry } from "@/types/session";
+
+const NONE: ReadonlySet<string> = new Set();
 
 /** Looked at again at least this often: a long timer does not run while the computer sleeps. */
 const LOOK_AGAIN_MS = 10 * 60_000;
@@ -27,7 +29,8 @@ function useNowAt(times: readonly number[]): number {
 
 /**
  * The ids the list leaves out now. The sessions a set-aside one started go
- * with it, and it comes back as soon as one of them wants the person. A chat
+ * with it, and it comes back as soon as one of them wants the person (the
+ * runtime sees to that too, with no window open). A chat
  * that has come back loses its mark, or it would be gone again the moment its
  * question is answered.
  */
@@ -48,20 +51,21 @@ export function useSetAside(sessions: readonly SessionEntry[]): ReadonlySet<stri
   }, [sessions]);
   // Rows that are not drawn are not asked about otherwise, and a pull request can start to need the person meanwhile.
   const watched = useMemo(() => [...new Set(families.flatMap(({ lead, started }) => [lead, ...started]))], [families]);
-  const statuses = useSessionRowStatuses(watched);
+  const facts = useSessionRowFacts(watched);
+  const unreadable = useRowStatesUnreadable();
   const pipelines = useSessionPipelines();
   const now = useNowAt(useMemo(() => families.flatMap(({ lead }) => (lead.setAside?.until ? [Date.parse(lead.setAside.until)] : [])), [families]));
   const { aside, back } = useMemo(() => {
     const aside = new Set<string>();
     const back: string[] = [];
     for (const { lead, started } of families) {
-      const stays = isSetAside(lead, now, statuses[lead.id], pipelines.get(lead.id))
-        && !started.some((session) => wantsPerson(session, statuses[session.id], pipelines.get(session.id)));
+      const stays = isSetAside(lead, now, facts[lead.id] ?? lead.rowStatus, pipelines.get(lead.id))
+        && !started.some((session) => wantsPerson(session, facts[session.id] ?? session.rowStatus, pipelines.get(session.id)));
       if (!stays) back.push(lead.id);
       else for (const session of [lead, ...started]) aside.add(session.id);
     }
     return { aside, back };
-  }, [families, now, statuses, pipelines]);
+  }, [families, now, facts, pipelines]);
   const clearing = useRef(new Set<string>());
   useEffect(() => {
     for (const id of back) {
@@ -71,5 +75,6 @@ export function useSetAside(sessions: readonly SessionEntry[]): ReadonlySet<stri
       void bringSessionBack(id).catch(() => undefined).finally(() => clearing.current.delete(id));
     }
   }, [back]);
-  return aside;
+  // Whether a pull request needs the person cannot be told now: show them all, and keep their marks for when it can.
+  return unreadable ? NONE : aside;
 }

@@ -1150,6 +1150,64 @@ fn nothing_started_by_hand_outlives_the_app() {
     assert_eq!((tabs[1].follow.front, tabs[1].pane_id(), tabs[1].follow.terminal_title.as_deref()), (Front::Terminal, "tab:terminal".to_string(), Some("Terminal 2")));
 }
 
+/// Three sessions: one set aside, one it started, and one set aside on its own.
+fn save_set_aside(status: &str) {
+    let aside = json!({ "until": null, "at": "2026-12-30T10:00:00Z" });
+    let entry = |id: &str, status: &str, more: serde_json::Value| -> index::SessionEntry {
+        let mut entry = json!({ "id": id, "projectPath": "/p", "cwd": "/p", "title": id, "created": "x", "modified": "y",
+            "tabs": [{ "id": format!("{id}-tab"), "harness": "claude", "created": "x", "status": status }] });
+        entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(entry).unwrap()
+    };
+    index::save(&[
+        entry("lead", "idle", json!({ "setAside": aside })),
+        entry("started", status, json!({ "parent": { "sessionId": "lead" } })),
+        entry("quiet", "idle", json!({ "setAside": aside })),
+    ]).unwrap();
+}
+
+fn set_aside() -> Vec<String> {
+    index::load().unwrap().into_iter().filter(|session| session.set_aside.is_some()).map(|session| session.id).collect()
+}
+
+#[test]
+fn a_restart_brings_back_a_set_aside_session_whose_question_it_forgets() {
+    let _home = store::temp_home();
+    for status in ["waiting", "in_progress"] {
+        save_set_aside(status);
+        idle_orphaned_tabs();
+        assert_eq!(set_aside(), ["quiet"], "{status}: the mark was on the session that started it");
+    }
+    // Nothing was under way: it stays where the person put it.
+    save_set_aside("idle");
+    idle_orphaned_tabs();
+    assert_eq!(set_aside(), ["lead", "quiet"]);
+}
+
+#[test]
+fn a_session_that_starts_to_wait_for_the_person_is_no_longer_set_aside() {
+    let _home = store::temp_home();
+    save_set_aside("idle");
+    let sink = Arc::new(crate::sink::BroadcastSink::new(64));
+    let mut events = sink.subscribe();
+    let manager = SessionManager::new(
+        sink.clone(),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    manager.set_status_for_test("started", "started-tab", TabStatus::InProgress);
+    assert_eq!(set_aside(), ["lead", "quiet"], "work alone brings nothing back");
+    manager.set_status_for_test("started", "started-tab", TabStatus::Waiting);
+    assert_eq!(set_aside(), ["quiet"]);
+    let mut told = 0;
+    while let Ok(event) = events.try_recv() { told += usize::from(&*event.event == "session_updated"); }
+    assert_eq!(told, 1, "the windows hear of it");
+}
+
 #[test]
 fn a_conversation_is_blank_until_something_is_said_in_it() {
     let dir = tempfile::tempdir().unwrap();

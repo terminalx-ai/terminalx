@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { SessionStatusInput } from "@terminalx/portable/sessionStatus";
 import { isSetAside, tomorrowMorning, wantsPerson } from "./setAside";
 
 const at = "2026-12-30T10:00:00Z";
@@ -7,6 +8,11 @@ const now = Date.parse("2026-12-30T12:00:00Z");
 type Tab = Parameters<typeof isSetAside>[0]["tabs"][number];
 const chat = (tab: Partial<Tab> = {}, mark: { until: string | null; at: string } | null = { until, at }) => ({
   archived: false, setAside: mark, tabs: [{ status: "idle", modified: "2026-12-30T09:00:00Z", lastMessageAt: "2026-12-30T09:00:00Z", ...tab } as Tab],
+});
+
+const facts = (pr: { checks?: string; mergeable?: string }, tabs: SessionStatusInput["tabs"] = [{ status: "idle" }]): SessionStatusInput => ({
+  tabs, branch: "sort-orders",
+  branchStatus: { branch: "sort-orders", checked: true, headMatches: true, pr: { number: 48, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "SUCCESS", inMergeQueue: false, ...pr } },
 });
 
 describe("isSetAside", () => {
@@ -22,10 +28,19 @@ describe("isSetAside", () => {
 
   it("never holds a chat that wants the person", () => {
     expect(isSetAside(chat({ status: "waiting" }), now)).toBe(false);
-    for (const icon of ["approval", "attention", "failing"]) expect(isSetAside(chat(), now, { icon })).toBe(false);
-    expect(isSetAside(chat(), now, { icon: "none" }, { group: "needs" } as never)).toBe(false);
-    expect(isSetAside(chat(), now, { icon: "working" })).toBe(true);
-    expect(wantsPerson(chat(), { icon: "pr" })).toBe(false);
+    for (const activity of ["needs_permission", "needs_answer", "review_plan", "setup_failed"] as const) expect(isSetAside(chat(), now, { tabs: [{ status: "idle", activity }] })).toBe(false);
+    expect(isSetAside(chat(), now, facts({ checks: "FAILURE" }))).toBe(false);
+    expect(isSetAside(chat(), now, facts({ mergeable: "CONFLICTING" }))).toBe(false);
+    expect(isSetAside(chat(), now, facts({}), { group: "needs" } as never)).toBe(false);
+    expect(isSetAside(chat(), now, facts({}))).toBe(true);
+    expect(wantsPerson(chat(), facts({}))).toBe(false);
+  });
+
+  it("sees failing checks and a conflict behind an agent at work", () => {
+    const working = [{ status: "in_progress" as const }];
+    expect(isSetAside(chat({ status: "in_progress" }), now, facts({}, working))).toBe(true);
+    expect(isSetAside(chat({ status: "in_progress" }), now, facts({ checks: "FAILURE" }, working))).toBe(false);
+    expect(isSetAside(chat({ status: "in_progress" }), now, facts({ mergeable: "CONFLICTING" }, working))).toBe(false);
   });
 
   it("holds a working chat, and gives it back once it has finished or failed", () => {

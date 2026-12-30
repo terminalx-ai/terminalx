@@ -1815,6 +1815,11 @@ describe("setting a chat aside (W10)", () => {
   const before = "2026-12-30T09:00:00Z";
   const main = () => [...document.querySelectorAll<HTMLElement>("[data-row-sessions]")].filter((row) => !row.closest('[data-testid="set-aside"]')).map((row) => row.dataset.rowSessions);
   const calls = () => mocks.invoke.mock.calls.filter(([command]) => command === "set_session_set_aside").map(([, args]) => args);
+  // Without an answer about the rows nothing is left out of the list.
+  beforeEach(() => {
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => (command === "session_row_statuses" ? {} : base(command, args)));
+  });
 
   it("leaves the list for a line at its end, comes back when it asks, and stays back once that is answered", async () => {
     await boot([session("aside", "/repos/web", before, { branch: "a" }), session("stays", "/repos/web", before, { branch: "b" })]);
@@ -1867,6 +1872,26 @@ describe("setting a chat aside (W10)", () => {
     expect(main()).toEqual(["other"]);
     await act(async () => store.patchTab("started", "started-tab", { status: "waiting" }));
     await waitFor(() => expect(main()).toEqual(expect.arrayContaining(["lead", "started", "other"])));
+  });
+
+  it("shows it while the row states cannot be read, and leaves it again once they can", async () => {
+    const base = mocks.invoke.getMockImplementation()!;
+    let readable = false;
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command !== "session_row_statuses") return base(command, args);
+      if (!readable) throw new Error("the runtime is away");
+      return {};
+    });
+    const rows = await import("@/lib/sessionRowStatus");
+    await boot([session("aside", "/repos/web", before, { branch: "a", setAside: { until: null, at: before } }), session("stays", "/repos/web", before, { branch: "b" })]);
+    act(() => store.selectSession(null));
+    mount();
+    await waitFor(() => expect(main()).toEqual(expect.arrayContaining(["aside", "stays"])));
+    // Shown, but its mark is not taken off.
+    expect(calls()).toEqual([]);
+    readable = true;
+    await act(async () => rows.refreshSessionRowSoon("aside"));
+    await waitFor(() => expect(main()).toEqual(["stays"]));
   });
 
   it("does not offer it for a chat that needs the person now, and says why", async () => {
