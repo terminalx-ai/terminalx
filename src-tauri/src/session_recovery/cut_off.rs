@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{entry_key, now_epoch_ms, ArmAutoResumeRequest, AutoResumeEntry, AutoResumeStatus, AutoResumeWorker, AUTO_RESUME_PROMPT, RESET_SKEW_BUFFER_MS};
+use super::{entry_key, now_epoch_ms, ArmAutoResumeRequest, AutoResumeEntry, AutoResumeStatus, AutoResumeWorker, AUTO_RESUME_PROMPT, MAX_AUTO_RESUMES_PER_WINDOW, RESET_SKEW_BUFFER_MS};
 use crate::events::{AgentEvent, Payload, TurnStatus};
 use crate::recovery::RecoveryKind;
 
