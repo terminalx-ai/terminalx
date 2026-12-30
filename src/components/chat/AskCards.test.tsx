@@ -949,3 +949,10 @@ it("displays an expired-decision warning on QuestionCard without disabling optio
   rerender(<QuestionCard ask={ask} onAnswer={answer} expiredNote={null} />);
   expect(screen.queryByTestId("expired-decision-note")).toBeNull();
 });
+
+it("shows the access Codex asks for, under a question in plain words", () => {
+  render(<PermissionCard ask={{ ...bypassAsk, toolName: "request_permissions", title: "Use the network\nWrite to /work/beside", description: undefined, reason: undefined, input: { cwd: "/work/notes", justification: "Write the report beside the project", permissions: {} } }} onAnswer={vi.fn()} />);
+  expect(screen.getByTestId("permission-title").textContent).toBe("Give the agent more access?");
+  expect(screen.getByTestId("permission-detail").textContent).toBe("Use the network\nWrite to /work/beside");
+  expect(screen.getByTestId("permission-agent-note").textContent).toContain("Write the report beside the project");
+});

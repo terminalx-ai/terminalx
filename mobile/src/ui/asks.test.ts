@@ -32,3 +32,8 @@ it("leaves out of the rest only the words shown as the agent's", () => {
   expect(askWords({ toolName: "Bash", input: { command: "ls", description: ["List"] } }).rest).toEqual({ description: ["List"] });
   expect(askWords({ toolName: "mcp__jira__create_issue", input: { description: "Body" } }).rest).toEqual({ description: "Body" });
 });
+
+it("asks about more access in plain words, says which, and keeps the request as it came", () => {
+  const input = { justification: "Write the report", permissions: { network: { enabled: true } } };
+  expect(askWords({ toolName: "request_permissions", title: "Use the network", input })).toEqual({ question: "Give the agent more access?", subject: "Use the network", rest: input });
+});
