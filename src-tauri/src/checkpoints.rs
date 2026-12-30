@@ -3135,6 +3135,8 @@ mod tests {
             std::fs::create_dir(folder).unwrap();
         }
         git::run(&nested, &["init", "-q", "-b", "main"]).unwrap();
+        // With a commit: Git takes no picture of a folder that holds a repository without one.
+        git::run(&nested, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "Nested"]).unwrap();
         // Git walks past a `.git` that is none, and so does this.
         let odd = repo.path().join("odd");
         std::fs::create_dir_all(odd.join(".git")).unwrap();
