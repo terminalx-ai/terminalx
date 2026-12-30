@@ -6,7 +6,7 @@ import { actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { formatSize } from "@/lib/workspaceSizes";
 import type { WorkspaceState } from "@/types/session";
 import { cn } from "@/lib/cn";
-import { recentTime } from "@/lib/time";
+import { useRecentTime } from "@/lib/statusTime";
 import { isSwarmWorkerTab } from "@/lib/tabFront";
 import { TAB_STATUS_LABEL, type TabStatus } from "@/types/session";
 import { StatusPinwheel, type PinwheelState } from "@/components/ui/StatusPinwheel";
@@ -239,7 +239,7 @@ export function DiffStats({ additions, deletions, unpushed, coloured = true, yie
 
 /** Relative age of a row's last activity, up to six days, which gives way to the row's toolbar. Older rows show none. */
 export function RowTime({ at, className = "text-xs", yields = true }: { at: string; className?: string; yields?: boolean }) {
-  const age = recentTime(at);
+  const age = useRecentTime(at);
   if (!age) return null;
   return (
     <span className={cn("shrink-0", className, "tabular-nums text-faint", yields && yieldsToRowActions)}>

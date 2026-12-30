@@ -57,6 +57,7 @@ import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
 import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
 import { useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
+import { isLateQuestionPutAway, lateQuestionKey, putLateQuestionAway } from "@/lib/lateQuestions";
 import {
   buildUnifiedModelChoices,
   getModelLoadoutSlot,
@@ -691,7 +692,9 @@ export function TabView({
     && backend.caps.write && !gate?.blocked && cutOffByRestart(lastTurn);
   // The agent went on without this answer. A person who comes back can still give it: it goes as a message.
   const [putAway, setPutAway] = useState<string | null>(null);
-  const lateQuestion = !readOnly && backend.caps.write && !gate?.blocked && !transcript.pendingAsks.length && transcript.lateQuestion?.requestId !== putAway ? transcript.lateQuestion : undefined;
+  const lateKey = transcript.lateQuestion ? lateQuestionKey(tab.id, transcript.lateQuestion.requestId) : null;
+  const wasPutAway = useMemo(() => lateKey !== null && isLateQuestionPutAway(lateKey), [lateKey]);
+  const lateQuestion = !readOnly && backend.caps.write && !gate?.blocked && !transcript.pendingAsks.length && !wasPutAway && lateKey !== putAway ? transcript.lateQuestion : undefined;
   const warningUp = !failureCardHandlesRecovery && (!!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length));
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
   const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
@@ -2287,22 +2290,13 @@ export function TabView({
       onBack: () => selectSessionTab(backend.key, { kind: "agent", id: origTab.id }),
     };
   }, [handoffOriginMeta, session.tabs, tab.id, backend.key]);
-  const banner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
+  const recoveryBanner = (placement: "top" | "composer") => terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
         busy={recovering || answering || !backend.caps.write} blockedReason={backend.approveBlockedReason ?? null}
         onAnswer={backend.answerTerminalPrompt ? (choice) => void answerTerminalPrompt(terminalPrompt.id, choice) : undefined}
         onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
-    </div>
-  ) : placement === "composer" && lateQuestion ? (
-    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
-      <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
-        expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
-        onAnswer={async (answers) => {
-          if (Object.keys(answers).length) await send(lateAnswer(answers), []);
-          setPutAway(lateQuestion.requestId);
-        }} />
     </div>
   ) : placement === "composer" && (mayContinueCutOff || restartedTurn) ? (
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
@@ -2322,6 +2316,26 @@ export function TabView({
         onSignIn={signInAgent ? () => void requestSignIn() : undefined}
         autoResume={autoResumeControl}
         onContinue={continueElsewhere} orgLimit={orgLimit} />
+  );
+  // Above the composer, what stopped the turn comes first and a late question under it: the question can wait, and must
+  // not take the place of Sign in, Stop or "Don't continue". Where the window is low the question gives way, and scrolls.
+  // Each has its own place, so neither starts anew when the other comes or goes: a sign-in goes on, a choice stays.
+  const composerBanners = (
+    <>
+      {recoveryBanner("composer")}
+      {lateQuestion && !terminalPrompt && (
+        <div data-testid="late-question" className="mx-auto max-h-[60vh] min-h-24 w-full max-w-[var(--conversation-max-width,780px)] shrink overflow-y-auto bg-chat px-6 pb-2 @max-[520px]:px-3.5">
+          <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
+            expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
+            onAnswer={async (answers) => {
+              if (Object.keys(answers).length) await send(lateAnswer(answers), []);
+              const key = lateQuestionKey(tab.id, lateQuestion.requestId);
+              putLateQuestionAway(key);
+              setPutAway(key);
+            }} />
+        </div>
+      )}
+    </>
   );
 
   // Memoize derived transcript and TurnBlock/Chat callbacks so memo(TurnBlock) hits on streaming frames.
@@ -2957,7 +2971,7 @@ export function TabView({
         <>
         <AccountSwitchNote tabId={tab.id} reportedModel={transcript.model} modelName={(id) => modelLabel(tab.harness, id)} />
         {recovery !== "signed_out" && <AccountGoneNotice gone={accountSwitch.gone} targets={tab.providerSessionId ? accountSwitch.targets : []} switching={accountSwitch.switching} error={accountSwitch.error} onSwitch={(account) => void accountSwitch.switchTo(account)} />}
-        {banner("composer")}
+        {composerBanners}
         {local && !readOnly && tab.harness === "codex" && (
           <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden @max-[520px]:px-3.5">
             <CodexProjectNotice sessionId={session.id} tabId={tab.id} moved={tab.status} />
@@ -3280,7 +3294,7 @@ export function TabView({
       <Button size="sm" variant="outline" disabled={recovering} title={'Send "continue" to the agent in this conversation'} onClick={(e) => { actions.pressedWith(inputOf(e)); void sendContinue("chat"); }}>Continue here</Button>
     </div>}
     {permissionNotice && <p role="status" className="shrink-0 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">{permissionNotice}</p>}
-    {terminalMode && banner("top")}
+    {terminalMode && recoveryBanner("top")}
     {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
       <span>{resetNotice(tab)}</span>
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { recentTime } from "@/lib/time";
 
 const MINUTE = 60_000;
 
@@ -49,4 +50,35 @@ export function useCountdownNow(resets: Array<number | null>): number {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, now]);
   return Math.max(now, Date.now());
+}
+
+const minuteListeners = new Set<() => void>();
+let minuteTimer: number | null = null;
+const minutePassed = () => { for (const listener of [...minuteListeners]) listener(); };
+
+/**
+ * One clock for every age on screen: `listener` is called each minute, and when the window is looked at again, since a
+ * hidden window's timers are held back. It runs only while something listens.
+ */
+function subscribeMinute(listener: () => void): () => void {
+  minuteListeners.add(listener);
+  if (minuteTimer === null) {
+    minuteTimer = window.setInterval(minutePassed, MINUTE);
+    window.addEventListener("focus", minutePassed);
+    document.addEventListener("visibilitychange", minutePassed);
+  }
+  return () => {
+    minuteListeners.delete(listener);
+    if (minuteListeners.size || minuteTimer === null) return;
+    window.clearInterval(minuteTimer);
+    window.removeEventListener("focus", minutePassed);
+    document.removeEventListener("visibilitychange", minutePassed);
+    minuteTimer = null;
+  };
+}
+
+/** `recentTime(iso)`, kept up to date. The label itself is what is compared, so only an age that reads differently is drawn again. */
+export function useRecentTime(iso: string): string {
+  const label = () => recentTime(iso);
+  return useSyncExternalStore(subscribeMinute, label, label);
 }

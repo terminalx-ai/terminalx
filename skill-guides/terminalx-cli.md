@@ -2116,6 +2116,8 @@ terminalx bots items set <item> --check-back <time>|report|off --json
   was updated), you are woken to look for yourself.
 - TerminalX also tells your chat when a session you started from it ends its turn, if you have had
   no turn since. So start the work, say what you wait for, and end your turn.
+  One that goes on by itself (after a usage limit, a lost connection or a restart) has not ended its
+  work: you are told only when it does not go on.
 - An item that links a run cannot be `done` until the run has ended. Both Settings → Experimental
   → Bots and Orchestrator runs must be on: with runs off, `plan` and the approval are refused.
 
