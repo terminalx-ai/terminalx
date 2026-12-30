@@ -812,9 +812,10 @@ describe("PRO-639 Live swarm Screen (/swarm/[sessionId])", () => {
       expect(container.querySelector('[data-testid="swarm-members-tab"]')).not.toBeNull();
     });
 
-    // All 4 states visible: working, waiting, stopped, killed
+    // All 4 states visible: working, standing by (the desktop's words for one that waits for a message), stopped, killed
     expect(container.textContent).toContain("working");
-    expect(container.textContent).toContain("waiting");
+    expect(container.querySelector('[data-testid="swarm-member-p3-mobile-data"]')?.textContent).toContain("standing by");
+    expect(container.querySelector('[data-testid="swarm-member-p3-mobile-data"]')?.textContent).not.toContain("waiting");
     expect(container.textContent).toContain("stopped");
     expect(container.textContent).toContain("killed");
 
@@ -903,6 +904,27 @@ describe("PRO-639 Live swarm Screen (/swarm/[sessionId])", () => {
     await clickByTestId("swarm-scrubber-prev");
     expect(container.textContent).toContain("Replay");
   });
+});
+
+it("says on an agent's row that its chat waits for the person, and only on that one", async () => {
+  const api = setupAppMock({ members: [
+    makeMember("coordinator", "working"),
+    makeMember("p1-asks", "working"),
+    makeMember("p2-works", "working"),
+    makeMember("p3-gone", "killed"),
+    makeMember("p4-studio", "working", { machineTarget: { kind: "machine", hostId: "mach-7f3a" } }),
+  ] });
+  // An agent on another machine makes the screen look up that machine's name.
+  Object.assign(api, { hasMultiMachineTransfer: vi.fn(async () => false) });
+  const chat = (name: string, status: string) => ({ id: `sess-${name}`, title: name, project: "raccoon", worktree: name, modified: "today", tabs: [{ id: `tab-${name}`, harness: "claude", status }] });
+  mocks.app.sessions = [...mocks.app.sessions, chat("p1-asks", "waiting"), chat("p2-works", "in_progress"), chat("p3-gone", "waiting"), chat("p4-studio", "waiting")];
+  mocks.params = { sessionId: "sess-main", swarmId: "swarm-1", tab: "members" };
+  await render(<SwarmScreen />);
+  await waitFor(() => { expect(container.querySelector('[data-testid="swarm-members-tab"]')).not.toBeNull(); });
+  const row = (name: string) => container.querySelector(`[data-testid="swarm-member-${name}"]`)!;
+  expect(row("p1-asks").textContent).toContain("Needs you");
+  expect(row("p1-asks").querySelector("button")!.getAttribute("aria-label")).toContain("Needs you");
+  for (const other of ["p2-works", "p3-gone", "p4-studio"]) expect(row(other).textContent).not.toContain("Needs you");
 });
 
 describe("team members on another machine", () => {

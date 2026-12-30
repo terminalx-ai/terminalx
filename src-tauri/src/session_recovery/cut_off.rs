@@ -24,11 +24,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::owner::{OtherTurn, TurnOwner};
-use super::{entry_key, now_epoch_ms, ArmAutoResumeRequest, AutoResumeEntry, AutoResumeWorker, AUTO_RESUME_PROMPT, RESET_SKEW_BUFFER_MS};
+use super::{entry_key, now_epoch_ms, ArmAutoResumeRequest, AutoResumeEntry, AutoResumeStatus, AutoResumeWorker, AUTO_RESUME_PROMPT, RESET_SKEW_BUFFER_MS};
 use crate::events::{AgentEvent, Payload, TurnStatus};
 use crate::recovery::RecoveryKind;
 
@@ -143,7 +144,50 @@ pub fn prompt(entry: &AutoResumeEntry) -> String {
     format!("{what} {AUTO_RESUME_PROMPT}\n\nThese had started, and how they ended is not known. They may have run to the end. Look at what each one did before you run it again:\n{}", calls.join("\n"))
 }
 
+/// Whether a turn that was cut off goes on is being looked at, until this is dropped.
+pub struct Deciding {
+    worker: Arc<AutoResumeWorker>,
+    key: String,
+}
+
+impl Drop for Deciding {
+    fn drop(&mut self) {
+        let mut state = self.worker.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = state.deciding.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 { state.deciding.remove(&self.key); }
+        }
+        drop(state);
+        self.worker.wake.notify_all();
+    }
+}
+
 impl AutoResumeWorker {
+    /// Taken where a turn is seen to be cut off, before anybody hears of its end: whether it goes
+    /// on is found out elsewhere, and whoever reports the end waits for that.
+    pub fn deciding(self: &Arc<Self>, session_id: &str, tab_id: &str) -> Deciding {
+        let key = entry_key(session_id, tab_id);
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()).deciding.entry(key.clone()).or_insert(0) += 1;
+        Deciding { worker: Arc::clone(self), key }
+    }
+
+    /// Wait until nobody is [`Self::deciding`] on this tab. Never with a tab's lock held: the decision needs it.
+    pub fn wait_until_decided(&self, session_id: &str, tab_id: &str) {
+        let key = entry_key(session_id, tab_id);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.wake.wait_while(state, |state| state.deciding.contains_key(&key)).unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// Whether this tab waits to go on by itself with a turn that was cut off, or may yet turn out to.
+    /// Unlike [`Self::goes_on`], a usage-limit timer does not count: its end is not reported through
+    /// [`super::AutoResumeDispatcher::cut_off_timer`].
+    pub fn cut_off_goes_on(&self, session_id: &str, tab_id: &str) -> bool {
+        let key = entry_key(session_id, tab_id);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.deciding.contains_key(&key)
+            || state.entries.get(&key).is_some_and(|entry| entry.cut_off.is_some() && (entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching))
+    }
+
     /// Have a session go on with a turn that was cut off, after a pause that
     /// grows with each try that did not help. `place` keeps the sessions of
     /// one restart apart. Fenced like [`Self::arm_if_revision`].
@@ -191,6 +235,7 @@ impl AutoResumeWorker {
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let key = entry_key(session_id, tab_id);
+            state.left_over.remove(&key);
             let (own, other) = (state.own_turns.remove(&key), state.other_turns.remove(&key));
             if own.is_none() && other.is_none() { return; }
             state.marks_unsaved = true;
@@ -225,24 +270,55 @@ impl AutoResumeWorker {
 
     /// The turns that ran when the runtime before this one ended, and that
     /// are none of `kept`, which it handed over: each once, so that one that
-    /// ends this runtime as well is not taken up for ever.
+    /// ends this runtime as well is not taken up for ever. Each counts as one
+    /// that may go on until [`Self::settled`] is told of it.
     pub fn take_cut_off_turns(&self, kept: impl Fn(&str, &str) -> bool) -> Vec<(String, String, u64, TurnOwner)> {
         let taken: BTreeMap<String, (u64, TurnOwner)> = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let gone: Vec<String> = state.own_turns.keys().chain(state.other_turns.keys()).filter(|key| key.split_once('\0').is_none_or(|(session, tab)| !kept(session, tab))).cloned().collect();
             state.marks_unsaved |= !gone.is_empty();
+            // The turns that were handed over run: nothing is to be settled about them.
+            state.left_over.retain(|key| gone.contains(key));
             gone.into_iter().filter_map(|key| {
                 let turn = match (state.own_turns.remove(&key), state.other_turns.remove(&key)) {
                     (Some(seq), None) => (seq, TurnOwner::Here),
                     (None, Some(turn)) => (turn.seq, turn.into_owner()),
-                    // Marked as two people's, by a version that knows one of the marks only: nobody's.
-                    _ => return None,
+                    // Marked as two people's, by a version that knows one of the marks only: nobody's, and nobody waits for it.
+                    _ => { state.left_over.remove(&key); return None; }
                 };
                 Some((key, turn))
             }).collect()
         };
         self.save_marks();
         taken.into_iter().filter_map(|(key, (seq, owner))| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string(), seq, owner))).collect()
+    }
+
+    /// Whether a turn that was cut off goes on now or does not is decided:
+    /// from here on its timer says so, or that there is none.
+    pub fn settled(&self, session_id: &str, tab_id: &str) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).left_over.remove(&entry_key(session_id, tab_id));
+    }
+
+    /// Whether this tab, though nothing runs in it now, is to go on by itself:
+    /// its timer is set or being sent, or it is not settled yet whether a turn
+    /// the last restart cut off is taken up. A timer that was cancelled, used
+    /// up or has failed is none: then it is somebody else's to go on with.
+    pub fn goes_on(&self, session_id: &str, tab_id: &str) -> bool {
+        let key = entry_key(session_id, tab_id);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.left_over.contains(&key)
+            || state.deciding.contains_key(&key)
+            || state.entries.get(&key).is_some_and(|entry| entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching)
+    }
+
+    /// The mark of a turn as the runtime before this one left it, for tests of
+    /// a session manager: under test it opens no store to read one from.
+    #[cfg(test)]
+    pub(crate) fn leave_cut_off_for_tests(&self, session_id: &str, tab_id: &str, seq: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let key = entry_key(session_id, tab_id);
+        state.left_over.insert(key.clone());
+        state.own_turns.insert(key, seq);
     }
 
     pub(crate) fn now() -> i64 { now_epoch_ms() }

@@ -60,6 +60,7 @@ import type {
   PipelineConfigureParams,
   PipelineConfigureResult,
   PipelineControlResult,
+  PipelineRequestPlanChangesParams,
   PipelineStartParams,
   PipelineStartResult,
   PipelineStatusParams,
@@ -131,6 +132,8 @@ import type {
   BotsChatAppUpdateParams,
   BotsChatAppsParams,
   BotsChatAppsResult,
+  BotsCheckInActionParams,
+  BotsCheckInActionResult,
   BotsCreateParams,
   BotsCreateResult,
   BotsDeleteParams,
@@ -143,6 +146,8 @@ import type {
   BotsDutyRunNowResult,
   BotsDutyToggleParams,
   BotsDutyUpdateParams,
+  BotsFixDismissParams,
+  BotsFixDismissResult,
   BotsHandoffActionParams,
   BotsHandoffActionResult,
   BotsHandoffsParams,
@@ -317,7 +322,16 @@ export interface SessionSummary {
    * The Autopilot pipeline this session is the author of: only what the lists
    * sort and label it by. Absent when it has none, and from older Macs.
    */
-  pipeline?: (import("@terminalx/portable/pipelineSummary").PipelineFacts & { pr?: { number: number; url: string } | null }) | null;
+  pipeline?: (import("@terminalx/portable/pipelineSummary").PipelineFacts & {
+    id?: string;
+    pr?: { number: number; url: string } | null;
+    summary?: string | null;
+    plan?: import("./plan-approval").PipelinePlanWire | null;
+  }) | null;
+  /** Scheduled bot check-in for this session, when applicable. */
+  checkIn?: import("./bot-checkins").BotCheckIn | null;
+  /** Owning bot ID when this session is a bot conversation. */
+  botId?: string | null;
   id: string;
   /** `quick`: a quick chat, filed under "Quick chats" rather than a project. */
   kind?: "quick" | "project";
@@ -2917,6 +2931,17 @@ export class HostApi {
     });
   }
 
+  pipelineApprovePlan(pipelineId: string): Promise<RpcMutationResult<PipelineControlResult>> {
+    return this.phase2Mutate<PipelineControlResult>("pipeline.approvePlan", { pipelineId });
+  }
+
+  pipelineRequestPlanChanges(params: PipelineRequestPlanChangesParams): Promise<RpcMutationResult<PipelineControlResult>> {
+    return this.phase2Mutate<PipelineControlResult>("pipeline.requestPlanChanges", {
+      pipelineId: params.pipelineId,
+      feedback: params.feedback,
+    });
+  }
+
   // -------------------------------------------------------------------------
   // PRO-637 — SSH Fleet & Workspace Transfer (`multiMachineTransfer: 1`)
   // -------------------------------------------------------------------------
@@ -2986,6 +3011,29 @@ export class HostApi {
 
   botsSuggestions(params: BotsSuggestionsParams): Promise<BotsSuggestionsResult> {
     return this.phase2Read<BotsSuggestionsResult>("bots.suggestions", { id: params.id });
+  }
+
+  botsFixDismiss(params: BotsFixDismissParams): Promise<RpcMutationResult<BotsFixDismissResult>> {
+    return this.phase2Mutate<BotsFixDismissResult>("bots.fixDismiss", {
+      id: params.id,
+      fixId: params.fixId,
+    });
+  }
+
+  botsCheckInNow(params: BotsCheckInActionParams): Promise<RpcMutationResult<BotsCheckInActionResult>> {
+    return this.phase2Mutate<BotsCheckInActionResult>("bots.checkInNow", {
+      id: params.id,
+      checkInId: params.checkInId,
+      sessionId: params.sessionId,
+    });
+  }
+
+  botsCheckInCancel(params: BotsCheckInActionParams): Promise<RpcMutationResult<BotsCheckInActionResult>> {
+    return this.phase2Mutate<BotsCheckInActionResult>("bots.checkInCancel", {
+      id: params.id,
+      checkInId: params.checkInId,
+      sessionId: params.sessionId,
+    });
   }
 
   botsMemory(params: BotsMemoryParams): Promise<BotsMemoryResult> {

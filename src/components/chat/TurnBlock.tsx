@@ -22,8 +22,7 @@ import { compactionStatus, lastActivityTs, latestSwarmLink, streamedSwarmId, swa
 import { basename } from "@/lib/paths";
 import { isShell, SHELL_TOOL_NAMES } from "@/lib/shellCommand";
 import type { StreamBlock } from "@/lib/agentEvents";
-import { MessageTime } from "./MessageTime";
-import { dividerLabel } from "@/lib/turnDivider";
+import { MessageTime, shownTime } from "./MessageTime";
 import { messageTime } from "@terminalx/portable/transcript";
 import { Markdown } from "./Markdown";
 import { usePacedTextReveal } from "@/lib/textReveal";
@@ -1493,7 +1492,7 @@ function FailureCard({
             </div>
           )}
         </div>
-        {time && <time dateTime={time.iso} title={time.full} className="shrink-0 text-xs tabular-nums text-faint">{time.short}</time>}
+        {time && <time dateTime={time.iso} title={time.full} className="shrink-0 text-xs tabular-nums text-faint">{shownTime(time)}</time>}
       </div>
       {hasActions && (
         <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-6">
@@ -1695,7 +1694,7 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
     : null;
   // The card above has said that it failed, when and why; here it is only the way to the details.
   const saidAbove = outcome?.tone === "failed" && failureOf(turn) !== null;
-  const label = saidAbove ? "Details" : [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
+  const label = saidAbove ? "Details" : [outcomePart, ended ? shownTime(ended) : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
   const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
   return (
@@ -2663,12 +2662,9 @@ function repliesWithTime(turn: Turn, shown: (item: Extract<WorkItem, { kind: "te
 function BubbleTime({ ts, inline = false, side = "end" }: { ts?: string; inline?: boolean; side?: "start" | "end" }) {
   const time = messageTime(ts);
   if (!time) return null;
-  const at = new Date(time.iso);
-  const now = new Date();
-  const today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
   const el = (
     <time dateTime={time.iso} title={time.full} aria-label={`Message time: ${time.full}`} className="text-xs leading-4 tabular-nums text-faint" data-testid="message-time">
-      {today ? time.short : dividerLabel(at, now)}
+      {shownTime(time)}
     </time>
   );
   if (inline) return el;

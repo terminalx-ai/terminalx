@@ -1081,6 +1081,8 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "pipeline.resume",
         "pipeline.cancel",
         "pipeline.configure",
+        "pipeline.approvePlan",
+        "pipeline.requestPlanChanges",
         // Host-to-host workspace transfer mutations (PRO-637).
         "transfer.start",
         "transfer.cancel",
@@ -1106,6 +1108,9 @@ pub(crate) fn allowed_method(scope: DeviceScope, method: &str) -> bool {
         "bots.handoffAction",
         "bots.chatAppUpdate",
         "bots.setQuietHours",
+        "bots.fixDismiss",
+        "bots.checkInNow",
+        "bots.checkInCancel",
         // Phase 3 — Live Swarm board & Orchestrator Runs mutations (PRO-639).
         "swarm.postMessage",
         "swarm.addWorker",

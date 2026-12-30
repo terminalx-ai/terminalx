@@ -85,4 +85,55 @@ describe("pipeline chip (#725)", () => {
     view.rerender(<IssueListItem issue={tracked} pipeline={stopped} now={now} />);
     expect(screen.getByText("Needs you")).toBeTruthy();
   });
+
+  it("renders StateWord for Fixing, Plan needs you, Ready to merge, and Answered", () => {
+    const fixing: IssuePipeline = {
+      ...pipeline(false),
+      issue,
+      issueKind: "bug",
+      stage: "work",
+      state: "working",
+      reproduction: { reproLocation: "src/tabs.test.ts:42", reproSummary: "Fails on empty tab.", reproOutput: "TypeError" },
+    };
+    const view = render(<IssueListItem issue={issue} pipeline={fixing} now={now} />);
+    expect(screen.getByText("Fixing")).toBeTruthy();
+
+    view.rerender(
+      <IssueListItem
+        issue={issue}
+        pipeline={{
+          ...pipeline(false),
+          issue,
+          issueKind: "feature",
+          stage: "plan",
+          state: "needsYou",
+          reason: { kind: "planApproval" },
+          note: "No branch has been started yet.",
+        }}
+        now={now}
+      />,
+    );
+    const planWord = screen.getByText("Plan needs you");
+    expect(planWord.closest("span")?.parentElement?.className).toContain("text-warning");
+
+    view.rerender(
+      <IssueListItem
+        issue={issue}
+        pipeline={{ ...pipeline(false), issue, stage: "merge", state: "readyToMerge" }}
+        now={now}
+      />,
+    );
+    const readyWord = screen.getByText("Ready to merge");
+    expect(readyWord.closest("span")?.parentElement?.className).toContain("text-muted-foreground");
+
+    view.rerender(
+      <IssueListItem
+        issue={issue}
+        pipeline={{ ...pipeline(false), issue, issueKind: "question", stage: "work", state: "answered", answerSummary: "Explained persistence." }}
+        now={now}
+      />,
+    );
+    const answeredWord = screen.getByText("Answered");
+    expect(answeredWord.closest("span")?.parentElement?.className).toContain("text-muted-foreground");
+  });
 });

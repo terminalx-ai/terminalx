@@ -6,7 +6,7 @@ import { agent, errorMessage } from "@/lib/api";
 import { answerBotItem, openBotItem, questionKey, refreshNeedsYou, replyDraftKey, resendBotItem, useBotItemDraft, useNeedsYou } from "@/lib/botItems";
 import { runPlanLine } from "@/lib/botRuns";
 import { cn } from "@/lib/cn";
-import { openBot, selectSession } from "@/lib/sessions";
+import { openBot, openTarget } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { Bot } from "@/types/bots";
 import { suggestionsApi } from "@/lib/botSuggestions";
@@ -66,10 +66,13 @@ function UndeliveredNote({ bot, entry }: { bot: Bot; entry: NeedsYouUndelivered 
     resendBotItem(bot.id, entry.number).catch((cause) => setError(errorMessage(cause))).finally(() => setBusy(false));
   };
   return (
-    <div role="alert" data-tone="attention" className="tx-notice flex min-w-0 items-center gap-3 rounded-xl px-4 py-2.5 text-xs text-foreground">
-      <TriangleAlert className="size-4 shrink-0 text-warning" />
-      <p className="min-w-0 flex-1 break-words">{undeliveredNote(bot, entry)}{error ? ` ${error}` : ""}</p>
-      <Button size="xs" variant="outline" disabled={busy} onClick={again} className="shrink-0">{busy ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />} Send again</Button>
+    <div role="alert" data-tone="attention" className="tx-notice flex min-w-0 items-start gap-3 rounded-xl px-4 py-2.5 text-xs text-foreground">
+      <TriangleAlert className="mt-1 size-4 shrink-0 text-warning" />
+      {/* In a narrow panel the button goes under the words, which would else run a letter to a line beside it. */}
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+        <p className="min-w-0 flex-1 basis-40 break-words">{undeliveredNote(bot, entry)}{error ? ` ${error}` : ""}</p>
+        <Button size="xs" variant="outline" disabled={busy} onClick={again} className="shrink-0">{busy ? <ProcessingMark size="icon" tone="current" decorative /> : <RotateCw />} Send again</Button>
+      </div>
     </div>
   );
 }
@@ -226,7 +229,7 @@ export function AgentQuestionCard({ bot, entry, compact = false }: { bot: Bot; e
       (cause) => setError(errorMessage(cause)),
     ).finally(() => setBusy(false));
   };
-  const open = () => selectSession(entry.sessionId);
+  const open = () => openTarget({ sessionId: entry.sessionId, tabId: entry.tabId });
   const title = first?.question ?? `${bot.name} asks a question`;
   const more = entry.questions.length > 1 ? ` (+${entry.questions.length - 1} more)` : "";
   return (
@@ -291,7 +294,7 @@ export function PermissionCard({ bot, entry, compact = false }: { bot: Bot; entr
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {whole && <Button size="xs" variant="secondary" disabled={!!busy} busy={busy === "allow"} onClick={() => answer("allow")} data-testid="needs-you-allow">Allow once</Button>}
           {whole && <Button size="xs" variant="ghost" disabled={!!busy} busy={busy === "deny"} onClick={() => answer("deny")} data-testid="needs-you-deny">Deny</Button>}
-          <Button size="xs" variant="ghost" onClick={() => selectSession(entry.sessionId)} data-testid="needs-you-open">{whole ? "Open the session" : "Read it in the session"}</Button>
+          <Button size="xs" variant="ghost" onClick={() => openTarget({ sessionId: entry.sessionId, tabId: entry.tabId })} data-testid="needs-you-open">{whole ? "Open the session" : "Read it in the session"}</Button>
         </div>
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
       </div>

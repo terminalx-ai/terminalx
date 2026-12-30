@@ -14,6 +14,7 @@ import {
   openIssues,
   openPlans,
   openProjectOverview,
+  openProjectSetup,
   openSkills,
   openWelcome,
   selectCloudSession,
@@ -118,8 +119,8 @@ export function entryFromSessionStore(store: SessionStoreState = getSessionStore
     return { kind: "cloudWorkspace", workspaceKey: store.selectedCloudWorkspace };
   }
   if (store.view === "new") return null;
-  if (store.view === "project") {
-    return store.selectedProject ? { kind: "view", view: "project", projectPath: store.selectedProject } : null;
+  if (store.view === "project" || store.view === "projectSetup") {
+    return store.selectedProject ? { kind: "view", view: store.view, projectPath: store.selectedProject } : null;
   }
   if (store.view === "bot") {
     return store.selectedBotId ? { kind: "view", view: "bot", botId: store.selectedBotId } : null;
@@ -148,7 +149,7 @@ function isValidEntry(entry: NavigationEntry): boolean {
     case "settings":
       return !!settingsHandler;
     case "view": {
-      if (entry.view === "project") {
+      if (entry.view === "project" || entry.view === "projectSetup") {
         return !!entry.projectPath && store.projects.some((project) => project.path === entry.projectPath && !project.archived);
       }
       if (entry.view === "bots" || entry.view === "bot") {
@@ -224,6 +225,9 @@ function applyEntry(entry: NavigationEntry): boolean {
             break;
           case "project":
             if (entry.projectPath) openProjectOverview(entry.projectPath);
+            break;
+          case "projectSetup":
+            if (entry.projectPath) openProjectSetup(entry.projectPath);
             break;
           case "bots":
             openBots();

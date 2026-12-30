@@ -399,6 +399,30 @@ export interface BotsSuggestionsResult {
   suggestions: BotSuggestion[];
   unreadable: number;
   status?: SuggestionsStatus | unknown;
+  /** Optional bot fixes payload sent by hosts that support Bot Fixes. */
+  fixes?: import("./bot-fixes").BotFix[];
+  appliedCount?: number;
+}
+
+export interface BotsFixDismissParams {
+  id?: string;
+  fixId: string;
+}
+
+export interface BotsFixDismissResult {
+  fixId: string;
+  dismissed: boolean;
+}
+
+export interface BotsCheckInActionParams {
+  id: string;
+  checkInId?: string;
+  sessionId?: string;
+}
+
+export interface BotsCheckInActionResult {
+  ok?: boolean;
+  checkIn?: import("./bot-checkins").BotCheckIn | null;
 }
 
 export interface BotsMemoryParams {

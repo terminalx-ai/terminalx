@@ -98,7 +98,7 @@ import type { DiscoveredSkill, SkillDetail, SkillInstallAgent, SkillInstalled, S
 import type { AgentConfigChange, AgentConfigComparison, AgentConfigPreview, AgentConfigWritten } from "@/types/agentConfigs";
 import type { AutomationReadiness, Automation, AutomationInput, AutomationIssueState, AutomationRun, AutomationRef, AutomationEventSource, PrecheckTrial, PrecheckTryInput, SourceMatch } from "@/types/automations";
 import type { Bot, BotList, BotPatch, BotPauseFrom, BotRoleTemplate, PauseHeld } from "@/types/bots";
-import type { CiFixAction, CloudMerge, IssuePipeline, IssuePipelineSettings, PipelineAction, StartedIssuePipeline } from "@/types/issuePipeline";
+import type { CiFixAction, CloudMerge, IssueKind, IssuePipeline, IssuePipelineSettings, PipelineAction, StartedIssuePipeline } from "@/types/issuePipeline";
 import type { MachineName, PairingConnectionMode, PairingStatus } from "@/types/pairing";
 import type { RepositoryFilesPreview } from "@/types/repositorySettings";
 import type { RepositoryFolders } from "@/types/repositoryFolders";
@@ -1013,6 +1013,14 @@ export const api = {
   adoptAgentTitle: (sessionId: string) => invoke<void>("adopt_agent_title", { sessionId }),
   /** A project at a glance: branches, contributors, the newest commits and pull requests. */
   projectOverview: (projectPath: string) => invoke<ProjectOverview>("project_overview", { projectPath }),
+  /** Inspect a repository's run/test readiness, missing test keys, and proposed AGENTS.md verification diff. */
+  repoSetupStatus: (projectPath: string) => invoke<import("@/types/repoSetup").RepoSetupReport>("repo_setup_status", { projectPath }),
+  /** Save a missing test key to the repository's `.env.local` and return the refreshed setup report. */
+  repoSetupSaveSecret: (projectPath: string, key: string, value: string) =>
+    invoke<import("@/types/repoSetup").RepoSetupReport>("repo_setup_save_secret", { projectPath, key, value }),
+  /** Apply the synthesized `AGENTS.md` section (and optionally `.terminalx/verify.json`) to the repository. */
+  repoSetupApplyAgentsMd: (projectPath: string, includeVerifyJson = false) =>
+    invoke<import("@/types/repoSetup").RepoSetupApplyResult>("repo_setup_apply_agents_md", { projectPath, includeVerifyJson }),
   setSessionArchived: (sessionId: string, archived: boolean) =>
     invoke<void>("set_session_archived", { sessionId, archived }),
   /** Archive or bring back several sessions at once: all of them, or none when one is not a session (#718). */
@@ -1211,6 +1219,10 @@ export const api = {
   transferCommitApplyLocal: (transferId: string, createWorktree?: boolean) =>
     invoke<TransferLocalApplyResult>("transfer_commit_apply_local", createWorktree === undefined ? { transferId } : { transferId, createWorktree }),
   transferCancelLocal: (transferId: string) => invoke<{ ok: boolean }>("transfer_cancel_local", { transferId }),
+  secretProxyList: () => invoke<import("@/lib/localEnvironment").ProxiedSecretRule[]>("secret_proxy_list"),
+  secretProxySave: (input: import("@/lib/localEnvironment").ProxiedSecretInput) =>
+    invoke<import("@/lib/localEnvironment").ProxiedSecretRule>("secret_proxy_save", { input }),
+  secretProxyDelete: (id: string) => invoke<boolean>("secret_proxy_delete", { id }),
 };
 
 export interface TransferBeginApplyLocalRequest {
@@ -3002,6 +3014,52 @@ export const botsApi = {
   chatAppLink: (id: string, service: string) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_link", { id, service }),
   chatAppUnlink: (id: string, service: string, chat: string) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_unlink", { id, service, chat }),
   chatAppAlsoSends: (id: string, services: string[]) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_also_sends", { id, services }),
+  chatAppSlackOptions: (id: string, options: { showStatusInThread?: boolean; reactOnLifecycle?: boolean }) =>
+    invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_slack_options", {
+      id,
+      showStatusInThread: options.showStatusInThread ?? null,
+      reactOnLifecycle: options.reactOnLifecycle ?? null,
+    }),
+  /** Recurring friction and suggested fixes logged by bots. */
+  fixes: () => invoke<import("@/types/botFixes").BotFixList>("bot_fixes"),
+  fixDismiss: (id: string) => invoke<{ fix: import("@/types/botFixes").BotFix }>("bot_fix_dismiss", { id }),
+  fixApply: (id: string, options?: { prUrl?: string; markApplied?: boolean }) =>
+    invoke<{ fix: import("@/types/botFixes").BotFix }>("bot_fix_apply", {
+      id,
+      prUrl: options?.prUrl ?? null,
+      markApplied: options?.markApplied ?? false,
+    }),
+  /** Bounded, self-scheduled bot check-ins. */
+  checkinsList: (opts?: { id?: string | null; sessionId?: string | null; includeClosed?: boolean }) =>
+    invoke<{ checkins: import("@/types/botCheckins").BotCheckin[] }>("bot_checkins_list", {
+      id: opts?.id ?? null,
+      sessionId: opts?.sessionId ?? null,
+      includeClosed: opts?.includeClosed ?? false,
+    }),
+  checkinAdd: (args: {
+    id: string;
+    sessionId?: string | null;
+    tabId?: string | null;
+    title: string;
+    prompt: string;
+    everySeconds: number;
+    times: number;
+    silentOnChatApps?: boolean;
+  }) =>
+    invoke<{ checkin: import("@/types/botCheckins").BotCheckin }>("bot_checkin_add", {
+      id: args.id,
+      sessionId: args.sessionId ?? null,
+      tabId: args.tabId ?? null,
+      title: args.title,
+      prompt: args.prompt,
+      everySeconds: args.everySeconds,
+      times: args.times,
+      silentOnChatApps: args.silentOnChatApps ?? true,
+    }),
+  checkinRunNow: (checkinId: string) =>
+    invoke<{ checkin: import("@/types/botCheckins").BotCheckin }>("bot_checkin_run_now", { checkinId }),
+  checkinCancel: (checkinId: string) =>
+    invoke<{ checkin: import("@/types/botCheckins").BotCheckin }>("bot_checkin_cancel", { checkinId }),
 };
 
 /** What an error says, for a person to read. A refusal of the cloud or of a machine may carry only a code, which is named. */
@@ -3315,7 +3373,7 @@ export const statusBar = {
 };
 
 // ---- agent tabs
-import type { AgentEvent, FileRef } from "@/types/events";
+import type { AgentEvent, FileRef, LiveText } from "@/types/events";
 
 export interface ImageInput {
   mediaType: string;
@@ -3428,6 +3486,8 @@ export interface EventsTailPage {
   hasMoreOlder: boolean;
   oldestSeq: number | null;
   leadingConversation?: string | null;
+  /** The newest page only: the text of an answer still being written. An older runtime sends none. */
+  live?: LiveText;
 }
 
 export const agent = {
@@ -5177,16 +5237,16 @@ export interface GithubIdentity {
 export const issuePipelines = {
   list: () => invoke<IssuePipeline[]>("issue_pipelines_list"),
   /** Rejects, with the reason, for a session the pipeline cannot serve (one on the default branch, a project that turned it off). */
-  start: (sessionId: string, tabId: string, autoMerge: boolean | null, options: { trial?: boolean; resolveConflicts?: boolean; fixChecks?: boolean } = {}) => invoke<StartedIssuePipeline>("issue_pipeline_start", { sessionId, tabId, autoMerge, ...options }),
+  start: (sessionId: string, tabId: string, autoMerge: boolean | null, options: { trial?: boolean; resolveConflicts?: boolean; fixChecks?: boolean; issueKind?: IssueKind } = {}) => invoke<StartedIssuePipeline>("issue_pipeline_start", { sessionId, tabId, autoMerge, ...options }),
   /** A message is about to go to the tab: its session's run, started on standby where there is none, with what the session has kept (`auto_pr::stand_by`). */
   standBy: (sessionId: string, tabId: string, options: { trial?: boolean; fixChecks?: boolean } = {}) => invoke<StartedIssuePipeline>("issue_pipeline_stand_by", { sessionId, tabId, ...options }),
-  continue: (sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean }) => invoke<StartedIssuePipeline | null>("issue_pipeline_continue", { sessionId, tabId, options }),
+  continue: (sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean; issueKind?: IssueKind }) => invoke<StartedIssuePipeline | null>("issue_pipeline_continue", { sessionId, tabId, options }),
   setResolveConflicts: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_resolve_conflicts", { id, value }),
   setAutoMerge: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_auto_merge", { id, value }),
   /** For a person, as automatic merge is: turning it on may push commits. */
   setFixChecks: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_fix_checks", { id, value }),
-  /** `commit` names the exact commit a person lets through, for the two actions that push one. */
-  act: (id: string, action: PipelineAction | CiFixAction, commit?: string) => invoke<IssuePipeline>("issue_pipeline_act", { id, action, ...(commit === undefined ? {} : { commit }) }),
+  /** `commit` names the exact commit a person lets through, for the two actions that push one; `feedback` carries plan-change feedback. */
+  act: (id: string, action: PipelineAction | CiFixAction, commit?: string, feedback?: string) => invoke<IssuePipeline>("issue_pipeline_act", { id, action, ...(commit === undefined ? {} : { commit }), ...(feedback === undefined ? {} : { feedback }) }),
   /** Merge a cloud workspace's pull request with the reader's own `gh`, pinned to the reviewed commit; `repository` is the cloud project's own. */
   mergeCloud: (pipeline: IssuePipeline, repository: string, settings: IssuePipelineSettings) => invoke<CloudMerge>("issue_pipeline_merge_cloud", { pipeline, repository, settings }),
   /** Move a cloud workspace's Linear issue to review with the reader's own Linear key; what it did, for the record. */
@@ -5570,7 +5630,7 @@ export function closeWorkspaceConnectionsIn(orgId: string): void {
   }
 }
 
-export interface TurnCheckpoint { number: number; reviewed: boolean; undone: boolean; files: ChangedFile[]; restored?: boolean; backupRef?: string | null; unavailableReason?: string | null; /** Turns left in this workspace before an unreviewed turn's Undo expires, when few. */ expiresIn?: number | null }
+export interface TurnCheckpoint { number: number; reviewed: boolean; undone: boolean; files: ChangedFile[]; restored?: boolean; backupRef?: string | null; unavailableReason?: string | null; /** Nothing is kept for this turn, not even which files it changed; `unavailableReason` says why. */ unrecorded?: boolean; /** Turns left in this workspace before an unreviewed turn's Undo expires, when few. */ expiresIn?: number | null }
 export interface TurnUndoResult { overlap: string[]; token: string; undone: boolean; backupRef?: string | null }
 
 /** A saved action's run in a terminal tab of a local session (PRO-363). */

@@ -1,11 +1,10 @@
-import { goesOnByItself, tabTurnFailed } from "@terminalx/portable/goesOn";
+import { goesOnByItself, tabNeedsPerson, tabTurnFailed } from "@terminalx/portable/goesOn";
 import { EllipsisVertical, Github, Hash, Home, MessageSquare, Send, SquareKanban } from "@/icons";
 import { RowActions, actionRow } from "@/components/layout/RowActions";
 import { ConversationMenuItems, RowContextMenu, rowMenuKeys } from "@/components/layout/SessionSidebar";
 import { ArchiveRowButton } from "@/components/layout/SessionRowExtras";
 import { Button } from "@/components/ui/button";
-import { StateWord } from "@/components/ui/page";
-import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
+import { StatusPinwheel, WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { AsyncContextMenu, AsyncDropdownMenu, ContextMenuTrigger, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
 import { chatSource } from "@/lib/botChats";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
@@ -32,7 +31,7 @@ export function botChatTitle(chat: SessionEntry, home: boolean): string {
  * Rename… and a double-click open the app's one rename dialog, and Archive and Delete session… close it as they close
  * any session. The home chat is the bot's standing chat: it is renamed here, but not archived or deleted.
  */
-export function ChatRow({ chat, selected, home, onOpen, sub, place }: {
+export function ChatRow({ chat, selected, home, onOpen, sub, place, runFailed = false }: {
   chat: SessionEntry;
   selected: boolean;
   home: boolean;
@@ -40,9 +39,12 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place }: {
   sub?: string;
   /** The place the chat works in, by name (PRO-483): shown only while the bot works in more than one. */
   place?: string;
+  /** A duty's run that failed, by its own record. */
+  runFailed?: boolean;
 }) {
+  const waiting = chat.tabs.some((tab) => tabNeedsPerson(tab));
   const working = chat.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
-  const failed = !working && chat.tabs.some((tab) => tabTurnFailed(tab));
+  const turnFailed = chat.tabs.some((tab) => tabTurnFailed(tab));
   const source = home ? null : chatSource(chat);
   const kind = chat.botChannel?.kind;
   const Icon = home ? Home : kind === "github" ? Github : kind === "linear" ? SquareKanban : kind === "slack" ? Hash : kind === "telegram" ? Send : MessageSquare;
@@ -69,8 +71,9 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place }: {
                     {sub ?? (source ? `${source} · ${relativeTime(chat.modified || chat.created)}` : relativeTime(chat.modified || chat.created))}
                   </span>
                 </span>
-                {working && <WorkingIndicator label="Working" className="mt-0.5 text-info" />}
-                {failed && <span className="mt-0.5 shrink-0" data-testid="bot-chat-failed"><StateWord tone="failed">Failed</StateWord></span>}
+                {waiting ? <StatusPinwheel state="needs-you" label="Waiting for you" className="mt-0.5" />
+                  : working ? <WorkingIndicator label="Working" className="mt-0.5 text-info" />
+                    : turnFailed || runFailed ? <StatusPinwheel state="failed" label={turnFailed ? "Failed" : "The run failed"} className="mt-0.5" /> : null}
               </button>
               <RowActions className="mt-1">
                 {!home && <ArchiveRowButton session={chat} title={title} />}

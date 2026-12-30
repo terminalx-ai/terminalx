@@ -49,6 +49,20 @@ const QUIET_APPS_AGAIN: i64 = 600;
 /// How long an author at work on an answer may be idle before its report is
 /// taken as never coming.
 const IDLE_MINUTES: i64 = 2;
+/// How the note of a run begins whose author waits for work it left running.
+const AUTHOR_WAITS: &str = "The author session is waiting on ";
+
+/// Whether the author ended its turn to wait for work it left running, and the
+/// run counts on that to wake it.
+fn author_waits(pipeline: &Pipeline) -> bool {
+    pipeline.state == State::Working && match pipeline.stage {
+        Stage::Work | Stage::Address => pipeline.note.as_deref().is_some_and(|note| note.starts_with(AUTHOR_WAITS)),
+        // It works on the stop a person answered, which comes back if nothing follows.
+        Stage::PullRequest => pipeline.answered.is_some(),
+        _ => false,
+    }
+}
+
 /// Runs whose author was seen idle while its report is awaited: in which
 /// turn, and since when. Only between looks; a restart settles such a run itself.
 static IDLE: Mutex<BTreeMap<String, (String, DateTime<Utc>)>> = Mutex::new(BTreeMap::new());
@@ -233,6 +247,11 @@ pub trait Host: Send + Sync {
     fn background_work(&self, _who: &SessionRef) -> Option<String> {
         None
     }
+    /// Whether a message of its team waits to wake a conversation.
+    fn team_message_waits(&self, _who: &SessionRef) -> bool { false }
+    /// Whether the app may write to a conversation by itself: its agent runs, or was stopped for
+    /// sitting idle and is started by its next message. Not one that somebody stopped.
+    fn takes_a_message(&self, _who: &SessionRef) -> bool { true }
     /// A tab's last finished turn: when it ended and its last reply. For a
     /// runtime that restarted between a turn's end and the step it started.
     fn last_reply(&self, _session: &SessionRef) -> Option<(DateTime<Utc>, String)> {
@@ -553,12 +572,15 @@ enum Ending {
     /// Stopped, by a person or an agent's request. The author's conversation is
     /// left alone: its work is not over, only the pipeline's part in it.
     Stopped,
+    /// Question issue answered directly without creating a branch or pull request.
+    Answered,
 }
 
 fn ending_at(state: State, reason: Option<&StopReason>) -> Option<Ending> {
     match (state, reason) {
         (State::Merged, _) => Some(Ending::Merged),
         (State::Stopped, _) => Some(Ending::Stopped),
+        (State::Answered, _) => Some(Ending::Answered),
         (State::NeedsYou, Some(StopReason::PullRequestClosed)) => Some(Ending::Closed),
         _ => None,
     }
@@ -578,7 +600,7 @@ pub(crate) fn landed(pipeline: &Pipeline) -> Option<bool> {
     match ending_of(pipeline) {
         Some(Ending::Merged) => Some(true),
         Some(Ending::Closed) => Some(false),
-        Some(Ending::Stopped) | None => None,
+        Some(Ending::Stopped | Ending::Answered) | None => None,
     }
 }
 
@@ -590,7 +612,7 @@ pub(crate) fn landed(pipeline: &Pipeline) -> Option<bool> {
 /// come back to it. With a pull request there, a second start would only open
 /// a second one.
 pub(crate) fn leaves_its_issue(pipeline: &Pipeline, cut_off: bool) -> bool {
-    pipeline.pr.is_none() && (pipeline.stopped || pipeline.standby || matches!(pipeline.state, State::Stopped | State::NeedsYou) || (cut_off && pipeline.stage == Stage::Work))
+    pipeline.pr.is_none() && (pipeline.stopped || pipeline.standby || matches!(pipeline.state, State::Stopped | State::NeedsYou | State::Answered) || (cut_off && matches!(pipeline.stage, Stage::Reproduce | Stage::Plan | Stage::Work)))
 }
 
 /// The pull request a person took over by stopping the pipeline: [`poll`] looks at it no more.
@@ -606,7 +628,7 @@ pub(crate) fn left_to_a_person(pipeline: &Pipeline) -> Option<&PrLink> {
 /// waits (#718).
 pub fn waits_on_pull_request(pipeline: &Pipeline) -> bool {
     match ending_of(pipeline) {
-        Some(Ending::Merged | Ending::Closed) => false,
+        Some(Ending::Merged | Ending::Closed | Ending::Answered) => false,
         Some(Ending::Stopped) => pipeline.pr.is_some(),
         // One only on by default has no work of its own to wait for yet.
         None => !pipeline.standby,
@@ -695,6 +717,7 @@ fn after(ending: Ending) -> &'static str {
         Ending::Merged => "after the merge",
         Ending::Closed => "after the pull request was closed",
         Ending::Stopped => "after the pipeline was stopped",
+        Ending::Answered => "after the question was answered",
     }
 }
 
@@ -715,6 +738,7 @@ fn answerable(pipeline: &Pipeline) -> bool {
     match &pipeline.reason {
         Some(
             StopReason::AuthorNotDone { .. }
+            | StopReason::BugNotReproducible { .. }
             | StopReason::LocalChecksFailed
             | StopReason::NoChangesMade
             | StopReason::UncommittedChanges { .. }
@@ -891,6 +915,7 @@ impl Step<'_> {
                 State::NeedsYou => "needsYou",
                 State::Merged => "merged",
                 State::Stopped => "stopped",
+                State::Answered => "answered",
             };
             // A stage's own lines say what it started; only a stop is news here.
             if state != State::Working {
@@ -898,10 +923,10 @@ impl Step<'_> {
             }
         }
         // A person decides from here: a wait on a moving branch is over (#1018).
-        if matches!(state, State::NeedsYou | State::ReadyToMerge | State::Merged) {
+        if matches!(state, State::NeedsYou | State::ReadyToMerge | State::Merged | State::Answered) {
             self.p.head_wait = None;
         }
-        if matches!(state, State::NeedsYou | State::ReadyToMerge | State::Merged | State::Stopped) {
+        if matches!(state, State::NeedsYou | State::ReadyToMerge | State::Merged | State::Stopped | State::Answered) {
             if let Some(fix) = self.p.ci_fix.as_mut() { fix.leave(); }
         }
         self.p.state = state;
@@ -1099,13 +1124,110 @@ impl Step<'_> {
                 _ => Ok(()),
             };
         }
+        // Reproduce-first bug gate: require a structured reproduction record before
+        // editing production code.
+        if self.p.stage == Stage::Reproduce && matches!(self.p.state, State::Working | State::NeedsYou) {
+            let author_id = self.p.author.session_id.clone();
+            match report {
+                AuthorReport::Reproduced(repro) => {
+                    let message = format!("Reproduced the bug at {}: {}.", repro.repro_location, repro.repro_summary);
+                    self.p.reproduction = Some(repro.clone());
+                    self.record("reproduced", message).session_id = Some(author_id);
+                    self.enter(Stage::Work, "Reproduced the bug. Now changing the code.");
+                    let allow_merge = prompts::allow_direct_merge_for_pipeline(&self.p, self.author.as_ref(), self.settings.require_person);
+                    let prompt = prompts::reproduced_continue(&repro, allow_merge);
+                    if let Err(error) = self.host.send(&self.p.author, &prompt) {
+                        self.needs_you(StopReason::Failed { step: "Continuing after reproduction".into(), message: format!("{error:#}") });
+                    }
+                }
+                AuthorReport::NotReproducible { reason } => {
+                    self.needs_you(StopReason::BugNotReproducible {
+                        detail: reason.unwrap_or_else(|| "The author session could not reproduce the bug.".into()),
+                    });
+                }
+                AuthorReport::Done { .. } => {
+                    self.needs_you(StopReason::BugNotReproducible {
+                        detail: "The author reported done without a structured reproduction record. Reproduce the bug first or advance manually.".into(),
+                    });
+                }
+                AuthorReport::Pending { reason } => {
+                    let background = self.host.background_work(&self.p.author);
+                    if let Some(what) = background.as_deref() {
+                        self.author_pending(reason.as_deref(), what);
+                    } else if self.host.agent_busy(&self.p.author) {
+                        self.author_pending(reason.as_deref(), "its next turn");
+                    } else {
+                        let detail = reason.unwrap_or_else(|| "It reported pending, but nothing it started is still running.".into());
+                        let otherwise = StopReason::AuthorNotDone { detail };
+                        self.remind(Role::Author, prompts::author_pending_reminder(), otherwise)?;
+                    }
+                }
+                AuthorReport::NotDone { reason } => {
+                    self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
+                }
+                AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Plan(_) => {
+                    let otherwise = StopReason::AuthorNotDone { detail: "It ended its turn without reporting a reproduction.".into() };
+                    self.remind(Role::Author, prompts::reproduce_reminder(), otherwise)?;
+                }
+            }
+            return Ok(());
+        }
+
+        // Feature plan approval gate: pause in NeedsYou until a person approves or asks for changes.
+        if self.p.stage == Stage::Plan && matches!(self.p.state, State::Working | State::NeedsYou) {
+            let author_id = self.p.author.session_id.clone();
+            match report {
+                AuthorReport::Plan(plan) => {
+                    let count = plan.plan_steps.len();
+                    let label = if count == 1 { "step" } else { "steps" };
+                    self.p.plan = Some(plan);
+                    self.record("planSubmitted", format!("Submitted a plan with {count} {label} for approval.")).session_id = Some(author_id);
+                    self.needs_you(StopReason::PlanApproval);
+                }
+                AuthorReport::Done { .. } => {
+                    self.needs_you(StopReason::AuthorNotDone {
+                        detail: "This feature requires plan approval before coding. Submit a terminalx-status block with status \"plan\" and planSteps first.".into(),
+                    });
+                }
+                AuthorReport::Pending { reason } => {
+                    let background = self.host.background_work(&self.p.author);
+                    if let Some(what) = background.as_deref() {
+                        self.author_pending(reason.as_deref(), what);
+                    } else if self.host.agent_busy(&self.p.author) {
+                        self.author_pending(reason.as_deref(), "its next turn");
+                    } else {
+                        let detail = reason.unwrap_or_else(|| "It reported pending, but nothing it started is still running.".into());
+                        let otherwise = StopReason::AuthorNotDone { detail };
+                        self.remind(Role::Author, prompts::author_pending_reminder(), otherwise)?;
+                    }
+                }
+                AuthorReport::NotDone { reason } => {
+                    self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
+                }
+                AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::NotReproducible { .. } => {
+                    let otherwise = StopReason::AuthorNotDone { detail: "It ended its turn without submitting a plan.".into() };
+                    self.remind(Role::Author, prompts::plan_reminder(), otherwise)?;
+                }
+            }
+            return Ok(());
+        }
+
+        // Question issues answered directly without creating a branch or pull request.
+        if self.p.no_branch && self.p.stage == Stage::Work && matches!(self.p.state, State::Working | State::NeedsYou) && matches!(report, AuthorReport::Answered) {
+            let summary = verdict::answer_summary(message);
+            let note = summary.clone().unwrap_or_else(|| "Answered without starting a branch.".into());
+            self.p.answer_summary = summary;
+            self.settle(State::Answered, None, note);
+            return Ok(());
+        }
+
         // Otherwise the author is listened to while its stage is open, a stop
         // for one of its own reasons included: a person may have answered it since.
         if !matches!(self.p.stage, Stage::Work | Stage::Address) || !matches!(self.p.state, State::Working | State::NeedsYou) {
             return Ok(());
         }
         if self.standing_by(&report, message)? { return Ok(()); }
-        let background = self.host.background_work(&self.p.author);
+        let background = self.wakes_the_author();
         match report {
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => self.needs_you(StopReason::LocalChecksFailed),
             AuthorReport::Done { checks, summary } => {
@@ -1139,10 +1261,10 @@ impl Step<'_> {
                     self.remind(Role::Author, prompts::author_pending_reminder(), otherwise)?;
                 }
             }
-            AuthorReport::NotDone { reason } => {
+            AuthorReport::NotDone { reason } | AuthorReport::NotReproducible { reason } => {
                 self.needs_you(StopReason::AuthorNotDone { detail: reason.unwrap_or_else(|| "It did not say what it needs.".into()) });
             }
-            AuthorReport::Missing | AuthorReport::Answered => {
+            AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) => {
                 if let Some(what) = background.as_deref() {
                     self.author_pending(None, what);
                 } else {
@@ -1154,6 +1276,54 @@ impl Step<'_> {
         Ok(())
     }
 
+    /// What gives the author another turn by itself: work it left running, or a
+    /// message of its team that it has not read.
+    pub(super) fn wakes_the_author(&self) -> Option<String> {
+        let author = &self.p.author;
+        self.host.background_work(author).or_else(|| self.host.team_message_waits(author).then(|| "its next turn".into()))
+    }
+
+    /// From the poller, for one that [`author_waits`]: what it waited for can end
+    /// without waking it, as a worker does that was taken off its team. It is
+    /// asked for its report once, and then a person is asked.
+    fn look_at_waiting_author(&mut self) -> Result<()> {
+        let author = self.p.author.clone();
+        // A message of its team is on its way, or tried again. One that never arrives is not waited for without end.
+        let minutes = if self.host.team_message_waits(&author) { i64::from(mend_steps::QUIET_MINUTES) } else { IDLE_MINUTES };
+        if self.awaited_within(minutes) || self.host.holds_message(&author) { return Ok(()); }
+        if let Some(reason) = self.p.answered.take() {
+            self.needs_you(reason);
+            return Ok(());
+        }
+        let (prompt, detail) = match self.host.last_reply(&author).map(|(_, reply)| verdict::author_report(&reply)) {
+            Some(AuthorReport::Pending { reason }) => (prompts::author_pending_reminder(), reason.unwrap_or_else(|| "It reported pending, but nothing it started is still running.".into())),
+            _ => (prompts::author_reminder(), "It ended its turn without saying whether the work is done.".into()),
+        };
+        let otherwise = StopReason::AuthorNotDone { detail };
+        let mending = self.mending().is_some();
+        // Asked already, and all it did was wait again.
+        let asked = self.p.reminded || self.p.events.iter().rev().find(|event| event.kind != "authorPending").is_some_and(|event| event.kind == "reminder");
+        // One that somebody stopped is not started again by this.
+        if asked || (mending && self.p.person_spoke) || !self.host.takes_a_message(&author) {
+            self.needs_you(otherwise);
+            return Ok(());
+        }
+        if self.halted() { return Ok(()); }
+        self.p.reminded = true;
+        self.settle(State::Working, None, "Asked the author session again for its report.");
+        // Written first: the answer may come before this step ends.
+        self.save()?;
+        // Over small findings as this run's own: see [`Self::looked_at_small_findings`].
+        let sent = if mending { self.host.send_fix(&author, &prompt, &self.p.id) } else { self.host.send(&author, &prompt) };
+        if let Err(error) = sent {
+            log::warn!("issue pipeline {}: ask the author session again: {error:#}", self.p.id);
+            self.needs_you(otherwise);
+            return Ok(());
+        }
+        self.record("reminder", format!("Asked the author session again: {}", otherwise.describe())).session_id = Some(author.session_id);
+        Ok(())
+    }
+
     /// The author ended its turn while work it started (background commands,
     /// subagents, or swarm workers) is still running and will wake another
     /// turn. Keep the pipeline working without reminding or asking a person.
@@ -1162,8 +1332,8 @@ impl Step<'_> {
         self.author_works();
         let detail = reason.map(str::trim).filter(|text| !text.is_empty()).map(|text| text.trim_end_matches('.'));
         let note = match detail {
-            Some(detail) => format!("The author session is waiting on {what}: {detail}."),
-            None => format!("The author session is waiting on {what}."),
+            Some(detail) => format!("{AUTHOR_WAITS}{what}: {detail}."),
+            None => format!("{AUTHOR_WAITS}{what}."),
         };
         let same_note = self.p.state == State::Working && self.p.note.as_deref() == Some(note.as_str());
         if !same_note {
@@ -1398,7 +1568,10 @@ impl Step<'_> {
     /// as a report takes to come. The end of a turn is told beside the looks,
     /// on a thread of its own: a look in between would put the stop back, and
     /// the report would find nothing left to settle.
-    fn answer_awaited(&self) -> bool {
+    fn answer_awaited(&self) -> bool { self.awaited_within(IDLE_MINUTES) }
+
+    /// [`Self::answer_awaited`], for an author that may be idle for that many minutes.
+    fn awaited_within(&self, minutes: i64) -> bool {
         if self.host.agent_busy(&self.p.author) || self.host.background_work(&self.p.author).is_some() {
             self.author_works();
             return true;
@@ -1409,7 +1582,7 @@ impl Step<'_> {
         let mut idle = IDLE.lock().unwrap_or_else(|error| error.into_inner());
         let seen = idle.entry(self.p.id.clone()).or_insert_with(|| (turn.clone(), now));
         if seen.0 != turn { *seen = (turn, now); }
-        let over = waited(&self.p, seen.1, now).num_minutes() >= IDLE_MINUTES;
+        let over = waited(&self.p, seen.1, now).num_minutes() >= minutes;
         if over { idle.remove(&self.p.id); }
         !over
     }
@@ -1458,6 +1631,7 @@ impl Step<'_> {
             },
             Ending::Closed => format!("{pr} was closed without merging, so this pipeline is finished."),
             Ending::Stopped => "This pipeline was stopped.".into(),
+            Ending::Answered => "The question was answered, so this pipeline is finished.".into(),
         }
     }
 
@@ -2162,8 +2336,8 @@ impl Step<'_> {
             AuthorReport::Done { checks: LocalChecks::Passed | LocalChecks::None, .. } => {}
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => { self.needs_you(StopReason::LocalChecksFailed); return Ok(false); }
             AuthorReport::Pending { reason } => { self.needs_you(failed(reason.unwrap_or_else(|| "The resolver reported pending without finishing the merge.".into()))); return Ok(false); }
-            AuthorReport::NotDone { reason } => { self.needs_you(failed(reason.unwrap_or_else(|| "The resolver could not complete the merge.".into()))); return Ok(false); }
-            AuthorReport::Missing | AuthorReport::Answered => { self.needs_you(failed("The resolver ended without a status block.".into())); return Ok(false); }
+            AuthorReport::NotDone { reason } | AuthorReport::NotReproducible { reason } => { self.needs_you(failed(reason.unwrap_or_else(|| "The resolver could not complete the merge.".into()))); return Ok(false); }
+            AuthorReport::Missing | AuthorReport::Answered | AuthorReport::Reproduced(_) | AuthorReport::Plan(_) => { self.needs_you(failed("The resolver ended without a status block.".into())); return Ok(false); }
         }
         self.doing = "Verifying conflict resolution";
         if !self.host.workspace_idle(&self.p, &self.cwd)? { bail!("Another conversation became active during resolution. Nothing was pushed."); }
@@ -3270,6 +3444,10 @@ impl Step<'_> {
             event.commit = Some(commit.to_string());
             event.url = Some(link.url.clone());
         }
+        crate::bots::chat_apps::notify_session_lifecycle(
+            &self.p.author.session_id,
+            crate::bots::chat_apps::SlackLifecycleEvent::Merged,
+        );
         // One merged elsewhere was read by whoever merged it.
         if by != MergedBy::Elsewhere { self.open_follow_up(link); }
     }
@@ -3277,6 +3455,20 @@ impl Step<'_> {
     /// Push the current stage forward on a person's say-so.
     fn advance(&mut self, person: bool) -> Result<()> {
         match self.p.stage {
+            Stage::Reproduce => {
+                if !person {
+                    bail!("Only a person can bypass the reproduction gate.");
+                }
+                self.record("note", "Reproduction gate bypassed by a person.");
+                self.enter(Stage::Work, "Working on the fix.");
+                Ok(())
+            }
+            Stage::Plan => {
+                if !person {
+                    bail!("Only a person can approve a plan.");
+                }
+                self.approve_plan()
+            }
             Stage::Work => {
                 if self.p.standby { self.held_to_now()?; }
                 self.record("workDone", "Taken as done by a person.");
@@ -3322,6 +3514,37 @@ impl Step<'_> {
                 self.evaluate(Merger::Pipeline)
             }
         }
+    }
+
+    fn approve_plan(&mut self) -> Result<()> {
+        let now = self.stamp();
+        let Some(plan) = self.p.plan.as_mut() else {
+            bail!("{} has no plan waiting for approval.", self.p.label());
+        };
+        plan.approved_at = Some(now);
+        let approved_plan = plan.clone();
+        self.record("planApproved", "Plan approved. Starting implementation.");
+        self.enter(Stage::Work, "Plan approved. The author session is working on the branch.");
+        let allow_merge = prompts::allow_direct_merge_for_pipeline(&self.p, self.author.as_ref(), self.settings.require_person);
+        let prompt = prompts::plan_approved(&approved_plan, allow_merge);
+        if let Err(error) = self.host.send(&self.p.author, &prompt) {
+            self.needs_you(StopReason::Failed { step: "Starting approved plan".into(), message: format!("{error:#}") });
+        }
+        Ok(())
+    }
+
+    fn request_plan_changes(&mut self, feedback: &str) -> Result<()> {
+        let feedback = feedback.trim();
+        if feedback.is_empty() {
+            bail!("Say what should change in the plan.");
+        }
+        self.record("planChangesRequested", format!("Asked for plan changes: {feedback}"));
+        self.enter(Stage::Plan, "Revising the plan based on your feedback.");
+        let prompt = prompts::plan_changes_requested(feedback);
+        if let Err(error) = self.host.send(&self.p.author, &prompt) {
+            self.needs_you(StopReason::Failed { step: "Sending plan feedback".into(), message: format!("{error:#}") });
+        }
+        Ok(())
     }
 }
 
@@ -3478,7 +3701,7 @@ pub fn continue_launch(host: &dyn Host, session_id: &str, tab_id: &str, options:
     } else if !options.automates() {
         return Ok(None);
     }
-    let switches = Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks, standby: false };
+    let switches = Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks, standby: false, issue_kind: options.issue_kind };
     let pipeline = start_with_switches(host, session_id, tab_id, switches, None, &SwitchActor::Person)?;
     let pipeline = store::set_switches(&pipeline.id, |pipeline| {
         if options.trial == Some(true) { enter_trial(host, pipeline, &SwitchActor::Person); }
@@ -3716,7 +3939,12 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     let Some(branch) = workspace.branch.as_deref() else {
         bail!("Autopilot needs the session on a branch.");
     };
-    if workspace.default_branch.as_deref() == Some(branch) {
+    let issue_kind = switches.issue_kind.or_else(|| issue.as_ref().and_then(|issue| super::infer_issue_kind(&issue.title, &[])));
+    let reproduce_first = !switches.standby && issue_kind == Some(super::IssueKind::Bug) && settings.reproduce_bugs_first;
+    let plan_first = !switches.standby && issue_kind == Some(super::IssueKind::Feature) && settings.approve_feature_plans;
+    let no_branch = !switches.standby && issue_kind == Some(super::IssueKind::Question) && settings.answer_questions_without_branch;
+    let allow_default_branch = reproduce_first || plan_first || no_branch;
+    if workspace.default_branch.as_deref() == Some(branch) && !allow_default_branch {
         bail!("This session runs on {branch} itself, so there is no branch to open a pull request from. Start the issue in a worktree to have it carried to a pull request.");
     }
     if switches.standby && carried_by_another(host, None, session, branch)? {
@@ -3773,10 +4001,18 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         issue_body,
         task: None,
         stopped: false,
-        stage: Stage::Work,
+        stage: if reproduce_first { Stage::Reproduce } else if plan_first { Stage::Plan } else { Stage::Work },
         state: State::Working,
         reason: None,
-        note: Some("The author session is working on the branch.".into()),
+        note: Some(if reproduce_first {
+            "Reproducing the bug before changing code.".into()
+        } else if plan_first {
+            "Reading the codebase and writing a short plan. No branch has been started yet.".into()
+        } else if no_branch {
+            "Reading the codebase to answer the question.".into()
+        } else {
+            "The author session is working on the branch.".into()
+        }),
         answered: None,
         pr: None,
         round: 0,
@@ -3808,6 +4044,11 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         earlier: Vec::new(),
         rests: false,
         releasing: Vec::new(),
+        issue_kind,
+        reproduction: None,
+        plan: None,
+        answer_summary: None,
+        no_branch,
         events: Vec::new(),
         created: now.clone(),
         modified: now.clone(),
@@ -4172,7 +4413,7 @@ pub fn message_held(host: &dyn Host, session_id: &str, tab_id: &str, why: &str) 
     let who = SessionRef { session_id: session_id.into(), tab_id: tab_id.into() };
     let result = run(host, &pipeline.id, false, OnError::Report, |step| {
         let waiting_on_it = match role {
-            Role::Author => matches!(step.p.stage, Stage::Work | Stage::Address) || step.p.answered.is_some(),
+            Role::Author => matches!(step.p.stage, Stage::Reproduce | Stage::Plan | Stage::Work | Stage::Address) || step.p.answered.is_some(),
             Role::Reviewer => step.p.stage == Stage::Review,
             Role::Resolver => step.p.stage == Stage::Resolve,
         };
@@ -4245,7 +4486,7 @@ fn turn_broke(host: &dyn Host, session_id: &str, tab_id: &str, detail: &str, can
         let waiting_on_it = match role {
             // At any stage, once a person answered it: the stop it was
             // answered out of is not looked at again until its turn ends.
-            Role::Author => matches!(step.p.stage, Stage::Work | Stage::Address) || step.p.answered.is_some(),
+            Role::Author => matches!(step.p.stage, Stage::Reproduce | Stage::Plan | Stage::Work | Stage::Address) || step.p.answered.is_some(),
             Role::Reviewer => step.p.stage == Stage::Review,
             Role::Resolver => step.p.stage == Stage::Resolve,
         };
@@ -4419,6 +4660,10 @@ pub enum Action {
     PushCiFix,
     /// No further fix, at once.
     StopCiFix,
+    /// Approve the submitted feature plan and let implementation begin. Person-only.
+    ApprovePlan,
+    /// Ask the author to revise the submitted feature plan with feedback.
+    RequestPlanChanges,
 }
 
 /// What an action needs before it may touch anything. Asking for something
@@ -4428,6 +4673,13 @@ fn refuse(pipeline: &Pipeline, action: Action, commit: Option<&str>) -> Result<(
     let reviewing = pipeline.stage == Stage::Review && pipeline.state == State::Working;
     match action {
         Action::LeaveTrial if !in_trial(pipeline) => bail!("{} is not in Trial.", pipeline.label()),
+        Action::ApprovePlan | Action::RequestPlanChanges if pipeline.stopped => bail!("{} is stopped. Resume it first.", pipeline.label()),
+        Action::ApprovePlan if pipeline.stage != Stage::Plan || pipeline.state != State::NeedsYou || pipeline.reason != Some(StopReason::PlanApproval) || pipeline.plan.is_none() => {
+            bail!("{} is not waiting for plan approval.", pipeline.label())
+        }
+        Action::RequestPlanChanges if pipeline.stage != Stage::Plan || pipeline.state != State::NeedsYou || pipeline.reason != Some(StopReason::PlanApproval) => {
+            bail!("{} is not waiting for plan approval.", pipeline.label())
+        }
         Action::RestartResolve if pipeline.stage != Stage::Resolve => bail!("{} is not resolving conflicts.", pipeline.label()),
         // Made on the reader's computer, with their own `gh` (`note_merge`).
         Action::Merge if pipeline.cloud => bail!("{} is in a cloud workspace: it is merged from the issue page in TerminalX on your computer, with your own GitHub sign-in.", pipeline.label()),
@@ -4436,31 +4688,44 @@ fn refuse(pipeline: &Pipeline, action: Action, commit: Option<&str>) -> Result<(
         Action::Review if pipeline.stage == Stage::Resolve && pipeline.state == State::Working => bail!("The conflict resolver is still running. Advance to recheck remote resolution, or restart it."),
         Action::Review | Action::Advance if reviewing => bail!("A review of {} is already under way.", pipeline.label()),
         Action::Review | Action::Advance | Action::Stop | Action::Refresh | Action::RestartResolve if pipeline.state == State::Merged => bail!("{} is merged.", pipeline.label()),
+        Action::Review | Action::Advance | Action::Stop | Action::Refresh | Action::RestartResolve if pipeline.state == State::Answered => bail!("{} is already answered.", pipeline.label()),
         Action::Review | Action::Advance | Action::Merge if pipeline.stopped => bail!("{} is stopped. Resume it first.", pipeline.label()),
         _ => Ok(()),
     }
 }
 
 pub fn act(host: &dyn Host, id: &str, action: Action) -> Result<Pipeline> {
-    act_with_authority(host, id, action, None, &SwitchActor::Person)
+    act_with_authority(host, id, action, None, None, &SwitchActor::Person)
 }
 
 /// [`act`], on the commit the person saw.
 pub fn act_on(host: &dyn Host, id: &str, action: Action, commit: Option<&str>) -> Result<Pipeline> {
-    act_with_authority(host, id, action, commit, &SwitchActor::Person)
+    act_with_authority(host, id, action, commit, None, &SwitchActor::Person)
 }
 
-fn act_with_authority(host: &dyn Host, id: &str, action: Action, commit: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
+/// [`act`], with optional commit pin or plan-change feedback.
+pub fn act_with_options(host: &dyn Host, id: &str, action: Action, commit: Option<&str>, feedback: Option<&str>) -> Result<Pipeline> {
+    act_with_authority(host, id, action, commit, feedback, &SwitchActor::Person)
+}
+
+fn act_with_authority(host: &dyn Host, id: &str, action: Action, commit: Option<&str>, feedback: Option<&str>, actor: &SwitchActor) -> Result<Pipeline> {
     let person = !is_agent(actor);
     if !person {
         let stored = store::get(id)?;
         let refused = match action {
             Action::LeaveTrial => Some(("Leaving Trial", PERSON_LEAVES)),
+            Action::ApprovePlan => Some(("Approving a plan", "Only a person can approve a plan.")),
+            Action::RequestPlanChanges => Some(("Requesting plan changes", "Only a person can request plan changes.")),
+            Action::Advance if stored.stage == Stage::Plan => Some(("Approving a plan", "Only a person can approve a plan.")),
+            Action::Advance if stored.stage == Stage::Reproduce => Some(("Skipping bug reproduction", "Only a person can bypass the reproduction gate.")),
             Action::Merge if in_trial(&stored) => Some(("A merge", trial::RUN_HELD)),
             Action::Merge if !stored.auto_merge => Some(("A merge", PERSON_MERGES)),
             other => ci_fix_steps::refused(other),
         };
         if let Some((asked, why)) = refused { return Err(refuse_and_note(host, &stored, asked, why, actor)); }
+    }
+    if matches!(action, Action::RequestPlanChanges) && feedback.map(str::trim).unwrap_or_default().is_empty() {
+        bail!("Say what should change in the plan.");
     }
     if next_pr_steps::may_be_asked(&store::get(id)?, action) { return next_pr_steps::ask(host, id, action, actor); }
     // Refused here for the caller's sake, and again under the pipeline's lock:
@@ -4474,7 +4739,7 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, commit: Option<
             host.changed(&stopped);
             run(host, id, true, OnError::NeedsYou, |step| {
                 // A merge that went through while this waited stays a merge.
-                if step.p.state != State::Merged {
+                if !matches!(step.p.state, State::Merged | State::Answered) {
                     step.settle(State::Stopped, None, "Stopped. Nothing further happens until it is resumed.");
                 }
                 Ok(())
@@ -4490,6 +4755,18 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, commit: Option<
                 // Its conversations are the pipeline's again.
                 step.p.releasing.clear();
                 match step.p.stage {
+                    Stage::Reproduce => {
+                        step.settle(State::Working, None, "Waiting for the author session to reproduce the bug.");
+                        Ok(())
+                    }
+                    Stage::Plan => {
+                        if step.p.plan.as_ref().is_some_and(|plan| plan.approved_at.is_none()) {
+                            step.needs_you(StopReason::PlanApproval);
+                        } else {
+                            step.settle(State::Working, None, "Waiting for the author session to submit a plan.");
+                        }
+                        Ok(())
+                    }
                     // Over small findings nothing has to be said: what is in the checkout is reviewed, or was.
                     Stage::Address if step.mending().is_some() && !step.host.agent_busy(&step.p.author) => step.push_and_review(),
                     // The author may have finished while it was stopped; only it, or a person, can say.
@@ -4503,6 +4780,11 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, commit: Option<
                     Stage::Merge => step.evaluate(Merger::Pipeline),
                 }
             })
+        }
+        Action::ApprovePlan => run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.approve_plan() } else { Ok(()) }),
+        Action::RequestPlanChanges => {
+            let feedback = feedback.unwrap_or_default().to_string();
+            run(host, id, false, OnError::NeedsYou, |step| if still(step) { step.request_plan_changes(&feedback) } else { Ok(()) })
         }
         Action::LeaveTrial => {
             let at = stamp(host.now());
@@ -4551,7 +4833,7 @@ fn go_on(host: &dyn Host, id: &str) -> Result<()> {
 /// never the end of a Trial. `actor` is who asked, for the record.
 pub fn act_from_agent(host: &dyn Host, id: &str, action: Action, actor: &SwitchActor) -> Result<Pipeline> {
     debug_assert!(is_agent(actor));
-    act_with_authority(host, id, action, None, actor)
+    act_with_authority(host, id, action, None, None, actor)
 }
 
 /// A person merged a cloud workspace's pull request from their computer, with
@@ -4633,7 +4915,7 @@ pub fn poll(host: &dyn Host) {
                 Ok(())
             });
         }
-        if pipeline.standby || pipeline.stopped || matches!(pipeline.state, State::Merged | State::Stopped) { continue; }
+        if pipeline.standby || pipeline.stopped || matches!(pipeline.state, State::Merged | State::Stopped | State::Answered) { continue; }
         if let Ok(Some(message)) = host.startup_blocker(pipeline, false) {
             let reason = StopReason::Failed { step: "Local child startup".into(), message };
             if pipeline.reason.as_ref() != Some(&reason) {
@@ -4643,18 +4925,24 @@ pub fn poll(host: &dyn Host) {
     }
     next_pr_steps::poll(host, &pipelines);
     let pipelines: Vec<Pipeline> = pipelines.into_iter().filter(|pipeline| !pipeline.standby).collect();
-    for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && (pipeline.pr.is_some() || pipeline.resolve_conflicts)) {
+    for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && (pipeline.pr.is_some() || pipeline.resolve_conflicts || author_waits(pipeline))) {
         if host.startup_blocker(&pipeline, false).ok().flatten().is_some() { continue; }
         let at_gate = pipeline.stage == Stage::Merge;
         // Left alone for so long that only its end is looked for.
         let mut left = false;
         // A ticket at a person between its looks: only what is new is looked for.
         let mut between = false;
+        // Looked at only because its author waits.
+        let mut waits_only = false;
         let due = match pipeline.state {
             // A resolver at work is watched for its pull request merging or
             // closing, even with the switch turned off since it started.
             // So is a ticket's at any stage: its workspace is paid for while it works.
-            State::Waiting | State::Working => at_gate || pipeline.ticket_run.is_some() || pipeline.resolve_conflicts || pipeline.stage == Stage::Resolve || review_overdue(&pipeline, now) || mend_steps::quiet(&pipeline, now) || waits_on_moved_head(&pipeline),
+            State::Waiting | State::Working => {
+                let due = at_gate || pipeline.ticket_run.is_some() || pipeline.resolve_conflicts || pipeline.stage == Stage::Resolve || review_overdue(&pipeline, now) || mend_steps::quiet(&pipeline, now) || waits_on_moved_head(&pipeline);
+                waits_only = !due && author_waits(&pipeline);
+                due || waits_only
+            }
             // Parked on a person, at any stage: they may have merged or
             // closed the pull request by hand.
             State::ReadyToMerge | State::NeedsYou => {
@@ -4672,7 +4960,7 @@ pub fn poll(host: &dyn Host) {
                 between = !due && recent && pipeline.ticket_run.is_some();
                 due || between
             }
-            State::Merged | State::Stopped => false,
+            State::Merged | State::Stopped | State::Answered => false,
         };
         if !due {
             continue;
@@ -4683,6 +4971,13 @@ pub fn poll(host: &dyn Host) {
             // Checks someone reran weeks later must not merge it, nor a branch
             // that moved start a review: nobody is waiting for either.
             if left { return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) }; }
+            if author_waits(&step.p) {
+                step.look_at_waiting_author()?;
+                if !author_waits(&step.p) || mend_steps::quiet(&step.p, step.host.now()) { return Ok(()); }
+                // The look at an answered stop below has a shorter time, and would begin this one anew.
+                if step.p.answered.is_some() { return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) }; }
+            }
+            if waits_only { return Ok(()); }
             if review_overdue(&step.p, step.host.now()) { return step.look_at_overdue_review(); }
             if mend_steps::quiet(&step.p, step.host.now()) { return step.look_at_quiet_author(); }
             if waits_on_moved_head(&step.p) { return step.look_at_moved_head(false); }
@@ -4782,7 +5077,7 @@ fn park(host: &dyn Host, pipelines: Vec<Pipeline>, closed: &str) {
             let reason = match step.p.stage {
                 // The turn a person's answer started, at whatever stage it was answered.
                 _ if step.p.answered.is_some() => StopReason::SessionStopped { role: Role::Author.label().into(), detail: closed.into() },
-                Stage::Work | Stage::Address => StopReason::SessionStopped { role: Role::Author.label().into(), detail: closed.into() },
+                Stage::Reproduce | Stage::Plan | Stage::Work | Stage::Address => StopReason::SessionStopped { role: Role::Author.label().into(), detail: closed.into() },
                 Stage::Resolve => { step.p.resolution = None; StopReason::SessionStopped { role: Role::Resolver.label().into(), detail: closed.into() } },
                 Stage::Review => StopReason::SessionStopped { role: Role::Reviewer.label().into(), detail: closed.into() },
                 Stage::PullRequest | Stage::Merge => StopReason::Failed { step: "Opening the pull request".into(), message: closed.into() },
@@ -4813,7 +5108,7 @@ pub fn handed_over(host: &dyn Host) {
     for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && pipeline.state == State::Working && pipeline.resolution.is_none() && !pipeline.checking_locally) {
         let waits_on = match pipeline.stage {
             _ if pipeline.answered.is_some() => Some(pipeline.author.clone()),
-            Stage::Work | Stage::Address => Some(pipeline.author.clone()),
+            Stage::Reproduce | Stage::Plan | Stage::Work | Stage::Address => Some(pipeline.author.clone()),
             Stage::Review => pipeline.reviewer.clone(),
             Stage::Resolve => pipeline.resolver.clone(),
             Stage::PullRequest | Stage::Merge => None,
@@ -4851,7 +5146,7 @@ pub fn resume(host: &dyn Host, interrupted: &[(String, String)]) {
         let answered = pipeline.answered.is_some();
         let waits_on = match pipeline.stage {
             _ if answered => Some(pipeline.author.clone()),
-            Stage::Work | Stage::Address => Some(pipeline.author.clone()),
+            Stage::Reproduce | Stage::Plan | Stage::Work | Stage::Address => Some(pipeline.author.clone()),
             Stage::Review => pipeline.reviewer.clone(),
             Stage::Resolve => pipeline.resolver.clone(),
             Stage::PullRequest | Stage::Merge => None,
@@ -4866,7 +5161,7 @@ pub fn resume(host: &dyn Host, interrupted: &[(String, String)]) {
         let reason = match pipeline.stage {
             _ if answered && ended(&pipeline.author) => StopReason::SessionStopped { role: Role::Author.label().into(), detail: restarted.into() },
             Stage::Work if pipeline.standby => continue,
-            Stage::Work | Stage::Address if ended(&pipeline.author) => StopReason::SessionStopped { role: Role::Author.label().into(), detail: restarted.into() },
+            Stage::Reproduce | Stage::Plan | Stage::Work | Stage::Address if ended(&pipeline.author) => StopReason::SessionStopped { role: Role::Author.label().into(), detail: restarted.into() },
             Stage::Review if pipeline.reviewer.as_ref().is_some_and(ended) => StopReason::SessionStopped { role: Role::Reviewer.label().into(), detail: restarted.into() },
             Stage::Resolve => StopReason::SessionStopped { role: Role::Resolver.label().into(), detail: restarted.into() },
             Stage::PullRequest => StopReason::Failed { step: "Opening the pull request".into(), message: "The workspace's runtime restarted before it finished.".into() },

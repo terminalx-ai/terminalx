@@ -29,7 +29,10 @@ struct Asked {
 impl Asked {
     fn new() -> Self {
         let heard = Arc::new(Answers::default());
-        Self { rig: Rig::observed(claude_tab(None), LISTENS, heard.clone()), heard }
+        let rig = Rig::observed(claude_tab(None), LISTENS, heard.clone());
+        // As the app does for its own runtime: built without `desktop`, as on Windows in CI, it starts switched off.
+        rig.manager.enable_local_auto_resume();
+        Self { rig, heard }
     }
 
     fn answers(&self) -> usize {
@@ -275,6 +278,30 @@ fn a_turn_claude_code_gave_up_goes_on_only_after_a_lost_connection() {
             assert_eq!(entry(), None, "{said}");
         }
     }
+}
+
+/// Its swarm is told of a turn's end at once, and must not take it off while it is not known whether it goes on.
+#[test]
+fn a_lost_connection_is_no_end_before_it_is_known_whether_the_turn_goes_on() {
+    let ended = |detail: &str| {
+        let asked = Asked::new();
+        asked.rig.manager.send(SESSION, TAB, TEXT.into(), Vec::new()).unwrap();
+        asked.rig.up();
+        asked.takes(TEXT);
+        let payload = Payload::TurnCompleted { status: TurnStatus::Error, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: Some(detail.into()) };
+        let rt = asked.rig.rt();
+        let resumes = asked.rig.manager.auto_resume();
+        let at_once = {
+            // What decides needs this lock, so it cannot have decided yet.
+            let mut rt = rt.lock().unwrap();
+            asked.rig.manager.apply(&mut rt, payload, None);
+            resumes.goes_on(SESSION, TAB)
+        };
+        resumes.wait_until_decided(SESSION, TAB);
+        (at_once, resumes.goes_on(SESSION, TAB))
+    };
+    assert_eq!(ended("API Error: Connection error."), (true, true));
+    assert_eq!(ended("The model does not exist."), (false, false));
 }
 
 /// A session that acts for a new bot, and the bot's id.

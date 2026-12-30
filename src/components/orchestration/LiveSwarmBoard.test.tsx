@@ -41,6 +41,7 @@ vi.mock("@/lib/machineCatalog", async (original) => ({ ...(await original<typeof
 vi.mock("@/lib/cloudDashboard", async (original) => ({ ...(await original<typeof import("@/lib/cloudDashboard")>()), useCloudDashboard: () => remote.cloud }));
 import { buildSwarmRunChain, LiveSwarmBoard } from "@/components/orchestration/LiveSwarmBoard";
 import type { SwarmBoardEvent, SwarmSnapshot, SwarmSummary } from "@/lib/swarmClient";
+import { resetSwarmBoards } from "@/lib/swarmBoardMemory";
 import { resetSwarmSessionCache } from "@/lib/swarmCommand";
 import { patchTab, removeSessions, upsertSession } from "@/lib/sessions";
 import type { SessionEntry } from "@/types/session";
@@ -103,6 +104,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetSwarmSessionCache();
+  resetSwarmBoards();
 });
 
 describe("LiveSwarmBoard", () => {
@@ -811,5 +813,10 @@ describe("buildSwarmRunChain", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Remote Cloud Swarm");
     });
+
+    // It is led on the VM, so an agent added here works there and nowhere else.
+    fireEvent.click(screen.getByTestId("swarm-tab-members"));
+    fireEvent.click(screen.getByTestId("swarm-add-worker-toggle"));
+    expect(screen.getByTestId("swarm-add-worker-place").textContent).toContain("where this team is led");
   });
 });

@@ -128,7 +128,7 @@ fn update<R>(change: impl FnOnce(&mut Vec<Pipeline>) -> Result<R>) -> Result<R> 
 }
 
 fn finished(pipeline: &Pipeline) -> bool {
-    pipeline.stopped || pipeline.state == State::Merged
+    pipeline.stopped || matches!(pipeline.state, State::Merged | State::Answered)
 }
 
 /// A stopped run whose pull request may still be open and has had CI fixes:

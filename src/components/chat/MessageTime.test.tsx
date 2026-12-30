@@ -26,6 +26,19 @@ it("formats across midnight in the chosen locale and timezone and rejects unknow
   for (const ts of [undefined, "", "invalid", "2026-10-23T12:00:00"]) expect(messageTime(ts)).toBeUndefined();
 });
 
+it("says the day of a time from before today, and the time alone today", () => {
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const shown = (at: Date) => {
+    const { container, unmount } = render(<MessageTime ts={at.toISOString()} inline />);
+    const text = container.querySelector("time")?.textContent;
+    unmount();
+    return text;
+  };
+  expect(shown(yesterday)).toMatch(/^Yesterday, \d{1,2}:\d{2}/);
+  expect(shown(new Date())).toMatch(/^\d{1,2}:\d{2}/);
+});
+
 it("offers a focusable native disclosure with an accessible full date and time", () => {
   const { container } = render(<MessageTime ts={sent} />);
   const summary = screen.getByLabelText(`Message time: ${messageTime(sent)!.full}`);

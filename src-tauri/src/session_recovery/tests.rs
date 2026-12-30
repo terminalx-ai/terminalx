@@ -9,7 +9,9 @@ use crate::sink::{EventSink, Handler, ListenerId};
 #[derive(Default)]
 pub(super) struct MockDispatcher {
     pub(super) sent: Mutex<Vec<(String, String, String, bool)>>,
-    fail_next: Mutex<bool>,
+    pub(super) fail_next: Mutex<bool>,
+    /// What was said of the timers of cut-off turns, in order.
+    pub(super) timers: Mutex<Vec<(AutoResumeStatus, Option<String>)>>,
 }
 
 impl AutoResumeDispatcher for MockDispatcher {
@@ -26,6 +28,10 @@ impl AutoResumeDispatcher for MockDispatcher {
             entry.is_swarm_worker,
         ));
         Ok(())
+    }
+
+    fn cut_off_timer(&self, entry: &AutoResumeEntry) {
+        self.timers.lock().unwrap().push((entry.status, entry.cancel_reason.clone()));
     }
 }
 

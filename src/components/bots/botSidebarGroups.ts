@@ -1,9 +1,9 @@
 import { goesOnByItself, tabNeedsPerson, tabTurnFailed } from "@terminalx/portable/goesOn";
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { PROJECT_VISIBLE_LIMIT, areRowsExpanded, isHiddenWorkerSession, orderConversations, useExpandedProjectRowsVersion } from "@/components/layout/SessionSidebar";
 import { passesSidebarViewFilters } from "@/components/layout/SidebarTitlebar";
 import { isFoldOpen } from "@/components/layout/useFold";
-import { useAutomationStore } from "@/lib/automations";
+import { loadAutomationRuns, useAutomationStore } from "@/lib/automations";
 import { botFolderKey, botsInOrder, folderOf } from "@/lib/botFolders";
 import { botDoing, isDutyRun, splitBotSessions, type BotDoing } from "@/lib/botChats";
 import { usageLimitOf, type BotLimit } from "@/lib/botStops";
@@ -72,18 +72,55 @@ const inTurn = (session: SessionEntry) => session.tabs.some((tab) => tab.status 
 
 type DutyRecords = Pick<ReturnType<typeof useAutomationStore>, "automations" | "runs">;
 
-/** The newest run of each duty among `chats`, when it failed or ran out of time. */
-function failedDutyRuns(chats: readonly SessionEntry[], { automations, runs = {} }: Partial<DutyRecords>): string[] {
+const didFail = (status: string | null | undefined) => status === "failed" || status === "timedOut";
+
+/** The chat of each duty's newest run among `chats`, by the duty's id. */
+function newestDutyRuns(chats: readonly SessionEntry[]): Map<string, SessionEntry> {
   const newest = new Map<string, SessionEntry>();
   for (const chat of chats) {
     if (!isDutyRun(chat)) continue;
     const last = newest.get(chat.botDuty!.id);
     if (!last || chat.created > last.created) newest.set(chat.botDuty!.id, chat);
   }
-  return [...newest].flatMap(([duty, chat]) => {
-    const outcome = runs[duty]?.find((run) => run.sessionId === chat.id)?.status ?? automations?.find((entry) => entry.id === duty)?.lastOutcome;
-    return outcome === "failed" || outcome === "timedOut" ? [chat.id] : [];
-  });
+  return newest;
+}
+
+/**
+ * Whether the duty's run in `chat` failed or ran out of time. Only the run's own record says so: the duty's
+ * `lastOutcome` names no session, and may be of a run that never had one or whose session is archived.
+ */
+export function dutyRunFailed(chat: SessionEntry, runs: DutyRecords["runs"]): boolean {
+  return isDutyRun(chat) && didFail(runs[chat.botDuty!.id]?.find((run) => run.sessionId === chat.id)?.status);
+}
+
+/** The newest run of each duty among `chats`, when it failed. */
+function failedDutyRuns(chats: readonly SessionEntry[], runs: DutyRecords["runs"]): string[] {
+  return [...newestDutyRuns(chats).values()].filter((chat) => dutyRunFailed(chat, runs)).map((chat) => chat.id);
+}
+
+/**
+ * Reads the runs of a duty that last failed, while the record of its newest listed run is not here (after a launch):
+ * without them nothing could say which run it was. Once for each failure, so a run with no session is not asked for again.
+ */
+function useFailedDutyRecords(sessions: readonly SessionEntry[], bots: readonly Bot[], { automations, runs }: DutyRecords) {
+  const wanted = useMemo(() => {
+    const own = splitBotSessions(sessions, bots).own;
+    const failed = new Map(automations.filter((entry) => didFail(entry.lastOutcome)).map((entry) => [entry.id, entry.lastRunAt ?? ""]));
+    if (!failed.size) return "[]";
+    const unread = [...own.values()].flatMap((chats) => [...newestDutyRuns(chats)])
+      .filter(([duty, chat]) => failed.has(duty) && !runs[duty]?.some((run) => run.sessionId === chat.id));
+    return JSON.stringify(unread.map(([duty]) => [duty, failed.get(duty)]));
+  }, [sessions, bots, automations, runs]);
+  const asked = useRef(new Set<string>());
+  useEffect(() => {
+    for (const [duty, at] of JSON.parse(wanted) as [string, string][]) {
+      const failure = `${duty} ${at}`;
+      if (asked.current.has(failure)) continue;
+      asked.current.add(failure);
+      // Unread, it has no mark: a wrong one is worse. Its bot's Work page reads them again.
+      void loadAutomationRuns(duty).catch(() => {});
+    }
+  }, [wanted]);
 }
 
 /** The home chat, then the rest as every other list of the sidebar orders them. */
@@ -119,6 +156,7 @@ export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGrou
   const filter = useSidebarFilter();
   const runs = useRunsByLead(useExperimentalSettings()?.orchestratorRuns === true);
   const { automations, runs: dutyRuns } = useAutomationStore();
+  useFailedDutyRecords(sessions, bots, { automations, runs: dutyRuns });
   const expandedRows = useExpandedProjectRowsVersion();
   const before = useRef(new Map<string, BotSidebarGroup>());
   return useMemo(() => {
@@ -130,7 +168,7 @@ export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGrou
       const acting = split.acting.get(bot.id) ?? [];
       const nested = own.some((session) => session.runWorker) ? nestWorkers(own, runs) : { top: own, workersOf: NO_WORKERS };
       const ordered = orderBotChats(nested.top, prefs.sidebarSort, order);
-      const failedRuns = failedDutyRuns(ordered, { automations, runs: dutyRuns });
+      const failedRuns = failedDutyRuns(ordered, dutyRuns);
       const quietRunsOpen = filter.active || isFoldOpen(prefs.sidebarSections, botRunsKey(bot.id), false);
       const holds = (chat: SessionEntry) => chat.id === selectedSessionId || familyHolds(nested.workersOf, chat.id, selectedSessionId);
       // One that runs, waits, failed, is pinned or leads a run at work has a row like any chat, and so has the open one
@@ -172,7 +210,7 @@ export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGrou
     }
     before.current = next;
     return [...next.values()];
-  }, [sessions, selectedSessionId, view, selectedBotId, bots, folders, needs, needsError, prefs, order, filter, showWorkerSessions, runs, automations, dutyRuns, expandedRows]);
+  }, [sessions, selectedSessionId, view, selectedBotId, bots, folders, needs, needsError, prefs, order, filter, showWorkerSessions, runs, dutyRuns, expandedRows]);
 }
 
 /**

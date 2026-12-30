@@ -128,6 +128,9 @@ describe("swarmClient IPC wrappers", () => {
       threadId: null,
     });
 
+    await addSwarmWorker({ swarmId: "swarm-abc", name: "backend", brief: "Build it", machineTarget: { kind: "machine", hostId: "m-1" }, project: "p-2" });
+    expect(mocks.invoke).toHaveBeenLastCalledWith("swarm_add_worker", expect.objectContaining({ project: "p-2" }));
+
     mocks.invoke.mockResolvedValue({ seq: 1 });
     await postSwarmMessage({
       swarmId: "swarm-abc",
@@ -436,7 +439,7 @@ describe("swarmClient remote swarm/1 RPC routing", () => {
     expect(posted.createdAt).toBe("2026-12-04T06:00:00Z");
 
     await addSwarmWorker(
-      { swarmId: "swarm-abc", name: "remote-worker", brief: "Do API", workspaceMode: "share" },
+      { swarmId: "swarm-abc", name: "remote-worker", brief: "Do API", workspaceMode: "share", project: "p-2" },
       remoteClient as unknown as import("@terminalx/portable/workspace").WorkspaceRpcClient,
     );
     expect(remoteClient.addSwarmWorker).toHaveBeenCalledWith({
@@ -444,6 +447,7 @@ describe("swarmClient remote swarm/1 RPC routing", () => {
       name: "remote-worker",
       brief: "Do API",
       workspaceMode: "share",
+      project: "p-2",
     });
 
     await killSwarmWorker("swarm-abc", "remote-worker", target);

@@ -64,7 +64,7 @@ export function TurnChanges({
     return () => { cancelled = true; };
   }, [checkpoint?.sessionId, checkpoint?.tabId, checkpoint?.seq, checkpoint?.api, reload]);
 
-  const changes: TurnFileChange[] = saved
+  const changes: TurnFileChange[] = saved && !saved.unrecorded
     ? saved.files.map((f) => ({
       path: f.path,
       kind: f.status === "added" ? "create" : f.status === "deleted" ? "delete" : "update",
@@ -95,7 +95,8 @@ export function TurnChanges({
   };
 
   const [expanded, setExpanded] = useDisclosure("changes");
-  if (!changes.length && !error && !loadError && !saved?.unavailableReason) return null;
+  // A turn that changed no file, as far as its tools say, has nothing to undo: no word about it either.
+  if (!changes.length && !error && !loadError && (!saved?.unavailableReason || saved.unrecorded)) return null;
 
   const totalAdded = changes.reduce((sum, c) => sum + c.added, 0);
   const totalRemoved = changes.reduce((sum, c) => sum + c.removed, 0);

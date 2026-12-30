@@ -1781,7 +1781,11 @@ fn lifecycle_and_tools(
             "pipelineAct" => {
                 let id = string("id")?;
                 let action = params.get("action").cloned().context("action is required")?;
-                manager.pipeline("act", serde_json::json!({ "id": id, "action": action }))
+                let mut payload = serde_json::json!({ "id": id, "action": action });
+                if let Some(feedback) = params.get("feedback").and_then(Value::as_str) {
+                    payload["feedback"] = serde_json::json!(feedback);
+                }
+                manager.pipeline("act", payload)
             }
             "pipelineConfigure" => {
                 let id = string("id")?;

@@ -3483,13 +3483,6 @@ impl Terminals {
         crate::store::activity::report_error(message);
     }
 
-    /// Whether process `pid` is the supervisor of a terminal, open or closed
-    /// with something of it still running.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn supervises(&self, pid: u32) -> bool {
-        self.groups.lock().unwrap().iter().any(|(_, group)| group.owner().is_some_and(|owner| owner.pending() && owner.supervisor() == Some(pid)))
-    }
-
     /// Each launch a supervisor owns that a handover cannot carry as it
     /// stands (starting, mid-release or lost), by the title or name of its
     /// terminal: what a handover waits for on Linux (#467). Ownership whose
@@ -3777,18 +3770,26 @@ impl Terminals {
         // (`foreground::windows`): a command its shell runs is in front, and
         // is looked at as a full-screen program would be.
         #[cfg(windows)]
-        {
+        self.fronts_by(crate::foreground::windows::foregrounds)
+    }
+
+    /// [`Terminals::fronts`], with `look` telling what each of the shells has in front. It reads every process of the
+    /// computer, several times a second, so no pane is held meanwhile: a key typed into one would wait for it.
+    #[cfg(windows)]
+    fn fronts_by(&self, look: impl FnOnce(&[u32]) -> Vec<u32>) -> Vec<PaneFront> {
+        let (ids, shells): (Vec<String>, Vec<u32>) = {
             let panes = self.panes.lock().unwrap();
-            panes
-                .iter()
-                .filter(|(_, pane)| *pane.alive.lock().unwrap())
-                .filter_map(|(id, pane)| {
-                    let pid = pane.pid?;
-                    let foreground = crate::foreground::windows::foreground(pid);
-                    Some(PaneFront { id: id.clone(), pid, foreground, raw: foreground != pid, tty: None })
-                })
-                .collect()
+            panes.iter().filter(|(_, pane)| *pane.alive.lock().unwrap()).filter_map(|(id, pane)| Some((id.clone(), pane.pid?))).unzip()
+        };
+        if shells.is_empty() {
+            return Vec::new();
         }
+        let fronts = look(&shells);
+        ids.into_iter()
+            .zip(shells)
+            .zip(fronts)
+            .map(|((id, pid), foreground)| PaneFront { id, pid, foreground, raw: foreground != pid, tty: None })
+            .collect()
     }
 
     /// Where the pane was opened and when, if it is still listed.
@@ -4095,7 +4096,7 @@ mod supervised_tests {
         std::thread::sleep(Duration::from_millis(300));
         assert!(!gone(job), "the job runs on after its shell");
         assert!(!terminals.owned_groups().is_empty(), "the launch is still owned");
-        let helper = terminals.groups.lock().unwrap().iter().find_map(|(id, group)| (id == "exits:shell").then(|| group.owner().unwrap().supervisor().unwrap())).unwrap();
+        let helper = terminals.groups.lock().unwrap().iter().find_map(|(id, group)| (id == "exits:shell").then(|| group.owner().unwrap().supervisor_for_test().unwrap())).unwrap();
         assert_eq!(terminals.owned_groups(), [helper], "a reaped shell's pid is not reported: it may be reused");
         assert!(terminals.census_groups().is_empty(), "Stop All has no pid to recheck for a supervised launch");
         terminals.stop_owned_groups(Duration::from_secs(10));
@@ -4188,7 +4189,7 @@ mod supervised_tests {
         struct Kill(i32);
         impl Drop for Kill { fn drop(&mut self) { unsafe { libc::kill(self.0, libc::SIGKILL); } } }
         let _orphan = Kill(shell);
-        let helper = owner.supervisor().unwrap() as i32;
+        let helper = owner.supervisor_for_test().unwrap() as i32;
         unsafe { libc::kill(helper, libc::SIGSTOP); }
         owner.lose_for_test();
         assert_eq!(terminals.release_lost("stuck:shell"), 0, "not at once: it might still settle");
@@ -4214,7 +4215,7 @@ mod supervised_tests {
         impl Drop for Kill { fn drop(&mut self) { unsafe { libc::kill(self.0, libc::SIGKILL); } } }
         let _orphan = Kill(shell);
         // Killed outright, the supervisor ends nothing: its shell runs on.
-        unsafe { libc::kill(owner.supervisor().unwrap() as i32, libc::SIGKILL); }
+        unsafe { libc::kill(owner.supervisor_for_test().unwrap() as i32, libc::SIGKILL); }
         wait_for("the dead supervisor to be reaped", || owner.lost_for_good());
         std::thread::sleep(Duration::from_millis(200));
         assert!(owner.pending(), "nothing the runtime observes settles it");
@@ -5248,6 +5249,32 @@ time.sleep(60)
         // A pane whose program has gone has nothing in front.
         terminals.kill_all();
         assert!(terminals.fronts().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_key_goes_through_while_the_programs_in_front_are_looked_at() {
+        let sink: Arc<dyn EventSink> = Arc::new(crate::sink::BroadcastSink::new(64));
+        let terminals = Terminals::new();
+        let dir = tempfile::tempdir().unwrap();
+        assert!(terminals.fronts_by(|_| panic!("nothing is open")).is_empty());
+        for id in ["s:1", "s:2"] {
+            let spec = PaneSpec { cwd: dir.path().to_str().unwrap(), cols: 80, rows: 24, command: Some("cmd.exe"), env: &[] };
+            terminals.spawn(sink.clone(), id, spec).unwrap();
+        }
+        // One look for all of them.
+        let mut looks = 0;
+        let fronts = terminals.fronts_by(|shells| {
+            looks += 1;
+            assert_eq!(shells.len(), 2);
+            assert!(terminals.panes.try_lock().is_ok(), "the panes are held while the computer's processes are read");
+            shells.iter().map(|pid| pid + 1).collect()
+        });
+        assert_eq!((looks, fronts.len()), (1, 2));
+        assert!(fronts.iter().all(|front| front.foreground == front.pid + 1 && front.raw));
+        // The real look: each shell is at its prompt, or has the program it starts in front.
+        assert_eq!(terminals.fronts().len(), 2);
+        terminals.kill_all();
     }
 
     #[test]

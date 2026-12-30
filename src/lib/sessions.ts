@@ -55,7 +55,7 @@ export interface SessionStoreState {
   /** Explicit navigation also reveals a destination that was collapsed. */
   navigationVersion: number;
   /** What the workspace shows when no session is selected. */
-  view: "home" | "welcome" | "new" | "issues" | "agents" | "portfolio" | "automations" | "plans" | "skills" | "project" | "bots" | "bot" | "cloud";
+  view: "home" | "welcome" | "new" | "issues" | "agents" | "portfolio" | "automations" | "plans" | "skills" | "project" | "projectSetup" | "bots" | "bot" | "cloud";
   /** Optional workstream section id to focus when opening the Portfolio view. */
   selectedPortfolioWorkstreamId?: string | null;
   /** The issues browser opens its new-issue form when it next shows; it sets this back. */
@@ -276,6 +276,9 @@ export function subscribeSessionStore(listener: () => void): () => void {
 
 let booted = false;
 const workspaceRefreshVersions = new Map<string, number>();
+/** The newest list being read for each project, and the one read that follows it when it was asked for meanwhile. */
+const workspaceReads = new Map<string, Promise<void>>();
+const workspaceFollowUps = new Map<string, Promise<void>>();
 export async function bootSessions() {
   if (booted) return;
   booted = true;
@@ -321,7 +324,7 @@ async function loadIndex() {
   indexListened = true;
   try {
     const registrations: Promise<unknown>[] = [
-      listen<string>("workspaces_changed", (e) => void refreshWorkspaces(e.payload)),
+      listen<string>("workspaces_changed", (e) => void readWorkspacesNow(e.payload)),
       // Another window added, removed or edited a project.
       listen("projects_changed", () => void refreshProjects()),
     ];
@@ -737,6 +740,11 @@ export function openProjectOverview(path: string) {
   focusProject(path, { selectedSessionId: null, view: "project", selectedAutomationId: null, lastProject: path, navigationVersion: state.navigationVersion + 1 });
 }
 
+/** A project's setup and verification page (`Set up <project>`). */
+export function openProjectSetup(path: string) {
+  focusProject(path, { selectedSessionId: null, view: "projectSetup", selectedAutomationId: null, lastProject: path, navigationVersion: state.navigationVersion + 1 });
+}
+
 /** The agent dashboard, like the issues browser, replaces the whole workspace. */
 export function openAgents() {
   set({ selectedSessionId: null, view: "agents", selectedAutomationId: null });
@@ -1004,7 +1012,36 @@ export function clearNewSessionPreset() {
   if (state.newSessionPreset) set({ newSessionPreset: null });
 }
 
-export async function refreshWorkspaces(projectPath: string) {
+/**
+ * Read a project's workspaces again. Each read asks Git about every worktree,
+ * and every turn that ends asks for one, so asks made while one is running
+ * share a single read after it. The promise ends with a read that began after
+ * the ask.
+ */
+export function refreshWorkspaces(projectPath: string): Promise<void> {
+  if (!workspaceReads.has(projectPath)) return readWorkspacesNow(projectPath);
+  let next = workspaceFollowUps.get(projectPath);
+  if (!next) {
+    next = (async () => {
+      for (let running = workspaceReads.get(projectPath); running; running = workspaceReads.get(projectPath)) await running;
+      workspaceFollowUps.delete(projectPath);
+      await readWorkspacesNow(projectPath);
+    })();
+    workspaceFollowUps.set(projectPath, next);
+  }
+  return next;
+}
+
+/** Without waiting for a read that is running: a workspace was removed, restored or renamed, and the list shows it at once. */
+function readWorkspacesNow(projectPath: string): Promise<void> {
+  const read = readWorkspaces(projectPath).finally(() => {
+    if (workspaceReads.get(projectPath) === read) workspaceReads.delete(projectPath);
+  });
+  workspaceReads.set(projectPath, read);
+  return read;
+}
+
+async function readWorkspaces(projectPath: string) {
   const version = (workspaceRefreshVersions.get(projectPath) ?? 0) + 1;
   workspaceRefreshVersions.set(projectPath, version);
   set({ workspacesLoading: { ...state.workspacesLoading, [projectPath]: true } });
@@ -1028,7 +1065,7 @@ export async function renameWorkspace(projectPath: string, path: string, name: s
     set({ newSessionPreset: { projectPath, cwd: renamed.path } });
   }
   for (const session of renamed.sessions) upsertSession(session);
-  await refreshWorkspaces(projectPath);
+  await readWorkspacesNow(projectPath);
   return renamed;
 }
 
@@ -1075,7 +1112,7 @@ export async function removeWorkspace(projectPath: string, path: string, options
   if (options.keepSessions) for (const session of report.sessions) upsertSession(session);
   else removeSessions(report.sessions.map((s) => s.id));
   // Reconcile the full workspace list without blocking the caller or UI.
-  void refreshWorkspaces(projectPath);
+  void readWorkspacesNow(projectPath);
   return report;
 }
 
@@ -1084,7 +1121,7 @@ export async function removeWorkspace(projectPath: string, path: string, options
 export async function restoreWorkspace(sessionId: string, expected: WorkspaceRestorePreview, newBranch: string | null, detached = false) {
   const restored = await api.restoreWorkspace(sessionId, expected, newBranch, detached);
   for (const session of restored) upsertSession(session);
-  await refreshWorkspaces(expected.projectPath);
+  await readWorkspacesNow(expected.projectPath);
   selectSession(sessionId);
 }
 
@@ -1270,7 +1307,7 @@ export async function renameBranch(projectPath: string, from: string, to: string
   const renamed = await api.renameBranch(projectPath, from, to);
   for (const session of renamed.sessions) upsertSession(session);
   set({ projects: state.projects.map((x) => (x.path === projectPath ? renamed.project : x)) });
-  await refreshWorkspaces(projectPath);
+  await readWorkspacesNow(projectPath);
   return renamed.branch;
 }
 

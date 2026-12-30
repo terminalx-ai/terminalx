@@ -594,6 +594,22 @@ fn handle_vault_rpc(manager: &SessionManager, method: &str, params: Value) -> Re
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
             Ok(serde_json::to_value(exec)?)
         }
+        "proxyList" => {
+            let rules = crate::secret_proxy::list_rules().map_err(|err| anyhow::anyhow!("{err}"))?;
+            Ok(serde_json::to_value(rules)?)
+        }
+        "proxySave" => {
+            let input: crate::secret_proxy::ProxiedSecretInput =
+                serde_json::from_value(params["input"].clone())?;
+            let saved =
+                crate::secret_proxy::save_rule(input).map_err(|err| anyhow::anyhow!("{err}"))?;
+            Ok(serde_json::to_value(saved)?)
+        }
+        "proxyDelete" => {
+            let deleted = crate::secret_proxy::delete_rule(string(&params, "id")?)
+                .map_err(|err| anyhow::anyhow!("{err}"))?;
+            Ok(json!(deleted))
+        }
         _ => bail!("unsupported local secret operation"),
     }
 }

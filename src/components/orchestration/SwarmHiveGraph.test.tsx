@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { SwarmWorker } from "@/lib/swarmBoard";
-import { SwarmHiveGraph, SwarmHoneycombGraph } from "./SwarmHiveGraph";
+import { SwarmHiveGraph, SwarmHoneycombGraph, tellingNames } from "./SwarmHiveGraph";
 
 afterEach(cleanup);
 
@@ -81,6 +81,53 @@ it("marks workstreams and workers with the shared pinwheel: busy turns, blocked 
   const rpc = screen.getByTestId("swarm-honeycomb-cell-rpc");
   expect(rpc.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("stopped");
   expect(rpc.innerHTML).not.toContain("warning");
+});
+
+it("names workers that stand close by what tells them apart, and counts none without a task as done or not", () => {
+  const idle = ["review-copy", "review-ui", "review-types", "review-docs", "review-tests"].map((name) => ({ ...worker(name), state: "waiting" as const }));
+  const busy = ["review-api", "review-build", "release-notes"].map((name) => ({ ...worker(name), state: "working" as const }));
+  render(
+    <SwarmHoneycombGraph
+      workers={[worker("coordinator"), ...busy, ...idle]}
+      overview={{
+        version: 1,
+        goal: { title: "Goal" },
+        tasks: [{ id: "t1", title: "Test", state: "active", owners: busy.map((w) => w.name) }],
+        threads: [{ id: "real", title: "Real testing", tasks: ["t1"] }],
+      }}
+    />,
+  );
+  const name = (handle: string) => [...screen.getByTestId(`swarm-honeycomb-cell-${handle}`).querySelectorAll("text")].map((el) => el.textContent).join("");
+  expect(name("review-api")).toBe("api");
+  expect(name("review-build")).toBe("build");
+  expect(name("release-notes")).toMatch(/^rel.*…$/);
+  const all = [...busy, ...idle].map((w) => name(w.name));
+  expect(new Set(all).size).toBe(all.length);
+
+  const other = screen.getByTestId("swarm-honeycomb-group-other").textContent;
+  expect(other).toContain("5 members");
+  expect(other).not.toContain("/5");
+});
+
+it("marks an agent red only for work that failed, not because it was stopped", () => {
+  const overview = { version: 1 as const, goal: { title: "Goal" }, tasks: [{ id: "t1", title: "Tests", state: "failed" as const, owners: ["broken", "taken-off"] }], threads: [{ id: "th", title: "Tests", tasks: ["t1"] }] };
+  render(<SwarmHoneycombGraph workers={[worker("coordinator"), { ...worker("broken"), state: "waiting" }, { ...worker("taken-off"), state: "killed" }, { ...worker("by-hand"), state: "stopped" }]} overview={overview} />);
+  expect(screen.getByTestId("swarm-honeycomb-dot-error-broken")).toBeTruthy();
+  expect(screen.queryByTestId("swarm-honeycomb-dot-error-taken-off")).toBeNull();
+  expect(screen.queryByTestId("swarm-honeycomb-dot-error-by-hand")).toBeNull();
+});
+
+it("leaves a shared start out of a name only while all names stay different", () => {
+  expect(tellingNames(["review-api", "review-build", "release-notes"])).toEqual(["api", "build", "release-notes"]);
+  expect(tellingNames(["ui-fix", "ui-test", "api-fix", "api-docs"])).toEqual(["ui-fix", "test", "api-fix", "docs"]);
+});
+
+it("says states in words, and draws an agent at work as no finished task", () => {
+  render(<SwarmHoneycombGraph workers={[worker("coordinator"), { ...worker("ui"), state: "working" }, { ...worker("rpc"), state: "waiting" }]} />);
+  const ui = screen.getByTestId("swarm-honeycomb-group-worker-ui");
+  expect(ui.textContent).toContain("Working");
+  expect(ui.querySelector("polygon.stroke-add")).toBeNull();
+  expect(screen.getByTestId("swarm-honeycomb-group-worker-rpc").textContent).toContain("Ready for more");
 });
 
 it("avoids orphan trailing digits in hex titles, shows handle labels, puts retired workers in Other, and draws message beams", () => {
@@ -332,7 +379,7 @@ it("derives replay-accurate worker active/retired state per frame instead of sho
   expect(screen.getByTestId("swarm-honeycomb-cell-scout").getAttribute("opacity")).toBe("0.45");
 });
 
-it("names one worker at a time where five share a hexagon, so that no two names run into each other", () => {
+it("names every worker where five share a hexagon, short enough to stand beside each other, with the whole name in the title", () => {
   const handles = ["fix-shell", "fix-desktop", "fix-chat", "fix-panes", "fix-sidebar"];
   const workers: SwarmWorker[] = [
     worker("coordinator"),
@@ -358,15 +405,16 @@ it("names one worker at a time where five share a hexagon, so that no two names 
   );
 
   const cell = (name: string) => screen.getByTestId(`swarm-honeycomb-cell-${name}`);
-  // Too many for a readable name under each: the one pointed at is named, at the size every label has.
-  for (const name of handles) expect(cell(name).querySelector("text")).toBeNull();
+  // Each is named in the little room there is, at the size every label has; the whole name is in the title.
+  for (const name of handles) {
+    const label = cell(name).querySelector("text")!;
+    expect(Number(label.getAttribute("font-size"))).toBeGreaterThanOrEqual(12);
+    expect(cell(name).querySelector("title")?.textContent).toContain(`@${name}`);
+  }
   fireEvent.mouseEnter(cell(handles[3]!));
-  const label = cell(handles[3]!).querySelector("text")!;
-  expect(Number(label.getAttribute("font-size"))).toBeGreaterThanOrEqual(12);
-  expect(handles[3]!.startsWith((label.textContent ?? "").replace("…", ""))).toBe(true);
-  for (const name of handles.filter((other) => other !== handles[3])) expect(cell(name).querySelector("text")).toBeNull();
+  expect(cell(handles[3]!).querySelector("text")!.getAttribute("class")).toBe("fill-foreground");
   fireEvent.mouseLeave(cell(handles[3]!));
-  expect(cell(handles[3]!).querySelector("text")).toBeNull();
+  expect(cell(handles[3]!).querySelector("text")!.getAttribute("class")).toBe("fill-muted-foreground");
 });
 
 it("gives nested StatusPinwheel SVGs explicit numeric user-space width/height so done/working/failed marks never expand across the Hive canvas", () => {

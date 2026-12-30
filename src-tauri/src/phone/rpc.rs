@@ -1954,6 +1954,8 @@ pub(crate) fn dispatch(
         "pipeline.resume" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_resume(connection, params)),
         "pipeline.cancel" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_cancel(connection, params)),
         "pipeline.configure" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_configure(connection, params)),
+        "pipeline.approvePlan" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_approve_plan(connection, params)),
+        "pipeline.requestPlanChanges" => require_driver(device).and_then(|_| super::phase2_issues_pipeline::pipeline_request_plan_changes(connection, params)),
         // Phase 2 — PRO-637: SSH Fleet & Workspace Transfer (`multiMachineTransfer: 1`).
         "sshFleet.list" => super::phase2_fleet_transfer::ssh_fleet_list(params),
         "transfer.targets" => super::phase2_fleet_transfer::transfer_targets(connection, params),
@@ -1990,6 +1992,9 @@ pub(crate) fn dispatch(
         "bots.handoffAction" => require_driver(device).and_then(|_| super::phase3_bots::bots_handoff_action(connection, params)),
         "bots.chatAppUpdate" => require_driver(device).and_then(|_| super::phase3_bots::bots_chat_app_update(connection, params)),
         "bots.setQuietHours" => require_driver(device).and_then(|_| super::phase3_bots::bots_set_quiet_hours(connection, params)),
+        "bots.fixDismiss" => require_driver(device).and_then(|_| super::phase3_bots::bots_fix_dismiss(connection, params)),
+        "bots.checkInNow" => require_driver(device).and_then(|_| super::phase3_bots::bots_checkin_now(connection, params)),
+        "bots.checkInCancel" => require_driver(device).and_then(|_| super::phase3_bots::bots_checkin_cancel(connection, params)),
         // Phase 3 — PRO-639: Live Swarm Board & Orchestrator Runs (`swarmOrchestration: 1`).
         "swarm.overview" => super::phase3_swarm_runs::swarm_overview(connection, params),
         "swarm.board" => super::phase3_swarm_runs::swarm_board(connection, params),
@@ -2518,6 +2523,15 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
     // Where each session's own pipeline stands; older phones ignore it.
     let mut pipelines = super::phase2_issues_pipeline::pipelines_by_author();
     let bots = crate::bots::phone::row_bots();
+    // Soonest active bot check-in per session (sanitized, without internal prompt).
+    let mut checkins_by_session: HashMap<String, Value> = HashMap::new();
+    if let Ok(pending_checkins) = crate::bots::checkins::list(None, None, false) {
+        for checkin in pending_checkins {
+            checkins_by_session
+                .entry(checkin.session_id.clone())
+                .or_insert_with(|| crate::bots::phone::sanitize_checkin(&checkin));
+        }
+    }
     let mut sessions = Vec::new();
     for session in live {
         let summary = snippets.get(&session.id);
@@ -2598,6 +2612,7 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         if let Some(pipeline) = pipeline { row["pipeline"] = pipeline; }
         // The bot it works for, likewise; older phones ignore it.
         if let Some(bot) = bot { row["bot"] = bot; }
+        if let Some(checkin) = checkins_by_session.remove(&session.id) { row["checkIn"] = checkin; }
         sessions.push(row);
     }
     sessions.sort_by(|left, right| {
@@ -10256,6 +10271,7 @@ mod tests {
             "fs.write", "fs.mkdir", "fs.rename", "fs.delete",
             "issues.create", "issues.update", "issues.comment", "issues.commentEdit", "issues.commentDelete",
             "pipeline.start", "pipeline.pause", "pipeline.resume", "pipeline.cancel", "pipeline.configure",
+            "pipeline.approvePlan", "pipeline.requestPlanChanges",
             "transfer.start", "transfer.cancel",
         ];
         for method in driver_methods {
@@ -10922,6 +10938,7 @@ mod tests {
             "bots.dutyCreate", "bots.dutyUpdate", "bots.dutyDelete", "bots.dutyToggle", "bots.dutyRunNow",
             "bots.itemGive", "bots.itemComment", "bots.itemStop", "bots.itemResend", "bots.itemReopen",
             "bots.handoffAction", "bots.chatAppUpdate", "bots.setQuietHours",
+            "bots.fixDismiss", "bots.checkInNow", "bots.checkInCancel",
             "swarm.postMessage", "swarm.addWorker", "swarm.switchModel", "swarm.killWorker", "swarm.setTitle",
             "runs.create", "runs.approvePlan", "runs.rejectPlan", "runs.retryPiece",
             "runs.sendBackPiece", "runs.takeOverPiece", "runs.widenScope", "runs.merge", "runs.cancel",

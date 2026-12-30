@@ -4,7 +4,7 @@ import type { Bot } from "@/types/bots";
 
 // A bot's chat is an ordinary session: the same header, right panel, terminal drawer and shortcuts. So these mount the
 // real bot page over the real SessionView, WorkspacePanes and RightPanel; only what draws the content is stood in.
-const bots = vi.hoisted(() => ({ list: [] as unknown[] }));
+const bots = vi.hoisted(() => ({ list: [] as unknown[], checkins: [] as unknown[] }));
 vi.mock("@tauri-apps/api/core", async () => {
   const { backend } = await import("@/test/tabsBackend");
   return {
@@ -13,6 +13,7 @@ vi.mock("@tauri-apps/api/core", async () => {
     convertFileSrc: (path: string) => path,
     invoke: async (command: string, args: Record<string, unknown> = {}) => {
       if (command === "bot_list") return { revision: 1, bots: bots.list, unreadable: 0 };
+      if (command === "bot_checkins_list") return { checkins: bots.checkins };
       return backend.invoke(command, args);
     },
   };
@@ -45,6 +46,7 @@ vi.mock("@/components/editor/EditorPane", () => ({ EditorPane: ({ entry }: { ent
 const { backend, MAIN, session: entry, tab } = await import("@/test/tabsBackend");
 const store = await import("@/lib/sessions");
 const { bootBots, resetBotsForTests, useBotStore } = await import("@/lib/bots");
+const { resetBotCheckinsForTests } = await import("@/lib/botCheckins");
 const { botViewFor } = await import("@/lib/botChats");
 const { getPrefs, setPrefs } = await import("@/lib/prefs");
 const { resetTabLayouts } = await import("@/lib/tabLayouts");
@@ -96,6 +98,8 @@ beforeEach(() => {
   backend.reset();
   backend.pages = [];
   bots.list = [bot];
+  bots.checkins = [];
+  resetBotCheckinsForTests();
   const quick = { kind: "quick" as const, projectPath: "/scratch/x" };
   backend.sessions = [
     entry("home", HOME, [tab("home-tab", 1)], { ...quick, title: "Home chat", bot: { id: "b1", home: true } }),
@@ -114,6 +118,7 @@ afterEach(async () => {
   editors.dropEditors(() => true);
   terminal.dropSessionTerminals(["home", "other", "plain", "work"]);
   resetBotsForTests();
+  resetBotCheckinsForTests();
   await flush();
 });
 
@@ -203,5 +208,34 @@ describe("a bot's chat beside any other session", () => {
     expect(panel()).toBeTruthy();
     expect(within(panel()).queryByTestId("panel-core-tab-bot")).toBeNull();
     expect(within(panel()).queryByTestId("hub-open-bot")).toBeNull();
+  });
+
+  it("shows a neutral Waiting state in the top bar when a check-in is pending for this chat", async () => {
+    bots.checkins = [
+      {
+        id: "chk_wait",
+        botId: "b1",
+        sessionId: "home",
+        tabId: "home-tab",
+        title: "Check CI",
+        prompt: "INTERNAL_PROMPT",
+        everySeconds: 180,
+        remaining: 2,
+        maxTimes: 3,
+        nextAt: new Date(Date.now() + 180_000).toISOString(),
+        silentOnChatApps: true,
+        createdAt: new Date().toISOString(),
+        state: "pending",
+      },
+    ];
+    await show();
+    const waiting = await screen.findByTestId("bot-header-waiting");
+    expect(waiting.textContent).toBe("Waiting");
+    // Neutral tone only — never blue (text-info / bg-info is reserved for actively working).
+    expect(waiting.innerHTML).toContain("text-muted-foreground");
+    expect(waiting.innerHTML).toContain("bg-faint");
+    expect(waiting.innerHTML).not.toContain("text-info");
+    expect(waiting.innerHTML).not.toContain("bg-info");
+    expect(screen.queryByTestId("bot-header-working")).toBeNull();
   });
 });

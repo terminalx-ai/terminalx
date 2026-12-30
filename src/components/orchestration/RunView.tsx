@@ -115,7 +115,7 @@ function TeamPanel({ swarmId }: { swarmId: string }) {
   const { sessions } = useSessionStore();
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="run-swarm-panel">
-      <LiveSwarmBoard swarmId={swarmId} className="min-h-0 flex-1" onSelectWorker={(worker) => { if (sessions.some((session) => session.id === worker.id)) selectSession(worker.id); }} />
+      <LiveSwarmBoard key={swarmId} swarmId={swarmId} className="min-h-0 flex-1" onSelectWorker={(worker) => { if (sessions.some((session) => session.id === worker.id)) selectSession(worker.id); }} />
     </div>
   );
 }

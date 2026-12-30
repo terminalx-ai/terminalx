@@ -135,11 +135,12 @@ pub(crate) mod windows {
             .collect()
     }
 
-    /// The job in front of the pane whose shell is `shell`: its newest child,
-    /// or the shell itself at its prompt.
-    pub(crate) fn foreground(shell: u32) -> u32 {
-        let Ok(table) = processes() else { return shell };
-        children(&table, shell).into_iter().max_by_key(|(_, when)| *when).map_or(shell, |(pid, _)| pid)
+    /// The job in front of each pane whose shell is in `shells`, in their
+    /// order: the shell's newest child, or the shell itself at its prompt. The
+    /// computer's processes are read once for all of them.
+    pub(crate) fn foregrounds(shells: &[u32]) -> Vec<u32> {
+        let table = processes().unwrap_or_default();
+        shells.iter().map(|&shell| children(&table, shell).into_iter().max_by_key(|(_, when)| *when).map_or(shell, |(pid, _)| pid)).collect()
     }
 
     /// Whether the shell `shell` runs something now. A shell it started that

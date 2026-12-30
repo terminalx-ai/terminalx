@@ -229,6 +229,23 @@ Projects → Scripts. Setup and archive scripts and files to copy are
 not read from repository files yet. See `docs/layered-configuration.md` for every
 file location, the schemas and scope.
 
+### Repository setup status
+
+```text
+terminalx setup status [--project <path>] [--md|--json]
+```
+
+Inspects a repository's setup and verification readiness: GitHub remote and `gh` CLI status,
+connected work sources, discovered start and test commands, optional missing test keys from
+`.env.example`, and the proposed `## How to run and verify` section for `AGENTS.md` (plus
+`.terminalx/verify.json`). Secret values from `.env` or `.env.local` are never printed.
+
+Pass `--md` (the default human-readable output) for a plain Markdown checklist suited to external
+agents, or `--json` for the structured report (`setupPrompt`, `statusCommand`, `checks`,
+`agentsMdSection`, `agentsMdDiff`, `verifyJson`, and `verifyJsonDiff`). When the running app is
+available, `--project` accepts either an attached project selector or a directory path; without
+the app, it inspects the given path or the current working directory directly.
+
 ### Sessions a session started (`parent`)
 
 ```text
@@ -2120,6 +2137,8 @@ terminalx bots items set <item> --check-back <time>|report|off --json
   was updated), you are woken to look for yourself.
 - TerminalX also tells your chat when a session you started from it ends its turn, if you have had
   no turn since. So start the work, say what you wait for, and end your turn.
+  One that goes on by itself (after a usage limit, a lost connection or a restart) has not ended its
+  work: you are told only when it does not go on.
 - An item that links a run cannot be `done` until the run has ended. Both Settings → Experimental
   → Bots and Orchestrator runs must be on: with runs off, `plan` and the approval are refused.
 
@@ -2288,6 +2307,28 @@ terminalx bots suggest --title "<what to do, one line>" --why "<why it is worth 
   it runs, with a message saying to suggest it instead. Kept in
   `$TERMINALX_HOME/bot-suggestions/<bot id>.json`.
 
+#### Fixes
+
+Bots log recurring friction and suggested fixes they run into; the owner reviews, dismisses, or
+opens a pull request from Bots → Fixes or the CLI.
+
+```text
+terminalx bots fix log --title "<what to fix, one line>" --summary "<one-sentence summary>" [--project <name>] [--minutes <n>] [--diff-file <path>] [--file <path>]... [--pr-url <url>] [--bot <bot>] --json
+terminalx bots fixes list [--state needs_you|suggested|in_review|applied|dismissed] [--project <name>] [--all] --json
+terminalx bots fixes dismiss <id> --json
+terminalx bots fixes apply <id> [--pr-url <url>] [--mark-applied] --json
+```
+
+- Logging a matching open fix (same title and project, ignoring case, spacing and trailing
+  punctuation) increments `occurrences`, appends the bot name without duplicating it, accumulates
+  `minutesLost`, and promotes a `suggested` fix to `needs_you` once it reaches 3 occurrences or
+  15 minutes lost.
+- Secrets (tokens, API keys, passwords, bearer headers) and local user home directory paths are
+  scrubbed before writing to `$TERMINALX_HOME/bot-fixes.json`.
+- `bots fixes dismiss` and `bots fixes apply` are owner actions and are refused from a bot's own
+  session. `apply` moves a fix to `in_review` (recording `--pr-url` when given), or to `applied`
+  with `--mark-applied`.
+
 #### A message to another bot
 
 ```text
@@ -2324,6 +2365,23 @@ terminalx bots duty-off <duty> [--bot <bot>] --json
   `person_required`.
 - Switching off gives a bot nothing, so it needs no person; switching a duty on, or changing
   one, is the owner's, in the window.
+
+#### Check-ins
+
+Schedule bounded, self-managed follow-up check-ins in a bot's chat (for example, checking back on CI or a deploy a few times without polling forever):
+
+```text
+terminalx bots checkins add --title "<title>" --prompt "<instruction>" --every 5m --times 3 [--session <session>] [--bot <bot>] [--json]
+terminalx bots checkins list [--bot <bot>] [--session <session>] [--all] [--json]
+terminalx bots checkins run <id> [--bot <bot>] [--json]
+terminalx bots checkins cancel <id> [--bot <bot>] [--json]
+```
+
+- `--every` accepts bounded durations between `30s` and `7d` (such as `90s`, `5m`, `2h`, `1d`).
+- `--times` is bounded between `1` and `20` so a check-in always finishes and never runs indefinitely.
+- `--prompt` is a stateless instruction sent to the bot when the check-in runs; it is not shown verbatim in the chat UI.
+- By default check-ins are silent on connected chat apps (`silentOnChatApps: true`).
+- From a bot's own session, check-ins default to that bot and chat session; a bot can only list, add, run, or cancel its own check-ins.
 
 ### Automations
 

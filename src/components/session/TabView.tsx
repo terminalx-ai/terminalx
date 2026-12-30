@@ -57,6 +57,7 @@ import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
 import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
 import { useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
+import { isLateQuestionPutAway, lateQuestionKey, putLateQuestionAway } from "@/lib/lateQuestions";
 import {
   buildUnifiedModelChoices,
   getModelLoadoutSlot,
@@ -67,6 +68,7 @@ import { CrossAgentSwitchDialog } from "./CrossAgentSwitchDialog";
 import { files as filesApi } from "@/lib/api";
 import { KbdGroup } from "@/components/ui/tooltip";
 import { AlsoSendsTo } from "@/components/bots/BotChatApps";
+import { BotChatCheckinFooter } from "@/components/bots/BotCheckinLine";
 import { goalCommand, goalCommandProblem } from "@/lib/goalCommand";
 import { parseSwarmCommand } from "@/lib/swarmCommand";
 import { sentMessages } from "@/components/chat/useComposerHistory";
@@ -665,6 +667,10 @@ export function TabView({
     () => (local && backend.caps.recovery && !readOnly ? reporterFor(backend.logSessionId, tab.id, active) : null),
     [local, backend.caps.recovery, readOnly, backend.logSessionId, tab.id, active],
   );
+  // Until the saved conversation is read, an empty chat is one still loading, not one with nothing in it.
+  const stillLoading = !readOnly && !(local ? log.loadError : backend.historyError?.(tab.id)) && (!!tab.loadingHistory || (local && !log.loaded));
+  // What a waiting tab waits for is in its conversation: while that loads, only a question already read is shown.
+  const waitingShown = tab.status === "waiting" && (transcript.pendingAsks.length > 0 || !stillLoading);
   const lastTurn = transcript.turns.at(-1);
   // A settled failed turn already renders a single inline FailureCard in chat
   // (with its error text, agent detail, Retry, and Retry in a new chat / Compact).
@@ -694,8 +700,10 @@ export function TabView({
     && backend.caps.write && !gate?.blocked && cutOffByRestart(lastTurn);
   // The agent went on without this answer. A person who comes back can still give it: it goes as a message.
   const [putAway, setPutAway] = useState<string | null>(null);
-  const lateQuestion = !readOnly && backend.caps.write && !gate?.blocked && !transcript.pendingAsks.length && transcript.lateQuestion?.requestId !== putAway ? transcript.lateQuestion : undefined;
-  const warningUp = !failureCardHandlesRecovery && (!!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length));
+  const lateKey = transcript.lateQuestion ? lateQuestionKey(tab.id, transcript.lateQuestion.requestId) : null;
+  const wasPutAway = useMemo(() => lateKey !== null && isLateQuestionPutAway(lateKey), [lateKey]);
+  const lateQuestion = !readOnly && backend.caps.write && !gate?.blocked && !transcript.pendingAsks.length && !wasPutAway && lateKey !== putAway ? transcript.lateQuestion : undefined;
+  const warningUp = !failureCardHandlesRecovery && (!!recovery || (waitingShown && !transcript.pendingAsks.length));
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
   const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
   // The folder holds other code by now: refused with what to do, whatever the turn is doing, and wherever it was sent
@@ -2300,7 +2308,7 @@ export function TabView({
         : <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} automatic={cutOffTurn ? autoResumeControl : null} />}
     </div>
   );
-  const banner = (placement: "top" | "composer") => aboutToGoOn || soonThere ? cutOffNotice(placement) : terminalPrompt ? (placement === "top" ? null :
+  const recoveryBanner = (placement: "top" | "composer") => aboutToGoOn || soonThere ? cutOffNotice(placement) : terminalPrompt ? (placement === "top" ? null :
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2">
       <TerminalPromptCard prompt={terminalPrompt} agent={cloudAgentLabel(tab.harness)}
         busy={recovering || answering || !backend.caps.write} blockedReason={backend.approveBlockedReason ?? null}
@@ -2308,17 +2316,8 @@ export function TabView({
         onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
-  ) : placement === "composer" && lateQuestion ? (
-    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
-      <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
-        expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
-        onAnswer={async (answers) => {
-          if (Object.keys(answers).length) await send(lateAnswer(answers), []);
-          setPutAway(lateQuestion.requestId);
-        }} />
-    </div>
   ) : cutOffTurn || (placement === "composer" && mayContinueCutOff) ? cutOffNotice(placement) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
-    <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
+    <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={waitingShown} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
         models={models.filter(m => m.id !== tab.model && !m.upgrade)} onOpenModels={refreshPickerModels} onPermission={answerPermission} onQuestions={answerQuestions}
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
@@ -2331,6 +2330,26 @@ export function TabView({
         onSignIn={signInAgent ? () => void requestSignIn() : undefined}
         autoResume={autoResumeControl}
         onContinue={continueElsewhere} orgLimit={orgLimit} />
+  );
+  // Above the composer, what stopped the turn comes first and a late question under it: the question can wait, and must
+  // not take the place of Sign in, Stop or "Don't continue". Where the window is low the question gives way, and scrolls.
+  // Each has its own place, so neither starts anew when the other comes or goes: a sign-in goes on, a choice stays.
+  const composerBanners = (
+    <>
+      {recoveryBanner("composer")}
+      {lateQuestion && !terminalPrompt && (
+        <div data-testid="late-question" className="mx-auto max-h-[60vh] min-h-24 w-full max-w-[var(--conversation-max-width,780px)] shrink overflow-y-auto bg-chat px-6 pb-2 @max-[520px]:px-3.5">
+          <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
+            expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
+            onAnswer={async (answers) => {
+              if (Object.keys(answers).length) await send(lateAnswer(answers), []);
+              const key = lateQuestionKey(tab.id, lateQuestion.requestId);
+              putLateQuestionAway(key);
+              setPutAway(key);
+            }} />
+        </div>
+      )}
+    </>
   );
 
   // Memoize derived transcript and TurnBlock/Chat callbacks so memo(TurnBlock) hits on streaming frames.
@@ -2861,8 +2880,7 @@ export function TabView({
       cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
       remote={!local}
       live={live}
-      // Until the saved conversation is read, an empty chat is one still loading, not one with nothing in it.
-      loading={!readOnly && !(local ? log.loadError : backend.historyError?.(tab.id)) && (!!tab.loadingHistory || (local && !log.loaded))}
+      loading={stillLoading}
       // A local or cloud tab whose conversation could not be read says so, and can read it again.
       loadError={!readOnly ? (local ? (log.loadError ?? null) : (backend.historyError?.(tab.id) ?? null)) : null}
       onRetryLoad={!readOnly && (local || backend.retryLoad) ? handleRetryLoad : undefined}
@@ -2939,6 +2957,7 @@ export function TabView({
           waitingFor={waitingHandoff && !handoffTurnPrompt ? { agent: tab.harness, model: tab.model } : undefined}
         />
       }
+      afterTurns={local && typeof session.bot?.id === "string" ? <BotChatCheckinFooter botId={session.bot.id} sessionId={session.id} /> : undefined}
       hideEmptyState={!!waitingHandoff && !transcript.turns.length}
       onGoalCommand={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? sendGoalCommand : undefined}
       onEditGoal={tab.harness === "codex" && !readOnly && backend.caps.write && !gate?.blocked ? editGoal : undefined}
@@ -2976,7 +2995,7 @@ export function TabView({
         <ProgressLine key={tab.id} progress={progress} tabId={tab.id} action={continueOpenSteps && (
           <Button size="xs" variant="outline" disabled={recovering} title={'Send "continue" to the agent in this conversation'} onClick={(e) => { actions.pressedWith(inputOf(e)); void sendContinue("chat"); }}>Continue</Button>
         )} />
-        {banner("composer")}
+        {composerBanners}
         {local && !readOnly && tab.harness === "codex" && (
           <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden @max-[520px]:px-3.5">
             <CodexProjectNotice sessionId={session.id} tabId={tab.id} moved={tab.status} />
@@ -3299,7 +3318,7 @@ export function TabView({
       <Button size="sm" variant="outline" disabled={recovering} title={'Send "continue" to the agent in this conversation'} onClick={(e) => { actions.pressedWith(inputOf(e)); void sendContinue("chat"); }}>Continue here</Button>
     </div>}
     {permissionNotice && <p role="status" className="shrink-0 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">{permissionNotice}</p>}
-    {terminalMode && banner("top")}
+    {terminalMode && recoveryBanner("top")}
     {canReset && tab.resetBackupId && !live && <div role="status" className="flex items-center gap-2 border-b border-border-subtle bg-chrome px-4 py-2 text-xs text-muted-foreground">
       <span>{resetNotice(tab)}</span>
       <Button size="xs" variant="ghost" onClick={() => setResetTarget({ endSeq: null })}>Undo reset</Button>

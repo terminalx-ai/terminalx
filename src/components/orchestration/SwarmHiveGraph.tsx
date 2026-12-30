@@ -20,6 +20,9 @@ import {
   getMessageMentions,
   getWorkerEffectiveModel,
   normalizeHandle,
+  parseDoneMarker,
+  taskStateWord,
+  workerStateWord,
   type SwarmGoalThread,
   type SwarmMessage,
   type SwarmOverview,
@@ -353,6 +356,23 @@ function shortHandle(handle: string, maxLen = 14): string {
   return handle.length > maxLen ? `${handle.slice(0, maxLen - 1)}…` : handle;
 }
 
+/** Centre to centre of workers that stand three in a row. */
+const CLOSE_PITCH = 44;
+
+/**
+ * Names for workers that have little room: a start that several of them share,
+ * such as "review-", is left out, since cut names would then all read the same.
+ */
+export function tellingNames(handles: readonly string[]): string[] {
+  const start = (handle: string) => handle.slice(0, handle.indexOf("-") + 1);
+  const short = handles.map((handle) => {
+    const shared = start(handle) !== "" && handles.filter((other) => start(other) === start(handle)).length > 1;
+    return shared ? handle.slice(start(handle).length) || handle : handle;
+  });
+  // "ui-fix" beside "api-fix" would both read "fix": those keep their whole name.
+  return short.map((name, i) => (short.filter((other) => other === name).length > 1 ? handles[i]! : name));
+}
+
 /** A place's name alone, cut to stand under a worker in a drawing; the whole of it is in the title. */
 const shortPlace = (place: string) => shortHandle(place.split(" · ")[1] ?? place, 16);
 
@@ -463,7 +483,7 @@ function buildHiveClusterCells(
       const sender = normalizeHandle(msg.sender);
       if (sender) {
         seenHandles.add(sender);
-        if (/\[done\]/i.test(msg.text)) doneHandles.add(sender);
+        if (parseDoneMarker(msg.text)) doneHandles.add(sender);
       }
       for (const m of getMessageMentions(msg)) {
         if (m === "all") {
@@ -491,6 +511,7 @@ function buildHiveClusterCells(
     done: number;
     total: number;
     needsYou?: number;
+    review?: number;
     status?: PinwheelState | null;
     workers: SwarmWorker[];
   }> = [];
@@ -540,6 +561,7 @@ function buildHiveClusterCells(
         done,
         total,
         needsYou,
+        review: isReplaying ? 0 : thTasks.filter((t) => t.state === "review").length,
         status,
         workers: [...ownerSet]
           .map((h) => workerByHandle.get(h)!)
@@ -553,14 +575,12 @@ function buildHiveClusterCells(
     );
     if (remaining.length > 0) {
       const visibleRemaining = remaining.filter(isWorkerVisible);
-      const retiredCount = isReplaying
-        ? visibleRemaining.filter((w) => doneHandles.has(normalizeHandle(w.name))).length
-        : remaining.filter((w) => w.state === "killed" || w.state === "stopped").length;
       workstreams.push({
         id: "other",
         title: "Other",
-        done: retiredCount,
-        total: remaining.length,
+        // They own no task here, so there is nothing to count as done.
+        done: 0,
+        total: 0,
         workers: visibleRemaining,
       });
     }
@@ -587,7 +607,8 @@ function buildHiveClusterCells(
         id: th.id,
         title: th.title,
         done,
-        total: total || (th.status === "completed" ? 1 : 0),
+        total,
+        status: th.status === "completed" ? "done" : null,
         workers: matched,
       });
     }
@@ -645,7 +666,8 @@ function buildHiveClusterCells(
         id: ws.id,
         title: ws.title,
         subtitle: [
-          ws.total > 0 ? `${ws.done}/${ws.total}` : `${ws.workers.length} active`,
+          ws.total > 0 ? `${ws.done}/${ws.total}` : `${ws.workers.length} ${ws.workers.length === 1 ? "member" : "members"}`,
+          ws.review ? `${ws.review} to review` : null,
           ws.needsYou ? `${ws.needsYou} ${ws.needsYou === 1 ? "needs" : "need"} you` : null,
         ]
           .filter(Boolean)
@@ -694,8 +716,9 @@ function buildHiveClusterCells(
       rawCells.push({
         id: `worker-${handle}`,
         title: handle === "coordinator" ? "Main agent" : `@${shortHandle(handle, 12)}`,
-        subtitle: w.state,
-        progressRatio: w.state === "done" ? 1 : w.state === "working" ? 0.5 : 0,
+        subtitle: workerStateWord(w.state),
+        // The green line counts finished work: how far a working agent is, nobody knows.
+        progressRatio: w.state === "done" ? 1 : 0,
         isHub: handle === "coordinator",
         workers: [w],
         x,
@@ -787,7 +810,7 @@ export function SwarmHoneycombGraph({
   const donePostSeqByHandle = useMemo(() => {
     const map = new Map<string, number>();
     for (const msg of messages) {
-      if (/\[done\]/i.test(msg.text)) {
+      if (parseDoneMarker(msg.text)) {
         const sender = normalizeHandle(msg.sender);
         if (sender) map.set(sender, Math.max(map.get(sender) ?? 0, msg.seq));
       }
@@ -848,9 +871,9 @@ export function SwarmHoneycombGraph({
       const totalSlots = count + (overflow > 0 ? 1 : 0);
       const cols = cell.isHub ? 1 : totalSlots <= 2 ? Math.max(1, totalSlots) : 3;
       const beeSize = cell.isHub ? 32 : totalSlots > 2 ? 18 : 22;
-      // Two bees leave room for their names; more stand closer, and the one pointed at is named under them.
-      const gapX = totalSlots > 2 ? 16 : 46;
-      const gapY = 8;
+      // Two bees leave room for their names; more stand closer, with short names between the rows where they can be read.
+      const gapX = totalSlots > 2 ? CLOSE_PITCH - beeSize : 46;
+      const gapY = 17;
 
       const slotOrigin = (idx: number) => {
         const row = Math.floor(idx / cols);
@@ -993,6 +1016,10 @@ export function SwarmHoneycombGraph({
                 overflowPos: null,
                 cols: 1,
               };
+              const handles = slotInfo.visible.map(({ worker }) => worker.name);
+              const names = slotInfo.cols < 3
+                ? handles.map((name) => shortHandle(name, handles.length === 2 ? 9 : 14))
+                : tellingNames(handles).map((name) => shortHandle(name, Math.max(3, Math.floor((CLOSE_PITCH - 2) / (unit * 0.56)))));
 
               return (
                 <g
@@ -1100,7 +1127,7 @@ export function SwarmHoneycombGraph({
                   {/* Bees placed neatly inside the cell with handle labels */}
                   {slotInfo.visible.length > 0 ? (
                     <>
-                      {slotInfo.visible.map(({ worker: w, bx, by, beeSize }) => {
+                      {slotInfo.visible.map(({ worker: w, bx, by, beeSize }, slot) => {
                         const handle = normalizeHandle(w.name);
                         const isCoord = handle === "coordinator";
                         const palette = getBeePalette(w.name, isCoord);
@@ -1109,7 +1136,8 @@ export function SwarmHoneycombGraph({
                         const isBeamSource = latestBeams.some((b) => b.from === handle);
                         const renderState = effectiveWorkerState(w);
                         const isRetired = renderState === "killed";
-                        const hasError = !isReplaying && (renderState === "stopped" || failedHandles.has(handle));
+                        // Red is for work that failed, not for an agent that somebody stopped.
+                        const hasError = !isReplaying && !isRetired && failedHandles.has(handle);
 
                         return (
                           <g
@@ -1126,7 +1154,7 @@ export function SwarmHoneycombGraph({
                             }}
                           >
                             <title>
-                              @{w.name} ({renderState}
+                              @{w.name} ({workerStateWord(renderState)}
                               {model ? ` · ${model}` : ""}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""})
                             </title>
                             {(isSelected || isBeamSource) && (
@@ -1165,15 +1193,15 @@ export function SwarmHoneycombGraph({
                                 />
                               </g>
                             ) : null}
-                            {!cell.isHub && (slotInfo.cols < 3 || isSelected) && (
+                            {!cell.isHub && names[slot] && (
                               <text
-                                x={slotInfo.cols < 3 ? bx + beeSize / 2 : cell.x}
-                                y={slotInfo.cols < 3 ? by + beeSize + unit : cell.y + cell.r * 0.8}
+                                x={bx + beeSize / 2}
+                                y={by + beeSize + unit}
                                 textAnchor="middle"
                                 fontSize={unit}
                                 className={isSelected ? "fill-foreground" : "fill-muted-foreground"}
                               >
-                                {shortHandle(w.name, slotInfo.visible.length === 2 ? 9 : 14)}
+                                {names[slot]}
                               </text>
                             )}
                             {/* Only where a worker stands alone is there room for a second line. */}
@@ -1328,7 +1356,7 @@ export function SwarmHoneycombGraph({
                     className="inline-flex items-center gap-1 rounded-md border border-hairline bg-well/70 px-1.5 py-0.5 text-xs text-foreground transition-colors hover:border-accent/60 hover:bg-well"
                   >
                     <span className="font-mono">@{w.name}</span>
-                    <span className="text-muted-foreground">· {w.state}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""}</span>
+                    <span className="text-muted-foreground">· {workerStateWord(w.state)}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""}</span>
                   </button>
                 ))}
               </div>
@@ -1344,12 +1372,12 @@ export function SwarmHoneycombGraph({
                         "shrink-0 rounded px-1.5 py-0.5 font-medium",
                         t.state === "done"
                           ? "bg-add/15 text-add"
-                          : t.state === "failed" || t.state === "blocked"
+                          : t.state === "failed"
                             ? "bg-destructive/15 text-destructive"
                             : "bg-well text-muted-foreground",
                       )}
                     >
-                      {t.state}
+                      {taskStateWord(t.state, questionPending)}
                     </span>
                   </li>
                 ))}
@@ -1656,7 +1684,7 @@ export function SwarmHiveGraph({
                   onClick={() => onSelectWorker?.(node.worker)}
                 >
                   <title>
-                    @{node.worker.name} ({node.worker.state}
+                    @{node.worker.name} ({workerStateWord(node.worker.state)}
                     {effectiveModel ? ` · ${effectiveModel}` : ""}{placeOf?.(node.worker) ? ` · ${placeOf(node.worker)}` : ""})
                   </title>
 

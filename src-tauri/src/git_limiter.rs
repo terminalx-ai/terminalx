@@ -317,9 +317,44 @@ pub fn acquire(lane: GitLane) -> GitPermit<'static> {
     global().acquire(lane)
 }
 
+/// A place in the global limiter, held while one Git command (or one pair of
+/// them piped together) runs.
+pub struct CurrentPermit {
+    _permit: GitPermit<'static>,
+}
+
 /// Acquire a permit from the global limiter in the thread's ambient lane.
-pub fn acquire_current() -> GitPermit<'static> {
-    global().acquire(current_lane())
+///
+/// Prepare the command first and hold the permit only while it runs: a thread
+/// that waits here with a permit in its hands could wait for itself. Every
+/// test that runs Git checks that no thread does.
+pub fn acquire_current() -> CurrentPermit {
+    #[cfg(test)]
+    PLACES.with(|places| {
+        let (taken, held) = places.get();
+        assert!(!held, "this thread waits for a place in the Git limit while it holds one");
+        places.set((taken + 1, true));
+    });
+    CurrentPermit { _permit: global().acquire(current_lane()) }
+}
+
+#[cfg(test)]
+impl Drop for CurrentPermit {
+    fn drop(&mut self) {
+        PLACES.with(|places| places.set((places.get().0, false)));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many places this thread has taken, and whether it holds one now.
+    static PLACES: Cell<(u64, bool)> = const { Cell::new((0, false)) };
+}
+
+/// How many places in the global limiter this thread has taken.
+#[cfg(test)]
+pub(crate) fn places_for_test() -> u64 {
+    PLACES.with(|places| places.get().0)
 }
 
 #[cfg(test)]
@@ -432,6 +467,14 @@ mod tests {
             *order.lock().unwrap(),
             vec![GitLane::Interactive, GitLane::BackgroundPoll, GitLane::Checkpoint]
         );
+    }
+
+    #[test]
+    fn a_thread_that_holds_a_place_may_not_wait_for_another() {
+        let first = acquire_current();
+        assert!(std::panic::catch_unwind(|| drop(acquire_current())).is_err());
+        drop(first);
+        drop(acquire_current());
     }
 
     #[test]

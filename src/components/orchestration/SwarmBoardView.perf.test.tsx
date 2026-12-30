@@ -62,6 +62,7 @@ vi.mock("@/lib/swarmBoard", async (original) => {
 });
 
 import type { SwarmBoardState, SwarmMessage } from "@/lib/swarmBoard";
+import { resetSwarmBoards } from "@/lib/swarmBoardMemory";
 import { computeVisibleMessageWindow, SwarmBoardView } from "./SwarmBoardView";
 
 function buildLargeSwarmState(messageCount: number): SwarmBoardState {
@@ -122,6 +123,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetSwarmBoards();
 });
 
 describe("SwarmBoardView performance and windowing regressions", () => {

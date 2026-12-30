@@ -60,6 +60,10 @@ Options:
                          moving it to <file>.1 when it reaches 8 MB
   --service              Started by the user service: wait while another
                          runtime serves the data directory
+  --portal-listen <addr> Serve the authenticated HTTP setup & board portal on
+                         <host:port> (or set $TERMINALX_SERVE_PORTAL_LISTEN);
+                         loopback only unless --portal-allow-remote is passed
+  --portal-allow-remote  Allow --portal-listen on a non-loopback address
   -V, --version          Print the version
   -h, --help             Print this help
 
@@ -102,6 +106,10 @@ pub struct Options {
     /// A handover record: this process was the runtime it replaces, and
     /// takes over what that one ran (#765).
     pub adopt: Option<PathBuf>,
+    /// Optional authenticated HTTP portal bind address (`--portal-listen`).
+    pub portal_listen: Option<std::net::SocketAddr>,
+    /// Allow `--portal-listen` to bind a non-loopback address.
+    pub portal_allow_remote: bool,
 }
 
 impl Options {
@@ -134,7 +142,7 @@ enum Command {
 
 fn parse(args: &[String]) -> Result<Command> {
     let mut options =
-        Options { idle_grace_seconds: crate::local_runtime::idle::DEFAULT_IDLE_REST.as_secs(), project_root: None, data_dir: None, runtime_kind: RuntimeKind::Local, self_test: false, relay_link: None, log_file: None, service: false, adopt: None };
+        Options { idle_grace_seconds: crate::local_runtime::idle::DEFAULT_IDLE_REST.as_secs(), project_root: None, data_dir: None, runtime_kind: RuntimeKind::Local, self_test: false, relay_link: None, log_file: None, service: false, adopt: None, portal_listen: None, portal_allow_remote: false };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -164,6 +172,11 @@ fn parse(args: &[String]) -> Result<Command> {
             "--adopt" => options.adopt = Some(PathBuf::from(value(flag)?)),
             "--self-test" if inline.is_none() => options.self_test = true,
             "--service" if inline.is_none() => options.service = true,
+            "--portal-listen" => {
+                let raw = value(flag)?;
+                options.portal_listen = Some(raw.parse().with_context(|| format!("--portal-listen must be host:port, got {raw}"))?);
+            }
+            "--portal-allow-remote" if inline.is_none() => options.portal_allow_remote = true,
             "--idle-grace-seconds" => {
                 options.idle_grace_seconds = value(flag)?.parse().context("idle grace must be seconds from 1 to 3600")?;
                 if !(1..=3600).contains(&options.idle_grace_seconds) { bail!("idle grace must be seconds from 1 to 3600"); }
@@ -176,6 +189,11 @@ fn parse(args: &[String]) -> Result<Command> {
     }
     if options.adopt.is_some() && (options.runtime_kind != RuntimeKind::Local || options.self_test || options.relay_link.is_some()) {
         bail!("--adopt takes over a local runtime only");
+    }
+    if let Some(addr) = options.portal_listen {
+        if !addr.ip().is_loopback() && !options.portal_allow_remote {
+            bail!("refusing to bind the HTTP portal to non-loopback address {addr} without --portal-allow-remote");
+        }
     }
     Ok(Command::Serve(options))
 }
@@ -286,6 +304,10 @@ struct Runtime {
     /// The socket this runtime listens on and its agents dial: its own, never
     /// the data dir's published one, which another runtime may hold.
     socket: std::path::PathBuf,
+    /// Control token minted for this runtime, reused by the authenticated portal when enabled.
+    control_token: zeroize::Zeroizing<String>,
+    /// Optional authenticated HTTP portal (`/setup`, `/api/setup/status`, `/board`).
+    portal: Option<crate::serve_cli::portal::RunningPortal>,
     /// The hook and control sockets, as a handover passes them on (#765).
     #[allow(dead_code)]
     bridge: Arc<crate::hooks::Bridge>,
@@ -373,11 +395,24 @@ fn run(options: Options) -> Result<()> {
         std::env::set_var("TERMINALX_HOME", &dir);
     }
     let data_dir = crate::store::root().context("open the state directory")?;
+    let portal_listen = match options.portal_listen {
+        Some(addr) => Some(addr),
+        None => match std::env::var(crate::serve_cli::portal::PORTAL_LISTEN_ENV) {
+            Ok(raw) if !raw.trim().is_empty() => {
+                let addr: std::net::SocketAddr = raw
+                    .trim()
+                    .parse()
+                    .with_context(|| format!("{} must be host:port, got {}", crate::serve_cli::portal::PORTAL_LISTEN_ENV, raw.trim()))?;
+                Some(addr)
+            }
+            _ => None,
+        },
+    };
     #[cfg(unix)]
     let guest_mode = crate::local_vm::guest::Guest::installed_for_root(&data_dir)?;
     #[cfg(not(unix))]
     let guest_mode = false;
-    if guest_mode && (options.runtime_kind != RuntimeKind::Local || options.relay_link.is_some() || options.project_root.is_some()) {
+    if guest_mode && (options.runtime_kind != RuntimeKind::Local || options.relay_link.is_some() || options.project_root.is_some() || portal_listen.is_some()) {
         bail!("Pinned guest cannot expose cloud, relay or generic project routing");
     }
     // A pinned guest is replaced only by its host, never handed over in place.
@@ -460,6 +495,17 @@ fn run(options: Options) -> Result<()> {
         crate::binpath::warm_async();
         runtime.manager.structured_chat().prewarm_defaults_async();
     }
+    if let (Some(addr), false) = (portal_listen, options.self_test) {
+        let token = crate::serve_cli::portal::resolve_portal_token(&runtime.control_token)?;
+        let config = crate::serve_cli::portal::PortalConfig {
+            listen: addr,
+            allow_remote: options.portal_allow_remote,
+            token,
+            data_dir: data_dir.clone(),
+        };
+        let swarms = runtime.manager.swarm_host().manager().clone();
+        runtime.portal = Some(tokio.block_on(crate::serve_cli::portal::start(config, swarms))?);
+    }
     if let (Some((cloud, origin)), false) = (&cloud, options.self_test) {
         report_activity(&runtime, cloud.clone(), origin);
         // An organization route that stops applying moves its tabs to the
@@ -476,6 +522,7 @@ fn run(options: Options) -> Result<()> {
             "projectRoot": runtime.project_root,
             "dataDir": data_dir,
             "socket": runtime.socket,
+            "portalUrl": runtime.portal.as_ref().map(|portal| portal.url.as_str()),
             "cloudWorkspace": cloud.as_ref().map(|(cloud, _)| {
                 let session = cloud.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 json!({
@@ -799,6 +846,8 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     #[cfg(not(unix))]
     let going_on: std::collections::HashSet<String> = std::collections::HashSet::new();
     let handed_over = adopted_any(&adopted);
+    // Before anything here can begin a turn: what is open from before is not this runtime's.
+    let started = crate::checkpoints::runtime_starts(kept_tabs.clone());
     let lifetime = (options.runtime_kind == RuntimeKind::Local && !guest_mode).then(|| {
         crate::local_runtime::Lifetime::starting(crate::local_runtime::idle::clamp_idle_rest(
             Duration::from_secs(options.idle_grace_seconds),
@@ -886,6 +935,12 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         lifetime.window.handed_over(adopted.record.window);
     }
     crate::workspace_setup::recover(&manager);
+    // Dropped once it is known which turns go on by themselves; at once where none is looked at.
+    let (turns_taken_up, taken_up_by) = std::sync::mpsc::channel::<()>();
+    let turns_taken_up = (options.runs_local_work() && !guest_mode).then_some(turns_taken_up);
+    if !options.self_test {
+        manager.swarm_host().settle_after_restart_soon(taken_up_by);
+    }
     let hooked = manager.clone();
     // A cloud browser session never outlives its agent's CLI launch (PRO-209).
     let launches = manager.clone();
@@ -910,6 +965,7 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     if vm_supervisor.is_some() { service=service.with_vm_controller(); }
     let hook_lifetime = lifetime.clone();
     let served_endpoint = control_endpoint.clone();
+    let control_token = zeroize::Zeroizing::new(control_endpoint.token.clone());
     let on_hook = move |frame| {
         let _request = match hook_lifetime.as_ref().map(|life| life.enter()).transpose() {
             Ok(request) => request,
@@ -972,7 +1028,12 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         if options.runtime_kind == RuntimeKind::Local && !options.self_test {
             // Their transcripts are read for it, which nothing here waits for.
             let (manager, kept) = (manager.clone(), kept_tabs.clone());
-            let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || manager.continue_cut_off_turns(&kept, &automated));
+            let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || {
+                manager.continue_cut_off_turns(&kept, &automated);
+                drop(turns_taken_up);
+                // Last, once it is known who goes on.
+                manager.close_orphaned_turns(started, &kept, &automated);
+            });
             if let Err(error) = spawned { log::error!("continue the turns that were cut off: {error}"); }
         }
         // Agents nobody is using are stopped, here where they run (#696).
@@ -1036,7 +1097,7 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     if adopted.is_some() {
         bridge.thaw();
     }
-    Ok(Runtime { _settings_watcher: settings_watcher, lifetime, sink, host, terminals, manager, socket, bridge, project_root, interrupted, pipelines,
+    Ok(Runtime { _settings_watcher: settings_watcher, lifetime, sink, host, terminals, manager, socket, control_token, portal: None, bridge, project_root, interrupted, pipelines,
         #[cfg(unix)] guest, #[cfg(unix)] vm_supervisor })
 }
 
@@ -1494,6 +1555,7 @@ fn start_relay_host(
 }
 
 fn shutdown(runtime: &mut Runtime, data_dir: &std::path::Path) {
+    if let Some(portal) = &runtime.portal { portal.shutdown(); }
     if let Some(lifetime)=&runtime.lifetime { lifetime.begin_shutdown(); }
     #[cfg(unix)]
     if let Some(guest)=&runtime.guest {guest.shutdown();}
@@ -1654,7 +1716,8 @@ mod tests {
         let Some(root) = std::env::var_os("TERMINALX_TEST_SHARING_REPLY_OWNER") else { return };
         run(Options { idle_grace_seconds: 30, project_root: None,
             data_dir: Some(root.into()), runtime_kind: RuntimeKind::Local,
-            self_test: false, relay_link: None, log_file: None, service: false, adopt: None }).unwrap();
+            self_test: false, relay_link: None, log_file: None, service: false, adopt: None,
+            portal_listen: None, portal_allow_remote: false }).unwrap();
     }
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -1676,6 +1739,8 @@ mod tests {
                 log_file: None,
                 service: false,
                 adopt: None,
+                portal_listen: None,
+                portal_allow_remote: false,
             })
         );
     }
@@ -1706,6 +1771,18 @@ mod tests {
         assert!(parse(&args(&["--no-pairing"])).is_err());
         assert!(parse(&args(&["--log-file"])).is_err());
         assert_eq!(parse(&args(&["--help", "--bogus"])).unwrap(), Command::Help);
+        assert!(parse(&args(&["--portal-listen", "0.0.0.0:6769"])).is_err());
+        assert!(parse(&args(&["--portal-listen", "not-an-addr"])).is_err());
+    }
+
+    #[test]
+    fn parses_portal_listen_options() {
+        let Command::Serve(local) = parse(&args(&["--portal-listen", "127.0.0.1:0"])).unwrap() else { panic!("expected serve") };
+        assert_eq!(local.portal_listen, Some("127.0.0.1:0".parse().unwrap()));
+        assert!(!local.portal_allow_remote);
+        let Command::Serve(remote) = parse(&args(&["--portal-listen", "0.0.0.0:6769", "--portal-allow-remote"])).unwrap() else { panic!("expected serve") };
+        assert_eq!(remote.portal_listen, Some("0.0.0.0:6769".parse().unwrap()));
+        assert!(remote.portal_allow_remote);
     }
 
     #[test]

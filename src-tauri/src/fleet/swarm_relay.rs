@@ -17,10 +17,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{anyhow, bail, Result};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -30,14 +29,11 @@ use crate::fleet::placement::{
     FleetPlacementPreview,
 };
 use crate::swarm_board::{
-    extract_mentions, normalize_handle, parse_done_marker, PostMessageOptions, SwarmBoardMessage,
+    extract_mentions, normalize_handle, parse_blocked_marker, parse_done_marker, PostMessageOptions, SwarmBoardMessage,
     SwarmMachineKind, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
     SwarmTurnOutcome, SwarmWorkspaceMode,
 };
 use crate::swarm_host::{failed_turn_report, plain_for_board, RemoteTabState};
-
-static BLOCKED_MARKER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(?:^|\s)\[blocked\](?:\s|$)").expect("valid blocked regex"));
 
 /// RPC namespace chosen for a remote target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -784,7 +780,7 @@ impl FleetSwarmRelay {
                 .to_string(),
         );
         lines.push(
-            "Report completion with `[done]` and mention `@coordinator`; if stuck, include `[blocked]` and mention `@coordinator`."
+            "When you are finished, begin your last answer with [done] @coordinator. If you are stuck, begin it with [blocked] @coordinator and say what you need."
                 .to_string(),
         );
         lines.push(String::new());
@@ -923,7 +919,7 @@ impl FleetSwarmRelay {
         };
         let trimmed = failed_text.as_deref().unwrap_or(output_text).trim();
         let detected_done = failed_text.is_none() && parse_done_marker(trimmed);
-        let detected_blocked = failed_text.is_none() && !detected_done && BLOCKED_MARKER_RE.is_match(trimmed);
+        let detected_blocked = failed_text.is_none() && !detected_done && parse_blocked_marker(trimmed);
         let mentions = extract_mentions(trimmed);
         let mentioned_coordinator = mentions.iter().any(|m| m == "coordinator" || m == "all");
 
@@ -1028,7 +1024,7 @@ impl FleetSwarmRelay {
         session_id: &str,
         tab_id: &str,
     ) -> bool {
-        matches!(self.remote_tab_state(target, session_id, tab_id), RemoteTabState::Busy | RemoteTabState::Away)
+        matches!(self.remote_tab_state(target, session_id, tab_id), RemoteTabState::Busy | RemoteTabState::Away | RemoteTabState::Asleep)
     }
 
     /// [`Self::is_remote_busy`], telling why a worker cannot be sent to.
@@ -1050,6 +1046,7 @@ impl FleetSwarmRelay {
             }),
         ) {
             Ok(resp) if resp["gone"] == true => RemoteTabState::Gone,
+            Ok(resp) if resp["asleep"] == true => RemoteTabState::Asleep,
             Ok(resp) if resp["busy"] == false => RemoteTabState::Free,
             Ok(_) => RemoteTabState::Busy,
             Err(_) => RemoteTabState::Away,

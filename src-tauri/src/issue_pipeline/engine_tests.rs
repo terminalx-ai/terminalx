@@ -182,6 +182,10 @@ struct World {
     busy: BTreeSet<String>,
     /// Those with a message in the held queue.
     holding: BTreeSet<String>,
+    /// Those a message of their team waits to wake.
+    team_writes: BTreeSet<String>,
+    /// Those whose agent does not run. Its tab says whether it was stopped for sitting idle.
+    gone: BTreeSet<String>,
     /// Those whose turn began with a message not known to be a person's.
     by_agent: BTreeSet<String>,
     /// Asks the store whether a ticket's run goes on by itself, as a computer does.
@@ -294,6 +298,8 @@ impl FakeHost {
             running: BTreeSet::new(),
             busy: BTreeSet::new(),
             holding: BTreeSet::new(),
+            team_writes: BTreeSet::new(),
+            gone: BTreeSet::new(),
             by_agent: BTreeSet::new(),
             asks_the_store: false,
             stopped_agents: Vec::new(),
@@ -377,6 +383,15 @@ impl Host for FakeHost {
 
     fn holds_message(&self, who: &SessionRef) -> bool {
         self.world().holding.contains(&key(who))
+    }
+
+    fn team_message_waits(&self, who: &SessionRef) -> bool {
+        self.world().team_writes.contains(&key(who))
+    }
+
+    fn takes_a_message(&self, who: &SessionRef) -> bool {
+        let world = self.world();
+        super::host::takes_a_message(!world.gone.contains(&key(who)), world.sessions.get(&who.session_id), &who.tab_id)
     }
 
     fn unattended(&self, pipeline: &Pipeline) -> bool {
@@ -6440,6 +6455,9 @@ mod ci_fix;
 
 #[path = "ticket_tests.rs"]
 mod ticket;
+
+#[path = "triage_tests.rs"]
+mod triage;
 
 #[path = "restart_tests.rs"]
 mod restart;

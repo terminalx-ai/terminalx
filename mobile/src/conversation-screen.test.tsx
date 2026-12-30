@@ -413,6 +413,29 @@ describe("mobile transcript ordering (#384)", () => {
     expect(container.textContent).not.toContain("The agent went on without an answer.");
   });
 
+  it("keeps a question put away with Skip away, also after the app was closed", async () => {
+    const ts = "2026-12-05T10:00:00Z";
+    mocks.app.api.deviceScope = async () => "driver";
+    mocks.app.api.tail.mockResolvedValue({ events: [
+      at(1, ts, { type: "user_message", text: "Release it", queued: false }),
+      at(2, ts, { type: "questions_asked", requestId: "q1", toolUseId: "", questions: [{ question: "Ship it?", multiSelect: false, freeText: false, options: [{ label: "Yes" }, { label: "No" }] }] }),
+      at(3, ts, { type: "permission_decided", requestId: "q1", allowed: false, label: "Lapsed", automatic: true }),
+      at(4, ts, { type: "turn_completed", status: "ok", authFailed: false }),
+    ], hasMore: false });
+    await render();
+    expect(container.textContent).toContain("The agent went on without an answer.");
+    await click("Skip");
+    expect(container.textContent).not.toContain("The agent went on without an answer.");
+    expect(mocks.app.api.sendSession).not.toHaveBeenCalled();
+    // Closed and opened again: nothing is left in memory, only what the phone stored.
+    await act(async () => { root.unmount(); });
+    forgetConversationState("");
+    root = createRoot(container);
+    await render();
+    expect(container.textContent).toContain("Release it");
+    expect(container.textContent).not.toContain("The agent went on without an answer.");
+  });
+
   it("says that a message from the phone waits for the answer while the agent asks something", async () => {
     const held = { items: [], sending: null, next: null, paused: false, error: null };
     mocks.app.api.features = async () => ({ messageQueue: 1 });

@@ -12,6 +12,7 @@ pub mod arrange;
 pub mod changes;
 pub mod channels;
 pub mod chat_apps;
+pub mod checkins;
 #[cfg(test)]
 pub(crate) mod chat_app_test_server;
 pub mod memory;
@@ -23,6 +24,7 @@ pub mod duties;
 pub mod brief;
 pub mod builtins;
 pub mod enforce;
+pub mod fixes;
 pub mod handoffs;
 pub mod items;
 pub mod phone;

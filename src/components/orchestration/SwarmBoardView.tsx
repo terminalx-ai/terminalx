@@ -56,6 +56,7 @@ import {
   SwarmHiveGraph,
   SwarmHoneycombGraph,
   SwarmMascotAvatar,
+  tellingNames,
 } from "@/components/orchestration/SwarmHiveGraph";
 import { TaskDagDock } from "@/components/orchestration/TaskDagDock";
 import { WithTooltip } from "@/components/ui/tooltip";
@@ -64,6 +65,7 @@ import { copyText } from "@/lib/clipboard";
 import { confirmInApp } from "@/lib/confirm";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { cn } from "@/lib/cn";
+import { useMachineCatalog } from "@/lib/machineCatalog";
 import { useMachineConnections } from "@/lib/machineConnections";
 import { useModels } from "@/lib/models";
 import {
@@ -76,10 +78,13 @@ import {
   getWorkerEffectiveModel,
   groupMessagesByThread,
   normalizeHandle,
+  parseDoneMarker,
   tokenizeMessageContent,
+  workerStateWord,
   type MessageSegment,
   type PublishedSwarmOverview,
   type SwarmBoardState,
+  type SwarmHeldWake,
   type SwarmHostStats,
   type SwarmMachineTarget,
   type SwarmMessage,
@@ -88,6 +93,7 @@ import {
   type SwarmWorker,
   type SwarmWorkerState,
 } from "@/lib/swarmBoard";
+import { readingPlace, rememberReadingPlace, rememberSwarmTab, shownSwarmTab, UNFOLDED_AGENT, useTeamState } from "@/lib/swarmBoardMemory";
 import type { SwarmPlanTask, SwarmWorkspaceMode } from "@/lib/swarmClient";
 import { parseMachineTargetToken } from "@/lib/swarmCommand";
 import { workerPlace } from "@/components/orchestration/workerPlace";
@@ -114,6 +120,8 @@ export interface AddWorkerDraft {
   effort?: string;
   workspaceMode: SwarmWorkspaceMode;
   machineTarget?: SwarmMachineTarget;
+  /** The project on the chosen paired machine, by its id there, when that machine has several. */
+  project?: string;
 }
 
 export interface SwarmRunHistoryItem {
@@ -134,7 +142,7 @@ export interface SwarmBoardViewProps {
   overview?: PublishedSwarmOverview | null;
   /** Optional explicit host telemetry stats (defaults to `state.hostStats`). */
   hostStats?: SwarmHostStats | null;
-  /** Initial active view tab (defaults to `"overview"`; `"hive"` maps to `"graph"`). */
+  /** Initial active view tab (defaults to the one last shown for this team, else `"overview"`; `"hive"` maps to `"graph"`). */
   initialTab?: SwarmBoardTab;
   /** Handle of the current viewer/sender when composing quick replies (defaults to `"coordinator"`). */
   currentHandle?: string;
@@ -155,10 +163,11 @@ export interface SwarmBoardViewProps {
   /** Whether clicking a worker also opens the inline inspector drawer (default true). */
   inlineWorkerInspector?: boolean;
   /** Called when the user submits a message from the on-demand reply / post composer. */
-  onSendMessage?: (draft: SwarmMessageDraft) => void;
+  /** Rejects when the message could not be sent: the board then says why and keeps the text. */
+  onSendMessage?: (draft: SwarmMessageDraft) => unknown;
   /** Called when the user marks the board read up to the latest message seq. */
   onMarkRead?: (upToSeq: number) => void;
-  /** Called when a user clicks a worker tile/row/node to inspect or focus that worker. */
+  /** Called when a user clicks an agent on the map or beside a task. Its row and its tile show it on the board itself. */
   onSelectWorker?: (worker: SwarmWorker) => void;
   /**
    * Called when the user opens a worker's own agent tab from its Members row
@@ -196,6 +205,11 @@ export interface SwarmBoardViewProps {
   defaultWorkerModel?: string | null;
   /** Default worker effort inherited from session / project / global config. */
   defaultWorkerEffort?: string | null;
+  /**
+   * Where the team is led when that is not this computer. Its agents can only work where that machine reaches:
+   * there alone without the app (`hasWindow` false), else also on what is paired with it, which is not known here.
+   */
+  ledElsewhere?: { name: string; hasWindow: boolean } | null;
   /** Default worker machine target inherited from session / project / global config. */
   defaultMachineTarget?: SwarmMachineTarget | null;
   /** Ordered run-history chain (oldest -> newest) when this swarm belongs to a multi-run task chain. */
@@ -454,40 +468,40 @@ export function computeVisibleMessageWindow(
 }
 
 interface SwarmComposerProps {
+  swarmId: string;
   workers: readonly SwarmWorker[];
   replyTo: SwarmMessage | null;
   replyNonce: number;
   appliedReplyNonceRef: MutableRefObject<number>;
   selectedThreadId: string | null;
-  savedDraftRef: MutableRefObject<string>;
-  onSendMessage: (draft: SwarmMessageDraft) => void;
+  onSendMessage: (draft: SwarmMessageDraft) => unknown;
+  onSent?: () => void;
   onCancelReply: () => void;
   onClose: () => void;
 }
 
 /**
- * Isolated reply/post composer holding its own `draftText` state so typing never
- * re-renders the parent board view or any settled message rows.
+ * Isolated reply/post composer holding its own `draftText` state in per-team memory
+ * so typing never re-renders the parent board view or any settled message rows,
+ * while drafts and send errors survive board remounts.
  */
 const SwarmComposer = memo(function SwarmComposer({
+  swarmId,
   workers,
   replyTo,
   replyNonce,
   appliedReplyNonceRef,
   selectedThreadId,
-  savedDraftRef,
   onSendMessage,
+  onSent,
   onCancelReply,
   onClose,
 }: SwarmComposerProps) {
-  // Keep initializer pure (no ref mutation) so React.StrictMode's double-invocation
-  // never skips applying the Reply mention prefix on initial mount.
-  const [draftText, setDraftText] = useState(() => savedDraftRef.current);
+  const [draftText, setDraftText] = useTeamState(swarmId, "draft", "");
+  /** Why the last message was not sent. */
+  const [sendFailed, setSendFailed] = useTeamState<string | null>(swarmId, "sendFailed", null);
+  const [sending, setSending] = useTeamState(swarmId, "sending", false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    savedDraftRef.current = draftText;
-  }, [draftText, savedDraftRef]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
@@ -504,7 +518,7 @@ const SwarmComposer = memo(function SwarmComposer({
     }
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => window.clearTimeout(timer);
-  }, [replyTo, replyNonce, appliedReplyNonceRef]);
+  }, [replyTo, replyNonce, appliedReplyNonceRef, setDraftText]);
 
   const insertMention = (handle: string) => {
     const normalized = normalizeHandle(handle);
@@ -517,26 +531,40 @@ const SwarmComposer = memo(function SwarmComposer({
     window.setTimeout(() => inputRef.current?.focus(), 0);
   };
 
-  const handleSubmitMessage = (event?: FormEvent) => {
+  const handleSubmitMessage = async (event?: FormEvent) => {
     event?.preventDefault();
     const trimmed = draftText.trim();
-    if (!trimmed) return;
-    const mentions = extractMentions(trimmed);
-    onSendMessage({
-      text: trimmed,
-      threadId: selectedThreadId ?? replyTo?.threadId,
-      replyToSeq: replyTo?.seq,
-      mentions,
-    });
-    setDraftText("");
-    savedDraftRef.current = "";
-    onCancelReply();
+    if (!trimmed || sending) return;
+    setSendFailed(null);
+    setSending(true);
+    try {
+      const sent = onSendMessage({
+        text: trimmed,
+        threadId: selectedThreadId ?? replyTo?.threadId,
+        replyToSeq: replyTo?.seq,
+        mentions: extractMentions(trimmed),
+      });
+      onSent?.();
+      // The text stays in the field until it is sent: a refusal costs nobody what they wrote.
+      await sent;
+      setDraftText("");
+      onCancelReply();
+    } catch (e) {
+      const why = errorMessage(e).replace(/^internal: /, "");
+      setSendFailed(
+        MAY_HAVE_ARRIVED_RE.test(why)
+          ? "It may not have arrived. Look at the messages before you send it again."
+          : `Not sent. ${why}`,
+      );
+    } finally {
+      setSending(false);
+    }
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
-      handleSubmitMessage();
+      void handleSubmitMessage();
       return;
     }
     if (event.key === "Escape") {
@@ -551,7 +579,7 @@ const SwarmComposer = memo(function SwarmComposer({
 
   return (
     <form
-      onSubmit={handleSubmitMessage}
+      onSubmit={(event) => void handleSubmitMessage(event)}
       data-testid="swarm-composer-form"
       className="tx-field tx-unfold mt-1 space-y-2 rounded-xl p-3"
     >
@@ -580,28 +608,32 @@ const SwarmComposer = memo(function SwarmComposer({
         data-testid="swarm-composer-input"
         rows={2}
         value={draftText}
+        readOnly={sending}
         onChange={(e) => setDraftText(e.target.value)}
         onKeyDown={handleComposerKeyDown}
         placeholder="Write to the team. Name an agent with @, or use @all"
         className="w-full resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-faint"
       />
 
+      {sendFailed && <p role="alert" className="text-xs text-destructive">{sendFailed}</p>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
-          {workers.slice(0, 5).map((w) => {
-            const h = normalizeHandle(w.name);
-            return (
-              <button
-                key={w.id}
-                type="button"
-                data-testid={`swarm-mention-pill-${h}`}
-                onClick={() => insertMention(h)}
-                className="rounded-[8px] bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
-              >
-                @{h}
-              </button>
-            );
-          })}
+          {workers
+            .filter((w) => w.state !== "stopped" && w.state !== "killed")
+            .map((w) => {
+              const h = normalizeHandle(w.name);
+              return (
+                <button
+                  key={w.id}
+                  type="button"
+                  data-testid={`swarm-mention-pill-${h}`}
+                  onClick={() => insertMention(h)}
+                  className="rounded-[8px] bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  @{h}
+                </button>
+              );
+            })}
           <button
             type="button"
             data-testid="swarm-mention-pill-all"
@@ -623,7 +655,7 @@ const SwarmComposer = memo(function SwarmComposer({
           <Button
             type="submit"
             size="xs"
-            disabled={!draftText.trim()}
+            disabled={sending || !draftText.trim()}
             data-testid="swarm-composer-send"
           >
             <Send aria-hidden className="size-3" />
@@ -801,6 +833,7 @@ interface SwarmMessageFeedProps {
   autoFollow: boolean;
   hasActiveFilters: boolean;
   filterKey: string;
+  scrollToEndNonce: number;
   onClearFilters: () => void;
   onToggleFrom: (senderHandle: string) => void;
   onToggleMention: (handle: string) => void;
@@ -823,6 +856,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
   autoFollow,
   hasActiveFilters,
   filterKey,
+  scrollToEndNonce,
   onClearFilters,
   onToggleFrom,
   onToggleMention,
@@ -842,9 +876,10 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
   const [viewportWidth, setViewportWidth] = useState(0);
   const prevWidthRef = useRef(0);
   const [fallbackCount, setFallbackCount] = useState(INITIAL_TAIL_MESSAGES);
-  const [pinnedToTail, setPinnedToTail] = useState(autoFollow);
-  const pinnedToTailRef = useRef(autoFollow);
+  const [pinnedToTail, setPinnedToTail] = useState(() => autoFollow && readingPlace(swarmId) === null);
+  const pinnedToTailRef = useRef(pinnedToTail);
   pinnedToTailRef.current = pinnedToTail;
+  const [awayFromFeedEnd, setAwayFromFeedEnd] = useState(() => readingPlace(swarmId) !== null);
   const [band, setBand] = useState({ start: 0, end: 0 });
   const prevLengthRef = useRef(messages.length);
   const prevAutoFollowRef = useRef(autoFollow);
@@ -853,6 +888,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
   const prevHeightsSwarmIdRef = useRef(swarmId);
   const prevMeasuredWidthRef = useRef(0);
   const prevExpandedRef = useRef(expandedMessages);
+  const prevScrollToEndNonceRef = useRef(scrollToEndNonce);
 
   const messageTops = useMemo(() => {
     if (prevHeightsSwarmIdRef.current !== swarmId) {
@@ -874,12 +910,44 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
   }, [swarmId, messages, viewportWidth]);
   topsRef.current = messageTops;
 
-  // Reset scroll window state synchronously before paint when switching swarm runs.
-  useLayoutEffect(() => {
-    if (prevSwarmIdRef.current === swarmId) return;
-    prevSwarmIdRef.current = swarmId;
-    setFallbackCount((prev) => (prev === INITIAL_TAIL_MESSAGES ? prev : INITIAL_TAIL_MESSAGES));
+  // Someone who scrolled up is reading: new messages wait below until they come back to the end.
+  const goToFeedEnd = useCallback(() => {
+    pinnedToTailRef.current = autoFollow;
+    setPinnedToTail(autoFollow);
+    setAwayFromFeedEnd(false);
+    rememberReadingPlace(swarmId, null);
     const el = feedScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [autoFollow, swarmId]);
+
+  useLayoutEffect(() => {
+    if (prevScrollToEndNonceRef.current === scrollToEndNonce) return;
+    prevScrollToEndNonceRef.current = scrollToEndNonce;
+    goToFeedEnd();
+  }, [scrollToEndNonce, goToFeedEnd]);
+
+  // Restore saved reading place on mount, and reset scroll window synchronously when switching swarm runs.
+  useLayoutEffect(() => {
+    const switched = prevSwarmIdRef.current !== swarmId;
+    if (switched) {
+      prevSwarmIdRef.current = swarmId;
+      setFallbackCount((prev) => (prev === INITIAL_TAIL_MESSAGES ? prev : INITIAL_TAIL_MESSAGES));
+    }
+    const el = feedScrollRef.current;
+    const place = readingPlace(swarmId);
+    if (place !== null) {
+      pinnedToTailRef.current = false;
+      setPinnedToTail((prev) => (prev ? false : prev));
+      setAwayFromFeedEnd(true);
+      if (el) el.scrollTop = place;
+      const height = el ? Math.round(el.clientHeight) || viewportHeight : viewportHeight;
+      if (height > 0) {
+        setBand(computeVisibleMessageWindow(topsRef.current, place, height, false, INITIAL_TAIL_MESSAGES));
+      }
+      return;
+    }
+    if (!switched) return;
+    setAwayFromFeedEnd(false);
     if (autoFollow) {
       pinnedToTailRef.current = true;
       setPinnedToTail((prev) => (prev ? prev : true));
@@ -902,6 +970,8 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     if (autoFollow) {
       pinnedToTailRef.current = true;
       setPinnedToTail((prev) => (prev ? prev : true));
+      setAwayFromFeedEnd(false);
+      rememberReadingPlace(swarmId, null);
       setBand((prev) => (prev.start === 0 && prev.end === 0 ? prev : { start: 0, end: 0 }));
       if (el) el.scrollTop = el.scrollHeight;
     } else {
@@ -910,10 +980,10 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
       setPinnedToTail((prev) => (prev ? false : prev));
       setBand(computeVisibleMessageWindow(topsRef.current, 0, el?.clientHeight ?? viewportHeight, false, INITIAL_TAIL_MESSAGES));
     }
-  }, [filterKey, autoFollow, viewportHeight]);
+  }, [filterKey, autoFollow, viewportHeight, swarmId]);
 
-  // Re-pin to the newest message when Follow is enabled and messages arrive or Follow turns back on,
-  // and immediately unpin when Follow is toggled off so subsequent arrivals never auto-scroll or jump.
+  // Keep following the newest message when already at the end or when Follow turns back on,
+  // leave someone who scrolled up where they are, and immediately unpin when Follow turns off.
   useLayoutEffect(() => {
     const lengthIncreased = messages.length > prevLengthRef.current;
     const turnedOnFollow = autoFollow && !prevAutoFollowRef.current;
@@ -921,9 +991,13 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     prevLengthRef.current = messages.length;
     prevAutoFollowRef.current = autoFollow;
 
-    if (autoFollow && (lengthIncreased || turnedOnFollow)) {
+    if (autoFollow && ((lengthIncreased && pinnedToTailRef.current) || turnedOnFollow)) {
       pinnedToTailRef.current = true;
       setPinnedToTail((prev) => (prev ? prev : true));
+      if (turnedOnFollow) {
+        setAwayFromFeedEnd(false);
+        rememberReadingPlace(swarmId, null);
+      }
       const el = feedScrollRef.current;
       if (el) el.scrollTop = el.scrollHeight;
     } else if (turnedOffFollow) {
@@ -942,7 +1016,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
         setBand((was) => (was.start === next.start && was.end === next.end ? was : next));
       }
     }
-  }, [messages.length, autoFollow, viewportHeight, fallbackCount]);
+  }, [messages.length, autoFollow, viewportHeight, fallbackCount, swarmId]);
 
   // Keep the scroll container pinned to the newest message on mount, viewport resize, and whenever pinnedToTail flips true.
   useLayoutEffect(() => {
@@ -978,11 +1052,14 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     const el = feedScrollRef.current;
     if (!el) return;
     const height = Math.round(el.clientHeight) || 0;
+    const distFromBottom = el.scrollHeight - el.scrollTop - height;
+    const atEnd = distFromBottom < 48;
+    setAwayFromFeedEnd(!atEnd);
+    rememberReadingPlace(swarmId, atEnd ? null : el.scrollTop);
     if (height <= 0) return;
     if (height !== viewportHeight) {
       setViewportHeight(height);
     }
-    const distFromBottom = el.scrollHeight - el.scrollTop - height;
     const nearBottom = autoFollow && distFromBottom <= NEAR_BOTTOM_PX;
     if (pinnedToTailRef.current !== nearBottom) {
       pinnedToTailRef.current = nearBottom;
@@ -996,7 +1073,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
       fallbackCount,
     );
     setBand((was) => (was.start === next.start && was.end === next.end ? was : next));
-  }, [autoFollow, viewportHeight, fallbackCount]);
+  }, [autoFollow, viewportHeight, fallbackCount, swarmId]);
 
   const effectivePinnedToTail = autoFollow && pinnedToTail;
   const knownBand = band.end > band.start && band.end <= messages.length;
@@ -1074,12 +1151,13 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     start === 0 && end === messages.length ? messages : messages.slice(start, end);
 
   return (
-    <div
-      ref={feedScrollRef}
-      data-testid="swarm-feed"
-      onScroll={readScrollWindow}
-      className="min-h-0 flex-1 overflow-y-auto scrollbar-thin"
-    >
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={feedScrollRef}
+        data-testid="swarm-feed"
+        onScroll={readScrollWindow}
+        className="min-h-0 flex-1 overflow-y-auto scrollbar-thin"
+      >
       <div ref={feedListRef} className="mx-auto flex max-w-[760px] flex-col px-4 pb-8">
         {messages.length === 0 ? (
           <div
@@ -1153,6 +1231,20 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
           </>
         )}
       </div>
+      </div>
+      {awayFromFeedEnd && (
+        <Button
+          type="button"
+          size="xs"
+          variant="secondary"
+          data-testid="swarm-feed-to-end"
+          onClick={goToFeedEnd}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 shadow-elevated"
+        >
+          <ChevronDown aria-hidden />
+          Newest messages
+        </Button>
+      )}
     </div>
   );
 });
@@ -1258,7 +1350,7 @@ interface UnifiedTask {
 }
 
 /** How a thread rolls up: failed/blocked, then needs you, then the rest. */
-type ThreadStatus = "waiting" | "blocked" | "needs_you" | "running" | "done";
+type ThreadStatus = "waiting" | "review" | "blocked" | "needs_you" | "running" | "done";
 
 interface UnifiedThread {
   id: string;
@@ -1267,6 +1359,15 @@ interface UnifiedThread {
   status: ThreadStatus;
   tasks: UnifiedTask[];
 }
+
+/** No answer is no refusal: the message may have arrived all the same. */
+const MAY_HAVE_ARRIVED_RE = /timed out|did not answer|outcome|connection (?:dropped|changed|lost|closed)/i;
+/** Why an agent stands still, on its row. */
+const HELD_WORDS: Record<SwarmHeldWake["reason"], string> = {
+  noPlace: "Waits for a free place",
+  undelivered: "Could not be reached",
+  restart: "Cut off when TerminalX closed. Write to it to go on.",
+};
 
 /** Where a failed "Add agent" is told: no agent's name can hold a space. */
 const ADD_FORM = "add form";
@@ -1319,8 +1420,8 @@ function deriveThreadStatus(
     if (tasks.some((t) => t.state === "blocked" || t.state === "failed")) return "blocked";
     // Waiting on the person is an attention state, never a fault.
     if (tasks.some((t) => t.state === "needs_you")) return "needs_you";
-    if (tasks.some((t) => t.state === "review")) return "waiting";
     if (tasks.some((t) => t.state === "active")) return "running";
+    if (tasks.some((t) => t.state === "review")) return "review";
     return "waiting";
   }
   if (fallback === "completed") return "done";
@@ -1400,6 +1501,7 @@ function MiniWorkerChip({
     return (
       <button
         type="button"
+        title={`@${norm}`}
         onClick={onClick}
         className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[6px] bg-well/85 pl-1 pr-2 text-xs font-medium text-foreground/85 transition-colors hover:bg-well hover:text-foreground"
       >
@@ -1488,6 +1590,7 @@ export function SwarmBoardView({
   defaultWorkerAgent = null,
   defaultWorkerModel = null,
   defaultWorkerEffort = null,
+  ledElsewhere = null,
   defaultMachineTarget = null,
   runHistory,
   selectedRunId,
@@ -1505,8 +1608,9 @@ export function SwarmBoardView({
   const effectiveHostStats = hostStats !== undefined ? hostStats : (state.hostStats ?? null);
 
   const [activeTab, setActiveTab] = useState<NormalizedSwarmTab>(() =>
-    normalizeInitialTab(initialTab),
+    normalizeInitialTab(initialTab ?? (shownSwarmTab(state.swarmId) as NormalizedSwarmTab | undefined)),
   );
+  useEffect(() => rememberSwarmTab(state.swarmId, activeTab), [state.swarmId, activeTab]);
   const [graphMode, setGraphMode] = useState<SwarmGraphMode>("hive");
   const [internalExpanded, setInternalExpanded] = useState(false);
   const isExpanded = controlledExpanded !== undefined ? controlledExpanded : internalExpanded;
@@ -1525,50 +1629,59 @@ export function SwarmBoardView({
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [autoFollow, setAutoFollow] = useState(true);
   const [expandedMessages, setExpandedMessages] = useState<Record<number, boolean>>({});
-  const [composerOpen, setComposerOpen] = useState(false);
-  const [replyTo, setReplyTo] = useState<SwarmMessage | null>(null);
+  // What the person is writing outlives the board: it is drawn anew while a team runs.
+  const [composerOpen, setComposerOpen] = useTeamState(state.swarmId, "composerOpen", false);
+  const [replyTo, setReplyTo] = useTeamState<SwarmMessage | null>(state.swarmId, "replyTo", null);
   const [replyNonce, setReplyNonce] = useState(0);
   const appliedReplyNonceRef = useRef(0);
-  const savedDraftRef = useRef("");
+  const [scrollToEndNonce, setScrollToEndNonce] = useState(0);
+  const graphPanelRef = useRef<HTMLDivElement>(null);
 
   // Members tab state
   const modelCatalog = useModels();
   const machineConnections = useMachineConnections();
   const cloudCatalog = useCloudCatalog();
   const placeOf = useCallback((worker: SwarmWorker) => workerPlace(worker, machineConnections), [machineConnections]);
-  const defaultTargetToken = formatMachineTargetToken(defaultMachineTarget) || "local";
+  // A default set on this computer names machines the other one does not know.
+  const defaultTargetToken = (!ledElsewhere && formatMachineTargetToken(defaultMachineTarget)) || "local";
   const [memberQuery, setMemberQuery] = useState("");
-  const [expandedMemberHandle, setExpandedMemberHandle] = useState<string | null>(null);
+  // Kept with the team: the panel takes the board away while it shows something else.
+  const [expandedMemberHandle, setExpandedMemberHandle] = useTeamState<string | null>(state.swarmId, UNFOLDED_AGENT, null);
   const [retiredOpen, setRetiredOpen] = useState(false);
-  const [addFormOpen, setAddFormOpen] = useState(false);
-  const [newWorkerName, setNewWorkerName] = useState("");
-  const [newWorkerBrief, setNewWorkerBrief] = useState("");
-  const [newWorkerModelSelection, setNewWorkerModelSelection] = useState<ModelSelectionValue>(() => ({
-    agent: defaultWorkerAgent ?? null,
-    model: defaultWorkerModel ?? null,
-    effort: defaultWorkerEffort ?? null,
-  }));
-  const [newWorkerWorkspace, setNewWorkerWorkspace] = useState<SwarmWorkspaceMode>(defaultWorkspaceMode);
-  const [newWorkerTargetToken, setNewWorkerTargetToken] = useState<string>(defaultTargetToken);
+  const defaultSelection = useMemo<ModelSelectionValue>(
+    () => ({ agent: defaultWorkerAgent ?? null, model: defaultWorkerModel ?? null, effort: defaultWorkerEffort ?? null }),
+    [defaultWorkerAgent, defaultWorkerModel, defaultWorkerEffort],
+  );
+  const [addFormOpen, setAddFormOpen] = useTeamState(state.swarmId, "addForm", false);
+  const [newWorkerName, setNewWorkerName] = useTeamState(state.swarmId, "newName", "");
+  const [newWorkerBrief, setNewWorkerBrief] = useTeamState(state.swarmId, "newBrief", "");
+  const [newWorkerModelSelection, setNewWorkerModelSelection] = useTeamState(state.swarmId, "newModel", defaultSelection);
+  const [newWorkerWorkspace, setNewWorkerWorkspace] = useTeamState<SwarmWorkspaceMode>(state.swarmId, "newWorkspace", defaultWorkspaceMode);
+  const [newWorkerTargetToken, setNewWorkerTargetToken] = useTeamState<string>(state.swarmId, "newTarget", defaultTargetToken);
+  const [newWorkerProject, setNewWorkerProject] = useTeamState(state.swarmId, "newProject", "");
+  // Led on a machine without the app there is no choice, so none is sent.
+  const noTargetChoice = ledElsewhere?.hasWindow === false;
+  const newWorkerTarget = useMemo(() => (noTargetChoice ? undefined : parseMachineTargetToken(newWorkerTargetToken)), [noTargetChoice, newWorkerTargetToken]);
+  // A machine with several projects adds no agent until it is told which one it is for.
+  const machineCatalog = useMachineCatalog();
+  const targetProjects = newWorkerTarget?.kind === "machine" ? (machineCatalog.machines[newWorkerTarget.hostId]?.projects ?? []) : [];
+  const projectChoices = targetProjects.length > 1 ? targetProjects.filter((project) => !project.archived) : [];
+  const chosenProject = (projectChoices.length === 1 ? projectChoices[0] : projectChoices.find((project) => project.projectId === newWorkerProject))?.projectId;
+  const projectMissing = projectChoices.length > 1 && !chosenProject;
 
   useEffect(() => {
     if (addFormOpen) return;
-    setNewWorkerModelSelection({
-      agent: defaultWorkerAgent ?? null,
-      model: defaultWorkerModel ?? null,
-      effort: defaultWorkerEffort ?? null,
-    });
+    setNewWorkerModelSelection(defaultSelection);
     setNewWorkerWorkspace(defaultWorkspaceMode);
     setNewWorkerTargetToken(defaultTargetToken);
+    setNewWorkerProject("");
   }, [
     addFormOpen,
-    defaultWorkerAgent,
-    defaultWorkerModel,
-    defaultWorkerEffort,
+    defaultSelection,
     defaultWorkspaceMode,
     defaultTargetToken,
   ]);
-  const [addBusy, setAddBusy] = useState(false);
+  const [addBusy, setAddBusy] = useTeamState(state.swarmId, "adding", false);
   const [switchingWorker, setSwitchingWorker] = useState<string | null>(null);
   const [switchModelSelection, setSwitchModelSelection] = useState<ModelSelectionValue>({
     agent: null,
@@ -1578,18 +1691,21 @@ export function SwarmBoardView({
   const [switchBusy, setSwitchBusy] = useState(false);
   const [killingWorker, setKillingWorker] = useState<string | null>(null);
   /** Why the last try to add, switch or stop an agent failed, and where that is said: the form, or the agent's row. */
-  const [actionFailed, setActionFailed] = useState<{ at: string; why: string } | null>(null);
+  const [actionFailed, setActionFailed] = useTeamState<{ at: string; why: string } | null>(state.swarmId, "actionFailed", null);
   const failedAt = (at: string) => (e: unknown) => setActionFailed({ at, why: errorMessage(e).replace(/^internal: /, "") });
 
+  const leadName = ledElsewhere?.name ?? null;
   const workerTargetOptions = useMemo(
     () =>
-      buildSwarmTargetOptions({
-        machines: machineConnections.machines,
-        machineStates: machineConnections.states,
-        cloudOrgs: cloudCatalog.orgs,
-        currentToken: newWorkerTargetToken,
-      }),
-    [machineConnections.machines, machineConnections.states, cloudCatalog.orgs, newWorkerTargetToken],
+      leadName !== null
+        ? buildSwarmTargetOptions().map((option) => (option.value === "local" ? { ...option, label: `On ${leadName}` } : option))
+        : buildSwarmTargetOptions({
+            machines: machineConnections.machines,
+            machineStates: machineConnections.states,
+            cloudOrgs: cloudCatalog.orgs,
+            currentToken: newWorkerTargetToken,
+          }),
+    [leadName, machineConnections.machines, machineConnections.states, cloudCatalog.orgs, newWorkerTargetToken],
   );
 
   // Graph state (replay scrubber, pacing/speed, mentions toggles, inline worker inspector)
@@ -1637,19 +1753,19 @@ export function SwarmBoardView({
   const effectiveStartNode = isReadOnly ? undefined : onStartNode;
 
   useEffect(() => {
-    setComposerOpen(false);
-    setReplyTo(null);
     appliedReplyNonceRef.current = 0;
-    savedDraftRef.current = "";
-    setAddFormOpen(false);
+    setReplyNonce(0);
     setSwitchingWorker(null);
-    setExpandedMemberHandle(null);
     setInspectedWorkerName(null);
     setSelectedTeamHandle(null);
     setReplayIndex(null);
     setReplayPlaying(false);
   }, [state.swarmId]);
 
+  const needsPerson = useCallback(
+    (w: SwarmWorker) => w.state !== "stopped" && w.state !== "killed" && !!waitingHandles?.has(normalizeHandle(w.name)),
+    [waitingHandles],
+  );
   const counts = useMemo(() => getSwarmStatusCounts(state), [state]);
   const needsThreadGroups = activeTab === "board" && (filtersOpen || selectedThreadId !== null);
   const threadGroups = useMemo(
@@ -1744,6 +1860,9 @@ export function SwarmBoardView({
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
+      // Only keys pressed in the map are its own: the chat beside it scrolls with the same ones. A button keeps its Space.
+      if (event.defaultPrevented || (target instanceof Element && !graphPanelRef.current?.contains(target))) return;
+      if (event.key === " " && target instanceof Element && target.closest("button, a, [role=button]")) return;
       if (
         target &&
         (target.tagName === "INPUT" ||
@@ -1789,7 +1908,7 @@ export function SwarmBoardView({
     onToggleExpand?.(next);
   };
 
-  const needsOverviewTasks = activeTab === "overview";
+  const needsOverviewTasks = activeTab === "overview" || activeTab === "graph";
   // Track owners that posted a [done] report after the overview was last published (S1/S2 live sync).
   const ownersDoneAfterOverview = useMemo(() => {
     if (!needsOverviewTasks) return EMPTY_DONE_OWNERS;
@@ -1799,7 +1918,7 @@ export function SwarmBoardView({
     for (const msg of state.messages) {
       const msgMs = Date.parse(msg.createdAt);
       if (!Number.isFinite(msgMs) || msgMs <= cutoffMs) continue;
-      if (/\[done\]/i.test(msg.text)) {
+      if (parseDoneMarker(msg.text)) {
         done.add(normalizeHandle(msg.sender));
       }
     }
@@ -1880,9 +1999,9 @@ export function SwarmBoardView({
   // Open tasks (active, review, blocked, needs-you, or non-done tasks owned by a working
   // worker), split into Running, Needs you and Blocked groups. Never include tasks whose
   // owners are all killed, stopped, failed, or done.
-  const { runningTasks, needsYouTasks, blockedTasks } = useMemo(() => {
+  const { runningTasks, reviewTasks, needsYouTasks, blockedTasks } = useMemo(() => {
     let open = unifiedTasks.filter((t) => {
-      if (hasOnlyTerminalOwners(t.owners, workerByHandle)) return false;
+      if (t.state !== "review" && hasOnlyTerminalOwners(t.owners, workerByHandle)) return false;
       return (
         t.state === "active" ||
         t.state === "review" ||
@@ -1898,12 +2017,34 @@ export function SwarmBoardView({
       );
     }
     return {
-      runningTasks: open.filter((t) => t.state !== "blocked" && t.state !== "needs_you"),
+      runningTasks: open.filter((t) => t.state !== "blocked" && t.state !== "needs_you" && t.state !== "review"),
+      reviewTasks: open.filter((t) => t.state === "review"),
       needsYouTasks: open.filter((t) => t.state === "needs_you"),
       blockedTasks: open.filter((t) => t.state === "blocked"),
     };
   }, [unifiedTasks, workerByHandle, selectedTeamHandle]);
 
+  // Agents whose own chat waits for the person, unless a task of theirs already stands under Needs you.
+  const agentsNeedingYou = useMemo(() => {
+    const told = new Set<string>(questionPending ? needsYouTasks.flatMap((t) => t.owners.map(normalizeHandle)) : []);
+    return state.workers.filter((w) => {
+      const handle = normalizeHandle(w.name);
+      return needsPerson(w) && !told.has(handle) && (!selectedTeamHandle || handle === selectedTeamHandle);
+    });
+  }, [state.workers, needsPerson, needsYouTasks, questionPending, selectedTeamHandle]);
+  const agentsAtWork = useMemo(
+    () => state.workers.filter((w) => w.state === "working" && !needsPerson(w) && (!selectedTeamHandle || normalizeHandle(w.name) === selectedTeamHandle)),
+    [state.workers, needsPerson, selectedTeamHandle],
+  );
+  /** The published overview with each task's state as this board shows it, so the map and the order of tasks say the same. */
+  const overviewNow = useMemo(() => {
+    if (!effectiveOverview) return null;
+    const states = new Map(unifiedTasks.map((t) => [t.id, t.state]));
+    const { overview: published } = effectiveOverview;
+    return { ...effectiveOverview, overview: { ...published, tasks: published.tasks.map((t) => ({ ...t, state: states.get(t.id) ?? t.state })) } };
+  }, [effectiveOverview, unifiedTasks]);
+
+  const reviewCount = unifiedTasks.filter((t) => t.state === "review").length;
   const doneTasksCount = useMemo(
     () => unifiedTasks.filter((t) => t.state === "done").length,
     [unifiedTasks],
@@ -1959,10 +2100,7 @@ export function SwarmBoardView({
     [visibleMembers],
   );
   // A row says "Needs you" whatever its agent's state is, so its group says the same.
-  const needsYouMembers = useMemo(
-    () => nonCoordinatorMembers.filter((w) => w.state !== "stopped" && w.state !== "killed" && !!waitingHandles?.has(normalizeHandle(w.name))),
-    [nonCoordinatorMembers, waitingHandles],
-  );
+  const needsYouMembers = useMemo(() => visibleMembers.filter(needsPerson), [visibleMembers, needsPerson]);
   const otherMembers = useMemo(
     () => nonCoordinatorMembers.filter((w) => !needsYouMembers.includes(w)),
     [nonCoordinatorMembers, needsYouMembers],
@@ -1990,6 +2128,7 @@ export function SwarmBoardView({
     () => state.workers.filter((w) => w !== overviewCoordinator),
     [state.workers, overviewCoordinator],
   );
+  const tileNames = useMemo(() => tellingNames(overviewNonCoordWorkers.map((w) => normalizeHandle(w.name))), [overviewNonCoordWorkers]);
   const featuredWorker = useMemo(() => {
     if (selectedTeamHandle) {
       const found = workerByHandle.get(selectedTeamHandle);
@@ -2014,9 +2153,9 @@ export function SwarmBoardView({
   const effectiveDag = useMemo(
     () =>
       activeTab === "graph" && graphMode === "dag"
-        ? (dag ?? buildSynthesizedTaskDag(state, tasks, effectiveOverview))
+        ? (dag ?? buildSynthesizedTaskDag(state, tasks, overviewNow))
         : null,
-    [activeTab, graphMode, dag, state, tasks, effectiveOverview],
+    [activeTab, graphMode, dag, state, tasks, overviewNow],
   );
 
   const inspectedWorker = useMemo(() => {
@@ -2082,26 +2221,34 @@ export function SwarmBoardView({
   const effectiveSendMessageRef = useRef(effectiveSendMessage);
   effectiveSendMessageRef.current = effectiveSendMessage;
 
-  const openComposerWithReply = useCallback((targetReply: SwarmMessage) => {
-    setComposerOpen(true);
-    setActiveTab("board");
-    setReplyTo(targetReply);
-    setReplyNonce((n) => n + 1);
-  }, []);
+  const openComposerWithReply = useCallback(
+    (targetReply: SwarmMessage) => {
+      setComposerOpen(true);
+      setActiveTab("board");
+      setReplyTo(targetReply);
+      setReplyNonce((n) => n + 1);
+    },
+    [setComposerOpen, setReplyTo],
+  );
 
-  const handleComposerSend = useCallback((draft: SwarmMessageDraft) => {
-    effectiveSendMessageRef.current?.(draft);
+  const handleComposerSend = useCallback(
+    (draft: SwarmMessageDraft) => effectiveSendMessageRef.current?.(draft),
+    [],
+  );
+
+  const handleComposerSent = useCallback(() => {
+    setScrollToEndNonce((n) => n + 1);
   }, []);
 
   const handleCancelReply = useCallback(() => {
     setReplyTo(null);
     appliedReplyNonceRef.current = 0;
-  }, []);
+  }, [setReplyTo]);
 
   const handleCloseComposer = useCallback(() => {
     setComposerOpen(false);
     setReplyTo(null);
-  }, []);
+  }, [setComposerOpen, setReplyTo]);
 
   const handleToggleFromFilter = useCallback((senderHandle: string) => {
     setFromFilter((prev) => (prev === senderHandle ? "" : senderHandle));
@@ -2126,13 +2273,10 @@ export function SwarmBoardView({
     event.preventDefault();
     const name = newWorkerName.trim();
     const brief = newWorkerBrief.trim();
-    if (!name || !brief || !effectiveAddWorker) return;
+    if (!name || !brief || projectMissing || !effectiveAddWorker) return;
     setAddBusy(true);
     setActionFailed(null);
     try {
-      const parsedTarget = newWorkerTargetToken
-        ? parseMachineTargetToken(newWorkerTargetToken)
-        : undefined;
       await effectiveAddWorker({
         name,
         brief,
@@ -2140,7 +2284,8 @@ export function SwarmBoardView({
         model: newWorkerModelSelection.model?.trim() || undefined,
         ...(newWorkerModelSelection.effort ? { effort: newWorkerModelSelection.effort } : {}),
         workspaceMode: newWorkerWorkspace,
-        ...(parsedTarget ? { machineTarget: parsedTarget } : {}),
+        ...(newWorkerTarget ? { machineTarget: newWorkerTarget } : {}),
+        ...(chosenProject ? { project: chosenProject } : {}),
       });
       setNewWorkerName("");
       setNewWorkerBrief("");
@@ -2241,7 +2386,7 @@ export function SwarmBoardView({
 
   const renderOverviewTaskRow = (
     task: UnifiedTask,
-    group: "running" | "needs-you" | "blocked",
+    group: "running" | "review" | "needs-you" | "blocked",
   ) => {
     const primaryOwner = task.owners[0];
     const ownerWorker = primaryOwner
@@ -2278,6 +2423,28 @@ export function SwarmBoardView({
     );
   };
 
+  /** An agent in the list of what goes on, where no task speaks for it. */
+  const renderOverviewAgentRow = (w: SwarmWorker, taskState: SwarmOverviewTaskState, note?: string) => (
+    <li key={`agent-${w.id}`} data-testid={`swarm-overview-agent-${normalizeHandle(w.name)}`} className="flex items-start gap-2.5 py-2">
+      <div className="mt-0.5">
+        <TaskStatusDot state={taskState} questionPending />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+            {w.ownedSlice || w.role || `@${w.name}`}
+          </span>
+          <MiniWorkerChip
+            handle={w.name}
+            state={w.state}
+            onClick={() => (taskState === "needs_you" && onOpenWorkerTab && w.tabId ? onOpenWorkerTab(w) : handleSelectWorkerAction(w))}
+          />
+        </div>
+        {note && <p className="mt-0.5 truncate text-xs text-muted-foreground">{note}</p>}
+      </div>
+    </li>
+  );
+
   const isThreadExpanded = (th: UnifiedThread) => {
     if (threadOpenMap[th.id] !== undefined) return threadOpenMap[th.id];
     return th.status !== "done";
@@ -2312,6 +2479,7 @@ export function SwarmBoardView({
         ? `${providerLabel} · ${modelLabelText}`
         : modelLabelText || providerLabel || "";
     const place = workerPlace(worker, machineConnections);
+    const held = worker.state === "working" || worker.state === "killed" ? null : worker.heldWake;
     const telemetry = getWorkerTelemetry(worker);
     const wsMode = getWorkerWorkspaceMode(worker);
     const latestMsg = latestMessageByWorker.get(handle);
@@ -2356,15 +2524,13 @@ export function SwarmBoardView({
         <div
           role="button"
           tabIndex={0}
-          onClick={() => {
-            setExpandedMemberHandle((prev) => (prev === handle ? null : handle));
-            onSelectWorker?.(worker);
-          }}
+          aria-expanded={isExpandedRow}
+          // Only unfolds: what can be done with the agent is in the row, and must stay in sight.
+          onClick={() => setExpandedMemberHandle((prev) => (prev === handle ? null : handle))}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               setExpandedMemberHandle((prev) => (prev === handle ? null : handle));
-              onSelectWorker?.(worker);
             }
           }}
           className="flex cursor-pointer items-start gap-3 text-left"
@@ -2423,6 +2589,14 @@ export function SwarmBoardView({
               {/* This computer is where agents run unless said: only another place is named here. */}
               {place && <span data-testid={`swarm-worker-target-${handle}`}>{place}</span>}
               {waitingHandles?.has(handle) && <StateWord tone="attention">Needs you</StateWord>}
+              {held && (
+                <span data-testid={`swarm-worker-held-${handle}`} title={`Since ${formatMessageTime(held.since)}`} className="inline-flex items-center gap-1.5">
+                  <StateWord tone={held.reason === "undelivered" ? "failed" : "neutral"}>
+                    {HELD_WORDS[held.reason]}
+                  </StateWord>
+                  {held.unread > 0 && <span className="tabular-nums">{held.unread} {held.unread === 1 ? "message" : "messages"} unread</span>}
+                </span>
+              )}
               {metaParts.length > 0 && (
                 <span className="tabular-nums">
                   {metaParts.join(", ")}
@@ -2460,7 +2634,7 @@ export function SwarmBoardView({
               </span>
             )}
             <span className="text-xs text-muted-foreground">
-              {place ?? "On this computer"}
+              {place ?? (ledElsewhere ? `On ${ledElsewhere.name}` : "On this computer")}
             </span>
 
             <span className="flex-1" />
@@ -2708,7 +2882,7 @@ export function SwarmBoardView({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                tabIndex={active ? 0 : -1}
+                tabIndex={active || (activeTab === "raw" && tab.id === "overview") ? 0 : -1}
                 data-testid={`swarm-tab-${tab.id}`}
                 onClick={() => setActiveTab(tab.id)}
                 className={cn(
@@ -2754,7 +2928,7 @@ export function SwarmBoardView({
 
             {/* What waits on the person comes first. Shown only while a
                 question or approval is really pending; otherwise the same tasks wait for the person's go. */}
-            {needsYouTasks.length > 0 && questionPending && (
+            {((needsYouTasks.length > 0 && questionPending) || agentsNeedingYou.length > 0) && (
               <section
                 data-testid="swarm-overview-needs-you"
                 className="min-w-0"
@@ -2765,11 +2939,12 @@ export function SwarmBoardView({
                     data-testid="swarm-overview-needs-you-count"
                     className="text-xs tabular-nums text-muted-foreground"
                   >
-                    {needsYouTasks.length}
+                    {(questionPending ? needsYouTasks.length : 0) + agentsNeedingYou.length}
                   </span>
                 </div>
                 <ul className="mt-1 flex flex-col">
-                  {needsYouTasks.map((task) => renderOverviewTaskRow(task, "needs-you"))}
+                  {questionPending && needsYouTasks.map((task) => renderOverviewTaskRow(task, "needs-you"))}
+                  {agentsNeedingYou.map((w) => renderOverviewAgentRow(w, "needs_you", "Its chat waits for your answer"))}
                 </ul>
               </section>
             )}
@@ -2816,7 +2991,7 @@ export function SwarmBoardView({
             )}
 
             {/* What is being worked on. */}
-            {(runningTasks.length > 0 || counts.working > 0) && (
+            {(runningTasks.length > 0 || agentsAtWork.length > 0) && (
               <section
                 data-testid="swarm-overview-running"
                 className="min-w-0"
@@ -2827,7 +3002,7 @@ export function SwarmBoardView({
                     data-testid="swarm-overview-running-count"
                     className="text-xs tabular-nums text-muted-foreground"
                   >
-                    {runningTasks.length > 0 ? runningTasks.length : counts.working}
+                    {runningTasks.length > 0 ? runningTasks.length : agentsAtWork.length}
                   </span>
                 </div>
 
@@ -2837,40 +3012,25 @@ export function SwarmBoardView({
                   </ul>
                 ) : (
                   <ul className="mt-1 flex flex-col">
-                    {state.workers
-                      .filter((w) => w.state === "working")
-                      .map((w) => {
-                        const latest = latestMessageByWorker.get(normalizeHandle(w.name));
-                        return (
-                          <li
-                            key={`active-worker-${w.id}`}
-                            className="flex items-start gap-2.5 py-2"
-                          >
-                            <div className="mt-0.5">
-                              <TaskStatusDot state="active" />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2">
-                                <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-                                  {w.ownedSlice || w.role || `@${w.name}`}
-                                </span>
-                                <MiniWorkerChip
-                                  handle={w.name}
-                                  state={w.state}
-                                  onClick={() => handleSelectWorkerAction(w)}
-                                />
-                              </div>
-                              {latest && (
-                                <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                                  {getCachedMessageRenderData(latest).summaryInfo.summary}
-                                </p>
-                              )}
-                            </div>
-                          </li>
-                        );
-                      })}
+                    {agentsAtWork.map((w) => {
+                      const latest = latestMessageByWorker.get(normalizeHandle(w.name));
+                      return renderOverviewAgentRow(w, "active", latest ? getCachedMessageRenderData(latest).summaryInfo.summary : undefined);
+                    })}
                   </ul>
                 )}
+              </section>
+            )}
+
+            {/* Reported as finished, not yet accepted by the main agent. */}
+            {reviewTasks.length > 0 && (
+              <section data-testid="swarm-overview-review" className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-medium text-foreground">To review</h3>
+                  <span className="text-xs tabular-nums text-muted-foreground">{reviewTasks.length}</span>
+                </div>
+                <ul className="mt-1 flex flex-col">
+                  {reviewTasks.map((task) => renderOverviewTaskRow(task, "review"))}
+                </ul>
               </section>
             )}
 
@@ -2880,7 +3040,7 @@ export function SwarmBoardView({
                 <div data-testid="swarm-overview-progress" className="mb-1 flex items-center gap-2">
                   <h3 className="text-sm font-medium text-foreground">All tasks</h3>
                   {unifiedTasks.length > 0 && <>
-                    <span className="text-xs tabular-nums text-muted-foreground">{doneTasksCount} of {unifiedTasks.length} done</span>
+                    <span className="text-xs tabular-nums text-muted-foreground">{doneTasksCount} of {unifiedTasks.length} done{reviewCount > 0 ? `, ${reviewCount} to review` : ""}</span>
                     <ProgressDonut done={doneTasksCount} total={unifiedTasks.length} />
                   </>}
                 </div>
@@ -2907,7 +3067,9 @@ export function SwarmBoardView({
                             ? "Waiting for your go"
                             : shown === "running"
                               ? "Working"
-                              : "Waiting";
+                              : shown === "review"
+                                ? "To review"
+                                : "Waiting";
 
                   // Failed work rolls a thread up to blocked; its mark says which of the two it is.
                   const threadGlyph: PinwheelState | null =
@@ -2921,7 +3083,9 @@ export function SwarmBoardView({
                           ? "working"
                           : shown === "needs_you"
                             ? "needs-you"
-                            : null;
+                            : shown === "review"
+                              ? "subagent"
+                              : null;
 
                   const statusTextTone =
                     shown === "needs_you"
@@ -3056,7 +3220,6 @@ export function SwarmBoardView({
                     type="button"
                     data-testid="swarm-team-featured"
                     onClick={() => {
-                      onSelectWorker?.(featuredWorker);
                       setExpandedMemberHandle(normalizeHandle(featuredWorker.name));
                       setActiveTab("members");
                     }}
@@ -3122,7 +3285,7 @@ export function SwarmBoardView({
                     </span>
                   </button>
 
-                  {overviewNonCoordWorkers.map((worker) => {
+                  {overviewNonCoordWorkers.map((worker, index) => {
                     const handle = normalizeHandle(worker.name);
                     const selected = selectedTeamHandle === handle;
                     return (
@@ -3130,11 +3293,11 @@ export function SwarmBoardView({
                         key={worker.id}
                         type="button"
                         data-testid={`swarm-worker-card-${handle}`}
-                        onClick={() => {
-                          setSelectedTeamHandle((prev) => (prev === handle ? null : handle));
-                          onSelectWorker?.(worker);
-                        }}
-                        className="group relative flex w-12 flex-col items-center gap-1"
+                        aria-label={`@${handle}, ${needsPerson(worker) ? "Needs you" : workerStateWord(worker.state)}`}
+                        aria-pressed={selected}
+                        title={`@${handle}`}
+                        onClick={() => setSelectedTeamHandle((prev) => (prev === handle ? null : handle))}
+                        className="group relative flex w-14 flex-col items-center gap-1 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
                       >
                         <div className="relative">
                           <SwarmMascotAvatar
@@ -3148,15 +3311,15 @@ export function SwarmBoardView({
                                 : "group-hover:ring-2 group-hover:ring-foreground/25",
                             )}
                           />
-                          {worker.state === "working" && (
+                          {(worker.state === "working" || needsPerson(worker)) && (
                             <StatusPinwheel
-                              state="working"
+                              state={needsPerson(worker) ? "needs-you" : "working"}
                               decorative
                               data-testid={`swarm-worker-pulse-${handle}`}
                               className="absolute -top-0.5 -right-0.5 size-3 rounded-full bg-background"
                             />
                           )}
-                          {worker.state === "blocked" && (
+                          {worker.state === "blocked" && !needsPerson(worker) && (
                             <span
                               aria-hidden
                               className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-muted-foreground ring-2 ring-background"
@@ -3171,7 +3334,7 @@ export function SwarmBoardView({
                               : "text-muted-foreground",
                           )}
                         >
-                          @{handle}
+                          {tileNames[index]}
                         </span>
                       </button>
                     );
@@ -3267,6 +3430,15 @@ export function SwarmBoardView({
                   </button>
                 )}
               </div>
+
+              {effectiveMarkRead && counts.unreadMessages > 0 && (
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span className="tabular-nums">{counts.unreadMessages} unread</span>
+                  <Button type="button" size="xs" variant="ghost" data-testid="swarm-mark-read" onClick={() => effectiveMarkRead(headSeq)}>
+                    Mark as read
+                  </Button>
+                </div>
+              )}
 
               {/* Collapsible Filter Panel (matches 03_swarm_board_filters.png) */}
               {filtersOpen && (
@@ -3424,17 +3596,6 @@ export function SwarmBoardView({
                       );
                     })}
 
-                    {effectiveMarkRead && counts.unreadMessages > 0 && (
-                      <button
-                        type="button"
-                        data-testid="swarm-mark-read"
-                        onClick={() => effectiveMarkRead(headSeq)}
-                        className="ml-auto inline-flex h-6 shrink-0 items-center rounded-[8px] px-2.5 text-xs text-accent transition-colors hover:bg-accent/10"
-                      >
-                        Mark as read
-                      </button>
-                    )}
-
                     {hasActiveBoardFilters && (
                       <button
                         type="button"
@@ -3485,13 +3646,14 @@ export function SwarmBoardView({
               {/* On-Demand Compact Composer (ONLY shown when toggled or replying) */}
               {effectiveSendMessage && (composerOpen || replyTo) && (
                 <SwarmComposer
+                  swarmId={state.swarmId}
                   workers={state.workers}
                   replyTo={replyTo}
                   replyNonce={replyNonce}
                   appliedReplyNonceRef={appliedReplyNonceRef}
                   selectedThreadId={selectedThreadId}
-                  savedDraftRef={savedDraftRef}
                   onSendMessage={handleComposerSend}
+                  onSent={handleComposerSent}
                   onCancelReply={handleCancelReply}
                   onClose={handleCloseComposer}
                 />
@@ -3509,6 +3671,7 @@ export function SwarmBoardView({
             autoFollow={autoFollow}
             hasActiveFilters={hasActiveBoardFilters || Boolean(query.trim())}
             filterKey={boardFilterKey}
+            scrollToEndNonce={scrollToEndNonce}
             onClearFilters={clearBoardFilters}
             onToggleFrom={handleToggleFromFilter}
             onToggleMention={handleToggleMentionFilter}
@@ -3625,11 +3788,19 @@ export function SwarmBoardView({
                     <option value="share">{WORKSPACE_MODE_LABEL.share}</option>
                     <option value="branch">{WORKSPACE_MODE_LABEL.branch}</option>
                   </select>
+                  {noTargetChoice ? (
+                    <p data-testid="swarm-add-worker-place" className="flex min-h-8 items-center text-xs text-muted-foreground">
+                      Runs on {ledElsewhere?.name}, where this team is led.
+                    </p>
+                  ) : (
                   <select
                     data-testid="swarm-add-worker-target"
                     aria-label="Which machine it runs on"
                     value={newWorkerTargetToken}
-                    onChange={(e) => setNewWorkerTargetToken(e.target.value)}
+                    onChange={(e) => {
+                      setNewWorkerTargetToken(e.target.value);
+                      setNewWorkerProject("");
+                    }}
                     className="tx-field h-8 rounded-[10px] bg-transparent px-2.5 text-xs text-foreground outline-none"
                   >
                     {workerTargetOptions
@@ -3669,6 +3840,26 @@ export function SwarmBoardView({
                         </option>
                       ))}
                   </select>
+                  )}
+                  {projectChoices.length > 1 && (
+                    <select
+                      required
+                      data-testid="swarm-add-worker-project"
+                      aria-label="Project"
+                      value={chosenProject ?? ""}
+                      onChange={(e) => setNewWorkerProject(e.target.value)}
+                      className="tx-field h-8 rounded-[10px] bg-transparent px-2.5 text-xs text-foreground outline-none"
+                    >
+                      <option value="" disabled>
+                        Project
+                      </option>
+                      {projectChoices.map((project) => (
+                        <option key={project.projectId} value={project.projectId}>
+                          {project.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                 </div>
 
                 <textarea
@@ -3694,7 +3885,7 @@ export function SwarmBoardView({
                   <Button
                     type="submit"
                     size="xs"
-                    disabled={addBusy || !newWorkerName.trim() || !newWorkerBrief.trim()}
+                    disabled={addBusy || !newWorkerName.trim() || !newWorkerBrief.trim() || projectMissing}
                     data-testid="swarm-add-worker-submit"
                   >
                     {addBusy ? "Adding…" : "Add agent"}
@@ -3704,7 +3895,7 @@ export function SwarmBoardView({
             )}
 
             {/* Coordinator Featured Row */}
-            {coordinatorWorker && (
+            {coordinatorWorker && !needsYouMembers.includes(coordinatorWorker) && (
               <div className="mb-3 border-b border-hairline pb-2">
                 {renderMemberRow(coordinatorWorker, true)}
               </div>
@@ -3720,7 +3911,7 @@ export function SwarmBoardView({
                   </span>
                 </h3>
                 <div className="flex flex-col">
-                  {needsYouMembers.map((w) => renderMemberRow(w, false))}
+                  {needsYouMembers.map((w) => renderMemberRow(w, w === coordinatorWorker))}
                 </div>
               </section>
             )}
@@ -3815,7 +4006,9 @@ export function SwarmBoardView({
         <div
           role="tabpanel"
           data-testid="swarm-graph-panel"
-          className="min-h-0 flex-1 overflow-y-auto scrollbar-thin"
+          ref={graphPanelRef}
+          tabIndex={-1}
+          className="min-h-0 flex-1 overflow-y-auto outline-none scrollbar-thin"
         >
           <div className="mx-auto flex h-full max-w-[760px] flex-col gap-2.5 px-4 py-3 pb-8">
             {/* Replay Scrubber Row (Hive & Mentions) */}
@@ -4090,7 +4283,7 @@ export function SwarmBoardView({
                   messages={replayMessages}
                   threads={state.threads}
                   tasks={tasks}
-                  overview={effectiveOverview?.overview ?? null}
+                  overview={overviewNow?.overview ?? null}
                   isReplaying={replayIndex !== null}
                   selectedWorker={inspectedWorkerName}
                   onSelectWorker={handleSelectWorkerAction}
@@ -4149,7 +4342,7 @@ export function SwarmBoardView({
                     </p>
                     <p className="truncate font-mono text-xs text-muted-foreground">
                       {getWorkerEffectiveModel(inspectedWorker) || "default model"} ·{" "}
-                      {inspectedWorker.state} · {inspectedWorkerMessages.length}{" "}
+                      {needsPerson(inspectedWorker) ? "Needs you" : workerStateWord(inspectedWorker.state)} · {inspectedWorkerMessages.length}{" "}
                       {inspectedWorkerMessages.length === 1 ? "message" : "messages"}
                     </p>
                   </div>

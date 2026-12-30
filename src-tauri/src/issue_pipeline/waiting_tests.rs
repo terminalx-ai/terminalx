@@ -408,3 +408,144 @@ fn an_author_waiting_on_background_work_stays_working_until_its_followup_turn_re
     run.author(&done("Non-person turn trying to push."));
     nothing_pushed(&run);
 }
+
+/// The author's turn ends `pending`, as its transcript has it too.
+fn waits(run: &Run, reason: &str) -> Pipeline {
+    let message = format!("```terminalx-status\n{{\"status\": \"pending\", \"reason\": \"{reason}\"}}\n```");
+    let now = run.host.now();
+    run.host.world().replies.insert("author".into(), (now, message.clone()));
+    run.author(&message)
+}
+
+#[test]
+fn an_author_whose_worker_went_without_a_word_is_asked_once_and_then_a_person_is() {
+    let run = Run::start(&github_issue(), false);
+    run.host.left_running(&author_tab(), Some("active swarm workers"));
+    let waiting = waits(&run, "Two workers build it");
+    let note = waiting.note.clone();
+    for _ in 0..3 {
+        let still = run.look_after(60);
+        assert_eq!((still.state, still.note), (State::Working, note.clone()), "its worker is at work, however long");
+    }
+    assert!(run.host.prompts_to("author").is_empty());
+
+    run.host.left_running(&author_tab(), None);
+    run.look_after(1);
+    assert!(run.host.prompts_to("author").is_empty(), "the turn the worker's end starts may only just begin");
+    let asked = run.look_after(3);
+    assert_eq!((asked.stage, asked.state, asked.events.last().unwrap().kind.as_str()), (Stage::Work, State::Working, "reminder"));
+    assert!(run.host.prompts_to("author")[0].contains("nothing you started appears to be running"));
+    run.look_after(30);
+    assert_eq!(run.host.prompts_to("author").len(), 1, "once");
+
+    // All it did was wait again, and again nothing woke it.
+    run.host.left_running(&author_tab(), Some("active swarm workers"));
+    waits(&run, "One worker is back at it");
+    run.host.left_running(&author_tab(), None);
+    run.look_after(1);
+    let stopped = run.look_after(3);
+    assert_eq!((stopped.stage, stopped.state), (Stage::Work, State::NeedsYou));
+    assert_eq!(stopped.reason, Some(StopReason::AuthorNotDone { detail: "One worker is back at it".into() }));
+    assert_eq!(run.host.prompts_to("author").len(), 1);
+}
+
+#[test]
+fn an_author_with_an_unread_message_of_its_team_is_not_asked_beside_it() {
+    let run = Run::start(&github_issue(), false);
+    run.host.world().team_writes.insert(key(&author_tab()));
+    let waiting = waits(&run, "The last worker reports");
+    assert_eq!((waiting.state, waiting.note.as_deref()), (State::Working, Some("The author session is waiting on its next turn: The last worker reports.")));
+    run.look_after(1);
+    run.look_after(10);
+    assert!(run.host.prompts_to("author").is_empty(), "that message wakes it");
+    // It never arrived.
+    run.look_after(10);
+    assert_eq!(run.host.prompts_to("author").len(), 1);
+}
+
+#[test]
+fn a_waiting_author_that_somebody_stopped_is_not_started_again() {
+    let pause = |run: &Run| {
+        run.host.left_running(&author_tab(), Some("active swarm workers"));
+        waits(run, "Two workers build it");
+        run.host.left_running(&author_tab(), None);
+    };
+    let run = Run::start(&github_issue(), false);
+    pause(&run);
+    run.host.world().gone.insert(key(&author_tab()));
+    run.look_after(1);
+    let stopped = run.look_after(3);
+    assert_eq!((stopped.state, stopped.reason), (State::NeedsYou, Some(StopReason::AuthorNotDone { detail: "Two workers build it".into() })));
+    assert!(run.host.prompts_to("author").is_empty());
+    drop(run);
+
+    // One the app stopped for sitting idle, as after a long wait, is started by its next message; not in an archived chat.
+    for (archived, asked) in [(false, 1), (true, 0)] {
+        let run = Run::start(&github_issue(), false);
+        pause(&run);
+        {
+            let mut world = run.host.world();
+            world.gone.insert(key(&author_tab()));
+            let session = world.sessions.get_mut("author").unwrap();
+            session.archived = archived;
+            session.tabs.iter_mut().find(|tab| tab.id == "t1").unwrap().parked = true;
+        }
+        run.look_after(1);
+        run.look_after(3);
+        assert_eq!(run.host.prompts_to("author").len(), asked, "archived: {archived}");
+    }
+
+    // Nor one whose run a person stopped.
+    let run = Run::start(&github_issue(), false);
+    pause(&run);
+    store::set_switches(&run.id, |pipeline| pipeline.stopped = true).unwrap();
+    run.look_after(1);
+    run.look_after(30);
+    assert!(run.host.prompts_to("author").is_empty());
+}
+
+#[test]
+fn an_author_that_waited_over_small_findings_or_an_answer_is_looked_at_too() {
+    // Asked, and not merged as if it had left the findings alone.
+    let run = Run::start(&github_issue(), true);
+    run.host.world().settings.small_findings = Some("mend".into());
+    run.to_review();
+    run.reviewer(&reviewed(C1, "merge", LOW));
+    run.host.left_running(&author_tab(), Some("a background task it has not heard back from"));
+    waits(&run, "Running tests on the small fix");
+    run.host.left_running(&author_tab(), None);
+    run.look_after(20);
+    let asked = run.look_after(3);
+    assert_eq!((asked.stage, asked.state), (Stage::Address, State::Working));
+    assert!(run.host.prompts_to("author").last().unwrap().contains("nothing you started appears to be running"));
+    assert!(run.merges().is_empty());
+    drop(run);
+
+    // The stop a person answered comes back.
+    let run = Run::start(&github_issue(), false);
+    run.host.world().workspace.dirty = vec!["draft.rs".into()];
+    let dirty = run.author(&done("Done."));
+    run.host.agent(&author_tab(), true);
+    author_started(&run.host, "author", "t1");
+    run.host.agent(&author_tab(), false);
+    run.host.left_running(&author_tab(), Some("a background task it has not heard back from"));
+    assert_eq!(waits(&run, "Running tests before committing").state, State::Working);
+    run.look_after(60);
+    assert_eq!(run.pipeline().state, State::Working);
+    run.host.left_running(&author_tab(), None);
+    run.look_after(1);
+    let again = run.look_after(3);
+    assert_eq!((again.stage, again.state, again.reason), (Stage::PullRequest, State::NeedsYou, dirty.reason.clone()));
+
+    // Also in a run that is looked at for other reasons too, and beside a message that never arrives.
+    run.host.agent(&author_tab(), true);
+    author_started(&run.host, "author", "t1");
+    run.host.agent(&author_tab(), false);
+    run.host.left_running(&author_tab(), Some("a background task it has not heard back from"));
+    waits(&run, "Running tests before committing");
+    run.host.left_running(&author_tab(), None);
+    run.host.world().team_writes.insert(key(&author_tab()));
+    store::set_switches(&run.id, |pipeline| pipeline.resolve_conflicts = true).unwrap();
+    let waited: Vec<_> = (0..5).map(|_| run.look_after(4).state).collect();
+    assert_eq!(waited, [State::Working, State::Working, State::Working, State::Working, State::NeedsYou]);
+}

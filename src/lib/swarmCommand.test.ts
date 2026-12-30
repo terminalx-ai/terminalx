@@ -534,6 +534,46 @@ describe("session swarm board event invalidation and in-flight refresh coalescin
     unsub();
   });
 
+  it("never loses a session's team while it is read again, also when an agent changes during that read", async () => {
+    let updated = 0;
+    let answer: (() => void)[] = [];
+    let slow = false;
+    const snapshot = () => ({ swarmId: "swarm-busy", title: "Busy", goal: "", rootDir: "/repo", threads: [], tasks: [], messages: [], lastReadSeq: 0, createdAt: "2026-12-05T10:00:00Z", updatedAt: `2026-12-05T10:00:0${updated}Z`,
+      workers: [{ id: "m-c", name: "coordinator", role: "", model: "", state: "waiting", ownedSlice: "", sessionId: "sess-busy", tabId: "tab-c", machineTarget: { kind: "local", hostId: "local" } }] });
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "swarm_list") return [{ swarmId: "swarm-busy", title: "Busy", goal: "", rootDir: "/repo", workerCount: 1, activeWorkerCount: 0, messageCount: 0, latestSeq: 0, createdAt: "2026-12-05T10:00:00Z", updatedAt: `2026-12-05T10:00:0${updated}Z` }];
+      if (cmd !== "swarm_get_snapshot") throw new Error(`unexpected command: ${cmd}`);
+      if (slow) await new Promise<void>((resolve) => answer.push(resolve));
+      return snapshot();
+    });
+    const seen = new Set<string | null>();
+    const unsubscribe = subscribeSessionSwarms(() => seen.add(getSessionSwarmInfo("sess-busy").swarmId));
+    try {
+      await refreshSessionSwarms("sess-busy");
+      expect(getSessionSwarmInfo("sess-busy").swarmId).toBe("swarm-busy");
+      await vi.waitFor(() => expect(mocks.listeners.get("swarm_board_event")?.size).toBeGreaterThan(0));
+      seen.clear();
+      slow = true;
+      const change = (state: string) => {
+        updated += 1;
+        for (const handler of mocks.listeners.get("swarm_board_event") ?? []) handler({ payload: { kind: "memberStateChanged", swarmId: "swarm-busy", name: "coordinator", state } });
+      };
+      change("working");
+      await vi.waitFor(() => expect(answer).toHaveLength(1));
+      // The turn ends while the first change is still read.
+      change("waiting");
+      slow = false;
+      for (const resolve of answer.splice(0)) resolve();
+      await vi.waitFor(() => expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd === "swarm_get_snapshot").length).toBeGreaterThanOrEqual(3));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(getSessionSwarmInfo("sess-busy").swarmId).toBe("swarm-busy");
+      expect(seen.has(null)).toBe(false);
+    } finally {
+      answer = [];
+      unsubscribe();
+    }
+  });
+
   it("invalidates the local-prefixed snapshot cache key on memberAdded events", async () => {
     let snapshotFetches = 0;
     const summary = {

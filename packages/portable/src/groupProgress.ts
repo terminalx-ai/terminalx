@@ -78,9 +78,9 @@ export interface TeamFacts {
 const ENDED_AGENT = new Set(["killed", "stopped", "done", "failed"]);
 const handle = (name: string) => name.trim().replace(/^@+/, "").toLowerCase();
 
-/** A task under way whose agents have all ended is not under way any more, whatever was last written about it. */
+/** A task under way whose agents have all ended is not under way any more. One that was handed in stays so, whatever became of its agent: it waits to be looked at. */
 export function reconcileTeamTask<S extends string>(state: S | undefined, owners: readonly string[], stateOf: (handle: string) => string | undefined): S | "done" | "failed" | undefined {
-  if (state !== "active" && state !== "review") return state;
+  if (state !== "active") return state;
   const agents = owners.map((owner) => stateOf(handle(owner))).filter((agent) => agent !== undefined);
   if (!agents.length || agents.some((agent) => !ENDED_AGENT.has(agent))) return state;
   return agents.every((agent) => agent === "done") ? "done" : "failed";

@@ -42,6 +42,118 @@ struct State {
     /// The files the last chat reset replaced, for its one level of Undo.
     #[serde(default)]
     reset: Option<ResetBackup>,
+    /// The record that was here before could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    damaged: Option<Damaged>,
+    /// Turns with an edge that could not be saved, by their sequence number.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    failed: std::collections::BTreeMap<u64, Edge>,
+    /// Those of `failed` that a reset cut off, as [`Checkpoint::abandoned`].
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    failed_abandoned: BTreeSet<u64>,
+    /// When this chat worked with no picture of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unpictured: Vec<Unpictured>,
+}
+
+/// Work whose beginning could not be saved: which files it changed is not
+/// known, only when it was. The chats beside it must ask before an Undo.
+#[derive(Clone, Serialize, Deserialize)]
+struct Unpictured {
+    /// As [`Damaged::cwd`].
+    cwd: String,
+    from: i64,
+    /// Until that turn ended or the next picture was taken. None while it may still go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<i64>,
+}
+
+/// A record that could not be read, as a computer that stops can leave it: the
+/// turns it held are not known any more, only that they were before `at`.
+#[derive(Clone, Serialize, Deserialize)]
+struct Damaged {
+    at: i64,
+    /// The checkout the chat was in. Empty when Git did not say, and then it
+    /// may have been any.
+    cwd: String,
+    /// The damaged file still stands there; [`save`] sets it aside.
+    #[serde(skip)]
+    in_place: bool,
+}
+
+/// Whether something in the checkout `known`, empty where that is not known, may have been in `cwd`.
+fn may_be_in(known: &str, cwd: &str) -> bool {
+    known.is_empty() || known == cwd
+}
+
+/// Which of a turn's two snapshots could not be saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Edge {
+    Start,
+    End,
+}
+
+const LOST_RECORD: &str = "This turn can't be undone. Its undo record was damaged, probably when the computer stopped.";
+
+impl Edge {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Start => "This turn can't be undone. Its files couldn't be saved when it began.",
+            Self::End => "This turn can't be undone. Its files couldn't be saved when it ended.",
+        }
+    }
+}
+
+impl State {
+    /// In place of a record that cannot be read.
+    fn damaged(cwd: String) -> Self {
+        Self { damaged: Some(Damaged { at: chrono::Utc::now().timestamp_micros(), cwd, in_place: true }), ..Self::default() }
+    }
+
+    fn is_about(&self, cwd: &str) -> bool {
+        self.turns.iter().any(|turn| turn.cwd == cwd)
+            || self.damaged.as_ref().is_some_and(|damaged| may_be_in(&damaged.cwd, cwd))
+            || self.unpictured.iter().any(|work| may_be_in(&work.cwd, cwd))
+    }
+
+    /// Whether a turn this record does not know the files of, or no longer
+    /// knows, may have worked while `turn` did, or after it.
+    fn lost_beside(&self, turn: &Checkpoint) -> bool {
+        let reaches = |cwd: &str, until: Option<i64>| {
+            may_be_in(cwd, &turn.cwd) && until.is_none_or(|until| turn.started_at.is_none_or(|began| began <= until))
+        };
+        self.damaged.as_ref().is_some_and(|damaged| reaches(&damaged.cwd, Some(damaged.at)))
+            || self.unpictured.iter().any(|work| reaches(&work.cwd, work.until))
+    }
+
+    /// Work without a picture is over: its turn ended, or a picture was taken.
+    fn pictured_again(&mut self, at: i64) {
+        for work in self.unpictured.iter_mut().filter(|work| work.until.is_none()) {
+            work.until = Some(at);
+        }
+    }
+
+    /// Why the files as the turn up to `end_seq` left them are not known. The
+    /// last turn that is known would be an earlier one, with older files.
+    fn why_no_end(&self, end_seq: u64) -> Option<&'static str> {
+        let known = self.turns.iter().rev().find(|turn| turn.seq <= end_seq && !turn.abandoned).map(|turn| turn.seq);
+        let failed = self.failed.range(..=end_seq).rev().find(|(seq, _)| !self.failed_abandoned.contains(*seq));
+        match failed {
+            Some((seq, edge)) if known.is_none_or(|known| *seq > known) => Some(edge.reason()),
+            _ if known.is_none() => self.why_unrecorded(end_seq),
+            _ => None,
+        }
+    }
+
+    /// Why nothing is kept for the turn `seq`, where that is known.
+    fn why_unrecorded(&self, seq: u64) -> Option<&'static str> {
+        if let Some(edge) = self.failed.get(&seq) {
+            return Some(edge.reason());
+        }
+        let before_all = self.turns.iter().map(|turn| turn.seq).min().is_none_or(|first| seq < first);
+        (self.damaged.is_some() && before_all).then_some(LOST_RECORD)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -94,6 +206,14 @@ pub struct Checkpoint {
     /// turn's Undo lasts, when that is few (see [`get`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_in: Option<usize>,
+    /// Read, never saved: nothing is kept for this turn, and
+    /// `unavailable_reason` says why. Its files are not known here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unrecorded: bool,
+    /// Over without an end snapshot: the runtime it ran in ended under it, and
+    /// nobody went on with it (see [`close_orphans`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    closed: bool,
 }
 
 /// Within how many turns of expiring an unreviewed turn's card says so.
@@ -104,7 +224,7 @@ const MAX_STORED_TURNS: usize = 200;
 
 fn prune_turns(state: &mut State) {
     while state.turns.len() > MAX_STORED_TURNS {
-        let Some(oldest_completed) = state.turns.iter().position(|t| t.end.is_some()) else {
+        let Some(oldest_completed) = state.turns.iter().position(|t| !t.open()) else {
             break;
         };
         state.turns.remove(oldest_completed);
@@ -112,9 +232,31 @@ fn prune_turns(state: &mut State) {
     while state.sent_notes.len() > MAX_STORED_TURNS {
         state.sent_notes.pop_first();
     }
+    while state.failed.len() > MAX_STORED_TURNS {
+        state.failed.pop_first();
+    }
+    let too_many = state.unpictured.len().saturating_sub(MAX_STORED_TURNS);
+    state.unpictured.drain(..too_many);
 }
 
 impl Checkpoint {
+    /// Whether the turn may still be running. Having no end snapshot does not
+    /// say so by itself: see `closed`.
+    fn open(&self) -> bool {
+        self.end.is_none() && !self.closed
+    }
+
+    /// A turn of which nothing is kept, for its card to say why.
+    fn unrecorded(seq: u64, reason: &str) -> Self {
+        Self {
+            seq, number: 0, cwd: String::new(), start: String::new(), index: None, end: None, end_index: None,
+            reviewed: false, undone: false, files: Vec::new(), started_at: None, ended_at: None,
+            concurrent_paths: BTreeSet::new(), concurrent_unknown: false, backup: None, restored: false, backup_ref: None,
+            unavailable_reason: Some(reason.into()), abandoned: false, start_kept: None, end_kept: None, expires_in: None,
+            unrecorded: true, closed: false,
+        }
+    }
+
     fn start_snapshot(&self) -> Snapshot {
         Snapshot::new(self.start.clone(), self.start_kept.clone())
     }
@@ -152,16 +294,21 @@ fn file(session: &str, tab: &str) -> Result<PathBuf> {
     trees::reference(session, tab, "start")?;
     Ok(store::root()?.join("sessions").join(session).join(format!("checkpoints-{tab}.json")))
 }
+/// A tab's record. One that cannot be read counts as lost, and is no error: an
+/// error here would stop every message to the chat. Reading changes nothing;
+/// the file is set aside when the record is next saved.
 fn load(session: &str, tab: &str) -> Result<State> {
     match std::fs::read(file(session, tab)?) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            log::warn!("the undo record of tab {tab} cannot be read: {error}");
+            State::damaged(index::get(session).and_then(|entry| root(&entry.cwd)).unwrap_or_default())
+        })),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
         Err(e) => Err(e.into()),
     }
 }
 struct CachedCheckpoint {
     stamp: store::FileStamp,
-    cwds: std::collections::HashSet<String>,
     state: std::sync::Arc<State>,
 }
 
@@ -173,20 +320,52 @@ fn cache_put_checkpoint(path: PathBuf, state: State) {
         CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
         return;
     };
-    let cwds = state.turns.iter().map(|t| t.cwd.clone()).collect();
     let mut cache = CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= 1024 && !cache.contains_key(&path) {
         cache.clear();
     }
-    cache.insert(path, CachedCheckpoint { stamp, cwds, state: std::sync::Arc::new(state) });
+    cache.insert(path, CachedCheckpoint { stamp, state: std::sync::Arc::new(state) });
 }
 
 fn save(session: &str, tab: &str, state: &State) -> Result<()> {
     let path = file(session, tab)?;
     store::ensure_dir(path.parent().unwrap().to_path_buf())?;
-    store::write_json(&path, state)?;
-    cache_put_checkpoint(path, state.clone());
+    let mut state = state.clone();
+    let mut aside = None;
+    if let Some(damaged) = state.damaged.as_mut().filter(|damaged| damaged.in_place) {
+        // Copied, not moved: with no file there, nobody would know any more that turns were lost.
+        if is_damaged(&path)? {
+            aside = Some(store::copy_corrupt_file(&path)?);
+        }
+        damaged.in_place = false;
+    }
+    if let Err(error) = store::write_json(&path, &state) {
+        // The damaged one still stands and is copied again next time.
+        if let Some(aside) = aside {
+            let _ = std::fs::remove_file(aside);
+        }
+        return Err(error);
+    }
+    cache_put_checkpoint(path, state);
     Ok(())
+}
+/// Whether the record at `path` cannot be read now.
+fn is_damaged(path: &Path) -> Result<bool> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice::<State>(&bytes).is_err()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Save another chat's record. A chat that has moved to another checkout
+/// writes its own under that one's lock: one it has put in the place of a
+/// damaged one since `state` was read is left alone.
+fn save_beside(session: &str, tab: &str, state: &State) -> Result<()> {
+    if state.damaged.as_ref().is_some_and(|damaged| damaged.in_place) && !is_damaged(&file(session, tab)?)? {
+        return Ok(());
+    }
+    save(session, tab, state)
 }
 fn root(cwd: &str) -> Result<String> {
     Ok(crate::git::path_line(&git::run(Path::new(cwd), &["rev-parse", "--show-toplevel"])?).into())
@@ -218,6 +397,7 @@ fn workspace_states_in(cwd: &str, sessions: &[index::SessionEntry]) -> Result<Ve
     let mut states = Vec::new();
     let directory = store::root()?.join("sessions");
     let wanted = serde_json::to_string(cwd)?;
+    let mut inside = workspace_folders(cwd);
     for session in sessions {
         trees::reference(&session.id, "validate", "start")?;
         let entries = match std::fs::read_dir(directory.join(&session.id)) {
@@ -238,7 +418,7 @@ fn workspace_states_in(cwd: &str, sessions: &[index::SessionEntry]) -> Result<Ve
                 let hit = {
                     let cache = CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
                     cache.get(&path).filter(|c| c.stamp == stamp).map(|c| {
-                        if c.cwds.contains(cwd) {
+                        if c.state.is_about(cwd) {
                             Some(std::sync::Arc::clone(&c.state))
                         } else {
                             None
@@ -257,18 +437,18 @@ fn workspace_states_in(cwd: &str, sessions: &[index::SessionEntry]) -> Result<Ve
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
             };
-            let state: State = if !may_name(&bytes, &wanted) {
-                // Fast-path skip without full JSON parse on first read; populate cache if valid.
-                if let Ok(parsed) = serde_json::from_slice::<State>(&bytes) {
-                    cache_put_checkpoint(path, parsed);
+            let named = may_name(&bytes, &wanted);
+            let state = match serde_json::from_slice::<State>(&bytes) {
+                Ok(parsed) => {
+                    cache_put_checkpoint(path, parsed.clone());
+                    parsed
                 }
-                continue;
-            } else {
-                let parsed: State = serde_json::from_slice(&bytes)?;
-                cache_put_checkpoint(path, parsed.clone());
-                parsed
+                // Another chat's record that cannot be read stops nothing here,
+                // but what it did in this checkout is not known any more.
+                Err(_) if named || inside(&session.cwd) => State::damaged(cwd.to_string()),
+                Err(_) => continue,
             };
-            if state.turns.iter().any(|turn| turn.cwd == cwd) {
+            if state.is_about(cwd) {
                 states.push((session.id.clone(), tab.to_string(), state));
             }
         }
@@ -291,6 +471,9 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 pub(crate) struct RetentionState {
     pub owned: BTreeSet<String>,
+    /// When the turn of each owned group began. A turn from before that was
+    /// written down is older than all that say it.
+    pub began: std::collections::BTreeMap<String, i64>,
     pub protected: BTreeSet<String>,
     pub discard_prefixes: Vec<String>,
     pub running: bool,
@@ -305,30 +488,34 @@ pub(crate) fn retention_state(cwd: &str) -> Result<RetentionState> {
     let oldest_running = states
         .iter()
         .flat_map(|(_, _, state)| &state.turns)
-        .filter(|turn| turn.cwd == cwd && turn.end.is_none())
+        .filter(|turn| turn.cwd == cwd && turn.open())
         .map(|turn| turn.started_at.unwrap_or(i64::MIN))
         .min();
     let mut owned = BTreeSet::new();
+    let mut began = std::collections::BTreeMap::new();
     let mut protected = BTreeSet::new();
     for (session, tab, state) in states {
         for turn in state.turns.iter().filter(|turn| turn.cwd == cwd) {
             let name = trees::reference(&session, &format!("{tab}-{}", turn.seq), "start")?;
             let group = name.trim_end_matches("/start").to_string();
-            if turn.end.is_none()
+            if turn.open()
                 || oldest_running.is_some_and(|oldest| turn.started_at.unwrap_or(i64::MAX) >= oldest || turn.ended_at.unwrap_or(i64::MAX) >= oldest)
             {
                 protected.insert(group.clone());
             }
+            began.insert(group.clone(), turn.started_at.unwrap_or(i64::MIN));
             owned.insert(group);
         }
     }
+    let mut inside = workspace_folders(cwd);
     let discard_prefixes = sessions
         .iter()
-        .filter(|session| in_workspace(&session.cwd, cwd))
+        .filter(|session| inside(&session.cwd))
         .map(|session| format!("refs/raccoon-checkpoints/{}/discard-", session.id))
         .collect();
     Ok(RetentionState {
         owned,
+        began,
         protected,
         discard_prefixes,
         running: oldest_running.is_some(),
@@ -338,9 +525,12 @@ pub(crate) fn retention_state(cwd: &str) -> Result<RetentionState> {
 /// Missing refs are uncertain even if their objects have not been collected yet.
 /// Never interpret a lost/unfinished checkpoint's empty file list as no edits.
 fn uncertain(session: &str, tab: &str, turn: &Checkpoint) -> Result<bool> {
+    uncertain_by(tab, turn, |id, edge| trees::exists(Path::new(&turn.cwd), session, id, edge))
+}
+
+fn uncertain_by(tab: &str, turn: &Checkpoint, exists: impl Fn(&str, &str) -> Result<bool>) -> Result<bool> {
     let id = format!("{tab}-{}", turn.seq);
-    let cwd = Path::new(&turn.cwd);
-    Ok(turn.end.is_none() || turn.unavailable_reason.is_some() || !trees::exists(cwd, session, &id, "start")? || !trees::exists(cwd, session, &id, "end")?)
+    Ok(turn.end.is_none() || turn.unavailable_reason.is_some() || !exists(&id, "start")? || !exists(&id, "end")?)
 }
 
 fn not_before(peer: &Checkpoint, target: &Checkpoint) -> bool {
@@ -354,30 +544,43 @@ fn concurrent(peer: &Checkpoint, target: &Checkpoint) -> bool {
 }
 
 /// Save evidence on both sides before either conversation can be removed.
+///
+/// This runs under the workspace lock, which the next message waits for. So Git is asked once for
+/// all conversations, and one whose record already holds the evidence is not written again: a turn
+/// that never ended is concurrent with every later one, and there can be many.
 fn remember_concurrent(session: &str, tab: &str, turn: &mut Checkpoint) -> Result<()> {
     let own_paths = file_paths(turn);
     let target = turn.clone();
+    let cwd = Path::new(&target.cwd);
+    let listing = std::cell::OnceCell::new();
+    let uncertain = |owner: &str, tab: &str, turn: &Checkpoint| {
+        uncertain_by(tab, turn, |id, edge| listing.get_or_init(|| trees::pinned(cwd)).exists(cwd, owner, id, edge))
+    };
     let unknown = uncertain(session, tab, turn)?;
     for (owner, peer_tab, mut state) in workspace_states(&turn.cwd)? {
         if owner == session && peer_tab == tab {
             continue;
         }
-        let mut changed = false;
+        // `state` is what the file holds. In place of one that cannot be read it is saved now, so
+        // that only the turns up to this one are unsure of it, and not every later one.
+        let mut changed = state.damaged.as_ref().is_some_and(|damaged| damaged.in_place);
+        turn.concurrent_unknown |= state.lost_beside(&target);
         for peer in state.turns.iter_mut().filter(|p| p.cwd == target.cwd && concurrent(p, &target)) {
             if unknown {
-                peer.concurrent_unknown = true;
+                changed |= !std::mem::replace(&mut peer.concurrent_unknown, true);
             } else {
-                peer.concurrent_paths.extend(own_paths.iter().cloned());
+                for path in &own_paths {
+                    changed |= peer.concurrent_paths.insert(path.clone());
+                }
             }
             if uncertain(&owner, &peer_tab, peer)? {
                 turn.concurrent_unknown = true;
             } else {
                 turn.concurrent_paths.extend(file_paths(peer));
             }
-            changed = true;
         }
         if changed {
-            save(&owner, &peer_tab, &state)?;
+            save_beside(&owner, &peer_tab, &state)?;
         }
     }
     Ok(())
@@ -424,12 +627,57 @@ fn finish(session: &str, tab: &str, turn: &mut Checkpoint) -> Result<()> {
 /// Called by the one publication path, including CLI-originated and queued turns.
 /// A provider's acknowledgement of an already-open prompt does not start a second checkpoint.
 pub fn observe(session: &str, tab: &str, seq: u64, payload: &mut Payload) -> Result<Option<Completed>> {
-    if !matches!(
-        payload,
-        Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. } | Payload::TurnCompleted { .. }
-    ) {
-        return Ok(None);
+    let edge = match payload {
+        Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. } => Edge::Start,
+        Payload::TurnCompleted { .. } => Edge::End,
+        _ => return Ok(None),
+    };
+    let began = chrono::Utc::now().timestamp_micros();
+    let result = observe_edge(session, tab, seq, payload);
+    if result.is_err() {
+        // The turn's card says so: Undo would be missing without a word otherwise.
+        if let Err(error) = remember_failure(session, tab, seq, edge, payload, began) {
+            log::warn!("write down that a checkpoint of tab {tab} failed: {error:#}");
+        }
     }
+    result
+}
+
+/// Whether `payload` begins a turn, where one is `open` or not: a provider's word that it took the message does not.
+fn begins(payload: &Payload, open: bool) -> bool {
+    match payload {
+        Payload::UserMessage { queued: false, .. } => true,
+        Payload::TurnStarted { prompt_seq, started_by, .. } => !open || prompt_seq.is_some() || started_by.is_some(),
+        _ => false,
+    }
+}
+
+fn remember_failure(session: &str, tab: &str, seq: u64, edge: Edge, payload: &Payload, began: i64) -> Result<()> {
+    locked(session, || {
+        let mut state = load(session, tab)?;
+        if edge == Edge::Start && !begins(payload, state.turns.last().is_some_and(Checkpoint::open)) {
+            return Ok(());
+        }
+        // A turn still open could not be ended either, also when it is the beginning of the next one that
+        // failed. The next message ends it with whatever the files are then: not what this turn left.
+        if let Some(turn) = state.turns.last_mut().filter(|turn| turn.open()) {
+            turn.unavailable_reason = Some(Edge::End.reason().into());
+            state.failed.insert(turn.seq, Edge::End);
+        }
+        match edge {
+            Edge::Start => {
+                state.failed.insert(seq, edge);
+                let cwd = index::get(session).and_then(|entry| root(&entry.cwd)).unwrap_or_default();
+                state.unpictured.push(Unpictured { cwd, from: began, until: None });
+            }
+            Edge::End => state.pictured_again(chrono::Utc::now().timestamp_micros()),
+        }
+        prune_turns(&mut state);
+        save(session, tab, &state)
+    })
+}
+
+fn observe_edge(session: &str, tab: &str, seq: u64, payload: &mut Payload) -> Result<Option<Completed>> {
     crate::git_limiter::with_lane(crate::git_limiter::GitLane::Checkpoint, || {
         locked(session, || {
         let entry = index::get(session)?;
@@ -440,19 +688,19 @@ pub fn observe(session: &str, tab: &str, seq: u64, payload: &mut Payload) -> Res
         let mut state = load(session, tab)?;
         state.repository = Some(common_dir);
         let mut completed = None;
-        let active = state.turns.last().filter(|t| t.end.is_none());
-        let begin = match payload {
-            Payload::UserMessage { queued: false, .. } => true,
-            Payload::TurnStarted { prompt_seq, started_by, .. } => active.is_none() || prompt_seq.is_some() || started_by.is_some(),
-            _ => false,
-        };
-        if begin {
-            if let Some(turn) = state.turns.last_mut().filter(|t| t.end.is_none()) {
+        let active = state.turns.last().filter(|t| t.open());
+        if begins(payload, active.is_some()) {
+            if let Some(turn) = state.turns.last_mut().filter(|t| t.open()) {
+                // Its agent is gone since the last runtime, and this end holds whatever was done to
+                // the files since, by the person too: Undo asks first.
+                turn.concurrent_unknown |= left_over(session, tab, turn);
                 finish(session, tab, turn)?;
             }
             // A prepared composer baseline can precede another tab's edits. Capture
             // here so the recorded interval covers precisely this checkout snapshot.
-            let started_at = Some(chrono::Utc::now().timestamp_micros());
+            let now = chrono::Utc::now().timestamp_micros();
+            let started_at = Some(now);
+            state.pictured_again(now);
             let snapshot = git::exact_snapshot(Path::new(&cwd))?;
             let index = index_tree(Path::new(&cwd)).ok();
             let id = format!("{tab}-{seq}");
@@ -485,9 +733,14 @@ pub fn observe(session: &str, tab: &str, seq: u64, payload: &mut Payload) -> Res
                 start_kept,
                 end_kept: None,
                 expires_in: None,
+                unrecorded: false,
+                closed: false,
             });
         } else if let Payload::TurnCompleted { head, .. } = payload {
-            if let Some(turn) = state.turns.last_mut().filter(|t| t.end.is_none()) {
+            state.pictured_again(chrono::Utc::now().timestamp_micros());
+            if let Some(turn) = state.turns.last_mut().filter(|t| t.open()) {
+                // As above: an agent that begins by itself ends here what the last runtime left open.
+                turn.concurrent_unknown |= left_over(session, tab, turn);
                 finish(session, tab, turn)?;
                 *head = turn.end.clone();
                 if turn.unavailable_reason.is_none() {
@@ -510,7 +763,11 @@ pub fn observe(session: &str, tab: &str, seq: u64, payload: &mut Payload) -> Res
 
 pub fn get(session: &str, tab: &str, seq: u64) -> Result<Option<Checkpoint>> {
     // Metadata is atomically replaced. Card reads must not wait behind Git snapshots.
-    let mut turn = load(session, tab)?.turns.into_iter().find(|t| t.seq == seq && t.end.is_some());
+    let mut state = load(session, tab)?;
+    let Some(at) = state.turns.iter().position(|t| t.seq == seq && t.end.is_some()) else {
+        return Ok(state.why_unrecorded(seq).map(|reason| Checkpoint::unrecorded(seq, reason)));
+    };
+    let mut turn = Some(state.turns.swap_remove(at));
     if let Some(turn) = &mut turn {
         let id = format!("{tab}-{seq}");
         if !trees::exists(Path::new(&turn.cwd), session, &id, "start")? || !trees::exists(Path::new(&turn.cwd), session, &id, "end")? {
@@ -549,14 +806,63 @@ pub fn keep(session: &str, tab: &str, seq: u64) -> Result<()> {
     })
 }
 
-fn in_workspace(candidate: &str, cwd: &str) -> bool {
-    crate::paths::canonicalize(candidate).is_ok_and(|p| p.starts_with(cwd)) && root(candidate).ok().as_deref() == Some(cwd)
+/// Whether the folder `candidate` belongs to the checkout `cwd`. None when Git
+/// did not answer, which is no word about the folder.
+fn stands_in(candidate: &str, cwd: &str) -> Option<bool> {
+    let Ok(folder) = crate::paths::canonicalize(candidate) else { return Some(false) };
+    if !folder.starts_with(cwd) {
+        return Some(false);
+    }
+    // A repository of its own below the checkout, as the worktrees the app
+    // makes inside a project are: a no that needs no Git, and there can be many.
+    // Only a no is told this way, since Git decides what a `.git` is worth.
+    let own = folder.ancestors().take_while(|above| *above != Path::new(cwd)).find(|above| above.join(".git").exists());
+    if own.is_some_and(is_repository_top) {
+        return Some(false);
+    }
+    root(candidate).ok().map(|root| root == cwd)
+}
+
+/// Whether the `.git` in `folder` is one Git would take: a file that points to
+/// a Git directory that is there, or a directory with a HEAD. Git walks past
+/// anything else, and the folder then belongs to the checkout above.
+fn is_repository_top(folder: &Path) -> bool {
+    let git = folder.join(".git");
+    if git.is_dir() {
+        return git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir();
+    }
+    std::fs::read_to_string(&git).is_ok_and(|text| {
+        text.strip_prefix("gitdir: ").is_some_and(|target| folder.join(crate::git::path_line(target)).join("HEAD").is_file())
+    })
+}
+
+/// [`stands_in`] for a walk over many chats: Git is asked once for each
+/// folder, not for each chat in it. Only what Git said is remembered: where it
+/// did not answer, the next chat there asks again. And only for one walk: a
+/// folder can get a repository of its own later.
+fn workspace_folders(cwd: &str) -> impl FnMut(&str) -> bool + '_ {
+    remembered(move |candidate| stands_in(candidate, cwd))
+}
+
+fn remembered(mut ask: impl FnMut(&str) -> Option<bool>) -> impl FnMut(&str) -> bool {
+    let mut known = std::collections::HashMap::<String, bool>::new();
+    move |candidate| {
+        if let Some(inside) = known.get(candidate) {
+            return *inside;
+        }
+        let said = ask(candidate);
+        if let Some(inside) = said {
+            known.insert(candidate.to_string(), inside);
+        }
+        said == Some(true)
+    }
 }
 fn idle(cwd: &str, allow_waiting: bool) -> Result<()> {
     idle_except(cwd, allow_waiting, None)
 }
 
 fn idle_except(cwd: &str, allow_waiting: bool, ignore: Option<(&str, &str)>) -> Result<()> {
+    let mut inside = workspace_folders(cwd);
     for session in index::load()? {
         if session
             .tabs
@@ -567,7 +873,7 @@ fn idle_except(cwd: &str, allow_waiting: bool, ignore: Option<(&str, &str)>) -> 
                     && (t.status == index::TabStatus::InProgress
                         || (!allow_waiting && t.status == index::TabStatus::Waiting))
             })
-            && in_workspace(&session.cwd, cwd)
+            && inside(&session.cwd)
         {
             bail!("Wait for the agents in this workspace to finish before reverting files.");
         }
@@ -640,6 +946,9 @@ pub fn undo(session: &str, tab: &str, seq: u64, confirmed: Option<&str>) -> Resu
             if owner == session && peer_tab == tab {
                 continue;
             }
+            if peer_state.lost_beside(turn) {
+                changed.extend(paths.iter().cloned());
+            }
             for peer in peer_state.turns.iter().filter(|peer| peer.cwd == turn.cwd && not_before(peer, turn)) {
                 changed.extend(file_paths(peer));
                 if uncertain(&owner, &peer_tab, peer)? {
@@ -694,11 +1003,14 @@ pub fn discard(cwd: &str, path: &str, base: Option<&str>, old_path: Option<&str>
         let paths: Vec<_> = std::iter::once(path.to_string()).chain(old_path.map(String::from)).collect();
         let before = trees::current(p, &paths)?;
         let before_index = index_tree(p)?;
-        // Read all affected metadata before modifying files, so unreadable state fails safely.
+        // Read all affected metadata before modifying files, so a record that cannot be opened fails
+        // safely. A damaged one stops nothing: whether that chat edited the file is not known then, so
+        // its agent is told as well, until the chat has a turn again.
         let mut affected = Vec::new();
         let mut backup_owner = None;
+        let mut inside = workspace_folders(&cwd);
         for session in index::load()? {
-            if !in_workspace(&session.cwd, &cwd) {
+            if !inside(&session.cwd) {
                 continue;
             }
             backup_owner.get_or_insert_with(|| session.id.clone());
@@ -717,7 +1029,8 @@ pub fn discard(cwd: &str, path: &str, base: Option<&str>, old_path: Option<&str>
                         break;
                     }
                 }
-                if number.is_some() {
+                let lost = state.turns.is_empty() && state.damaged.as_ref().is_some_and(|damaged| may_be_in(&damaged.cwd, &cwd));
+                if number.is_some() || lost {
                     affected.push((session.id.clone(), tab.id.clone(), state, number));
                 }
             }
@@ -903,7 +1216,7 @@ pub fn workspace_root(cwd: &str) -> Result<String> {
 
 /// A peer turn that ran or ended after `turn` ended: its edits are not in `turn`'s end tree.
 fn after_end(peer: &Checkpoint, turn: &Checkpoint) -> bool {
-    match (peer.end.as_ref().and(peer.ended_at), turn.ended_at) {
+    match (peer.ended_at, turn.ended_at) {
         (Some(peer_end), Some(end)) => peer_end >= end,
         _ => true,
     }
@@ -952,6 +1265,14 @@ fn plan_reset_internal(
         }
         let state = load(session, tab)?;
         let missing = "This turn has no saved file checkpoint. Reset the chat without files.";
+        let why = match boundary {
+            ResetBoundary::AfterTurn => state.why_no_end(end_seq),
+            ResetBoundary::BeforeTurn if state.turns.iter().all(|turn| turn.seq != end_seq) => state.why_unrecorded(end_seq),
+            ResetBoundary::BeforeTurn => None,
+        };
+        if let Some(reason) = why {
+            bail!("{reason} Reset the chat without files.");
+        }
         let at = match boundary {
             ResetBoundary::AfterTurn => state
                 .turns
@@ -965,7 +1286,8 @@ fn plan_reset_internal(
                 .ok_or_else(|| anyhow::anyhow!(missing))?,
         };
         let turn = &state.turns[at];
-        if let Some(reason) = &turn.unavailable_reason {
+        // What is not known is how the turn left the files. How it found them is asked below.
+        if let (ResetBoundary::AfterTurn, Some(reason)) = (boundary, &turn.unavailable_reason) {
             bail!("{reason} Reset the chat without files.");
         }
         if root(&entry_cwd)? != turn.cwd {
@@ -1052,7 +1374,7 @@ fn plan_reset_internal(
             let global_idx = cut_start + offset;
             if allow_self_running
                 && global_idx == last_idx
-                && later.end.is_none()
+                && later.open()
                 && trees::exists(cwd, session, &format!("{tab}-{}", later.seq), "start")?
             {
                 let mut live_paths = trees::exact_paths(cwd, &later.start_snapshot(), &snapshot)?;
@@ -1094,6 +1416,7 @@ fn plan_reset_internal(
             if owner == session && peer_tab == tab {
                 continue;
             }
+            unknown |= peer_state.lost_beside(turn);
             for peer in peer_state.turns.iter().filter(|peer| {
                 peer.cwd == turn.cwd
                     && match boundary {
@@ -1178,11 +1501,15 @@ pub fn turn_end(session: &str, tab: &str, end_seq: u64, verified_checkout: Optio
     let read = || {
         let state = load(session, tab)?;
         let missing = "This turn has no saved file checkpoint.";
+        if let Some(reason) = state.why_no_end(end_seq) {
+            bail!("{reason}");
+        }
         let turn = state.turns.iter().rev().find(|t| t.seq <= end_seq && !t.abandoned).ok_or_else(|| anyhow::anyhow!(missing))?;
-        let end = turn.end_snapshot().ok_or_else(|| anyhow::anyhow!(missing))?;
+        // First: a turn whose end could not be saved has none until the next message, and says why.
         if let Some(reason) = &turn.unavailable_reason {
             bail!("{reason}");
         }
+        let end = turn.end_snapshot().ok_or_else(|| anyhow::anyhow!(missing))?;
         let id = format!("{tab}-{}", turn.seq);
         if let Some((source_root, destination)) = verified_checkout {
             let repository = git::common_dir(destination);
@@ -1294,6 +1621,9 @@ pub fn sync_live_turns(session: &str, tab: &str, live: &std::collections::HashSe
             changed |= turn.abandoned != abandoned;
             turn.abandoned = abandoned;
         }
+        let cut_off: BTreeSet<u64> = state.failed.keys().copied().filter(|seq| !live.contains(seq)).collect();
+        changed |= state.failed_abandoned != cut_off;
+        state.failed_abandoned = cut_off;
         if changed { save(session, tab, &state) } else { Ok(()) }
     })
 }
@@ -1385,7 +1715,155 @@ pub fn requeue_sent(session: &str, tab: &str, seq: u64) -> Result<()> {
 }
 
 pub fn pending(session: &str, tab: &str) -> Result<Vec<Note>> {
+    let _waiting = MessageWaits::new();
     locked(session, || Ok(load(session, tab)?.notes))
+}
+
+static MESSAGES_WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A message stands before a workspace's lock.
+struct MessageWaits;
+
+impl MessageWaits {
+    fn new() -> Self {
+        MESSAGES_WAITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for MessageWaits {
+    fn drop(&mut self) {
+        MESSAGES_WAITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Whether a message of this process waits for a workspace: what can wait lets it go first.
+pub(crate) fn message_waits() -> bool {
+    MESSAGES_WAITING.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// When this runtime began, and the tabs whose agents run on from the one before it.
+struct RuntimeStart {
+    /// In microseconds.
+    at: i64,
+    kept: std::collections::HashSet<(String, String)>,
+}
+
+#[cfg(not(test))]
+static RUNTIME_START: std::sync::OnceLock<RuntimeStart> = std::sync::OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    static RUNTIME_START: std::cell::RefCell<Option<RuntimeStart>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A runtime begins to serve this data, before anything in it can begin a turn.
+/// `kept` are the tabs whose agents run on. Says when that was, in microseconds.
+pub(crate) fn runtime_starts(kept: std::collections::HashSet<(String, String)>) -> i64 {
+    let at = chrono::Utc::now().timestamp_micros();
+    let start = RuntimeStart { at, kept };
+    #[cfg(not(test))]
+    let _ = RUNTIME_START.set(start);
+    #[cfg(test)]
+    RUNTIME_START.with(|known| *known.borrow_mut() = Some(start));
+    at
+}
+
+/// Whether the runtime before this one left `turn` open, and nobody runs on with it.
+fn left_over(session: &str, tab: &str, turn: &Checkpoint) -> bool {
+    let since = |start: &RuntimeStart| turn.open() && began_before(turn, start.at) && !start.kept.contains(&(session.to_string(), tab.to_string()));
+    #[cfg(not(test))]
+    {
+        RUNTIME_START.get().is_some_and(since)
+    }
+    #[cfg(test)]
+    {
+        RUNTIME_START.with(|start| start.borrow().as_ref().is_some_and(since))
+    }
+}
+
+fn began_before(turn: &Checkpoint, at: i64) -> bool {
+    turn.started_at.is_none_or(|began| began < at)
+}
+
+/// What [`close_orphans`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Closed {
+    /// The checkouts in which turns were closed.
+    pub checkouts: BTreeSet<String>,
+    /// The tabs left open because they go on by themselves, or may.
+    pub waiting: BTreeSet<(String, String)>,
+}
+
+/// What a record still holds open from before `started`.
+fn open_since_before(state: &State, started: i64) -> bool {
+    state.turns.iter().any(|turn| turn.open() && began_before(turn, started)) || state.unpictured.iter().any(|work| work.until.is_none() && work.from < started)
+}
+
+/// After the runtime started at `started` (microseconds): close what the one
+/// before it left open. Its agents ended with it, so a turn that began before
+/// then and is still open has no one left to end it. Until it is closed, every
+/// later turn in the checkout counts as having run beside it: Undo asks each
+/// time, and no old checkpoint is let go.
+///
+/// Such a turn gets no end snapshot: the files may have been changed since, by
+/// whoever. It cannot be undone, and its card says why. A turn that began
+/// after `started` is never touched. `kept` are the tabs whose agents run on,
+/// `goes_on` says of a tab that it takes its turn up again.
+pub(crate) fn close_orphans(started: i64, kept: impl Fn(&str, &str) -> bool, goes_on: impl Fn(&str, &str) -> bool) -> Result<Closed> {
+    let mut left = BTreeSet::new();
+    let directory = store::root()?.join("sessions");
+    for session in index::load()? {
+        let entries = match std::fs::read_dir(directory.join(&session.id)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        // Closed tabs too: their turns count in the checkout like any other.
+        for entry in entries {
+            let name = entry?.file_name();
+            let name = name.to_string_lossy();
+            let Some(tab) = name.strip_prefix("checkpoints-").and_then(|name| name.strip_suffix(".json")) else { continue };
+            if !kept(&session.id, tab) && load(&session.id, tab).is_ok_and(|state| open_since_before(&state, started)) {
+                left.insert((session.id.clone(), tab.to_string()));
+            }
+        }
+    }
+    Ok(close_tabs(started, left, goes_on))
+}
+
+/// [`close_orphans`] for `tabs` alone: those that waited to go on, looked at again.
+pub(crate) fn close_tabs(started: i64, tabs: BTreeSet<(String, String)>, goes_on: impl Fn(&str, &str) -> bool) -> Closed {
+    let mut closed = Closed::default();
+    for (session, tab) in tabs {
+        if goes_on(&session, &tab) {
+            closed.waiting.insert((session, tab));
+            continue;
+        }
+        let done = locked(&session, || {
+            let mut state = load(&session, &tab)?;
+            if !open_since_before(&state, started) {
+                return Ok(());
+            }
+            let State { turns, failed, unpictured, .. } = &mut state;
+            for turn in turns.iter_mut().filter(|turn| turn.open() && began_before(turn, started)) {
+                turn.closed = true;
+                turn.ended_at = Some(started);
+                turn.unavailable_reason = Some(Edge::End.reason().into());
+                failed.insert(turn.seq, Edge::End);
+                closed.checkouts.insert(turn.cwd.clone());
+            }
+            for work in unpictured.iter_mut().filter(|work| work.until.is_none() && work.from < started) {
+                work.until = Some(started);
+            }
+            prune_turns(&mut state);
+            save(&session, &tab, &state)
+        });
+        // One that cannot be written must not leave the others open.
+        if let Err(error) = done {
+            log::warn!("close the turn tab {tab} left open: {error:#}");
+        }
+    }
+    closed
 }
 pub fn context(notes: &[Note]) -> String {
     notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>().join("\n")
@@ -1421,7 +1899,28 @@ pub fn prune(session: &index::SessionEntry) -> Result<()> {
             let Some(tab) = name.strip_prefix("checkpoints-").and_then(|name| name.strip_suffix(".json")) else {
                 continue;
             };
-            let mut state: State = serde_json::from_slice(&std::fs::read(entry.path())?)?;
+            // One that cannot be read must not keep the conversation from being deleted.
+            let mut state = load(&session.id, tab)?;
+            // What it did without saying which files, it may have done beside any of the others then.
+            // Said once for each folder, from the first to the last of it: each time reads every record there,
+            // and what lies between is only asked about too often.
+            let now = chrono::Utc::now().timestamp_micros();
+            let lost = state.damaged.take().map(|damaged| (damaged.cwd, i64::MIN, damaged.at));
+            let unpictured = std::mem::take(&mut state.unpictured).into_iter().map(|work| (work.cwd, work.from, work.until.unwrap_or(now)));
+            let mut spans: std::collections::BTreeMap<String, (i64, i64)> = std::collections::BTreeMap::new();
+            for (cwd, began, ended) in lost.into_iter().chain(unpictured) {
+                let span = spans.entry(cwd).or_insert((began, ended));
+                *span = (span.0.min(began), span.1.max(ended));
+            }
+            for (cwd, (began, ended)) in spans {
+                // The conversation may be out of the index already, so its folder is taken from here.
+                let cwd = if cwd.is_empty() { root(&session.cwd).unwrap_or_default() } else { cwd };
+                if !cwd.is_empty() {
+                    let mut turn = Checkpoint::unrecorded(0, LOST_RECORD);
+                    (turn.cwd, turn.started_at, turn.ended_at) = (cwd, Some(began), Some(ended));
+                    remember_concurrent(&session.id, tab, &mut turn)?;
+                }
+            }
             // Deleting a conversation can remove a running checkpoint without a
             // TurnCompleted event. Preserve that uncertainty before its evidence goes.
             for turn in state.turns.iter_mut().filter(|turn| turn.end.is_none()) {
@@ -1570,6 +2069,554 @@ mod tests {
         prune(&session).unwrap();
         assert!(git::run(repo.path(), &["for-each-ref", "refs/raccoon-checkpoints"]).unwrap().is_empty());
         assert!(get(&session.id, tab, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_ledger_a_crash_left_unreadable_is_built_anew_and_no_checkpoint_is_lost() {
+        let _home = store::temp_home();
+        let zeros: fn(&[u8]) -> Vec<u8> = |good| vec![0; good.len()];
+        let cut_off: fn(&[u8]) -> Vec<u8> = |good| good[..good.len() / 2].to_vec();
+        let empty: fn(&[u8]) -> Vec<u8> = |_| Vec::new();
+        for broken in [zeros, cut_off, empty] {
+            let (repo, session) = fixture();
+            let tab = &session.tabs[0].id;
+            let turn = |seq: u64| {
+                observe_at(&session, seq, prompt(false));
+                std::fs::write(repo.path().join("a.txt"), format!("{seq}\n")).unwrap();
+                observe_at(&session, seq + 1, done());
+            };
+            // By name the oldest comes last: "…-100", "…-20", "…-5".
+            for seq in [5, 20, 100] {
+                turn(seq);
+            }
+            let ledger = repo.path().join(".git/raccoon-checkpoint-retention.json");
+            let bytes = broken(&std::fs::read(&ledger).unwrap());
+            std::fs::write(&ledger, &bytes).unwrap();
+
+            // Reading a card needs no ledger, and leaves it alone.
+            assert!(get(&session.id, tab, 100).unwrap().unwrap().unavailable_reason.is_none());
+            assert_eq!(std::fs::read(&ledger).unwrap(), bytes);
+
+            turn(200);
+            let there = |seq: u64| ["start", "end"].iter().all(|edge| trees::exists(repo.path(), &session.id, &format!("{tab}-{seq}"), edge).unwrap());
+            assert!([5, 20, 100, 200].into_iter().all(there), "the new checkpoint is there, and so are the old ones");
+            let aside: Vec<_> = std::fs::read_dir(repo.path().join(".git")).unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("raccoon-checkpoint-retention.json.corrupt."))
+                .collect();
+            assert_eq!(aside.len(), 1);
+            assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes, "set aside as it was");
+
+            // The limit still takes the oldest first.
+            trees::enforce_retention(repo.path(), 2, u64::MAX).unwrap();
+            assert_eq!([5, 20, 100, 200].map(there), [false, false, true, true]);
+            assert!(undo(&session.id, tab, 200, None).unwrap().undone);
+            assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap(), "100\n");
+        }
+    }
+
+    #[test]
+    fn a_turn_the_last_runtime_left_open_is_closed_and_undo_stops_asking_because_of_it() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let peer = second_tab(&session, true);
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        let (peer_id, peer_tab) = (&peer.id, &peer.tabs[0].id);
+        let edit = |chat: &index::SessionEntry, seq: u64, file: &str| {
+            observe_at(chat, seq, prompt(false));
+            std::fs::write(repo.path().join(file), format!("{seq}\n")).unwrap();
+            observe_at(chat, seq + 1, done());
+        };
+        observe_at(&peer, 1, prompt(false));
+        edit(&session, 1, "beside.txt");
+        assert!(retention_state(&root(&session.cwd).unwrap()).unwrap().running);
+
+        let started = chrono::Utc::now().timestamp_micros();
+        let nobody = |_: &str, _: &str| false;
+        let closed = close_orphans(started, nobody, nobody).unwrap();
+        assert_eq!(closed, Closed { checkouts: BTreeSet::from([root(&session.cwd).unwrap()]), ..Closed::default() });
+        assert_eq!(close_orphans(started, nobody, nobody).unwrap(), Closed::default(), "once is enough");
+        assert!(!retention_state(&root(&session.cwd).unwrap()).unwrap().running);
+        assert_eq!(why_not(peer_id, peer_tab, 1).as_deref(), Some(Edge::End.reason()));
+
+        edit(&session, 3, "after.txt");
+        assert!(undo(id, tab, 3, None).unwrap().undone, "a turn after the start is sure of its files");
+        assert_eq!(undo(id, tab, 1, None).unwrap().overlap, ["beside.txt"], "one that ran beside it still asks");
+
+        // The next message does not give it an end: these are not the files it left.
+        std::fs::write(repo.path().join("mine.txt"), "mine\n").unwrap();
+        edit(&peer, 5, "peer.txt");
+        let state = load(peer_id, peer_tab).unwrap();
+        assert_eq!(state.turns.iter().map(|turn| (turn.seq, turn.end.is_some())).collect::<Vec<_>>(), [(1, false), (5, true)]);
+        assert_eq!(why_not(peer_id, peer_tab, 1).as_deref(), Some(Edge::End.reason()));
+        assert!(undo(peer_id, peer_tab, 5, None).unwrap().undone);
+    }
+
+    #[test]
+    fn a_turn_whose_agent_runs_or_goes_on_is_left_open() {
+        let _home = store::temp_home();
+        let (_repo, session) = fixture();
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        let is_open = || load(id, tab).unwrap().turns[0].open();
+        let (all, nobody) = (|_: &str, _: &str| true, |_: &str, _: &str| false);
+        let before = chrono::Utc::now().timestamp_micros();
+        observe_at(&session, 1, prompt(false));
+        assert_eq!(close_orphans(before, nobody, nobody).unwrap(), Closed::default());
+        assert!(is_open(), "it began after the start");
+
+        let started = chrono::Utc::now().timestamp_micros();
+        assert_eq!(close_orphans(started, all, nobody).unwrap(), Closed::default());
+        assert!(is_open(), "its agent was handed over");
+        let waiting = close_orphans(started, nobody, all).unwrap().waiting;
+        assert_eq!(waiting, BTreeSet::from([(id.clone(), tab.clone())]));
+        assert!(is_open(), "it goes on by itself");
+        assert_eq!(close_tabs(started, waiting.clone(), all).waiting, waiting, "and is still waited for at the next look");
+        assert!(is_open());
+        assert_eq!(close_tabs(started, waiting, nobody).waiting, BTreeSet::new());
+        assert!(!is_open(), "it did not go on after all");
+    }
+
+    #[test]
+    fn undo_asks_for_a_turn_that_a_message_ended_after_a_restart_whether_or_not_it_was_closed_by_then() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        observe_at(&session, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "agent\n").unwrap();
+        // Nothing has been closed yet. The person works on before the next message, their own or the one
+        // that goes on, and the turn's end holds that too.
+        runtime_starts(Default::default());
+        std::fs::write(repo.path().join("mine.txt"), "mine\n").unwrap();
+        observe_at(&session, 3, prompt(false));
+        std::fs::write(repo.path().join("b.txt"), "went on\n").unwrap();
+        observe_at(&session, 4, done());
+        assert_eq!(why_not(id, tab, 1), None, "it can be undone");
+        let asks = undo(id, tab, 1, None).unwrap();
+        assert!(!asks.undone);
+        assert_eq!(asks.overlap, ["a.txt", "mine.txt"]);
+        assert!(undo(id, tab, 3, None).unwrap().undone, "the turn it went on with is sure");
+
+        // One whose agent was handed over never stopped: its end is its own.
+        observe_at(&session, 5, prompt(false));
+        std::fs::write(repo.path().join("c.txt"), "agent\n").unwrap();
+        runtime_starts([(id.clone(), tab.clone())].into());
+        observe_at(&session, 7, prompt(false));
+        observe_at(&session, 8, done());
+        assert!(undo(id, tab, 5, None).unwrap().undone);
+    }
+
+    #[test]
+    fn undo_asks_for_a_turn_that_ended_without_a_message_after_a_restart() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        observe_at(&session, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "agent\n").unwrap();
+        runtime_starts(Default::default());
+        std::fs::write(repo.path().join("mine.txt"), "mine\n").unwrap();
+        // The agent began by itself, and its end is the end of the turn that was left open.
+        observe_at(&session, 2, done());
+        let asks = undo(id, tab, 1, None).unwrap();
+        assert!(!asks.undone);
+        assert_eq!(asks.overlap, ["a.txt", "mine.txt"]);
+        assert_eq!(std::fs::read_to_string(repo.path().join("mine.txt")).unwrap(), "mine\n");
+    }
+
+    #[test]
+    fn a_chat_can_be_reset_to_before_a_turn_that_was_closed() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        observe_at(&session, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "half done\n").unwrap();
+        close_orphans(chrono::Utc::now().timestamp_micros(), |_, _| false, |_, _| false).unwrap();
+        let after = plan_reset_with_boundary(id, tab, 1, ResetBoundary::AfterTurn).err().unwrap().to_string();
+        assert!(after.starts_with(Edge::End.reason()), "{after}");
+        let before = plan_reset_with_boundary(id, tab, 1, ResetBoundary::BeforeTurn).unwrap();
+        assert_eq!(before.overlap, ["a.txt"], "it asks first: whose edit that is, is not known");
+        apply_reset(id, tab, &before, "generation").unwrap();
+        assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap(), "initial\n");
+    }
+
+    #[test]
+    fn work_without_a_checkpoint_that_the_last_runtime_left_is_over_too() {
+        let _home = store::temp_home();
+        let (_repo, session) = fixture();
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        observe_at(&session, 1, prompt(false));
+        observe_at(&session, 2, done());
+        let mut state = load(id, tab).unwrap();
+        let cwd = state.turns[0].cwd.clone();
+        state.unpictured.push(Unpictured { cwd, from: 1, until: None });
+        save(id, tab, &state).unwrap();
+        let started = chrono::Utc::now().timestamp_micros();
+        close_orphans(started, |_, _| false, |_, _| false).unwrap();
+        assert_eq!(load(id, tab).unwrap().unpictured[0].until, Some(started));
+    }
+
+    /// What a computer that stops can leave of a file: zeros, or its first half.
+    fn damage(session: &str, tab: &str, zeros: bool) -> Vec<u8> {
+        let path = file(session, tab).unwrap();
+        let good = std::fs::read(&path).unwrap();
+        let bytes = if zeros { vec![0; good.len()] } else { good[..good.len() / 2].to_vec() };
+        std::fs::write(&path, &bytes).unwrap();
+        bytes
+    }
+
+    fn why_not(session: &str, tab: &str, seq: u64) -> Option<String> {
+        let turn = get(session, tab, seq).unwrap().unwrap();
+        assert_eq!(turn.unrecorded, turn.files.is_empty());
+        turn.unavailable_reason
+    }
+
+    #[test]
+    fn a_chat_whose_undo_record_is_damaged_goes_on_and_says_which_turns_are_lost() {
+        let _home = store::temp_home();
+        for zeros in [true, false] {
+            let (repo, session) = fixture();
+            let (id, tab) = (&session.id, &session.tabs[0].id);
+            observe_at(&session, 1, prompt(false));
+            std::fs::write(repo.path().join("a.txt"), "first\n").unwrap();
+            observe_at(&session, 2, done());
+            let bytes = damage(id, tab, zeros);
+
+            assert!(pending(id, tab).unwrap().is_empty(), "the next message asks this first");
+            assert_eq!(why_not(id, tab, 1).as_deref(), Some(LOST_RECORD));
+            assert_eq!(std::fs::read(file(id, tab).unwrap()).unwrap(), bytes, "reading leaves the file alone");
+
+            observe_at(&session, 3, prompt(false));
+            std::fs::write(repo.path().join("a.txt"), "second\n").unwrap();
+            observe_at(&session, 4, done());
+            assert_eq!(why_not(id, tab, 3), None);
+            assert_eq!(why_not(id, tab, 1).as_deref(), Some(LOST_RECORD), "still said once a new record stands");
+            assert!(undo(id, tab, 3, None).unwrap().undone);
+            assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap(), "first\n");
+            assert!(get(id, tab, 9).unwrap().is_none(), "a later turn that is not known is not called lost");
+
+            let aside: Vec<_> = std::fs::read_dir(file(id, tab).unwrap().parent().unwrap()).unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.to_string_lossy().contains(".json.corrupt."))
+                .collect();
+            assert_eq!(aside.len(), 1);
+            assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes, "set aside as it was");
+        }
+    }
+
+    #[test]
+    fn undo_asks_when_the_record_of_another_chat_here_is_damaged_but_only_for_turns_of_that_time() {
+        let _home = store::temp_home();
+        for zeros in [true, false] {
+            let (repo, session) = fixture();
+            let peer = second_tab(&session, true);
+            let (id, tab) = (&session.id, &session.tabs[0].id);
+            observe_at(&peer, 1, prompt(false));
+            observe_at(&session, 1, prompt(false));
+            std::fs::write(repo.path().join("a.txt"), "both\n").unwrap();
+            observe_at(&peer, 2, done());
+            damage(&peer.id, &peer.tabs[0].id, zeros);
+            observe_at(&session, 2, done());
+
+            observe_at(&session, 3, prompt(false));
+            std::fs::write(repo.path().join("b.txt"), "alone\n").unwrap();
+            observe_at(&session, 4, done());
+            assert!(undo(id, tab, 3, None).unwrap().undone, "a turn after the damage was found is sure of its files");
+
+            let first = undo(id, tab, 1, None).unwrap();
+            assert!(!first.undone);
+            assert_eq!(first.overlap, ["a.txt"]);
+            assert_eq!(why_not(&peer.id, &peer.tabs[0].id, 1).as_deref(), Some(LOST_RECORD));
+        }
+    }
+
+    #[test]
+    fn a_damaged_undo_record_still_stands_when_no_new_one_can_be_written() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let peer = second_tab(&session, true);
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        observe_at(&peer, 1, prompt(false));
+        observe_at(&session, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "both\n").unwrap();
+        observe_at(&peer, 2, done());
+        observe_at(&session, 2, done());
+        let bytes = damage(&peer.id, &peer.tabs[0].id, true);
+        let path = file(&peer.id, &peer.tabs[0].id).unwrap();
+        // A folder where the new record is written first, as a full disk would refuse it.
+        let next = path.with_extension(format!("tmp.{}", std::process::id()));
+        std::fs::create_dir(&next).unwrap();
+        assert!(observe(&peer.id, &peer.tabs[0].id, 3, &mut prompt(false)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let copies = || std::fs::read_dir(path.parent().unwrap()).unwrap().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().contains(".corrupt.")).count();
+        assert_eq!(copies(), 0, "a copy for each try would fill the disk");
+        assert_eq!(undo(id, tab, 1, None).unwrap().overlap, ["a.txt"], "what was lost there is still known");
+
+        std::fs::remove_dir(&next).unwrap();
+        observe_at(&peer, 4, prompt(false));
+        assert_eq!(copies(), 1);
+        assert_eq!(why_not(&peer.id, &peer.tabs[0].id, 1).as_deref(), Some(LOST_RECORD));
+    }
+
+    #[test]
+    fn a_damaged_undo_record_whose_folder_is_not_known_makes_undo_ask_everywhere_until_then() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let peer = second_tab(&session, true);
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        observe_at(&session, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "both\n").unwrap();
+        observe_at(&session, 2, done());
+        // Saved while Git did not answer.
+        let lost = Damaged { at: chrono::Utc::now().timestamp_micros(), cwd: String::new(), in_place: false };
+        save(&peer.id, &peer.tabs[0].id, &State { damaged: Some(lost), ..State::default() }).unwrap();
+        observe_at(&session, 3, prompt(false));
+        std::fs::write(repo.path().join("b.txt"), "alone\n").unwrap();
+        observe_at(&session, 4, done());
+
+        for read_from_disk in [false, true] {
+            if read_from_disk { CHECKPOINT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+            assert_eq!(undo(id, tab, 1, None).unwrap().overlap, ["a.txt"]);
+        }
+        assert!(undo(id, tab, 3, None).unwrap().undone, "not for ever");
+    }
+
+    #[test]
+    fn a_chat_with_a_damaged_undo_record_can_be_deleted_and_undo_beside_it_still_asks() {
+        let _home = store::temp_home();
+        for zeros in [true, false] {
+            let (repo, session) = fixture();
+            let peer = second_tab(&session, true);
+            let (id, tab) = (&session.id, &session.tabs[0].id);
+            observe_at(&peer, 1, prompt(false));
+            observe_at(&session, 1, prompt(false));
+            std::fs::write(repo.path().join("a.txt"), "both\n").unwrap();
+            damage(&peer.id, &peer.tabs[0].id, zeros);
+            crate::session_ops::remove_session_entries(std::slice::from_ref(&peer)).unwrap();
+            observe_at(&session, 2, done());
+            assert_eq!(undo(id, tab, 1, None).unwrap().overlap, ["a.txt"]);
+        }
+    }
+
+    #[test]
+    fn a_turn_whose_files_could_not_be_saved_says_so() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        let (index, kept) = (repo.path().join(".git/index"), repo.path().join(".git/index-kept"));
+        // A folder in the index's place: Git still knows the checkout, but no snapshot can be taken.
+        let fails = |seq: u64, mut event: Payload| {
+            std::fs::rename(&index, &kept).unwrap();
+            std::fs::create_dir(&index).unwrap();
+            assert!(observe(id, tab, seq, &mut event).is_err());
+            std::fs::remove_dir(&index).unwrap();
+            std::fs::rename(&kept, &index).unwrap();
+        };
+        observe_at(&session, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "first\n").unwrap();
+        fails(2, done());
+        assert_eq!(why_not(id, tab, 1).as_deref(), Some(Edge::End.reason()));
+
+        std::fs::write(repo.path().join("a.txt"), "mine\n").unwrap();
+        observe_at(&session, 3, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "second\n").unwrap();
+        observe_at(&session, 4, done());
+        assert_eq!(why_not(id, tab, 1).as_deref(), Some(Edge::End.reason()), "the next message ended it, with edits that are not its own");
+        assert!(undo(id, tab, 1, None).is_err());
+        assert_eq!(why_not(id, tab, 3), None);
+        assert!(undo(id, tab, 3, None).unwrap().undone);
+
+        fails(5, prompt(false));
+        observe_at(&session, 6, done());
+        assert_eq!(why_not(id, tab, 5).as_deref(), Some(Edge::Start.reason()));
+    }
+
+    /// An event whose picture fails: with a folder in the index's place Git still knows the checkout.
+    fn fails_at(repo: &Path, session: &index::SessionEntry, seq: u64, mut event: Payload) {
+        let (index, kept) = (repo.join(".git/index"), repo.join(".git/index-kept"));
+        std::fs::rename(&index, &kept).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        assert!(observe(&session.id, &session.tabs[0].id, seq, &mut event).is_err());
+        std::fs::remove_dir(&index).unwrap();
+        std::fs::rename(&kept, &index).unwrap();
+    }
+
+    #[test]
+    fn undo_asks_beside_a_turn_whose_beginning_could_not_be_saved_until_that_turn_is_over() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let peer = second_tab(&session, true);
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        observe_at(&session, 1, prompt(false));
+        fails_at(repo.path(), &peer, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "the other chat's\n").unwrap();
+        observe_at(&session, 2, done());
+        assert_eq!(undo(id, tab, 1, None).unwrap().overlap, ["a.txt"]);
+
+        // Over once that turn has ended.
+        observe_at(&peer, 2, done());
+        observe_at(&session, 3, prompt(false));
+        std::fs::write(repo.path().join("b.txt"), "alone\n").unwrap();
+        observe_at(&session, 4, done());
+        assert!(undo(id, tab, 3, None).unwrap().undone);
+
+        // Deleted with its chat, it is still known to the one beside it.
+        observe_at(&session, 5, prompt(false));
+        fails_at(repo.path(), &peer, 5, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "the other chat's again\n").unwrap();
+        crate::session_ops::remove_session_entries(std::slice::from_ref(&peer)).unwrap();
+        observe_at(&session, 6, done());
+        assert_eq!(undo(id, tab, 5, None).unwrap().overlap, ["a.txt"]);
+    }
+
+    #[test]
+    fn a_turn_still_open_when_the_next_beginning_fails_is_not_undone_with_the_work_of_both() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        observe_at(&session, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "first\n").unwrap();
+        fails_at(repo.path(), &session, 3, prompt(false));
+        std::fs::write(repo.path().join("b.txt"), "second\n").unwrap();
+        observe_at(&session, 4, done());
+        assert_eq!(why_not(id, tab, 1).as_deref(), Some(Edge::End.reason()));
+        assert!(undo(id, tab, 1, None).is_err());
+        assert_eq!(why_not(id, tab, 3).as_deref(), Some(Edge::Start.reason()));
+
+        // A message later all is as usual.
+        observe_at(&session, 5, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "third\n").unwrap();
+        observe_at(&session, 6, done());
+        assert!(undo(id, tab, 5, None).unwrap().undone);
+        assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap(), "first\n");
+
+        // The provider's word that it took a message begins nothing, so nothing failed with it.
+        observe_at(&session, 7, prompt(false));
+        remember_failure(id, tab, 8, Edge::Start, &started(None, false), 0).unwrap();
+        std::fs::write(repo.path().join("a.txt"), "fourth\n").unwrap();
+        observe_at(&session, 9, done());
+        assert_eq!(why_not(id, tab, 7), None);
+        assert!(get(id, tab, 8).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_fork_or_a_reset_after_a_turn_without_a_picture_does_not_take_the_turn_before() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        observe_at(&session, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "first\n").unwrap();
+        observe_at(&session, 2, done());
+        fails_at(repo.path(), &session, 3, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "second\n").unwrap();
+        observe_at(&session, 4, done());
+        let fork = |end_seq: u64| turn_end(id, tab, end_seq, None).map(|_| ()).map_err(|error| error.to_string());
+        let reset = |end_seq: u64, boundary: ResetBoundary| plan_reset_with_boundary(id, tab, end_seq, boundary).map(|_| ()).map_err(|error| error.to_string());
+        let why = Edge::Start.reason();
+        assert_eq!(fork(4).unwrap_err(), why);
+        assert_eq!(reset(4, ResetBoundary::AfterTurn).unwrap_err(), format!("{why} Reset the chat without files."));
+        assert_eq!(reset(3, ResetBoundary::BeforeTurn).unwrap_err(), format!("{why} Reset the chat without files."));
+        assert!(fork(2).is_ok() && reset(2, ResetBoundary::AfterTurn).is_ok(), "the turn before is as good as ever");
+
+        // Cut off by a reset it is in no one's way, and it is again once the reset is taken back.
+        sync_live_turns(id, tab, &[1].into()).unwrap();
+        assert!(fork(4).is_ok());
+        sync_live_turns(id, tab, &[1, 3].into()).unwrap();
+        assert!(fork(4).is_err());
+        // The next turn has its own picture.
+        observe_at(&session, 5, prompt(false));
+        observe_at(&session, 6, done());
+        assert!(fork(6).is_ok());
+        // One whose end failed says so at once, not only after the next message.
+        observe_at(&session, 7, prompt(false));
+        fails_at(repo.path(), &session, 8, done());
+        assert_eq!(fork(8).unwrap_err(), Edge::End.reason());
+    }
+
+    #[test]
+    fn deleting_a_chat_asks_git_as_often_after_many_turns_without_a_picture_as_after_one() {
+        let _home = store::temp_home();
+        let starts = |failed: u64| {
+            let (repo, session) = fixture();
+            let peer = second_tab(&session, true);
+            observe_at(&session, 1, prompt(false));
+            std::fs::write(repo.path().join("a.txt"), "both\n").unwrap();
+            for seq in 0..failed {
+                fails_at(repo.path(), &peer, 2 * seq + 1, prompt(false));
+                observe_at(&peer, 2 * seq + 2, done());
+            }
+            observe_at(&session, 2, done());
+            git::take_starts_for_test();
+            prune(&peer).unwrap();
+            let starts = git::take_starts_for_test();
+            assert!(load(&session.id, &session.tabs[0].id).unwrap().turns[0].concurrent_unknown);
+            starts
+        };
+        // What Git is asked once for the whole process is asked here.
+        starts(1);
+        assert_eq!(starts(5), starts(1));
+    }
+
+    #[test]
+    fn a_record_that_became_good_again_is_not_set_aside_by_the_chat_beside_it() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let peer = second_tab(&session, true);
+        let peer_tab = &peer.tabs[0].id;
+        observe_at(&peer, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "theirs\n").unwrap();
+        observe_at(&peer, 2, done());
+        let path = file(&peer.id, peer_tab).unwrap();
+        let good = std::fs::read(&path).unwrap();
+        damage(&peer.id, peer_tab, true);
+        let cwd = root(&session.cwd).unwrap();
+        let (_, _, state) = workspace_states(&cwd).unwrap().into_iter().find(|(owner, _, _)| *owner == peer.id).unwrap();
+        // Written meanwhile by its own chat, from another checkout.
+        std::fs::write(&path, &good).unwrap();
+        save_beside(&peer.id, peer_tab, &state).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        // Still damaged, it is replaced.
+        damage(&peer.id, peer_tab, true);
+        save_beside(&peer.id, peer_tab, &state).unwrap();
+        assert!(!is_damaged(&path).unwrap());
+    }
+
+    #[test]
+    fn a_list_built_anew_drops_turns_from_before_times_were_kept_first() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let tab = &session.tabs[0].id;
+        let turn = |seq: u64| {
+            observe_at(&session, seq, prompt(false));
+            std::fs::write(repo.path().join("a.txt"), format!("{seq}\n")).unwrap();
+            observe_at(&session, seq + 1, done());
+        };
+        for seq in [5, 20, 100] { turn(seq); }
+        let mut state = load(&session.id, tab).unwrap();
+        state.turns[0].started_at = None;
+        save(&session.id, tab, &state).unwrap();
+        std::fs::write(repo.path().join(".git/raccoon-checkpoint-retention.json"), []).unwrap();
+        turn(200);
+        trees::enforce_retention(repo.path(), 2, u64::MAX).unwrap();
+        let there = |seq: u64| trees::exists(repo.path(), &session.id, &format!("{tab}-{seq}"), "end").unwrap();
+        assert_eq!([5, 20, 100, 200].map(there), [false, false, true, true]);
+    }
+
+    #[test]
+    fn a_discard_is_told_to_a_chat_that_lost_its_record_until_it_has_a_turn_again() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let (id, tab) = (&session.id, &session.tabs[0].id);
+        observe_at(&session, 1, prompt(false));
+        std::fs::write(repo.path().join("a.txt"), "the agent's\n").unwrap();
+        observe_at(&session, 2, done());
+        damage(id, tab, true);
+        discard(&session.cwd, "a.txt", None, None).unwrap();
+        assert_eq!(context(&pending(id, tab).unwrap()), "The user reverted \"a.txt\".");
+        observe_at(&session, 3, prompt(false));
+        std::fs::write(repo.path().join("b.txt"), "later\n").unwrap();
+        observe_at(&session, 4, done());
+        std::fs::write(repo.path().join("a.txt"), "by hand\n").unwrap();
+        discard(&session.cwd, "a.txt", None, None).unwrap();
+        assert_eq!(pending(id, tab).unwrap().len(), 1);
     }
 
     #[test]
@@ -1968,6 +3015,166 @@ mod tests {
     }
 
     #[test]
+    fn another_chats_record_is_written_only_when_something_in_it_changes() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let peer = second_tab(&session, true);
+        let (tab, peer_tab) = (&session.tabs[0].id, &peer.tabs[0].id);
+        // It never ended: the app was closed in the middle of it.
+        observe_at(&peer, 1, prompt(false));
+        let record = file(&peer.id, peer_tab).unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        // Whether a turn of the first chat that edits `name` writes the other one's record.
+        let turn_writes = |seq: u64, name: &str| {
+            observe_at(&session, seq, prompt(false));
+            std::fs::write(repo.path().join(name), format!("turn {seq}\n")).unwrap();
+            std::fs::File::options().write(true).open(&record).unwrap().set_modified(long_ago).unwrap();
+            observe_at(&session, seq + 1, done());
+            std::fs::metadata(&record).unwrap().modified().unwrap() != long_ago
+        };
+        let known = || load(&peer.id, peer_tab).unwrap().turns[0].concurrent_paths.iter().cloned().collect::<Vec<_>>();
+        assert!(turn_writes(1, "a.txt"));
+        assert_eq!(known(), ["a.txt"]);
+        assert!(!turn_writes(3, "a.txt"), "it knows of that file already");
+        assert!(turn_writes(5, "b.txt"));
+        assert_eq!(known(), ["a.txt", "b.txt"]);
+        // Undo asks because of the open turn, whether its record was written or not.
+        let preview = undo(&session.id, tab, 5, None).unwrap();
+        assert!(!preview.undone);
+        assert_eq!(preview.overlap, ["b.txt"]);
+    }
+
+    #[test]
+    fn the_end_of_a_turn_starts_git_as_often_with_many_chats_as_with_one() {
+        let _home = store::temp_home();
+        let starts = |chats: usize| {
+            let (repo, session) = fixture();
+            observe_at(&session, 1, prompt(false));
+            for _ in 0..chats {
+                let peer = second_tab(&session, true);
+                observe_at(&peer, 1, prompt(false));
+                observe_at(&peer, 2, done());
+            }
+            std::fs::write(repo.path().join("a.txt"), "edited\n").unwrap();
+            git::take_starts_for_test();
+            observe_at(&session, 2, done());
+            let starts = git::take_starts_for_test();
+            let turn = load(&session.id, &session.tabs[0].id).unwrap().turns.remove(0);
+            assert!(!turn.concurrent_unknown, "every picture is there");
+            starts
+        };
+        // What Git is asked once for the whole process is asked here.
+        starts(1);
+        assert_eq!(starts(5), starts(1));
+    }
+
+    /// A chat of its own in `folder`.
+    fn chat_in(session: &index::SessionEntry, folder: &Path) -> index::SessionEntry {
+        second_tab(&index::SessionEntry { cwd: folder.to_str().unwrap().into(), ..session.clone() }, true)
+    }
+
+    #[test]
+    fn a_picture_starts_git_as_often_with_many_chats_in_the_folder_as_with_one() {
+        let _home = store::temp_home();
+        let starts = |chats: usize| {
+            let (repo, session) = fixture();
+            let below = repo.path().join("below");
+            std::fs::create_dir(&below).unwrap();
+            // None of them has done anything: they only stand here, or in a folder below.
+            for _ in 0..chats {
+                chat_in(&session, repo.path());
+                chat_in(&session, &below);
+            }
+            git::take_starts_for_test();
+            observe_at(&session, 1, prompt(false));
+            git::take_starts_for_test()
+        };
+        // What Git is asked once for the whole process is asked here.
+        starts(1);
+        assert_eq!(starts(5), starts(1));
+    }
+
+    #[test]
+    fn a_picture_starts_git_as_often_with_many_worktrees_in_the_project_as_with_one() {
+        let _home = store::temp_home();
+        let starts = |worktrees: usize| {
+            let (repo, session) = fixture();
+            for i in 0..worktrees {
+                let folder = repo.path().join(".raccoon/worktrees").join(format!("wt-{i}"));
+                git::run(repo.path(), &["worktree", "add", "-q", "-b", &format!("wt-{i}"), folder.to_str().unwrap()]).unwrap();
+                std::fs::create_dir(folder.join("below")).unwrap();
+                chat_in(&session, &folder);
+                chat_in(&session, &folder.join("below"));
+            }
+            git::take_starts_for_test();
+            observe_at(&session, 1, prompt(false));
+            git::take_starts_for_test()
+        };
+        // What Git is asked once for the whole process is asked here.
+        starts(1);
+        assert_eq!(starts(5), starts(1));
+    }
+
+    #[test]
+    fn where_git_gave_no_answer_the_next_chat_there_asks_again() {
+        let mut answers = [None, Some(true), Some(false)].into_iter();
+        let mut inside = remembered(|_| answers.next().unwrap());
+        assert!(!inside("here"), "no answer is no yes");
+        assert!(inside("here"), "asked again");
+        assert!(inside("here"), "and remembered");
+        assert!(!inside("there"));
+        assert!(!inside("there"), "a no is remembered too");
+    }
+
+    #[test]
+    fn a_chat_belongs_to_the_checkout_its_folder_is_in() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let (below, nested, gone) = (repo.path().join("below"), repo.path().join("nested"), repo.path().join("gone"));
+        for folder in [&below, &nested, &gone] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        git::run(&nested, &["init", "-q", "-b", "main"]).unwrap();
+        // With a commit: Git takes no picture of a folder that holds a repository without one.
+        git::run(&nested, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "Nested"]).unwrap();
+        // Git walks past a `.git` that is none, and so does this.
+        let odd = repo.path().join("odd");
+        std::fs::create_dir_all(odd.join(".git")).unwrap();
+        let odd = chat_in(&session, &odd);
+        let [below, nested, gone_chat] = [&below, &nested, &gone].map(|folder| chat_in(&session, folder));
+        std::fs::remove_dir(&gone).unwrap();
+
+        let here = root(&session.cwd).unwrap();
+        let mut inside = workspace_folders(&here);
+        // Twice each: what was found out holds for the next chat there.
+        for _ in 0..2 {
+            assert!(inside(&session.cwd));
+            assert!(inside(&below.cwd));
+            assert!(inside(&odd.cwd));
+            assert!(!inside(&nested.cwd), "a repository of its own");
+            assert!(!inside(&gone_chat.cwd));
+        }
+        let prefix = |chat: &index::SessionEntry| format!("refs/raccoon-checkpoints/{}/discard-", chat.id);
+        let discards: BTreeSet<_> = retention_state(&here).unwrap().discard_prefixes.into_iter().collect();
+        assert_eq!(discards, BTreeSet::from([prefix(&session), prefix(&below), prefix(&odd)]));
+        observe_at(&session, 1, prompt(false));
+    }
+
+    #[test]
+    fn a_picture_whose_content_is_lost_is_no_evidence() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let peer = second_tab(&session, true);
+        observe_at(&session, 1, prompt(false));
+        observe_at(&peer, 1, prompt(false));
+        observe_at(&peer, 2, done());
+        let name = trees::reference(&peer.id, &format!("{}-1", peer.tabs[0].id), "end").unwrap();
+        std::fs::write(repo.path().join(".git").join(name), format!("{}\n", "1".repeat(40))).unwrap();
+        observe_at(&session, 2, done());
+        assert!(load(&session.id, &session.tabs[0].id).unwrap().turns[0].concurrent_unknown);
+    }
+
+    #[test]
     fn reading_checkpoint_metadata_does_not_create_session_directories() {
         let _home = store::temp_home();
         let (_repo, session) = fixture();
@@ -2033,6 +3240,8 @@ mod tests {
                 start_kept: None,
                 end_kept: None,
                 expires_in: None,
+                unrecorded: false,
+                closed: false,
             });
             state.sent_notes.insert(i as u64, vec![Note { id: format!("n{i}"), text: "note".into() }]);
         }
@@ -2061,6 +3270,8 @@ mod tests {
             start_kept: None,
             end_kept: None,
             expires_in: None,
+            unrecorded: false,
+            closed: false,
         });
 
         prune_turns(&mut state);

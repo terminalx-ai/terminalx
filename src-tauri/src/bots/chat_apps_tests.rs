@@ -634,7 +634,7 @@ fn a_message_given_up_after_the_last_try_is_told_once_where_it_was_written() {
     .unwrap();
 
     for attempt in 1..=MAX_DELIVERY_TRIES + 2 {
-        deliver(&manager);
+        deliver(&manager, &Logins::default());
         let store = read().unwrap();
         let expected = if attempt < MAX_DELIVERY_TRIES { 0 } else { 2 };
         assert_eq!(notices(&store).len(), expected, "after try {attempt}");
@@ -669,4 +669,45 @@ fn a_message_given_up_after_the_last_try_is_told_once_where_it_was_written() {
     let slack = sent.iter().find(|request| request.path.ends_with("chat.postMessage")).unwrap().json();
     assert_eq!((slack["channel"].as_str(), slack["thread_ts"].as_str()), (Some("C1"), Some("1763715600.000100")), "{slack}");
     manager.closing();
+}
+
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn slack_options_default_safely_persist_and_clear_on_forget_bot() {
+    let _home = bots_on();
+    let bot = bot_with(json!([]));
+    let mut store = Store::default();
+    assert_eq!(
+        store.slack_options(&bot.id),
+        SlackOptions { show_status_in_thread: false, react_on_lifecycle: false, unknown: BTreeMap::new() }
+    );
+
+    set_slack_options(
+        &mut store,
+        &bot.id,
+        SlackOptions { show_status_in_thread: true, react_on_lifecycle: true, unknown: BTreeMap::new() },
+    );
+    assert!(store.slack_options(&bot.id).show_status_in_thread);
+    assert!(store.slack_options(&bot.id).react_on_lifecycle);
+
+    // Turning both back off compacts the map cleanly.
+    set_slack_options(&mut store, &bot.id, SlackOptions::default());
+    assert!(store.slack_options.is_empty());
+
+    // Persisted store and view expose slackOptions; forget_bot cleans them up.
+    change(|stored| {
+        set_slack_options(
+            stored,
+            &bot.id,
+            SlackOptions { show_status_in_thread: true, react_on_lifecycle: false, unknown: BTreeMap::new() },
+        );
+        Ok(())
+    })
+    .unwrap();
+    let shown = view(&bot).unwrap();
+    assert_eq!(shown["slackOptions"]["showStatusInThread"], true);
+    assert_eq!(shown["slackOptions"]["reactOnLifecycle"], false);
+
+    forget_bot(&bot.id).unwrap();
+    assert!(read().unwrap().slack_options.is_empty());
 }

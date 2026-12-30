@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { EllipsisVertical, FolderOpen, GitBranch, GitCommitHorizontal, Plus, RefreshCw, Settings } from "@/icons";
+import { CheckCircle2, EllipsisVertical, FolderOpen, GitBranch, GitCommitHorizontal, Plus, RefreshCw, Settings } from "@/icons";
 import { OverviewList, type EntryContext } from "@/components/dashboard/OverviewList";
 import { groupSessions } from "@/components/dashboard/sessionFacts";
 import { ProjectGlyph } from "@/components/layout/ProjectRail";
@@ -18,7 +18,7 @@ import { basename } from "@/lib/paths";
 import { revealInFileManager } from "@/lib/platform";
 import { requestProjectSettings } from "@/lib/projectAdded";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
-import { selectSession, startChat, startSessionIn, useSessionStore } from "@/lib/sessions";
+import { openProjectSetup, selectSession, startChat, startSessionIn, useSessionStore } from "@/lib/sessions";
 import { useSessionSummaries } from "@/lib/summaries";
 import { relativeTime } from "@/lib/time";
 import { ProjectContextFiles } from "./ProjectContextFiles";
@@ -103,6 +103,7 @@ export function ProjectOverview({ path }: { path: string }) {
               <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={`More for ${name}`}>{loading && overview ? <ProcessingMark size="icon" tone="current" decorative /> : <EllipsisVertical />}</Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {git && <DropdownMenuItem onSelect={() => startSessionIn(path, null)}><GitBranch />New session on a new branch</DropdownMenuItem>}
+                <DropdownMenuItem onSelect={() => openProjectSetup(path)}><CheckCircle2 />Set up repository</DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => void revealItemInDir(path)}><FolderOpen />{revealInFileManager}</DropdownMenuItem>
                 <DropdownMenuItem disabled={loading} onSelect={() => setReloads((n) => n + 1)}><RefreshCw />Read again</DropdownMenuItem>
               </DropdownMenuContent>

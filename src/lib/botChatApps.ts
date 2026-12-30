@@ -97,6 +97,16 @@ export async function setChatAppAlsoSends(id: string, services: string[]): Promi
   return view;
 }
 
+/** Update a bot's Slack thread status and lifecycle reaction toggles and update the store's view. */
+export async function setSlackOptions(
+  id: string,
+  options: { showStatusInThread?: boolean; reactOnLifecycle?: boolean },
+): Promise<BotChatAppsView> {
+  const view = await botsApi.chatAppSlackOptions(id, options);
+  setChatApps(id, view);
+  return view;
+}
+
 export function useChatApps(id: string | null): BotChatAppsView | null {
   const view = useSyncExternalStore(
     __subscribe_listeners,

@@ -4191,6 +4191,17 @@ pub fn is_secret_request_permission(tool_name: &str, input: &serde_json::Value) 
     has_op && has_env && lower.contains("secret")
 }
 
+/// Resolves a validated 1Password `op://` URI on behalf of host-scoped egress
+/// secret proxy rules (`secret_proxy.rs`), keeping the raw value inside
+/// [`RedactedSecret`].
+pub fn resolve_proxied_op_uri(
+    provider: &dyn SecretProvider,
+    op_uri: &str,
+) -> Result<RedactedSecret, EnterpriseSecretsError> {
+    let secret_ref = OpSecretRef::parse(op_uri)?;
+    provider.resolve(&secret_ref)
+}
+
 // ---------------------------------------------------------------------------
 // Desktop Tauri Commands
 // ---------------------------------------------------------------------------

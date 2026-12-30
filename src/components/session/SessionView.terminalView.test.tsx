@@ -1563,6 +1563,37 @@ describe("#644 on a cloud agent tab", () => {
     expect(screen.queryByText(/Check the terminal/)).toBeNull();
   });
 
+  it("does not say a tab waits for input while its conversation is still read", async () => {
+    runtime.tabs = [agentTab({ status: "waiting", lastSeq: 1 })];
+    runtime.withheld = ["session.subscribe"];
+    await open();
+    await waitFor(() => expect(runtime.sent.some((frame) => frame.method === "session.subscribe")).toBe(true));
+    await settle();
+    expect(screen.queryByText("Waiting for input")).toBeNull();
+
+    // Read, with no question in it: now it is said.
+    await act(async () => runtime.answerWithheld());
+    expect(await screen.findByText("Waiting for input")).toBeTruthy();
+  });
+
+  it("still says why a tab failed while its conversation is still read", async () => {
+    guard.strict = false;
+    guard.local = () => null;
+    guard.handlers.load_tab_events = () => new Promise(() => undefined);
+    guard.handlers.load_tab_events_tail = () => new Promise(() => undefined);
+    const local: SessionEntry = {
+      id: "local-failed", projectPath: "/Users/me/api", cwd: "/Users/me/api", title: "Failed work", created: "", modified: "", archived: false, pinned: false, worktreeRemoved: false,
+      tabs: [{ id: "lt-failed", harness: "claude", model: "", permissionMode: "bypassPermissions", status: "waiting", created: "", modified: "" }],
+    };
+    upsertSession(local);
+    selectSessionTab(local.id, { kind: "agent", id: "lt-failed" });
+    render(wrap(<SessionView session={local} sidebarOpen onToggleSidebar={() => undefined} />));
+    await screen.findByTestId("composer");
+    expect(screen.queryByText("Waiting for input")).toBeNull();
+    act(() => applyEvent({ ...ev({ type: "recovery", kind: "failed" } as Payload), sessionId: local.id, tabId: "lt-failed" }));
+    expect(await screen.findByText(/The agent encountered an error/)).toBeTruthy();
+  });
+
   it("still tells a waiting tab whose agent runs in its terminal to check it", async () => {
     runtime.tabs = [agentTab({ harness: "codex", status: "waiting" })];
     await open();

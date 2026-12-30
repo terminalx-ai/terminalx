@@ -1,3 +1,4 @@
+import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeftRight,
@@ -36,7 +37,6 @@ import { errorMessage } from "@/lib/api";
 import { unscaledTitlebarInset } from "@/lib/appZoom";
 import {
   botChats,
-  botDoing,
   botOf,
   botPlaces,
   botSessionSource,
@@ -44,6 +44,7 @@ import {
   startBotChat,
   type BotSessionSource,
 } from "@/lib/botChats";
+import { useSessionCheckins } from "@/lib/botCheckins";
 import {
   answerBotItem,
   entryAsks,
@@ -182,8 +183,6 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   const askingEntries = useMemo(() => needsYouOf(needs, botId), [needs, botId]);
   const { list: botItems } = useBotItems(botId);
   const trouble = needsYouTrouble(needs, useNeedsYouError(), botId);
-  const doing = useMemo(() => (bot?.paused ? null : botDoing(store.sessions, botId)), [bot?.paused, store.sessions, botId]);
-  const working = (needs?.counts.find((count) => count.botId === botId)?.inProgress ?? 0) > 0 || doing?.state === "working";
 
   // The home chat is made at hire; a bot hired before, or whose home chat was archived, gets one when it is opened.
   const hasHome = chats.some((chat) => chat.bot?.home);
@@ -211,6 +210,8 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   // Any session of the bot's that was selected, one opened from the archive too.
   const open = (chatId ? store.sessions.find((chat) => chat.id === chatId && botOf(chat) === botId) : undefined) ?? chats[0] ?? null;
   const openId = open?.id ?? null;
+  const sessionCheckins = useSessionCheckins(bot?.id ?? null, openId);
+  const waitingOnCheckin = sessionCheckins.length > 0;
 
   const act = useCallback((action: () => Promise<unknown>) => {
     const forBot = activeBotId.current;
@@ -283,8 +284,12 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
     </div>
   );
   const place = <BotPlaceName bot={bot} chat={open} onError={onMenuError} />;
-  const state = bot.paused ? <StateWord tone="neutral" className="ms-1 shrink-0 @max-[520px]/session-header:hidden">Paused</StateWord>
-    : working ? <span className="ms-1 flex shrink-0 @max-[520px]/session-header:hidden" data-testid="bot-header-working"><StateWord tone="working" live>Working</StateWord></span> : null;
+  // Beside the chat's title, so it is that chat's: what the bot does elsewhere is on its row in the sidebar.
+  const inChat = (says: (tab: SessionEntry["tabs"][number]) => boolean) => !!open?.tabs.some(says);
+  const state = bot.paused ? <ChatState tone="neutral">Paused</ChatState>
+    : inChat((tab) => tabNeedsPerson(tab)) ? <ChatState tone="attention">Waiting for you</ChatState>
+      : inChat((tab) => tab.status === "in_progress" || goesOnByItself(tab)) ? <ChatState tone="working">Working</ChatState>
+        : waitingOnCheckin ? <ChatState tone="neutral" testId="bot-header-waiting">Waiting</ChatState> : null;
   const actions = <NewChatButton bot={bot} busy={busy} onNewChat={newChat} />;
 
   return (
@@ -443,9 +448,11 @@ function FailureStrip({ failure, onDismiss, onFailed }: { failure: Failure; onDi
   );
 }
 
-/** The title row while there is no chat to draw one: the same height and places as a session's. */
+/**
+ * The title row while there is no chat to draw one: the same height and places as a session's. It is there with nothing
+ * in it too, since the window is dragged by it and, on Windows and Linux, closed from it.
+ */
 function TitleStrip({ sidebarOpen, onToggleSidebar, inset, children }: { sidebarOpen: boolean; onToggleSidebar: () => void; inset: number; children?: ReactNode }) {
-  if (sidebarOpen && !children) return null;
   return (
     <header data-tauri-drag-region="deep" className="@container/session-header flex h-(--titlebar-h) shrink-0 items-center gap-1 px-2" style={{ paddingLeft: sidebarOpen ? 8 : unscaledTitlebarInset(inset) }}>
       {!sidebarOpen && <PanelToggleButton side="left" open={false} label="sidebar" shortcut="app.toggleSidebar" onToggle={onToggleSidebar} />}
@@ -453,6 +460,15 @@ function TitleStrip({ sidebarOpen, onToggleSidebar, inset, children }: { sidebar
       {children}
       <WindowControls />
     </header>
+  );
+}
+
+/** The state after the chat's title. It gives way before the bot's name does: the sidebar's row says it as well. */
+function ChatState({ tone, testId = "bot-header-state", children }: { tone: "neutral" | "attention" | "working"; testId?: string; children: ReactNode }) {
+  return (
+    <span className="ms-1 flex shrink-0 @max-[560px]/session-header:hidden" data-testid={testId}>
+      <StateWord tone={tone} live={tone === "working"}>{children}</StateWord>
+    </span>
   );
 }
 
@@ -464,7 +480,8 @@ function BotPlaceName({ bot, chat, onError }: { bot: Bot; chat: SessionEntry | n
   const source: BotSessionSource = chat ? botSessionSource(chat) : "home";
   const { label, icon: SourceIcon } = SOURCE_META[source];
   return (
-    <span className="flex max-w-[60%] min-w-16 shrink items-center gap-1.5" data-testid="bot-header">
+    // As wide as the name needs, up to its share: the chat's title is what gets shorter beside it.
+    <span className="flex max-w-[60%] shrink-0 items-center gap-1.5" data-testid="bot-header">
       <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} className="size-5 shrink-0" />
       <BotMenu
         bot={bot}

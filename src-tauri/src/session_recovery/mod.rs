@@ -183,6 +183,10 @@ pub trait AutoResumeDispatcher: Send + Sync + 'static {
     /// The tab's timer was set, moved, taken away or used: [`AutoResumeWorker::goes_on_at`] may say something else.
     /// Called with no lock of the worker held, and maybe with the tab's own.
     fn timer_changed(&self, _session_id: &str, _tab_id: &str) {}
+
+    /// The timer of a turn that was cut off was set, or came to an end: `entry` says how. Called
+    /// with the tab's lock held at times, so whoever needs more than a word does it elsewhere.
+    fn cut_off_timer(&self, _entry: &AutoResumeEntry) {}
 }
 
 /// Normalize an epoch timestamp that may be expressed in seconds or milliseconds.
@@ -405,6 +409,11 @@ struct WorkerState {
     other_turns: HashMap<String, owner::OtherTurn>,
     /// `own_turns` or `other_turns` changed since it was written.
     marks_unsaved: bool,
+    /// See [`AutoResumeWorker::deciding`]: how often each tab is being decided on.
+    deciding: HashMap<String, usize>,
+    /// The marks the runtime before this one left, until it is settled whether
+    /// their turns go on ([`AutoResumeWorker::goes_on`]).
+    left_over: HashSet<String>,
 }
 
 impl WorkerState {
@@ -420,6 +429,8 @@ impl WorkerState {
             own_turns: HashMap::new(),
             other_turns: HashMap::new(),
             marks_unsaved: false,
+            deciding: HashMap::new(),
+            left_over: HashSet::new(),
         }
     }
 
@@ -592,6 +603,11 @@ impl AutoResumeWorker {
                     entry: entry.clone(),
                 },
             );
+        }
+        // Cleared after a turn that ended well, it says how an earlier one went.
+        if entry.cut_off.is_some() && action != "cleared" {
+            let dispatcher = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(dispatcher) = dispatcher { dispatcher.cut_off_timer(entry); }
         }
     }
 
@@ -1264,6 +1280,7 @@ fn load_persisted(path: &Path) -> Option<WorkerState> {
     let mut state = WorkerState::empty();
     state.own_turns = persisted.own_turns;
     state.other_turns = persisted.other_turns.into_iter().filter_map(|(key, turn)| Some((key, serde_json::from_value(turn).ok()?))).collect();
+    state.left_over = state.own_turns.keys().chain(state.other_turns.keys()).cloned().collect();
     for id in persisted.dispatched_ids {
         state.record_dispatched_id(&id);
     }

@@ -90,10 +90,10 @@ MACOS_FILTERS = (
     "git::", "github::", "github_process", "graphite::", "harness::codex::",
     "harness::read_only", "harness::setup::", "hooks::", "host_command_policy::", "keep_awake::", "keychain::", "local_diagnostics::", "local_runtime::", "local_vm::", "machine_account::", "machine_host::",
     "machine_name::", "machines::", "native_menu::", "notification_permission::", "notifications_native::", "orchestration_archive::",
-    "os_sandbox::", "pairing::", "phone::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
+    "os_sandbox::", "outside_apps::", "pairing::", "phone::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
     "secret_clipboard::", "serve::", "serve_cli::", "sidebar_activity::", "simulator::", "skills::", "startup::", "status::",
     "store::activity", "store::environment", "store::settings", "store::managed_configuration", "stray_processes::", "structured_chat::claude_prewarm", "team_artifact_control::", "transcription::",
-    "transparency::", "updater::", "worktree_cleanup::",
+    "transparency::", "updater::", "verify_pr::", "worktree_cleanup::",
 )
 
 # Rust: the crates, and every path outside them that a Rust test or build

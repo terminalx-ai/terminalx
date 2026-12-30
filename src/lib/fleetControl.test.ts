@@ -9,10 +9,48 @@ const mocks = vi.hoisted(() => ({
   swarms: [] as unknown[],
   listFails: 0,
   snapshot: null as unknown,
+  vm: null as null | { client: unknown; state: "asleep" | "running"; connected: boolean; leases: number; asked: string[] },
+  vms: [] as unknown[],
+  cloudListeners: new Set<() => void>(),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("@/lib/api", () => ({ invoke: mocks.invoke }));
-vi.mock("@/lib/cloudConnections", () => ({ connectedCloudClient: () => null, subscribeCloudConnections: () => () => undefined }));
+// One cloud VM. As in the app, its connection is there only while somebody holds it, and `connect` wakes nothing.
+vi.mock("@/lib/cloudConnections", () => ({
+  connectedCloudClient: (key: string) => (key === "cloud:acme:ws-1" && mocks.vm?.connected ? mocks.vm.client : null),
+  subscribeCloudConnections: (listener: () => void) => {
+    mocks.cloudListeners.add(listener);
+    return () => mocks.cloudListeners.delete(listener);
+  },
+  retainCloudConnection: async (_target: unknown, activation: string) => {
+    const vm = mocks.vm!;
+    vm.asked.push(activation);
+    vm.leases += 1;
+    if (vm.state === "running" && !vm.connected) {
+      vm.connected = true;
+      queueMicrotask(() => mocks.cloudListeners.forEach((listener) => listener()));
+    }
+    let released = false;
+    return {
+      ended: () => false,
+      state: () => ({ state: vm.connected ? "connected" : "suspended" }),
+      release: () => {
+        if (released) return;
+        released = true;
+        vm.leases -= 1;
+      },
+    };
+  },
+  waitCloudConnected: async () => {
+    if (!mocks.vm?.connected) throw new Error("cloud_workspace_stopped");
+    return mocks.vm.client;
+  },
+}));
+vi.mock("@/lib/cloudCatalog", () => ({
+  getCloudCatalog: () => ({ orgs: { acme: { workspaces: mocks.vms } } }),
+  findCloudWorkspace: (_catalog: unknown, _org: string, id: string) => (mocks.vms as { workspace: { id: string } }[]).find((item) => item.workspace.id === id) ?? null,
+}));
+vi.mock("@/lib/cloudLifecycle", () => ({ isArchived: (workspace: { state: string }) => workspace.state === "archived" }));
 vi.mock("@/lib/fleetPlacement", () => ({ buildClientFallbackPreview: vi.fn() }));
 vi.mock("@/lib/swarmClient", () => ({
   listSwarms: async () => {
@@ -108,6 +146,9 @@ beforeEach(() => {
   mocks.swarms = [];
   mocks.listFails = 0;
   mocks.snapshot = null;
+  mocks.vm = null;
+  mocks.vms = [];
+  mocks.cloudListeners.clear();
   localStorage.clear();
 });
 
@@ -783,6 +824,151 @@ describe("a swarm worker on a paired machine", () => {
     await settle();
 
     expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("a swarm worker on a cloud VM", () => {
+  const repository = (fullName: string, primary = false) => ({ identity: `github.com/${fullName}`, fullName, cloneUrl: null, targetDirectory: fullName.split("/")[1], primary });
+  const listed = (more: Record<string, unknown> = {}) => ({ workspace: { id: "ws-1", orgId: "acme", name: "Orders VM", state: "ready", repositories: [repository("acme/orders", true)], ...more } });
+  /** A VM no page has open. */
+  function vm(state: "asleep" | "running" = "running", history: Event[] = []) {
+    const made = machine(history);
+    mocks.vm = { client: made.client, state, connected: false, leases: 0, asked: [] };
+    mocks.vms = [listed()];
+    return made;
+  }
+  const vmRpc = (method: string, params: Record<string, unknown>, targetToken = "cloud:acme:ws-1") => ({ targetToken, method, params });
+  const onVm = (state = "working") => swarmWith({ state, machineTarget: { kind: "cloud-vm", hostId: "acme:ws-1" } });
+
+  it("starts, though no page has the VM open, and is listened to until it has reported", async () => {
+    const { client, send } = vm();
+    const fleet = await load();
+    expect(await fleet.answerFleetControl("rpc", vmRpc("cloud.sessions.create", { agent: "claude", prompt: "go" }))).toMatchObject({ ok: true });
+    expect(client.createAgentTab).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(mocks.vm!.leases).toBe(1);
+
+    send({ type: "turn_started" });
+    send({ type: "assistant_text", text: "[done] @coordinator" });
+    await settle();
+    expect(mocks.vm!.leases).toBe(1);
+    send({ type: "turn_completed", status: "ok" });
+    await settle();
+    expect(reports()).toHaveLength(1);
+    // A held connection keeps a VM awake, which costs compute.
+    expect(mocks.vm!.leases).toBe(0);
+  });
+
+  it("is listened to again after a restart of the app, for a report that is still owed", async () => {
+    const { client } = vm("running", [{ seq: 1, payload: { type: "turn_started" } }, { seq: 2, payload: { type: "assistant_text", text: "[done] @coordinator" } }, { seq: 3, payload: { type: "turn_completed", status: "ok" } }]);
+    onVm();
+    await (await load()).bootFleetControl();
+    await settle();
+    await vi.waitFor(() => expect(client.subscribeSession).toHaveBeenCalled());
+    await settle();
+    expect(reports()).toHaveLength(1);
+    expect(mocks.vm!.leases).toBe(0);
+
+    // A connection changes, and the list of workers still says "working": it is older than the report.
+    const asked = mocks.vm!.asked.length;
+    mocks.cloudListeners.forEach((listener) => listener());
+    await settle();
+    expect(mocks.vm!.asked).toHaveLength(asked);
+    expect(mocks.vm!.leases).toBe(0);
+  });
+
+  it("does not open the VM for a worker that owes nothing", async () => {
+    vm();
+    onVm("waiting");
+    await (await load()).bootFleetControl();
+    await settle();
+    expect(mocks.vm!.asked).toEqual([]);
+  });
+
+  it("is let go when it is taken off the team", async () => {
+    const { client } = vm();
+    const fleet = await load();
+    await fleet.answerFleetControl("rpc", vmRpc("cloud.sessions.create", { agent: "claude", prompt: "go" }));
+    await fleet.answerFleetControl("rpc", vmRpc("cloud.stop", { sessionId: "s1", tabId: "t1" }));
+    await settle();
+    expect(client.closeAgentTab).toHaveBeenCalled();
+    expect(mocks.vm!.leases).toBe(0);
+  });
+
+  it("does not wake a VM that sleeps, and says so by the VM's name", async () => {
+    const { client } = vm("asleep");
+    const answer = await (await load()).answerFleetControl("rpc", vmRpc("cloud.sessions.create", { agent: "claude" }));
+    expect(answer).toMatchObject({ ok: false, error: { message: "Orders VM is asleep. Wake it on the Cloud VMs page, then try again." } });
+    expect(client.createAgentTab).not.toHaveBeenCalled();
+    expect(mocks.vm!.asked).toEqual(["connect"]);
+    expect(mocks.vm!.leases).toBe(0);
+  });
+
+  it("says that the VM sleeps when a message waits for its worker, and sends it once somebody starts the VM", async () => {
+    const { client } = vm("asleep");
+    onVm("waiting");
+    const fleet = await load();
+    await fleet.bootFleetControl();
+    const status = await fleet.answerFleetControl("rpc", vmRpc("cloud.tabs.status", { sessionId: "s1", tabId: "t1" }));
+    expect(status).toMatchObject({ ok: true, result: { asleep: true, busy: true, gone: false } });
+    await settle();
+    expect(mocks.vm!.asked.every((activation) => activation === "connect")).toBe(true);
+    expect(client.subscribeSession).not.toHaveBeenCalled();
+    mocks.invoke.mockClear();
+
+    mocks.vm!.state = "running";
+    mocks.vm!.connected = true;
+    mocks.cloudListeners.forEach((listener) => listener());
+    await vi.waitFor(() => expect(called("swarm_resume_remote_workers").length).toBeGreaterThan(0));
+    expect(client.subscribeSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets go of a worker that is silent for an hour, so that a hung turn does not keep the VM awake", async () => {
+    const { send } = vm();
+    const fleet = await load();
+    vi.useFakeTimers();
+    try {
+      await fleet.answerFleetControl("rpc", vmRpc("cloud.sessions.create", { agent: "claude", prompt: "go" }));
+      await vi.advanceTimersByTimeAsync(50 * 60_000);
+      send({ type: "turn_started" });
+      await vi.advanceTimersByTimeAsync(50 * 60_000);
+      expect(mocks.vm!.leases).toBe(1);
+      await vi.advanceTimersByTimeAsync(11 * 60_000);
+      expect(mocks.vm!.leases).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is found by the VM's name, when only one VM has it", async () => {
+    const { client } = vm();
+    const fleet = await load();
+    expect(await fleet.answerFleetControl("rpc", vmRpc("cloud.sessions.create", { agent: "claude" }, "cloud:orders vm"))).toMatchObject({ ok: true });
+    expect(client.createAgentTab).toHaveBeenCalledTimes(1);
+
+    expect(JSON.stringify(await fleet.answerFleetControl("rpc", vmRpc("cloud.sessions.create", { agent: "claude" }, "cloud:Billing")))).toContain("There is no cloud VM called");
+    mocks.vms = [listed(), listed({ id: "ws-2" })];
+    expect(JSON.stringify(await fleet.answerFleetControl("rpc", vmRpc("cloud.sessions.create", { agent: "claude" }, "cloud:Orders VM")))).toContain("Several cloud VMs are called");
+    expect(client.createAgentTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts in the project it is for, or not at all", async () => {
+    const { client } = vm();
+    mocks.vms = [listed({ repositories: [repository("acme/orders", true), repository("acme/billing")] })];
+    const fleet = await load();
+    await fleet.answerFleetControl("rpc", vmRpc("cloud.sessions.create", { agent: "claude", project: "billing" }));
+    expect(client.createAgentTab).toHaveBeenLastCalledWith(expect.objectContaining({ repository: { identity: "github.com/acme/billing", directory: "billing" } }));
+
+    const missing = await fleet.answerFleetControl("rpc", vmRpc("cloud.sessions.create", { agent: "claude", project: "website" }));
+    expect(JSON.stringify(missing)).toMatch(/Orders VM does not have the project.*acme\/orders, acme\/billing/);
+    expect(client.createAgentTab).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("says by its name that a paired machine is not connected", async () => {
+  expect(await (await load()).answerFleetControl("rpc", rpc("machine.sessions.create", { agent: "claude" }))).toMatchObject({
+    ok: false,
+    error: { message: "dev-server is not connected. Check that it is on and that TerminalX runs there." },
   });
 });
 

@@ -58,7 +58,9 @@ import { Markdown } from "@mobile/ui/Markdown";
 import { Button, Card, EmptyState, SectionTitle } from "@mobile/ui/primitives";
 import { useSplitPane } from "@mobile/ui/split-pane-context";
 import { useTheme } from "@mobile/ui/theme";
+import { FeaturePlanApprovalCard } from "@mobile/components/issues/FeaturePlanApprovalCard";
 import { IssuePipelineDrawer } from "@mobile/components/issues/IssuePipelineDrawer";
+import { readFeaturePlanApproval } from "@mobile/data/plan-approval";
 import { WorkClaimCollisionDialog } from "@mobile/components/issues/WorkClaimCollisionDialog";
 import {
   formatIdleDuration,
@@ -285,6 +287,11 @@ export function IssueDetailView({
   const matchedProgress = useMemo(
     () => (matchedPipeline ? pipelineProgressSummary(matchedPipeline) : null),
     [matchedPipeline],
+  );
+
+  const planApproval = useMemo(
+    () => readFeaturePlanApproval({ issue, pipeline: matchedPipeline }),
+    [issue, matchedPipeline],
   );
 
   const linkedLocalSessions = useMemo(() => {
@@ -658,6 +665,31 @@ export function IssueDetailView({
               </View>
             ) : null}
 
+            {/* Feature Plan Approval Card (`Plan needs you`, Desktop Screen 02b) */}
+            {planApproval ? (
+              <FeaturePlanApprovalCard
+                plan={planApproval}
+                canDrive={canDrive}
+                busy={pipelineCtrl.busy}
+                onApprovePlan={
+                  matchedPipeline
+                    ? async () => {
+                        const res = await pipelineCtrl.approvePlan(matchedPipeline.id);
+                        return res.ok ? { ok: true } : { ok: false, message: res.message };
+                      }
+                    : undefined
+                }
+                onAskForChanges={
+                  matchedPipeline
+                    ? async (feedback) => {
+                        const res = await pipelineCtrl.requestPlanChanges(feedback, matchedPipeline.id);
+                        return res.ok ? { ok: true } : { ok: false, message: res.message };
+                      }
+                    : undefined
+                }
+              />
+            ) : null}
+
             {/* Live Issue Pipeline Card */}
             {matchedPipeline && matchedProgress ? (
               <Pressable
@@ -687,7 +719,10 @@ export function IssueDetailView({
                     </Text>
                     <View style={[styles.pipelineBadge]}>
                       <Text style={[styles.pipelineBadgeText, { color: palette.info }]}>
-                        {pipelineBadgeLabel(matchedPipeline.state, matchedPipeline.stopped)}
+                        {pipelineBadgeLabel(matchedPipeline.state, matchedPipeline.stopped, {
+                          stage: matchedPipeline.stage,
+                          reason: matchedPipeline.reason,
+                        })}
                       </Text>
                     </View>
                   </View>

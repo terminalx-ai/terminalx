@@ -104,6 +104,7 @@ export interface SwarmWorker {
   channels?: string[];
   lastActiveAt?: string;
   activeThreadId?: string;
+  heldWake?: SwarmHeldWake | null;
 }
 
 export type SwarmThreadStatus = "active" | "blocked" | "completed";
@@ -188,7 +189,57 @@ const MENTION_BOUNDARY_RE = /(^|[\s(\[{:,;"'`])@([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})
 const CHANNEL_MENTION_RE = /(^|[\s(\[{:,;"'`])@#([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})\b/g;
 const TOKEN_RE =
   /(^|[\s(\[{:,;"'`])(@#[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|@[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}\b|#[1-9][0-9]*\b)/g;
-const DONE_MARKER_RE = /(?:^|\s)\[done\](?:\s|$)/i;
+/** Code says nothing about the work itself: a marker in it is only quoted. */
+const CODE_RE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
+/** At the start of a line, after the names it is for. */
+const DONE_FIRST_RE = /^[ \t]*(?:@#?[\w-]+[,:]?[ \t]+)*(?:\*\*)?\[done\]/im;
+/** The last thing said, before the names it is for. */
+const DONE_LAST_RE = /(?:^|\s)(?:\*\*)?\[done\](?:\*\*)?[.!]?(?:\s+@#?[\w-]+[.,]?)*\s*$/i;
+
+/**
+ * Why an agent stands still: no place was free, every try to wake it failed, or it was cut off when TerminalX closed,
+ * after which only the person starts it again. Gone once it works.
+ */
+export interface SwarmHeldWake {
+  since: string;
+  unread: number;
+  reason: "noPlace" | "undelivered" | "restart";
+}
+
+/** What an agent's state is called on screen, the same on every tab. */
+export function workerStateWord(state: SwarmWorkerState): string {
+  switch (state) {
+    case "working":
+      return "Working";
+    case "blocked":
+      return "Held up";
+    case "stopped":
+    case "killed":
+      return "Stopped";
+    default:
+      return "Ready for more";
+  }
+}
+
+/** What a task's state is called on screen. */
+export function taskStateWord(state: SwarmOverviewTaskState | undefined, questionPending = false): string {
+  switch (state) {
+    case "active":
+      return "Working";
+    case "blocked":
+      return "Held up";
+    case "needs_you":
+      return questionPending ? "Needs you" : "Waiting for your go";
+    case "review":
+      return "To review";
+    case "done":
+      return "Done";
+    case "failed":
+      return "Failed";
+    default:
+      return "Queued";
+  }
+}
 
 interface CachedMentionsEntry {
   text: string;
@@ -317,9 +368,14 @@ export function getMessageMentions(message: Pick<SwarmMessage, "text" | "mention
   return frozen;
 }
 
-/** Whether a message carries a `[done]` completion marker. */
+/**
+ * Whether a message reports its sender's work as finished: `[done]` at the start of a line or as the last thing said.
+ * Inside a sentence, in quotation marks or in code the word is only talked about. The board's own rule is
+ * `parse_done_marker` in swarm_board.rs.
+ */
 export function parseDoneMarker(text: string): boolean {
-  return DONE_MARKER_RE.test(text);
+  const said = text.replace(CODE_RE, "x");
+  return DONE_FIRST_RE.test(said) || DONE_LAST_RE.test(said);
 }
 
 /** Extract unique normalized `@#channel` mentions from a board message. */

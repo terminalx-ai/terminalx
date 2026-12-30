@@ -206,6 +206,10 @@ pub struct EventsTailPage {
     /// tail slice without needing the earlier `Payload::Conversation` marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leading_conversation: Option<String>,
+    /// The newest page only: the text of an answer still being written. An
+    /// older runtime sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<LiveText>,
 }
 
 /// Select a contiguous newest-first suffix of events (strictly before `before` when set)
@@ -277,7 +281,7 @@ pub fn select_events_tail(
     }
     events.reverse();
     let oldest_seq = events.first().map(|event| event.seq);
-    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation })
+    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None })
 }
 
 /// Skip a JSON string starting at the opening `"` byte. Returns false if unterminated.
@@ -936,6 +940,7 @@ fn read_tail_page_from_disk(
                     has_more_older: false,
                     oldest_seq: None,
                     leading_conversation: None,
+                    live: None,
                 });
             }
             Err(_) => None,
@@ -954,6 +959,7 @@ fn read_tail_page_from_disk(
                 has_more_older: false,
                 oldest_seq: None,
                 leading_conversation: None,
+                live: None,
             });
         }
         Err(error) => return Err(error.into()),
@@ -1032,7 +1038,7 @@ fn read_tail_page_from_disk(
     }
     events.reverse();
     let oldest_seq = events.first().map(|event| event.seq);
-    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation })
+    Ok(EventsTailPage { events, has_more_older, oldest_seq, leading_conversation, live: None })
 }
 
 #[cfg(test)]
@@ -3036,6 +3042,8 @@ pub struct TabRuntime {
     source_timestamp: Option<String>,
     /// First text chunk per block, retained until its committed event is saved.
     message_times: HashMap<String, String>,
+    /// The text of the blocks not finished yet, for a window that joins now.
+    live_text: crate::live_text::Running,
     compaction: compaction::Admission,
     stdio_compaction: Option<compaction::Token>,
     stdio_starting: bool,
@@ -6792,6 +6800,12 @@ impl SessionManager {
                 }
 
                 fn timer_changed(&self, session_id: &str, tab_id: &str) { self.0.note_goes_on(session_id, tab_id); }
+
+                fn cut_off_timer(&self, entry: &crate::session_recovery::AutoResumeEntry) {
+                    // The runtime ends: what becomes of the turn is seen at the next start.
+                    if self.0.accepting_work().is_err() { return; }
+                    if let Some(host) = self.0.swarm_host_if_loaded() { host.cut_off_timer(entry); }
+                }
             }
             let mut dispatch_mgr = manager.clone();
             drop(dispatch_mgr.watcher_lifetime.take());
@@ -7798,7 +7812,7 @@ impl SessionManager {
                 let (pipeline, brief) = crate::issue_pipeline::auto_pr::stand_by(self, string("sessionId")?, string("tabId")?, new)?;
                 serde_json::json!({"pipeline":pipeline,"authorBrief":brief})
             }
-            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: false },None,&crate::issue_pipeline::SwitchActor::Person)?),
+            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: false, issue_kind: serde_json::from_value(params["issueKind"].clone()).ok().flatten() },None,&crate::issue_pipeline::SwitchActor::Person)?),
             "continue" => engine::continue_launch(&host,string("sessionId")?,string("tabId")?,&serde_json::from_value(params["options"].clone())?)?.map(started).unwrap_or(serde_json::Value::Null),
             "autoMerge" => {
                 let value = params["value"].as_bool().context("value is required")?;
@@ -7814,7 +7828,7 @@ impl SessionManager {
                     let run = crate::issue_pipeline::store::get(string("id")?)?;
                     crate::issue_pipeline::auto_pr::asked_by_a_person(self, &run.author.session_id)?;
                 }
-                let acted = engine::act_on(&host,string("id")?,serde_json::from_value(params["action"].clone())?,params["commit"].as_str())?;
+                let acted = engine::act_with_options(&host,string("id")?,serde_json::from_value(params["action"].clone())?,params["commit"].as_str(),params["feedback"].as_str())?;
                 let on = match params["action"].as_str() { Some("stop") => Some(false), Some("resume") => Some(true), _ => None };
                 kept(acted, Choice { on, ..Default::default() })?
             }
@@ -8061,6 +8075,7 @@ impl SessionManager {
             compact_boundary_at: None,
             source_timestamp: None,
             message_times: HashMap::new(),
+            live_text: Default::default(),
             compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: tab.turn_failed(), failure_told: false, usage_limit: tab.usage_limit(), stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
             stdio_retiring: None,
             codex_project_left_out: false,
@@ -8312,6 +8327,7 @@ impl SessionManager {
             prompt_request_id,
             payload,
         };
+        rt.live_text.note(&ev);
         if matches!(
             &ev.payload,
             Payload::PermissionRequested { .. }
@@ -8897,7 +8913,46 @@ impl SessionManager {
     /// reconciliation without deserializing bulk log payloads, then reads only
     /// the newest window directly from disk; warm opens and older-page fetches
     /// (`before: Some(seq)`) seek backwards directly from the JSONL file.
+    ///
+    /// The newest page also has the text of an answer still being written. It
+    /// is taken before the log is read: a block that finishes in between is
+    /// then in both, and the window shows the finished one.
     pub fn load_events_tail(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        before: Option<u64>,
+        limit: Option<usize>,
+        strip_copies: bool,
+    ) -> Result<EventsTailPage> {
+        let live = before.is_none().then(|| self.live_text(session_id, tab_id));
+        let page = self.read_events_tail(session_id, tab_id, before, limit, strip_copies)?;
+        Ok(EventsTailPage { live, ..page })
+    }
+
+    /// The text of a tab's answer still being written, and the newest seq the
+    /// tab has given out. The tab is locked only for the copy.
+    pub fn live_text(&self, session_id: &str, tab_id: &str) -> LiveText {
+        let runtime = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key_of(session_id, tab_id)).cloned();
+        let (running, seq) = match runtime {
+            Some(runtime) => {
+                let rt = runtime.lock().unwrap();
+                (rt.live_text.clone(), rt.seq)
+            }
+            // Nothing has been written in this process yet.
+            None => Default::default(),
+        };
+        running.hand_over(seq, |text| {
+            if self.secret_handles.has_scrub_targets() {
+                let out = self.secret_handles.scrub_text(text, &[], crate::enterprise_secrets::current_unix_ms());
+                if out.redactions_applied {
+                    *text = out.scrubbed_text;
+                }
+            }
+        })
+    }
+
+    fn read_events_tail(
         &self,
         session_id: &str,
         tab_id: &str,
@@ -9248,6 +9303,12 @@ impl SessionManager {
         PRETEND_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(key_of(session_id, tab_id));
     }
 
+    /// Work a tab's agent left running when its turn ended, for tests of what waits for it.
+    #[cfg(test)]
+    pub(crate) fn leave_running_for_tests(&self, session_id: &str, tab_id: &str) {
+        self.runtime(session_id, tab_id).unwrap().lock().unwrap().structured_active_subagents.insert("left".into());
+    }
+
     /// An agent's question card open on a tab, as its agent's `tool` would raise one.
     #[cfg(test)]
     pub(crate) fn put_question_for_tests(&self, session_id: &str, tab_id: &str, tool: &str, input: serde_json::Value) {
@@ -9485,6 +9546,13 @@ impl SessionManager {
         self.set_status(&mut rt, status);
     }
 
+    #[cfg(test)]
+    pub(crate) fn publish_for_tests(&self, session_id: &str, tab_id: &str, payload: Payload) -> u64 {
+        let runtime = self.runtime(session_id, tab_id).unwrap();
+        let mut rt = runtime.lock().unwrap();
+        self.publish_event(&mut rt, payload, None, None).seq
+    }
+
     /// Runs `f` while another thread holds the tab's lock, as a tab mid-launch or wedged would.
     #[cfg(test)]
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -9560,39 +9628,6 @@ impl SessionManager {
         })
     }
 
-    /// Whether process `pid` runs in one of this runtime's terminals or
-    /// agents, or was left behind by one, for what a tab may not do whoever
-    /// asks in it. One that cannot be told is taken to.
-    #[cfg(unix)]
-    pub(crate) fn runs_in_a_tab(&self, pid: i32) -> bool {
-        use crate::serve_cli::consent;
-        if !matches!(self.session_of_process(pid), Ok(None)) {
-            return true;
-        }
-        // What a terminal's program let go comes to the terminal's supervisor, beside the program and not below it.
-        #[cfg(target_os = "linux")]
-        if consent::above(pid).into_iter().any(|above| self.terminals.supervises(above as u32)) {
-            return true;
-        }
-        // SAFETY: getpid has no preconditions.
-        consent::left_behind_by(unsafe { libc::getpid() }, pid)
-    }
-
-    /// On Windows every pane and every agent runs in a job of its own, which
-    /// nothing started in it leaves. One whose job could not be made is told by the
-    /// processes above the caller.
-    #[cfg(windows)]
-    pub(crate) fn runs_in_a_tab(&self, pid: i32) -> bool {
-        let Ok(pid) = u32::try_from(pid) else { return true };
-        let held = crate::pty::pane_jobs::hold(pid).and_then(|held| Ok(held || crate::win::process::is_tied(pid)?));
-        if held.unwrap_or(true) {
-            return true;
-        }
-        let mut roots: std::collections::HashSet<u32> = self.terminals.panes().into_iter().filter_map(|pane| pane.pid).collect();
-        roots.extend(self.children.lock().unwrap_or_else(|e| e.into_inner()).values().copied());
-        roots.contains(&pid) || crate::serve_cli::consent::above(pid).map_or(true, |line| line.iter().any(|above| roots.contains(above)))
-    }
-
     /// The session and tab pane `pane` belongs to: a tab's own, or another
     /// terminal of its session (`<session>:…`, a workspace setup's included),
     /// in a session with tabs or none. A pane of no session (an agent's
@@ -9665,16 +9700,6 @@ impl SessionManager {
             map.insert(pane.to_owned(), (session.clone(), tab.clone()));
         }
         Ok(placed)
-    }
-
-    /// Take process `pid` for the agent of a tab, as [`Self::note_child`] does; `None` for none.
-    #[cfg(test)]
-    pub(crate) fn note_child_for_test(&self, session: &str, tab: &str, pid: Option<u32>) {
-        let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
-        match pid {
-            Some(pid) => children.insert(key_of(session, tab), pid),
-            None => children.remove(&key_of(session, tab)),
-        };
     }
 
     /// Keep [`Self::children`] as `rt.child_pid` says: called wherever it changes.
@@ -10457,7 +10482,7 @@ impl SessionManager {
         )
     }
 
-    fn has_pending_swarm_wake(&self, session_id: &str, tab_id: &str) -> bool {
+    pub(crate) fn has_pending_swarm_wake(&self, session_id: &str, tab_id: &str) -> bool {
         let Some(host) = self.swarm_host_if_loaded() else {
             return false;
         };
@@ -11107,7 +11132,10 @@ impl SessionManager {
         let non_local_rev_before = found_and_rev.map(|(_, _, rev)| rev);
         let prev_pipeline = self.note_sent(session_id, tab_id, &prompt.agent, from)?;
         // Before the delivery: the turn it is sent into may end meanwhile.
-        if by_person { self.observer.person_sent(session_id, tab_id); }
+        if by_person {
+            self.observer.person_sent(session_id, tab_id);
+            if let Some(host) = self.swarm_host_if_loaded() { host.person_wrote(session_id, tab_id); }
+        }
         let outcome = self.deliver_admitted(
             admission,
             session_id,
@@ -13077,6 +13105,7 @@ impl SessionManager {
     }
 
     fn set_stopped_status(&self, rt: &mut TabRuntime) {
+        rt.live_text.clear();
         if rt.recovery == Some(RecoveryKind::SignedOut) {
             // Stopping the process does not authenticate it. Keep the same
             // incident (and banner) until a new authenticated turn starts.
@@ -13089,6 +13118,13 @@ impl SessionManager {
     /// Access the automatic usage-limit recovery worker owned by this session manager.
     pub fn auto_resume(&self) -> Arc<crate::session_recovery::AutoResumeWorker> {
         Arc::clone(&self.auto_resume)
+    }
+
+    /// Whether a tab with nothing running in it is to go on by itself
+    /// ([`crate::session_recovery::AutoResumeWorker::goes_on`]). Never where
+    /// automatic resumes are off: nothing would send them there.
+    pub(crate) fn will_go_on(&self, session_id: &str, tab_id: &str) -> bool {
+        self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed) && self.auto_resume.goes_on(session_id, tab_id)
     }
 
     /// Let turns that were cut off go on by themselves on a local runtime
@@ -13155,9 +13191,12 @@ impl SessionManager {
             // this async observer even when no timer exists yet.
             let expected_rev = self.auto_resume.tab_revision(&session_id, &tab_id);
             let mgr = self.clone();
+            // The turn's end is told to its swarm at once: it waits for what is found out here.
+            let deciding = lost.then(|| self.auto_resume.deciding(&session_id, &tab_id));
             // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
             // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
             std::thread::spawn(move || {
+                let _deciding = deciding;
                 match mgr.goes_on_by_itself(&session_id, &tab_id).and_then(|goes_on| Ok(goes_on && mgr.may_still_ask(&session_id, &tab_id, &owner)? && (reset.is_some() || !mgr.has_held_queue(&session_id, &tab_id)?))) {
                     Ok(true) => {}
                     Ok(false) => return,
@@ -13220,13 +13259,52 @@ impl SessionManager {
         let turns = self.auto_resume.take_cut_off_turns(|session, tab| kept.contains(&(session.to_string(), tab.to_string())));
         let mut place = 0;
         for (session_id, tab_id, seq, owner) in turns {
-            if taken_up.contains(&session_id) { continue; }
-            match self.continue_cut_off_turn(&session_id, &tab_id, seq, owner, place) {
-                Ok(true) => place += 1,
-                Ok(false) => {}
-                Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+            if !taken_up.contains(&session_id) {
+                match self.continue_cut_off_turn(&session_id, &tab_id, seq, owner, place) {
+                    Ok(true) => place += 1,
+                    Ok(false) => {}
+                    Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
+                }
             }
+            // Its timer is set by now, or it gets none.
+            self.auto_resume.settled(&session_id, &tab_id);
         }
+    }
+
+    /// After [`Self::continue_cut_off_turns`]: the turns the runtime before this
+    /// one left open, and that nobody goes on with, are over
+    /// ([`crate::checkpoints::close_orphans`]). `started` is when this runtime
+    /// began, in microseconds. Only for the owner of the data directory. A chat
+    /// that waits to go on, or whose automation takes it up, is looked at again
+    /// for a while, in case it does not after all; then the next start sees to it.
+    pub fn close_orphaned_turns(&self, started: i64, kept: &HashSet<(String, String)>, taken_up: &HashSet<String>) {
+        const AGAIN: Duration = Duration::from_secs(60);
+        const LOOKS: usize = 30;
+        let mut waiting = None;
+        for _ in 0..LOOKS {
+            if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { return; }
+            match self.close_orphaned_turns_once(started, kept, taken_up, waiting) {
+                Ok(left) if left.is_empty() => return,
+                Ok(left) => waiting = Some(left),
+                Err(error) => {
+                    log::warn!("close the turns the last runtime left open: {error:#}");
+                    return;
+                }
+            }
+            std::thread::sleep(AGAIN);
+        }
+    }
+
+    /// One look, at every chat or only at those still `waiting`. Says who waits after it.
+    pub(crate) fn close_orphaned_turns_once(&self, started: i64, kept: &HashSet<(String, String)>, taken_up: &HashSet<String>,
+        waiting: Option<std::collections::BTreeSet<(String, String)>>) -> Result<std::collections::BTreeSet<(String, String)>> {
+        let goes_on = |session: &str, tab: &str| taken_up.contains(session) || self.auto_resume.goes_on(session, tab);
+        let closed = match waiting {
+            Some(tabs) => crate::checkpoints::close_tabs(started, tabs, goes_on),
+            None => crate::checkpoints::close_orphans(started, |session, tab| kept.contains(&(session.to_string(), tab.to_string())), goes_on)?,
+        };
+        for checkout in closed.checkouts { crate::git::checkpoints::schedule_trim(checkout.into()); }
+        Ok(closed.waiting)
     }
 
     fn continue_cut_off_turn(&self, session_id: &str, tab_id: &str, seq: u64, owner: TurnOwner, place: usize) -> Result<bool> {

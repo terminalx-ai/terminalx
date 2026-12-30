@@ -387,6 +387,17 @@ pub struct IssuePipelineSettings {
     /// the model's own default with a reviewer model.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "blank_is_none")]
     pub reviewer_effort: Option<String>,
+    /// For bug issues: require reproducing the bug (failing test or verified
+    /// repro) before editing production code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reproduce_bugs_first: bool,
+    /// For feature issues: pause for human plan approval before creating a
+    /// branch or editing code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approve_feature_plans: bool,
+    /// For question issues: answer directly without creating a branch or pull request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer_questions_without_branch: bool,
 }
 
 /// A choice saved as an empty string is no choice.
@@ -498,6 +509,9 @@ impl Default for IssuePipelineSettings {
             local_checks_only: false,
             reviewer_model: None,
             reviewer_effort: None,
+            reproduce_bugs_first: false,
+            approve_feature_plans: false,
+            answer_questions_without_branch: false,
         }
     }
 }
