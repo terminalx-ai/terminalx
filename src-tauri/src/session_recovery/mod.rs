@@ -374,6 +374,9 @@ struct WorkerState {
     own_turns: HashMap<String, u64>,
     /// `own_turns` changed since it was written.
     marks_unsaved: bool,
+    /// The marks the runtime before this one left, until it is settled whether
+    /// their turns go on ([`AutoResumeWorker::goes_on`]).
+    left_over: HashSet<String>,
 }
 
 impl WorkerState {
@@ -388,6 +391,7 @@ impl WorkerState {
             tab_invalidation_rev: HashMap::new(),
             own_turns: HashMap::new(),
             marks_unsaved: false,
+            left_over: HashSet::new(),
         }
     }
 
@@ -1220,6 +1224,7 @@ fn load_persisted(path: &Path) -> Option<WorkerState> {
     let raw = std::fs::read_to_string(path).ok()?;
     let persisted: PersistedState = serde_json::from_str(&raw).ok()?;
     let mut state = WorkerState::empty();
+    state.left_over = persisted.own_turns.keys().cloned().collect();
     state.own_turns = persisted.own_turns;
     for id in persisted.dispatched_ids {
         state.record_dispatched_id(&id);

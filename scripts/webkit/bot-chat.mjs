@@ -4,9 +4,11 @@
 // the project's place, with New chat first among its buttons; the panel's Bot tab has four pages; a paused bot has a
 // banner with Resume, and Pause or Resume in the menu of its sidebar row. Nothing overlaps, nothing leaves the window.
 // PRO-478: Settings → the settings drawer with the bot's settings.
+// Then the smallest window (760×520) as Windows draws it, with the window's own buttons in the title row: they stay whole
+// and pressable whatever tab the panel shows and on a page with no chat, and names and notices stay readable.
 // Run after pnpm build: node scripts/webkit/bot-chat.mjs
 // BOT_CHAT_SHOTS=<dir> saves a screenshot of each case.
-import { launch, open, openSession, report, serve, sidebar, openBotPanel } from "./harness.mjs";
+import { launch, open, openSession, report, serve, sidebar, openBotPanel, openRightPanelTab } from "./harness.mjs";
 
 const shots = process.env.BOT_CHAT_SHOTS;
 const server = await serve();
@@ -38,6 +40,106 @@ const box = (locator) => locator.evaluate((element) => {
   return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
 });
 const inside = (inner, outer) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
+
+/** The window's own buttons that cannot be seen whole and pressed in their middle, and any that is missing. */
+const windowButtonsOff = (page) => page.evaluate(() => ["Minimize", "Close"].flatMap((name) => {
+  const button = [...document.querySelectorAll('[data-testid="window-controls"] button')].find((node) => node.getAttribute("aria-label") === name);
+  if (!button) return [`${name} is missing`];
+  const rect = button.getBoundingClientRect();
+  let right = innerWidth;
+  for (let parent = button.parentElement; parent; parent = parent.parentElement) {
+    if (getComputedStyle(parent).overflowX !== "visible") right = Math.min(right, parent.getBoundingClientRect().right);
+  }
+  if (rect.right > right + 0.5) return [`${name} ends at ${Math.round(rect.right)}, cut at ${Math.round(right)}`];
+  return button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)) ? [] : [`${name} is covered`];
+}));
+
+const smallestFixture = `${fixture(false)}
+  const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const sessions = backend.answers.list_sessions;
+  sessions.find((entry) => entry.id === "bot-slack").tabs[0].status = "in_progress";
+  backend.answers.bots_needs_you = { entries: [], counts: [], suggestions: [], undelivered: [{ botId: "b1", number: 12, count: 1, kind: "comment", error: "", at }] };
+  backend.answers.bot_items = { botId: "b1", revision: 1, items: [], unreadable: 0 };
+  backend.answers.bot_chat_apps = { services: [{ service: "slack", connected: true, state: "connected", why: "", account: { name: "Example" }, links: [], code: null }], messages: [], alsoTo: [] };
+  backend.answers.gh_connection_status = { state: "connected", details: null };
+  backend.answers.linear_status = { connected: false };
+  // A session of a project whose answer a restart cut off, and which goes on by itself.
+  const event = (seq, payload) => ({ id: "e" + seq, seq, sessionId: "bot-started", tabId: "bot-started-t", harness: "claude", ts: ago(5), messageTs: ago(5), payload });
+  backend.answers.load_tab_events = ({ sessionId }) => sessionId !== "bot-started" ? [] : [
+    event(1, { type: "user_message", text: "Move the jobs.", queued: false }), event(2, { type: "turn_started" }), event(3, { type: "assistant_text", text: "Moving the first one." }),
+    event(4, { type: "status", text: "The workspace runtime restarted and the agent process running this turn ended. Its saved conversation resumes when you send the next message." }),
+  ];
+  const resume = { sessionId: "bot-started", tabId: "bot-started-t", dispatchId: "x", status: "armed", resetsAtMs: Date.now() + 600_000, resumeAtMs: Date.now() + 600_000, armedAtMs: Date.now(), updatedAtMs: Date.now(),
+    capped: false, attemptsUsed: 0, maxAttempts: 3, snoozeCount: 0, isSwarmWorker: false, cutOff: { cause: "restarted" } };
+  backend.answers.session_auto_resume_get = ({ sessionId }) => sessionId === "bot-started" ? resume : null;
+  backend.answers.session_auto_resume_list = [resume];
+`;
+
+async function smallestWindowsWindow(colorScheme) {
+  const name = `760×520 Windows ${colorScheme}`;
+  const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 760, height: 520 }, { extra: smallestFixture, colorScheme, platform: "windows" });
+  page.setDefaultTimeout(10_000);
+  let failed = 0;
+  const buttonsOff = {};
+
+  // A chat that came from Slack, at work: the header's fullest row.
+  const view = await openSession(page, "bot-slack", "Kestrel, CTO");
+  const header = await view.getByTestId("bot-header").evaluate((place) => {
+    const words = place.querySelector("[data-testid=bot-menu] span");
+    const slash = [...place.children].find((node) => node.textContent === "/");
+    return { shown: words.getBoundingClientRect().width, whole: words.scrollWidth, chevron: place.querySelector("[data-testid=bot-menu] svg").getBoundingClientRect().right, slash: slash.getBoundingClientRect().left };
+  });
+  failed += report(`bot chat header ${name}`, {
+    "the bot's name is whole, or shows some letters of it": header.shown >= Math.min(header.whole, 28) - 0.5,
+    "its arrow does not run into the slash": header.chevron <= header.slash + 0.5,
+  }, header);
+
+  const inspector = await openBotPanel(view, "home");
+  const panel = view.locator("[data-right-panel]");
+  buttonsOff["Bot"] = await windowButtonsOff(page);
+  const note = await inspector.getByTestId("bot-undelivered").locator("p").first().evaluate((words) => ({ width: words.getBoundingClientRect().width, lines: Math.round(words.getBoundingClientRect().height / parseFloat(getComputedStyle(words).lineHeight)) }));
+  if (shots) await page.screenshot({ path: `${shots}/bot-chat-smallest-${colorScheme}.png` });
+  await inspector.getByTestId("inspector-tab-connectors").click();
+  const channels = inspector.getByTestId("inspector-setup-channels");
+  await channels.getByRole("button", { name: "Manage Slack" }).waitFor();
+  const cutNames = await channels.locator("li > span.truncate").evaluateAll((all) => all.filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.textContent));
+  failed += report(`bot page ${name}`, {
+    "a notice's words are lines, not a column of letters": note.width >= 100 && note.lines <= 10,
+    "each app is named in full": cutNames.length === 0,
+  }, { note, cutNames });
+
+  for (const tab of ["files", "browser", "swarm"]) {
+    await openRightPanelTab(page, tab);
+    buttonsOff[tab] = await windowButtonsOff(page);
+  }
+  const plain = await openSession(page, "bot-started", /^$/);
+  const actions = plain.getByTestId("turn-cut-off");
+  await actions.waitFor();
+  const cutOff = await actions.getByRole("button").evaluateAll((all) => all.map((button) => Math.round(button.getBoundingClientRect().top + button.getBoundingClientRect().height / 2)));
+  failed += report(`answer cut off ${name}`, { "its two buttons stand on one line": cutOff.length === 2 && Math.abs(cutOff[0] - cutOff[1]) <= 1 }, cutOff);
+  await openRightPanelTab(page, "changes");
+  buttonsOff["changes, of a session"] = await windowButtonsOff(page);
+
+  failed += report(`the window's buttons ${name}`, Object.fromEntries(Object.entries(buttonsOff).map(([tab, off]) => [`are whole and can be pressed with ${tab} in the panel`, off.length === 0])), buttonsOff);
+  await page.close();
+
+  const gone = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 760, height: 520 }, {
+    extra: `${smallestFixture}\n  backend.answers.bot_home_chat = () => new Promise(() => {});\n  backend.answers.list_sessions = sessions.filter((entry) => !entry.bot);`, colorScheme, platform: "windows",
+  });
+  const rail = await sidebar(gone);
+  await rail.locator("[data-testid=bot-row][data-bot=b1]").click();
+  await gone.evaluate(() => {
+    const { answers, emit } = window.__PW_STUB__;
+    answers.bot_list = { revision: 2, bots: [], unreadable: 0 };
+    emit("bots_changed", answers.bot_list);
+  });
+  await gone.getByText("This bot is no longer here").waitFor();
+  const off = await windowButtonsOff(gone);
+  const drag = await gone.locator("main header[data-tauri-drag-region]").count();
+  failed += report(`a bot that is gone ${name}`, { "the page has a title row, with the window's buttons": off.length === 0 && drag === 1 }, { off, drag });
+  await gone.close();
+  return failed;
+}
 
 const chatCases = shots
   ? [{ width: 1440, height: 900 }, { width: 1280, height: 800 }].flatMap((viewport) => ["dark", "light"].map((colorScheme) => ({ viewport, colorScheme })))
@@ -182,6 +284,7 @@ try {
         await page.close();
       }
   }
+  for (const colorScheme of shots ? ["dark", "light"] : ["light"]) failed += await smallestWindowsWindow(colorScheme);
 } finally {
   await browser.close();
   server.close();

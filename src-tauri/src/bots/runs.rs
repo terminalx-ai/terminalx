@@ -868,8 +868,28 @@ fn long_ago(at: &str, long: chrono::TimeDelta, now: DateTime<Utc>) -> bool {
     DateTime::parse_from_rfc3339(at).is_ok_and(|at| now.signed_duration_since(at) >= long)
 }
 
+/// Whether tab `tab` of `entry` is at work or will be again without a word from anybody: it is in a turn, ended one a
+/// moment ago (what follows from that, a timer for one, is still being set), goes on by itself after a limit, a lost
+/// connection or a restart, or waits for something it left running. That last one counts for as long as a turn's end
+/// is told ([`ENDED_WITHIN`]): a server left running for good reports nothing.
+///
+/// A bot's own chat, which an item added there links, counts only while it is in a turn: it is nobody's worker
+/// ([`reported`]), so what it left running, or that it had a turn just now, brings its bot no report.
+fn at_work(manager: &SessionManager, entry: &SessionEntry, tab: &index::TabEntry, now: DateTime<Utc>) -> bool {
+    if super::pause::in_turn(tab) && manager.is_running(&entry.id, &tab.id) {
+        return true;
+    }
+    if chat::session_bot(entry).is_some() {
+        return false;
+    }
+    let ended_within = |long| DateTime::parse_from_rfc3339(&tab.modified).is_ok_and(|at| now.signed_duration_since(at) < long);
+    ended_within(ENDED_FOR)
+        || manager.will_go_on(&entry.id, &tab.id)
+        || (!long_ago(&tab.modified, ENDED_WITHIN, now) && manager.background_work(&entry.id, &tab.id).is_some())
+}
+
 /// Whether `item` waits for a report alone, with no time set, and no run it links goes on nor any session it could
-/// come from is at work.
+/// come from is at work ([`at_work`]).
 fn nothing_will_report(manager: &SessionManager, item: &Item, sessions: &[SessionEntry], now: DateTime<Utc>) -> bool {
     let Some(check_back) = item.check_back.as_ref().filter(|check_back| check_back.on_report && check_back.at.is_none() && check_back.missed.is_none()) else { return false };
     if !long_ago(&item.modified, NOTHING_FOR, now) || open_run(item).is_some() {
@@ -878,12 +898,12 @@ fn nothing_will_report(manager: &SessionManager, item: &Item, sessions: &[Sessio
     let could = |entry: &&SessionEntry| {
         (check_back.session.is_some() && entry.parent.as_ref().map(|parent| parent.session_id.as_str()) == check_back.session.as_deref()) || item.links.iter().any(|link| link.kind == "session" && link.target == entry.id)
     };
-    !sessions.iter().filter(could).any(|entry| entry.tabs.iter().any(|tab| super::pause::in_turn(tab) && manager.is_running(&entry.id, &tab.id)))
+    !sessions.iter().filter(could).any(|entry| entry.tabs.iter().any(|tab| at_work(manager, entry, tab, now)))
 }
 
 /// Tell each bot's chat that a session it started ended its turn, when it has had no turn of its own since: it said it
-/// would go on once that is done, and nothing else would bring it back. Not for a run's workers or its lead, whose
-/// run tells what happens. The note is TerminalX's, with none of the session's words.
+/// would go on once that is done, and nothing else would bring it back. Not for a session that goes on by itself, which
+/// has not ended its work, nor for a run's workers or its lead, whose run tells what happens. The note is TerminalX's, with none of the session's words.
 fn tell_starters(manager: &SessionManager, bots: &[Bot], sessions: &[SessionEntry], now: DateTime<Utc>) {
     let runs = std::cell::OnceCell::new();
     for entry in sessions.iter().filter(|entry| !entry.archived && entry.unknown.contains_key(chat::STARTED_KEY) && !entry.run_worker()) {
@@ -899,7 +919,7 @@ fn tell_starters(manager: &SessionManager, bots: &[Bot], sessions: &[SessionEntr
             continue;
         }
         let leads = runs.get_or_init(|| runs_store::list().unwrap_or_default()).iter().any(|run| run.lead.session_id == entry.id && !settled(run.state));
-        if leads || manager.is_tab_busy(&entry.id, &tab.id) || manager.background_work(&entry.id, &tab.id).is_some() {
+        if leads || manager.will_go_on(&entry.id, &tab.id) || manager.is_tab_busy(&entry.id, &tab.id) || manager.background_work(&entry.id, &tab.id).is_some() {
             continue;
         }
         let Ok(events) = manager.load_events(&entry.id, &tab.id) else { continue };

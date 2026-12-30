@@ -1237,7 +1237,9 @@ fn the_script_in_codexs_own_shell_call_is_what_the_gate_judges() {
 fn an_ordinary_approval_is_not_said_to_ask_for_more() {
     let (_home, sink) = bots_on();
     let bot = super::super::create(sink.as_ref(), "cto", "Atlas").unwrap();
-    let run = |params: &Value| approval_gate(Some(&bot.id), "item/commandExecution/requestApproval", params, Some("/tmp"));
+    // The folder the requests name, not /tmp: on Linux this test's own home is under it, and `.[]` there could be a
+    // pattern for that home.
+    let run = |params: &Value| approval_gate(Some(&bot.id), "item/commandExecution/requestApproval", params, Some("/work"));
     for params in recorded_approvals() {
         assert_eq!(asks_more(&params), None);
         assert_eq!(run(&params), Gate::Leave, "{params}");
