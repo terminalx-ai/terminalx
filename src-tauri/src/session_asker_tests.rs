@@ -632,7 +632,8 @@ fn a_question() -> Value {
 #[cfg(unix)]
 fn a_phone_that_answers_in_its_own_turn_leaves_it_its_own() {
     use crate::local_runtime::mobile::ApprovalPhone;
-    let cards: [(&str, Value, &dyn Fn(&ApprovalPhone, &Asked, &str)); 2] = [
+    type Settles<'a> = &'a dyn Fn(&ApprovalPhone, &Asked, &str);
+    let cards: [(&str, Value, Settles); 2] = [
         ("an approval", a_command(), &|phone, asked, card| phone.answer(&asked.rig.manager, SESSION, TAB, card, "allow")),
         ("an answer", a_question(), &|phone, asked, card| phone.answer_question(&asked.rig.manager, SESSION, TAB, card)),
     ];
