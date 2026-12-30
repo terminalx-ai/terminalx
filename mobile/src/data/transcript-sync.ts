@@ -79,8 +79,15 @@ export function watchTranscript(
   const current = () => active && epoch === cacheEpoch(host);
 
   // `appended`: only the last that many events are new since the last save (#1283).
+  // Local cache persistence is best-effort: a transiently locked Keychain or local
+  // storage error must not abort live transcript draining or surface a raw native
+  // storage error over an already-synced conversation.
   const save = async (appended?: number) => {
-    await writeCache(host, session, tab, state, epoch, appended);
+    try {
+      await writeCache(host, session, tab, state, epoch, appended);
+    } catch {
+      // The live transcript stays in memory and the next save retries from its layout.
+    }
   };
   // Every read that can break the connection goes through here, so a lost
   // connection is counted against the read that was in flight.
@@ -124,7 +131,7 @@ export function watchTranscript(
             legacyDuringRead?.push(event);
             state = { events: mergeEvents(state.events, [event]).slice(-500), hasEarlier: state.hasEarlier };
             update(state, false, "live");
-            void save().catch(error);
+            void save();
           }
         }, () => {
           subscribed = true;

@@ -1508,8 +1508,9 @@ pub(crate) fn direct_program(command: &str) -> Option<Vec<String>> {
     }
     let batch = program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
     if batch {
-        // An npm launcher only starts node on a script: doing that here keeps
-        // cmd from reading the arguments at all.
+        // An npm launcher starts a native `.exe` or `node` on a script: doing
+        // that directly keeps cmd (and any fallback shell) from reading the
+        // arguments at all.
         if let Some(mut argv) = npm_launcher_target(program) {
             argv.extend_from_slice(&words[1..]);
             return Some(argv);
@@ -1521,7 +1522,8 @@ pub(crate) fn direct_program(command: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
-/// What an npm `.cmd` launcher runs: its `node`, then the script it names as
+/// What an npm `.cmd` launcher runs: a native `.exe`/`.com` binary named as
+/// `"%dp0%\...exe" %*`, or its `node` followed by a script named as
 /// `"%dp0%\...js" %*`. None for any other batch file.
 #[cfg(windows)]
 fn npm_launcher_target(launcher: &std::path::Path) -> Option<Vec<String>> {
@@ -1530,19 +1532,30 @@ fn npm_launcher_target(launcher: &std::path::Path) -> Option<Vec<String>> {
         return None;
     }
     let text = std::fs::read_to_string(launcher).ok()?;
-    let (relative, rest) = text.rsplit_once("\"%dp0%\\")?.1.split_once('"')?;
+    let after_dp0 = text
+        .rsplit_once("\"%dp0%\\")
+        .or_else(|| text.rsplit_once("\"%~dp0\\"))?
+        .1;
+    let (relative, rest) = after_dp0.split_once('"')?;
     if !rest.trim_start().starts_with("%*") {
         return None;
     }
     let folder = launcher.parent()?;
-    let script = folder.join(relative);
-    let is_script = script.extension().is_some_and(|ext| ["js", "cjs", "mjs"].iter().any(|known| ext.eq_ignore_ascii_case(known)));
-    if !is_script || !script.is_file() {
+    let target = folder.join(relative);
+    if !target.is_file() {
+        return None;
+    }
+    let ext = target.extension()?;
+    if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com") {
+        return Some(vec![target.to_string_lossy().into_owned()]);
+    }
+    let is_script = ["js", "cjs", "mjs"].iter().any(|known| ext.eq_ignore_ascii_case(known));
+    if !is_script {
         return None;
     }
     let beside = folder.join("node.exe");
     let node = if beside.is_file() { beside } else { crate::binpath::resolve("node")? };
-    Some(vec![node.to_string_lossy().into_owned(), script.to_string_lossy().into_owned()])
+    Some(vec![node.to_string_lossy().into_owned(), target.to_string_lossy().into_owned()])
 }
 
 /// Single-quote a word for POSIX shells (`sh`, `bash`, `zsh`, `dash`, `ksh`).
@@ -1731,6 +1744,28 @@ mod direct_program_tests {
         // A batch file that names something else is not taken for one.
         std::fs::write(&launcher, "@\"%dp0%\\node_modules\\cli\\bin.js\" other %*\r\n").unwrap();
         assert!(direct_program(&format!("'{}' '\"x\"'", launcher.display())).is_none());
+    }
+
+    #[test]
+    fn an_npm_launcher_starts_its_native_exe_directly_with_multiline_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("node_modules").join("@anthropic-ai").join("claude-code").join("bin").join("claude.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        let launcher = dir.path().join("claude.cmd");
+        std::fs::write(
+            &launcher,
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n",
+        )
+        .unwrap();
+        let prompt = (1..=120)
+            .map(|n| format!("Line {n}: owner's \"quoted\" rule & <role> | `C:\\Users\\bot\\ROLE.md` %PATH%!"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(prompt.len() > 8192, "exercise prompts past MSYS2 bash's 8 KB arg limit");
+        let line = format!("{} --append-system-prompt {}", super::posix_quote(&launcher.to_string_lossy()), super::posix_quote(&prompt));
+        let argv = direct_program(&line).expect("native .exe npm shim must bypass cmd and bash");
+        assert_eq!(argv, [exe.to_string_lossy().as_ref(), "--append-system-prompt", prompt.as_str()]);
     }
 }
 

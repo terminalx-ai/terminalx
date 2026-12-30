@@ -292,7 +292,7 @@ export function MergePrSheet({ visible, pr, prSync, onMerged, onClose }: MergePr
                 <Text style={[styles.strategyDesc, { color: palette.muted }]}>
                   {autopilot
                     ? `On: merges${autopilotVia ? ` via ${autopilotVia}` : ""} once required checks and reviews turn green.`
-                    : `Automatically merge via ${strategy} once required checks and reviews turn green.`}
+                    : `Merges via ${strategy} once required checks and reviews turn green, right away if they are now. Commits pushed until then are merged too.`}
                 </Text>
               </View>
             </View>

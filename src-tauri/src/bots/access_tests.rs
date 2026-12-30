@@ -365,7 +365,10 @@ fn only_known_reads_go_unasked() {
         assert!(is_refused(&gate(&read, &call)), "{name} at read and report");
     }
     let workspace_file = workspace.path().join("x").to_string_lossy().into_owned();
-    let mut reads = vec![tool("Grep", json!({"pattern": "x"})), tool("Read", json!({"file_path": workspace_file})), tool("WebSearch", json!({"query": "tauri updater"})), shell("terminalx sessions list --json", &cwd), shell("terminalx runs show r1", &cwd)];
+    // Not in /tmp: on Linux this test's own home is under it, and a search there would read `bots.json`.
+    let mut grep = tool("Grep", json!({"pattern": "x"}));
+    grep["cwd"] = json!(cwd);
+    let mut reads = vec![grep, tool("Read", json!({"file_path": workspace_file})), tool("WebSearch", json!({"query": "tauri updater"})), shell("terminalx sessions list --json", &cwd), shell("terminalx runs show r1", &cwd)];
     if cfg!(unix) {
         reads.push(shell("ls", &cwd));
     }

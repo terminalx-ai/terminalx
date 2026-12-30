@@ -9,7 +9,8 @@ import * as ImagePicker from "expo-image-picker";
 import type { AgentEvent } from "@terminalx/portable/events";
 import SessionScreen from "../app/session/[sessionId]";
 import SessionsScreen from "../app/(tabs)/sessions";
-import { openLocalString } from "@mobile/data/local-crypto";
+import { openLocalString, resetLocalStorageKeyCacheForTests } from "@mobile/data/local-crypto";
+import * as SecureStore from "expo-secure-store";
 import { forgetConversationState, sendHeldMessages } from "@mobile/state/conversation-state";
 import { RelayOuterError } from "./transport/relay-client";
 
@@ -963,6 +964,31 @@ describe("mobile conversation navigation", () => {
     expect(container.textContent).toContain("Couldn’t load new messages from Mac.");
     expect(container.textContent).not.toContain("relay_outer");
     expect(mocks.app.connection.reportError).toHaveBeenCalledWith("Transcript sync failed", lost);
+  });
+
+  it("does not show a Keychain error banner when local cache persistence fails on a live transcript", async () => {
+    mocks.app.api.features = async () => ({ transcript: 1 });
+    mocks.app.api.syncTranscript = vi.fn().mockResolvedValue({
+      events: [event("claude", "Synced reply from host.", 10)],
+      reset: true,
+      cursor: { offset: 10, digest: "a".repeat(64) },
+      hasMore: false,
+      hasEarlier: false,
+    });
+    resetLocalStorageKeyCacheForTests();
+    const keychainLocked = new Error("Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: User interaction is not allowed.");
+    const getSpy = vi.spyOn(SecureStore, "getItemAsync").mockRejectedValue(keychainLocked);
+    try {
+      await render();
+      await waitFor(() => expect(container.textContent).toContain("Synced reply from host."));
+      expect(container.textContent).not.toContain("getValueWithKeyAsync");
+      expect(container.textContent).not.toContain("User interaction is not allowed");
+      expect(() => button("Try again")).toThrow();
+      expect(mocks.app.connection.reportError).not.toHaveBeenCalledWith("Transcript sync failed", expect.anything());
+    } finally {
+      getSpy.mockRestore();
+      resetLocalStorageKeyCacheForTests();
+    }
   });
 
   it("stops asking for a page that keeps dropping the connection over Relay, until Retry (#670)", async () => {

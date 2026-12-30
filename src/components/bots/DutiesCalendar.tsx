@@ -595,8 +595,8 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                                         <button type="button" onClick={() => openBlock(block)} className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs outline-none hover:bg-veil focus-visible:ring-2 focus-visible:ring-ring/40" data-testid="calendar-more-item">
                                           <span className="w-10 shrink-0 font-mono text-xs text-faint tabular-nums">{block.continued ? "00:00" : clock(block.minute)}</span>
                                           <span className={cn("h-2.5 w-2.5 shrink-0 rounded-[3px]", blockLook(block.state, bot), block.deleted && "opacity-55 grayscale")} />
-                                          <span className="min-w-0 truncate text-foreground">{dutyName(block.dutyId)}{block.deleted ? " (deleted)" : ""}</span>
-                                          <span className="ml-auto shrink-0 truncate text-xs text-faint">{bot?.name ?? "A bot"}</span>
+                                          <span className="min-w-0 flex-1 truncate text-foreground">{dutyName(block.dutyId)}{block.deleted ? " (deleted)" : ""}</span>
+                                          <span className="max-w-[7rem] shrink-0 truncate text-xs text-faint" title={bot?.name ?? "A bot"}>{bot?.name ?? "A bot"}</span>
                                         </button>
                                       </li>
                                     );

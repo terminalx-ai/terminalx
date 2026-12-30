@@ -282,17 +282,23 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
                 className="size-5 rounded-md"
               />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span
-                    className={cn(
-                      "min-w-0 max-w-[65%] shrink-0 truncate text-sm font-normal transition-colors",
-                      parentSelected ? "text-foreground" : "text-foreground/90 group-hover/row:text-foreground",
-                    )}
-                  >
-                    {bot.name}
-                  </span>
-                  <span className="min-w-0 truncate text-xs text-faint">{bot.roleTitle}</span>
-                </span>
+                {(() => {
+                  const showRole = !!bot.roleTitle.trim() && bot.name.trim().toLowerCase() !== bot.roleTitle.trim().toLowerCase();
+                  return (
+                    <span className="flex min-w-0 items-baseline gap-1.5">
+                      <span
+                        className={cn(
+                          "min-w-0 truncate text-sm font-normal transition-colors",
+                          showRole ? "max-w-[65%] shrink-0" : "flex-1",
+                          parentSelected ? "text-foreground" : "text-foreground/90 group-hover/row:text-foreground",
+                        )}
+                      >
+                        {bot.name}
+                      </span>
+                      {showRole && <span className="min-w-0 truncate text-xs text-faint">{bot.roleTitle}</span>}
+                    </span>
+                  );
+                })()}
                 <span
                   className={cn(
                     showStatusLine ? "truncate text-xs leading-tight" : "sr-only",

@@ -245,6 +245,20 @@ describe("a work item's page (PRO-469, 23.09)", () => {
     expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "Stop item #12?", destructive: true }));
   });
 
+  it("stacks long done-means verification notes underneath the requirement text without shrink-0 overflow", async () => {
+    const longHow = "Verified redesign 1ee248b3b and main da76e90e4. 15 conflicts. Two active sessions own empty Refresh and accessibility. Integration lead confirmed scope.";
+    list.items = list.items.map((value) => (value.number === 12
+      ? { ...value, doneMeans: [{ text: "Confirm ownership and scope", how: longHow, met: true, metAt: "2026-11-21T12:48:00Z" }] }
+      : value));
+    render(<BotItemPage bot={atlas} number={12} onBack={() => {}} />);
+    const row = (await screen.findAllByTestId("bot-item-done-line"))[0];
+    const howEl = within(row).getByText(longHow);
+    expect(howEl.tagName).toBe("P");
+    expect(howEl.className).toContain("break-words");
+    expect(howEl.className).not.toContain("shrink-0");
+    expect(within(row).getByText("Confirm ownership and scope").className).toContain("flex-1");
+  });
+
   it("lists the hand-offs between bots the item belongs to among its links, and each opens the Hand-offs page at that step (PRO-540)", async () => {
     const { getBotsPage, resetBotsPageForTests } = await import("@/lib/botsPage");
     resetBotsPageForTests();

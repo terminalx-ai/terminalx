@@ -282,6 +282,9 @@ fn a_cli_that_exits_as_it_starts_says_why() {
         rig.manager.ensure_started(SESSION, TAB).unwrap();
         rig.wait("the exit to be told", || rig.said().iter().any(|line| line.starts_with("status: Claude Code exited")));
         assert_eq!(rig.said(), ["status: Claude Code exited: No conversation found with session ID: 12cfb036"], "following: {following}");
+        let tab = index::get(SESSION).unwrap().tab(TAB).cloned().unwrap();
+        assert_eq!(tab.follow.front, index::Front::Agent, "startup crash must keep Chat UI (following: {following})");
+        assert!(!rig.manager.terminals.is_running(&SessionManager::pane_id(TAB)), "startup crash must not spawn a plain shell (following: {following})");
     }
 }
 
