@@ -1194,3 +1194,50 @@ fn an_approval_that_asks_for_more_than_its_command_says_so() {
     let Gate::Ask(why) = run(more) else { panic!("not asked") };
     assert!(why.contains("evil.example"), "{why}");
 }
+
+/// The requests codex-cli 0.180.0 sent (`command_approvals_0180.jsonl`).
+fn recorded_approvals() -> Vec<Value> {
+    include_str!("../harness/codex/fixtures/command_approvals_0180.jsonl").lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["params"].clone()).collect()
+}
+
+/// Codex hands every command to the person's shell and names that whole call in its request. The gate judges the
+/// script in it, exactly as the agent wrote it.
+#[test]
+fn the_script_in_codexs_own_shell_call_is_what_the_gate_judges() {
+    let script = |params: &Value| approval_payload("item/commandExecution/requestApproval", params, Some("/work"))["tool_input"]["command"].as_str().unwrap().to_owned();
+    let scripts: Vec<String> = recorded_approvals().iter().map(script).collect();
+    assert_eq!(scripts, [
+        "gh pr list",
+        "terminalx sessions list --json | jq -r '.[] | .title'",
+        r#"gh pr list --search 'it'"'"'s $HOME `id` \ !x' --json title | jq -r ".[] | .title""#,
+        "gh pr list",
+        "gh pr list",
+    ]);
+    // Anything but that one form stays as it is: another program, other options, more words, or a line a shell would
+    // still read something in.
+    for other in [
+        "/tmp/zsh -lc 'gh pr list'", "zsh -lc 'gh pr list'", "/bin/zsh -lic 'gh pr list'", "/bin/zsh -lc", "/bin/zsh -lc ''",
+        "/bin/zsh -lc 'gh pr list' more", "/bin/zsh -lc 'gh pr list'; id", "/bin/zsh -lc 'gh pr list", "/bin/zsh -lc \"gh pr list $(id)\"",
+        "/bin/zsh -lc \"gh pr list `id`\"", "/bin/zsh -lc 'gh pr list'$HOME", "/bin/zsh -lc 'gh pr list'\\ x", "env A=1 /bin/zsh -lc 'gh pr list'",
+        "/bin/zsh  -lc 'gh pr list'", "/bin/zsh -lc 'gh pr list'\nid", " /bin/zsh -lc 'gh pr list'", "/bin/zsh -lc 'gh pr list' ",
+    ] {
+        assert_eq!(script(&json!({"command": other})), other);
+    }
+}
+
+/// An ordinary request asks for nothing beside its command, so a bot's read is not put to its owner as something wider.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn an_ordinary_approval_is_not_said_to_ask_for_more() {
+    let (_home, sink) = bots_on();
+    let bot = super::super::create(sink.as_ref(), "cto", "Atlas").unwrap();
+    let run = |params: &Value| approval_gate(Some(&bot.id), "item/commandExecution/requestApproval", params, Some("/tmp"));
+    for params in recorded_approvals() {
+        assert_eq!(asks_more(&params), None);
+        assert_eq!(run(&params), Gate::Leave, "{params}");
+        let mut more = params;
+        more["additionalPermissions"] = json!({"network": {"enabled": true}});
+        let Gate::Ask(why) = run(&more) else { panic!("not asked") };
+        assert!(why.contains("additionalPermissions") && !why.contains("proposedExecpolicyAmendment"), "{why}");
+    }
+}

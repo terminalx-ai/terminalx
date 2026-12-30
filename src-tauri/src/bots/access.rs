@@ -100,13 +100,52 @@ pub fn approval_gate(bot: Option<&str>, method: &str, params: &Value, cwd: Optio
 /// Whether the command a native Codex approval asks for is one of the app's or GitHub's reads, or a command `own`
 /// takes, cut or filtered at most. Not the wider reading of files ([`reads`]): that needs no approval there.
 pub(crate) fn named_read(params: &Value, cwd: Option<&str>, own: impl Fn(&str, &[&str]) -> bool) -> bool {
-    params["command"].is_string() && reads_or("Bash", &json!({"command": params["command"]}), cwd, |program, args| own_reads(program, args) || own(program, args))
+    params["command"].is_string() && reads_or("Bash", &approval_payload("item/commandExecution/requestApproval", params, cwd)["tool_input"], cwd, |program, args| own_reads(program, args) || own(program, args))
+}
+
+/// The shells Codex hands a command to, by the paths systems keep them at.
+const CODEX_SHELLS: [&str; 6] = ["/bin/zsh", "/bin/bash", "/bin/sh", "/usr/bin/zsh", "/usr/bin/bash", "/usr/bin/sh"];
+
+/// The script in the shell call native Codex names as its command (`/bin/zsh -lc 'gh pr list'`, 0.180): one of
+/// [`CODEX_SHELLS`], `-lc` or `-c`, and one quoted word. `None` for any other line, which is then judged as it is.
+///
+/// Codex writes that word by quoting it, in pieces of `'…'` and `"…"`. Whatever quoting never writes, such as a `$`
+/// that a shell would still read, is not taken for it.
+fn codex_script(command: &str) -> Option<String> {
+    let call = CODEX_SHELLS.iter().find_map(|shell| command.strip_prefix(shell))?;
+    let quoted = call.strip_prefix(" -lc ").or_else(|| call.strip_prefix(" -c "))?;
+    let mut script = String::new();
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => loop {
+                match chars.next()? {
+                    '\'' => break,
+                    c => script.push(c),
+                }
+            },
+            '"' => loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => script.push(chars.next().filter(|c| matches!(c, '"' | '\\' | '$' | '`'))?),
+                    '$' | '`' => return None,
+                    c => script.push(c),
+                }
+            },
+            c if c.is_ascii_alphanumeric() || "+-./:@]_".contains(c) => script.push(c),
+            _ => return None,
+        }
+    }
+    (!script.is_empty()).then_some(script)
 }
 
 /// A native Codex approval request as the hooks' payload says a tool call.
 pub(crate) fn approval_payload(method: &str, params: &Value, cwd: Option<&str>) -> Value {
     match method {
-        "item/commandExecution/requestApproval" => json!({"tool_name": "Bash", "tool_input": {"command": params["command"]}, "cwd": cwd}),
+        "item/commandExecution/requestApproval" => {
+            let command = params["command"].as_str().and_then(codex_script).map_or_else(|| params["command"].clone(), Value::from);
+            json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd})
+        }
         "item/fileChange/requestApproval" => json!({"tool_name": "apply_patch", "tool_input": params, "cwd": cwd}),
         other => json!({"tool_name": other, "tool_input": params, "cwd": cwd}),
     }

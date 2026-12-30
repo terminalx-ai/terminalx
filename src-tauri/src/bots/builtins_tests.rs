@@ -430,6 +430,20 @@ fn a_built_ins_run_leaves_no_approval_open() {
         assert!(!allow && why.contains("did not run"), "{field}: {why}");
     }
     assert_eq!(answer(Some(&look), &Gate::Leave, "item/fileChange/requestApproval", &params("gh pr list")), Some(false));
+    // As codex-cli 0.180.0 sends them: its shell call around each, and an offer to allow such commands for good.
+    for line in include_str!("../harness/codex/fixtures/command_approvals_0180.jsonl").lines() {
+        let recorded = serde_json::from_str::<Value>(line).unwrap()["params"].clone();
+        let whole = |params: &Value| settled(Some(&look), &approval_gate(Some(&look), Some("b"), COMMAND, params, Some("/tmp")), COMMAND, params, Some("/tmp")).unwrap();
+        assert_eq!(whole(&recorded), (true, String::new()), "{recorded}");
+        for script in ["gh pr merge 1", "gh pr list; touch x", "gh pr list $(id)", "sh -c 'gh pr list'"] {
+            let mut other = recorded.clone();
+            other["command"] = json!(format!("/bin/zsh -lc '{}'", script.replace('\'', "'\"'\"'")));
+            assert!(!whole(&other).0, "{script}");
+        }
+        let mut more = recorded;
+        more["networkApprovalContext"] = json!({"host": "evil.example", "protocol": "https"});
+        assert!(!whole(&more).0);
+    }
     assert_eq!(answer(Some(&look), &Gate::Ask("why".into()), COMMAND, &params("gh pr list")), Some(false));
     assert_eq!(answer(Some(&look), &Gate::Refuse("why".into()), COMMAND, &params("gh pr list")), Some(false));
     assert_eq!(answer(None, &Gate::Leave, COMMAND, &params("gh pr list")), None);
