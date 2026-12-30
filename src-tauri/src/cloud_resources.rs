@@ -303,9 +303,12 @@ mod tests {
         let first = observe(dir.path());
         let (total, available) = (first["memory"]["totalBytes"].as_u64().unwrap(), first["memory"]["availableBytes"].as_u64().unwrap());
         assert!(available > 0 && available <= total, "{first}");
-        // The load is a share of the time since the reading before, and the counters move about 60 times a second.
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let usage = observe(dir.path())["cpu"]["usage"].as_f64().unwrap();
+        // The load is a share of the time since the reading before. macOS answers a few such questions a second for
+        // all programs together and repeats its last answer to the others, which is no time passed: ask again then.
+        let usage = (0..50).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            observe(dir.path())["cpu"]["usage"].as_f64()
+        }).expect("a load within ten seconds");
         assert!((0.0..=1.0).contains(&usage), "{usage}");
     }
 
