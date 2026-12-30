@@ -133,7 +133,12 @@ export function IssuePipelineDrawer({
   const dangerSoft = paletteTint(palette.danger, "24") ?? palette.raised;
   const dangerBorder = paletteTint(palette.danger, "58") ?? palette.border;
 
-  const badgeText = pipeline ? pipelineBadgeLabel(pipeline.state, pipeline.stopped) : "Not started";
+  const badgeText = pipeline
+    ? pipelineBadgeLabel(pipeline.state, pipeline.stopped, {
+        stage: pipeline.stage,
+        reason: pipeline.reason,
+      })
+    : "Not started";
   // In Trial nothing merges by itself, and only the person at the computer leaves it: the switch is held on.
   const trial = pipeline ? inTrial(pipeline) : settings?.trial === true;
   const confirmBeforeAutoMerge = trial || (pipeline ? !pipeline.autoMerge : startConfirmBeforeMerge);

@@ -7,8 +7,10 @@
  */
 import type { Bot, BotList } from "../../../src/types/bots";
 import type { BotItem, BotItemList, BotItemQuestion, NeedsYou, NeedsYouEntry } from "../../../src/types/botItems";
+import { readBotCheckIn, type BotCheckIn } from "./bot-checkins";
+import { readBotFixesPayload, type BotFix } from "./bot-fixes";
 
-export type { Bot, BotItem, BotItemQuestion, NeedsYou, NeedsYouEntry };
+export type { Bot, BotCheckIn, BotFix, BotItem, BotItemQuestion, NeedsYou, NeedsYouEntry };
 
 /** What a bot is doing, for its row on the Bots tab. */
 export interface BotTeamLine {
@@ -25,6 +27,9 @@ export interface BotsOverview {
   bots: BotList;
   needsYou: NeedsYou;
   team: BotTeamLine[];
+  /** Proposed and applied bot fixes across the team, when sent by the host. */
+  fixes?: BotFix[];
+  appliedFixesCount?: number;
 }
 
 /** One of a bot's chats: an ordinary session on the Mac. */
@@ -38,6 +43,8 @@ export interface BotChat {
   /** A duty's run. */
   duty: boolean;
   running: boolean;
+  /** Scheduled follow-up check-in for this chat, if any. */
+  checkIn?: BotCheckIn | null;
 }
 
 /** A duty as the phone shows it: an automation that names its bot. */
@@ -60,6 +67,11 @@ export interface BotHome {
   chats: BotChat[];
   duties: BotDuty[];
   role: { text: string; cut: boolean } | { unreadable: string };
+  /** Fixes proposed or applied by this bot, when sent by the host. */
+  fixes?: BotFix[];
+  appliedFixesCount?: number;
+  /** Next scheduled check-in for this bot, if any. */
+  checkIn?: BotCheckIn | null;
 }
 
 /** What an answer from the phone comes back with: the item as saved, and whether it reached the bot's home chat. */
@@ -97,6 +109,8 @@ export function readOverview(value: unknown): BotsOverview | null {
   if (!object(value) || !object(value.bots) || !Array.isArray(value.bots.bots) || !object(value.needsYou) || !Array.isArray(value.needsYou.entries)) return null;
   const bots = value.bots.bots.filter(isBot);
   const needs = value.needsYou as Record<string, unknown>;
+  const hasFixes = "fixes" in value || "appliedFixesCount" in value || "applied_fixes_count" in value;
+  const parsedFixes = hasFixes ? readBotFixesPayload(value) : null;
   return {
     bots: { revision: Number(value.bots.revision) || 0, bots, unreadable: Number(value.bots.unreadable) || 0 },
     needsYou: {
@@ -104,17 +118,39 @@ export function readOverview(value: unknown): BotsOverview | null {
       counts: Array.isArray(needs.counts) ? needs.counts.filter((count) => strings(count, "botId")) as unknown as NeedsYou["counts"] : [],
     },
     team: Array.isArray(value.team) ? value.team.filter((line) => strings(line, "botId")) as unknown as BotTeamLine[] : [],
+    ...(parsedFixes ? { fixes: parsedFixes.fixes } : {}),
+    ...(parsedFixes?.appliedCount !== undefined ? { appliedFixesCount: parsedFixes.appliedCount } : {}),
   };
 }
 
 /** A `bots.home` answer. */
 export function readHome(value: unknown): BotHome | null {
   if (!object(value) || !isBot(value.bot) || !isItemList(value.items)) return null;
-  const chats = Array.isArray(value.chats) ? value.chats.filter((chat) => strings(chat, "sessionId", "title")) as unknown as BotChat[] : [];
+  const chats = Array.isArray(value.chats)
+    ? value.chats
+        .filter((chat) => strings(chat, "sessionId", "title"))
+        .map((rawChat) => {
+          const chat = rawChat as unknown as BotChat & Record<string, unknown>;
+          const parsedCheckIn = readBotCheckIn(chat.checkIn ?? chat.check_in);
+          return parsedCheckIn ? { ...chat, checkIn: parsedCheckIn } : chat;
+        })
+    : [];
   const duties = Array.isArray(value.duties) ? value.duties.filter((duty) => strings(duty, "id", "name") && object(duty.schedule)) as unknown as BotDuty[] : [];
   const role = object(value.role) && typeof value.role.text === "string" ? { text: value.role.text, cut: value.role.cut === true }
     : { unreadable: object(value.role) && typeof value.role.unreadable === "string" ? value.role.unreadable : "The role could not be read." };
-  return { bot: value.bot, items: value.items, chats, duties, role };
+  const hasFixes = "fixes" in value || "appliedFixesCount" in value || "applied_fixes_count" in value;
+  const parsedFixes = hasFixes ? readBotFixesPayload(value) : null;
+  const parsedCheckIn = readBotCheckIn(value.checkIn ?? value.check_in ?? value.nextCheckIn ?? value.next_check_in);
+  return {
+    bot: value.bot,
+    items: value.items,
+    chats,
+    duties,
+    role,
+    ...(parsedFixes ? { fixes: parsedFixes.fixes } : {}),
+    ...(parsedFixes?.appliedCount !== undefined ? { appliedFixesCount: parsedFixes.appliedCount } : {}),
+    ...(parsedCheckIn ? { checkIn: parsedCheckIn } : {}),
+  };
 }
 
 export function readAnswer(value: unknown): BotAnswerResult | null {
