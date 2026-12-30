@@ -471,7 +471,7 @@ impl SessionManager {
         queue.paused = false;
         queue.error = None;
         if let Err(error) = self.save_held(rt, queue) {
-            log::warn!("send what waited for an answer in {}: {error:#}", rt.key());
+            log::warn!("send what waited for an answer: {error:#}");
             return;
         }
         self.schedule_held(rt);
