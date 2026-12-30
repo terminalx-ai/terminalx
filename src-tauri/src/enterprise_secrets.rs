@@ -2313,6 +2313,13 @@ struct StoredSecretHandle {
     single_use: bool,
 }
 
+/// Approvals taken out of the store for the length of one restart.
+pub(crate) struct UnusedApprovals(Vec<(String, StoredSecretHandle)>);
+
+impl UnusedApprovals {
+    pub(crate) fn is_empty(&self) -> bool { self.0.is_empty() }
+}
+
 impl fmt::Debug for StoredSecretHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StoredSecretHandle")
@@ -3095,7 +3102,7 @@ impl ApprovedSecretHandleStore {
         cwd: Option<&Path>,
         now_ms: u64,
     ) -> Result<ScrubbedCommandExecution, EnterpriseSecretsError> {
-        let mut cmd = std::process::Command::new(program);
+        let mut cmd = crate::binpath::command_for(program);
         cmd.args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -3162,7 +3169,7 @@ impl ApprovedSecretHandleStore {
         cwd: Option<&Path>,
         now_ms: u64,
     ) -> Result<ScrubbedCommandExecution, EnterpriseSecretsError> {
-        let mut cmd = tokio::process::Command::new(program);
+        let mut cmd = tokio::process::Command::from(crate::binpath::command_for(program));
         cmd.args(args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -3831,6 +3838,33 @@ impl ApprovedSecretHandleStore {
         });
         self.refresh_scrub_flag(&map);
         before.saturating_sub(map.len())
+    }
+
+    /// Takes out the approvals bound to exactly this tab that no process has
+    /// had yet, so that the stop of the tab's own restart does not revoke them.
+    /// One a process has had stays, and goes with that process. Dropped, what
+    /// was taken out is zeroized: a restart that fails leaves nothing behind.
+    pub(crate) fn take_unused_for_tab(&self, session_id: &str, tab_id: &str, now_ms: u64) -> UnusedApprovals {
+        let mut map = self.handles.lock();
+        map.retain(|_, entry| entry.metadata.expires_at_ms > now_ms);
+        let ids: Vec<String> = map.iter()
+            .filter(|(_, entry)| !entry.metadata.injected_into_child_env && entry.scope.as_ref().is_some_and(|scope| scope.matches_exact(session_id, Some(tab_id))))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let taken = ids.into_iter().filter_map(|id| map.remove(&id).map(|entry| (id, entry))).collect();
+        self.refresh_scrub_flag(&map);
+        UnusedApprovals(taken)
+    }
+
+    /// Puts back what [`Self::take_unused_for_tab`] took, with the scope and
+    /// the end each had. Returns how many still hold.
+    pub(crate) fn put_back(&self, approvals: UnusedApprovals, now_ms: u64) -> usize {
+        let mut map = self.handles.lock();
+        let still: Vec<_> = approvals.0.into_iter().filter(|(_, entry)| entry.metadata.expires_at_ms > now_ms).collect();
+        let count = still.len();
+        map.extend(still);
+        self.refresh_scrub_flag(&map);
+        count
     }
 
     /// Revokes and zeroizes all handles bound to `session_id` (any tab or shell).
@@ -5476,6 +5510,45 @@ mod tests {
         .unwrap();
         assert_eq!(revoked_val, json!(true));
         assert!(!manager.secret_handles().has_scrub_targets());
+    }
+
+    #[test]
+    fn a_restart_keeps_only_its_own_tabs_unused_approvals_and_only_until_they_end() {
+        let store = ApprovedSecretHandleStore::new();
+        let now = 100_000;
+        let approve = |request: &str, variable: &str, tab: &str| {
+            let mut injection = ChildEnvInjection::new();
+            injection.insert(variable, RedactedSecret::new(format!("sk_{request}_000111"))).unwrap();
+            let meta = store.store_injection(request, "op://Shop/Orders/key", variable, "1password-cli", injection, now, 60_000);
+            store.bind_handle_to_scope(&meta.handle_id, request, "s", Some(tab), now).unwrap();
+            meta.handle_id
+        };
+        let env = |tab: &str, at: u64| {
+            let mut command = std::process::Command::new("echo");
+            store.apply_bound_handles_to_command("s", Some(tab), &[], &mut command, at).unwrap().0
+        };
+        // One the running agent was started with, one it has not had, and another tab's.
+        let used = approve("used", "OLD_KEY", "a");
+        assert_eq!(env("a", now), ["OLD_KEY"]);
+        let unused = approve("unused", "NEW_KEY", "a");
+        let other = approve("other", "OTHER_KEY", "b");
+
+        let kept = store.take_unused_for_tab("s", "a", now);
+        assert!(store.metadata_for_handle(&unused, now).is_none() && store.metadata_for_handle(&other, now).is_some());
+        assert_eq!(store.revoke_for_tab("s", "a"), 1, "what the old agent had goes with it");
+        assert_eq!(store.put_back(kept, now), 1);
+        assert!(store.metadata_for_handle(&used, now).is_none());
+        assert!(env("b", now).iter().all(|name| name == "OTHER_KEY"), "it is still that tab's alone");
+        assert_eq!(env("a", now), ["NEW_KEY"]);
+        assert!(env("a", now).is_empty(), "once");
+
+        // Its five minutes are not made longer, and an ordinary stop ends it.
+        approve("late", "LATE_KEY", "a");
+        let kept = store.take_unused_for_tab("s", "a", now);
+        assert_eq!(store.put_back(kept, now + 60_000), 0);
+        approve("stopped", "STOPPED_KEY", "a");
+        assert_eq!(store.revoke_for_tab("s", "a"), 1);
+        assert!(store.take_unused_for_tab("s", "a", now).is_empty());
     }
 
     #[test]

@@ -3485,6 +3485,8 @@ export const agent = {
   noteTyping: (sessionId: string, tabId: string) => invoke<void>("tab_note_typing", { sessionId, tabId }),
   /** The hard stop: ends the tab's agent process, keeping what it needs to resume. */
   stop: (sessionId: string, tabId: string) => invoke<void>("stop_tab", { sessionId, tabId }),
+  /** Start the agent again with the secrets approved for this tab, which an ordinary stop would drop. */
+  restartWithApprovals: (sessionId: string, tabId: string) => invoke<void>("restart_tab_with_approvals", { sessionId, tabId }),
   /** Dry-run preview of resetting or undoing a chat to `endSeq`. */
   previewResetChat: (sessionId: string, tabId: string, endSeq: number, boundary?: ResetBoundary) =>
     invoke<ResetChatPreview>("preview_reset_chat", {

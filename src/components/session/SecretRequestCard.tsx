@@ -12,7 +12,7 @@ export type SecretRequestCardState = "pending" | "approved" | "denied" | "expire
  *
  * Raw secret values are forbidden at both the type level and runtime boundary:
  * resolved secrets flow directly from 1Password into an isolated child process
- * environment in Rust and never pass through React state, DOM, or agent context.
+ * environment in Rust and never pass through React state or the DOM.
  */
 export interface SecretRequestCardData {
   readonly requestId: string;
@@ -240,7 +240,7 @@ function escapeUntrusted(value: unknown): string {
 
 const STATUS_LABELS: Record<SecretRequestCardState, string> = {
   pending: "Waiting for approval",
-  approved: "Approved — bound for isolated child env injection",
+  approved: "Approved",
   denied: "Denied",
   expired: "Expired",
 };
@@ -344,7 +344,7 @@ export function SecretRequestCard({
             className="max-w-full border-border-control bg-surface-subtle text-foreground"
           >
             <EyeOff className="size-3 shrink-0" aria-hidden="true" />
-            <span className="truncate">Hidden from agent context</span>
+            <span className="truncate">Not shown in the chat</span>
           </Chip>
         </div>
       </div>
@@ -410,11 +410,10 @@ export function SecretRequestCard({
         >
           <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span>
-            Approving resolves this reference from 1Password into a short-lived, single-use handle
-            and injects <span className="font-mono">{envVar}</span> only into the authorized child
-            process environment with automatic <span className="font-mono">[REDACTED]</span> output
-            scrubbing. The raw secret value is never shown here, saved in transcripts, or exposed
-            to agent context.
+            Approving reads the secret from 1Password and keeps it for 5 minutes, for this chat only. The
+            agent gets it as <span className="font-mono">{envVar}</span> the next time it starts. TerminalX
+            does not show it, and puts <span className="font-mono">[REDACTED]</span> in its place in what
+            the agent prints.
           </span>
         </p>
 

@@ -19,10 +19,10 @@ afterEach(() => {
 });
 
 describe("SecretRequestApproval (live handle handoff)", () => {
-  it("explains isolated child-env injection and automatic output scrubbing before approving", () => {
+  it("says before approving how the agent gets the secret, and that it is not shown", () => {
     render(<SecretRequestApproval ask={ask} onAnswer={vi.fn()} />);
     expect(screen.getByText("1Password secret request")).toBeTruthy();
-    expect(screen.getByText(/injects/i)).toBeTruthy();
+    expect(screen.getByText(/the next time it starts/i)).toBeTruthy();
     expect(screen.getByText(/\[REDACTED\]/)).toBeTruthy();
   });
 
@@ -49,8 +49,7 @@ describe("SecretRequestApproval (live handle handoff)", () => {
     await waitFor(() => expect(onAnswer).toHaveBeenCalledWith("allow", "h-1"));
     const status = await screen.findByTestId("secret-request-handle-status");
     expect(status.textContent).toContain("STRIPE_API_KEY");
-    expect(status.textContent).toContain("h-1");
-    expect(status.textContent).toContain("[REDACTED]");
+    expect(status.textContent).toContain("the next time it starts, within 5 minutes");
     // Must NOT immediately revoke after a successful handoff to the backend.
     expect(invoke).not.toHaveBeenCalledWith("revoke_secret_handle", expect.anything());
   });

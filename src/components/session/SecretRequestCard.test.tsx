@@ -26,7 +26,7 @@ function detail(label: string): HTMLElement {
 }
 
 describe("SecretRequestCard", () => {
-  it("renders op:// reference, target env var, command, reason, and Hidden from agent context badge", () => {
+  it("renders op:// reference, target env var, command, reason, and that the secret is not shown", () => {
     render(
       <SecretRequestCard
         request={baseRequest}
@@ -42,7 +42,7 @@ describe("SecretRequestCard", () => {
     expect(detail("Reason").textContent).toBe(baseRequest.reason);
     expect(detail("Requesting agent").textContent).toBe("Claude Code");
     expect(screen.getByTestId("secret-context-badge").textContent).toContain(
-      "Hidden from agent context",
+      "Not shown in the chat",
     );
     expect(screen.getByRole("status").textContent).toBe("Waiting for approval");
   });
@@ -166,7 +166,7 @@ describe("SecretRequestCard", () => {
     expect(new Set(labelledBy).size).toBe(2);
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(screen.getAllByRole("status").map((el) => el.textContent)).toEqual([
-      "Approved — bound for isolated child env injection",
+      "Approved",
       "Unavailable",
     ]);
     expect(container.textContent).not.toMatch(/[\x00-\x1f\u202e]/);

@@ -4796,6 +4796,13 @@ pub async fn stop_tab(state: State<'_, AppState>, session_id: String, tab_id: St
     tauri::async_runtime::spawn_blocking(move || m.stop(&session_id, &tab_id).map_err(err)).await.map_err(err)?
 }
 
+/// Start a tab's agent again with the secrets the person approved for it.
+#[tauri::command]
+pub async fn restart_tab_with_approvals(state: State<'_, AppState>, session_id: String, tab_id: String) -> CmdResult<()> {
+    let m = state.sessions().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || m.restart_with_approvals(&session_id, &tab_id).map_err(err)).await.map_err(err)?
+}
+
 /// Change a reader-owned follow-up queue, persisting before acknowledging.
 #[tauri::command]
 pub async fn change_held_queue(state: State<'_, AppState>, session_id: String, tab_id: String, change: crate::session::held::Change) -> CmdResult<SendOutcome> {

@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { PermissionAnswerOutcome } from "@/lib/agentEvents";
 import type { PendingAsk } from "@/lib/transcript";
 import { Button } from "@/components/ui/button";
+import { noteResolvedSecret } from "@/lib/secretApprovals";
 import {
   extractSecretRequestData,
   extractSecretRequestScopes,
@@ -100,6 +101,7 @@ export function SecretRequestApproval({
         const handleId = result.resolvedHandle.handleId;
         latestHandleIdRef.current = handleId;
         inFlightHandoverRef.current = true;
+        noteResolvedSecret(result.resolvedHandle, ask);
         try {
           const outcome = await onAnswer(resolveSecretRequestOptionId(ask, "approve"), handleId);
           inFlightHandoverRef.current = false;
@@ -174,12 +176,6 @@ export function SecretRequestApproval({
 
   const effectiveBusy = busy || resolving;
   const interactive = !effectiveBusy && !blockedReason && !closedElsewhere;
-  const providerLabel =
-    resolvedHandle?.provider === "1password-connect"
-      ? "1Password Connect"
-      : resolvedHandle?.provider === "1password-cli"
-        ? "1Password CLI"
-        : resolvedHandle?.provider ?? "1Password";
 
   return (
     <div data-testid="secret-request-approval" className="space-y-2">
@@ -200,11 +196,8 @@ export function SecretRequestApproval({
           data-testid="secret-request-handle-status"
           className="rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs text-muted-foreground"
         >
-          Authorized via {providerLabel}.{" "}
-          <span className="font-mono">{resolvedHandle.envVar}</span> is bound to isolated child-env
-          handle <span className="font-mono">{resolvedHandle.handleId}</span> with automatic{" "}
-          <span className="font-mono">[REDACTED]</span> output scrubbing and never enters chat or
-          agent context.
+          Approved. The agent gets <span className="font-mono">{resolvedHandle.envVar}</span> the next time it
+          starts, within 5 minutes.
         </p>
       )}
       {blockedReason && (
