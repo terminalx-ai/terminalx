@@ -925,6 +925,8 @@ thread_local! {
     /// How often this thread read the index, for tests of what must not (PRO-468).
     pub(crate) static TEST_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Called once, after this thread's next read of the file for the cache.
+    static TEST_AFTER_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 struct CachedIndex {
@@ -963,8 +965,12 @@ fn load_cached_at(path: &Path) -> Result<IndexLookup> {
     let parsed = super::read_json_or_quarantine::<IndexFile>(path)?;
     let by_id = std::sync::Arc::new(build_id_map(&parsed.sessions));
     let file = std::sync::Arc::new(parsed);
+    #[cfg(test)]
+    if let Some(hook) = TEST_AFTER_READ.with(|hook| hook.borrow_mut().take()) { hook(); }
     let post_stamp = super::file_stamp(path).ok().flatten();
-    if post_stamp.is_some() {
+    // Written meanwhile, what was read is not what stands there now: kept, it
+    // would hide the newer sessions until the next write.
+    if post_stamp.is_some() && post_stamp == stamp {
         let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(CachedIndex {
             path: path.to_path_buf(),
@@ -2374,6 +2380,25 @@ mod tests {
         set_tab_unread("first", "working", true).unwrap();
         assert!(get("first").unwrap().tabs[1].marked_unread);
         assert_eq!(TEST_WRITES.with(|count| count.get()), writes + 2);
+    }
+
+    /// A session made while another thread reads the index is there for everybody afterwards.
+    #[test]
+    fn a_read_that_a_write_overtakes_does_not_hide_what_was_written() {
+        let _home = crate::store::temp_home();
+        let entry = |id: &str| -> SessionEntry {
+            serde_json::from_value(serde_json::json!({ "id": id, "projectPath": "/p", "cwd": "/p", "title": "t", "created": "x", "modified": "y", "tabs": [] })).unwrap()
+        };
+        let read_while = |writes: Vec<SessionEntry>| {
+            *INDEX_CACHE.lock().unwrap() = None;
+            TEST_AFTER_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(move || save(&writes).unwrap())));
+            load().unwrap()
+        };
+        // The very first one, before there is a file, and one more.
+        assert!(read_while(vec![entry("a")]).is_empty());
+        assert_eq!(get("a").unwrap().id, "a");
+        assert_eq!(read_while(vec![entry("a"), entry("b")]).len(), 1);
+        assert_eq!(get("b").unwrap().id, "b");
     }
 
     #[test]
