@@ -840,6 +840,10 @@ fn a_worker_with_work_left_running_is_waited_for_but_not_for_ever() {
     lead.service.manager.leave_running_for_tests(&worker.id, "t");
     tick(&lead);
     assert!(woken().is_empty() && lead.item(1).check_back.is_some(), "it waits for what it left running");
+    // The bot's own chat, which its item links, had a turn just now and left something running too: it is no worker,
+    // and holds nothing back.
+    lead.service.manager.leave_running_for_tests(&lead.chat.id, &lead.chat.tabs[0].id);
+    tab_ended(&lead.chat.id, 0);
     tab_ended(&worker.id, 60 * 13);
     told_that_nothing_comes(&lead);
 }

@@ -872,10 +872,18 @@ fn long_ago(at: &str, long: chrono::TimeDelta, now: DateTime<Utc>) -> bool {
 /// moment ago (what follows from that, a timer for one, is still being set), goes on by itself after a limit, a lost
 /// connection or a restart, or waits for something it left running. That last one counts for as long as a turn's end
 /// is told ([`ENDED_WITHIN`]): a server left running for good reports nothing.
+///
+/// A bot's own chat, which an item added there links, counts only while it is in a turn: it is nobody's worker
+/// ([`reported`]), so what it left running, or that it had a turn just now, brings its bot no report.
 fn at_work(manager: &SessionManager, entry: &SessionEntry, tab: &index::TabEntry, now: DateTime<Utc>) -> bool {
+    if super::pause::in_turn(tab) && manager.is_running(&entry.id, &tab.id) {
+        return true;
+    }
+    if chat::session_bot(entry).is_some() {
+        return false;
+    }
     let ended_within = |long| DateTime::parse_from_rfc3339(&tab.modified).is_ok_and(|at| now.signed_duration_since(at) < long);
-    (super::pause::in_turn(tab) && manager.is_running(&entry.id, &tab.id))
-        || ended_within(ENDED_FOR)
+    ended_within(ENDED_FOR)
         || manager.will_go_on(&entry.id, &tab.id)
         || (!long_ago(&tab.modified, ENDED_WITHIN, now) && manager.background_work(&entry.id, &tab.id).is_some())
 }

@@ -215,6 +215,8 @@ fn a_tab_goes_on_while_its_timer_is_set_or_its_cut_off_turn_is_not_settled() {
 
     let path = temp_store_path("left-over");
     let restarted = || {
+        // From nothing each time: a mark that was handed over is still in the file.
+        let _ = std::fs::remove_file(&path);
         let (before, _) = worker(Some(path.clone()));
         before.note_own_turn("s", "t", 5);
         assert!(!before.goes_on("s", "t"), "a turn that runs is seen as one that runs");
