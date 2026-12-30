@@ -64,7 +64,9 @@ impl RecoveryKind {
             Self::Capacity
         } else if ["timeout", "timed out", "no progress"].iter().any(|s| text.contains(s)) {
             Self::Timeout
-        } else if ["network", "disconnect", "connection", "broken pipe", "closed", "eof"].iter().any(|s| text.contains(s)) {
+        } else if ["network", "disconnect", "connection", "broken pipe", "closed", "eof",
+            // As the agents name it without the word: "Unable to connect to API (ECONNRESET)". Twin of `classifyRecovery` in recovery.ts.
+            "econnreset", "econnrefused", "enotfound", "enetunreach", "unable to connect", "could not connect", "fetch failed", "socket hang up", "error sending request"].iter().any(|s| text.contains(s)) {
             Self::Disconnected
         } else { Self::Failed }
     }
@@ -802,6 +804,11 @@ mod tests {
             ("at capacity token=secret /Users/private", RecoveryKind::Capacity),
             ("request timed out API_KEY=secret", RecoveryKind::Timeout),
             ("connection closed https://secret", RecoveryKind::Disconnected),
+            ("API Error: Unable to connect to API (ECONNRESET)", RecoveryKind::Disconnected),
+            ("getaddrinfo ENOTFOUND api.example.com", RecoveryKind::Disconnected),
+            ("TypeError: fetch failed", RecoveryKind::Disconnected),
+            ("socket hang up", RecoveryKind::Disconnected),
+            ("Unable to connect: 429 too many requests", RecoveryKind::Capacity),
             ("failed /home/private", RecoveryKind::Failed),
         ] {
             assert_eq!(RecoveryKind::classify(raw), expected);

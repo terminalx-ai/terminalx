@@ -312,7 +312,8 @@ export function classifyRecovery(message: string): RecoveryKind {
   if (/usage.?limit|hit your|limit reached|quota/i.test(message)) return "usage_limit";
   if (/capacity|overloaded|rate.?limit|too many requests|429|529/i.test(message)) return "capacity";
   if (/timeout|timed out|no progress/i.test(message)) return "timeout";
-  if (/network|disconnect|connection|broken pipe|closed|eof/i.test(message)) return "disconnected";
+  // The last ones as the agents name it without the word. Twin of `RecoveryKind::classify` in recovery.rs.
+  if (/network|disconnect|connection|broken pipe|closed|eof|econnreset|econnrefused|enotfound|enetunreach|unable to connect|could not connect|fetch failed|socket hang up|error sending request/i.test(message)) return "disconnected";
   return "failed";
 }
 

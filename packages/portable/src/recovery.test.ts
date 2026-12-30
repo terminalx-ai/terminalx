@@ -90,6 +90,17 @@ describe("the recovery offer the desktop and the phone share", () => {
     expect(isContextLimitError(offer.message)).toBe(true);
   });
 
+  it.each([
+    ["API Error: Unable to connect to API (ECONNRESET)", "disconnected"],
+    ["getaddrinfo ENOTFOUND api.example.com", "disconnected"],
+    ["TypeError: fetch failed", "disconnected"],
+    ["socket hang up", "disconnected"],
+    ["Unable to connect: 429 too many requests", "capacity"],
+    ["failed to read the file", "failed"],
+  ])("names a lost connection as the agents say it: %s", (message, kind) => {
+    expect(classifyRecovery(message)).toBe(kind);
+  });
+
   it("classifies HTTP 400 / INVALID_ARGUMENT / invalid_request_error distinctly from signed_out and context_limit", () => {
     for (const msg of [
       "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
