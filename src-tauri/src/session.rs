@@ -5807,6 +5807,8 @@ impl SessionManager {
                                     || (status == TurnStatus::Aborted && rt.held_queue.next.is_some())
                                 {
                                     self.schedule_held(&rt);
+                                } else {
+                                    self.limit_timer_changed(session_id, tab_id);
                                 }
                                 automation_turn_done = Some((status, final_text, detail, turn_generation));
                             }
@@ -6639,6 +6641,10 @@ impl SessionManager {
                         prompt.to_string(),
                     )?;
                     Ok(())
+                }
+
+                fn timer_changed(&self, entry: &crate::session_recovery::AutoResumeEntry) {
+                    if entry.cut_off.is_none() { self.0.limit_timer_changed(&entry.session_id, &entry.tab_id); }
                 }
             }
             let mut dispatch_mgr = manager.clone();
@@ -7880,6 +7886,10 @@ impl SessionManager {
         };
         let seq = last_seq.max(tab.unknown.get("resetSeq").and_then(Value::as_u64).unwrap_or(0));
         let mut held_queue = held::Queue::replay(&events);
+        // The timer it waited for may have ended with the app.
+        if held_queue.waits_for_limit.is_some_and(|wait| wait.until.is_some()) && !self.auto_resume.get(session_id, tab_id).is_some_and(|timer| timer.status.is_pending()) {
+            held_queue.limit_timer_is_gone();
+        }
         let interrupted = held_queue.sending.take().is_some();
         if held_queue.next.take().is_some() || interrupted {
             held_queue.paused = true;
@@ -12773,12 +12783,17 @@ impl SessionManager {
     /// work: it counts as failed by then, and another agent may have it. Nor
     /// for a bot that is paused.
     fn goes_on_by_itself(&self, session_id: &str, tab_id: &str) -> Result<bool> {
+        Ok(self.work_may_go_on(session_id, tab_id)? && !self.has_held_queue(session_id, tab_id)?)
+    }
+
+    /// [`Self::goes_on_by_itself`], whatever waits in the tab's queue.
+    fn work_may_go_on(&self, session_id: &str, tab_id: &str) -> Result<bool> {
         let Ok(entry) = index::get(session_id) else { return Ok(false) };
         let Some(tab) = entry.tab(tab_id) else { return Ok(false) };
         if entry.archived || entry.worktree_removed || tab.is_terminal() || tab.by_hand() { return Ok(false); }
         if entry.automation.is_some() || crate::orchestration::guard::limited(&entry) || crate::bots::builtins::of_session(&entry).is_some() || crate::bots::enforce::rests(&entry) { return Ok(false); }
         let role = crate::issue_pipeline::store::for_session(session_id)?.and_then(|run| run.role_of(session_id, tab_id));
-        Ok(role.is_none_or(|role| role == crate::issue_pipeline::Role::Author) && !self.has_held_queue(session_id, tab_id)?)
+        Ok(role.is_none_or(|role| role == crate::issue_pipeline::Role::Author))
     }
 
     /// After the runtime started: the turns that ran when the one before it

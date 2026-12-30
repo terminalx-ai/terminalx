@@ -199,3 +199,14 @@ export function resolveUncertainHeld(
     ...(nextResumeToken !== undefined ? { resumeToken: nextResumeToken } : {}),
   };
 }
+
+/** What a queue at the plan's limit says; null while it does not wait for one. */
+export function limitWaitText(queue: Pick<HeldQueue, "waitsForLimit">, now = Date.now(), locale?: string): string | null {
+  const wait = queue.waitsForLimit;
+  if (!wait) return null;
+  if (wait.until === undefined) return "Paused by the usage limit. When it resets is not known.";
+  // A day or more off, the time alone could be read as the next one.
+  const day = wait.until - now >= 24 * 60 * 60 * 1000;
+  const at = new Date(wait.until).toLocaleString(locale, { ...(day ? { weekday: "short" } : {}), hour: "2-digit", minute: "2-digit" });
+  return `Goes out at ${at}, when the limit resets`;
+}

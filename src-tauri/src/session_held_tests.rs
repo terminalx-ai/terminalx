@@ -491,3 +491,104 @@ fn a_claimed_follow_up_with_files_is_matched_on_its_files_too() {
     rig.manager.publish(&mut rig.rt().lock().unwrap(), message(vec![file]), None);
     assert!(Queue::replay(&rig.manager.load_events(SESSION, TAB).unwrap()).items.is_empty(), "the delivery with its files consumes it");
 }
+
+/// The agent's turn is refused by its limit, which resets in three hours. Returns when the chat goes on.
+fn meets_its_limit(rig: &Rig) -> i64 {
+    let timers = rig.manager.auto_resume();
+    let entry = timers.arm(crate::session_recovery::ArmAutoResumeRequest {
+        session_id: SESSION.into(), tab_id: TAB.into(), resets_at_ms: chrono::Utc::now().timestamp_millis() + 3 * 60 * 60 * 1000,
+        window: None, is_swarm_worker: false, swarm_id: None, worker_name: None,
+    }).unwrap();
+    let rt_arc = rig.rt();
+    let mut rt = rt_arc.lock().unwrap();
+    rt.turn_open = false;
+    rig.manager.needs_recovery(&mut rt, RecoveryKind::UsageLimit, crate::recovery_log::Source::Limit);
+    entry.resume_at_ms
+}
+fn waits_until(rig: &Rig) -> Option<i64> { queue(rig).waits_for_limit.and_then(|wait| wait.until) }
+fn texts(rig: &Rig) -> Vec<String> { queue(rig).items.into_iter().map(|item| item.text).collect() }
+
+#[test]
+fn a_queue_at_a_limit_goes_out_in_order_after_the_chat_went_on() {
+    let rig = started();
+    for text in ["then the tests", "then the change log"] { enqueue(&rig, text); }
+    let until = meets_its_limit(&rig);
+    rig.wait("the queue waits", || waits_until(&rig) == Some(until));
+    assert!(!queue(&rig).paused);
+    assert_eq!(queue(&rig).error, None);
+    rig.manager.deliver_held(SESSION, TAB).unwrap();
+    assert!(!rig.typed().contains("then the tests"), "nothing goes out before the time");
+
+    assert_eq!(rig.manager.auto_resume().process_due(until - 1), 0);
+    assert_eq!(rig.manager.auto_resume().process_due(until), 1);
+    prompt(&rig, crate::session_recovery::AUTO_RESUME_PROMPT);
+    rig.wait("no time is shown any more", || queue(&rig).waits_for_limit.is_none());
+    assert!(!rig.typed().contains("then the tests"), "what was cut off comes first");
+    for (left, text) in [(1, "then the tests"), (0, "then the change log")] {
+        hook(&rig, "Stop", json!({}));
+        prompt(&rig, text);
+        rig.wait("one went out", || queue(&rig).items.len() == left && queue(&rig).sending.is_none());
+        assert_eq!(rig.said().iter().filter(|line| line.contains(text)).count(), 1);
+    }
+}
+
+#[test]
+fn a_message_written_during_a_limit_joins_the_queue_and_leaves_the_timer() {
+    let rig = started();
+    let until = meets_its_limit(&rig);
+    let sent = rig.manager.change_held(SESSION, TAB, Change::Enqueue { text: "write the notes".into(), images: Vec::new(), files: Vec::new(), send_now: false }).unwrap();
+    assert!(sent.queued);
+    assert_eq!((texts(&rig), waits_until(&rig)), (vec!["write the notes".to_string()], Some(until)));
+    assert!(rig.manager.auto_resume().get(SESSION, TAB).unwrap().status.is_pending());
+    assert!(!rig.typed().contains("write the notes"));
+
+    // Chosen by the person, it goes to the agent now.
+    change(&rig, Change::Enqueue { text: "on another model".into(), images: Vec::new(), files: Vec::new(), send_now: true });
+    prompt(&rig, "on another model");
+    assert!(!rig.manager.auto_resume().get(SESSION, TAB).unwrap().status.is_pending());
+    assert_eq!(texts(&rig), ["write the notes"]);
+}
+
+#[test]
+fn a_queue_held_by_the_person_does_not_go_with_the_limit() {
+    let rig = started();
+    enqueue(&rig, "held back");
+    change(&rig, Change::Pause { paused: true });
+    let before = queue(&rig);
+    meets_its_limit(&rig);
+    rig.manager.follow_limit_timer(SESSION, TAB).unwrap();
+    assert_eq!(queue(&rig), before);
+}
+
+#[test]
+fn taking_the_timer_away_holds_the_queue_too() {
+    let rig = started();
+    enqueue(&rig, "not tonight");
+    let until = meets_its_limit(&rig);
+    rig.wait("the queue waits", || waits_until(&rig) == Some(until));
+    rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+    rig.wait("the queue is held", || queue(&rig).paused);
+    assert_eq!((queue(&rig).waits_for_limit, texts(&rig)), (None, vec!["not tonight".to_string()]));
+    assert!(!rig.typed().contains("not tonight"));
+}
+
+#[test]
+fn a_limit_without_a_known_time_promises_none() {
+    let rig = started();
+    enqueue(&rig, "some day");
+    {
+        let rt_arc = rig.rt();
+        let mut rt = rt_arc.lock().unwrap();
+        rt.turn_open = false;
+        rig.manager.needs_recovery(&mut rt, RecoveryKind::UsageLimit, crate::recovery_log::Source::Limit);
+    }
+    rig.wait("the queue is paused", || queue(&rig).paused);
+    assert_eq!(queue(&rig).waits_for_limit, Some(crate::session::held::LimitWait { until: None }));
+}
+
+#[test]
+fn a_queue_from_before_limits_were_noted_still_reads() {
+    let old: Queue = serde_json::from_value(json!({"items":[],"paused":true})).unwrap();
+    assert_eq!(old.waits_for_limit, None);
+    assert!(serde_json::to_value(&old).unwrap().get("waitsForLimit").is_none());
+}

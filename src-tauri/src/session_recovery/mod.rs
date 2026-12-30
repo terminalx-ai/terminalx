@@ -173,6 +173,8 @@ struct PersistedState {
 /// Runtime callback that actually sends the auto-resume prompt to a tab or Swarm worker.
 pub trait AutoResumeDispatcher: Send + Sync + 'static {
     fn dispatch_auto_resume(&self, entry: &AutoResumeEntry, prompt: &str) -> Result<()>;
+    /// A timer changed. Called with locks held: it must not wait for any.
+    fn timer_changed(&self, _entry: &AutoResumeEntry) {}
 }
 
 /// Normalize an epoch timestamp that may be expressed in seconds or milliseconds.
@@ -551,6 +553,8 @@ impl AutoResumeWorker {
                 },
             );
         }
+        let dispatcher = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(dispatcher) = dispatcher { dispatcher.timer_changed(entry); }
     }
 
     /// Persist `snapshot` only if its revision is strictly newer than the last persisted
