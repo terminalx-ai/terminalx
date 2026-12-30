@@ -1013,6 +1013,14 @@ export const api = {
   adoptAgentTitle: (sessionId: string) => invoke<void>("adopt_agent_title", { sessionId }),
   /** A project at a glance: branches, contributors, the newest commits and pull requests. */
   projectOverview: (projectPath: string) => invoke<ProjectOverview>("project_overview", { projectPath }),
+  /** Inspect a repository's run/test readiness, missing test keys, and proposed AGENTS.md verification diff. */
+  repoSetupStatus: (projectPath: string) => invoke<import("@/types/repoSetup").RepoSetupReport>("repo_setup_status", { projectPath }),
+  /** Save a missing test key to the repository's `.env.local` and return the refreshed setup report. */
+  repoSetupSaveSecret: (projectPath: string, key: string, value: string) =>
+    invoke<import("@/types/repoSetup").RepoSetupReport>("repo_setup_save_secret", { projectPath, key, value }),
+  /** Apply the synthesized `AGENTS.md` section (and optionally `.terminalx/verify.json`) to the repository. */
+  repoSetupApplyAgentsMd: (projectPath: string, includeVerifyJson = false) =>
+    invoke<import("@/types/repoSetup").RepoSetupApplyResult>("repo_setup_apply_agents_md", { projectPath, includeVerifyJson }),
   setSessionArchived: (sessionId: string, archived: boolean) =>
     invoke<void>("set_session_archived", { sessionId, archived }),
   /** Archive or bring back several sessions at once: all of them, or none when one is not a session (#718). */
