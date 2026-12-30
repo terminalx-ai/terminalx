@@ -10320,9 +10320,9 @@ impl SessionManager {
         dispatch_id: &str,
         text: String,
     ) -> Result<SendOutcome> {
-        // It may have been paused since the timer was set.
-        if index::get(session_id).is_ok_and(|entry| crate::bots::enforce::rests(&entry)) {
-            bail!("This session's bot is paused, so it did not go on by itself.");
+        // Asked again: a limit lasts for hours, and its bot may have been paused since the timer was set.
+        if !self.goes_on_by_itself(session_id, tab_id)? {
+            bail!("This session does not go on by itself any more: its bot is paused, it was archived, or others report on its work.");
         }
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
@@ -12865,12 +12865,10 @@ impl SessionManager {
             // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
             // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
             std::thread::spawn(move || {
-                if reset.is_none() {
-                    match mgr.goes_on_by_itself(&session_id, &tab_id) {
-                        Ok(true) => {}
-                        Ok(false) => return,
-                        Err(error) => { log::warn!("a turn that lost its connection does not go on by itself: {error:#}"); return; }
-                    }
+                match mgr.goes_on_by_itself(&session_id, &tab_id).and_then(|goes_on| Ok(goes_on && (reset.is_some() || !mgr.has_held_queue(&session_id, &tab_id)?))) {
+                    Ok(true) => {}
+                    Ok(false) => return,
+                    Err(error) => { log::warn!("a turn that was cut off does not go on by itself: {error:#}"); return; }
                 }
                 let Some(req) = mgr.auto_resume_request(&session_id, &tab_id) else { return };
                 if let Ok(rt_arc) = mgr.runtime(&session_id, &tab_id) {
@@ -12907,17 +12905,18 @@ impl SessionManager {
         Some(crate::session_recovery::ArmAutoResumeRequest { session_id: session_id.into(), tab_id: tab_id.into(), resets_at_ms: 0, window: None, is_swarm_worker, swarm_id, worker_name })
     }
 
-    /// Whether a turn that was cut off in this tab may go on by itself. Not
-    /// where an automation, a run or a bot's own duty says what becomes of the
-    /// work: it counts as failed by then, and another agent may have it. Nor
-    /// for a bot that is paused.
+    /// Whether a turn that was cut off in this tab, by a usage limit, a lost
+    /// connection or a restart, may go on by itself. Not where an automation, a
+    /// run or a bot's own duty says what becomes of the work: it counts as
+    /// failed by then, and another agent may have it. Nor for a bot that is
+    /// paused.
     fn goes_on_by_itself(&self, session_id: &str, tab_id: &str) -> Result<bool> {
         let Ok(entry) = index::get(session_id) else { return Ok(false) };
         let Some(tab) = entry.tab(tab_id) else { return Ok(false) };
         if entry.archived || entry.worktree_removed || tab.is_terminal() || tab.by_hand() { return Ok(false); }
         if entry.automation.is_some() || crate::orchestration::guard::limited(&entry) || crate::bots::builtins::of_session(&entry).is_some() || crate::bots::enforce::rests(&entry) { return Ok(false); }
         let role = crate::issue_pipeline::store::for_session(session_id)?.and_then(|run| run.role_of(session_id, tab_id));
-        Ok(role.is_none_or(|role| role == crate::issue_pipeline::Role::Author) && !self.has_held_queue(session_id, tab_id)?)
+        Ok(role.is_none_or(|role| role == crate::issue_pipeline::Role::Author))
     }
 
     /// After the runtime started: the turns that ran when the one before it
@@ -12940,7 +12939,7 @@ impl SessionManager {
     fn continue_cut_off_turn(&self, session_id: &str, tab_id: &str, seq: u64, place: usize) -> Result<bool> {
         // Before anything is read: whoever writes or stops meanwhile goes first.
         let expected_rev = self.auto_resume.tab_revision(session_id, tab_id);
-        if !self.goes_on_by_itself(session_id, tab_id)? { return Ok(false); }
+        if !self.goes_on_by_itself(session_id, tab_id)? || self.has_held_queue(session_id, tab_id)? { return Ok(false); }
         let Some(req) = self.auto_resume_request(session_id, tab_id) else { return Ok(false) };
         let now_ms = crate::session_recovery::AutoResumeWorker::now();
         let page = self.load_events_tail(session_id, tab_id, None, Some(1), true)?;

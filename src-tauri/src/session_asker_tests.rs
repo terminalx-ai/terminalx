@@ -63,6 +63,24 @@ impl Asked {
         self.rig.wait("the turn to end", || !self.rig.rt().lock().unwrap().turn_open);
     }
 
+    /// The CLI records that the account's limit is reached, in the words and fields Claude Code has for it,
+    /// and ends the turn.
+    fn reaches_its_limit(&self) {
+        let resets = chrono::Utc::now().timestamp() + 3_600;
+        let path = self.rig.transcript();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let record = json!({
+            "parentUuid": "u-1", "isSidechain": false, "type": "assistant", "uuid": "limit", "cwd": self.rig.checkout, "sessionId": CONVERSATION,
+            "isApiErrorMessage": true, "error": "rate_limit", "apiError": "usage_limit_reached", "apiErrorStatus": 429,
+            "quotaLimits": { "status": "rejected", "resetsAt": resets, "rateLimitType": "five_hour" },
+            "message": { "id": "m-limit", "role": "assistant", "content": [{ "type": "text", "text": "You've hit your session limit" }] },
+        });
+        use std::io::Write;
+        std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap().write_all(format!("{record}\n").as_bytes()).unwrap();
+        self.hook("Stop", json!({}));
+        self.rig.wait("the turn to end", || !self.rig.rt().lock().unwrap().turn_open);
+    }
+
     /// The CLI reports a prompt submitted, as it does for one the app typed too.
     fn takes(&self, prompt: &str) {
         self.hook("UserPromptSubmit", json!({ "prompt": prompt, "source": "user" }));
@@ -248,27 +266,42 @@ fn of_a_bot(asked: &Asked) -> String {
     bot
 }
 
+/// How a turn is cut off with nobody having chosen it.
+#[derive(Clone, Copy, Debug)]
+enum Cut {
+    LostConnection,
+    UsageLimit,
+}
+
+/// Whether the session goes on by itself after `cut`, once `of` made it somebody's.
+fn goes_on_after(cut: Cut, of: &dyn Fn(&Asked)) -> bool {
+    let asked = Asked::new();
+    // As an automation, a run's lead and a pipeline send: it counts as the owner's turn.
+    asked.rig.manager.send(SESSION, TAB, TEXT.into(), Vec::new()).unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    of(&asked);
+    match cut {
+        Cut::LostConnection => {
+            let lost = Payload::TurnCompleted { status: TurnStatus::Error, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: Some("API Error: Connection error.".into()) };
+            asked.rig.manager.apply(&mut asked.rig.rt().lock().unwrap(), lost, None);
+        }
+        Cut::UsageLimit => asked.reaches_its_limit(),
+    }
+    let timer = || asked.rig.manager.auto_resume().get(SESSION, TAB);
+    let until = Instant::now() + Duration::from_millis(600);
+    while timer().is_none() && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+    timer().is_some()
+}
+
 /// What an automation, a run or a review reports on has failed by then, and may be in other hands: nobody
-/// would time out or report an agent that went on. A paused bot starts nothing.
+/// would time out or report an agent that went on. A paused bot starts nothing. The same after a usage limit
+/// as after a lost connection.
 #[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
-fn a_lost_connection_leaves_work_that_others_report_on_alone() {
+fn a_turn_that_was_cut_off_leaves_work_that_others_report_on_alone() {
     let mark = |change: fn(&mut index::SessionEntry)| index::update_session(SESSION, |session| { change(session); Ok(()) }).unwrap();
     type Case<'a> = (&'a str, &'a dyn Fn(&Asked));
-    let goes_on = |of: &dyn Fn(&Asked)| {
-        let asked = Asked::new();
-        // As an automation, a run's lead and a pipeline send: it counts as the owner's turn.
-        asked.rig.manager.send(SESSION, TAB, TEXT.into(), Vec::new()).unwrap();
-        asked.rig.up();
-        asked.takes(TEXT);
-        of(&asked);
-        let lost = Payload::TurnCompleted { status: TurnStatus::Error, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: Some("API Error: Connection error.".into()) };
-        asked.rig.manager.apply(&mut asked.rig.rt().lock().unwrap(), lost, None);
-        let timer = || asked.rig.manager.auto_resume().get(SESSION, TAB);
-        let until = Instant::now() + Duration::from_millis(600);
-        while timer().is_none() && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
-        timer().is_some()
-    };
     let pipeline = |role: &str| {
         let mut run = json!({
             "id": "run", "projectPath": "/nonexistent-project", "branch": "topic", "author": { "sessionId": "somebody", "tabId": "else" },
@@ -277,20 +310,57 @@ fn a_lost_connection_leaves_work_that_others_report_on_alone() {
         run[role] = json!({ "sessionId": SESSION, "tabId": TAB });
         crate::issue_pipeline::store::insert(&serde_json::from_value(run).unwrap()).unwrap();
     };
-    assert!(goes_on(&|_| {}), "an ordinary session");
-    assert!(goes_on(&|_| pipeline("author")), "the author of a pull request");
-    assert!(goes_on(&|asked| drop(of_a_bot(asked))), "a bot's chat");
-    let others: [Case; 5] = [
-        ("an automation's session", &|_| mark(|session| session.automation = Some(index::AutomationRef { id: "a".into(), name: "Nightly".into(), run_id: "r".into(), run_number: 1 }))),
-        ("a run's worker", &|_| mark(|session| session.mark_run_worker())),
-        ("a reviewer", &|_| pipeline("reviewer")),
-        ("a resolver of conflicts", &|_| pipeline("resolver")),
-        ("a paused bot's chat", &|asked| {
-            let bot = of_a_bot(asked);
-            crate::bots::pause_from(asked.rig.manager.sink.as_ref(), &bot, "owner", "window").unwrap();
-        }),
-    ];
-    for (who, of) in others { assert!(!goes_on(of), "{who}"); }
+    for cut in [Cut::LostConnection, Cut::UsageLimit] {
+        assert!(goes_on_after(cut, &|_| {}), "an ordinary session, {cut:?}");
+        assert!(goes_on_after(cut, &|_| pipeline("author")), "the author of a pull request, {cut:?}");
+        assert!(goes_on_after(cut, &|asked| drop(of_a_bot(asked))), "a bot's chat, {cut:?}");
+        let others: [Case; 5] = [
+            ("an automation's session", &|_| mark(|session| session.automation = Some(index::AutomationRef { id: "a".into(), name: "Nightly".into(), run_id: "r".into(), run_number: 1 }))),
+            ("a run's worker", &|_| mark(|session| session.mark_run_worker())),
+            ("a reviewer", &|_| pipeline("reviewer")),
+            ("a resolver of conflicts", &|_| pipeline("resolver")),
+            ("a paused bot's chat", &|asked| {
+                let bot = of_a_bot(asked);
+                crate::bots::pause_from(asked.rig.manager.sink.as_ref(), &bot, "owner", "window").unwrap();
+            }),
+        ];
+        for (who, of) in others { assert!(!goes_on_after(cut, of), "{who}, {cut:?}"); }
+    }
+}
+
+/// A usage limit ends an automation's run as failed at once: its session does not go on behind that, now or
+/// when the limit resets, and the run stays as it ended.
+#[test]
+fn a_run_that_reached_a_usage_limit_has_failed_and_stays_so() {
+    use crate::store::automations as runs;
+    let observer = Arc::new(crate::issue_pipeline::runtime::RuntimeObserver::default());
+    let asked = Asked { rig: Rig::observed(claude_tab(None), LISTENS, observer.clone()), heard: Arc::default() };
+    let (sink, sessions) = (asked.rig.manager.sink.clone(), asked.rig.manager.clone());
+    observer.attach_local_automations(crate::automations::RuntimeHost { sink, sessions });
+    runs::insert_run(serde_json::from_value(json!({ "runId": "r", "runNumber": 1, "automationId": "a", "trigger": "scheduled", "status": "running", "sessionId": SESSION, "tabId": TAB })).unwrap()).unwrap();
+    index::update_session(SESSION, |session| { session.automation = Some(index::AutomationRef { id: "a".into(), name: "Nightly".into(), run_id: "r".into(), run_number: 1 }); Ok(()) }).unwrap();
+    asked.rig.manager.send(SESSION, TAB, TEXT.into(), Vec::new()).unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    asked.reaches_its_limit();
+    let run = || runs::list_runs("a").unwrap().remove(0);
+    asked.rig.wait("the run to end", || run().status == crate::automations::AutomationRunStatus::Failed);
+    let ended = run();
+    assert_eq!(ended.error.as_deref(), Some(RecoveryKind::UsageLimit.message()));
+    std::thread::sleep(Duration::from_millis(400));
+    let resumes = asked.rig.manager.auto_resume();
+    assert_eq!(resumes.get(SESSION, TAB), None);
+    assert_eq!(resumes.process_due(chrono::Utc::now().timestamp_millis() + 24 * 3_600_000), 0);
+    assert_eq!(run(), ended);
+}
+
+/// An owner's message that waits behind the turn does not keep the session from going on after a limit: the
+/// turn that goes on is what sends it.
+#[test]
+fn a_message_that_waits_does_not_hold_up_going_on_after_a_limit() {
+    assert!(goes_on_after(Cut::UsageLimit, &|asked| {
+        asked.rig.rt().lock().unwrap().held_queue.items.push(held::Item { id: "h1".into(), text: "Then the docs.".into(), images: Vec::new(), files: Vec::new(), replaces: None, by_person: true });
+    }));
 }
 
 /// Paused while its chat waits to go on, with no agent running: the pause puts that away, and one that was
