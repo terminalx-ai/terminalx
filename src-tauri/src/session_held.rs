@@ -547,6 +547,14 @@ impl SessionManager {
         wait
     }
 
+    /// What changes when a person stops the tab's agent or holds its queue, and
+    /// not when the app does either on the way to something else.
+    pub(super) fn persons_word_on_queue(&self, session: &str, tab: &str) -> Option<(u64, Option<String>)> {
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session, tab)).cloned()?;
+        let rt = runtime.lock().unwrap();
+        Some((rt.stops_asked, rt.held_queue.resume_token.clone()))
+    }
+
     /// The tab's account was changed, or was to be: the limit its queue waited
     /// for (`waited`) is another account's now. Only here is the queue let go,
     /// since before this a message would have gone to the old account.

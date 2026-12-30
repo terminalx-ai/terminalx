@@ -636,6 +636,23 @@ fn a_change_of_account_lets_the_queue_go_only_once_it_is_through() {
 }
 
 #[test]
+fn a_person_who_holds_or_stops_during_a_change_of_account_is_told_from_the_change_itself() {
+    let (rig, _) = waiting("stays held");
+    let word = || rig.manager.persons_word_on_queue(SESSION, TAB);
+    let before = word();
+    // As the change does it: the timer ends, and an agent that cannot restart in its terminal is stopped.
+    rig.manager.auto_resume().cancel(SESSION, TAB, "account_switched").unwrap();
+    rig.manager.follow_limit_timer(SESSION, TAB).unwrap();
+    rig.manager.stop_now(SESSION, TAB).unwrap();
+    assert_eq!(word(), before);
+    change(&rig, Change::Pause { paused: true });
+    assert_ne!(word(), before, "held");
+    let held = word();
+    rig.manager.stop(SESSION, TAB).unwrap();
+    assert_ne!(word(), held, "stopped");
+}
+
+#[test]
 fn a_change_of_account_that_failed_holds_the_queue() {
     let (rig, _) = waiting("stays here");
     let waited = rig.manager.queue_waits_for(SESSION, TAB);

@@ -3080,7 +3080,7 @@ pub struct TabRuntime {
     /// fencing in-flight foreground startups, prewarms, and queued dispatches even
     /// after `stop_with` finishes and resets `rt.stopping = false`.
     stop_rev: u64,
-    /// How often somebody asked for a stop, which the stop of the tab's own restart is not.
+    /// How often somebody asked for a stop, which the stop of the tab's own restart or change of account is not.
     stops_asked: u64,
     /// Monotonic token matching the active `StructuredStdio` callback closure.
     /// Cleared on Stop / grant retirement and rotated on replacement launches so
@@ -14587,8 +14587,12 @@ impl SessionManager {
     /// switching (#981) makes too.
     fn switch_account_on(&self, session_id: &str, tab_id: &str, account: &str, by_hand: bool) -> Result<bool> {
         let waited = self.queue_waits_for(session_id, tab_id);
+        let word = self.persons_word_on_queue(session_id, tab_id);
         let outcome = self.move_to_account(session_id, tab_id, account);
-        self.queue_after_switch(session_id, tab_id, waited, outcome.is_ok(), by_hand);
+        // Stopped or held by a person meanwhile, it stays as they left it.
+        if self.persons_word_on_queue(session_id, tab_id) == word {
+            self.queue_after_switch(session_id, tab_id, waited, outcome.is_ok(), by_hand);
+        }
         outcome
     }
 
@@ -14625,7 +14629,7 @@ impl SessionManager {
             self.restart_for_settings(session_id, tab_id)?;
         } else {
             // Native Codex resumes its thread with the next prompt it is sent.
-            self.stop(session_id, tab_id)?;
+            self.stop_now(session_id, tab_id)?;
         }
         Ok(true)
     }
