@@ -35,6 +35,7 @@ pub mod handover;
 pub mod hosting;
 pub mod login;
 pub mod pair;
+pub mod portal;
 pub mod projects;
 pub mod service;
 pub mod update;

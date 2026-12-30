@@ -327,6 +327,39 @@ terminalx-serve devices               # the computers and phones that may operat
 terminalx-serve devices revoke <id>   # remove one; it must pair again
 ```
 
+## Setup readiness and web board
+
+By default `terminalx-serve` opens no HTTP port. To inspect server readiness
+from an agent (`curl`) or view active agent teams in a browser over an SSH
+tunnel or private network, pass `--portal-listen <host:port>` (or set
+`TERMINALX_SERVE_PORTAL_LISTEN`):
+
+```sh
+terminalx-serve --portal-listen 127.0.0.1:6769
+```
+
+Non-loopback addresses are refused unless `--portal-allow-remote` is also
+passed. Every endpoint requires `Authorization: Bearer <token>` and returns
+`401 Unauthorized` without it. By default the bearer token is the runtime's
+owner-only control token at `~/.terminalx/data/run/control.token`; set
+`TERMINALX_PORTAL_TOKEN` (at least 16 characters) to use a separate token.
+
+- `GET /setup` and `GET /api/setup/status`: checks live readiness (TerminalX
+  account sign-in, paired devices, registered projects, available coding
+  agents, GitHub CLI auth, bots, and active agent teams) without exposing any
+  secrets or tokens. Returns a plain-word Markdown checklist for
+  `Accept: text/markdown`, `curl`, or `?format=md`, and structured JSON for
+  `Accept: application/json` or `?format=json`.
+- `GET /board` (built with `--features local-ui`): read-only, mobile-friendly
+  HTML page listing active agent teams, member states, overview tasks, recent
+  board messages, and bots with strict HTML escaping and no external assets.
+
+```sh
+TOKEN="$(cat ~/.terminalx/data/run/control.token)"
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:6769/setup
+curl -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" http://127.0.0.1:6769/api/setup/status
+```
+
 ## Update
 
 ```sh
