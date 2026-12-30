@@ -169,7 +169,7 @@ impl Rig {
         );
         manager.follow_pane_exits();
         let entry: index::SessionEntry = serde_json::from_value(json!({
-            "id": SESSION, "projectPath": dir.path(), "cwd": dir.path(), "title": "followed",
+            "id": SESSION, "projectPath": dir.path(), "cwd": dir.path(), "title": "New session",
             "created": index::now(), "modified": index::now(), "tabs": tabs,
         }))
         .unwrap();

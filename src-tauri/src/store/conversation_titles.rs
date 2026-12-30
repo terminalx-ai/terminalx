@@ -300,7 +300,7 @@ fn collect_missing_titles(sessions: &[SessionEntry]) -> Result<Vec<(String, Stri
         }
         for tab in session.tabs.iter().filter(|tab| unnamed(tab)) {
             let path = super::log_path_for_tab(&root, &session.id, tab)?;
-            if let Some(title) = continued_session_title(session, tab, &path).or_else(|| read_title(&path, tab.follow.conversation.as_deref())) {
+            if let Some(title) = own_session_title(session, tab, &path).or_else(|| read_title(&path, tab.follow.conversation.as_deref())) {
                 titles.push((session.id.clone(), tab.id.clone(), title));
             }
         }
@@ -326,11 +326,14 @@ fn apply_missing_titles(titles: Vec<(String, String, String)>) -> Result<()> {
     })
 }
 
-/// A session started from a handoff ("Continue in New Session") was given its
-/// own name, the conversation's marked as a fork. The list shows a one-tab
-/// session by its tab, so that tab takes the session's name rather than the
-/// source conversation's, which the handoff would otherwise name it after.
-fn continued_session_title(session: &SessionEntry, tab: &TabEntry, path: &Path) -> Option<String> {
+/// The list shows a one-tab session by its tab, so that tab takes the name its
+/// session was made with rather than the first words said in it: a title given
+/// with `sessions create --title`, or a session started from a handoff
+/// ("Continue in New Session"), named for the conversation it forks. Only a
+/// window put that name back after a turn (`session_ops::adopt_tab_titles`), so
+/// a chat whose turn ended with none open kept its first words. A title the app
+/// made from the message itself is no name of its own.
+fn own_session_title(session: &SessionEntry, tab: &TabEntry, path: &Path) -> Option<String> {
     let own = session.title.trim();
     if session.tabs.len() != 1 || own.is_empty() || crate::session_ops::is_placeholder_title(session) {
         return None;
@@ -339,9 +342,10 @@ fn continued_session_title(session: &SessionEntry, tab: &TabEntry, path: &Path) 
         if is_bot_envelope(payload) {
             return None;
         }
-        payload["text"].as_str().map(str::to_string)
+        payload["text"].as_str().filter(|text| !text.trim().is_empty()).map(str::to_string)
     })?;
-    continuation_title(crate::session_names::body(&first)).map(|_| own.to_string())
+    let continued = continuation_title(crate::session_names::body(&first)).is_some();
+    (continued || !crate::session_ops::automatic_session_title(session, &title_request(&first))).then(|| own.to_string())
 }
 
 /// Called after a top-level user message is persisted, including provider TUI
@@ -356,7 +360,7 @@ pub fn name_tab(session_id: &str, tab_id: &str) -> Result<Option<SessionEntry>> 
     };
     let root = super::root()?;
     let path = super::log_path_for_tab(&root, session_id, tab)?;
-    let Some(title) = continued_session_title(&session, tab, &path).or_else(|| read_title(&path, tab.follow.conversation.as_deref())) else {
+    let Some(title) = own_session_title(&session, tab, &path).or_else(|| read_title(&path, tab.follow.conversation.as_deref())) else {
         return Ok(None);
     };
     index::update(|sessions| {
@@ -458,6 +462,33 @@ mod tests {
         // A switch inside a session is a tab beside others: it is still named after the conversation.
         let switched = name_tab("switched", "t2").unwrap().unwrap();
         assert_eq!(switched.tab("t2").unwrap().title.as_deref(), Some("Fix the login redirect"));
+    }
+
+    /// A chat made with `--title` stood in the lists under the first word of its message until a window named it again
+    /// after a turn, and for good when none was open.
+    #[test]
+    fn a_session_made_with_a_name_is_shown_by_it_from_its_first_message() {
+        let _home = super::super::temp_home();
+        let one = |id: &str, title: &str| -> SessionEntry {
+            serde_json::from_value(json!({
+                "id":id, "projectPath":"/project", "cwd":"/project", "title":title,
+                "created":"before", "modified":"before", "tabs":[{"id":"t1", "harness":"codex", "created":"before", "modified":"before"}]
+            })).unwrap()
+        };
+        index::save(&[one("given", "Release notes"), one("read later", "Weekly report"), one("automatic", "Write the notes"), one("placeholder", "New session")]).unwrap();
+        let title = |id: &str| index::get(id).unwrap().tabs[0].title.clone();
+        assert!(name_tab("given", "t1").unwrap().is_none(), "nothing has been asked in it yet");
+        for id in ["given", "read later", "automatic", "placeholder"] {
+            let path = super::super::log_path(id, "t1").unwrap();
+            super::super::append_line(&path, &json!({"payload":{"type":"user_message","text":"Write the notes\nfor this week"}}).to_string()).unwrap();
+        }
+        name_tab("given", "t1").unwrap();
+        assert_eq!(title("given").as_deref(), Some("Release notes"));
+        // One nobody named as it was written to: when a list is next asked for.
+        backfill().unwrap();
+        assert_eq!(title("read later").as_deref(), Some("Weekly report"));
+        // A title made from the message, and none at all: the tab goes by the message, as before.
+        assert_eq!((title("automatic").as_deref(), title("placeholder").as_deref()), (Some("Write the notes"), Some("Write the notes")));
     }
 
     #[test]

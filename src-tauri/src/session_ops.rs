@@ -1924,6 +1924,13 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
                 s.unknown.remove(GIVEN_TITLE_KEY);
             } else {
                 s.unknown.insert(GIVEN_TITLE_KEY.into(), title.clone().into());
+                // The lists show a one-tab session by its tab. A window renames that too; a phone and the CLI do not.
+                if let [tab] = s.tabs.as_mut_slice() {
+                    if !tab.follow.title_pinned {
+                        keep_generated_title(tab, title);
+                        tab.title = Some(title.clone());
+                    }
+                }
             }
         }
         if let Some(pinned) = patch.pinned {
@@ -2068,6 +2075,15 @@ pub(crate) fn reopen_tab_entry(session_id: &str, tab_id: &str) -> Result<TabEntr
     index::reopen_tab(session_id, tab_id).map_err(err)
 }
 
+/// Keep the name `tab` goes by now, before `next` takes its place, for when the reader takes theirs away again. A
+/// window renames the session and then its tab: the second finds `next` there already, and the first name stays kept.
+fn keep_generated_title(tab: &mut TabEntry, next: &str) {
+    if let Some(prev) = tab.title.as_deref().map(str::trim).filter(|prev| !prev.is_empty() && *prev != next.trim()) {
+        let prev = prev.to_string();
+        tab.unknown.insert("generatedTitle".into(), serde_json::Value::String(prev));
+    }
+}
+
 /// Give an agent tab the reader's own title: its name from then on, whatever
 /// runs in the tab and whichever conversation it moves on to (#437). `None`
 /// or a blank one takes it away, and the tab goes by the first request of
@@ -2079,9 +2095,7 @@ pub(crate) fn rename_tab_entry(session_id: &str, tab_id: &str, title: Option<Str
     index::update_tab(session_id, tab_id, |tab| {
         if let Some(next) = title {
             if !tab.follow.title_pinned {
-                if let Some(prev) = tab.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    tab.unknown.insert("generatedTitle".into(), serde_json::Value::String(prev.to_string()));
-                }
+                keep_generated_title(tab, &next);
             }
             tab.follow.title_pinned = true;
             tab.title = Some(next);
@@ -2415,9 +2429,7 @@ mod tests {
         // A lone tab in a session given its name when it was started.
         one_tab_session("Tabs show the generated title", "claude");
         said("n", "only", LONG_PROMPT);
-        store::conversation_titles::name_tab("n", "only").unwrap();
-        assert_eq!(index::get("n").unwrap().tabs[0].title.as_deref(), Some("You are the owner's chief of staff for"));
-        let named = adopt_tab_titles("n").unwrap().expect("renamed");
+        let named = store::conversation_titles::name_tab("n", "only").unwrap().expect("named with its first message");
         assert_eq!(named.tabs[0].title.as_deref(), Some("Tabs show the generated title"));
         let phone = crate::summaries::generated_tab_titles(&named);
         assert_eq!(phone.get("only").map(String::as_str), named.tabs[0].title.as_deref(), "the Mac and the phone say the same");
@@ -2529,6 +2541,25 @@ mod tests {
         assert!(renamed.get(TAB_SWARM_WORKER).is_none());
 
         assert!(add_swarm_worker_tab_entry(&session.id, &claude(), " @ ").is_err(), "a worker needs a name");
+    }
+
+    /// A session renamed from a phone or with the CLI is shown by its new name at once: the lists read its one tab. The
+    /// name it had is kept, also when a window renames the tab right after, and comes back when the reader's is taken away.
+    #[test]
+    fn a_rename_reaches_the_one_tab_the_lists_show() {
+        let _home = crate::store::temp_home();
+        one_tab_session("Fix the login bug", "codex");
+        said("n", "only", "Fix the login bug");
+        store::conversation_titles::name_tab("n", "only").unwrap();
+        let rename = |title: &str| update_session_meta("n", &SessionPatch { title: Some(title.into()), ..Default::default() }).unwrap();
+        assert_eq!(rename("Inbox").tabs[0].title.as_deref(), Some("Inbox"));
+        assert!(adopt_agent_title("n").unwrap().is_none() && adopt_tab_titles("n").unwrap().is_none(), "and it stays");
+        rename_tab_entry("n", "only", Some("Inbox".into())).unwrap();
+        rename_tab_entry("n", "only", None).unwrap();
+        assert_eq!(index::get("n").unwrap().tabs[0].title.as_deref(), Some("Fix the login bug"));
+        // A tab the reader named keeps its own name.
+        rename_tab_entry("n", "only", Some("Mine".into())).unwrap();
+        assert_eq!(rename("Outbox").tabs[0].title.as_deref(), Some("Mine"));
     }
 
     #[test]
