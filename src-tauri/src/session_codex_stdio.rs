@@ -942,6 +942,8 @@ impl SessionManager {
         }
         // Last, so that what is said of the project's folder is as it is now.
         let home = env.iter().rev().find(|(name, _)| name == "CODEX_HOME").map(|(_, home)| PathBuf::from(home)).or_else(codex::home::user_root);
+        let steps = codex::plan::arguments(Path::new(cwd), home.as_deref(), &native.args);
+        with_server(&mut native.args, steps);
         let said = self.codex_project_word(rt_arc, &index::get(session)?, cwd, home.as_deref(), outside);
         with_server(&mut native.args, said);
         if outside {

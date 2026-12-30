@@ -921,6 +921,49 @@ fn a_denied_codex_command_run_again_is_asked_about_again() {
     stale_clicks_do_nothing(&rig, &cards);
 }
 
+/// Ask every time asks about every call, but a list of steps does nothing on
+/// this computer. Recorded from codex-cli 0.180.0: the two lists the agent made
+/// inside a script are only in its hooks, the one it called by itself comes by
+/// the rollout, and a sub-agent's list is not the chat's.
+fn a_codex_step_list_is_asked_of_nobody_and_reaches_the_chat_once() {
+    let rig = Rig::in_mode(CliKind::Codex, "manual");
+    for line in include_str!("harness/codex/fixtures/plan_hooks_0180.jsonl").lines() {
+        let payload: Value = serde_json::from_str(line).unwrap();
+        let frame = HookFrame { session: SESSION.into(), tab: TAB.into(), token: rig.token.clone(), event: "PreToolUse".into(), payload: payload.clone() };
+        let (manager, (said, reply)) = (rig.manager.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || said.send(manager.on_hook(frame)));
+        let reply = reply.recv_timeout(Duration::from_secs(10)).expect("a card waits for the reader");
+        assert_eq!(reply.output, Some(json!({})), "go ahead");
+        rig.hook("PostToolUse", payload);
+    }
+    let lists: Vec<_> = rig.events().into_iter().filter_map(|event| match event.payload {
+        Payload::ToolCallStarted { name, input, .. } if name == "update_plan" => Some(input["plan"][0]["status"].as_str().unwrap().to_owned()),
+        _ => None,
+    }).collect();
+    assert_eq!(lists, ["in_progress", "completed"]);
+    assert!(permission_log(&rig).is_empty());
+}
+
+/// Only Codex's own plan tool goes unasked, by exactly its name: a connected
+/// server's tool may call itself something like it, and a frame may name none.
+fn every_other_codex_tool_is_still_asked_about() {
+    for tool in [json!("apply_patch"), json!("mcp__other__update_plan"), json!("update_plans"), Value::Null] {
+        let rig = Rig::in_mode(CliKind::Codex, "manual");
+        let frame = HookFrame { session: SESSION.into(), tab: TAB.into(), token: rig.token.clone(), event: "PreToolUse".into(),
+            payload: json!({ "tool_name": tool, "tool_input": { "plan": [{ "step": "Check", "status": "pending" }] } }) };
+        let manager = rig.manager.clone();
+        let worker = std::thread::spawn(move || manager.on_hook(frame));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let request = loop {
+            if let Some(request) = rig.rt.lock().unwrap().pending.keys().next().cloned() { break request; }
+            assert!(!worker.is_finished() && Instant::now() < deadline, "{tool} was not asked about");
+            std::thread::sleep(MOMENT);
+        };
+        rig.manager.respond_permission(SESSION, TAB, &request, "deny").unwrap();
+        assert_ne!(worker.join().unwrap().output, Some(json!({})), "{tool}: a no is said to Codex");
+    }
+}
+
 /// The status and output of a read-only command TerminalX ran itself, from
 /// the hook reply that answers for it in the provider's place.
 fn ran_by_terminalx(reply: &HookReply, kind: CliKind) -> Option<(i32, String)> {
@@ -5011,6 +5054,8 @@ fn session_watch_batch_2() {
     a_command_run_again_with_a_reworded_justification_files_no_second_card();
     a_codex_command_asked_about_runs_outside_the_sandbox_only_when_that_is_allowed_too();
     a_denied_codex_command_run_again_is_asked_about_again();
+    a_codex_step_list_is_asked_of_nobody_and_reaches_the_chat_once();
+    every_other_codex_tool_is_still_asked_about();
     a_provider_sandbox_that_could_narrow_reads_keeps_discovery_on_the_card();
     codex_normalized_input_never_reuses_unguarded_turn_answers();
     execution_directory_never_falls_back_to_a_codex_session_directory();
@@ -6070,6 +6115,7 @@ fn every_codex_chat_says_of_the_project_what_holds_for_this_start() {
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap().to_owned()).collect();
         let word = args.windows(2).filter(|pair| pair[0] == "-c" && pair[1].starts_with("projects=")).map(|pair| pair[1].parse::<toml::Table>().unwrap()).collect::<Vec<_>>();
         assert_eq!(word.len(), 1, "said once at every start: {args:?}");
+        assert_eq!(args.iter().filter(|arg| *arg == "tools.update_plan.enabled=true").count(), 1, "its plan tool: {args:?}");
         word[0]["projects"][path.to_str().unwrap()]["trust_level"].as_str().unwrap().to_owned()
     };
     let of_an_automation = codex_automation_entry(&rig, &cwd);

@@ -5222,6 +5222,7 @@ impl SessionManager {
         // before Codex is asked which servers it has with that word.
         if provider == ProviderKind::Codex {
             let home = codex::project::home_in(&env);
+            extra_args.extend(codex::plan::arguments(Path::new(tab_cwd), home.as_deref(), &extra_args));
             extra_args.extend(self.codex_project_word(rt_arc, entry, tab_cwd, home.as_deref(), outside));
         }
         if outside {
@@ -16107,6 +16108,10 @@ impl SessionManager {
         // told nothing of, before it takes the first message, and nobody may be
         // at that terminal: every start says the word, as the app server's do.
         use codex::project;
+        // Its plan tool, for the line that says what is done, open and next.
+        for arg in codex::plan::arguments(Path::new(tab_cwd), Some(&home), &codex_stdio::shell_words(route_args)) {
+            command.push_str(&format!(" {}", crate::container_vm::shell_quote(&arg)));
+        }
         let word = || codex_terminal_word(Path::new(tab_cwd), codex::home::user_root().as_deref(), &home);
         let now = word();
         let outside = crate::outside_work::own_tools_only(entry, tab);
@@ -18584,7 +18589,8 @@ impl SessionManager {
             // Codex asks twice about one escalating command: once here for
             // every tool, and again as a `PermissionRequest` when the sandbox
             // stops it. The reader answers once.
-            "PreToolUse" if asks_every_tool => return self.ask_permission(&rt_arc, &frame, kind),
+            // Keeping its list of steps changes nothing on this computer, so nobody is asked about it.
+            "PreToolUse" if asks_every_tool && frame.payload["tool_name"] != codex::plan::TOOL => return self.ask_permission(&rt_arc, &frame, kind),
             // An event the CLI is only being offered: no turn has started.
             "UserPromptSubmit" if source == claude::transcript::PromptSource::Enqueued => {}
             // A turn the CLI starts itself must not run on a route that went.
@@ -18638,6 +18644,11 @@ impl SessionManager {
                 if !rt.awaiting_answer() && !(finished_tool && provider_refusal) {
                     self.record_activity(&rt, TabStatus::InProgress, store::activity::Source::Live);
                     self.set_status(&mut rt, TabStatus::InProgress);
+                }
+                if finished_tool && kind == CliKind::Codex {
+                    for payload in codex::plan::from_hook(&frame.payload).iter().flatten().flat_map(crate::structured_chat::structured_event_to_payloads) {
+                        self.publish(&mut rt, payload, None);
+                    }
                 }
                 if frame.event == "UserPromptSubmit" {
                     // Prompts typed directly into a CLI bypass send_admitted. Its blocking

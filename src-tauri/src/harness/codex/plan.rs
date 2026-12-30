@@ -2,6 +2,57 @@
 //! Close each synthetic call immediately so a plan never counts as running work.
 use crate::structured_chat::provider::{StructuredEvent, ToolCallStatus};
 use serde_json::{json, Value};
+use std::path::Path;
+
+/// Codex's plan tool, by the name it calls it.
+pub(crate) const TOOL: &str = "update_plan";
+
+/// Codex offers its agents `update_plan` only where its configuration asks for
+/// it: 0.155.0 to 0.180.0 leave it out by default, 0.142.3 still had it. 27
+/// releases from 0.142.3 to 0.180.0 were run with this setting, the last patch
+/// of every one that a launch here admits (`--no-daemon` in a terminal,
+/// `stdio::supported` for the app server) among them. All of them started and
+/// offered the tool, so the launches need no guard of their own for it.
+const OFFERED: &str = "tools.update_plan.enabled=true";
+
+/// The arguments that give a conversation's agent its plan tool, so that the
+/// chat can say what is done, open and next. For a start in `cwd` with the
+/// configuration in `home` and the arguments `given` so far.
+///
+/// None when the person's own configuration, the profile it names or the
+/// project's says anything about the tool: an argument would win over all
+/// three. None either when one of them cannot be read.
+pub(crate) fn arguments(cwd: &Path, home: Option<&Path>, given: &[String]) -> Vec<String> {
+    let named = given.windows(2).any(|pair| (pair[0] == "-c" || pair[0] == "--config") && pair[1].starts_with("tools") && pair[1].contains(TOOL));
+    let files = home.map(|home| home.join("config.toml")).into_iter().chain(super::project::configurations(cwd, home));
+    if named || files.into_iter().any(|file| speaks_of_it(&file)) { return Vec::new(); }
+    vec!["-c".into(), OFFERED.into()]
+}
+
+fn speaks_of_it(file: &Path) -> bool {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) => return !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+    };
+    let Ok(config) = text.parse::<toml::Table>() else { return true };
+    let says = |table: Option<&toml::Value>| table.and_then(|table| table.get("tools")).and_then(|tools| tools.get(TOOL)).is_some();
+    let profile = config.get("profile").and_then(|name| name.as_str());
+    config.get("tools").and_then(|tools| tools.get(TOOL)).is_some()
+        || says(profile.and_then(|name| config.get("profiles").and_then(|all| all.get(name))))
+}
+
+/// The plan a terminal Codex's `PostToolUse` hook reports.
+///
+/// Models that Codex knows call their tools from inside one `exec` script, and
+/// the rollout then holds only that script. The hook names the call inside it,
+/// under an id of Codex's own (`exec-…`). A plan called by itself has the
+/// model's id and is in the rollout (`rollout::decode_value`), so each plan
+/// comes by one of the two roads. A sub-agent's list is its own.
+pub(crate) fn from_hook(payload: &Value) -> Option<[StructuredEvent; 2]> {
+    if payload["tool_name"] != TOOL || !payload["agent_id"].is_null() { return None; }
+    let id = payload["tool_use_id"].as_str().filter(|id| id.starts_with("exec-"))?;
+    snapshot(&payload["tool_input"], format!("codex-plan-{id}"))
+}
 
 pub(crate) fn notification(
     params: &Value,
@@ -29,7 +80,7 @@ pub(super) fn snapshot(input: &Value, call_id: String) -> Option<[StructuredEven
     Some([
         StructuredEvent::ToolUse {
             call_id: call_id.clone(),
-            name: "update_plan".into(),
+            name: TOOL.into(),
             input: args,
             status: ToolCallStatus::Completed,
         },
@@ -40,4 +91,68 @@ pub(super) fn snapshot(input: &Value, call_id: String) -> Option<[StructuredEven
             exit_code: None,
         },
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offered(cwd: &Path, home: &Path, given: &[&str]) -> bool {
+        let args = arguments(cwd, Some(home), &given.iter().map(|word| word.to_string()).collect::<Vec<_>>());
+        assert!(args.is_empty() || args == ["-c", "tools.update_plan.enabled=true"], "{args:?}");
+        !args.is_empty()
+    }
+
+    #[test]
+    fn a_conversation_gets_its_plan_tool_unless_somebody_spoke_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, project) = (dir.path().join("home"), dir.path().join("project"));
+        let cwd = project.join("inside");
+        for folder in [&home, &project.join(".git"), &project.join(".codex"), &cwd] { std::fs::create_dir_all(folder).unwrap(); }
+        assert!(offered(&cwd, &home, &["-c", "model_provider=\"route\""]), "no configuration at all");
+        assert!(!offered(&cwd, &home, &["-c", "tools.update_plan.enabled=false"]), "said at this launch already");
+        assert!(offered(&cwd, &home, &["-c", "developer_instructions=\"Use update_plan for long work.\""]), "naming it to the agent is no setting");
+
+        let own = home.join("config.toml");
+        for (config, given) in [
+            ("model = \"m\"\n[tools]\nview_image = true\n", true),
+            ("[tools.update_plan]\nenabled = false\n", false),
+            ("[tools.update_plan]\nenabled = true\n", false),
+            ("tools.update_plan = {}\n", false),
+            // Only the profile in use counts.
+            ("profile = \"calm\"\n[profiles.calm.tools.update_plan]\nenabled = false\n", false),
+            ("profile = \"other\"\n[profiles.calm.tools.update_plan]\nenabled = false\n", true),
+            // One that Codex cannot read either is left to say so itself.
+            ("tools = [", false),
+        ] {
+            std::fs::write(&own, config).unwrap();
+            assert_eq!(offered(&cwd, &home, &[]), given, "{config}");
+        }
+        std::fs::remove_file(&own).unwrap();
+
+        std::fs::write(project.join(".codex/config.toml"), "[tools.update_plan]\nenabled = false\n").unwrap();
+        assert!(!offered(&cwd, &home, &[]), "the project's file, above the folder of the chat");
+    }
+
+    /// Recorded from codex-cli 0.180.0: a plan made inside a script, one called
+    /// by itself, and a sub-agent's (`plan_hooks_0180.provenance.json`).
+    #[test]
+    fn a_hook_gives_the_plan_that_the_rollout_cannot_show_and_no_other() {
+        let read: Vec<(String, Option<Value>)> = include_str!("fixtures/plan_hooks_0180.jsonl").lines().map(|line| {
+            let frame: Value = serde_json::from_str(line).unwrap();
+            let plan = from_hook(&frame).map(|[used, _]| match used {
+                StructuredEvent::ToolUse { input, .. } => input,
+                other => panic!("{other:?}"),
+            });
+            let whose = if frame["agent_id"].is_null() { "" } else { " of a sub-agent" };
+            (format!("{}{whose}", &frame["tool_use_id"].as_str().unwrap()[..4]), plan)
+        }).collect();
+        let plan = |first: &str, second: &str| Some(json!({ "plan": [{ "step": "Read the parser", "status": first }, { "step": "Mend the parser", "status": second }] }));
+        assert_eq!(read, [
+            ("exec".to_owned(), plan("in_progress", "pending")),
+            ("exec".to_owned(), plan("completed", "in_progress")),
+            ("call".to_owned(), None),
+            ("exec of a sub-agent".to_owned(), None),
+        ]);
+    }
 }

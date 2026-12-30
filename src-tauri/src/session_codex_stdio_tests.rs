@@ -1482,7 +1482,8 @@ fn cloud_launch_fixture(local: bool) {
     if local {
         // Outside a workspace: step + swarm tool guidance + the app server alone, and no browser hook socket.
         let mut expected = crate::cloud_config::prompt_argv("codex", &[Some(STEP_GUIDANCE), swarm_tool_guidance_note()]);
-        // And what holds of the project.
+        // Its plan tool, and what holds of the project.
+        expected.extend(["-c".to_string(), "tools.update_plan.enabled=true".to_string()]);
         expected.extend(codex::project::arguments(&root, None, codex::project::Word::Trusted));
         assert_eq!(expected[expected.len() - 2], "-c");
         expected.extend(["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()]);
@@ -1495,6 +1496,7 @@ fn cloud_launch_fixture(local: bool) {
     }
     let mut expected = vec!["-c".to_string(), "model_provider=\"route\"".to_string()];
     expected.extend(crate::cloud_config::prompt_argv("codex", &[Some("brief"), Some(STEP_GUIDANCE), swarm_tool_guidance_note()]));
+    expected.extend(["-c".to_string(), "tools.update_plan.enabled=true".to_string()]);
     expected.extend(["app-server".to_string(), "--listen".to_string(), "stdio://".to_string()]);
     assert_eq!(argv_raw, format!("{}\n", expected.join("\n")));
     let native = root.join("codex-native");

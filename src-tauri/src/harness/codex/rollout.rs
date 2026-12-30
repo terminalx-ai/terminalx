@@ -16,7 +16,9 @@
 //!   reasoning blobs and the `exec` wrapper Codex builds around every shell
 //!   command. Drawing it would show the reader the harness rather than the
 //!   conversation. Only the structured update_plan call is read from it,
-//!   since the terminal has no app-server plan notification.
+//!   since the terminal has no app-server plan notification. A plan made
+//!   inside an `exec` script is not one: it comes by its hook
+//!   (`plan::from_hook`).
 //!
 //! `session_meta` and `world_state` are configuration snapshots and carry
 //! nothing the transcript view draws. Two more are not drawn either, but say
