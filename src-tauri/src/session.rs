@@ -10363,7 +10363,7 @@ impl SessionManager {
         let received = Received::now(pressed_at);
         self.prepare_baseline(session_id, tab_id);
         self.ready_for_a_message(session_id, tab_id)?;
-        let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+        let admission = self.admit(session_id, tab_id);
         let admitted = received.at.elapsed();
         if from.require_live_portfolio_manager {
             if let Err(err) = crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id) {
@@ -10491,7 +10491,7 @@ impl SessionManager {
         self.prepare_baseline(session_id, tab_id);
         self.ready_for_a_message(session_id, tab_id)?;
         let outcome = (|| {
-            let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+            let admission = self.admit(session_id, tab_id);
             let _sharing = self.sharing.lock().unwrap();
             let _admitted = permit.enter()?;
             let _privacy = permit.grant.privacy.scope()?;
@@ -10673,7 +10673,7 @@ impl SessionManager {
         self.prepare_baseline(session_id, tab_id);
         self.ready_for_a_message(session_id, tab_id)?;
         let outcome = (|| {
-            let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+            let admission = self.admit(session_id, tab_id);
             let _sharing = self.sharing.lock().unwrap();
             let _admitted = permit.enter()?;
             let _privacy = permit.grant.privacy.scope()?;
@@ -10699,7 +10699,7 @@ impl SessionManager {
     /// those fields, and nothing of it reaches the agent. A stopped tab starts, as any send starts it.
     pub(crate) fn send_from_bot(&self, session_id: &str, tab_id: &str, text: String, author: crate::local_sharing::Person, card: Option<crate::events::BotMessage>) -> Result<SendOutcome> {
         self.ready_for_a_message(session_id, tab_id)?;
-        let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+        let admission = self.admit(session_id, tab_id);
         self.send_admitted(&admission, session_id, tab_id, Self::bot_prompt(text, author, card), Vec::new(), None, crate::recovery_log::Origin::Programmatic)
     }
 
@@ -10720,7 +10720,7 @@ impl SessionManager {
     ) -> Result<SendOutcome> {
         self.prepare_baseline(session_id, tab_id);
         self.ready_for_a_message(session_id, tab_id)?;
-        let admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
+        let admission = self.admit(session_id, tab_id);
         let origin = if receipt.is_some() { crate::recovery_log::Origin::Continuation } else { crate::recovery_log::Origin::Programmatic };
         let outcome = self.send_admitted(&admission, session_id, tab_id, prompt, images, receipt, origin);
         drop(admission);
@@ -15217,6 +15217,8 @@ impl SessionManager {
         let policy = collaboration_v2::current();
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { permit.check_configuration()?; }
+        // Opened as a terminal, a tab starts no agent.
+        if index::get(session_id).is_ok_and(|entry| entry.tab(tab_id).is_some_and(|tab| !tab.is_terminal() && !tab.by_hand())) { self.ask_codex_ahead(session_id, tab_id); }
         let _admission = crate::issue_pipeline::admission::lock_for(session_id, tab_id);
         self.accepting_work()?;
         // Nothing starts in a session that is being deleted or moved, or in a

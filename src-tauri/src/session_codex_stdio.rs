@@ -211,8 +211,9 @@ pub(super) fn in_workspace() -> bool {
 /// user's own `~/.codex` is left as it was (#705).
 ///
 /// Only an answer is kept, so a Codex that was too slow is asked again. The
-/// question ends early once `cancel` is set.
-fn codex_version(program: &Path, patience: Duration, cancel: &AtomicBool) -> std::result::Result<String, NoVersion> {
+/// question ends early once `cancel` is set. With no `patience`, only what is
+/// known already.
+fn codex_version(program: &Path, patience: Option<Duration>, cancel: &AtomicBool) -> std::result::Result<String, NoVersion> {
     use std::collections::HashMap;
     use std::sync::LazyLock;
     use std::time::SystemTime;
@@ -236,10 +237,13 @@ fn codex_version(program: &Path, patience: Duration, cancel: &AtomicBool) -> std
         }
     }
 
+    let patience = patience.ok_or(NoVersion::Silent)?;
     let mut probe = std::process::Command::new(program);
     probe.arg("--version").env("PATH", crate::binpath::login_path());
     if workspace { probe.env("CODEX_HOME", codex::home::native_root().map_err(|_| NoVersion::Refused)?); }
-    let version = crate::git::output_within_until(probe, patience, cancel).map_err(|error| match error {
+    let answer = crate::git::output_within_until(probe, patience, cancel);
+    SILENT.note(program, matches!(answer, Err(crate::git::RunError::TimedOut)));
+    let version = answer.map_err(|error| match error {
         crate::git::RunError::TimedOut => NoVersion::Silent,
         _ => NoVersion::Refused,
     })?;
@@ -263,8 +267,11 @@ enum NoVersion {
     Refused,
 }
 
-/// How long Codex has for its version while the engine is being chosen. That
-/// is done under admission, which every other tab's sends and starts wait for.
+/// Who left its version unsaid when it was asked ahead ([`SessionManager::admit`]).
+static SILENT: codex::Silent = codex::Silent::new();
+
+/// How long Codex has for its version while a message or start waits for the
+/// engine to be chosen.
 const CHOOSING: Duration = Duration::from_secs(5);
 /// How long it has when it is started, on a thread that holds nothing up.
 const STARTING: Duration = Duration::from_secs(20);
@@ -277,10 +284,12 @@ fn patience(limit: Duration) -> Duration {
 
 /// Whether the installed Codex can serve the app-server connection, or `None`
 /// when it did not say in time.
-/// Reuses `codex_version`'s `(path, mtime, len, workspace)` cache.
-fn codex_serves() -> Option<bool> {
+/// Reuses `codex_version`'s `(path, mtime, len, workspace)` cache. Asked again
+/// `ahead` of admission, and under it only what was not asked a moment ago.
+fn codex_serves(ahead: bool) -> Option<bool> {
     let Some(program) = crate::binpath::resolve("codex") else { return Some(false) };
-    match codex_version(&program, patience(CHOOSING), &AtomicBool::new(false)) {
+    let patience = (ahead || !SILENT.lately(&program)).then(|| patience(CHOOSING));
+    match codex_version(&program, patience, &AtomicBool::new(false)) {
         Ok(version) => Some(codex::stdio::supported(&version)),
         Err(NoVersion::Refused) => Some(false),
         Err(NoVersion::Silent) => None,
@@ -309,10 +318,10 @@ impl SessionManager {
     /// than the app server's minimum, or missing. One that only did not answer
     /// in time stays: its start asks again, with more patience, and a move to
     /// the terminal is for good. Decided at its first launch,
-    /// so an update since the tab was made is followed, and under admission
-    /// like the terminal engine's own `--help` probe. Says whether it moved.
-    /// Runs the multi-second CLI probe outside `Mutex<TabRuntime>` so other
-    /// readers (`running_agents`, `delete_session`) never stall on it.
+    /// so an update since the tab was made is followed, and under admission,
+    /// for which [`Self::admit`] asked Codex already. Says whether it moved.
+    /// Not under `Mutex<TabRuntime>`, so other readers (`running_agents`,
+    /// `delete_session`) never stall on it.
     pub(super) fn codex_stdio_falls_back_unlocked(&self, rt_arc: &Arc<Mutex<TabRuntime>>, tab: &TabEntry) -> Result<bool> {
         let (first_launch, session_id, tab_id) = {
             let rt = rt_arc.lock().unwrap();
@@ -320,13 +329,37 @@ impl SessionManager {
                 && matches!(rt.engine, Engine::None) && rt.child.is_none();
             (first, rt.session_id.clone(), rt.tab_id.clone())
         };
-        if !first_launch || codex_serves() != Some(false) { return Ok(false); }
+        if !first_launch || codex_serves(false) != Some(false) { return Ok(false); }
         index::update_tab(&session_id, &tab_id, |tab| {
             if selected(tab) && tab.provider_session_id.is_none() { tab.transport = AgentTransport::Pty; }
             Ok(())
         })?;
         if let Ok(session) = index::get(&session_id) { self.sink.emit("session_updated", &session); }
         Ok(true)
+    }
+
+    /// Admission for a message or start that may launch this tab's agent.
+    /// Every other tab's wait for it, so what Codex has to say of itself, to
+    /// choose the engine or to start it in the terminal, is asked first: one
+    /// that does not answer keeps only its own tab waiting.
+    pub(crate) fn admit(&self, session_id: &str, tab_id: &str) -> crate::issue_pipeline::admission::Admitted {
+        self.ask_codex_ahead(session_id, tab_id);
+        crate::issue_pipeline::admission::lock_for(session_id, tab_id)
+    }
+
+    /// Nothing is asked for an agent that runs, or whose thread is resumed on
+    /// native Codex: that start asks by itself, and holds nothing up.
+    pub(crate) fn ask_codex_ahead(&self, session_id: &str, tab_id: &str) {
+        let Ok(entry) = index::get(session_id) else { return };
+        let Some(tab) = entry.tab(tab_id).filter(|tab| tab.harness == "codex") else { return };
+        let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
+        if runtime.is_some_and(|rt| match &rt.lock().unwrap().engine {
+            Engine::Cli(cli) => self.terminals.is_running(&cli.pane_id),
+            Engine::CodexStdio(_) => true,
+            _ => false,
+        }) { return; }
+        if selected(tab) && (tab.provider_session_id.is_some() || tab.fork_from.is_some() || codex_serves(true) != Some(false)) { return; }
+        codex::pty::Launcher::ask_ahead();
     }
 
     pub(super) fn refuse_codex_stdio_operation(&self, session: &str, tab: &str) -> Result<()> {
@@ -731,7 +764,7 @@ impl SessionManager {
                 if current().is_err() { cancel.store(true, Ordering::SeqCst); return; }
                 std::thread::park_timeout(Duration::from_millis(50));
             });
-            let version = codex_version(&program, patience(STARTING), &cancel);
+            let version = codex_version(&program, Some(patience(STARTING)), &cancel);
             answered.store(true, Ordering::SeqCst);
             watch.thread().unpark();
             version

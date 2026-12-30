@@ -259,7 +259,7 @@ impl SessionManager {
         };
         let ready = !sends || self.start_anew_on_another_answer(session, tab, pressed && by_person)?;
         if !ready && !matches!(change, Change::Enqueue { .. }) { bail!(crate::outside_code::STILL_AT_WORK); }
-        let admission = crate::issue_pipeline::admission::lock_for(session, tab);
+        let admission = if sends { self.admit(session, tab) } else { crate::issue_pipeline::admission::lock_for(session, tab) };
         let rt_arc = self.runtime(session, tab)?;
         let mut rt = rt_arc.lock().unwrap();
         if rt.stopping || rt.stop_in_flight { bail!("Wait for Stop to finish before changing the queue."); }
@@ -519,7 +519,7 @@ impl SessionManager {
         // A person chose this one while a turn was open, and it has ended.
         let chosen = if anew { self.chosen_by_a_person(session, tab)? } else { None };
         if chosen.is_some() { anew = !self.start_anew_on_another_answer(session, tab, true)?; }
-        let admission = crate::issue_pipeline::admission::lock_for(session, tab);
+        let admission = self.admit(session, tab);
         let rt_arc = self.runtime(session, tab)?;
         let mut rt = rt_arc.lock().unwrap();
         // The stop paused the queue.

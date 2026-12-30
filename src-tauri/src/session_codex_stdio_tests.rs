@@ -386,6 +386,59 @@ fn stop_ends_a_start_that_waits_for_codex_and_nothing_is_sent_later() {
     slow_codex_case("slow-codex-stopped");
 }
 
+/// What is asked of Codex to choose a tab's engine, or to start it in the terminal, is asked before the admission that
+/// every other tab's messages and starts wait for.
+#[cfg(unix)]
+#[test]
+fn a_codex_that_never_answers_keeps_no_other_tab_waiting() {
+    std::thread::scope(|scope| for case in ["silent-codex-native-send", "silent-codex-native-open", "silent-codex-terminal-send", "silent-codex-terminal-open"] {
+        scope.spawn(move || slow_codex_case(case));
+    });
+}
+
+#[cfg(unix)]
+fn silent_codex_fixture(case: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let _home = store::temp_home();
+    let root = store::root().unwrap();
+    std::env::set_var("CODEX_HOME", root.join("user-codex"));
+    std::env::set_var("TERMINALX_TEST_CODEX_STARTING_MS", "300");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("codex"), "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/asked\"\nexec sleep 600\n").unwrap();
+    std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(crate::binpath::set_priority_dir(&bin));
+    let transport = if case.contains("native") { "experimentalCodexStdio" } else { "pty" };
+    let session: index::SessionEntry = serde_json::from_value(json!({
+        "id":"stdio-owner", "projectPath":root, "cwd":root, "title":"fixture",
+        "created":index::now(), "modified":index::now(),
+        "tabs":[{"id":"tab", "harness":"codex", "transport":transport, "permissionMode":"auto", "created":index::now()}]
+    })).unwrap();
+    index::save(&[session]).unwrap();
+    let manager = SessionManager::new(Arc::new(crate::sink::BroadcastSink::new(256)),
+        Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap());
+    let work = std::thread::spawn({
+        let (manager, sends) = (manager.clone(), case.ends_with("send"));
+        move || if sends { manager.send("stdio-owner", "tab", "hello".into(), Vec::new()).map(|_| ()) } else { manager.ensure_started("stdio-owner", "tab") }
+    });
+    let until = Instant::now() + Duration::from_secs(20);
+    while !bin.join("asked").exists() {
+        assert!(Instant::now() < until, "{case}: Codex was asked nothing");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut longest = Duration::ZERO;
+    while !work.is_finished() {
+        let at = Instant::now();
+        drop(crate::issue_pipeline::admission::lock_for("another", "tab"));
+        longest = longest.max(at.elapsed());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = work.join().unwrap();
+    assert!(longest < Duration::from_secs(2), "{case}: another tab waited {longest:?}; asked: {}", std::fs::read_to_string(bin.join("asked")).unwrap());
+    let _ = manager.stop("stdio-owner", "tab");
+}
+
 #[cfg(unix)]
 fn slow_codex_case(case: &str) {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -2204,9 +2257,9 @@ fn codex_version_probe_is_cached_per_binary_path_and_mtime() {
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-    assert_eq!(codex_version(&program, WAIT, &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.169.0\n"));
-    assert_eq!(codex_version(&program, WAIT, &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.169.0\n"));
-    assert_eq!(codex_version(&program, WAIT, &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.169.0\n"));
+    assert_eq!(codex_version(&program, Some(WAIT), &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.169.0\n"));
+    assert_eq!(codex_version(&program, Some(WAIT), &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.169.0\n"));
+    assert_eq!(codex_version(&program, Some(WAIT), &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.169.0\n"));
     assert_eq!(
         std::fs::read_to_string(&counter).unwrap().lines().count(),
         1,
@@ -2220,7 +2273,7 @@ fn codex_version_probe_is_cached_per_binary_path_and_mtime() {
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(codex_version(&program, WAIT, &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.170.0-new\n"));
+    assert_eq!(codex_version(&program, Some(WAIT), &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.170.0-new\n"));
     assert_eq!(
         std::fs::read_to_string(&counter).unwrap().lines().count(),
         2,
@@ -2247,6 +2300,8 @@ fn child_fixture() {
     if case.starts_with("bot-approval-") { return bot_approval_fixture(&case); }
     #[cfg(unix)]
     if case.starts_with("slow-codex-") { return slow_codex_fixture(&case); }
+    #[cfg(unix)]
+    if case.starts_with("silent-codex-") { return silent_codex_fixture(&case); }
     if matches!(case.as_str(), "mailbox-after-refusal" | "mailbox-route-gone" | "mailbox-route-sign-in" | "mailbox-route-outage" | "mailbox-route-start-fails" | "mailbox-cli-waiting") { return mailbox_fixture(&case); }
     if matches!(case.as_str(), "streamed-reply" | "streamed-stopped") { return streamed_fixture(&case); }
     if matches!(case.as_str(), "busy-while-working" | "queued-while-working" | "queued-stop" | "queued-interrupt" | "queued-share-ended" | "queued-overflow") { return busy_fixture(); }
