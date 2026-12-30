@@ -265,6 +265,8 @@ pub mod mcp_policy;
 pub mod mcp_server;
 #[cfg(feature = "desktop")]
 pub mod external_mcp;
+#[cfg(feature = "desktop")]
+mod outside_apps;
 mod merged_cleanup;
 mod models;
 mod names;
@@ -800,6 +802,18 @@ pub fn run() {
             let state = app.state::<AppState>();
             {
                 let external_mcp = state.external_mcp.clone();
+                {
+                    let (app, manager) = (app.handle().clone(), Arc::downgrade(&external_mcp));
+                    external_mcp.ask_in_window(move || {
+                        let _ = app.emit_to("main", external_mcp::CHANGED_EVENT, ());
+                        // A sign-in begins in a browser, so this window is behind it: its icon asks, and nothing comes to the front.
+                        if let Some(window) = app.get_webview_window("main").filter(|window| !window.is_focused().unwrap_or(true)) {
+                            if manager.upgrade().is_some_and(|manager| manager.sign_in_waits()) {
+                                let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+                            }
+                        }
+                    });
+                }
                 let initial_external_mcp = store::settings::load_arc().external_mcp.clone();
                 if initial_external_mcp.enabled {
                     tauri::async_runtime::spawn(async move {
@@ -1986,6 +2000,11 @@ pub fn run() {
             mcp_gateway::mcp_gateway_list_pending_additions,
             mcp_gateway::mcp_gateway_decide_addition,
             external_mcp::external_mcp_status,
+            external_mcp::external_mcp_answer_sign_in,
+            external_mcp::external_mcp_go_online,
+            outside_apps::outside_apps_list,
+            outside_apps::outside_apps_connect,
+            outside_apps::outside_apps_disconnect,
             external_mcp::external_mcp_update_settings,
             external_mcp::external_mcp_generate_consent_pin,
             external_mcp::external_mcp_rotate_token,
@@ -2262,6 +2281,11 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
             | "mcp_gateway_propose_addition"
             | "mcp_gateway_decide_addition"
             | "external_mcp_status"
+            | "external_mcp_answer_sign_in"
+            | "external_mcp_go_online"
+            | "outside_apps_list"
+            | "outside_apps_connect"
+            | "outside_apps_disconnect"
             | "external_mcp_update_settings"
             | "external_mcp_generate_consent_pin"
             | "external_mcp_rotate_token"
@@ -2384,6 +2408,11 @@ mod navigation_guard_tests {
             "mcp_gateway_propose_addition",
             "mcp_gateway_decide_addition",
             "external_mcp_status",
+            "external_mcp_answer_sign_in",
+            "external_mcp_go_online",
+            "outside_apps_list",
+            "outside_apps_connect",
+            "outside_apps_disconnect",
             "external_mcp_update_settings",
             "external_mcp_generate_consent_pin",
             "external_mcp_rotate_token",

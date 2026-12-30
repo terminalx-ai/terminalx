@@ -857,6 +857,51 @@ export function settledReason(info: Pick<AgentTabInfo, "status" | "pendingPermis
   return null;
 }
 
+/** What was said in the turn that ends at `own[end]`, its final text or else its last message, and whether the agent started it itself. */
+function turnEndingAt(own: AgentEvent[], end: number): { said: string | null; selfStarted: boolean } {
+  const ended = own[end].payload;
+  let said = ended.type === "turn_completed" && ended.finalText?.trim() ? ended.finalText : null;
+  for (let at = end - 1; at >= 0; at--) {
+    const payload = own[at].payload;
+    if (payload.type === "turn_completed") break;
+    if (payload.type === "turn_started") return { said, selfStarted: !!payload.startedBy };
+    if (said === null && payload.type === "assistant_text" && payload.text.trim()) said = payload.text;
+  }
+  return { said, selfStarted: false };
+}
+
+const REPLY_CHARS = 12_000;
+/** How long a wait that ended stays for a transcript that is behind the tab's status. */
+export const REPLY_WAIT_MS = 5_000;
+
+/**
+ * What the agent said when its turn ended, for a wait that asked for it
+ * (`withReply`), as native code adds it for a session on this computer
+ * (`worker_report::last_reply`): the last turn somebody prompted, not one the
+ * agent started itself to note that a background task finished.
+ *
+ * "behind" while the transcript has not reached the tab's status: its last
+ * reply would be the one to an earlier message.
+ */
+export function endedReply(params: Params, settled: WaitSettled, info: Pick<AgentTabInfo, "lastSeq">, events: AgentEvent[]): { reply?: string; replyShortened?: true } | "behind" {
+  if (params.withReply !== true || (settled.reason !== "stop" && settled.reason !== "stopped")) return {};
+  if ((lastCommitted(events)?.seq ?? 0) < info.lastSeq) return "behind";
+  const own = events.filter((event) => !event.subagent);
+  let last: string | null | undefined;
+  let reply: string | null | undefined;
+  for (let end = own.length - 1; end >= 0 && reply === undefined; end--) {
+    if (own[end].payload.type !== "turn_completed") continue;
+    const turn = turnEndingAt(own, end);
+    if (last === undefined) last = turn.said;
+    if (!turn.selfStarted) reply = turn.said;
+  }
+  // Nothing but turns the agent started itself: the last of them is all there is.
+  if (reply === undefined) reply = last;
+  if (!reply) return {};
+  const letters = [...reply];
+  return letters.length > REPLY_CHARS ? { reply: letters.slice(0, REPLY_CHARS).join(""), replyShortened: true } : { reply };
+}
+
 const OUTBOX_PENDING = new Set(["unsent", "queued", "leased"]);
 
 /**
@@ -885,6 +930,7 @@ async function wait(params: Params, sleep: (ms: number) => Promise<void> = (ms) 
   const scope = { organizationId: target.orgId, workspaceId: target.workspaceId };
   // A running workspace is followed live; `connect` attaches and never resumes.
   let lease: CloudLease | null = null;
+  let endedAt: number | null = null;
   if (target.item.workspace.state === "ready") lease = await retainCloudConnection({ orgId: target.orgId, workspaceId: target.workspaceId }, "connect").catch(() => null);
   try {
     for (;;) {
@@ -892,14 +938,21 @@ async function wait(params: Params, sleep: (ms: number) => Promise<void> = (ms) 
       const known = getCloudAgents(scope).tabs.find((candidate) => candidate.tabId === tab.tabId) ?? tab;
       // Connected, the runtime feeds the tab's status, and its transcript only while it streams here. The checkpoint is
       // read when not connected, or for a waiting tab whose transcript is behind its status: why it waits is told there.
-      const behind = !known.live && known.info.status === "waiting" && known.info.lastSeq > lastSeq(target.sessionId, tab.tabId);
+      // So is, for a caller that asked for it, what the agent said when its turn ended.
+      const ended = params.withReply === true && (known.info.status === "completed" || known.info.status === "idle");
+      const behind = !known.live && (known.info.status === "waiting" || ended) && known.info.lastSeq > lastSeq(target.sessionId, tab.tabId);
       const checkpoint = !live || behind;
       if (checkpoint) await refreshFromCheckpoint(scope, tab.tabId).catch(() => undefined);
       const snapshot = getCloudAgents(scope);
       const current = snapshot.tabs.find((candidate) => candidate.tabId === tab.tabId) ?? tab;
       const onItsWay = messageOnItsWay(current, snapshot.outbox, lastSends.get(sendKey(target.workspaceKey, tab.tabId)));
-      const settled = settledReason(current.info, getTabLog(target.sessionId, tab.tabId).events, onItsWay);
-      if (settled) return { session: target.key, tabId: tab.tabId, ...settled, status: current.info.status };
+      const { events } = getTabLog(target.sessionId, tab.tabId);
+      const settled = settledReason(current.info, events, onItsWay);
+      if (settled) {
+        const reply = endedReply(params, settled, current.info, events);
+        endedAt ??= now();
+        if (reply !== "behind" || now() >= Math.min(deadline, endedAt + REPLY_WAIT_MS)) return { session: target.key, tabId: tab.tabId, ...settled, status: current.info.status, ...(reply === "behind" ? {} : reply) };
+      } else endedAt = null;
       if (now() >= deadline) return { session: target.key, tabId: tab.tabId, reason: "timeout", status: current.info.status };
       await sleep(Math.min(checkpoint ? WAIT_CHECKPOINT_MS : WAIT_LIVE_MS, Math.max(0, deadline - now())));
     }

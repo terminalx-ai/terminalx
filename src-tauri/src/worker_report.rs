@@ -328,6 +328,14 @@ fn deciding(events: &[AgentEvent]) -> Option<Deciding> {
     Some(Deciding { end, reply, closing, later: None })
 }
 
+/// What the agent said at the end of its last turn that somebody prompted, for an agent outside TerminalX that waited
+/// for it: the text, up to `limit` characters of it, and whether there is more.
+pub fn last_reply(events: &[AgentEvent], limit: usize) -> Option<(String, bool)> {
+    let (_, text) = deciding(events)?.reply?;
+    let more = text.chars().nth(limit).is_some();
+    Some((if more { text.chars().take(limit).collect() } else { text }, more))
+}
+
 /// A turn that has not ended: whatever an earlier turn reported is not its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenTurn {
@@ -527,6 +535,16 @@ mod tests {
     }
 
     const FULL: &str = r#"{"status":"partial","result":"The login retry is in. The logout path is untouched.","evidence":["cargo test auth: exit 0","src/auth.rs:42"],"changed":{"files":["src/auth.rs","src/session.rs"],"branch":"fix-login","commit":"abc1234"},"notDone":["Logout: out of scope"],"couldNotRead":["https://example.com/spec: 403"],"uncertain":["The retry count of 3 is a guess"]}"#;
+
+    #[test]
+    fn the_last_reply_is_the_end_of_the_last_prompted_turn_and_says_when_it_is_cut() {
+        assert_eq!(last_reply(&[], 100), None);
+        let mut events = turn(1, "Fix it", "First answer");
+        events.extend(turn(5, "And the test", "Zweite Antwort: ä"));
+        assert_eq!(last_reply(&events, 100), Some(("Zweite Antwort: ä".into(), false)));
+        assert_eq!(last_reply(&events, 17), Some(("Zweite Antwort: ä".into(), false)));
+        assert_eq!(last_reply(&events, 6), Some(("Zweite".into(), true)));
+    }
 
     #[test]
     fn a_reply_ending_in_a_valid_block_parses_into_all_seven_fields() {

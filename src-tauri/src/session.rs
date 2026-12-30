@@ -9353,6 +9353,39 @@ impl SessionManager {
         })
     }
 
+    /// Whether process `pid` runs in one of this runtime's terminals or
+    /// agents, or was left behind by one, for what a tab may not do whoever
+    /// asks in it. One that cannot be told is taken to.
+    #[cfg(unix)]
+    pub(crate) fn runs_in_a_tab(&self, pid: i32) -> bool {
+        use crate::serve_cli::consent;
+        if !matches!(self.session_of_process(pid), Ok(None)) {
+            return true;
+        }
+        // What a terminal's program let go comes to the terminal's supervisor, beside the program and not below it.
+        #[cfg(target_os = "linux")]
+        if consent::above(pid).into_iter().any(|above| self.terminals.supervises(above as u32)) {
+            return true;
+        }
+        // SAFETY: getpid has no preconditions.
+        consent::left_behind_by(unsafe { libc::getpid() }, pid)
+    }
+
+    /// On Windows every pane and every agent runs in a job of its own, which
+    /// nothing started in it leaves. One whose job could not be made is told by the
+    /// processes above the caller.
+    #[cfg(windows)]
+    pub(crate) fn runs_in_a_tab(&self, pid: i32) -> bool {
+        let Ok(pid) = u32::try_from(pid) else { return true };
+        let held = crate::pty::pane_jobs::hold(pid).and_then(|held| Ok(held || crate::win::process::is_tied(pid)?));
+        if held.unwrap_or(true) {
+            return true;
+        }
+        let mut roots: std::collections::HashSet<u32> = self.terminals.panes().into_iter().filter_map(|pane| pane.pid).collect();
+        roots.extend(self.children.lock().unwrap_or_else(|e| e.into_inner()).values().copied());
+        roots.contains(&pid) || crate::serve_cli::consent::above(pid).map_or(true, |line| line.iter().any(|above| roots.contains(above)))
+    }
+
     /// The session and tab pane `pane` belongs to: a tab's own, or another
     /// terminal of its session (`<session>:…`, a workspace setup's included),
     /// in a session with tabs or none. A pane of no session (an agent's
@@ -9425,6 +9458,16 @@ impl SessionManager {
             map.insert(pane.to_owned(), (session.clone(), tab.clone()));
         }
         Ok(placed)
+    }
+
+    /// Take process `pid` for the agent of a tab, as [`Self::note_child`] does; `None` for none.
+    #[cfg(test)]
+    pub(crate) fn note_child_for_test(&self, session: &str, tab: &str, pid: Option<u32>) {
+        let mut children = self.children.lock().unwrap_or_else(|e| e.into_inner());
+        match pid {
+            Some(pid) => children.insert(key_of(session, tab), pid),
+            None => children.remove(&key_of(session, tab)),
+        };
     }
 
     /// Keep [`Self::children`] as `rt.child_pid` says: called wherever it changes.

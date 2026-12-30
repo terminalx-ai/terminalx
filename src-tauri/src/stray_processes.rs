@@ -281,20 +281,76 @@ fn processes_for_uid(filter_uid: Option<u32>) -> Vec<Process> {
 /// Empty when they cannot be read.
 #[cfg(target_os = "macos")]
 pub(crate) fn arguments(pid: libc::pid_t) -> Vec<String> {
+    let Some((count, area)) = started_with(pid) else { return Vec::new() };
+    area.split(|byte| *byte == 0).skip(1).filter(|part| !part.is_empty()).take(count).map(|part| String::from_utf8_lossy(part).into_owned()).collect()
+}
+
+/// The variables a process was started with, as `NAME=value`. Empty when they cannot be read, which macOS allows for
+/// this user's processes except Apple's own.
+#[cfg(target_os = "macos")]
+fn environment(pid: libc::pid_t) -> Vec<String> {
+    let Some((count, area)) = started_with(pid) else { return Vec::new() };
+    // After the path and its padding come the arguments, one of which may be empty, and then the variables.
+    area.split(|byte| *byte == 0).skip(1).skip_while(|part| part.is_empty()).skip(count).take_while(|part| !part.is_empty()).map(|part| String::from_utf8_lossy(part).into_owned()).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn environment(pid: libc::pid_t) -> Vec<String> {
+    std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default().split(|byte| *byte == 0).filter(|part| !part.is_empty()).map(|part| String::from_utf8_lossy(part).into_owned()).collect()
+}
+
+/// Whether this process was started from a TerminalX tab, by however many programs in between: one of the processes
+/// above it was given a tab's variables. Its own say so only when each of those programs passed them on, and Codex and
+/// Cursor start a server with a few variables of their choosing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn below_a_tab() -> bool {
+    below(std::process::id() as libc::pid_t, crate::serve_cli::consent::parent_of, |pid| environment(pid).iter().any(|variable| names_a_tab(variable)))
+}
+
+/// Windows shows another process's variables only through its memory. There the app tells, by the job a tab's
+/// processes run in (`control::FULL_CONTROL`).
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn below_a_tab() -> bool {
+    false
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn names_a_tab(variable: &str) -> bool {
+    variable.split_once('=').is_some_and(|(name, value)| matches!(name, "RACCOON_TAB_ID" | "RACCOON_SESSION_ID") && !value.trim().is_empty())
+}
+
+/// Whether `is_tab` holds for a process above `pid`. Bounded, since the processes change while they are read.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn below(mut pid: libc::pid_t, parent: impl Fn(libc::pid_t) -> Option<libc::pid_t>, is_tab: impl Fn(libc::pid_t) -> bool) -> bool {
+    for _ in 0..64 {
+        match parent(pid) {
+            Some(above) if above > 1 && above != pid => pid = above,
+            _ => return false,
+        }
+        if is_tab(pid) {
+            return true;
+        }
+    }
+    false
+}
+
+/// What the kernel keeps of a process's start: the argument count, and the bytes from the executable's path on.
+#[cfg(target_os = "macos")]
+fn started_with(pid: libc::pid_t) -> Option<(usize, Vec<u8>)> {
     let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut size: libc::size_t = 0;
     // SAFETY: with a null buffer sysctl only reports the size it needs.
     if unsafe { libc::sysctl(name.as_mut_ptr(), 3, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0 || size < 4 {
-        return Vec::new();
+        return None;
     }
     let mut buffer = vec![0u8; size];
     // SAFETY: the buffer is `size` bytes, as sysctl is told, and it says how many it filled.
     if unsafe { libc::sysctl(name.as_mut_ptr(), 3, buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } != 0 || size < 4 {
-        return Vec::new();
+        return None;
     }
     buffer.truncate(size);
     let count = i32::from_ne_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]).max(0) as usize;
-    buffer[4..].split(|byte| *byte == 0).skip(1).filter(|part| !part.is_empty()).take(count).map(|part| String::from_utf8_lossy(part).into_owned()).collect()
+    Some((count, buffer.split_off(4)))
 }
 
 /// This machine's processes. A process whose recorded parent has exited, or
@@ -406,6 +462,57 @@ mod tests {
         let (stop, left) = choose(Path::new(DIR), &table, 42, 501);
         assert!(stop.is_empty(), "{stop:?}");
         assert_eq!(left, [700, 701, 710, 711, 712, 713, 714, 715, 720, 721]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_tab_is_found_above_a_process_through_programs_that_do_not_pass_it_on() {
+        // 40 is the server, 30 the agent that strips its variables, 20 a shell that hides its own, 10 what the tab started.
+        let parent = |pid| match pid { 40 => Some(30), 30 => Some(20), 20 => Some(10), 10 => Some(5), 5 => Some(1), 60 => Some(61), 61 => Some(60), _ => None };
+        assert!(below(40, parent, |pid| pid == 10));
+        assert!(!below(40, parent, |_| false), "an app opened from the Dock");
+        assert!(!below(5, parent, |pid| pid == 5 || pid == 1), "neither itself nor launchd");
+        assert!(!below(60, parent, |_| false), "a table that changed while it was read ends too");
+        assert!(names_a_tab("RACCOON_TAB_ID=t1") && names_a_tab("RACCOON_SESSION_ID=s1"));
+        assert!(!names_a_tab("RACCOON_TAB_ID=") && !names_a_tab("MY_RACCOON_TAB_ID=t1") && !names_a_tab("PATH=/bin"));
+    }
+
+    /// Not a test by itself: the other process of the next one. It stays until its input ends.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[ignore = "started by the_variables_another_process_was_started_with_are_read"]
+    fn a_process_that_waits() {
+        let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0u8; 1]);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_variables_another_process_was_started_with_are_read() {
+        for tab in [Some("made-up"), None] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            // An empty argument does not shift what follows it.
+            command.args(["--ignored", "--exact", "stray_processes::tests::a_process_that_waits", ""]).env_remove("RACCOON_TAB_ID").env_remove("RACCOON_SESSION_ID");
+            command.env("TERMINALX_TEST_LAST", "a value = with signs").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            if let Some(tab) = tab {
+                command.env("RACCOON_TAB_ID", tab);
+            }
+            let mut child = command.spawn().unwrap();
+            // On Linux a process just started has none until the kernel has laid out its new program.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let variables = loop {
+                let variables = environment(child.id() as libc::pid_t);
+                if !variables.is_empty() || std::time::Instant::now() > deadline {
+                    break variables;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let above = crate::serve_cli::consent::parent_of(child.id() as libc::pid_t);
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(variables.iter().any(|variable| variable == "TERMINALX_TEST_LAST=a value = with signs"), "{} variables", variables.len());
+            assert_eq!(variables.iter().any(|variable| names_a_tab(variable)), tab.is_some());
+            assert_eq!(above, Some(std::process::id() as libc::pid_t));
+        }
     }
 
     /// The real listing finds a process working in a directory, with its

@@ -690,6 +690,24 @@ impl Job {
         Ok(ids.iter().map(|&id| id as u32).collect())
     }
 
+    /// Whether `process` is in the job. It is for good: what a process of the
+    /// job starts is in it too, whatever console or parent it has.
+    fn holds(&self, process: &Process) -> io::Result<bool> {
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+        let mut inside = 0;
+        // SAFETY: two live handles, the process's with query access, and an out-parameter.
+        if unsafe { IsProcessInJob(process.raw(), self.raw(), &mut inside) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(inside != 0)
+    }
+
+    /// Whether one of `jobs` holds process `pid`.
+    pub(crate) fn any_holds<'a>(mut jobs: impl Iterator<Item = &'a Job>, pid: u32) -> io::Result<bool> {
+        let process = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        jobs.try_fold(false, |held, job| Ok(held || job.holds(&process)?))
+    }
+
     /// Kill every process in the job now.
     pub(crate) fn terminate(&self, code: u32) -> io::Result<()> {
         // SAFETY: a live job handle.
@@ -812,6 +830,11 @@ pub(crate) fn tied_members(pid: u32) -> Option<io::Result<Vec<u32>>> {
     owned_jobs().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&pid).map(Job::process_ids)
 }
 
+/// Whether `pid` is a process tied to this one, or was started by one, whatever has become of its parent.
+pub(crate) fn is_tied(pid: u32) -> io::Result<bool> {
+    Job::any_holds(owned_jobs().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).values(), pid)
+}
+
 /// What is in the tied job that `pid` is a member of, whichever process the
 /// job was recorded under; `None` when no tied job holds it.
 #[cfg(test)]
@@ -892,6 +915,22 @@ mod tests {
         shell.wait().unwrap();
         assert!(!is_running(started));
         assert!(tied_members(shell.id()).is_none());
+    }
+
+    #[test]
+    fn a_process_stays_in_its_job_when_its_parent_and_its_console_are_gone() {
+        let job = Job::new().unwrap();
+        // The first ping leaves time to put the shell in the job. The second has a console of its own, and the shell exits.
+        let mut shell = Command::new("cmd").args(["/c", "ping -n 3 127.0.0.1 >nul & start /min ping -n 60 127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        job.assign(&shell).unwrap();
+        shell.wait().unwrap();
+        drop(shell);
+        let left = job.process_ids().unwrap().into_iter().find(|pid| image_path(*pid).is_ok_and(|image| image.file_name().is_some_and(|name| name.eq_ignore_ascii_case("ping.exe")))).expect("the second ping runs");
+        assert!(!crate::serve_cli::consent::descends_from(left, std::process::id()));
+        assert!(Job::any_holds([&job].into_iter(), left).unwrap());
+        assert!(!Job::any_holds([&job].into_iter(), std::process::id()).unwrap());
+        assert!(!Job::any_holds([&Job::new().unwrap()].into_iter(), left).unwrap());
+        job.terminate(1).unwrap();
     }
 
     #[test]

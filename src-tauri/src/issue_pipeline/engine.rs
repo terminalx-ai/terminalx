@@ -3727,6 +3727,15 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
     // Left to the project, a session started from an issue starts with both
     // switches on unless the project turned them off (#700).
     let from_issue = issue.is_some();
+    // What the session keeps as turned off holds for a run started by name as well: only a switch
+    // named now turns it on again, and automatic merge only a person's.
+    let kept = session.auto_pr;
+    if !cloud && is_agent(actor) && switches.auto_merge == Some(true) && kept.auto_merge == Some(false) { return Err(Refused(PERSON_TURNS_ON.into()).into()); }
+    let switches = Switches {
+        auto_merge: switches.auto_merge.or(kept.auto_merge.filter(|on| !on)),
+        resolve_conflicts: switches.resolve_conflicts.or(kept.resolve_conflicts.filter(|on| !on)),
+        ..switches
+    };
     // A cloud workspace's pipeline has no switch to turn on: it never merges.
     if !cloud { may_start_merging(&settings, from_issue, switches.auto_merge, actor)?; }
     // A project in Trial starts its runs in it, whoever starts them and
