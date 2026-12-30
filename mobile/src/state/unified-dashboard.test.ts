@@ -158,6 +158,12 @@ describe("unified dashboard lane classification", () => {
     expect(classifyHostSessionLane(done).lane).toBe("done");
   });
 
+  it("tells a failed turn on its card and leaves it in the lane its pull request put it in", () => {
+    const pr = { number: 7, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", checks: "FAILURE", inMergeQueue: false };
+    const session = makeSession({ id: "failed", rowStatus: { tabs: [{ status: "completed", activity: "turn_failed" }], branch: "b", branchStatus: { branch: "b", checked: true, headMatches: true, pr } } });
+    expect(classifyHostSessionLane(session)).toMatchObject({ lane: "in_review", urgency: 0, status: { id: "turn_failed", label: "Failed" } });
+  });
+
   it("classifies cloud workspaces without waking stopped compute", () => {
     const stopped = makeCloudItem("ws-stopped", "stopped");
     const stoppedRes = classifyCloudWorkspaceLane(stopped);

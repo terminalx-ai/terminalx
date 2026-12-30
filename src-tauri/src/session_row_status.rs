@@ -116,8 +116,12 @@ fn parse_refs(text: &str) -> LocalRefs {
 /// A tab's row activity. Asks and setup states come first; then an idle tab
 /// with background tasks the chat lists (`listed`, read live on every listing)
 /// or that the off-path scan found (`scanned`) is working in the background.
-fn tab_activity(status: TabStatus, asked: Option<&'static str>, listed: bool, scanned: impl FnOnce() -> bool) -> Option<&'static str> {
-    asked.or_else(|| (!matches!(status, TabStatus::InProgress | TabStatus::Waiting) && (listed || scanned())).then_some("background"))
+/// Last, a turn that `failed` says so until it is read: an end nobody has
+/// looked at is `Completed`, and only such a tab is told as failed.
+fn tab_activity(status: TabStatus, asked: Option<&'static str>, listed: bool, failed: bool, scanned: impl FnOnce() -> bool) -> Option<&'static str> {
+    asked
+        .or_else(|| (!matches!(status, TabStatus::InProgress | TabStatus::Waiting) && (listed || scanned())).then_some("background"))
+        .or_else(|| (failed && status == TabStatus::Completed).then_some("turn_failed"))
 }
 
 fn background_jobs(jobs: Vec<(String, Option<u32>, bool)>, scan: impl FnOnce() -> Option<String>) -> HashSet<String> {
@@ -163,16 +167,20 @@ impl SessionManager {
             let tabs: Vec<_> = session.tabs.iter().map(|tab| {
                 let key = key_of(&session.id, &tab.id);
                 let runtime = self.tabs.lock().unwrap().get(&key).cloned();
-                let (status, activity, listed) = runtime.as_ref().map(|rt| {
+                let (status, activity, listed, failed) = runtime.as_ref().map(|rt| {
                     let rt = rt.lock().unwrap();
+                    // One loaded from disk begins idle, whatever its tab was left as: a failed turn nobody has read
+                    // is still the tab's to tell, until this runtime knows of something newer.
+                    let status = if rt.status == TabStatus::Idle && rt.turn_failed && tab.turn_failed() { tab.status } else { rt.status };
                     (
-                        rt.status,
+                        status,
                         activity(&rt),
                         !rt.last_background_tasks.is_empty() || !rt.structured_active_subagents.is_empty(),
+                        rt.turn_failed,
                     )
-                }).unwrap_or((tab.status, None, false));
+                }).unwrap_or((tab.status, None, false, tab.turn_failed()));
                 let listed = listed || self.has_active_swarm_work(&session.id, &tab.id);
-                let activity = tab_activity(status, activity, listed, || self.row_prs.background(&key));
+                let activity = tab_activity(status, activity, listed, failed, || self.row_prs.background(&key));
                 json!({"status":status,"activity":activity})
             }).collect();
             let carries = eligible(session, key) && !shared.contains(&session.id);
@@ -609,18 +617,29 @@ mod tests {
     #[test]
     fn listed_background_tasks_make_an_idle_tab_work_in_the_background() {
         for status in [TabStatus::Idle, TabStatus::Completed] {
-            assert_eq!(tab_activity(status, None, true, || false), Some("background"));
+            assert_eq!(tab_activity(status, None, true, false, || false), Some("background"));
         }
-        assert_eq!(tab_activity(TabStatus::Idle, None, false, || false), None);
-        assert_eq!(tab_activity(TabStatus::Idle, None, false, || true), Some("background"));
-        assert_eq!(tab_activity(TabStatus::InProgress, None, true, || true), None);
-        assert_eq!(tab_activity(TabStatus::Idle, Some("needs_answer"), true, || true), Some("needs_answer"));
+        assert_eq!(tab_activity(TabStatus::Idle, None, false, false, || false), None);
+        assert_eq!(tab_activity(TabStatus::Idle, None, false, false, || true), Some("background"));
+        assert_eq!(tab_activity(TabStatus::InProgress, None, true, false, || true), None);
+        assert_eq!(tab_activity(TabStatus::Idle, Some("needs_answer"), true, false, || true), Some("needs_answer"));
         // The listed tasks need no process scan.
         assert_eq!(background_jobs(vec![("listed".into(), Some(7), true)], || panic!("listed tasks need no scan")), ["listed".into()].into());
-        let input = json!({"tabs":[{"status":TabStatus::Completed,"activity":tab_activity(TabStatus::Completed, None, true, || false)}],"branch":null,"branchStatus":null});
+        let input = json!({"tabs":[{"status":TabStatus::Completed,"activity":tab_activity(TabStatus::Completed, None, true, false, || false)}],"branch":null,"branchStatus":null});
         let row = select(&input);
         assert_eq!(row["id"], "background");
         assert_eq!(row["label"], "Working");
+    }
+    #[test]
+    fn a_failed_turn_is_told_until_it_is_read_or_the_next_one_starts() {
+        let shown = |status, failed, listed| select(&json!({"tabs":[{"status":status,"activity":tab_activity(status, None, listed, failed, || false)}]}))["id"].clone();
+        assert_eq!(shown(TabStatus::Completed, true, false), "turn_failed");
+        // Read, or at work again: the same conversation, and nothing of it is left on the row.
+        assert_eq!(shown(TabStatus::Idle, true, false), "no_changes");
+        assert_eq!(shown(TabStatus::InProgress, true, false), "working");
+        assert_eq!(shown(TabStatus::Completed, false, false), "no_changes");
+        // Something of it still runs: that is what the row says first.
+        assert_eq!(shown(TabStatus::Completed, true, true), "background");
     }
     #[test]
     fn local_changes_update_before_remote_poll_and_a_shared_branch_reads_one_pr() {

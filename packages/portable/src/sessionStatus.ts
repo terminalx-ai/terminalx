@@ -1,6 +1,7 @@
 import rules from "./sessionStatusRules.json";
 
-export type AgentActivity = "needs_permission" | "needs_answer" | "review_plan" | "setting_up" | "setup_failed" | "stopping" | "background";
+/** `turn_failed`: the last turn ended in an error and nobody has looked since. It comes only with a `completed` tab. */
+export type AgentActivity = "needs_permission" | "needs_answer" | "review_plan" | "setting_up" | "setup_failed" | "stopping" | "background" | "turn_failed";
 export interface StatusTab {
   status: "idle" | "in_progress" | "completed" | "waiting";
   activity?: AgentActivity | null;

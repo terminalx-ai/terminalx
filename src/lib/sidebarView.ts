@@ -107,7 +107,8 @@ export interface SidebarStatusSession {
   lastMessageAt?: string | null;
 }
 
-const ACTIVITY_STATUS_GROUP: Record<AgentActivity, "needs_attention" | "running"> = {
+// A failed turn nobody has looked at is an unread one: it stays in that group, with its own mark.
+const ACTIVITY_STATUS_GROUP: Partial<Record<AgentActivity, "needs_attention" | "running">> = {
   needs_permission: "needs_attention",
   needs_answer: "needs_attention",
   review_plan: "needs_attention",

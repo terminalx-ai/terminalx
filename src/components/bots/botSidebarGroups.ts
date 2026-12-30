@@ -35,6 +35,8 @@ export interface BotSidebarGroup {
   quietRunsOpen: boolean;
   /** The runs of its duties that failed and were not followed by another yet. */
   failedRuns: readonly string[];
+  /** How many of its other chats ended their last turn in an error that nobody has looked at. */
+  failed: number;
   /** How many of its listed sessions work, and how many wait on the person: said on its own row while it is folded. */
   working: number;
   waiting: number;
@@ -55,6 +57,8 @@ export interface BotSidebarGroup {
 
 const NO_WORKERS: Record<string, SessionEntry[]> = {};
 const has = (status: "waiting" | "in_progress") => (session: SessionEntry) => session.tabs.some((tab) => tab.status === status);
+/** A turn that ended in an error, until it is read or the next one starts. */
+const turnFailed = (session: SessionEntry) => session.tabs.some((tab) => tab.status === "completed" && tab.turnFailed === true);
 const inTurn = (session: SessionEntry) => session.tabs.some((tab) => tab.status === "waiting" || tab.status === "in_progress");
 
 type DutyRecords = Pick<ReturnType<typeof useAutomationStore>, "automations" | "runs">;
@@ -85,7 +89,7 @@ function sameWorkers(a: BotSidebarGroup["workersOf"], b: BotSidebarGroup["worker
   return a === b || (keys.length === Object.keys(b).length && keys.every((key) => !!b[key] && sameList(a[key], b[key])));
 }
 function sameGroup(a: BotSidebarGroup, b: BotSidebarGroup): boolean {
-  return a.bot === b.bot && a.open === b.open && a.working === b.working && a.waiting === b.waiting && a.started === b.started && a.asking === b.asking && a.trouble === b.trouble
+  return a.bot === b.bot && a.open === b.open && a.working === b.working && a.waiting === b.waiting && a.failed === b.failed && a.started === b.started && a.asking === b.asking && a.trouble === b.trouble
     && a.selectedId === b.selectedId && a.pageOpen === b.pageOpen && a.runs === b.runs
     && a.doing?.state === b.doing?.state && a.doing?.what === b.doing?.what && a.doing?.workers === b.doing?.workers
     && a.quietRunsOpen === b.quietRunsOpen && sameList(a.quietRuns, b.quietRuns) && sameList(a.failedRuns, b.failedRuns)
@@ -121,7 +125,7 @@ export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGrou
       const holds = (chat: SessionEntry) => chat.id === selectedSessionId || familyHolds(nested.workersOf, chat.id, selectedSessionId);
       // One that runs, waits, failed, is pinned or leads a run at work has a row like any chat, and so has the open one
       // while the line is closed.
-      const quiet = (chat: SessionEntry) => isDutyRun(chat) && !chat.pinned && !inTurn(chat) && !failedRuns.includes(chat.id)
+      const quiet = (chat: SessionEntry) => isDutyRun(chat) && !chat.pinned && !inTurn(chat) && !turnFailed(chat) && !failedRuns.includes(chat.id)
         && !(nested.workersOf[chat.id] ?? []).some(inTurn) && (quietRunsOpen || !holds(chat));
       const chats = ordered.filter((chat) => !quiet(chat));
       const quietRuns = ordered.filter(quiet);
@@ -133,10 +137,11 @@ export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGrou
       const group: BotSidebarGroup = {
         bot,
         chats,
-        shown: whole ? chats : chats.filter((chat, index) => index < PROJECT_VISIBLE_LIMIT || inTurn(chat) || holds(chat)),
+        shown: whole ? chats : chats.filter((chat, index) => index < PROJECT_VISIBLE_LIMIT || inTurn(chat) || turnFailed(chat) || holds(chat)),
         quietRuns,
         quietRunsOpen,
         failedRuns,
+        failed: own.filter((session) => turnFailed(session) && !failedRuns.includes(session.id)).length,
         working: own.filter(has("in_progress")).length,
         waiting: own.filter(has("waiting")).length,
         workersOf: nested.workersOf,

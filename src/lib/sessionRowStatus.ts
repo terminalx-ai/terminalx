@@ -23,6 +23,7 @@ const CLEARED_ON_IN_PROGRESS = new Set([
   "setup_failed",
   "stopping",
   "background",
+  "turn_failed",
 ]);
 const CLEARED_ON_COMPLETED = new Set([
   "stopping",
@@ -33,6 +34,7 @@ const CLEARED_ON_COMPLETED = new Set([
   "setup_failed",
 ]);
 const CLEARED_ON_IDLE = new Set([
+  "turn_failed",
   "stopping",
   "setting_up",
   "needs_permission",
@@ -107,7 +109,7 @@ export function refreshSessionRowSoon(sessionId: string) {
  */
 export function syncSessionTabStatus(
   sessionId: string,
-  tabs: readonly { status: SessionStatusInput["tabs"][number]["status"] }[],
+  tabs: readonly { status: SessionStatusInput["tabs"][number]["status"]; turnFailed?: boolean }[],
 ) {
   statusEpoch += 1;
   localEpochBySession.set(sessionId, statusEpoch);
@@ -121,6 +123,7 @@ export function syncSessionTabStatus(
         if (activity && CLEARED_ON_IDLE.has(activity)) activity = null;
       } else if (tab.status === "completed") {
         if (activity && CLEARED_ON_COMPLETED.has(activity)) activity = null;
+        if (tab.turnFailed) activity ??= "turn_failed";
       } else if (tab.status === "in_progress") {
         if (activity && CLEARED_ON_IN_PROGRESS.has(activity)) activity = null;
       }

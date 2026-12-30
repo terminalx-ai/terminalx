@@ -4,7 +4,7 @@ import sharedCases from "./sharedBranchCases.json";
 import { combinedSessionStatus, SESSION_STATUSES, sessionStatus, sharedBranchSessions, statusText, statusTooltip, type SessionStatusInput } from "./sessionStatus";
 
 /** The screens' set (17.07, 02.15): no other label may reach a row. */
-const SCREEN_LABELS = ["Working", "Needs approval", "Needs you", "Checks failing", "Ready to merge", "Draft PR", "In review", "Merged", "Uncommitted", "No changes", "Not started"];
+const SCREEN_LABELS = ["Working", "Needs approval", "Needs you", "Failed", "Checks failing", "Ready to merge", "Draft PR", "In review", "Merged", "Uncommitted", "No changes", "Not started"];
 
 describe("session status shared by desktop, CLI and phone", () => {
   it.each(cases)("$name", ({ input, expected }) => {

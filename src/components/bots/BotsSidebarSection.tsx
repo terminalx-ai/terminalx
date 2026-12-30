@@ -191,7 +191,7 @@ function BotsList({ groups }: { groups: BotSidebarGroup[] }) {
 
 /** An expandable Bot parent group with its indented live chats underneath (SuperDesign 45.01 / 45.05). */
 const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
-  const { bot, chats, shown, quietRuns, quietRunsOpen, failedRuns, working, waiting, workersOf, runs, open: expanded, started, doing, asking, trouble, selectedId, pageOpen } = group;
+  const { bot, chats, shown, quietRuns, quietRunsOpen, failedRuns, failed, working, waiting, workersOf, runs, open: expanded, started, doing, asking, trouble, selectedId, pageOpen } = group;
   // What is drawn is what folds: the default follows the bot's work, so the opposite of it is what a press asks for.
   const fold = (key: string, open: boolean) => setPrefs({ sidebarSections: { ...getPrefs().sidebarSections, [key]: open ? "collapsed" : "expanded" } });
   const toggleFold = () => fold(botGroupKey(bot.id), expanded);
@@ -207,7 +207,10 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
   // Folded, its row carries what its chats' rows would say; one state never hides another.
   const inFold = expanded ? [] : [
     waiting > 0 && !(asking > 0) && { state: "waiting", text: `${waiting} ${waiting === 1 ? "session waits" : "sessions wait"} for you` },
-    failedRuns.length > 0 && { state: "failed", text: `${failedRuns.length} duty ${failedRuns.length === 1 ? "run" : "runs"} failed` },
+    failed + failedRuns.length > 0 && { state: "failed", text: [
+      failed > 0 && `${failed} ${failed === 1 ? "chat" : "chats"} failed`,
+      failedRuns.length > 0 && `${failedRuns.length} duty ${failedRuns.length === 1 ? "run" : "runs"} failed`,
+    ].filter(Boolean).join(", ") },
     working > 0 && { state: "working", text: `${working} ${working === 1 ? "session" : "sessions"} at work` },
   ].filter((mark) => mark !== false);
   const status = bot.paused ? pausedStatus(bot, held) : statusLine(bot, doing);

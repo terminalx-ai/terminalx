@@ -238,6 +238,12 @@ export function classifyHostSessionLane(
   const status = precomputedStatus ?? sessionStatus(input);
   const manual = session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null;
 
+  // A failed turn is told on the card; the lane stays the one its branch and workspace put it in, never "Done" for it.
+  if (status.id === "turn_failed") {
+    const rest = sessionStatus({ ...input, tabs: input.tabs.map((tab) => ({ status: tab.status })) });
+    return { ...classifyHostSessionLane(session, rest), status };
+  }
+
   // As the desktop's board (`sessionColumn`): an agent that waits comes first, then what the session's pipeline is at.
   const pipeline = session.pipeline ? pipelineGroup(session.pipeline) : null;
   if (pipeline && !(NEEDS_YOU_STATUS_IDS.has(status.id) && status.id !== "merge_conflict")) {

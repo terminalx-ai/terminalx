@@ -146,6 +146,35 @@ describe("a bot's own chats", () => {
   });
 });
 
+describe("a chat whose turn failed", () => {
+  const failed = (id: string, hours: number, more = {}) => { const entry = chat(id, hours, more, "completed"); return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, turnFailed: true })), rowStatus: { tabs: [{ status: "completed", activity: "turn_failed" }] } } as SessionEntry; };
+
+  it("says Failed in a word on its row, in place of the unread dot, for a bot's chat and for any session", async () => {
+    const own = session("own", 4, { branch: "own" }, "completed");
+    await show([home(), failed("broke", 3), { ...own, rowStatus: { tabs: [{ status: "completed", activity: "turn_failed" }] } } as SessionEntry, session("fine", 5, { branch: "fine" }, "completed")]);
+    for (const title of ["Title broke", "Title own"]) {
+      const mark = within(rowOf(title)).getByTestId("row-status-dot");
+      expect([mark.dataset.statusTone, mark.textContent, mark.title]).toEqual(["error", "Failed", "Failed"]);
+      expect(within(rowOf(title)).queryByTestId("row-unread-dot")).toBeNull();
+      expect(within(rowOf(title)).getByRole("button", { description: /Unread\.\s*Failed/ })).toBeTruthy();
+    }
+    expect(within(rowOf("Title fine")).queryByTestId("row-status-dot")).toBeNull();
+    expect(within(rowOf("Title fine")).getByTestId("row-unread-dot")).toBeTruthy();
+  });
+
+  it("is counted on its bot's row while that is folded", async () => {
+    prefs.setPrefs({ sidebarSections: { "bot:b1": "collapsed" } });
+    await show([home(), failed("broke", 3)]);
+    expect(screen.queryAllByTestId("bot-row-folded-mark").map((mark) => [mark.dataset.state, mark.title])).toEqual([["failed", "1 chat failed"]]);
+    expect(screen.getByRole("button", { name: /^Atlas, CTO.*1 chat failed/ })).toBeTruthy();
+  });
+
+  it("has a row however old it is", async () => {
+    await show([home(), ...Array.from({ length: 8 }, (_, i) => chat(`c${i}`, 50 - i)), failed("broke", 1)]);
+    expect(titles(bots())).toContain("Title broke");
+  });
+});
+
 describe("a folded bot", () => {
   it.each([null, { at: at(1), by: "owner" }])("says on its own row that a chat waits, a duty run failed and another works, none hiding the others (paused: %o)", async (paused) => {
     mocks.bots = [{ ...atlas, paused }];

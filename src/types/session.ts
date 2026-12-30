@@ -50,6 +50,8 @@ export interface TabEntry {
    */
   transport?: "experimentalCodexStdio" | "structuredStdio";
   status: TabStatus;
+  /** Its last turn ended in an error and nobody has looked since: said only while `status` is `completed`. */
+  turnFailed?: boolean;
   /** A persisted reminder, independent of the agent status. */
   markedUnread?: boolean;
   created: string;

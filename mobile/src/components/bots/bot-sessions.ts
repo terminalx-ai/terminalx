@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Bot, BotChat, BotTeamLine, NeedsYouEntry } from "@mobile/data/bots";
 import type { HostApi, SessionSummary } from "@mobile/data/host-api";
+import { sessionStatus } from "@terminalx/portable/sessionStatus";
 
 export type BotSessionOrigin =
   | "home"
@@ -88,14 +89,8 @@ function summaryState(summary: SessionSummary | undefined): {
   if (!summary) return { running: false, unread: false, failed: false };
   const running = summary.tabs.some((tab) => tab.status === "in_progress");
   const unread = summary.tabs.some((tab) => Boolean(tab.markedUnread));
-  const rowStatus = summary.rowStatus as { state?: string; status?: string; failed?: boolean } | undefined;
-  const failed = Boolean(
-    rowStatus?.failed ||
-      rowStatus?.state === "failed" ||
-      rowStatus?.state === "error" ||
-      rowStatus?.status === "failed" ||
-      rowStatus?.status === "error",
-  );
+  // The shared rule, as on every other row: a turn that ended in an error, until it is read or the next one starts.
+  const failed = !!summary.rowStatus && sessionStatus(summary.rowStatus).id === "turn_failed";
   return { running, unread, failed };
 }
 

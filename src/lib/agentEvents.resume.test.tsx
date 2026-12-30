@@ -44,7 +44,7 @@ it("merges missed chat history with concurrent events and verified status withou
   expect(hook.result.current.events.map((e) => e.id)).toEqual(["before", "missed", "live"]);
   expect(hook.result.current.compactionContinuityKnown).toBe(true);
   expect(mocks.loadEvents).toHaveBeenCalledTimes(2);
-  expect(mocks.patchTab).toHaveBeenCalledWith("synthetic", "tab", { status: "waiting" });
+  expect(mocks.patchTab).toHaveBeenCalledWith("synthetic", "tab", { status: "waiting", turnFailed: false });
   hook.unmount();
 });
 
@@ -252,11 +252,11 @@ it("reads missed history and status again over a new live connection, as on resu
   await store.loadTab("synthetic", "tab");
   await store.subscribeAgentEvents();
   const hook = renderHook(() => store.useTabLog("synthetic", "tab"));
-  mocks.listSessions.mockResolvedValue([{ id: "synthetic", tabs: [{ id: "tab", status: "completed" }] }]);
+  mocks.listSessions.mockResolvedValue([{ id: "synthetic", tabs: [{ id: "tab", status: "completed", turnFailed: true }] }]);
   mocks.loadEvents.mockResolvedValueOnce([event("before", 1), event("during the gap", 2)]);
   await act(async () => listeners.get("local_runtime_reattached")!({ payload: { generation: 2 } }));
   await vi.waitFor(() => expect(hook.result.current.events.map((e) => e.id)).toEqual(["before", "during the gap"]));
-  expect(mocks.patchTab).toHaveBeenCalledWith("synthetic", "tab", { status: "completed" });
+  expect(mocks.patchTab).toHaveBeenCalledWith("synthetic", "tab", { status: "completed", turnFailed: true });
   hook.unmount();
 });
 

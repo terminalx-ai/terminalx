@@ -371,6 +371,8 @@ export function rowStatusPill(
   status: StatusDescription,
   options?: { hasDiffStats?: boolean },
 ): { tone: "working" | "waiting" | "error"; label: string } | null {
+  // The counts stand for work that went well: a failed turn is said beside them.
+  if (status.id === "turn_failed") return { tone: "error", label: status.label };
   if (options?.hasDiffStats) return null;
   switch (status.icon) {
     case "working":
@@ -2869,7 +2871,7 @@ export const ConversationRow = memo(function ConversationRow({
       ? "merged"
       : rowStatus.icon === "draft" || prInfo?.draft
         ? "draft"
-        : (rowStatus.icon === "failing" && (rowStatus.pr != null || prInfo != null)) || (prInfo?.state === "OPEN" && (prInfo.checks === "FAILURE" || prInfo.checks === "ERROR"))
+        : (rowStatus.id === "checks_failing" && (rowStatus.pr != null || prInfo != null)) || (prInfo?.state === "OPEN" && (prInfo.checks === "FAILURE" || prInfo.checks === "ERROR"))
           ? "failing"
           : rowStatus.pr != null || rowStatus.icon === "pr" || rowStatus.icon === "ready" || prInfo?.state === "OPEN"
             ? "open"
@@ -2908,18 +2910,22 @@ export const ConversationRow = memo(function ConversationRow({
   // A row that is working, waiting or unread says that instead of its age, which then tells nothing new.
   const statusSaysIt = !shape && !showJumpBadge && !worker && !runLead && (unread || (!!calmMark && quietSignal?.state !== "offline"));
   // Unread is the title in the foreground colour and this dot, never bold: bold widens the text and re-truncates it.
-  const unreadDot = unread ? <UnreadDot className={yieldsToRowActions} /> : null;
+  // A failed turn is unread by nature: its own mark says both.
+  const turnFailed = rowStatus.id === "turn_failed";
+  const unreadDot = unread && !turnFailed ? <UnreadDot className={yieldsToRowActions} /> : null;
   // Without marks or pills, one quiet pinwheel says the row works, needs you or failed.
   const calmDot = calmMark && quietSignal?.state !== "offline" ? (() => {
     const pinwheelState = pinwheelForStatus(rowStatus) ?? TONE_PINWHEEL[calmMark.tone];
     return (
       <span
         aria-hidden
-        title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? "Error" : "Working"}
+        title={calmMark.tone === "waiting" ? "Needs you" : calmMark.tone === "error" ? calmMark.label : "Working"}
         data-testid="row-status-dot"
         data-status-tone={calmMark.tone}
-        className={cn("inline-flex shrink-0", yieldsToRowActions)}
+        className={cn("inline-flex shrink-0 items-center gap-1.5", yieldsToRowActions)}
       >
+        {/* A failure is said in a word too: red beside amber is not told apart by everyone. */}
+        {turnFailed && <span className="text-xs text-destructive">{calmMark.label}</span>}
         {pinwheelState === "working"
           ? <WorkingIndicator decorative />
           : <StatusPinwheel state={pinwheelState} decorative />}

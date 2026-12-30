@@ -287,6 +287,22 @@ impl TabEntry {
         self.follow.front == Front::ByHand
     }
 
+    /// Whether the tab's last turn ended in an error and nobody has looked at it since. It qualifies
+    /// [`TabStatus::Completed`] and says nothing beside another status. Kept in `unknown` like
+    /// [`Self::added_dirs`], so an older app carries it through and the row survives a restart.
+    pub fn turn_failed(&self) -> bool {
+        self.status == TabStatus::Completed && self.unknown.get("turnFailed").is_some_and(|failed| failed == true)
+    }
+
+    /// Record how the turn ended, with the status it left the tab in.
+    pub fn set_turn_failed(&mut self, failed: bool) {
+        if failed && self.status == TabStatus::Completed {
+            self.unknown.insert("turnFailed".into(), true.into());
+        } else {
+            self.unknown.remove("turnFailed");
+        }
+    }
+
     /// Extra directories linked to this tab via `/add-dir` or the `@` menu (PRO-213).
     /// Persisted in `unknown["addedDirs"]` so existing tab serialization stays additive.
     pub fn added_dirs(&self) -> Vec<String> {
@@ -1386,7 +1402,10 @@ pub fn set_tabs_unread(tabs: &[UnreadTab], unread: bool) -> Result<Vec<SessionEn
                 if !tab_ids.remove(tab.id.as_str()) { continue; }
                 if tab.marked_unread != unread || (!unread && tab.status == TabStatus::Completed) {
                     tab.marked_unread = unread;
-                    if !unread && tab.status == TabStatus::Completed { tab.status = TabStatus::Idle; }
+                    if !unread && tab.status == TabStatus::Completed {
+                        tab.status = TabStatus::Idle;
+                        tab.set_turn_failed(false);
+                    }
                     dirty = true;
                 }
             }

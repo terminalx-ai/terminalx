@@ -3036,6 +3036,9 @@ pub struct TabRuntime {
     stdio_compaction: Option<compaction::Token>,
     stdio_starting: bool,
     setup_failed: bool,
+    /// The last turn of the conversation ended in an error. Told only while that end is unread
+    /// (`TabStatus::Completed`): the next turn and a look at the chat both take it off the row.
+    turn_failed: bool,
     /// Each frame with the phone or share a prompt came from, if any.
     stdio_writer: Option<std::sync::mpsc::SyncSender<codex_stdio::Delivery>>,
     /// The phone or share the prompt just sent came from, until its frame is
@@ -3627,6 +3630,16 @@ pub struct TabStatusEvent {
     pub session_id: String,
     pub tab_id: String,
     pub status: TabStatus,
+}
+
+/// A tab's status with how its turn ended, which is said only when it failed.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TabStatusTold {
+    #[serde(flatten)]
+    event: TabStatusEvent,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    turn_failed: bool,
 }
 
 /// Told to the frontend when a tab's CLI gets its terminal pane, so the pane
@@ -7931,7 +7944,7 @@ impl SessionManager {
             compact_boundary_at: None,
             source_timestamp: None,
             message_times: HashMap::new(),
-            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
+            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: tab.turn_failed(), stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
             stdio_retiring: None,
             codex_project_left_out: false,
             turn_started_at: None,
@@ -8248,6 +8261,12 @@ impl SessionManager {
                 Payload::TurnCompleted { status, .. } => rt.incident(|incidents, ctx| incidents.turn_ended(ctx, ev.seq, *status)),
                 _ => {}
             }
+            // Every engine's turns pass here, so the row's "Failed" is decided once for all of them.
+            match &ev.payload {
+                Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. } => rt.turn_failed = false,
+                Payload::TurnCompleted { status, auth_failed, .. } => rt.turn_failed = *status == TurnStatus::Error || *auth_failed,
+                _ => {}
+            }
         }
         if matches!(ev.payload, Payload::TurnCompleted { .. }) && ev.subagent.is_none() { settle_asker(rt); }
         // When a bot at Full access is at work (PRO-502): a mention from the owner's account
@@ -8538,7 +8557,8 @@ impl SessionManager {
         if rt.status == status { return false; }
         rt.status = status;
         self.observer.tab_status(rt.key(), status);
-        self.sink.emit("tab_status", &TabStatusEvent { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), status });
+        let event = TabStatusEvent { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), status };
+        self.sink.emit("tab_status", &TabStatusTold { event, turn_failed: status == TabStatus::Completed && rt.turn_failed });
         self.notify_waiters();
         true
     }
@@ -8548,8 +8568,10 @@ impl SessionManager {
         let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
         // Serialize status writes under the runtime lock so an old running
         // write cannot overwrite a newer waiting/idle state.
+        let failed = rt.turn_failed;
         let _ = index::update_tab(&sid, &tid, |t| {
             t.status = status;
+            t.set_turn_failed(failed);
             Ok(())
         });
     }
@@ -15098,6 +15120,7 @@ impl SessionManager {
         // Save before publishing; a failed write must not acknowledge a read.
         if !unread {
             for rt in &mut guards {
+                rt.turn_failed = false;
                 if rt.status == TabStatus::Completed {
                     // A read is not agent activity and must not reorder the dashboard.
                     self.announce_display_status(rt, TabStatus::Idle);

@@ -23,6 +23,7 @@ const NEEDS_STATUS_IDS = new Set([
   "needs_answer",
   "review_plan",
   "setup_failed",
+  "turn_failed",
   "needs_attention",
   "merge_conflict",
   "checks_failing",

@@ -153,3 +153,21 @@ it("moves immediately from Needs attention to Running when resolved, then to Idl
     rows.read.mockClear();
   }
 });
+
+it("tells a failed turn as soon as it ends, and drops it when it is read or the next one starts", async () => {
+  vi.useFakeTimers();
+  // The poll never answers here: what is shown is what the live status said.
+  rows.read.mockResolvedValueOnce({ fails: { tabs: [{ status: "in_progress", activity: null }] } });
+  sessionsStore.sessions = [{ id: "fails", tabs: [{ id: "t", status: "in_progress" }] }];
+  const { result } = renderHook(() => useSessionRowStatus([{ id: "fails", tabs: [{ status: "in_progress" }] } as never]));
+  await flush();
+  rows.read.mockImplementation(() => new Promise(() => {}));
+  act(() => setTabStatus("fails", "t", "completed", true));
+  expect(result.current).toMatchObject({ id: "turn_failed", label: "Failed", color: "del" });
+  act(() => setTabStatus("fails", "t", "idle"));
+  expect(result.current.id).toBe("no_changes");
+  act(() => setTabStatus("fails", "t", "in_progress"));
+  act(() => setTabStatus("fails", "t", "completed", true));
+  act(() => setTabStatus("fails", "t", "in_progress"));
+  expect(result.current.id).toBe("working");
+});

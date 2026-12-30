@@ -183,7 +183,7 @@ function cloudRowStatusPill(status: StatusDescription): { tone: "working" | "wai
     case "attention":
       return { tone: "waiting", label: "Waiting" };
     case "failing":
-      return { tone: "error", label: "Error" };
+      return { tone: "error", label: status.id === "turn_failed" ? status.label : "Error" };
     default:
       return null;
   }
@@ -948,7 +948,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
           {calmPinwheel && (
             <span
               aria-hidden
-              title={calmPinwheel === "needs-you" ? "Needs you" : calmPinwheel === "failed" ? "Error" : "Working"}
+              title={calmPinwheel === "needs-you" ? "Needs you" : calmPinwheel === "failed" ? (rowStatus.id === "turn_failed" ? "Failed" : "Error") : "Working"}
               data-testid="row-status-dot"
               data-status-tone={calmPinwheel === "needs-you" ? "waiting" : calmPinwheel === "failed" ? "error" : "working"}
               className={cn("inline-flex shrink-0", yieldsToRowActions)}

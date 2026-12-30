@@ -35,7 +35,7 @@ const NEEDS_YOU = new Set(["needs_answer", "needs_permission", "review_plan", "n
 const MARKS: Record<string, RowMark> = {
   needs_answer: "answer", needs_attention: "answer",
   needs_permission: "approval", review_plan: "approval",
-  setup_failed: "failed", merge_conflict: "failed", checks_failing: "failed",
+  setup_failed: "failed", turn_failed: "failed", merge_conflict: "failed", checks_failing: "failed",
   merged: "done", ready_to_merge: "done", in_merge_queue: "done",
 };
 
@@ -89,7 +89,8 @@ export const LIVE_STATUS_FILTERS: readonly { id: LiveStatusFilter; label: string
 
 export const LIVE_STATUS_SECTION_PREFIX = "live-status:";
 
-const LIVE_ACTIVITY_GROUP: Record<AgentActivity, "needs_attention" | "running"> = {
+// A failed turn nobody has looked at is an unread one, as on the desktop.
+const LIVE_ACTIVITY_GROUP: Partial<Record<AgentActivity, "needs_attention" | "running">> = {
   needs_permission: "needs_attention",
   needs_answer: "needs_attention",
   review_plan: "needs_attention",

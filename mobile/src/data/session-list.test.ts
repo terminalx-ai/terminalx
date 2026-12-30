@@ -57,7 +57,7 @@ describe("a row's status", () => {
     expect(marks).toEqual({
       needs_permission: "approval", needs_answer: "answer", review_plan: "approval", setup_failed: "failed", needs_attention: "answer",
       stopping: "working", setting_up: "working", working: "working", background: "working",
-      merged: "done", merge_conflict: "failed", checks_failing: "failed", in_merge_queue: "done", draft: "idle", checks_running: "idle",
+      turn_failed: "failed", merged: "done", merge_conflict: "failed", checks_failing: "failed", in_merge_queue: "done", draft: "idle", checks_running: "idle",
       ready_to_merge: "done", open_pr: "idle", uncommitted: "idle", local_only: "idle", not_started: "idle", shares_branch: "idle", no_changes: "idle",
     });
   });

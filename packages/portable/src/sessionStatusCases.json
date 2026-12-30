@@ -42,5 +42,10 @@
   {"name": "attention outranks the workspace", "input": {"tabs": [{"status": "waiting", "activity": "review_plan"}], "work": "uncommitted"}, "expected": "review_plan"},
   {"name": "shares_branch", "input": {"tabs": [{"status": "idle"}], "branch": "feature", "sharedBranch": true, "started": true}, "expected": "shares_branch"},
   {"name": "a session sharing a branch still shows its agent state", "input": {"tabs": [{"status": "waiting", "activity": "needs_permission"}], "branch": "feature", "sharedBranch": true}, "expected": "needs_permission"},
-  {"name": "clean workspace", "input": {"tabs": [{"status": "idle"}], "branch": "feature", "work": "none", "started": true}, "expected": "no_changes"}
+  {"name": "clean workspace", "input": {"tabs": [{"status": "idle"}], "branch": "feature", "work": "none", "started": true}, "expected": "no_changes"},
+  {"name": "turn_failed", "input": {"tabs": [{"status": "completed", "activity": "turn_failed"}], "branch": "feature", "branchStatus": {"branch": "feature", "checked": true, "pr": {"number": 7, "state": "OPEN", "draft": false, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "checks": "SUCCESS", "inMergeQueue": false}, "headMatches": true}}, "expected": "turn_failed"},
+  {"name": "a failed turn that was read is gone, whatever was last heard of it", "input": {"tabs": [{"status": "idle", "activity": "turn_failed"}]}, "expected": "no_changes"},
+  {"name": "a failed turn is gone once the next one starts", "input": {"tabs": [{"status": "in_progress", "activity": "turn_failed"}]}, "expected": "working"},
+  {"name": "a tab at work outranks a failed turn elsewhere", "input": {"tabs": [{"status": "completed", "activity": "turn_failed"}, {"status": "in_progress"}]}, "expected": "working"},
+  {"name": "a question outranks a failed turn elsewhere", "input": {"tabs": [{"status": "completed", "activity": "turn_failed"}, {"status": "waiting", "activity": "needs_answer"}]}, "expected": "needs_answer"}
 ]

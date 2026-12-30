@@ -3,6 +3,7 @@ import { RowActions, actionRow } from "@/components/layout/RowActions";
 import { ConversationMenuItems, RowContextMenu, rowMenuKeys } from "@/components/layout/SessionSidebar";
 import { ArchiveRowButton } from "@/components/layout/SessionRowExtras";
 import { Button } from "@/components/ui/button";
+import { StateWord } from "@/components/ui/page";
 import { WorkingIndicator } from "@/components/ui/StatusPinwheel";
 import { AsyncContextMenu, AsyncDropdownMenu, ContextMenuTrigger, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/menu";
 import { chatSource } from "@/lib/botChats";
@@ -40,6 +41,7 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place }: {
   place?: string;
 }) {
   const working = chat.tabs.some((tab) => tab.status === "in_progress");
+  const failed = !working && chat.tabs.some((tab) => tab.status === "completed" && tab.turnFailed === true);
   const source = home ? null : chatSource(chat);
   const kind = chat.botChannel?.kind;
   const Icon = home ? Home : kind === "github" ? Github : kind === "linear" ? SquareKanban : kind === "slack" ? Hash : kind === "telegram" ? Send : MessageSquare;
@@ -67,6 +69,7 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place }: {
                   </span>
                 </span>
                 {working && <WorkingIndicator label="Working" className="mt-0.5 text-info" />}
+                {failed && <span className="mt-0.5 shrink-0" data-testid="bot-chat-failed"><StateWord tone="failed">Failed</StateWord></span>}
               </button>
               <RowActions className="mt-1">
                 {!home && <ArchiveRowButton session={chat} title={title} />}

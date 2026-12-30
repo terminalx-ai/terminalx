@@ -241,6 +241,16 @@ it("keeps a session the bot started in a project under it while that session ask
   expect(asks.started).toBe(0);
 });
 
+it("says that a chat's turn failed by the shared rule, until it is read or works again", async () => {
+  const { buildBotSessions } = await import("./components/bots/bot-sessions");
+  const chats = [{ sessionId: "s-ask", tabId: "t", title: "Check the build", modified: "", home: false, duty: false, running: false }];
+  const state = (...tabs: { status: "completed" | "idle" | "in_progress"; activity?: "turn_failed" }[]) => buildBotSessions({ bot: bot("b1", "Atlas"), chats, needsYouEntries: [], needsYouCount: 0, teamLine: undefined,
+    appSessions: [{ id: "s-ask", kind: "quick", title: "Check the build", project: "p", worktree: "w", modified: "", tabs: tabs.map((tab, i) => ({ id: `t${i}`, harness: "claude", status: tab.status })), rowStatus: { tabs } }] })[0].status;
+  expect(state({ status: "completed", activity: "turn_failed" })).toBe("failed");
+  expect(state({ status: "idle" })).toBe("idle");
+  expect(state({ status: "completed", activity: "turn_failed" }, { status: "in_progress" })).toBe("running");
+});
+
 it("uses the 5 canonical bot status colors in ui/bots.tsx", async () => {
   const { botStatusColor } = await import("@mobile/ui/bots");
   const samplePalette = {

@@ -478,6 +478,53 @@ fn reading_a_completed_tab_does_not_change_its_dashboard_order() {
     assert_eq!(rt.lock().unwrap().status, TabStatus::Idle);
 }
 
+/// A native or structured agent's turn that ends in an error leaves its tab `Completed`, as one that went well does.
+/// The row tells them apart until the chat is read or the next turn starts, after a restart too.
+#[test]
+fn a_failed_turn_is_told_on_the_row_until_it_is_read_or_the_next_one_starts() {
+    let rig = Rig::new(json!({}));
+    let rt = rig.rt();
+    let ends = |status| {
+        let mut rt = rt.lock().unwrap();
+        rig.manager.publish(&mut rt, Payload::UserMessage { author: None, bot: None, text: "Check the build".into(), images: Vec::new(), files: Vec::new(), baseline: None, queued: false, cwd: None }, None);
+        rig.manager.set_status(&mut rt, TabStatus::InProgress);
+        assert!(!index::get(SESSION).unwrap().tab(TAB).unwrap().turn_failed(), "a new turn takes it off");
+        rig.manager.publish(&mut rt, Payload::TurnCompleted { status, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }, None);
+        rig.manager.set_status(&mut rt, TabStatus::Completed);
+    };
+    let row = |manager: &SessionManager| {
+        let sessions = [index::get(SESSION).unwrap()];
+        row_status::select(&manager.row_statuses_among(&sessions, &sessions)[SESSION])["id"].clone()
+    };
+    ends(TurnStatus::Error);
+    assert_eq!(row(&rig.manager), "turn_failed");
+    // A runtime that has not opened the chat since: the index alone says it.
+    let later = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    assert_eq!(row(&later), "turn_failed");
+    // Loaded without being read, as for a phone's look at its last lines; and as a warm start takes it over.
+    let loaded = later.runtime(SESSION, TAB).unwrap();
+    assert_eq!(row(&later), "turn_failed");
+    loaded.lock().unwrap().status = TabStatus::Completed;
+    assert_eq!(row(&later), "turn_failed");
+    later.mark_read(SESSION, TAB).unwrap();
+    assert_ne!(row(&later), "turn_failed");
+    ends(TurnStatus::Error);
+    assert_eq!(row(&rig.manager), "turn_failed");
+    rig.manager.mark_read(SESSION, TAB).unwrap();
+    assert_ne!(row(&rig.manager), "turn_failed");
+    assert!(!index::get(SESSION).unwrap().tab(TAB).unwrap().unknown.contains_key("turnFailed"), "nothing of it is left behind");
+    ends(TurnStatus::Error);
+    ends(TurnStatus::Ok);
+    assert_ne!(row(&rig.manager), "turn_failed");
+    // A person's stop is no failure.
+    ends(TurnStatus::Aborted);
+    assert_ne!(row(&rig.manager), "turn_failed");
+}
+
 #[test]
 fn unread_bulk_and_single_noops_do_not_load_cold_transcripts() {
     let rig = Rig::new(json!({}));

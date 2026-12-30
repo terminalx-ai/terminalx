@@ -159,6 +159,7 @@ export function mapSessionSummaryToLiveState(summary: SessionSummary): LiveActiv
       case "background":
         return "working";
       case "setup_failed":
+      case "turn_failed":
         return "error";
       default:
         break;
