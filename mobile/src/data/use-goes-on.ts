@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { goesOnByItself } from "@terminalx/portable/goesOn";
 import { nextRunOut } from "./goes-on";
 import type { SessionSummary } from "./host-api";
 
@@ -20,4 +21,12 @@ export function useGoesOnRunOut(sessions: readonly SessionSummary[]): number {
     return () => clearTimeout(timer);
   }, [sessions, passed]);
   return passed;
+}
+
+/** Whether this chat goes on by itself soon, as the computer last said; drawn again once that time has run out. */
+export function useTabGoesOn(sessions: readonly SessionSummary[], sessionId: string, tabId: string): boolean {
+  const own = useMemo(() => sessions.filter((session) => session.id === sessionId), [sessions, sessionId]);
+  useGoesOnRunOut(own);
+  const tab = own[0]?.tabs.find((candidate) => candidate.id === tabId);
+  return !!tab && goesOnByItself(tab);
 }

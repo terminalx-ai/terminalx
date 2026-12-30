@@ -372,7 +372,7 @@ export interface RecoveryOffer {
   continueInNewSession: boolean;
 }
 
-export function recoveryOffer(kind: RecoveryKind | null, { asks, limitReset = false, canResend = false, canSendContinue = false, canSignIn = false, native = false }: {
+export function recoveryOffer(kind: RecoveryKind | null, { asks, limitReset = false, canResend = false, canSendContinue = false, canSignIn = false, native = false, goesOn = false }: {
   /** Requests waiting for an answer: the banner then only says so, and nothing else answers them by accident. */
   asks: number;
   /** A usage limit whose window has reset. */
@@ -382,8 +382,14 @@ export function recoveryOffer(kind: RecoveryKind | null, { asks, limitReset = fa
   canSignIn?: boolean;
   /** A native Codex tab (#644): it has no terminal until it is moved to one, so nothing points there. */
   native?: boolean;
+  /** The chat goes on by itself soon (`goesOn.ts`): what sends a message, or starts the work elsewhere, would do it twice. */
+  goesOn?: boolean;
 }): RecoveryOffer {
   const open = asks === 0;
+  if (goesOn && open && kind === "disconnected") {
+    return { title: "Goes on soon", message: "This answer was cut off. The chat goes on by itself soon.",
+      signIn: false, resend: false, compact: false, retry: null, sendContinue: false, chooseModel: false, continueInNewSession: false };
+  }
   return {
     title: asks ? "Waiting for input" : kind === "usage_limit" ? "Usage limit reached" : kind === "context_limit" ? "Context limit reached" : kind === "invalid_request" ? "Request rejected (HTTP 400)" : kind === "signed_out" ? "Signed out" : kind === "unsent" ? "Prompt not received" : kind ? "Needs attention" : "Waiting for input",
     message: kind ? (native ? NATIVE_RECOVERY_MESSAGES[kind] : undefined) ?? RECOVERY_MESSAGES[kind]

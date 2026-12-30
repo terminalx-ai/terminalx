@@ -3,6 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@terminalx/portable/events";
+import { GOES_ON_GRACE_MS } from "@terminalx/portable/goesOn";
 import { CONTINUE_PROMPT, RECOVERY_PROMPT } from "@terminalx/portable/recovery";
 import { clearTranscriptCaches } from "./data/transcript-cache";
 import { SessionControls } from "./ui/SessionControls";
@@ -52,12 +53,15 @@ const button = (label: string) => {
 };
 const click = async (label: string) => { await act(async () => { button(label).click(); }); await act(async () => { await Promise.resolve(); }); };
 
-beforeEach(() => {
+beforeEach(async () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   mocks.alerts = [];
+  // The cache does not write again what it wrote last, so it forgets that together with the storage.
+  await clearTranscriptCaches();
   mocks.storage.clear();
   openTab.mockClear();
   mocks.app = {
+    sessions: [],
     refreshSessions: vi.fn(async () => {}),
     activeHost: { id: "mac" },
     connectionStage: "connected",
@@ -136,6 +140,18 @@ describe("session controls on the phone", () => {
     mocks.app.api.tabControls.mockResolvedValue({ harness: "codex", model: "gpt-5.6", effort: "medium", permissionMode: "auto", status: "waiting", transport: "pty" });
     await render([recovery("permission_expired"), { ...recovery("permission_expired"), id: "again", seq: 3 }]);
     expect(container.textContent).toContain("Check the terminal for a new request or stop the session.");
+  });
+
+  it("offers nothing that would send a second time while the chat goes on by itself, and everything once that time has passed", async () => {
+    // Its time has come, and what is left of the grace after it runs out in a moment.
+    mocks.app.sessions = [{ id: "s", tabs: [{ id: "other", status: "idle" }, { id: "t", status: "waiting", goesOnAt: Date.now() - GOES_ON_GRACE_MS + 500 }] }];
+    await render([recovery("disconnected")]);
+    expect(container.textContent).toContain("Goes on soon");
+    expect(container.textContent).toContain("This answer was cut off. The chat goes on by itself soon.");
+    const shown = () => [...container.querySelectorAll("button")].map((item) => item.textContent).filter((label) => /Retry|Continue|Stop session/.test(label ?? ""));
+    expect(shown()).toEqual(["Stop session"]);
+    await act(async () => { await new Promise((done) => setTimeout(done, 600)); });
+    expect(shown()).toEqual(["Retry safely", "Continue here", "Stop session", "Continue in new session"]);
   });
 
   it("retries safely, continues here, and stops from the recovery banner", async () => {

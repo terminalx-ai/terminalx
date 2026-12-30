@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { formatAutoResumeCountdown, isAutoResumePending, type AutoResumeControls } from "@/lib/sessionAutoResume";
 
 /**
- * Above the composer of a chat whose answer a restart cut off. One press carries on from there. On this computer the
+ * Above the composer, or over the terminal, of a chat whose answer a restart cut off. One press carries on from there. On this computer the
  * session carries on by itself (`automatic`): then the notice says when, and how to stop it, or that it gave up.
  */
 export function CutOffTurnNotice({ busy, onContinue, automatic = null }: { busy: boolean; onContinue: () => void; automatic?: AutoResumeControls | null }) {
@@ -22,7 +22,7 @@ export function CutOffTurnNotice({ busy, onContinue, automatic = null }: { busy:
   return (
     <section aria-label="Answer cut off" data-testid="turn-cut-off"
       className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-pill-waiting-border px-4 py-2.5 text-xs">
-      <p className="min-w-0 flex-1 basis-48 text-foreground"><span role="status">A restart cut this answer off.</span>{then}</p>
+      <p className="min-w-0 flex-1 basis-48 text-foreground"><span role="status">{automatic?.entry.cutOff?.cause === "disconnected" ? "The connection was lost during this answer." : "A restart cut this answer off."}</span>{then}</p>
       {pending && automatic?.onCancel && (
         <Button type="button" size="sm" variant="ghost" disabled={busy || automatic.busy} onClick={() => void automatic.onCancel?.()}>
           Don’t continue

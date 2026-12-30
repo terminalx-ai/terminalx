@@ -1190,7 +1190,7 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
             patchTab(session.id, tab.id, { resetLogId: tab.resetLogId, resetBackupId: tab.resetBackupId, resetTurn: tab.resetTurn, resetFilesRestored: tab.resetFilesRestored });
             await reloadTabHistory(session.id, tab.id, tab.resetLogId);
           }
-          if (old && old === current && old.status !== tab.status) setTabStatus(session.id, tab.id, tab.status, tab.turnFailed === true, tab.goesOnAt);
+          if (old && old === current && (old.status !== tab.status || (old.goesOnAt ?? null) !== (tab.goesOnAt ?? null))) setTabStatus(session.id, tab.id, tab.status, tab.turnFailed === true, tab.goesOnAt ?? null);
         }
       }
     } catch { /* Keep the last verified state when the backend is unavailable. */ }

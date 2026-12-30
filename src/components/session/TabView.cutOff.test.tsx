@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentEvent, Payload } from "@/types/events";
 import type { SessionEntry } from "@/types/session";
 
-const mocks = vi.hoisted(() => ({ loginPanes: [] as { id: string; exited: boolean }[], invoke: vi.fn(), openTerminal: vi.fn(), enterTerminalView: vi.fn(), answerPermission: (_request: string, _option: string): void => {}, views: { views: {} as Record<string, string>, errors: {}, info: {}, switching: {}, waiting: {} } , readiness: [] as string[], logins: vi.fn(), runtimeAgents: [] as { id: string }[] }));
+const mocks = vi.hoisted(() => ({ heard: [] as { name: string; heard: (event: { payload: unknown }) => void }[], loginPanes: [] as { id: string; exited: boolean }[], invoke: vi.fn(), openTerminal: vi.fn(), enterTerminalView: vi.fn(), answerPermission: (_request: string, _option: string): void => {}, views: { views: {} as Record<string, string>, errors: {}, info: {}, switching: {}, waiting: {} } , readiness: [] as string[], logins: vi.fn(), runtimeAgents: [] as { id: string }[] }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async (name: string, heard: (event: { payload: unknown }) => void) => {
+  mocks.heard.push({ name, heard });
+  return () => { mocks.heard = mocks.heard.filter((one) => one.heard !== heard); };
+}) }));
 vi.mock("@/lib/notify", () => ({ noteStatusChange: vi.fn() }));
 vi.mock("@/lib/mobileDriver", () => ({ useMobileDrivenTabs: () => new Set<string>() }));
 vi.mock("@/lib/changes", () => ({ changeRange: () => ({}), useChanges: () => ({ files: [] }) }));
@@ -227,5 +230,87 @@ describe("a turn on this computer that a restart cut off", () => {
     render(<Harness backend={localSessionBackend(session.id)} />);
     await act(async () => { await Promise.resolve(); });
     expect(screen.queryByTestId("turn-cut-off")).toBeNull();
+  });
+
+  /**
+   * What the runtime leaves when it is killed at work, and started again: the prompt and what came before the agent's
+   * first word, then the warning; the tab waits. The timer's cause is the restart, set just after the warning.
+   */
+  const killed = (goesOnAt?: number) => {
+    emit({ type: "user_message", text: "Write the list", queued: false } as Payload);
+    emit({ type: "context_window_changed", contextMax: 1_000_000 } as Payload);
+    emit({ type: "settings_changed", model: "opus", effort: "medium" } as Payload);
+    emit({ type: "recovery", kind: "disconnected" } as Payload);
+    waits(goesOnAt);
+  };
+  const waits = (goesOnAt?: number) => act(() => upsertSession({ ...session, tabs: [{ ...session.tabs[0], status: "waiting", goesOnAt }] }));
+  const settled = () => act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+  const cards = () => [screen.queryAllByTestId("turn-cut-off").length, screen.queryAllByRole("region", { name: "Session recovery" }).length, screen.queryAllByTestId("auto-resume-countdown-chip").length];
+
+  it("says it after a kill as well, in one card, and leaves the warning's choices once it was stopped", async () => {
+    timer({ attemptsUsed: 1 });
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    killed(Date.now() + 9_500);
+    await settled();
+    expect(screen.getByTestId("turn-cut-off").textContent).toMatch(/A restart cut this answer off\. It goes on by itself in \d+s\./);
+    expect(cards()).toEqual([1, 0, 0]);
+    expect(screen.queryByRole("button", { name: "Continue here" })).toBeNull();
+    const answered = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, ...rest: unknown[]) => command === "session_auto_resume_cancel"
+      ? { ...await answered("session_auto_resume_get") as object, status: "cancelled", cancelReason: "user_cancelled", updatedAtMs: 2 } : answered(command, ...rest));
+    await act(async () => screen.getByRole("button", { name: "Don’t continue" }).click());
+    expect(cards()).toEqual([0, 1, 0]);
+    expect(screen.getByRole("button", { name: "Continue here" })).toBeTruthy();
+  });
+
+  it("says it over a terminal too, after a kill and after an orderly end", async () => {
+    mocks.views.views = { [session.tabs[0].id]: "terminal" };
+    timer({});
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    killed(Date.now() + 9_500);
+    await settled();
+    expect(cards()).toEqual([1, 0, 0]);
+    emit({ type: "recovery", kind: null } as unknown as Payload);
+    status("idle");
+    await settled();
+    expect(cards()).toEqual([1, 0, 0]);
+    expect(screen.getByRole("button", { name: "Don’t continue" })).toBeTruthy();
+  });
+
+  it("shows a lost connection's own timer in the warning, and in the notice where the warning is gone", async () => {
+    timer({ cutOff: { cause: "disconnected" } });
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    killed(Date.now() + 9_500);
+    await settled();
+    expect(cards()).toEqual([0, 1, 1]);
+    emit({ type: "recovery", kind: null } as unknown as Payload);
+    await settled();
+    expect(cards()).toEqual([1, 0, 0]);
+    expect(screen.getByTestId("turn-cut-off").textContent).toContain("The connection was lost during this answer. It goes on by itself in");
+  });
+
+  it("is not said a second time by the card of an answer that failed", async () => {
+    timer({ cutOff: { cause: "disconnected" } });
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    emit({ type: "user_message", text: "Write the list", queued: false } as Payload);
+    emit({ type: "error", message: "The agent stopped answering." } as Payload);
+    emit({ type: "turn_completed", status: "error", authFailed: false } as Payload);
+    emit({ type: "recovery", kind: "disconnected" } as Payload);
+    waits(Date.now() + 9_500);
+    await settled();
+    expect(screen.getByTestId("turn-failure")).toBeTruthy();
+    expect(screen.queryAllByText(/Auto-resuming in/)).toHaveLength(1);
+  });
+
+  it.each(["the runtime is back", "the tab says when it goes on"])("reads a timer again whose own message never came: %s", async (how) => {
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    killed();
+    await settled();
+    expect(cards()).toEqual([0, 1, 0]);
+    timer({});
+    if (how === "the runtime is back") act(() => { for (const one of mocks.heard.filter((one) => one.name === "local_runtime_reattached")) one.heard({ payload: { generation: 2 } }); });
+    else waits(Date.now() + 9_500);
+    await settled();
+    expect(cards()).toEqual([1, 0, 0]);
   });
 });

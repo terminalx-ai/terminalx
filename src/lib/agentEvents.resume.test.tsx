@@ -48,6 +48,20 @@ it("merges missed chat history with concurrent events and verified status withou
   hook.unmount();
 });
 
+it("learns after a reconnect when a chat that waited all along goes on by itself, and that it no longer does", async () => {
+  const store = await import("./agentEvents");
+  const was = mocks.sessions;
+  mocks.sessions = [{ id: "synthetic", tabs: [{ id: "tab", status: "waiting" }] }];
+  mocks.listSessions.mockResolvedValueOnce([{ id: "synthetic", tabs: [{ id: "tab", status: "waiting", goesOnAt: 5_000 }] }]);
+  await store.reconcileAgentEvents();
+  expect(mocks.patchTab).toHaveBeenLastCalledWith("synthetic", "tab", { status: "waiting", turnFailed: false, goesOnAt: 5_000 });
+  mocks.sessions = [{ id: "synthetic", tabs: [{ id: "tab", status: "waiting", goesOnAt: 5_000 } as (typeof was)[0]["tabs"][0]] }];
+  mocks.listSessions.mockResolvedValueOnce([{ id: "synthetic", tabs: [{ id: "tab", status: "waiting" }] }]);
+  await store.reconcileAgentEvents();
+  expect(mocks.patchTab).toHaveBeenLastCalledWith("synthetic", "tab", { status: "waiting", turnFailed: false, goesOnAt: undefined });
+  mocks.sessions = was;
+});
+
 it("retains history on failed recovery and retries on the next resume", async () => {
   const store = await import("./agentEvents");
   mocks.loadEvents.mockResolvedValueOnce([event("before", 1)]);

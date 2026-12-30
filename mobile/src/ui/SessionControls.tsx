@@ -7,6 +7,7 @@ import type { ContextMode } from "@terminalx/portable/continuation";
 import type { AgentEvent } from "@terminalx/portable/events";
 import type { DeviceScope, ModelLoadoutSlot, NewTabSettings, TabControls } from "../data/host-api";
 import { continueHere, continueInNewTab, oneAtATime, recoveryState, resendLast, resumeLogDetail, retrySafely, settingsView, type ResumeFailure, type ResumeResult } from "../data/session-controls";
+import { useTabGoesOn } from "../data/use-goes-on";
 import { connectionProblem, isTransportError, problemText } from "../transport/connection-errors";
 import { findMatchingLoadoutSlot, useFastModeAndLoadouts } from "../data/use-composer-extras";
 import { cacheEpoch, readSaved, writeSaved } from "../data/transcript-cache";
@@ -115,6 +116,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
     deviceScope: effectiveScope,
     autoLoad: composerExtras && connected,
   });
+  const goesOn = useTabGoesOn(app.sessions, sessionId, tabId);
   const [tab, setTab] = useState<TabControls | null>(null);
   const [models, setModels] = useState<ModelInfo[]>([]);
   // Until the Mac answers, the tab's model and mode as they were last time: the row stays in place,
@@ -202,7 +204,7 @@ export function SessionControls({ sessionId, tabId, events, asks, connected, dev
 
   if (!supported || !tab) return children ? <>{children(null)}</> : null;
   const view = settingsView(tab, models);
-  const { kind, offer } = recoveryState(events, asks, tab);
+  const { kind, offer } = recoveryState(events, asks, tab, goesOn);
   // What was saved may be out of date: the agent's state is not claimed, and nothing is asked of the Mac, until it answers.
   const busy = connected && tab.status === "in_progress";
   const locked = working || !connected;

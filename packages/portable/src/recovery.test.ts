@@ -29,6 +29,15 @@ describe("the recovery offer the desktop and the phone share", () => {
     expect(offer).toMatchObject({ title: "Needs attention", retry: "Retry safely", sendContinue: true, resend: false, chooseModel: false, continueInNewSession: true });
   });
 
+  it("offers nothing that sends or starts the work again while the chat goes on by itself", () => {
+    const facts = { asks: 0, canResend: true, canSendContinue: true };
+    expect(recoveryOffer("disconnected", facts)).toMatchObject({ retry: "Retry safely", sendContinue: true, continueInNewSession: true });
+    expect(recoveryOffer("disconnected", { ...facts, goesOn: true })).toMatchObject({ title: "Goes on soon", retry: null, sendContinue: false, continueInNewSession: false });
+    // A question comes first, and another warning is its own.
+    expect(recoveryOffer("disconnected", { ...facts, asks: 1, goesOn: true }).title).toBe("Waiting for input");
+    expect(recoveryOffer("signed_out", { ...facts, goesOn: true })).toEqual(recoveryOffer("signed_out", facts));
+  });
+
   it("resends a prompt the agent never had instead of retrying a turn that never was", () => {
     expect(recoveryOffer("unsent", { asks: 0, canResend: true })).toMatchObject({ title: "Prompt not received", resend: true, retry: null });
     expect(recoveryOffer("unsent", { asks: 0, canResend: false }).resend).toBe(false);
