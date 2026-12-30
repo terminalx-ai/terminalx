@@ -1330,13 +1330,14 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     [app.api],
   );
   const readAloud = useReadAloud({ api: readAloudApi });
+  const { activeMessageId: readAloudMessageId, isPlaying: readAloudPlaying, isPaused: readAloudPaused, play: playReadAloud, togglePause: toggleReadAloudPause } = readAloud;
   const handleReadAloud = useCallback((itemId: string, text: string) => {
-    if (readAloud.activeMessageId === itemId && (readAloud.isPlaying || readAloud.isPaused)) {
-      void readAloud.togglePause();
+    if (readAloudMessageId === itemId && (readAloudPlaying || readAloudPaused)) {
+      void toggleReadAloudPause();
       return;
     }
-    void readAloud.play(itemId, text);
-  }, [readAloud]);
+    void playReadAloud(itemId, text);
+  }, [playReadAloud, readAloudMessageId, readAloudPaused, readAloudPlaying, toggleReadAloudPause]);
 
   const promoteNote = useCallback(async (note: ChatNote) => {
     if (!canDrive || !connected || promotingNoteId !== null || typeof app.api?.promoteNotes !== "function") return;

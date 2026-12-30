@@ -17,8 +17,14 @@ function sanitizeRemoteMessage<T extends { images?: { url: string; name?: string
   };
 }
 
+// Transcript snapshots reuse immutable Turn objects; cache sanitized turns so
+// memoized TurnBlocks keep referential identity across streaming frames.
+const sanitizedTurnCache = new WeakMap<Turn, Turn>();
+
 /** A remote session's turn as this computer may draw it: without files and images it could only read by the runtime's paths. */
 export function sanitizeRemoteTurn(turn: Turn): Turn {
+  const cached = sanitizedTurnCache.get(turn);
+  if (cached) return cached;
   const nextPrompt = turn.prompt ? sanitizeRemoteMessage(turn.prompt) : turn.prompt;
   let workChanged = false;
   const nextWork = turn.work.map((item) => {
@@ -27,6 +33,9 @@ export function sanitizeRemoteTurn(turn: Turn): Turn {
     if (cleaned !== item) workChanged = true;
     return cleaned;
   });
-  if (nextPrompt === turn.prompt && !workChanged) return turn;
-  return { ...turn, prompt: nextPrompt, ...(workChanged ? { work: nextWork } : {}) };
+  const result = nextPrompt === turn.prompt && !workChanged
+    ? turn
+    : { ...turn, prompt: nextPrompt, ...(workChanged ? { work: nextWork } : {}) };
+  sanitizedTurnCache.set(turn, result);
+  return result;
 }

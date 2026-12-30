@@ -91,13 +91,13 @@ import { isFailingCheck } from "@/lib/checks";
 import { tabPanelId } from "@/lib/sessionTabIds";
 import { useOverviewPullRequests } from "@/lib/useOverviewPullRequests";
 import { useLocalArtifacts } from "@/lib/localArtifacts";
-import { buildTranscript } from "@/lib/transcript";
 import {
   extractOverviewArtifacts,
   extractOverviewBackgroundTasks,
   extractOverviewGoals,
   extractOverviewSubagents,
   extractOverviewUploads,
+  getOverviewTranscript,
 } from "@/lib/rightPanelOverview";
 import { closeTerminal, dockPanes, getTerminalState, openDockTerminal, useTerminals } from "@/lib/terminal";
 import { showError } from "@/lib/errorToasts";
@@ -297,6 +297,8 @@ export function workspaceDeleteAction(workspace: { projectPath: string; name: st
     : () => openWorkspaceDelete(workspace.projectPath, cwd, workspace.name);
 }
 
+const EMPTY_OVERVIEW_EVENTS: AgentEvent[] = [];
+
 /**
  * Dynamic open-tabs-only side panel framed as an inset card matching the main
  * workbench sheet. Bodies hide rather than unmount so scroll position and
@@ -309,7 +311,7 @@ export const RightPanel = memo(function RightPanel({
   branch,
   baseRef,
   from,
-  events = [],
+  events = EMPTY_OVERVIEW_EVENTS,
   version = 0,
   live = false,
   workingTree = false,
@@ -1610,14 +1612,14 @@ export const RightPanel = memo(function RightPanel({
   const needsBackgroundTasks = needsHubOverview || Boolean(activeAuxTab?.startsWith("task:"));
   const overviewTranscript = useMemo(
     () => (needsHubOverview || needsBackgroundTasks) && events.length > 0
-      ? buildTranscript(events as AgentEvent[], false)
+      ? getOverviewTranscript(events)
       : undefined,
     [needsHubOverview, needsBackgroundTasks, events, version],
   );
   const overviewPullRequests = useOverviewPullRequests(
     cwd,
     needsHubOverview && isGit && !optimistic && !gitSource?.cloud ? sessionId : undefined,
-    needsHubOverview ? events : [],
+    needsHubOverview ? events : EMPTY_OVERVIEW_EVENTS,
     needsHubOverview ? version : 0,
     `${focusPr}:${refreshTick}:${statusKey}`,
   );

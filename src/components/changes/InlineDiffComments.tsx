@@ -1,5 +1,5 @@
 import { StateWord } from "@/components/ui/page";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, MessageSquarePlus, Pencil, RotateCcw, Send, Trash2, X } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
@@ -25,6 +25,8 @@ export interface LineRangeSelectionState {
   readonly dragging: boolean;
   startRange: (filePath: string, side: DiffLineSide, line: number, shiftKey?: boolean) => void;
   extendRange: (filePath: string, side: DiffLineSide, line: number) => void;
+  /** Extends the active range only while a pointer drag is currently in progress. */
+  extendRangeIfDragging: (filePath: string, side: DiffLineSide, line: number) => void;
   finishRange: () => void;
   clearSelection: () => void;
   isLineSelected: (filePath: string, side: DiffLineSide, line: number | null) => boolean;
@@ -37,6 +39,7 @@ export interface LineRangeSelectionState {
 export function useLineRangeSelection(): LineRangeSelectionState {
   const [selection, setSelection] = useState<InlineLineRange | null>(null);
   const [dragging, setDragging] = useState(false);
+  const draggingRef = useRef(false);
   const anchorRef = useRef<{ filePath: string; side: DiffLineSide; line: number } | null>(null);
 
   const startRange = useCallback(
@@ -48,11 +51,13 @@ export function useLineRangeSelection(): LineRangeSelectionState {
         anchorRef.current.side === side
       ) {
         const norm = normalizeLineRange(anchorRef.current.line, line);
+        draggingRef.current = false;
         setSelection({ filePath, side, startLine: norm.startLine, endLine: norm.endLine });
         setDragging(false);
         return;
       }
       anchorRef.current = { filePath, side, line };
+      draggingRef.current = true;
       setSelection({ filePath, side, startLine: line, endLine: line });
       setDragging(true);
     },
@@ -66,12 +71,22 @@ export function useLineRangeSelection(): LineRangeSelectionState {
     setSelection({ filePath, side, startLine: norm.startLine, endLine: norm.endLine });
   }, []);
 
+  const extendRangeIfDragging = useCallback(
+    (filePath: string, side: DiffLineSide, line: number) => {
+      if (!draggingRef.current) return;
+      extendRange(filePath, side, line);
+    },
+    [extendRange],
+  );
+
   const finishRange = useCallback(() => {
+    draggingRef.current = false;
     setDragging(false);
   }, []);
 
   const clearSelection = useCallback(() => {
     anchorRef.current = null;
+    draggingRef.current = false;
     setDragging(false);
     setSelection(null);
   }, []);
@@ -91,7 +106,10 @@ export function useLineRangeSelection(): LineRangeSelectionState {
 
   useEffect(() => {
     if (!dragging) return;
-    const onPointerUp = () => setDragging(false);
+    const onPointerUp = () => {
+      draggingRef.current = false;
+      setDragging(false);
+    };
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("mouseup", onPointerUp);
     return () => {
@@ -100,15 +118,28 @@ export function useLineRangeSelection(): LineRangeSelectionState {
     };
   }, [dragging]);
 
-  return {
-    selection,
-    dragging,
-    startRange,
-    extendRange,
-    finishRange,
-    clearSelection,
-    isLineSelected,
-  };
+  return useMemo(
+    () => ({
+      selection,
+      dragging,
+      startRange,
+      extendRange,
+      extendRangeIfDragging,
+      finishRange,
+      clearSelection,
+      isLineSelected,
+    }),
+    [
+      selection,
+      dragging,
+      startRange,
+      extendRange,
+      extendRangeIfDragging,
+      finishRange,
+      clearSelection,
+      isLineSelected,
+    ],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -124,9 +155,11 @@ export interface LineRangeGutterButtonProps {
   onExtendRange: (filePath: string, side: DiffLineSide, line: number) => void;
   onFinishRange: () => void;
   dragging?: boolean;
+  /** Optional pre-resolved reduced-motion flag to avoid subscribing per diff line. */
+  reducedMotion?: boolean;
 }
 
-export function LineRangeGutterButton({
+const LineRangeGutterButtonInner = memo(function LineRangeGutterButtonInner({
   filePath,
   side,
   lineNumber,
@@ -135,9 +168,8 @@ export function LineRangeGutterButton({
   onExtendRange,
   onFinishRange,
   dragging = false,
-}: LineRangeGutterButtonProps) {
-  const reducedMotion = useReducedMotion();
-
+  reducedMotion,
+}: LineRangeGutterButtonProps & { reducedMotion: boolean }) {
   return (
     <button
       type="button"
@@ -170,7 +202,21 @@ export function LineRangeGutterButton({
       <MessageSquarePlus aria-hidden className="size-3" />
     </button>
   );
+});
+
+function LineRangeGutterButtonWithMotion(props: LineRangeGutterButtonProps) {
+  const reducedMotion = useReducedMotion();
+  return <LineRangeGutterButtonInner {...props} reducedMotion={reducedMotion} />;
 }
+
+export const LineRangeGutterButton = memo(function LineRangeGutterButton(
+  props: LineRangeGutterButtonProps,
+) {
+  if (props.reducedMotion !== undefined) {
+    return <LineRangeGutterButtonInner {...props} reducedMotion={props.reducedMotion} />;
+  }
+  return <LineRangeGutterButtonWithMotion {...props} />;
+});
 
 // ---------------------------------------------------------------------------
 // Inline Comment Composer Box

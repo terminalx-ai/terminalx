@@ -8,9 +8,10 @@ import {
   extractOverviewPullRequests,
   extractOverviewSubagents,
   extractOverviewUploads,
+  getOverviewTranscript,
   humanizeLabel,
 } from "./rightPanelOverview";
-import { buildTranscript, type Turn } from "./transcript";
+import { buildTranscript, replaceUsageEventInPlace, type Turn } from "./transcript";
 
 describe("rightPanelOverview extractors", () => {
   it("ignores background task messages quoted in shell output", () => {
@@ -871,5 +872,300 @@ describe("a long chat", () => {
     const stopped = turn("stop", "TaskStop", { task_id: "b1" }, "stopped");
     expect(extractBackgroundTasksFromTranscript({ turns: [...old, server, stopped] }, []).map((task) => task.status)).toEqual(["done"]);
     expect(reads).toBeLessThan(10);
+  });
+
+  it("does not rescan earlier events in pull requests, goals, uploads, subagents, artifacts, or background tasks when new events append", () => {
+    let payloadReads = 0;
+    const makeObservedEvent = (seq: number, payload: AgentEvent["payload"]): AgentEvent => {
+      const ev = {
+        id: `obs-${seq}`,
+        sessionId: "s-inc",
+        tabId: "t-inc",
+        harness: "claude" as const,
+        seq,
+        ts: new Date(Date.UTC(2026, 11, 8, 10, 0, seq)).toISOString(),
+      } as AgentEvent;
+      Object.defineProperty(ev, "payload", {
+        enumerable: true,
+        get() {
+          payloadReads++;
+          return payload;
+        },
+      });
+      return ev;
+    };
+
+    const events: AgentEvent[] = [];
+    for (let t = 0; t < 40; t++) {
+      const baseSeq = t * 4 + 1;
+      events.push(
+        makeObservedEvent(baseSeq, {
+          type: "user_message",
+          text: t === 0 ? "/goal Keep overview incremental" : `Turn ${t} checking https://github.com/acme/repo/pull/${100 + t}`,
+          queued: false,
+          ...(t % 10 === 0 ? { images: [{ url: `/tmp/shot-${t}.png`, name: `shot-${t}.png` }] } : {}),
+        }),
+        makeObservedEvent(baseSeq + 1, {
+          type: "tool_call_started",
+          callId: `call-${t}`,
+          name: t % 10 === 0 ? "write_file" : t % 8 === 0 ? "invoke_subagent" : "Read",
+          toolType: "other",
+          input:
+            t % 10 === 0
+              ? { Path: `/repo/artifacts/note-${t}.md`, ArtifactMetadata: { Summary: "Note" } }
+              : t % 8 === 0
+                ? { Role: `Helper ${t}`, TypeName: "research", Prompt: "Check" }
+                : { file_path: `/repo/src/file-${t}.ts` },
+        }),
+        makeObservedEvent(baseSeq + 2, {
+          type: "tool_call_completed",
+          callId: `call-${t}`,
+          result: { text: `Done ${t}`, isError: false },
+        }),
+        makeObservedEvent(baseSeq + 3, {
+          type: "turn_completed",
+          status: "ok",
+          finalText: `Finished turn ${t}`,
+          authFailed: false,
+        }),
+      );
+    }
+
+    // Prime all six overview extractors on the initial 40 turns.
+    extractOverviewPullRequests(events, []);
+    extractOverviewSubagents(events, []);
+    extractOverviewBackgroundTasks(events, []);
+    extractOverviewGoals(events);
+    extractOverviewArtifacts(events, []);
+    extractOverviewUploads(events);
+
+    // Reset read counter, then append 1 new event and re-run all six extractors.
+    payloadReads = 0;
+    events.push({
+      id: "new-1",
+      sessionId: "s-inc",
+      tabId: "t-inc",
+      harness: "claude",
+      seq: 1000,
+      ts: "2026-12-08T11:00:00Z",
+      payload: { type: "assistant_text", text: "One more incremental step" },
+    });
+
+    extractOverviewPullRequests(events, []);
+    extractOverviewSubagents(events, []);
+    extractOverviewBackgroundTasks(events, []);
+    extractOverviewGoals(events);
+    extractOverviewArtifacts(events, []);
+    extractOverviewUploads(events);
+
+    // Earlier events must not be rescanned on append.
+    expect(payloadReads).toBe(0);
+  });
+
+  it("preserves Turn object identity across appended events so turn-level WeakMap caches stay hot", () => {
+    const events: AgentEvent[] = [];
+    let seq = 0;
+    const mk = (payload: AgentEvent["payload"]): AgentEvent => {
+      seq += 1;
+      return {
+        id: `id-${seq}`,
+        sessionId: "s-id",
+        tabId: "t-id",
+        harness: "claude",
+        seq,
+        ts: new Date(Date.UTC(2026, 11, 8, 12, 0, seq)).toISOString(),
+        payload,
+      };
+    };
+
+    let hits = 0;
+    let checks = 0;
+    let prevTurns: readonly Turn[] = [];
+    for (let t = 0; t < 30; t++) {
+      const batch: AgentEvent[] = [
+        mk({ type: "user_message", text: `Turn ${t}`, queued: false }),
+        mk({ type: "tool_call_started", callId: `c-${t}`, name: "Read", toolType: "file_read", input: { file_path: `f-${t}.ts` } }),
+        mk({ type: "tool_call_completed", callId: `c-${t}`, result: { text: "ok", isError: false } }),
+        mk({ type: "turn_completed", status: "ok", finalText: `Done ${t}`, authFailed: false }),
+      ];
+      for (const ev of batch) {
+        events.push(ev);
+        const transcript = getOverviewTranscript(events)!;
+        for (let i = 0; i < Math.min(prevTurns.length, transcript.turns.length); i++) {
+          checks++;
+          if (prevTurns[i] === transcript.turns[i]) hits++;
+        }
+        prevTurns = transcript.turns;
+      }
+    }
+
+    expect(checks).toBeGreaterThan(0);
+    expect(hits / checks).toBeGreaterThan(0.95);
+  });
+
+  it("matches a fresh rebuild across incremental appends, usage_update coalescing, history rewind, mutations, and array swaps", () => {
+    const linkedPrs = [
+      { number: 420, title: "acme/repo", url: "https://github.com/acme/repo/pull/420" },
+      { number: 99, title: "Linked branch", url: "https://github.com/acme/repo/pull/99", state: "open" as const },
+    ];
+    const localArtifacts = [
+      {
+        id: "loc-1",
+        sessionId: "s-eq",
+        slug: "session-plan",
+        title: "Session Plan",
+        kind: "markdown" as const,
+        contentType: "text/markdown",
+        latestVersion: 2,
+        versions: [],
+        updatedAt: "2026-12-08T00:00:00Z",
+      },
+    ];
+
+    const extractIncremental = (events: readonly AgentEvent[]) => {
+      const tr = getOverviewTranscript(events);
+      return {
+        prs: extractOverviewPullRequests(events, linkedPrs),
+        subagents: extractOverviewSubagents(events, [], tr),
+        tasks: extractOverviewBackgroundTasks(events, [], tr),
+        goals: extractOverviewGoals(events, tr),
+        artifacts: extractOverviewArtifacts(events, localArtifacts, tr),
+        uploads: extractOverviewUploads(events),
+      };
+    };
+
+    const extractFresh = (events: readonly AgentEvent[]) => {
+      const copy = events.slice();
+      const tr = copy.length > 0 ? buildTranscript(copy, false) : undefined;
+      return {
+        prs: extractOverviewPullRequests(copy, linkedPrs),
+        subagents: extractOverviewSubagents(copy, [], tr),
+        tasks: extractOverviewBackgroundTasks(copy, [], tr),
+        goals: extractOverviewGoals(copy, tr),
+        artifacts: extractOverviewArtifacts(copy, localArtifacts, tr),
+        uploads: extractOverviewUploads(copy),
+      };
+    };
+
+    const mk = (seq: number, payload: AgentEvent["payload"]): AgentEvent => ({
+      id: `eq-${seq}`,
+      sessionId: "s-eq",
+      tabId: "t-eq",
+      harness: "claude",
+      seq,
+      ts: new Date(Date.UTC(2026, 11, 8, 13, 0, seq)).toISOString(),
+      payload,
+    });
+
+    const script: AgentEvent[] = [
+      mk(1, {
+        type: "user_message",
+        text: "/goal Stabilize overview pipeline",
+        queued: false,
+        images: [
+          { url: "/tmp/a.png", name: "a.png" },
+          { url: "/tmp/b.png", name: "b.png" },
+        ],
+        files: [{ path: "/tmp/doc.md", name: "doc.md", size: 10 }],
+      }),
+      mk(2, {
+        type: "tool_call_started",
+        callId: "pr-1",
+        name: "Bash",
+        toolType: "shell",
+        input: { command: 'gh pr create --draft --title "Add incremental cache"' },
+      }),
+      mk(3, {
+        type: "tool_call_completed",
+        callId: "pr-1",
+        result: { text: "https://github.com/acme/repo/pull/420", isError: false },
+      }),
+      mk(4, {
+        type: "tool_call_started",
+        callId: "sub-1",
+        name: "invoke_subagent",
+        toolType: "other",
+        input: { Role: "Bench Runner", TypeName: "research", Prompt: "Verify" },
+      }),
+      mk(5, {
+        type: "tool_call_started",
+        callId: "bg-1",
+        name: "Bash",
+        toolType: "shell",
+        input: { command: "pnpm dev", description: "Dev server", run_in_background: true },
+      }),
+      mk(6, {
+        type: "tool_call_completed",
+        callId: "bg-1",
+        result: {
+          text: "Command running in background with ID: bg-srv",
+          isError: false,
+          structured: { backgroundTaskId: "bg-srv" },
+        },
+      }),
+      mk(7, {
+        type: "tool_call_started",
+        callId: "steps-1",
+        name: "update_steps",
+        toolType: "other",
+        input: { steps: [{ title: "Step 1", status: "done" }, { title: "Step 2", status: "in_progress" }] },
+      }),
+      mk(8, {
+        type: "tool_call_started",
+        callId: "art-1",
+        name: "write_file",
+        toolType: "other",
+        input: { Path: "/repo/artifacts/bench.md", ArtifactMetadata: { Summary: "Bench" } },
+      }),
+      mk(9, { type: "turn_completed", status: "ok", finalText: "Merged #99 (https://github.com/acme/repo/pull/99)", authFailed: false }),
+      mk(10, {
+        type: "user_message",
+        text: "Re-uploading a.png and finishing steps",
+        queued: false,
+        images: [{ url: "/tmp/a.png", name: "a.png" }],
+      }),
+      mk(11, {
+        type: "tool_call_started",
+        callId: "stop-1",
+        name: "TaskStop",
+        toolType: "other",
+        input: { task_id: "bg-srv" },
+      }),
+      mk(12, {
+        type: "tool_call_started",
+        callId: "steps-2",
+        name: "update_steps",
+        toolType: "other",
+        input: { steps: [{ title: "Step 1", status: "done" }, { title: "Step 2", status: "done" }] },
+      }),
+      mk(13, { type: "usage_update", contextUsed: 12000, contextMax: 200000 }),
+    ];
+
+    const live: AgentEvent[] = [];
+    for (const ev of script) {
+      live.push(ev);
+      expect(extractIncremental(live)).toEqual(extractFresh(live));
+    }
+
+    // In-place usage_update coalescing at the tail keeps exact equivalence.
+    replaceUsageEventInPlace(live, live.length - 1, mk(14, { type: "usage_update", contextUsed: 18500, contextMax: 200000 }));
+    expect(extractIncremental(live)).toEqual(extractFresh(live));
+
+    // In-place history rewind (truncation) resets caches cleanly.
+    live.length = 6;
+    expect(extractIncremental(live)).toEqual(extractFresh(live));
+
+    // Same-length tail replacement resets caches cleanly.
+    live.pop();
+    live.push(mk(99, { type: "assistant_text", text: "Mentioned https://github.com/acme/repo/pull/777" }));
+    expect(extractIncremental(live)).toEqual(extractFresh(live));
+
+    // Same-length head replacement resets caches cleanly.
+    live[0] = mk(1, { type: "user_message", text: "/goal Rewritten goal", queued: false });
+    expect(extractIncremental(live)).toEqual(extractFresh(live));
+
+    // Clearing to empty resets cleanly.
+    live.length = 0;
+    expect(extractIncremental(live)).toEqual(extractFresh(live));
   });
 });

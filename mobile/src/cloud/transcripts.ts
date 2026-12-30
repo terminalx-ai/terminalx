@@ -1,6 +1,6 @@
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import type { CloudApi } from "./api";
-import { CloudCryptoError, openCheckpoint, type CheckpointEnvelope, type CommandScope } from "./crypto";
+import { CloudCryptoError, openCheckpointAsync, type CheckpointEnvelope, type CommandScope } from "./crypto";
 import type { WorkspaceKeys } from "./keys";
 
 /**
@@ -200,7 +200,7 @@ export class CloudTranscripts {
     await this.keys.load();
     const held = this.keys.get(envelope.keyId);
     if (!held) return { kind: "no-key" };
-    const projection = projectionOf(openCheckpoint(this.scope, { ...envelope, tabId: envelope.tabId }, held.key), tabId);
+    const projection = projectionOf(await openCheckpointAsync(this.scope, { ...envelope, tabId: envelope.tabId }, held.key), tabId);
     const read: Extract<TranscriptRead, { kind: "transcript" }> = { kind: "transcript", projection, epoch: envelope.epoch, version: envelope.version };
     const serialized = cachedRaw ?? JSON.stringify(envelope);
     const meta: CheckpointCacheMeta = { epoch: envelope.epoch, version: envelope.version, keyId: envelope.keyId, sha256: envelope.sha256 };

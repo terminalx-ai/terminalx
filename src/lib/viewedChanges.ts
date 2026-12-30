@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { ChangedFile } from "@/types/session";
 
 export const VIEWED_TTL = 30 * 24 * 60 * 60 * 1000;
@@ -87,6 +87,9 @@ export function useViewedChanges(workspace: string) {
     const timer = window.setInterval(store.prune, 60_000);
     return () => { window.removeEventListener("storage", onStorage); window.clearInterval(timer); };
   }, [store]);
-  return { status: (file: ChangedFile) => viewedStatus(marks, workspace, file),
-    set: (file: ChangedFile, viewed: boolean) => { if (file.blobHash) store.set(workspace, file.path, viewed ? file.blobHash : null); } };
+  const status = useCallback((file: ChangedFile) => viewedStatus(marks, workspace, file), [marks, workspace]);
+  const set = useCallback((file: ChangedFile, viewed: boolean) => {
+    if (file.blobHash) store.set(workspace, file.path, viewed ? file.blobHash : null);
+  }, [store, workspace]);
+  return useMemo(() => ({ status, set }), [status, set]);
 }

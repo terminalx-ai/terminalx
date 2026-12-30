@@ -1,5 +1,5 @@
 import { mergeEvents, type HostApi, type Prefetched } from "./host-api";
-import { cacheEpoch, readCache, savedCursors, writeCache } from "./transcript-cache";
+import { cacheEpoch, readCacheCursor, readCacheIfCursor, savedCursors, writeCache } from "./transcript-cache";
 import { appendedCount, openTranscriptsOf, transcriptOpen } from "./transcript-sync";
 
 /** The checkpoints a phone names: the Mac takes at most 256. */
@@ -37,19 +37,25 @@ export function keepPrefetched(host: string, prefetched: Prefetched, epoch = cac
   const operation = applying.catch(() => undefined).then(async () => {
     const { sessionId, tabId, after, page } = prefetched;
     if (epoch !== cacheEpoch(host) || transcriptOpen(host, sessionId, tabId)) return;
-    const cached = await readCache(host, sessionId, tabId);
-    if (epoch !== cacheEpoch(host) || transcriptOpen(host, sessionId, tabId)) return;
     if (page.reset) {
       // The newest part replaces a copy whose checkpoint the Mac found stale,
       // or a copy without one; not a copy the phone did not name, which may hold more.
-      if (cached.cursor && !named.get(host)?.has(JSON.stringify([sessionId, tabId]))) return;
+      // Check only the index cursor (never decrypting stored chunks that are about to be replaced or kept).
+      if (!named.get(host)?.has(JSON.stringify([sessionId, tabId]))) {
+        const cachedCursor = await readCacheCursor(host, sessionId, tabId);
+        if (epoch !== cacheEpoch(host) || transcriptOpen(host, sessionId, tabId)) return;
+        if (cachedCursor) return;
+      }
       await writeCache(host, sessionId, tabId, { events: page.events, cursor: page.cursor, hasEarlier: page.hasEarlier }, epoch);
       return;
     }
-    if (!after || cached.cursor?.offset !== after.offset || cached.cursor.digest !== after.digest) return;
+    if (!after) return;
+    const cached = await readCacheIfCursor(host, sessionId, tabId, after);
+    if (!cached || epoch !== cacheEpoch(host) || transcriptOpen(host, sessionId, tabId)) return;
+    if (cached.cursor?.offset !== after.offset || cached.cursor.digest !== after.digest) return;
     const appended = appendedCount(cached.events, page.events);
     const merged = mergeEvents(cached.events, page.events);
-    await writeCache(host, sessionId, tabId, { events: merged.slice(-500), cursor: page.cursor, hasEarlier: cached.hasEarlier || merged.length > 500 }, epoch, appended);
+    await writeCache(host, sessionId, tabId, { events: merged.length > 500 ? merged.slice(-500) : merged, cursor: page.cursor, hasEarlier: cached.hasEarlier || merged.length > 500 }, epoch, appended);
   });
   applying = operation;
   return operation.catch(() => undefined);

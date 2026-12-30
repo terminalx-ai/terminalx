@@ -1,9 +1,9 @@
 import { basename, trimTrailingSeparators } from "@/lib/paths";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { actingBotOf } from "@/lib/botChats";
 import { getBotStore } from "@/lib/bots";
-import { sortSessions, useSessionStore } from "@/lib/sessions";
+import { sortSessions, useSessionSelector } from "@/lib/sessions";
 import { fetchWorkStatus, peekWorkStatus, resetStartupCachesForTests } from "@/lib/startupCache";
 import type { Bot } from "@/types/bots";
 import type { Project, SessionEntry } from "@/types/session";
@@ -68,8 +68,13 @@ const repositories = new Map<string, boolean>();
  * remote Git handling and never probe a path on this computer.
  */
 export function useSessionIsGit(session: Pick<SessionEntry, "kind" | "projectPath" | "cwd">, local = true): boolean {
-  const { projects, chatsPath } = useSessionStore();
-  const project = projects.find((item) => item.path === session.projectPath);
+  // Narrow selectors keep tabs from re-rendering when unrelated sessions update.
+  const selectProject = useCallback(
+    (store: { projects: Project[] }) => store.projects.find((item) => item.path === session.projectPath),
+    [session.projectPath],
+  );
+  const project = useSessionSelector(selectProject);
+  const chatsPath = useSessionSelector((store) => store.chatsPath);
   const quick = isQuickChat(session);
   const scratch = inScratch(session);
   const cwd = trimmed(session.cwd);

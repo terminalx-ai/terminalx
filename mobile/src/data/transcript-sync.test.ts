@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import type { AgentEvent } from "@terminalx/portable/events";
+import { isStrictEventAppend, type AgentEvent } from "@terminalx/portable/events";
 import type { HostConnection } from "../transport/connection";
-import { HostApi } from "./host-api";
+import { HostApi, mergeEvents } from "./host-api";
 import { cacheEpoch, clearTranscriptCaches, readCache, writeCache, type SyncCursor, type TranscriptCache } from "./transcript-cache";
 import { resetLocalStorageKeyCacheForTests } from "./local-crypto";
 import { RelayOuterError } from "../transport/relay-client";
@@ -285,6 +285,50 @@ describe("incremental transcript sync", () => {
     recovered.start(); await settle();
     expect(recovered.error).not.toHaveBeenCalled();
     expect((await readCache("host", "session", "tab")).cursor?.offset).toBe(20);
+  });
+
+  it("preserves strict-append lineage when ChatPane merges watchTranscript's sliding 500-event window", async () => {
+    const h = host(520);
+    // Track ChatPane's exact merge pattern: replace ? cache.events : mergeEvents(existing, cache.events).
+    let paneEvents: AgentEvent[] = [];
+    const strictResults: boolean[] = [];
+    const stop = watchTranscript(
+      new HostApi({ request: h.request, subscribe: h.subscribe, onEvent: () => () => {}, transport: () => "direct", reassemblesFragments: async () => false } as unknown as HostConnection),
+      "host",
+      "session",
+      "tab",
+      true,
+      (cache, replace, source) => {
+        if (source !== "page") return;
+        const next = replace ? cache.events : mergeEvents(paneEvents, cache.events);
+        if (!replace && paneEvents.length > 0) strictResults.push(isStrictEventAppend(paneEvents, next));
+        paneEvents = next;
+      },
+      h.error,
+    );
+    stops.push(stop);
+    await settle();
+    h.ready();
+    await vi.advanceTimersByTimeAsync(100);
+    await settle();
+
+    // Expand past 500 events so watchTranscript slices to the trailing 500-event window on every tick.
+    h.append(500);
+    h.live(event(1020));
+    await vi.advanceTimersByTimeAsync(100);
+    await settle();
+    strictResults.length = 0;
+
+    for (let tick = 1; tick <= 5; tick++) {
+      h.append(1);
+      h.live(event(1020 + tick));
+      await vi.advanceTimersByTimeAsync(100);
+      await settle();
+    }
+
+    expect(paneEvents.at(-1)?.seq).toBe(1025);
+    expect(strictResults).toHaveLength(5);
+    expect(strictResults.every(Boolean)).toBe(true);
   });
 });
 
