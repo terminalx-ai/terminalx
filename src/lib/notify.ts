@@ -67,6 +67,10 @@ export interface Notice {
   at: number;
   /** Opened, it also opens this on the session: Share, for someone waiting to be admitted. */
   opens?: "share";
+  /** A chat on this computer waits for an answer: the notice says what it asks, and may take the answer. */
+  asks?: true;
+  /** Shows an open request, so it does not go by itself. */
+  stays?: true;
   /** Drawn with an Open button under its text (21.09's "Mac mini needs you"), not as one clickable card. */
   action?: "open";
 }
@@ -86,7 +90,7 @@ function emit() {
 }
 
 function expireNotice(id: string) {
-  if (noticesDeferred()) return;
+  if (noticesDeferred() || notices.some((n) => n.id === id && n.stays)) return;
   expiryTimers.schedule(id, 8000, () => dismissNotice(id));
 }
 
@@ -105,6 +109,22 @@ export function useNotices(): Notice[] {
     visibleNotices,
     visibleNotices,
   );
+}
+
+/** The notice shows a request that is open: it stays until that is answered or the reader closes it. */
+export function holdNotice(id: string) {
+  expiryTimers.clear(id);
+  if (!notices.some((n) => n.id === id && !n.stays)) return;
+  notices = notices.map((n) => (n.id === id ? { ...n, stays: true } : n));
+  emit();
+}
+
+/** Nothing is open in it any more: it goes by itself again, after its usual time. */
+export function releaseNotice(id: string) {
+  if (!notices.some((n) => n.id === id && n.stays)) return;
+  notices = notices.map(({ stays, ...n }) => (n.id === id || !stays ? n : { ...n, stays }));
+  emit();
+  expireNotice(id);
 }
 
 export function dismissNotice(id: string) {
@@ -508,7 +528,7 @@ export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: Tab
   playSound(kind);
   if (onScreen) return;
   const id = `${session.id}:${tab.id}:${Date.now()}`;
-  notices = [...notices.filter((n) => !(n.sessionId === session.id && n.tabId === tab.id)), { id, sessionId: session.id, tabId: tab.id, kind, title, body, at: Date.now() }];
+  notices = [...notices.filter((n) => !(n.sessionId === session.id && n.tabId === tab.id)), { id, sessionId: session.id, tabId: tab.id, kind, title, body, at: Date.now(), asks: true }];
   emit();
   expireNotice(id);
 }
