@@ -115,7 +115,7 @@ const cases = [
       sessions.push(home("b4"), home("b5"), chat("b5", "c1", "May it restart the check?", 3, { status: "waiting" }), chat("b5", "c2", "Which log should it keep?", 5, { status: "waiting" }));
       prefs.sidebarSections = { "bot:b1": "collapsed", "bot:b2": "collapsed", "bot:b3": "collapsed", "bot:b4": "collapsed", "bot-folder:f2": "collapsed" };`,
     ready: (rail) => rail.getByTestId("bot-folder").first().waitFor(),
-    checks: async (rail, page) => {
+    checks: async (rail, page, detail) => {
       const row = (id) => rail.locator(`[data-testid=bot-row][data-bot=${id}]`);
       const inFolder = () => rail.locator("[data-folder=f1] [data-testid=bot-row]").evaluateAll((rows) => rows.map((node) => node.dataset.bot));
       const middle = async (locator) => { const box = await locator.boundingBox(); return [box.x + box.width / 2, box.y + box.height / 2]; };
@@ -134,19 +134,30 @@ const cases = [
           await page.waitForTimeout(50);
         }
         await page.mouse.move(...await middle(to()), { steps: 6 });
-        await page.mouse.move(...await middle(to()));
-        await page.waitForTimeout(100);
+        // Near its edge the list goes on scrolling under a pointer at rest. Followed, as by eye, until the place stands still.
+        let last = null;
+        for (let turn = 0, still = 0; turn < 100 && still < 3; turn++) {
+          const [x, y] = await middle(to());
+          still = last !== null && Math.abs(y - last) < 1 ? still + 1 : 0;
+          last = y;
+          await page.mouse.move(x, y);
+          await page.waitForTimeout(40);
+        }
         if (shot && shots) await page.screenshot({ path: `${shots}/${shot}-${page.viewportSize().width}.png` });
         await page.mouse.up();
-        await page.waitForTimeout(200);
       };
+      /** Waits until it is so, five seconds at most: whether it is, the checks below say. */
+      const settles = async (so) => { for (let turn = 0; turn < 100 && !(await so()); turn++) await page.waitForTimeout(50); };
+      const focused = (name) => page.getByRole("menuitemradio", { name }).and(page.locator(":focus")).waitFor();
       const order = await rail.getByTestId("bot-row").evaluateAll((rows) => rows.filter((node) => !node.closest("[inert]")).map((node) => node.dataset.bot));
       const needs = await rail.getByTestId("bot-folder-needs-you").textContent();
       const before = await inFolder();
       const shown = page.url();
       await drag(row("b1"), () => rail.locator("[data-folder=f1] [data-testid=bot-folder-fold]"), "drag-into-a-folder");
+      await settles(async () => (await inFolder()).includes("b1"));
       const into = await inFolder();
       await drag(row("b2"), () => rail.getByTestId("bot-folder-out"), "drag-out-of-a-folder");
+      await settles(async () => !(await inFolder()).includes("b2"));
       const out = await inFolder();
       // The keyboard alone: to the row, its menu, Move to folder, the folder.
       await row("b2").focus();
@@ -154,11 +165,14 @@ const cases = [
       await page.getByTestId("bot-row-move").waitFor();
       await page.getByTestId("bot-row-move").focus();
       await page.keyboard.press("ArrowRight");
-      await page.getByRole("menuitemradio", { name: "Look after" }).waitFor();
+      await focused("Release");
       await page.keyboard.press("ArrowDown");
+      await focused("Look after");
       await page.keyboard.press("Enter");
-      await page.waitForTimeout(300);
-      const byKeys = await rail.locator("[data-folder=f2] [data-testid=bot-folder-fold]").getAttribute("aria-label");
+      const lookAfter = () => rail.locator("[data-folder=f2] [data-testid=bot-folder-fold]").getAttribute("aria-label");
+      await settles(async () => (await lookAfter()).includes("2 bots"));
+      const byKeys = await lookAfter();
+      Object.assign(detail, { order, needs, before, into, out, byKeys });
       return {
         "the pinned bot is first, then the open folder's, then the rest": JSON.stringify(order) === JSON.stringify(["b3", "b2", "b4", "b1"]),
         "the folded folder counts what needs the person": needs === "2",
@@ -212,11 +226,13 @@ async function look({ name, state, ready, checks, act }, { width, height, colorS
     if (shots) await page.screenshot({ path: `${shots}/${name.replace(/\W+/g, "-")}-${width}-${colorScheme}.png` });
     if (process.env.BOT_ROWS_BEFORE) return 0;
     const { rows, problems } = await measure(rail);
+    // What a case compared, printed where one of its checks fails.
+    const detail = {};
     return report(`${name} ${width}×${height} ${colorScheme}`, {
-      ...(await checks(rail, page)),
+      ...(await checks(rail, page, detail)),
       "nothing leaves its row and nothing covers another": rows > 0 && problems.length === 0,
       "no page errors": errors.length === 0,
-    }, { problems, errors });
+    }, { ...detail, problems, errors });
   } finally {
     await page.close();
   }
