@@ -123,7 +123,7 @@ export function useBotAnswer(api: HostApi, onAnswered?: () => void) {
       const result = await api.answerBot(bot.id, item.number, reply, questionKey(question));
       onAnswered?.();
       // Recorded either way; one that did not reach the chat yet goes when it next starts.
-      const note = result.delivery && !result.delivery.sent ? `Saved. ${bot.name} gets it when its chat next starts.` : null;
+      const note = result.delivery && !result.delivery.sent ? `Saved. TerminalX keeps trying to give it to ${bot.name}.` : null;
       return { ok: true, note };
     } catch (cause) {
       const message = screenMessage(cause, "Couldn’t reach the computer. Try again once it is connected.");

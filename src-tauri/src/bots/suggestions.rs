@@ -48,6 +48,12 @@ const KEEP_REFUSED: usize = 10;
 pub const OPEN: &str = "open";
 pub const STARTED: &str = "started";
 pub const DISMISSED: &str = "dismissed";
+/// Nobody started or dismissed it for [`WAITS_DAYS`]: put away, so the look around that made it goes on.
+pub const EXPIRED: &str = "expired";
+/// How long a suggestion waits for the owner.
+pub const WAITS_DAYS: i64 = 7;
+/// How many suggestions that went without a yes a look around is told of.
+pub const PASSED_SHOWN: usize = 15;
 
 /// Where a suggestion came from: a look around's run, or another of the bot's sessions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +78,7 @@ pub struct Suggestion {
     pub number: u64,
     pub title: String,
     pub why: String,
-    /// [`OPEN`], [`STARTED`] or [`DISMISSED`]; another a newer build wrote is kept and counts as closed.
+    /// [`OPEN`], [`STARTED`], [`DISMISSED`] or [`EXPIRED`]; another a newer build wrote is kept and counts as closed.
     pub state: String,
     pub created: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +232,27 @@ pub fn suggest(sink: &dyn EventSink, bot: &Bot, title: &str, why: &str, from: Fr
         file.next += 1;
         file.suggestions.push(serde_json::to_value(&suggestion)?);
         Ok(suggestion)
+    })
+}
+
+/// Put away the open suggestions that waited for the owner longer than [`WAITS_DAYS`]. Writes nothing when none did.
+pub fn expire(bot_id: &str, now: chrono::DateTime<chrono::Utc>) -> Result<usize> {
+    let old = |suggestion: &Suggestion| suggestion.open() && chrono::DateTime::parse_from_rfc3339(&suggestion.created).is_ok_and(|at| now.signed_duration_since(at) >= chrono::TimeDelta::days(WAITS_DAYS));
+    if !read(bot_id)?.readable().iter().any(old) {
+        return Ok(0);
+    }
+    change(None, bot_id, |file| {
+        let mut put_away = 0;
+        for value in &mut file.suggestions {
+            let Ok(mut suggestion) = serde_json::from_value::<Suggestion>(value.clone()) else { continue };
+            if old(&suggestion) {
+                suggestion.state = EXPIRED.into();
+                suggestion.closed = Some(index::now());
+                *value = serde_json::to_value(&suggestion)?;
+                put_away += 1;
+            }
+        }
+        Ok(put_away)
     })
 }
 

@@ -13,9 +13,15 @@ import { conversationTitle } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { SessionEntry } from "@/types/session";
 
-/** The name a bot's chat goes by in its bot's list: a home chat by its session's own title, "Home chat" until it is renamed. */
+/**
+ * The name a bot's chat goes by: the session's own, as the person, the hand-off or the channel gave it, since a tab's
+ * is made from what was last asked and would take the name's place after a reply. Only a chat still called
+ * "Chat with …" goes by what its tab is about. A home chat is "Home chat" until it is renamed.
+ */
 export function botChatTitle(chat: SessionEntry, home: boolean): string {
-  return home ? chat.title?.trim() || "Home chat" : conversationTitle(chat);
+  const own = chat.title?.trim();
+  if (home) return own || "Home chat";
+  return own && (chat.botChannel || chat.botDuty || !/^Chat with ./.test(own)) ? own : conversationTitle(chat);
 }
 
 /**

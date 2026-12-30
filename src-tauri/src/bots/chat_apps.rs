@@ -94,10 +94,12 @@ const CODE_LETTERS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 pub const MAX_LINKS: usize = 10;
 /// How long a reply is waited for before it is given up.
 const REPLY_HOURS: i64 = 6;
+/// How long while its turn still goes on, waiting for its owner perhaps.
+const OPEN_TURN_HOURS: i64 = 72;
 /// Tries to send one message before it is given up.
 const MAX_TRIES: u32 = 5;
 /// Tries to hand one message to its chat before it is given up.
-const MAX_DELIVERY_TRIES: u32 = 3;
+const MAX_DELIVERY_TRIES: u32 = 6;
 const KEEP_MESSAGES: usize = 300;
 const KEEP_OUTBOX: usize = 200;
 const KEEP_SENT: usize = 200;
@@ -537,6 +539,9 @@ pub struct Inbound {
     pub held_noted: bool,
     #[serde(default)]
     pub tries: u32,
+    /// When it last could not be handed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tried: Option<String>,
     #[serde(flatten, default)]
     pub unknown: BTreeMap<String, Value>,
 }
@@ -922,6 +927,7 @@ fn push_inbound(store: &mut Store, bot: &Bot, service: &str, message: &Incoming,
         replied: None,
         held_noted: false,
         tries: 0,
+        tried: None,
         unknown: BTreeMap::new(),
     }));
 }
@@ -1386,6 +1392,17 @@ fn deliver(manager: &SessionManager) {
         }
         let count = reached.entry(bot.id.clone()).or_insert_with(|| delivered_lately(&store, &bot.id, Utc::now()));
         if *count >= PER_HOUR {
+            if !message.held_noted {
+                let text = format!("{} takes at most {PER_HOUR} messages an hour from its chats: it reads this one a little later.", bot.name);
+                updates.push(DeliverOutcome::PausedNotice {
+                    id: message.id.clone(),
+                    bot: bot.id.clone(),
+                    notice: Box::new(outgoing(&bot.id, &message.service, &message.chat, "notice", text, &message.message, &message.thread)),
+                });
+            }
+            continue;
+        }
+        if !super::upkeep::may_try(message.tries, message.tried.as_deref(), Utc::now()) {
             continue;
         }
         let text = agent_text(&bot, &message);
@@ -1450,10 +1467,15 @@ fn deliver(manager: &SessionManager) {
                 DeliverOutcome::Failed { id, bot, why } => {
                     if let Some(kept) = store.messages.iter_mut().filter_map(Kept::known_mut).find(|kept| kept.id == id && kept.bot == bot && kept.state == WAITING) {
                         kept.tries += 1;
+                        kept.tried = Some(index::now());
                         if kept.tries >= MAX_DELIVERY_TRIES {
                             kept.state = FAILED.into();
                             kept.why = why;
                             kept.text.clear();
+                            // Whoever wrote it would wait for a reply that never comes.
+                            let text = "TerminalX could not give this to the bot, though it tried several times. Send it again later; its owner sees why on the bot's page in TerminalX.".to_string();
+                            let notice = outgoing(&kept.bot, &kept.service, &kept.chat, "notice", text, &kept.message, &kept.thread);
+                            store.outbox.push(Kept::Known(notice));
                         }
                     }
                 }
@@ -1608,8 +1630,11 @@ fn collect_replies(manager: &SessionManager) {
     let mut queued: Vec<(String, String, Outgoing)> = Vec::new();
     for message in open {
         let (Some(session), Some(tab), Some(after)) = (message.session.as_deref(), message.tab.as_deref(), message.after) else { continue };
-        let stale = message.delivered.as_deref().and_then(parse_time).is_none_or(|at| Utc::now() - at > chrono::TimeDelta::hours(REPLY_HOURS));
-        let reply = if manager.turn_open(session, tab) {
+        // A turn still open may wait for the owner's answer: its reply is waited for longer than one that never came.
+        let open_turn = manager.turn_open(session, tab);
+        let hours = if open_turn { OPEN_TURN_HOURS } else { REPLY_HOURS };
+        let stale = message.delivered.as_deref().and_then(parse_time).is_none_or(|at| Utc::now() - at > chrono::TimeDelta::hours(hours));
+        let reply = if open_turn {
             None
         } else {
             let events = loaded_events

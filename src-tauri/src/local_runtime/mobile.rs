@@ -261,11 +261,24 @@ impl Pending {
         self.message.as_deref() == Some(key.id.as_str()) && self.session == key.session && self.tab == key.tab
     }
     fn send(&self, manager: &crate::session::SessionManager) -> Result<crate::session::SendOutcome> {
+        #[cfg(test)]
+        TRIES.with(|tries| tries.set(tries.get() + 1));
         manager.send_mobile((&self.session, &self.tab), self.agent.clone(), self.display.clone(), self.images.clone(), self.permit.clone(), self.queue_id)
     }
 }
 
+// How often this thread tried to hand a phone's message to an agent.
+#[cfg(test)]
+thread_local! { pub(crate) static TRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl Registry {
+    /// [`Self::send`] of a plain message, for the tests of the session's own side.
+    #[cfg(test)]
+    pub(crate) fn send_text(&self, manager: &crate::session::SessionManager, (session, tab): (&str, &str), text: &str, permit: WritePermit) -> Result<bool> {
+        let pending = Pending { queue_id: None, session: session.into(), tab: tab.into(), agent: text.into(), display: text.into(), images: Vec::new(), permit, message: None };
+        Ok(matches!(self.send(manager, pending)?, Sent::Outcome(outcome) if outcome.queued))
+    }
+
     // Lock hierarchy: pane gate (claims only), sharing/admission (when needed),
     // attachment, grant, driver/revision, registry metadata. Never wait for
     // authority under registry, and never write to a terminal under it.
@@ -570,6 +583,11 @@ impl Registry {
                 (pending,InFlight { queue:&self.1,bytes,key })
             };
             if pending.permit.valid() && pending.permit.check_mode(&pending.session, &pending.tab).is_ok() {
+                // It waits for the end of the turn, or of the question: until then it is not tried at all.
+                if manager.phone_message_waits(&pending.session, &pending.tab) {
+                    self.1.lock().unwrap().items.push_back(pending);
+                    continue;
+                }
                 match pending.send(manager) {
                     Ok(_) => if let Some(key) = pending.key() { self.1.lock().unwrap().record_delivered(key, std::time::Instant::now()); },
                     // Only this pre-effect refusal is retryable. Its queue preview stays in place.

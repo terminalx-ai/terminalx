@@ -1,13 +1,12 @@
 #!/usr/bin/env node
-// PRO-468: a bot's view in real WebKit, at 1440×900 and at the scaled 1280×800, dark and light, as bad3aeae5 laid it
-// out: the header (the open chat's pill, New chat, the panel's button) on one band, with the source chip in the pill of
-// a chat that is not the home chat; the inspector's four tabs, its Chats list, and the bot's menu beside its name; a
-// paused bot's banner with Resume, and Pause or Resume in the menu of its sidebar row. Nothing overlaps, nothing leaves
-// the window, and the bot's chats are not in the sidebar's lists. PRO-478: Files → the settings drawer with the bot's
-// settings inside the view.
+// PRO-468: a bot's chat in real WebKit, at 1440×900 and at the scaled 1280×800, dark and light. It is drawn as any
+// session: the same header, right panel and terminal, checked against a session beside it. The header names the bot in
+// the project's place, with New chat first among its buttons; the panel's Bot tab has four pages; a paused bot has a
+// banner with Resume, and Pause or Resume in the menu of its sidebar row. Nothing overlaps, nothing leaves the window.
+// PRO-478: Settings → the settings drawer with the bot's settings.
 // Run after pnpm build: node scripts/webkit/bot-chat.mjs
 // BOT_CHAT_SHOTS=<dir> saves a screenshot of each case.
-import { launch, open, openSession, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, openSession, report, serve, sidebar, openBotPanel } from "./harness.mjs";
 
 const shots = process.env.BOT_CHAT_SHOTS;
 const server = await serve();
@@ -23,6 +22,7 @@ const fixture = (paused) => `
   backend.answers.list_sessions = [
     chat("bot-home", "Home chat", { id: "b1", home: true }),
     chat("bot-other", "Chat with Kestrel", { id: "b1" }),
+    chat("bot-slack", "Is the release ready?", { id: "b1" }, { botChannel: { kind: "slack", label: "#releases", url: "https://example.test/c1" } }),
     chat("bot-started", "Move the macOS jobs to our own runner", null, { kind: undefined, projectPath: "/repos/p0", cwd: "/repos/p0", parent: { sessionId: "bot-home" } }),
   ];
   backend.answers.load_tab_events = () => [];
@@ -37,7 +37,6 @@ const box = (locator) => locator.evaluate((element) => {
   const rect = element.getBoundingClientRect();
   return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height };
 });
-const overlaps = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
 const inside = (inner, outer) => inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5 && inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5;
 
 const chatCases = shots
@@ -56,11 +55,12 @@ try {
         const listed = await rail.getByText("Chat with Kestrel").count();
         // Open the home chat the way a notification does: it opens in its bot's view.
         const view = await openSession(page, "bot-home", "Kestrel, CTO");
-        const header = view.getByTestId("bot-header");
-        const pill = header.getByRole("heading", { level: 1 });
+        const header = view.getByTestId("session-header-actions").locator("xpath=ancestor::header");
+        const name_ = header.getByTestId("bot-menu");
         const newChat = header.getByTestId("bot-new-chat");
-        const toggle = header.getByTestId("bot-inspector-toggle");
-        const inspector = view.getByTestId("bot-inspector-panel");
+        const title = header.getByTestId("session-title");
+        const inspector = await openBotPanel(view);
+        const panel = view.locator("[data-right-panel]");
         const tabs = inspector.getByRole("tablist", { name: "Kestrel, more" });
         const sessions = inspector.getByTestId("inspector-sessions");
         const composer = view.locator("textarea").first();
@@ -68,8 +68,11 @@ try {
         const banner = view.getByRole("status").filter({ hasText: "Paused." });
         if (shots) await page.screenshot({ path: `${shots}/bot-chat-${viewport.width}-${colorScheme}${paused ? "-paused" : ""}.png` });
 
-        const [viewBox, headerBox, pillBox, newChatBox, toggleBox, inspectorBox, composerBox] = await Promise.all([view, header, pill, newChat, toggle, inspector, composer].map(box));
-        const named = await header.getByRole("heading", { name: "Kestrel", exact: true }).count();
+        const [viewBox, headerBox, nameBox, titleBox, newChatBox, panelBox, inspectorBox, composerBox] = await Promise.all([view, header, name_, title, newChat, panel, inspector, composer].map(box));
+        const named = (await name_.textContent())?.trim();
+        const columns = await view.locator("aside").count();
+        const panelTabs = (await panel.getByRole("tablist", { name: "Panel views" }).getByRole("tab").allTextContents()).map((text) => text.trim());
+        const buttons = await header.getByTestId("session-header-actions").getByRole("button").evaluateAll((all) => all.map((button) => button.getAttribute("aria-label")));
         const homeChip = await header.getByTestId("bot-header-source").count();
         const window_ = { left: 0, top: 0, right: viewport.width, bottom: viewport.height };
         const tabNames = (await tabs.getByRole("tab").allTextContents()).map((text) => text.trim());
@@ -79,13 +82,15 @@ try {
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
         const checks = {
           "the view fits the window": inside(viewBox, window_) && !overflow,
-          "the bot's name, New chat and the panel's button share the single-row header": named === 1 && inside(pillBox, headerBox) && inside(newChatBox, headerBox) && inside(toggleBox, headerBox),
-          "New chat stands right of the name and does not cover it": !overlaps(pillBox, newChatBox) && newChatBox.left > pillBox.right - 0.5,
-          "the panel's button sits right of New chat and inside the view": toggleBox.left >= newChatBox.right - 0.5 && inside(toggleBox, viewBox),
+          "the bot's name, the chat's and New chat share the session's one header": named === "Kestrel" && inside(nameBox, headerBox) && inside(titleBox, headerBox) && inside(newChatBox, headerBox),
+          "the name, the chat's title and New chat follow each other and none covers another": titleBox.left >= nameBox.right - 0.5 && newChatBox.left >= titleBox.right - 0.5,
+          "New chat is the first of the header's buttons": buttons[0] === "New chat with Kestrel",
+          "one right column, the session's panel, on the Bot tab": columns === 1 && JSON.stringify(panelTabs) === JSON.stringify(["Bot"]),
+          "the panel is as wide as any session's and has its buttons": Math.abs(panelBox.width - 400) < 1.5 && (await panel.getByTestId("right-panel-maximize").count()) === 1 && (await panel.getByTestId("right-panel-close").count()) === 1,
           "the home chat says no source": homeChip === 0,
-          "the four inspector tabs, in order": JSON.stringify(tabNames) === JSON.stringify(["Work", "Chats", "Apps", "Setup"]),
-          "the right inspector stands right of the composer, below the header": composerBox.right <= inspectorBox.left + 0.5 && inspectorBox.top >= headerBox.bottom - 0.5,
-          "the inspector sessions list has the home chat, the other chat and the session it started": rows.some((row) => row.includes("Home chat")) && rows.some((row) => row.includes("Chat with Kestrel")) && rows.some((row) => row.includes("Move the macOS jobs")),
+          "the four pages of the Bot tab, in order": JSON.stringify(tabNames) === JSON.stringify(["Work", "Chats", "Apps", "Settings"]),
+          "the page stands right of the composer, below the panel's own header": composerBox.right <= panelBox.left + 0.5 && inspectorBox.top >= headerBox.bottom - 0.5 && inside(inspectorBox, panelBox),
+          "the Chats page has the home chat, the other chat and the session it started": rows.some((row) => row.includes("Home chat")) && rows.some((row) => row.includes("Chat with Kestrel")) && rows.some((row) => row.includes("Move the macOS jobs")),
           "the composer is inside the window": inside(composerBox, window_),
           "the bot's chats are not in the sidebar's lists": listed === 0,
           "a paused bot says so above the chat, with Resume": paused ? (await banner.count()) === 1 && (await banner.getByRole("button", { name: "Resume" }).count()) === 1 : (await banner.count()) === 0,
@@ -93,11 +98,8 @@ try {
         };
         if (paused) {
           const bannerBox = await box(banner);
-          checks["the banner sits between the header and the composer, left of the inspector"] = bannerBox.top >= headerBox.bottom - 0.5 && bannerBox.bottom <= composerBox.top + 0.5 && bannerBox.right <= inspectorBox.left + 0.5;
+          checks["the banner sits between the header and the composer, left of the panel"] = bannerBox.top >= headerBox.bottom - 0.5 && bannerBox.bottom <= composerBox.top + 0.5 && bannerBox.right <= panelBox.left + 0.5;
         }
-        // PRO-478: the bot's menu, between New chat and the panel's button.
-        const menuBox = await box(header.getByTestId("bot-menu"));
-        checks["the menu stands between New chat and the panel's button, inside the header"] = menuBox.left >= newChatBox.right - 0.5 && menuBox.right <= toggleBox.left + 0.5 && inside(menuBox, headerBox);
         // Pausing one bot is in the menu of its sidebar row.
         await rail.locator("[data-testid=bot-row][data-bot=b1]").click({ button: "right" });
         const pause = page.getByTestId("bot-row-pause");
@@ -107,28 +109,60 @@ try {
         checks["the bot's sidebar menu offers to pause it, or to resume a paused one, inside the window"] = pauseText.startsWith(paused ? "Resume" : "Pause") && inside(pauseBox, window_);
         await page.keyboard.press("Escape");
         await pause.waitFor({ state: "detached" });
-        failed += report(`bot chat ${name}`, checks, { viewBox, headerBox, pillBox, newChatBox, toggleBox, menuBox, pauseText, pauseBox, inspectorBox, composerBox, tabNames, rows, listed, errors });
+        failed += report(`bot chat ${name}`, checks, { viewBox, headerBox, nameBox, titleBox, newChatBox, panelBox, pauseText, pauseBox, inspectorBox, composerBox, columns, panelTabs, buttons, tabNames, rows, listed, errors });
 
-        // Another chat of the bot: the header says where it came from, inside the header and clear of New chat.
-        await sessions.getByRole("button").filter({ hasText: "Chat with Kestrel" }).first().click();
+        // A chat that came from Slack: the header says so by its mark, before the chat's name and clear of New chat.
+        await sessions.getByRole("button").filter({ hasText: "Is the release ready?" }).first().click();
         const chip = header.getByTestId("bot-header-source");
         await chip.waitFor();
-        const [chipBox, namedBox, otherNew] = await Promise.all([chip, pill, newChat].map(box));
+        const [chipBox, namedBox, otherTitle, otherNew] = await Promise.all([chip, name_, title, newChat].map(box));
         failed += report(`bot chat, not the home chat ${name}`, {
-          "where it came from stands after the bot's name, inside the header": chipBox.left >= namedBox.right - 0.5 && inside(chipBox, headerBox),
-          "it does not reach New chat": otherNew.left > chipBox.right - 0.5,
-        }, { chipBox, namedBox, otherNew });
+          "where it came from stands between the bot's name and the chat's, inside the header": chipBox.left >= namedBox.right - 0.5 && chipBox.right <= otherTitle.left + 0.5 && inside(chipBox, headerBox),
+          "the chat's name does not reach New chat": otherNew.left > otherTitle.right - 0.5,
+          "the panel stays on the bot's page": await sessions.isVisible(),
+        }, { chipBox, namedBox, otherTitle, otherNew });
 
-        // PRO-478: the Setup tab's All settings opens the settings drawer with the bot's settings.
+        // The panel's launcher offers what any session's does, and Files opens beside the Bot tab.
+        await panel.getByTestId("right-panel-new-tab").click();
+        const offered = await panel.getByTestId("right-panel-new-tab-hub").locator("[data-testid^=hub-open-]").evaluateAll((all) => all.map((row) => row.dataset.testid));
+        await panel.getByTestId("hub-open-files").click();
+        const opened = (await panel.getByRole("tablist", { name: "Panel views" }).getByRole("tab").allTextContents()).map((text) => text.trim());
+        failed += report(`bot chat, the panel's other tabs ${name}`, {
+          "Files, a terminal, the browser and a team can be opened": ["hub-open-files", "hub-open-terminal", "hub-open-browser", "hub-open-swarm"].every((id) => offered.includes(id)),
+          "Files stands beside the Bot tab": JSON.stringify(opened) === JSON.stringify(["Bot", "Files"]),
+        }, { offered, opened });
+
+        // Beside a session of a project: the same frame, and the same launcher but for what needs a repository.
+        const frame = async (slot) => {
+          const right = slot.locator("[data-right-panel]");
+          const sizes = await Promise.all([right, right.getByTestId("right-panel-header"), right.getByTestId("panel-core-tab-files").locator("xpath=.."), slot.locator("header").first(), right.getByTestId("right-panel-close")].map(box));
+          return { panelLeft: sizes[0].left, panelWidth: sizes[0].width, panelHeader: sizes[1].height, tab: sizes[2].height, header: sizes[3].height, headerTop: sizes[3].top, hideLeft: sizes[4].left };
+        };
+        const ofBot = await frame(view);
+        const plain = await openSession(page, "bot-started", /^$/);
+        const plainPanel = plain.locator("[data-right-panel]");
+        await plainPanel.getByTestId("right-panel-new-tab-hub").waitFor();
+        const plainOffers = await plainPanel.getByTestId("right-panel-new-tab-hub").locator("[data-testid^=hub-open-]").evaluateAll((all) => all.map((row) => row.dataset.testid));
+        await plainPanel.getByTestId("hub-open-files").click();
+        const ofSession = await frame(plain);
+        failed += report(`bot chat beside a session ${name}`, {
+          "the panel, its header, its tabs and the chat's header have the same size and place": Object.keys(ofBot).every((key) => Math.abs(ofBot[key] - ofSession[key]) < 0.6),
+          "the launcher is a session's, less Changes, and Bot first": JSON.stringify(offered) === JSON.stringify(["hub-open-bot", ...plainOffers.filter((id) => id !== "hub-open-changes")]),
+          "a session has no Bot tab": (await plainPanel.getByTestId("panel-core-tab-bot").count()) === 0,
+        }, { ofBot, ofSession, offered, plainOffers });
+        await openSession(page, "bot-slack", "Kestrel, CTO");
+        await panel.getByTestId("panel-core-tab-bot").click();
+
+        // PRO-478: All settings, on the Settings page, opens the settings drawer with the bot's settings.
         await inspector.getByTestId("inspector-tab-files").click();
         await inspector.getByTestId("inspector-open-settings").click();
         const drawer = page.getByTestId("bot-drawer-settings");
-        const panel = drawer.getByTestId("bot-view-settings");
-        await panel.getByTestId("bot-detail-settings").waitFor();
+        const settingsView = drawer.getByTestId("bot-view-settings");
+        await settingsView.getByTestId("bot-detail-settings").waitFor();
         await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));
         if (shots) await page.screenshot({ path: `${shots}/bot-chat-settings-${viewport.width}-${colorScheme}${paused ? "-paused" : ""}.png` });
         const drawerBox = await box(drawer);
-        const settings = await panel.evaluate((element) => {
+        const settings = await settingsView.evaluate((element) => {
           const outer = element.getBoundingClientRect();
           const problems = [];
           const label = (node) => (node.getAttribute("aria-label") || node.textContent || node.tagName).trim().slice(0, 40);

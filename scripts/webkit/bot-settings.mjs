@@ -43,6 +43,10 @@ const extra = (orgs) => `(() => {
   });
   const list = () => ({ revision: state.revision, bots: structuredClone(state.bots), unreadable: 0 });
   answers.bot_list = list;
+  // The bot's home chat, made when the bot is opened.
+  answers.bot_home_chat = () => ({ id: "bot-home", kind: "quick", projectPath: "/scratch/bot-home", cwd: "/home/.raccoon/bots/b1", title: "Home chat", created: at, modified: at, archived: false, pinned: false, worktreeRemoved: false,
+    tabs: [{ id: "bot-home-t", harness: "claude", model: "", permissionMode: "bypassPermissions", status: "idle", created: at, modified: at }], activeTab: "bot-home-t", bot: { id: "b1", home: true } });
+  answers.load_tab_events = () => [];
   answers.bot_update = ({ id, patch }) => {
     const found = state.bots.find((value) => value.id === id);
     Object.assign(found, patch);

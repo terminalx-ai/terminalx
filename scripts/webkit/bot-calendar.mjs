@@ -7,7 +7,7 @@
 // focus, below the counted rows and above the two hints (PRO-511).
 // Run after pnpm build: node scripts/webkit/bot-calendar.mjs
 // BOT_CALENDAR_SHOTS=<dir> saves a screenshot of each case.
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, openBotsPage } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, openSession, report, serve, openBotsPage, openBotPanel } from "./harness.mjs";
 
 const shots = process.env.BOT_CALENDAR_SHOTS;
 const server = await serve();
@@ -213,7 +213,7 @@ try {
 
       // One bot's week, in its Duties drawer (opened from the panel's Work tab, Manage).
       const view = await openSession(page, "bot-home", "Atlas, CTO");
-      await view.getByTestId("inspector-tab-home").click();
+      await openBotPanel(view, "home");
       await view.getByTestId("inspector-manage-duties").click();
       const drawer = page.getByTestId("bot-drawer-duties");
       await drawer.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))));

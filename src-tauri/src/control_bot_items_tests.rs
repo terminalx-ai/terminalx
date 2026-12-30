@@ -428,6 +428,70 @@ fn only_the_home_chats_own_tab_starting_sends_what_waits() {
     }
 }
 
+/// A bot that asks first stops at every command until its owner answers. Such a question is in Needs you like any
+/// other, with what the bot wants to do, so the bot is not left waiting in a chat nobody has open.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_permission_question_of_a_bots_session_is_in_needs_you() {
+    let _home = crate::store::temp_home();
+    bots_on();
+    let (service, _sink) = headless_service();
+    let service = service.with_local_lifetime(crate::local_runtime::Lifetime::new(std::time::Duration::ZERO));
+    let ask = |command: &str, params: Value| service.execute(command, params, "r");
+    let hire = |role: &str, name: &str| ask("bots.create", json!({"role": role, "name": name})).unwrap()["bot"]["id"].as_str().unwrap().to_owned();
+    let (atlas, iris) = (hire("cto", "Atlas"), hire("ux-designer", "Iris"));
+    crate::bots::update(service.manager.sink().as_ref(), &atlas, crate::bots::BotPatch { access: Some(crate::bots::BotAccess::AskOutward), ..Default::default() }).unwrap();
+    let chat = home_chat(&atlas);
+    service.manager.put_question_for_tests(&chat.id, &chat.tabs[0].id, "Bash", json!({"command": "git push origin main\nmake release", "description": "Push the release"}));
+    let needs = ask("runtime.session.bots", json!({"operation": "needsYou", "params": {}})).unwrap();
+    let entries = needs["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{needs}");
+    let entry = &entries[0];
+    assert_eq!((entry["kind"].as_str(), entry["botId"].as_str(), entry["sessionId"].as_str(), entry["tabId"].as_str()), (Some("permission"), Some(atlas.as_str()), Some(chat.id.as_str()), Some(chat.tabs[0].id.as_str())));
+    assert_eq!((entry["tool"].as_str(), entry["what"].as_str()), (Some("Bash"), Some("`git push origin main make release`")));
+    assert!(entry["requestId"].is_string() && entry["options"].as_array().unwrap().contains(&json!("allow")), "{entry}");
+    let count = |id: &str| needs["counts"].as_array().unwrap().iter().find(|count| count["botId"] == id).unwrap()["needsYou"].as_u64();
+    assert_eq!((count(&atlas), count(&iris)), (Some(1), Some(0)));
+    // What a bot proposes is there too, and holds nothing up: it is in no count.
+    let bot = crate::bots::get(&iris).unwrap();
+    crate::bots::suggestions::suggest(service.manager.sink().as_ref(), &bot, "Close the old issues", "37 are done.", Default::default()).unwrap();
+    let needs = ask("runtime.session.bots", json!({"operation": "needsYou", "params": {}})).unwrap();
+    let proposed = &needs["suggestions"][0];
+    assert_eq!((proposed["botId"].as_str(), proposed["number"].as_u64(), proposed["title"].as_str(), proposed["why"].as_str()), (Some(iris.as_str()), Some(1), Some("Close the old issues"), Some("37 are done.")));
+    assert!(needs["counts"].as_array().unwrap().iter().any(|count| count["botId"] == iris.as_str() && count["needsYou"] == 0));
+}
+
+/// The owner's answer that could not be sent is tried again by itself: the question is closed, so the bot would
+/// otherwise wait for an answer its owner thinks it has.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn an_answer_that_could_not_be_sent_goes_by_itself_later() {
+    let _home = crate::store::temp_home();
+    bots_on();
+    let (service, _sink) = headless_service();
+    let atlas = service.execute("bots.create", json!({"role": "cto", "name": "Atlas"}), "r").unwrap()["bot"]["id"].as_str().unwrap().to_owned();
+    let bot = crate::bots::get(&atlas).unwrap();
+    crate::bots::items::FAIL_SENDS_FOR_TESTS.with(|fail| fail.set(true));
+    let given = crate::bots::items::give(&service.manager, &bot, "Move the runner", "", false);
+    let tick = || crate::automations::evaluate(&service.manager.automation_host()).unwrap();
+    tick();
+    crate::bots::items::FAIL_SENDS_FOR_TESTS.with(|fail| fail.set(false));
+    given.unwrap();
+    let sent = || crate::bots::items::SENT_FOR_TESTS.with(|sent| sent.borrow_mut().drain(..).collect::<Vec<_>>());
+    let waiting = || crate::bots::items::read(&atlas).unwrap().items[0].undelivered.len();
+    tick();
+    assert_eq!((sent().len(), waiting()), (0, 1), "not on every tick: a chat that cannot start is not started again and again");
+    // A quarter of an hour later.
+    let path = crate::store::root().unwrap().join(crate::bots::items::DIR).join(&atlas).join(crate::bots::items::FILE);
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["items"][0]["undelivered"][0]["tried"] = json!((chrono::Utc::now() - chrono::Duration::minutes(16)).to_rfc3339());
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    tick();
+    let sent = sent();
+    assert_eq!((sent.len(), waiting()), (1, 0), "{sent:?}");
+    assert!(sent[0].2.contains("Move the runner"));
+}
+
 /// PRO-493: Needs you is read without waiting on a tab whose lock a slow launch holds.
 #[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]

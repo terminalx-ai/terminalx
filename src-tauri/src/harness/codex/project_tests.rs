@@ -323,3 +323,27 @@ fn the_word_names_the_whole_folder_and_is_known_again() {
     assert_eq!(said(&ours, &odd), Some(before.as_str()));
     assert!(!still_says(&odd, Some(&w.home), &before));
 }
+
+#[test]
+fn the_rules_a_runs_worker_is_given_are_not_the_projects_settings() {
+    let _store = store::temp_home();
+    let w = world();
+    let tree = w.worktree("piece");
+    crate::orchestration::guard::write_codex_rules(&tree).unwrap();
+    assert_eq!(w.word(&tree), Word::Trusted, "{:?}", look(&tree, Some(&w.home)));
+    let rules = tree.join(crate::orchestration::guard::CODEX_RULES_FILE);
+    // Beside them, or in them, what is not ours counts.
+    write(&rules.with_file_name("more.rules"), "x");
+    assert_eq!((w.word(&tree), look(&tree, Some(&w.home)).files), (Word::Untrusted, vec![".codex/rules/more.rules".to_string()]));
+    std::fs::remove_file(rules.with_file_name("more.rules")).unwrap();
+    write(&rules, "prefix_rule(pattern=[\"git\"], decision=\"allow\")");
+    assert_eq!(w.word(&tree), Word::Untrusted, "changed since we wrote it");
+    // What a person approved stays approved in a worker's checkout.
+    write(&w.repo.join(".codex/config.toml"), "model = 'a'");
+    git(&w.repo, &["add", "-A"]);
+    git(&w.repo, &["commit", "-q", "-m", "Settings"]);
+    w.approve(&w.repo);
+    let next = w.worktree("next");
+    crate::orchestration::guard::write_codex_rules(&next).unwrap();
+    assert_eq!(w.word(&next), Word::Trusted);
+}

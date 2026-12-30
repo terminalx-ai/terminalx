@@ -949,10 +949,17 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         let automation_host = crate::automations::RuntimeHost { sink: sink.clone(), sessions: manager.clone() };
         pipelines.attach_local_automations(automation_host.clone());
         // Neither the run nor its pipeline is ended here: a ticket's work goes on.
+        let automated: std::collections::HashSet<String> = taken_up.iter().map(|work| work.session_id.clone()).collect();
         let going_on = going_on.into_iter().chain(taken_up.iter().map(|work| work.session_id.clone())).collect();
         crate::automations::recover_open_runs_except(&automation_host, &going_on);
         crate::issue_pipeline::runtime::start_local(pipeline_host, handed_over, &taken_up.iter().map(|work| work.pipeline_id.clone()).collect());
         crate::automations::start_recovered_scheduler(automation_host, taken_up);
+        if options.runtime_kind == RuntimeKind::Local && !options.self_test {
+            // Their transcripts are read for it, which nothing here waits for.
+            let (manager, kept) = (manager.clone(), kept_tabs.clone());
+            let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || manager.continue_cut_off_turns(&kept, &automated));
+            if let Err(error) = spawned { log::error!("continue the turns that were cut off: {error}"); }
+        }
         // Agents nobody is using are stopped, here where they run (#696).
         crate::idle_agents::start(manager.clone());
             std::thread::spawn(|| {

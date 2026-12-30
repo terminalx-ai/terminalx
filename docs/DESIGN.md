@@ -91,8 +91,9 @@ One thing has one name, on the desktop, on the phone and in Settings. Look here 
 | Cheaper model for the legwork | The second, smaller model a chat hands its searching and log reading to | Sidekick |
 | Permission mode | What an agent may do without asking | Permissions level, stance |
 | Full access | The mode that never asks | Bypass |
-| Bot: Work, Setup, Hire | A bot's pages, and making a new one | Home, Files, Create |
+| Bot: Work, Settings, Hire | A bot's pages, and making a new one | Home, Files, Setup, Create |
 | Right panel | The panel beside the chat | Side panel, right sidebar |
+| Bot | The tab of the right panel, in a bot's chat, with its Work, Chats, Apps and Settings | Inspector |
 | Share… | Letting other people into a session | Share session… |
 | Mark as read, Mark as unread | | Mark read, mark unread |
 

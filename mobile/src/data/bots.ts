@@ -87,6 +87,7 @@ function isEntry(value: unknown): value is NeedsYouEntry {
   if (!strings(value, "kind", "botId")) return false;
   if (value.kind === "item") return isItem(value.item);
   if (value.kind === "agentQuestion") return strings(value, "sessionId", "tabId", "requestId") && Array.isArray(value.questions);
+  if (value.kind === "permission") return strings(value, "sessionId", "tabId", "requestId", "what");
   // A kind a newer Mac sends: kept out of the list rather than drawn wrong.
   return false;
 }
@@ -167,6 +168,7 @@ export function teamStatus(bot: Bot, line: BotTeamLine | undefined, needsYou: nu
 /** The question an entry asks, in one line. */
 export function entryQuestion(entry: NeedsYouEntry): string {
   if (entry.kind === "item") return entry.item.question?.text ?? entry.item.title;
+  if (entry.kind === "permission") return `May it do this? ${entry.what}`;
   const [first, ...rest] = entry.questions;
   if (!first) return entry.sessionTitle;
   return rest.length ? `${first.question} (and ${rest.length} more)` : first.question;

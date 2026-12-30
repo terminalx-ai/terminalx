@@ -625,6 +625,27 @@ describe("buildTranscript", () => {
     expect(work.map((item) => item.kind)).toEqual(["status", "text", "status"]);
   });
 
+  // Older apps wrote this line each time a stop was asked for again, hundreds of times into one log.
+  const closed = "Session closed. Untracked or remote commands may still be running; verify their outcome before continuing.";
+  const closings = (events: AgentEvent[]) => buildTranscript(events, false).turns.map((turn) => turn.work.filter((item) => item.kind === "status").length);
+
+  it("shows a session's closing written again and again once, whether a turn was open or had ended", () => {
+    const again = () => Array.from({ length: 300 }, () => ev({ type: "status", text: closed }));
+    expect(closings([ev({ type: "user_message", text: "go", queued: false }), ...again()])).toEqual([1]);
+    const ended = closings([ev({ type: "user_message", text: "go", queued: false }), ev({ type: "assistant_text", text: "done" }), ev({ type: "turn_completed", status: "ok", authFailed: false }), ...again()]);
+    expect(ended.reduce((sum, count) => sum + count, 0)).toBe(1);
+  });
+
+  it("shows a second closing after something else happened", () => {
+    expect(closings([
+      ev({ type: "user_message", text: "go", queued: false }),
+      ev({ type: "status", text: closed }),
+      ev({ type: "status", text: closed }),
+      ev({ type: "user_message", text: "go on", queued: false }),
+      ev({ type: "status", text: closed }),
+    ])).toEqual([1, 1]);
+  });
+
   // How Claude Code 2.1.300 opens the summary it writes when it compacts (#524).
   const summary = "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\nSummary:\n1. Primary Request and Intent:\n   Open an issue for the banner.";
 
