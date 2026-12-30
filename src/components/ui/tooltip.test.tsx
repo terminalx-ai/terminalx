@@ -62,6 +62,27 @@ it("closes a dialog with one Escape while the pointer rests on one of its button
   }
 });
 
+it.each([false, true])("does not open once the pointer has left, also when it leaves just as the tooltip is due (over controls: %s)", (overControls) => {
+  vi.useFakeTimers();
+  try {
+    render(<TooltipProvider><WithTooltip label="New tab" overControls={overControls}><button type="button">Add</button></WithTooltip></TooltipProvider>);
+    const button = screen.getByRole("button", { name: "Add" });
+    fireEvent.pointerMove(button);
+    // Due and left in one go: nothing is drawn between the two.
+    act(() => {
+      vi.advanceTimersByTime(700);
+      button.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body }));
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    // It opens as ever for a pointer that stays.
+    fireEvent.pointerMove(button);
+    act(() => { vi.advanceTimersByTime(700); });
+    expect(screen.getByRole("tooltip").textContent).toBe("New tab");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("closes only the tooltip with an Escape outside any dialog", () => {
   render(<TooltipProvider><WithTooltip label="Show panel"><button type="button">Panel</button></WithTooltip></TooltipProvider>);
   const button = screen.getByRole("button", { name: "Panel" });

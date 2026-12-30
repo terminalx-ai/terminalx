@@ -7,13 +7,16 @@ import { keycaps, useKeymap, type ShortcutId } from "@/lib/shortcuts";
 export const TooltipProvider = TooltipPrimitive.Provider;
 
 const DIALOG = "[role='dialog'], [role='alertdialog']";
-/** The element a tooltip belongs to, set by its trigger for the tooltip around it. */
-const TriggerElement = React.createContext<React.RefObject<HTMLElement | null> | null>(null);
+/** What a trigger tells the tooltip around it: its element, and that the pointer has left it. */
+const TriggerOf = React.createContext<{ element: React.RefObject<HTMLElement | null>; left: () => void } | null>(null);
 
 /**
  * A tooltip. In a dialog it gives way to Escape: as the topmost layer it would take the key for itself, and a dialog
  * with the pointer resting on one of its buttons would need a second one. So it closes while the key is still on its
  * way to the document, and the dialog, topmost again, gets that same key.
+ *
+ * A pointer that leaves just as the tooltip is due takes it back. Radix drops that close, since the tooltip was not
+ * drawn as open yet, and it would then open and stay, with the pointer elsewhere.
  */
 export function Tooltip({ open: fixedOpen, defaultOpen = false, onOpenChange, ...props }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
   const [ownOpen, setOwnOpen] = React.useState(defaultOpen);
@@ -25,18 +28,26 @@ export function Tooltip({ open: fixedOpen, defaultOpen = false, onOpenChange, ..
   };
   const latest = React.useRef(change);
   latest.current = change;
+  const asked = React.useRef(defaultOpen);
+  const drawn = React.useRef(open);
+  drawn.current = open;
+  const told = React.useCallback((next: boolean) => {
+    asked.current = next;
+    latest.current(next);
+  }, []);
+  const self = React.useMemo(() => ({ element: trigger, left: () => { if (asked.current && !drawn.current) told(false); } }), [told]);
   React.useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && trigger.current?.closest(DIALOG)) flushSync(() => latest.current(false));
+      if (event.key === "Escape" && trigger.current?.closest(DIALOG)) flushSync(() => told(false));
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open]);
+  }, [open, told]);
   return (
-    <TriggerElement.Provider value={trigger}>
-      <TooltipPrimitive.Root open={open} onOpenChange={change} {...props} />
-    </TriggerElement.Provider>
+    <TriggerOf.Provider value={self}>
+      <TooltipPrimitive.Root open={open} onOpenChange={told} {...props} />
+    </TriggerOf.Provider>
   );
 }
 
@@ -48,8 +59,9 @@ export function Tooltip({ open: fixedOpen, defaultOpen = false, onOpenChange, ..
 export const TooltipTrigger = React.forwardRef<
   React.ComponentRef<typeof TooltipPrimitive.Trigger>,
   React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Trigger>
->(({ onFocus, ...props }, ref) => {
-  const element = React.useContext(TriggerElement);
+>(({ onFocus, onPointerLeave, ...props }, ref) => {
+  const tooltip = React.useContext(TriggerOf);
+  const element = tooltip?.element;
   const setElement = React.useCallback((node: HTMLButtonElement | null) => {
     if (element) element.current = node;
     if (typeof ref === "function") ref(node);
@@ -58,6 +70,10 @@ export const TooltipTrigger = React.forwardRef<
   return (
     <TooltipPrimitive.Trigger
       ref={setElement}
+      onPointerLeave={(event) => {
+        onPointerLeave?.(event);
+        tooltip?.left();
+      }}
       onFocus={(event) => {
         onFocus?.(event);
         const dialog = event.currentTarget.closest(DIALOG);
@@ -127,7 +143,7 @@ export function WithTooltip({
 }: {
   label?: string;
   keys?: string[];
-  /** It opens over something to press: it goes as the pointer leaves its button, instead of staying under it and taking the click. */
+  /** It opens over something to press: it goes as the pointer leaves its button, and never takes the pointer or a click itself. */
   overControls?: boolean;
   /** The action whose current keys to show, kept up to date when the reader changes them. */
   shortcut?: ShortcutId;
@@ -140,7 +156,7 @@ export function WithTooltip({
   return (
     <Tooltip delayDuration={400} disableHoverableContent={overControls}>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side={side}>
+      <TooltipContent side={side} data-over-controls={overControls || undefined}>
         {label}
         {keys?.length ? <KbdGroup keys={keys} /> : null}
       </TooltipContent>

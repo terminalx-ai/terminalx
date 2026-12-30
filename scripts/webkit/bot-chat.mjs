@@ -115,6 +115,21 @@ async function smallestWindowsWindow(colorScheme) {
     "the tooltip of the panel's tab opens over the page's tabs": tipBox.y + tipBox.height > workBox.y && tipBox.x < workBox.x + workBox.width && workBox.x < tipBox.x + tipBox.width,
     "a tab under that tooltip takes the press": (await work.getAttribute("aria-selected")) === "true",
   }, { tipBox, workBox });
+  // The tooltip of + beside the tabs, which lies over Work as well: what is under it is what the pointer finds.
+  await walkTo(panel.getByTestId("right-panel-new-tab"));
+  const plusTip = page.locator("[data-radix-popper-content-wrapper]").filter({ hasText: "New tab" });
+  await plusTip.waitFor();
+  const through = await plusTip.evaluate((tip) => {
+    const at = tip.getBoundingClientRect();
+    const tab = document.querySelector("[data-testid=inspector-tab-home]").getBoundingClientRect();
+    const [left, right, top, bottom] = [Math.max(at.left, tab.left), Math.min(at.right, tab.right), Math.max(at.top, tab.top), Math.min(at.bottom, tab.bottom)];
+    const found = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return { shared: [Math.round(right - left), Math.round(bottom - top)], found: found?.closest("[data-testid]")?.dataset.testid ?? found?.tagName };
+  });
+  failed += report(`bot panel ${name}`, {
+    "the tooltip of + lies over a tab of the page": through.shared[0] > 0 && through.shared[1] > 0,
+    "that tab is what the pointer finds there": through.found === "inspector-tab-home",
+  }, through);
 
   await inspector.getByTestId("inspector-tab-connectors").click();
   const channels = inspector.getByTestId("inspector-setup-channels");
