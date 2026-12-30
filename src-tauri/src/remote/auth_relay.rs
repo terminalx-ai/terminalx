@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -2173,7 +2173,7 @@ impl RemoteCliLauncher for ProductionCliLauncher {
             (Some(dir), Some(script), Some(url_file))
         };
 
-        let mut command = Command::new(&program);
+        let mut command = crate::binpath::command_for(&program);
         command
             .args(cli.login_args())
             .env("PATH", crate::binpath::login_path())

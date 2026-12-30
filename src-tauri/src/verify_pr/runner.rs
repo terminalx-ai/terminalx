@@ -2964,8 +2964,10 @@ impl VerifyExecutionBackend for LocalAndVmVerifyBackend {
             crate::binpath::resolve(&step.command).unwrap_or_else(|| PathBuf::from(&step.command))
         };
 
-        let mut cmd = Command::new(&program);
+        let mut cmd = crate::binpath::command_for(&program);
         cmd.env_clear();
+        #[cfg(windows)]
+        cmd.env(crate::binpath::PROGRAMS_FROM_PATH_ONLY, "1");
         for key in VERIFY_SAFE_HOST_ENV_ALLOWLIST {
             if let Ok(val) = std::env::var(key) {
                 cmd.env(key, val);

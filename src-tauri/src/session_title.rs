@@ -29,7 +29,6 @@
 //! the session goes on being named as before.
 use std::collections::HashSet;
 use std::path::Path;
-use std::process::Command;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -408,7 +407,7 @@ fn run_cli(
         _ => crate::binpath::resolve("claude"),
     }
     .ok_or_else(|| format!("{} is not installed", route.name()))?;
-    let mut command = Command::new(program);
+    let mut command = crate::binpath::command_for(program);
     command
         .args(cli_arguments(route, &tab.model))
         .current_dir(folder)
@@ -597,7 +596,7 @@ fn forget(provider: &ProviderKind, config: &StructuredSessionConfig, conversatio
 /// The agent's own CLI, with the hidden session's environment and login.
 fn run_agent(config: &StructuredSessionConfig, args: &[&str], antigravity: bool) -> bool {
     let Some(program) = config.binary.as_deref() else { return false };
-    let mut command = Command::new(program);
+    let mut command = crate::binpath::command_for(program);
     command.args(args).current_dir(&config.cwd).envs(&config.env);
     if antigravity {
         use crate::structured_chat::acp::AcpDialect;

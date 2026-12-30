@@ -236,7 +236,7 @@ fn codex_version(program: &Path, patience: Duration, cancel: &AtomicBool) -> std
         }
     }
 
-    let mut probe = std::process::Command::new(program);
+    let mut probe = crate::binpath::command_for(program);
     probe.arg("--version").env("PATH", crate::binpath::login_path());
     if workspace { probe.env("CODEX_HOME", codex::home::native_root().map_err(|_| NoVersion::Refused)?); }
     let version = crate::git::output_within_until(probe, patience, cancel).map_err(|error| match error {

@@ -123,7 +123,7 @@ pub fn check(raw: &str) -> Result<Checked, String> {
 /// The version `path` prints, or `None` when it prints none in `timeout`.
 #[cfg(unix)]
 pub(crate) fn version_within(path: &Path, timeout: Duration) -> Option<String> {
-    let mut command = std::process::Command::new(path);
+    let mut command = crate::binpath::command_for(path);
     command.arg("--version").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
     let output = crate::git::capture_within(command, timeout).ok().filter(|output| output.status.success())?;
     version_token(&String::from_utf8_lossy(&output.stdout))

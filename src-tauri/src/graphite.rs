@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -334,7 +334,7 @@ pub(crate) fn graphite_stack_url(remote_url: &str, pr_number: Option<u64>) -> Op
 }
 
 fn run_gt(gt_bin: &Path, cwd: &Path, args: &[&str]) -> Result<String> {
-    let mut child = Command::new(gt_bin)
+    let mut child = crate::binpath::command_for(gt_bin)
         .args(args)
         .current_dir(cwd)
         .env("PATH", crate::binpath::login_path())
