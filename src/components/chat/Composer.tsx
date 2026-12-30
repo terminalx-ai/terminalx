@@ -1030,8 +1030,27 @@ export function Composer({
   const currentSwarmProblem = swarmError ? swarmCommandProblem(draft, !!sendable.length) : null;
   const swarmAllowed = !remote || allowSwarm || !!onSwarmCreated || !!remoteSwarmClient;
   const orchestratorSettings = useCachedOrchestratorSettings(!remote && swarmAllowed);
-  const swarmSession = getSessionStore().sessions.find((s) => s.tabs.some((t) => t.id === tab.id));
-  const rawSwarmSessionId = swarmSession?.id ?? getSessionStore().selectedSessionId ?? undefined;
+  const sessionStore = getSessionStore();
+  // Cache the session lookup by sessions array reference and tab id so typing and
+  // frequent composer renders do not linearly scan every session and tab each time.
+  const swarmSessionCacheRef = useRef<{
+    sessions: typeof sessionStore.sessions;
+    tabId: string;
+    session: (typeof sessionStore.sessions)[number] | undefined;
+  } | null>(null);
+  if (
+    !swarmSessionCacheRef.current ||
+    swarmSessionCacheRef.current.sessions !== sessionStore.sessions ||
+    swarmSessionCacheRef.current.tabId !== tab.id
+  ) {
+    swarmSessionCacheRef.current = {
+      sessions: sessionStore.sessions,
+      tabId: tab.id,
+      session: sessionStore.sessions.find((s) => s.tabs.some((t) => t.id === tab.id)),
+    };
+  }
+  const swarmSession = swarmSessionCacheRef.current.session;
+  const rawSwarmSessionId = swarmSession?.id ?? sessionStore.selectedSessionId ?? undefined;
   const parsedCloudSwarmSession = rawSwarmSessionId ? parseCloudWorkspaceKey(rawSwarmSessionId) : null;
   const parsedMachineSwarmSession = rawSwarmSessionId ? parseMachineKey(rawSwarmSessionId) : null;
   const runtimeSwarmSessionId =
