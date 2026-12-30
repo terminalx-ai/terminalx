@@ -458,7 +458,7 @@ impl SessionManager {
         queue.awaits_answer = false;
         queue.error = Some("The agent closed before its question was answered. Use Resume to start it again and send this message.".into());
         if let Err(error) = self.save_held(rt, queue) {
-            log::warn!("note that nothing asks any more in {}: {error:#}", rt.key());
+            log::warn!("note that nothing asks any more: {error:#}");
         }
     }
 
