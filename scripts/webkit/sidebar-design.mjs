@@ -74,9 +74,18 @@ try {
       const px = (value) => Number.parseFloat(value);
       const group = nav.querySelector('[role="group"][aria-label="terminalx"]');
       const groupRows = group ? [...group.querySelectorAll("[data-row-sessions]")] : [];
+      // Beside the word for what the chat wants there is less room: the title is cut there, right where the word stands,
+      // and the row keeps its height. The hover card has it whole.
+      const cutAtWord = (row) => {
+        const word = row.querySelector('[data-testid="row-status-pill"]');
+        const title = row.querySelector("[data-row-title]");
+        const gap = word ? box(word).left - box(title).right : -1;
+        return gap >= 0 && gap <= 12 && box(title).width >= box(row).width * 0.4;
+      };
       // A title is whole: on one line in a 32px row, or on two when it is longer. Rows stand edge to edge.
       const whole = (row) => {
         const title = row.querySelector("[data-row-title]");
+        if (cutAtWord(row)) return Math.round(box(title).height / Number.parseFloat(getComputedStyle(title).lineHeight)) <= 2 && box(row).height <= 54;
         const lines = Math.round(box(title).height / Number.parseFloat(getComputedStyle(title).lineHeight));
         return title.scrollHeight <= title.clientHeight + 1 && (lines === 1 ? Math.round(box(row).height) === 32 : lines === 2 && box(row).height <= 54);
       };
@@ -93,7 +102,7 @@ try {
         const title = row.querySelector("[data-row-title]");
         const line = row.querySelector('[data-testid="row-second-line"]');
         return !!line && Math.round(box(line).height) === 16 && box(line).top >= box(title).bottom - 1 && box(line).bottom <= box(row).bottom
-          && Math.round(box(title).height / Number.parseFloat(getComputedStyle(title).lineHeight)) === 1 && reachesMeta(title) && Math.round(box(row).height) === 48;
+          && Math.round(box(title).height / Number.parseFloat(getComputedStyle(title).lineHeight)) === 1 && (cutAtWord(row) || reachesMeta(title)) && Math.round(box(row).height) === 48;
       };
       const gaps = groupRows.slice(1).map((row, i) => Math.round(box(row).top - box(groupRows[i]).bottom));
       const section = nav.querySelector('[data-local-section="release"]');
@@ -154,6 +163,18 @@ try {
         sideways: nav.scrollWidth > nav.clientWidth + 1,
       };
     }, layout === "simple");
+
+    // What a row had to cut is whole in its hover card.
+    const wanting = list.locator('[data-row-sessions~="s24"] button[data-row-trigger]').first();
+    await wanting.hover();
+    const card = page.getByTestId("session-hover").filter({ visible: true }).first();
+    await card.waitFor();
+    const cardTitle = await card.evaluate((node) => {
+      const title = [...node.querySelectorAll("span")].find((span) => span.textContent === "Show the diff inside edit approvals");
+      return !!title && title.scrollWidth <= title.clientWidth + 1 && title.scrollHeight <= title.clientHeight + 1;
+    });
+    await page.mouse.move(1400, 880);
+    await card.waitFor({ state: "hidden" });
 
     // Compact top chrome: New session and the pages in destination-list, Home + Search in titlebar, utility row in footer.
     const destinations = rail.getByTestId("destination-list");
@@ -282,6 +303,7 @@ try {
       [layout !== "simple" ? "rows are two lines when they want attention and one when idle, with no bot faces"
         : secondLine ? "rows are their title on one line, cut only where its state or time begins, and one line under it, all 48px, with no bot faces"
         : "rows are their title, whole on one line or two, with no bot faces or location lines"]: (layout !== "simple" ? facts.shaped : secondLine ? facts.twoLines : facts.titlesWhole) && facts.faces === 0,
+      "the hover card has the whole title of a row that cut it": cardTitle,
       ...(layout === "simple" ? {
         "a section's titles take their row, with no project · branch label": facts.sectionTitlesWhole && facts.sectionLocation === false,
         "a project lists all its sessions, with no View all": facts.groupCount === 4 && !facts.viewAll,
