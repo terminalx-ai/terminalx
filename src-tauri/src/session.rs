@@ -145,6 +145,7 @@ use sha2::{Digest, Sha256};
 use crate::events::*;
 use crate::recovery::{self, RecoveryKind};
 use crate::session_recovery::cut_off;
+use crate::session_recovery::owner::TurnOwner;
 use crate::harness::host::{Host, LiveChild, Sink, SpawnSpec};
 use crate::harness::settings::{self, Apply, Setting, Settings, Signal};
 use crate::harness::{acp, claude, codex, opencode, tui, Action, CliKind, HarnessId};
@@ -3091,10 +3092,12 @@ pub struct TabRuntime {
     /// Set once the 401/auth retry-loop breaker aborts a stuck retry loop
     /// during the current turn, so one turn is interrupted at most once (PRO-610).
     auth_retry_loop_aborted: bool,
-    /// Set to `Some(turn_generation)` ONLY after a pure local-owner prompt is accepted
-    /// (not rejected or merely queued) without remote collaboration, mobile, shared-session,
-    /// or bot authority. Auto-resume is strictly gated on matching this exact generation.
+    /// Set to `Some(turn_generation)` ONLY after a prompt of one known person is accepted
+    /// (not rejected or merely queued) without bot authority or a collaboration policy.
+    /// Auto-resume is strictly gated on matching this exact generation. Whose turn it is
+    /// stands in `turn_owner`, which means nothing without this.
     turn_local_owner_generation: Option<u64>,
+    turn_owner: TurnOwner,
     /// Monotonic counter incremented under the runtime lock whenever ANY non-local
     /// input (mobile prompt/approval/question/raw terminal write, remote collaborator,
     /// shared guest, or bot) touches this tab, preventing an in-flight desktop prompt
@@ -3574,6 +3577,10 @@ pub struct SessionManager {
     /// True only on local desktop runtimes (`desktop` feature or `RuntimeKind::Local`
     /// local runtime owned by the desktop app), keeping remote/headless servers disabled.
     auto_resume_enabled: Arc<std::sync::atomic::AtomicBool>,
+    /// Set in a cloud workspace, whose turns are its members': who may still
+    /// drive there. Empty until the workspace has listed them, and nobody may.
+    members: Arc<std::sync::OnceLock<Arc<dyn crate::session_recovery::owner::MemberRights>>>,
+    in_cloud_workspace: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Native tab-lifetime sidecar; weak runtime ownership avoids retaining tabs.
@@ -3720,7 +3727,39 @@ struct PromptText {
     files: Vec<FileRef>,
 }
 
+/// Whether an approval or an answer comes from somebody else than the person
+/// whose turn it is. Without a sign of who it is, it is given at this computer.
+fn from_another(owner: &TurnOwner, mobile: Option<&crate::local_runtime::mobile::WritePermit>, policy: Option<&CollaborationPermit>) -> bool {
+    match (mobile, policy) {
+        (Some(permit), _) => !permit.turn_owner().is(owner),
+        (None, Some(permit)) => !permit.turn_owner().is_some_and(|by| by.is(owner)),
+        (None, None) => false,
+    }
+}
+
+/// A cloud workspace member, of whom the runtime knows the id and no name.
+fn member_person(user_id: &str) -> crate::local_sharing::Person {
+    crate::local_sharing::Person { user_id: user_id.to_string(), display_name: String::new(), email: String::new(), email_verified: false, organization_ids: Vec::new() }
+}
+
 impl PromptText {
+    /// The one person this message is from, where that is known for certain
+    /// and can be looked up again later. Not what a bot sends, what an agent
+    /// sends in a member's name, what a collaboration policy admits for this
+    /// one time, or what another computer relays without saying for whom.
+    fn owner(&self, from: CameFrom<'_>) -> Option<TurnOwner> {
+        if self.bot.is_some() || self.collaboration.as_ref().is_some_and(|permit| permit.collaboration.runtime_policy.is_v2()) { return None; }
+        if let Some(permit) = &self.mobile { return Some(permit.turn_owner()); }
+        if let Some(permit) = &self.shared_connection { return Some(TurnOwner::Guest(Box::new(permit.clone()))); }
+        match &self.author {
+            None if self.collaboration.is_some() => None,
+            None => Some(TurnOwner::Here),
+            Some(_) if matches!(from.origin, crate::recovery_log::Origin::ShareHost) => Some(TurnOwner::Here),
+            Some(author) if from.by_person => Some(TurnOwner::Member { user: author.user_id.clone() }),
+            Some(_) => None,
+        }
+    }
+
     fn append_agent_context(&mut self, context: &str) {
         if !context.is_empty() {
             self.agent.push_str("\n\n");
@@ -6664,6 +6703,8 @@ impl SessionManager {
                 crate::session_recovery::AutoResumeWorker::open_default()
             },
             auto_resume_enabled: Arc::new(std::sync::atomic::AtomicBool::new(cfg!(feature = "desktop"))),
+            members: Default::default(),
+            in_cloud_workspace: Default::default(),
         };
         {
             struct ManagerAutoResumeDispatcher(SessionManager);
@@ -7959,6 +8000,7 @@ impl SessionManager {
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
             turn_local_owner_generation: None,
+            turn_owner: TurnOwner::default(),
             non_local_input_rev: 0,
             stop_rev: 0,
             structured_callback_token: None,
@@ -10376,6 +10418,16 @@ impl SessionManager {
         if !self.goes_on_by_itself(session_id, tab_id)? {
             bail!("This session does not go on by itself any more: its bot is paused, it was archived, or others report on its work.");
         }
+        // And whether the person it goes on for may still ask for it, right before it is sent.
+        let owner = self.turn_owner(session_id, tab_id).ok_or_else(|| anyhow!("Nobody's own turn was cut off here, so nothing goes on by itself."))?;
+        if !self.may_still_ask(session_id, tab_id, &owner)? {
+            bail!("The person who asked for this turn may not write here now, or somebody else is writing. It waits for a person to continue it.");
+        }
+        // A cloud chat shows whose message it is, as of the one before.
+        let author = match owner {
+            TurnOwner::Member { user } => Some(member_person(&user)),
+            TurnOwner::Here | TurnOwner::Phone { .. } | TurnOwner::Guest(_) => None,
+        };
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
             self.send_pressed_inner(
@@ -10386,7 +10438,7 @@ impl SessionManager {
                 None,
                 Vec::new(),
                 None,
-                None,
+                author,
                 CameFrom { resumes: Some(dispatch_id), ..crate::recovery_log::Origin::Programmatic.into() },
             )
         })
@@ -10399,11 +10451,69 @@ impl SessionManager {
     /// `by_person`: not one an agent sent in their name.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_from_member(&self, session_id: &str, tab_id: &str, text: String, images: Vec<ImageInput>, files: Vec<FileRef>, user_id: &str, by_person: bool) -> Result<SendOutcome> {
-        let author = crate::local_sharing::Person { user_id: user_id.to_string(), display_name: String::new(), email: String::new(), email_verified: false, organization_ids: Vec::new() };
+        let author = member_person(user_id);
         let host = crate::issue_pipeline::host::LocalHost::new(self.sink.clone(), self.clone());
         crate::issue_pipeline::engine::retry_interrupted_resolver(&host, session_id, tab_id, || {
             self.send_pressed_inner(session_id, tab_id, text, images, None, files, None, Some(author), CameFrom { by_person, ..crate::recovery_log::Origin::Programmatic.into() })
         })
+    }
+
+    /// Whose own turn the tab's last one is, if it is one person's.
+    fn turn_owner(&self, session_id: &str, tab_id: &str) -> Option<TurnOwner> {
+        let rt_arc = self.runtime(session_id, tab_id).ok()?;
+        let rt = rt_arc.lock().unwrap_or_else(|e| e.into_inner());
+        (rt.turn_local_owner_generation == Some(rt.turn_generation)).then(|| rt.turn_owner.clone())
+    }
+
+    /// Whether `owner` may have work go on in this tab now. Looked up each
+    /// time and never kept: a phone may have been removed since, a guest sent
+    /// away, a member made a viewer. In a shared session nobody goes on while
+    /// somebody else is writing in the tab or has a message waiting for it.
+    fn may_still_ask(&self, session_id: &str, tab_id: &str, owner: &TurnOwner) -> Result<bool> {
+        let now = chrono::Utc::now().timestamp_millis();
+        {
+            let sharing = self.sharing.lock().unwrap_or_else(|e| e.into_inner());
+            match (sharing.sessions.get(session_id), owner) {
+                (Some(share), TurnOwner::Guest(permit)) => return Ok(share.permit_current(permit, tab_id, now) && share.free_for(tab_id, share.guests.get(&permit.connection_id).map_or("", |guest| guest.person.user_id.as_str()), now)),
+                (Some(share), TurnOwner::Here | TurnOwner::Phone { .. }) if !share.free_for(tab_id, &share.host.user_id, now) => return Ok(false),
+                (Some(_), TurnOwner::Member { .. }) | (None, TurnOwner::Guest(_)) => return Ok(false),
+                _ => {}
+            }
+        }
+        match owner {
+            // In a cloud workspace every turn has a member. One without is nobody's.
+            TurnOwner::Here => Ok(!self.in_cloud_workspace.load(std::sync::atomic::Ordering::Relaxed)),
+            TurnOwner::Phone { device, mode } => {
+                let entry = index::get(session_id)?;
+                let now = &entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.permission_mode;
+                crate::session_recovery::owner::phone_may_go_on(device, mode, now)
+            }
+            TurnOwner::Member { user } => Ok(self.members.get().is_some_and(|members| members.may_drive(user, tab_id))),
+            TurnOwner::Guest(_) => Ok(false),
+        }
+    }
+
+    /// A turn that was cut off in a shared session goes on: as the host's
+    /// message, or as the guest's whose turn it was, by the guest's own right
+    /// as it is now. The caller holds the share, so nobody takes over between
+    /// the look and the send. The host takes nothing over by it: that is a
+    /// person's to do.
+    fn go_on_shared(&self, admission: &crate::issue_pipeline::admission::Admitted, share: &mut crate::local_sharing::Share, session_id: &str, tab_id: &str, text: String, from: CameFrom<'_>) -> Result<SendOutcome> {
+        use crate::recovery_log::Origin;
+        let now = chrono::Utc::now().timestamp_millis();
+        let owner = self.turn_owner(session_id, tab_id).ok_or_else(|| anyhow!("Nobody's own turn was cut off here."))?;
+        let (author, permit, origin) = match owner {
+            TurnOwner::Guest(permit) => (share.admit_at_writer(&permit, tab_id, now)?, Some(*permit), Origin::Share),
+            TurnOwner::Here | TurnOwner::Phone { .. } => {
+                anyhow::ensure!(share.free_for(tab_id, &share.host.user_id, now), "Somebody else is writing in this tab.");
+                (share.host.clone(), None, Origin::ShareHost)
+            }
+            TurnOwner::Member { .. } => bail!("This turn was not asked for in this share."),
+        };
+        let attachment = share.owner.as_ref().map(|owner| owner.attachment.clone());
+        let _attachment = attachment.as_ref().map(|attachment| attachment.enter()).transpose()?;
+        let _privacy = permit.as_ref().map(|permit| permit.privacy.scope()).transpose()?;
+        self.send_admitted(admission, session_id, tab_id, PromptText { bot: None, request_id: None, collaboration: collaboration_v2::current(), files: Vec::new(), hold_if_busy: None, mobile: None, agent: text.clone(), display: text, author: Some(author), shared_connection: permit }, Vec::new(), None, CameFrom { origin, ..from })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10427,10 +10537,11 @@ impl SessionManager {
         let mut sharing = self.sharing.lock().unwrap();
         let outcome = if let Some(share) = sharing.sessions.get_mut(session_id) {
             if from.resumes.is_some() {
+                let outcome = self.go_on_shared(&admission, share, session_id, tab_id, text, from);
                 drop(sharing);
                 drop(admission);
                 self.forget_baseline(session_id, tab_id);
-                bail!("auto-resume is disabled on shared sessions without explicit owner confirmation");
+                return outcome;
             }
             share.host_takeover(tab_id, chrono::Utc::now().timestamp_millis());
             self.sink.emit("session_share_changed", &serde_json::json!({ "sessionId": session_id, "state": share.snapshot(chrono::Utc::now().timestamp_millis(), true) }));
@@ -10871,11 +10982,9 @@ impl SessionManager {
             prompt.append_agent_context(ctx);
         }
         prompt.append_agent_context(&crate::checkpoints::context(&notes));
-        let is_local_owner_prompt = prompt.collaboration.is_none()
-            && prompt.mobile.is_none()
-            && prompt.shared_connection.is_none()
-            && prompt.author.is_none()
-            && prompt.bot.is_none();
+        // What goes on by itself carries no sign of a person: it is still the
+        // turn of the one it goes on for, whose right is asked for next time too.
+        let owner = if resumes.is_some() { self.turn_owner(session_id, tab_id) } else { prompt.owner(from) };
         // What the send found, before it changed anything.
         let found_and_rev = self.runtime(session_id, tab_id).ok().map(|rt| {
             let rt = rt.lock().unwrap();
@@ -10911,26 +11020,31 @@ impl SessionManager {
         }
         self.note_send(session_id, tab_id, origin, found, &outcome);
         let outcome = outcome?;
-        // Bind local-owner provenance ONLY when opening a genuinely new turn AND no
-        // non-local input (e.g. concurrent mobile raw terminal input, approval, or
+        // Bind the turn to its person ONLY when opening a genuinely new turn AND no
+        // other input (e.g. concurrent mobile raw terminal input, approval, or
         // steering) touched this tab while delivery was in flight.
         let was_turn_open = found.is_some_and(|(open, _)| open);
-        if let Ok(rt_arc) = self.runtime(session_id, tab_id) {
+        'mark: {
+            let Ok(rt_arc) = self.runtime(session_id, tab_id) else { break 'mark };
             let mut rt = rt_arc.lock().unwrap();
-            if !is_local_owner_prompt {
-                rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
+            let disturbed = non_local_rev_before.is_some_and(|rev| rt.non_local_input_rev != rev);
+            // Not for what goes on by itself: its writer may still be typing, and stops at other input.
+            if resumes.is_none() && !matches!(owner, Some(TurnOwner::Here)) { rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1); }
+            let opens = !outcome.queued && !was_turn_open;
+            // Into a turn that runs, only its own person's words leave it theirs.
+            let Some(owner) = owner.filter(|owner| !disturbed && (opens || owner.is(&rt.turn_owner))) else {
                 rt.turn_local_owner_generation = None;
                 self.auto_resume.forget_own_turn(session_id, tab_id, true);
-            } else if non_local_rev_before.is_some_and(|rev| rt.non_local_input_rev != rev) {
-                rt.turn_local_owner_generation = None;
-                self.auto_resume.forget_own_turn(session_id, tab_id, true);
-            } else if !outcome.queued && !was_turn_open {
+                break 'mark;
+            };
+            if opens {
                 rt.turn_local_owner_generation = Some(rt.turn_generation);
+                rt.turn_owner = owner;
                 // A turn that is over by now, stopped as soon as it was sent, must not be noted as one that runs.
                 let runs = rt.turn_open || rt.status == TabStatus::InProgress;
                 let goes_on = self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed);
                 if let Some(event) = outcome.events.iter().find(|event| runs && goes_on && matches!(event.payload, Payload::UserMessage { .. })) {
-                    self.auto_resume.note_own_turn(session_id, tab_id, event.seq);
+                    self.auto_resume.note_turn(session_id, tab_id, event.seq, &rt.turn_owner);
                 }
             }
         }
@@ -11056,7 +11170,7 @@ impl SessionManager {
                 bail!("auto-resume dispatch was cancelled or superseded before final delivery");
             }
             if rt.turn_local_owner_generation != Some(rt.turn_generation) {
-                bail!("auto-resume requires an active local-owner turn without remote/mobile/shared authority");
+                bail!("auto-resume requires the last turn to be one person's own");
             }
             if self.is_failover_active_or_handed_off(session_id, tab_id) {
                 bail!("auto-resume suppressed because agent failover is active or completed for this tab");
@@ -12864,9 +12978,10 @@ impl SessionManager {
         Arc::clone(&self.auto_resume)
     }
 
-    /// Enable automatic usage-limit recovery for local desktop runtimes (`RuntimeKind::Local`)
-    /// where the user has direct countdown, snooze, and cancel controls. Remote/headless
-    /// servers never call this and keep automatic arming/dispatch disabled.
+    /// Let turns that were cut off go on by themselves on a local runtime
+    /// (`RuntimeKind::Local`), whose window shows the countdown and stops it.
+    /// See [`Self::enable_cloud_auto_resume`] for a cloud workspace. Any other
+    /// headless server calls neither.
     pub fn enable_local_auto_resume(&self) {
         self.auto_resume_enabled
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -12874,6 +12989,19 @@ impl SessionManager {
             self.auto_resume.start_background_loop();
         }
     }
+
+    /// In a cloud workspace, its members' turns that were cut off go on by
+    /// themselves. Not a usage limit: its wait is hours long, and the VM
+    /// sleeps before that. Nothing goes on until [`Self::set_members`].
+    pub fn enable_cloud_auto_resume(&self) {
+        self.in_cloud_workspace.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.enable_local_auto_resume();
+    }
+
+    pub fn set_members(&self, members: Arc<dyn crate::session_recovery::owner::MemberRights>) { let _ = self.members.set(members); }
+
+    /// Whether the workspace has said who its members are.
+    pub fn members_known(&self) -> bool { self.members.get().is_some_and(|members| members.known()) }
 
     fn auto_resume_observe(&self, rt: &TabRuntime, payload: &Payload) {
         match payload {
@@ -12889,8 +13017,7 @@ impl SessionManager {
             Payload::TurnStarted { .. } => self.auto_resume.on_turn_started(&rt.session_id, &rt.tab_id),
             _ => {}
         }
-        // Only arm automatic usage-limit recovery on local desktop tabs owned by the
-        // local user (never on remote/headless runtimes or non-local-owner turns).
+        // Only where the runtime was told to, and only a turn that is one person's own.
         if !self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
@@ -12902,13 +13029,14 @@ impl SessionManager {
             return;
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let reset = crate::session_recovery::extract_rate_limit_reset(payload, now_ms);
+        let reset = crate::session_recovery::extract_rate_limit_reset(payload, now_ms).filter(|_| !self.in_cloud_workspace.load(std::sync::atomic::Ordering::Relaxed));
         // A message that waits goes on with the work itself, once it is sent.
         let lost = reset.is_none() && !rt.stopping && rt.held_queue.items.is_empty() && rt.queued.is_empty() && cut_off::connection_lost(payload);
         if reset.is_some() || lost {
             let session_id = rt.session_id.clone();
             let tab_id = rt.tab_id.clone();
             let observed_gen = rt.turn_generation;
+            let owner = rt.turn_owner.clone();
             // Capture the tab's invalidation revision synchronously BEFORE leaving the
             // runtime lock so any concurrent Stop, account switch, or manual send fences
             // this async observer even when no timer exists yet.
@@ -12917,7 +13045,7 @@ impl SessionManager {
             // Evaluate global `sharing` state and swarm membership OFF the tab runtime lock
             // to preserve strict lock ordering (`sharing -> rt`) and avoid any deadlock.
             std::thread::spawn(move || {
-                match mgr.goes_on_by_itself(&session_id, &tab_id).and_then(|goes_on| Ok(goes_on && (reset.is_some() || !mgr.has_held_queue(&session_id, &tab_id)?))) {
+                match mgr.goes_on_by_itself(&session_id, &tab_id).and_then(|goes_on| Ok(goes_on && mgr.may_still_ask(&session_id, &tab_id, &owner)? && (reset.is_some() || !mgr.has_held_queue(&session_id, &tab_id)?))) {
                     Ok(true) => {}
                     Ok(false) => return,
                     Err(error) => { log::warn!("a turn that was cut off does not go on by itself: {error:#}"); return; }
@@ -12945,10 +13073,10 @@ impl SessionManager {
         }
     }
 
-    /// What a tab's timer is set with, its time aside. `None` for a session
-    /// that is shared with other people, and for a tab another agent took over.
+    /// What a tab's timer is set with, its time aside. `None` for a tab
+    /// another agent took over.
     fn auto_resume_request(&self, session_id: &str, tab_id: &str) -> Option<crate::session_recovery::ArmAutoResumeRequest> {
-        if self.sharing.lock().unwrap_or_else(|e| e.into_inner()).sessions.contains_key(session_id) || self.is_failover_handed_off(session_id, tab_id) { return None; }
+        if self.is_failover_handed_off(session_id, tab_id) { return None; }
         let swarm_member = self.swarm_host.get().and_then(|host| host.manager().lookup_member_by_tab(session_id, tab_id));
         let (is_swarm_worker, swarm_id, worker_name) = match swarm_member {
             Some((sid, name)) => (true, Some(sid), Some(name)),
@@ -12978,9 +13106,9 @@ impl SessionManager {
     pub fn continue_cut_off_turns(&self, kept: &HashSet<(String, String)>, taken_up: &HashSet<String>) {
         let turns = self.auto_resume.take_cut_off_turns(|session, tab| kept.contains(&(session.to_string(), tab.to_string())));
         let mut place = 0;
-        for (session_id, tab_id, seq) in turns {
+        for (session_id, tab_id, seq, owner) in turns {
             if taken_up.contains(&session_id) { continue; }
-            match self.continue_cut_off_turn(&session_id, &tab_id, seq, place) {
+            match self.continue_cut_off_turn(&session_id, &tab_id, seq, owner, place) {
                 Ok(true) => place += 1,
                 Ok(false) => {}
                 Err(error) => log::warn!("a turn that was cut off is not taken up: {error:#}"),
@@ -12988,10 +13116,10 @@ impl SessionManager {
         }
     }
 
-    fn continue_cut_off_turn(&self, session_id: &str, tab_id: &str, seq: u64, place: usize) -> Result<bool> {
+    fn continue_cut_off_turn(&self, session_id: &str, tab_id: &str, seq: u64, owner: TurnOwner, place: usize) -> Result<bool> {
         // Before anything is read: whoever writes or stops meanwhile goes first.
         let expected_rev = self.auto_resume.tab_revision(session_id, tab_id);
-        if !self.goes_on_by_itself(session_id, tab_id)? || self.has_held_queue(session_id, tab_id)? { return Ok(false); }
+        if !self.goes_on_by_itself(session_id, tab_id)? || !self.may_still_ask(session_id, tab_id, &owner)? || self.has_held_queue(session_id, tab_id)? { return Ok(false); }
         let Some(req) = self.auto_resume_request(session_id, tab_id) else { return Ok(false) };
         let now_ms = crate::session_recovery::AutoResumeWorker::now();
         let page = self.load_events_tail(session_id, tab_id, None, Some(1), true)?;
@@ -13000,8 +13128,9 @@ impl SessionManager {
             let rt_arc = self.runtime(session_id, tab_id)?;
             let mut rt = rt_arc.lock().unwrap();
             if rt.stopping || rt.turn_open { return Ok(false); }
-            // The mark was the owner's turn, and this runtime has seen nobody else in the tab.
+            // The mark says whose turn it was, and this runtime has seen nobody else in the tab.
             rt.turn_local_owner_generation = Some(rt.turn_generation);
+            rt.turn_owner = owner;
         }
         let armed = self.auto_resume.continue_cut_off(req, cut_off::CutOff { cause: cut_off::Cause::Restarted, unfinished }, place, expected_rev, now_ms).map_err(|error| anyhow!(error))?;
         Ok(armed.is_some())
@@ -13762,9 +13891,9 @@ impl SessionManager {
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
-        // A mobile or remote-collaborator approval directs the active turn; invalidate
-        // unattended local-only recovery ownership immediately under the runtime lock.
-        if mobile.is_some() || policy.is_some() {
+        // Another person's approval directs the active turn, which is then no one person's
+        // own any more. The phone that asked for the turn only answers in it.
+        if from_another(&rt.turn_owner, mobile, policy.as_ref()) {
             rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
             let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");
@@ -14001,9 +14130,8 @@ impl SessionManager {
         if let Some(permit) = &policy { permit.check_approval()?; }
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut rt = rt_arc.lock().unwrap();
-        // A mobile or remote-collaborator question answer provides substantive guidance
-        // to the active turn; invalidate unattended local-only recovery immediately.
-        if mobile.is_some() || policy.is_some() {
+        // Another person's answer guides the active turn, which is then no one person's own.
+        if from_another(&rt.turn_owner, mobile, policy.as_ref()) {
             rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
             let _ = self.auto_resume.cancel(session_id, tab_id, "superseded");

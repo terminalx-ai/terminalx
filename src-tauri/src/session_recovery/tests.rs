@@ -289,6 +289,7 @@ fn persistence_prevents_double_fire_across_restarts() {
             }],
             dispatched_ids: vec!["ar-crashed-1".into()],
             own_turns: Default::default(),
+            other_turns: Default::default(),
         };
         write_persisted_atomic(&path, &crashed_state).unwrap();
 

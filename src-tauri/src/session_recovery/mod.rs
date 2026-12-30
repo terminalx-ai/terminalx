@@ -32,6 +32,7 @@ use crate::sink::EventSink;
 #[cfg(feature = "desktop")]
 pub mod commands;
 pub mod cut_off;
+pub mod owner;
 
 #[cfg(test)]
 mod cut_off_tests;
@@ -168,6 +169,11 @@ struct PersistedState {
     /// The turns that run now and that the owner of this computer started, each with its message.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     own_turns: HashMap<String, u64>,
+    /// The turns that run now and that somebody else may have asked for, each
+    /// with who. Apart from `own_turns`, whose shape older versions read, and
+    /// each read by itself: one that says nothing readable is left to a person.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    other_turns: HashMap<String, serde_json::Value>,
 }
 
 /// Runtime callback that actually sends the auto-resume prompt to a tab or Swarm worker.
@@ -372,7 +378,9 @@ struct WorkerState {
     tab_invalidation_rev: HashMap<String, u64>,
     /// See [`AutoResumeWorker::note_own_turn`].
     own_turns: HashMap<String, u64>,
-    /// `own_turns` changed since it was written.
+    /// The same, of a person who is not at this computer.
+    other_turns: HashMap<String, owner::OtherTurn>,
+    /// `own_turns` or `other_turns` changed since it was written.
     marks_unsaved: bool,
 }
 
@@ -387,6 +395,7 @@ impl WorkerState {
             dirty_persist: false,
             tab_invalidation_rev: HashMap::new(),
             own_turns: HashMap::new(),
+            other_turns: HashMap::new(),
             marks_unsaved: false,
         }
     }
@@ -418,6 +427,7 @@ impl WorkerState {
                 entries,
                 dispatched_ids: self.dispatched_order.iter().cloned().collect(),
                 own_turns: self.own_turns.clone(),
+                other_turns: self.other_turns.iter().filter_map(|(key, turn)| Some((key.clone(), serde_json::to_value(turn).ok()?))).collect(),
             },
         )
     }
@@ -1221,6 +1231,7 @@ fn load_persisted(path: &Path) -> Option<WorkerState> {
     let persisted: PersistedState = serde_json::from_str(&raw).ok()?;
     let mut state = WorkerState::empty();
     state.own_turns = persisted.own_turns;
+    state.other_turns = persisted.other_turns.into_iter().filter_map(|(key, turn)| Some((key, serde_json::from_value(turn).ok()?))).collect();
     for id in persisted.dispatched_ids {
         state.record_dispatched_id(&id);
     }

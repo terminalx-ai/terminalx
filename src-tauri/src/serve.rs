@@ -523,7 +523,10 @@ fn run(options: Options) -> Result<()> {
     if let (Some(link), true, false) = (link, runtime.project_root.is_some() || options.serves_machine(), options.self_test) {
         let root = runtime.project_root.as_deref();
         agents = match start_cloud_agents(&runtime, root, &data_dir, cloud.as_ref(), options.relay_link.as_deref()) {
-            Ok(agents) => Some(agents),
+            Ok(agents) => {
+                if options.runtime_kind == RuntimeKind::CloudWorkspace { runtime.manager.set_members(Arc::new(crate::cloud_agents::Members(Arc::downgrade(&agents)))); }
+                Some(agents)
+            }
             Err(error) => {
                 log::error!("cloud agent tabs: {error:#}");
                 None
@@ -937,6 +940,17 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         if !parked.is_empty() {
             log::warn!("{} handed-over hook(s) waited on a card no tab holds; they are answered as refused", parked.len());
         }
+    }
+    if options.runtime_kind == RuntimeKind::CloudWorkspace && !options.self_test {
+        manager.enable_cloud_auto_resume();
+        let (manager, kept) = (manager.clone(), kept_tabs.clone());
+        // Whose turns they were may only be judged once the workspace has said who may write.
+        let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || {
+            let until = std::time::Instant::now() + Duration::from_secs(300);
+            while !manager.members_known() && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(500)); }
+            manager.continue_cut_off_turns(&kept, &Default::default());
+        });
+        if let Err(error) = spawned { log::error!("continue the turns that were cut off: {error}"); }
     }
     // A guest runtime runs only its guest work (PRO-114).
     if options.runs_local_work() && !guest_mode {

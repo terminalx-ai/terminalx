@@ -4,10 +4,15 @@
 //! stop it as one that waits for a usage limit to reset ([`super`]).
 //!
 //! What keeps that safe:
-//! - Only a turn the owner of this computer started goes on. While it runs it
-//!   has a mark on disk ([`AutoResumeWorker::note_own_turn`]). Its end, a stop,
-//!   another account and anybody else's input take the mark away; the end of
-//!   the runtime does not.
+//! - A turn goes on in the name of the one person who asked for it, and only
+//!   while that person may still ask for it here ([`super::owner`]). While it
+//!   runs it has a mark on disk that says whose it is
+//!   ([`AutoResumeWorker::note_turn`]). Its end, a stop, another account and
+//!   anybody else's input take the mark away; the end of the runtime does not.
+//! - Whoever may stop the agent may stop this: Stop takes the timer with it.
+//! - Two computers never go on with one turn. The mark is on the computer
+//!   whose runtime ran the agent and nowhere else, it is taken once, and a
+//!   session that was handed to another computer takes no message here.
 //! - Work that an automation, a run or a bot's own duty reports on does not:
 //!   it counts as failed by then. Nor does a paused bot's.
 //! - After a restart the mark is not enough: the transcript must show that the
@@ -22,6 +27,7 @@ use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 
+use super::owner::{OtherTurn, TurnOwner};
 use super::{entry_key, now_epoch_ms, ArmAutoResumeRequest, AutoResumeEntry, AutoResumeWorker, AUTO_RESUME_PROMPT, RESET_SKEW_BUFFER_MS};
 use crate::events::{AgentEvent, Payload, TurnStatus};
 use crate::recovery::RecoveryKind;
@@ -161,9 +167,18 @@ impl AutoResumeWorker {
 
     /// A turn the owner of this computer started, with the message `seq`, runs
     /// in this tab. Written by the background loop: the send does not wait.
-    pub fn note_own_turn(&self, session_id: &str, tab_id: &str, seq: u64) {
+    pub fn note_own_turn(&self, session_id: &str, tab_id: &str, seq: u64) { self.note_turn(session_id, tab_id, seq, &TurnOwner::Here); }
+
+    /// [`Self::note_own_turn`], of the turn `owner` asked for. A tab has one
+    /// turn, so one mark: a guest's, which is not kept, still takes the place
+    /// of the one before.
+    pub fn note_turn(&self, session_id: &str, tab_id: &str, seq: u64, owner: &TurnOwner) {
+        let key = entry_key(session_id, tab_id);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.own_turns.insert(entry_key(session_id, tab_id), seq);
+        state.own_turns.remove(&key);
+        state.other_turns.remove(&key);
+        if matches!(owner, TurnOwner::Here) { state.own_turns.insert(key, seq); }
+        else if let Some(turn) = OtherTurn::of(seq, owner) { state.other_turns.insert(key, turn); }
         state.marks_unsaved = true;
         drop(state);
         self.wake.notify_all();
@@ -175,7 +190,9 @@ impl AutoResumeWorker {
         if self.ending.load(Ordering::SeqCst) { return; }
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.own_turns.remove(&entry_key(session_id, tab_id)).is_none() { return; }
+            let key = entry_key(session_id, tab_id);
+            let (own, other) = (state.own_turns.remove(&key), state.other_turns.remove(&key));
+            if own.is_none() && other.is_none() { return; }
             state.marks_unsaved = true;
         }
         if at_once { self.save_marks(); }
@@ -209,15 +226,23 @@ impl AutoResumeWorker {
     /// The turns that ran when the runtime before this one ended, and that
     /// are none of `kept`, which it handed over: each once, so that one that
     /// ends this runtime as well is not taken up for ever.
-    pub fn take_cut_off_turns(&self, kept: impl Fn(&str, &str) -> bool) -> Vec<(String, String, u64)> {
-        let taken: BTreeMap<String, u64> = {
+    pub fn take_cut_off_turns(&self, kept: impl Fn(&str, &str) -> bool) -> Vec<(String, String, u64, TurnOwner)> {
+        let taken: BTreeMap<String, (u64, TurnOwner)> = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let gone: Vec<String> = state.own_turns.keys().filter(|key| key.split_once('\0').is_none_or(|(session, tab)| !kept(session, tab))).cloned().collect();
+            let gone: Vec<String> = state.own_turns.keys().chain(state.other_turns.keys()).filter(|key| key.split_once('\0').is_none_or(|(session, tab)| !kept(session, tab))).cloned().collect();
             state.marks_unsaved |= !gone.is_empty();
-            gone.into_iter().filter_map(|key| state.own_turns.remove(&key).map(|seq| (key, seq))).collect()
+            gone.into_iter().filter_map(|key| {
+                let turn = match (state.own_turns.remove(&key), state.other_turns.remove(&key)) {
+                    (Some(seq), None) => (seq, TurnOwner::Here),
+                    (None, Some(turn)) => (turn.seq, turn.into_owner()),
+                    // Marked as two people's, by a version that knows one of the marks only: nobody's.
+                    _ => return None,
+                };
+                Some((key, turn))
+            }).collect()
         };
         self.save_marks();
-        taken.into_iter().filter_map(|(key, seq)| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string(), seq))).collect()
+        taken.into_iter().filter_map(|(key, (seq, owner))| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string(), seq, owner))).collect()
     }
 
     pub(crate) fn now() -> i64 { now_epoch_ms() }

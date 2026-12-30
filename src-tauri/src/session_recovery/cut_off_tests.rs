@@ -3,6 +3,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::cut_off::*;
+use super::owner::TurnOwner;
 use super::tests::{temp_store_path, MockDispatcher, RecordingSink};
 use super::*;
 use crate::events::AgentEvent;
@@ -152,7 +153,11 @@ fn a_stop_a_message_and_a_turn_of_its_own_go_before_it() {
 #[test]
 fn the_mark_of_a_running_turn_outlives_the_runtime_and_nothing_else() {
     let path = temp_store_path("own-turns");
-    let reopened = || AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, _| false);
+    let taken = |turns: Vec<(String, String, u64, TurnOwner)>| turns.into_iter().map(|(session, tab, seq, owner)| {
+        assert!(owner.is(&TurnOwner::Here));
+        (session, tab, seq)
+    }).collect::<Vec<_>>();
+    let reopened = || taken(AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, _| false));
     let running = || {
         let (worker, _) = worker(Some(path.clone()));
         worker.note_own_turn("s", "t", 5);
@@ -185,7 +190,82 @@ fn the_mark_of_a_running_turn_outlives_the_runtime_and_nothing_else() {
     assert_eq!(reopened().len(), 1);
     // One the runtime handed over goes on by itself, and keeps its mark.
     drop(running());
-    assert_eq!(AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, tab| tab == "t"), []);
+    assert_eq!(taken(AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, tab| tab == "t")), []);
     assert_eq!(reopened().len(), 1);
     let _ = std::fs::remove_file(&path);
+}
+
+fn phone(device: &str) -> TurnOwner { TurnOwner::Phone { device: device.into(), mode: "default".into() } }
+fn member(user: &str) -> TurnOwner { TurnOwner::Member { user: user.into() } }
+fn guest(connection: &str) -> TurnOwner {
+    TurnOwner::Guest(Box::new(crate::local_sharing::WritePermit { privacy: Default::default(), share_generation: "share".into(), connection_id: connection.into(), revision: 1, tab_epoch: 0 }))
+}
+
+#[test]
+fn a_running_turn_is_marked_with_the_one_person_it_belongs_to() {
+    let path = temp_store_path("others-turns");
+    let marked = |owner: &TurnOwner| {
+        let (worker, _) = worker(Some(path.clone()));
+        worker.note_own_turn("s", "t", 4);
+        worker.note_turn("s", "t", 5, owner);
+        worker.save_marks();
+    };
+    let reopened = || AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, _| false);
+    for owner in [phone("p1"), member("u1")] {
+        marked(&owner);
+        let turns = reopened();
+        assert_eq!((turns.len(), turns[0].2, turns[0].3.is(&owner)), (1, 5, true));
+        assert!(!turns[0].3.is(&TurnOwner::Here));
+        assert!(reopened().is_empty(), "taken once");
+    }
+    // A guest's right ends with the runtime, so nobody goes on in a guest's name after a restart,
+    // and least of all in the name of whoever asked before.
+    marked(&guest("c1"));
+    assert!(reopened().is_empty());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_mark_that_names_nobody_is_left_to_a_person_and_costs_no_other_mark() {
+    let path = temp_store_path("unreadable-turns");
+    let state = |own: serde_json::Value, other: serde_json::Value| std::fs::write(&path, serde_json::json!({ "version": 1, "entries": [], "dispatchedIds": [], "ownTurns": own, "otherTurns": other }).to_string()).unwrap();
+    let reopened = || AutoResumeWorker::new(Some(path.clone())).take_cut_off_turns(|_, _| false).into_iter().map(|(session, ..)| session).collect::<Vec<_>>();
+    let phones = serde_json::json!({ "seq": 5, "owner": { "from": "phone", "device": "p1", "mode": "default" } });
+    state(serde_json::json!({ "here\0t": 3 }), serde_json::json!({
+        "phone\0t": phones, "unknown\0t": { "seq": 5, "owner": { "from": "somewhere" } }, "nobody\0t": { "seq": 5 }, "broken\0t": 7,
+    }));
+    assert_eq!(reopened(), ["here", "phone"]);
+    // Two marks for one turn say two different things.
+    state(serde_json::json!({ "both\0t": 3 }), serde_json::json!({ "both\0t": phones }));
+    assert!(reopened().is_empty());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn only_the_same_person_in_the_same_place_leaves_a_turn_theirs() {
+    let people = [TurnOwner::Here, phone("p1"), phone("p2"), member("u1"), member("u2"), guest("c1"), guest("c2")];
+    for (a, one) in people.iter().enumerate() {
+        for (b, other) in people.iter().enumerate() { assert_eq!(one.is(other), a == b, "{a} and {b}"); }
+    }
+}
+
+#[test]
+fn a_phone_goes_on_only_while_it_is_paired_and_may_write_in_the_same_mode() {
+    let _home = crate::store::temp_home();
+    let paired = |scope: &str| crate::store::write_json(&crate::store::root().unwrap().join("devices.json"), &serde_json::json!({ "devices": [{
+        "id": "p1", "label": "Phone", "platform": "test", "token": "hash", "scope": scope, "bindingGeneration": 1, "createdAt": "2026-01-01T00:00:00Z",
+    }] })).unwrap();
+    let may = |device: &str, now: &str| super::owner::phone_may_go_on(device, "default", now).unwrap();
+    assert!(!may("p1", "default"), "never paired");
+    paired("driver");
+    assert!(may("p1", "default"));
+    assert!(!may("p2", "default"), "another phone");
+    assert!(!may("p1", "bypassPermissions"), "it asked under other permissions");
+    paired("viewer");
+    assert!(!may("p1", "default"), "it may only read now");
+    paired("driver");
+    crate::phone::registry::DeviceRegistry.revoke("p1").unwrap();
+    assert!(!may("p1", "default"), "removed");
+    std::fs::write(crate::store::root().unwrap().join("devices.json"), "{").unwrap();
+    assert!(super::owner::phone_may_go_on("p1", "default", "default").is_err(), "a list nobody can read lets nobody in");
 }

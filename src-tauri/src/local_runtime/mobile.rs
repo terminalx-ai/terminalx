@@ -80,6 +80,11 @@ impl WritePermit {
         Ok(WriteGuard { _grant:grant,_revision:revision })
     }
     pub fn valid(&self) -> bool { self.enter().is_ok() }
+    /// Whose turn a message under this permit begins: the phone's, by what is
+    /// still there to look up when its connection is gone.
+    pub(crate) fn turn_owner(&self) -> crate::session_recovery::owner::TurnOwner {
+        crate::session_recovery::owner::TurnOwner::Phone { device: self.grant.device.id.clone(), mode: self.mode.clone() }
+    }
     pub fn check_mode(&self, session: &str, tab: &str) -> Result<()> {
         let entry = crate::store::index::get(session)?;
         if entry.tab(tab).is_none_or(|tab| tab.permission_mode != self.mode) {

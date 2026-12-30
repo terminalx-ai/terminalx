@@ -438,6 +438,7 @@ impl Rig {
             signed_out_in_turn: false,
             auth_retry_loop_aborted: false,
             turn_local_owner_generation: None,
+            turn_owner: TurnOwner::default(),
             non_local_input_rev: 0,
             stop_rev: 0,
             structured_callback_token: None,
