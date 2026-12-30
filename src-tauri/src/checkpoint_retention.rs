@@ -81,11 +81,34 @@ fn root_and_ledger_path(cwd: &Path) -> Result<(String, PathBuf)> {
     Ok((root, Path::new(git_dir).join("raccoon-checkpoint-retention.json")))
 }
 
+/// The ledger, to be written again: only under the workspace lock. It is saved
+/// without a flush, so a computer that stops can leave it empty, full of zeros
+/// or cut off. It only repeats what the refs and the turns say, so such a one
+/// is set aside and [`pin`] builds it anew: an error here would end every later
+/// checkpoint in this checkout, and with it Undo.
 fn load(path: &Path) -> Result<Ledger> {
+    crate::store::read_json_or_quarantine(path)
+}
+
+/// The ledger only to look at, without the lock: one that cannot be read tells
+/// nothing, and stays where it is for [`load`].
+fn peek(path: &Path) -> Result<Ledger> {
     match std::fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Ledger::default()),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// Give the groups of a ledger that is built anew their age back, from when
+/// their turns began: the next eviction takes the oldest, not just any. One no
+/// turn is known for counts as the newest, so that it does not go first.
+fn date_groups(ledger: &mut Ledger, began: &BTreeMap<String, i64>) {
+    let mut by_age: Vec<_> = ledger.groups.iter_mut().map(|(name, group)| (began.get(name).copied().unwrap_or(i64::MAX), group)).collect();
+    by_age.sort_by_key(|(began, _)| *began);
+    for (_, group) in by_age {
+        ledger.clock += 1;
+        group.touched = ledger.clock;
     }
 }
 
@@ -194,6 +217,10 @@ pub fn pin(cwd: &Path, updates: &[(String, &str)]) -> Result<()> {
             ledger.groups.entry(parent.to_string()).or_default().refs.insert(name.to_string(), 0);
         }
     }
+    // Every pin moves the clock, so only a new ledger stands at 0.
+    if ledger.clock == 0 {
+        date_groups(&mut ledger, &state.began);
+    }
     ledger.clock = ledger.clock.saturating_add(1);
     let mut input = String::from("start\n");
     for (name, tree) in updates {
@@ -224,7 +251,7 @@ pub fn pin(cwd: &Path, updates: &[(String, &str)]) -> Result<()> {
 /// or when it outlived the limit already, which only a protected group does.
 /// The size limit cannot be foreseen without asking Git, so it is not counted.
 pub fn remaining(cwd: &Path, group: &str) -> Result<Option<usize>> {
-    let ledger = load(&ledger_path(cwd)?)?;
+    let ledger = peek(&ledger_path(cwd)?)?;
     Ok(remaining_in(&ledger, group, MAX_GROUPS))
 }
 

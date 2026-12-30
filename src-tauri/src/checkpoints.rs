@@ -291,6 +291,8 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 pub(crate) struct RetentionState {
     pub owned: BTreeSet<String>,
+    /// When the turn of each owned group began, where that is known.
+    pub began: std::collections::BTreeMap<String, i64>,
     pub protected: BTreeSet<String>,
     pub discard_prefixes: Vec<String>,
     pub running: bool,
@@ -309,6 +311,7 @@ pub(crate) fn retention_state(cwd: &str) -> Result<RetentionState> {
         .map(|turn| turn.started_at.unwrap_or(i64::MIN))
         .min();
     let mut owned = BTreeSet::new();
+    let mut began = std::collections::BTreeMap::new();
     let mut protected = BTreeSet::new();
     for (session, tab, state) in states {
         for turn in state.turns.iter().filter(|turn| turn.cwd == cwd) {
@@ -318,6 +321,9 @@ pub(crate) fn retention_state(cwd: &str) -> Result<RetentionState> {
                 || oldest_running.is_some_and(|oldest| turn.started_at.unwrap_or(i64::MAX) >= oldest || turn.ended_at.unwrap_or(i64::MAX) >= oldest)
             {
                 protected.insert(group.clone());
+            }
+            if let Some(at) = turn.started_at {
+                began.insert(group.clone(), at);
             }
             owned.insert(group);
         }
@@ -329,6 +335,7 @@ pub(crate) fn retention_state(cwd: &str) -> Result<RetentionState> {
         .collect();
     Ok(RetentionState {
         owned,
+        began,
         protected,
         discard_prefixes,
         running: oldest_running.is_some(),
@@ -1584,6 +1591,50 @@ mod tests {
         prune(&session).unwrap();
         assert!(git::run(repo.path(), &["for-each-ref", "refs/raccoon-checkpoints"]).unwrap().is_empty());
         assert!(get(&session.id, tab, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_ledger_a_crash_left_unreadable_is_built_anew_and_no_checkpoint_is_lost() {
+        let _home = store::temp_home();
+        let zeros: fn(&[u8]) -> Vec<u8> = |good| vec![0; good.len()];
+        let cut_off: fn(&[u8]) -> Vec<u8> = |good| good[..good.len() / 2].to_vec();
+        let empty: fn(&[u8]) -> Vec<u8> = |_| Vec::new();
+        for broken in [zeros, cut_off, empty] {
+            let (repo, session) = fixture();
+            let tab = &session.tabs[0].id;
+            let turn = |seq: u64| {
+                observe_at(&session, seq, prompt(false));
+                std::fs::write(repo.path().join("a.txt"), format!("{seq}\n")).unwrap();
+                observe_at(&session, seq + 1, done());
+            };
+            // By name the oldest comes last: "…-100", "…-20", "…-5".
+            for seq in [5, 20, 100] {
+                turn(seq);
+            }
+            let ledger = repo.path().join(".git/raccoon-checkpoint-retention.json");
+            let bytes = broken(&std::fs::read(&ledger).unwrap());
+            std::fs::write(&ledger, &bytes).unwrap();
+
+            // Reading a card needs no ledger, and leaves it alone.
+            assert!(get(&session.id, tab, 100).unwrap().unwrap().unavailable_reason.is_none());
+            assert_eq!(std::fs::read(&ledger).unwrap(), bytes);
+
+            turn(200);
+            let there = |seq: u64| ["start", "end"].iter().all(|edge| trees::exists(repo.path(), &session.id, &format!("{tab}-{seq}"), edge).unwrap());
+            assert!([5, 20, 100, 200].into_iter().all(there), "the new checkpoint is there, and so are the old ones");
+            let aside: Vec<_> = std::fs::read_dir(repo.path().join(".git")).unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("raccoon-checkpoint-retention.json.corrupt."))
+                .collect();
+            assert_eq!(aside.len(), 1);
+            assert_eq!(std::fs::read(&aside[0]).unwrap(), bytes, "set aside as it was");
+
+            // The limit still takes the oldest first.
+            trees::enforce_retention(repo.path(), 2, u64::MAX).unwrap();
+            assert_eq!([5, 20, 100, 200].map(there), [false, false, true, true]);
+            assert!(undo(&session.id, tab, 200, None).unwrap().undone);
+            assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap(), "100\n");
+        }
     }
 
     #[test]
