@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { Facts, Notice, Page, PageHeader, Section, StateWord, Steps, type Fact, type Step } from "@/components/ui/page";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
+import { WithTooltip } from "@/components/ui/tooltip";
 import { api, errorMessage } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
@@ -47,6 +48,7 @@ export function RepoSetupView({ path }: { path: string }) {
   const [pickedStep, setPickedStep] = useState<string | null>(null);
   const [diffOpen, setDiffOpen] = useState(false);
   const [copiedItem, setCopiedItem] = useState<"prompt" | "status" | null>(null);
+  const [applyingAgents, setApplyingAgents] = useState(false);
 
   const [secretTarget, setSecretTarget] = useState<RepoSetupCheck | null>(null);
   const [secretValue, setSecretValue] = useState("");
@@ -95,6 +97,20 @@ export function RepoSetupView({ path }: { path: string }) {
     if (!report) return;
     setActionError(null);
     openNewSessionWithPrompt(buildOpenPullRequestPrompt(report), { projectPath: path });
+  };
+
+  const handleApplyAgentsMd = async () => {
+    if (!report || applyingAgents) return;
+    setApplyingAgents(true);
+    setActionError(null);
+    try {
+      const result = await api.repoSetupApplyAgentsMd(path, true);
+      setReport(result.report);
+    } catch (cause) {
+      setActionError(errorMessage(cause));
+    } finally {
+      setApplyingAgents(false);
+    }
   };
 
   const openSecretDialog = (check: RepoSetupCheck) => {
@@ -292,12 +308,18 @@ export function RepoSetupView({ path }: { path: string }) {
           actions={
             <>
               <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" size="icon" aria-label="More setup actions">
-                    {loading && report ? <ProcessingMark size="icon" tone="current" decorative /> : <EllipsisVertical />}
-                  </Button>
-                </DropdownMenuTrigger>
+                <WithTooltip label="More setup actions">
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" aria-label="More setup actions">
+                      {loading && report ? <ProcessingMark size="icon" tone="current" decorative /> : <EllipsisVertical />}
+                    </Button>
+                  </DropdownMenuTrigger>
+                </WithTooltip>
                 <DropdownMenuContent align="end">
+                  <DropdownMenuItem disabled={!report || applyingAgents} onSelect={() => void handleApplyAgentsMd()}>
+                    <Check />Write AGENTS.md now
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem disabled={!report} onSelect={() => void copyFromMenu("prompt")}>
                     {copiedItem === "prompt" ? <Check /> : <Copy />}Copy setup prompt
                   </DropdownMenuItem>

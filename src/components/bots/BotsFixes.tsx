@@ -10,6 +10,7 @@ import { errorMessage } from "@/lib/api";
 import { botFixesApi, filesChangedLabel, fixStateWord, needsYouNote, suggestedNote, useBotFixes } from "@/lib/botFixes";
 import { useBotStore } from "@/lib/bots";
 import { restartRequired } from "@/lib/machines";
+import { openNewSessionWithPrompt } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { BotFix } from "@/types/botFixes";
 
@@ -17,9 +18,30 @@ import type { BotFix } from "@/types/botFixes";
 const SEARCH_FROM = 8;
 
 function openPullRequestUrl(url: string) {
-  void openUrl(url).catch(() => {
+  const trimmed = url.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return;
+  void openUrl(trimmed).catch(() => {
     /* outside a desktop window there is no external opener */
   });
+}
+
+function buildFixPullRequestPrompt(fix: BotFix): string {
+  const lines = [
+    `Apply this bot-suggested fix and open a pull request: ${fix.title}`,
+    "",
+    `Summary: ${fix.summary}`,
+  ];
+  if (fix.project) {
+    lines.push(`Project: ${fix.project}`);
+  }
+  if (fix.filesChanged.length > 0) {
+    lines.push(`Files: ${fix.filesChanged.join(", ")}`);
+  }
+  if (fix.diffPreview) {
+    lines.push("", "Suggested diff:", "```diff", fix.diffPreview, "```");
+  }
+  lines.push("", "Verify the change with the project's tests and open a pull request when checks pass.");
+  return lines.join("\n");
 }
 
 function matchesQuery(fix: BotFix, query: string): boolean {
@@ -73,8 +95,12 @@ export function BotsFixes() {
   const act = (fix: BotFix, kind: "dismiss" | "apply" | "markApplied") => {
     setBusy((prev) => ({ ...prev, [fix.id]: kind }));
     setRowError((prev) => ({ ...prev, [fix.id]: null }));
-    if (kind === "apply" && fix.prUrl) {
-      openPullRequestUrl(fix.prUrl);
+    if (kind === "apply") {
+      if (fix.prUrl) {
+        openPullRequestUrl(fix.prUrl);
+      } else {
+        openNewSessionWithPrompt(buildFixPullRequestPrompt(fix));
+      }
     }
     const call =
       kind === "dismiss"

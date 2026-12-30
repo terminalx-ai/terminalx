@@ -11,6 +11,7 @@ import { SettingsCardRow, SettingsSelect } from "./SettingsCard";
 import { SettingsHeaderActions } from "./settingsHeaderActions";
 import { useSessionStore } from "@/lib/sessions";
 import { errorMessage } from "@/lib/api";
+import { confirmInApp } from "@/lib/confirm";
 import { showError } from "@/lib/errorToasts";
 import {
   TERMINALX_VARIABLES,
@@ -158,6 +159,13 @@ function ProxiedSecretsSection({ projects }: { projects: { name: string; path: s
   const openEdit = (rule: ProxiedSecretRule) => { setError(null); setDraft(draftFromRule(rule)); };
 
   const removeRule = (rule: ProxiedSecretRule) => void runAction(async () => {
+    const confirmed = await confirmInApp({
+      title: `Remove ${rule.envName}?`,
+      body: "Agents will no longer receive this proxied secret after their tab restarts.",
+      action: "Remove",
+      destructive: true,
+    });
+    if (!confirmed) return;
     await secretProxy.delete(rule.id);
     await refresh();
     setNotice(`Removed ${rule.envName}. Running tabs: Restart to apply.`);

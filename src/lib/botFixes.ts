@@ -87,7 +87,7 @@ export function fixStateWord(state: BotFixState): { tone: Tone; label: string } 
     case "in_review":
       return { tone: "neutral", label: "In review" };
     case "suggested":
-      return { tone: "done", label: "Ready to review" };
+      return { tone: "attention", label: "Ready to review" };
     case "applied":
       return { tone: "done", label: "Applied" };
     case "needs_you":

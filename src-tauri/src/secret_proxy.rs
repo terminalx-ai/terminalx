@@ -1069,6 +1069,377 @@ pub fn resolve_rule_secret(rule: &ProxiedSecretRule) -> Result<RedactedSecret, S
     resolver.resolve(rule)
 }
 
+/// Environment variable exposing the local loopback secret-proxy URL to child sessions.
+pub const SECRET_PROXY_URL_ENV: &str = "TERMINALX_SECRET_PROXY_URL";
+
+const MAX_PROXY_HEAD_BYTES: usize = 64 * 1024;
+const MAX_PROXY_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+struct RuntimeSecretResolver;
+
+impl ProxiedSecretResolver for RuntimeSecretResolver {
+    fn resolve(&self, rule: &ProxiedSecretRule) -> Result<RedactedSecret, SecretProxyError> {
+        resolve_rule_secret(rule)
+    }
+}
+
+/// Real local loopback HTTP egress proxy that intercepts outbound HTTP requests,
+/// injects real secret headers via [`inject_egress_headers`] ONLY for allowlisted
+/// hosts within the active project scope (never on cross-host redirects), and
+/// forwards the request upstream.
+pub struct EgressProxyServer {
+    addr: std::net::SocketAddr,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl EgressProxyServer {
+    /// Bind a loopback listener on `127.0.0.1:0` and serve outbound HTTP proxy
+    /// requests until dropped.
+    pub fn start(
+        active_project: Option<String>,
+        rules_loader: std::sync::Arc<dyn Fn() -> Vec<ProxiedSecretRule> + Send + Sync>,
+        resolver: std::sync::Arc<dyn ProxiedSecretResolver + Send + Sync>,
+        upstream_override: Option<std::net::SocketAddr>,
+    ) -> Result<Self, SecretProxyError> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|err| {
+            SecretProxyError::StorageFailure {
+                reason: format!("could not bind local secret proxy listener: {err}"),
+            }
+        })?;
+        let addr = listener
+            .local_addr()
+            .map_err(|err| SecretProxyError::StorageFailure {
+                reason: format!("could not read local secret proxy address: {err}"),
+            })?;
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = stopped.clone();
+        let _ = std::thread::Builder::new()
+            .name("secret-egress-proxy".into())
+            .spawn(move || {
+                for incoming in listener.incoming() {
+                    if stop_flag.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    let Ok(stream) = incoming else { continue };
+                    let project = active_project.clone();
+                    let loader = rules_loader.clone();
+                    let res = resolver.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("secret-egress-conn".into())
+                        .spawn(move || {
+                            let _ = handle_proxy_connection(
+                                stream,
+                                project.as_deref(),
+                                &*loader,
+                                &*res,
+                                upstream_override,
+                            );
+                        });
+                }
+            });
+        Ok(Self { addr, stopped })
+    }
+
+    pub fn addr(&self) -> std::net::SocketAddr {
+        self.addr
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+impl Drop for EgressProxyServer {
+    fn drop(&mut self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+        let _ = std::net::TcpStream::connect_timeout(&self.addr, Duration::from_millis(100));
+    }
+}
+
+fn write_proxy_error(
+    stream: &mut std::net::TcpStream,
+    status: u16,
+    reason: &str,
+    message: &str,
+) {
+    use std::io::Write;
+    let body = format!("{message}\n");
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body.as_bytes());
+}
+
+fn parse_http_target(target: &str, host_header: Option<&str>) -> Option<(String, u16, String)> {
+    if let Some(rest) = target
+        .strip_prefix("http://")
+        .or_else(|| target.strip_prefix("HTTP://"))
+    {
+        let (authority, path) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, "/"),
+        };
+        let authority = authority.rsplit('@').next().unwrap_or(authority);
+        let (host, port) = split_host_port(authority, 80)?;
+        return Some((host, port, path.to_string()));
+    }
+    let header = host_header?.trim();
+    if header.is_empty() {
+        return None;
+    }
+    let (host, port) = split_host_port(header, 80)?;
+    let path = if target.starts_with('/') {
+        target.to_string()
+    } else {
+        format!("/{target}")
+    };
+    Some((host, port, path))
+}
+
+fn split_host_port(authority: &str, default_port: u16) -> Option<(String, u16)> {
+    let trimmed = authority.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((h, p)) = trimmed.rsplit_once(':') {
+        if !h.is_empty() && !h.contains(':') {
+            if let Ok(port) = p.parse::<u16>() {
+                return Some((h.to_string(), port));
+            }
+        }
+    }
+    Some((trimmed.to_string(), default_port))
+}
+
+fn handle_proxy_connection(
+    mut client: std::net::TcpStream,
+    active_project: Option<&str>,
+    rules_loader: &(dyn Fn() -> Vec<ProxiedSecretRule> + Send + Sync),
+    resolver: &(dyn ProxiedSecretResolver + Send + Sync),
+    upstream_override: Option<std::net::SocketAddr>,
+) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+
+    let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = client.set_write_timeout(Some(Duration::from_secs(10)));
+
+    let mut buf = Vec::with_capacity(2048);
+    let mut chunk = [0u8; 2048];
+    let head_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() >= MAX_PROXY_HEAD_BYTES {
+            write_proxy_error(&mut client, 431, "Request Header Fields Too Large", "Request headers too large.");
+            return Ok(());
+        }
+        let read = client.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..read]);
+    };
+
+    let head_text = match std::str::from_utf8(&buf[..head_end - 4]) {
+        Ok(text) => text,
+        Err(_) => {
+            write_proxy_error(&mut client, 400, "Bad Request", "Malformed HTTP request.");
+            return Ok(());
+        }
+    };
+    let mut lines = head_text.split("\r\n");
+    let Some(request_line) = lines.next() else {
+        write_proxy_error(&mut client, 400, "Bad Request", "Empty HTTP request.");
+        return Ok(());
+    };
+    let mut parts = request_line.split_whitespace();
+    let (Some(method), Some(target), Some(_version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        write_proxy_error(&mut client, 400, "Bad Request", "Invalid HTTP request line.");
+        return Ok(());
+    };
+    if method.eq_ignore_ascii_case("CONNECT") {
+        write_proxy_error(
+            &mut client,
+            501,
+            "Not Implemented",
+            "HTTPS CONNECT tunneling is not supported by the local header-injecting secret proxy.",
+        );
+        return Ok(());
+    }
+
+    let mut raw_headers: Vec<(String, String)> = Vec::new();
+    let mut host_header: Option<String> = None;
+    let mut content_length: usize = 0;
+    let mut redirect_from_host: Option<String> = None;
+
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name_trim = name.trim();
+        let val_trim = value.trim();
+        if name_trim.eq_ignore_ascii_case("host") {
+            host_header = Some(val_trim.to_string());
+        } else if name_trim.eq_ignore_ascii_case("content-length") {
+            content_length = val_trim.parse::<usize>().unwrap_or(0);
+        } else if name_trim.eq_ignore_ascii_case("x-terminalx-redirect-from") {
+            if !val_trim.is_empty() {
+                redirect_from_host = Some(val_trim.to_string());
+            }
+            continue;
+        } else if name_trim.eq_ignore_ascii_case("proxy-connection")
+            || name_trim.eq_ignore_ascii_case("proxy-authorization")
+            || name_trim.eq_ignore_ascii_case("connection")
+        {
+            continue;
+        }
+        raw_headers.push((name_trim.to_string(), val_trim.to_string()));
+    }
+
+    if content_length > MAX_PROXY_BODY_BYTES {
+        write_proxy_error(&mut client, 413, "Payload Too Large", "Request body too large.");
+        return Ok(());
+    }
+    let mut body = buf[head_end..].to_vec();
+    while body.len() < content_length {
+        let remaining = content_length - body.len();
+        let to_read = remaining.min(chunk.len());
+        let read = client.read(&mut chunk[..to_read])?;
+        if read == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(content_length);
+
+    let Some((host, port, path_and_query)) = parse_http_target(target, host_header.as_deref())
+    else {
+        write_proxy_error(&mut client, 400, "Bad Request", "Missing target host.");
+        return Ok(());
+    };
+
+    let rules = rules_loader();
+    let mut outbound = OutboundHttpRequest {
+        host: host.clone(),
+        headers: raw_headers,
+        redirect_from_host,
+    };
+    if inject_egress_headers(&rules, &mut outbound, active_project, |rule| {
+        resolver.resolve(rule)
+    })
+    .is_err()
+    {
+        write_proxy_error(
+            &mut client,
+            502,
+            "Bad Gateway",
+            "Could not resolve a proxied secret for this request.",
+        );
+        return Ok(());
+    }
+
+    let mut upstream = match upstream_override {
+        Some(addr) => std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(10)),
+        None => std::net::TcpStream::connect((host.as_str(), port)),
+    }
+    .inspect_err(|_| {
+        write_proxy_error(&mut client, 502, "Bad Gateway", "Could not reach upstream host.");
+    })?;
+    let _ = upstream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = upstream.set_write_timeout(Some(Duration::from_secs(10)));
+
+    let mut out_head = format!("{method} {path_and_query} HTTP/1.1\r\n");
+    let has_host = outbound
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"));
+    if !has_host {
+        if port == 80 {
+            out_head.push_str(&format!("Host: {host}\r\n"));
+        } else {
+            out_head.push_str(&format!("Host: {host}:{port}\r\n"));
+        }
+    }
+    for (name, value) in &outbound.headers {
+        out_head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    out_head.push_str("Connection: close\r\n\r\n");
+    upstream.write_all(out_head.as_bytes())?;
+    if !body.is_empty() {
+        upstream.write_all(&body)?;
+    }
+    let _ = std::io::copy(&mut upstream, &mut client);
+    Ok(())
+}
+
+fn runtime_proxy_url(active_project: Option<&str>) -> Option<String> {
+    static SERVERS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<EgressProxyServer>>>,
+    > = std::sync::OnceLock::new();
+    let key = active_project.map(normalize_project_path).unwrap_or_default();
+    let map = SERVERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.get(&key) {
+        return Some(existing.url());
+    }
+    let project_opt = if key.is_empty() {
+        None
+    } else {
+        Some(key.clone())
+    };
+    let loader: std::sync::Arc<dyn Fn() -> Vec<ProxiedSecretRule> + Send + Sync> =
+        std::sync::Arc::new(|| list_rules().unwrap_or_default());
+    let resolver: std::sync::Arc<dyn ProxiedSecretResolver + Send + Sync> =
+        std::sync::Arc::new(RuntimeSecretResolver);
+    let server = match EgressProxyServer::start(project_opt, loader, resolver, None) {
+        Ok(server) => std::sync::Arc::new(server),
+        Err(err) => {
+            log::warn!("secret proxy listener could not start: {err}");
+            return None;
+        }
+    };
+    let url = server.url();
+    guard.insert(key, server);
+    Some(url)
+}
+
+/// Prepares child-process environment overrides for a session or PTY in `active_project`.
+///
+/// When at least one proxied secret rule applies to `active_project`, returns the
+/// deterministic placeholder values (from [`build_placeholder_env`]) plus the local
+/// loopback egress proxy URL (`TERMINALX_SECRET_PROXY_URL` and `HTTP_PROXY`/`http_proxy`)
+/// so outbound HTTP requests inject real credentials only for allowlisted hosts while
+/// child processes never see raw secret values.
+pub fn prepare_session_env(active_project: Option<&str>) -> BTreeMap<String, String> {
+    let rules = match list_rules() {
+        Ok(rules) if !rules.is_empty() => rules,
+        _ => return BTreeMap::new(),
+    };
+    let mut env = match build_placeholder_env(&rules, active_project, |rule| {
+        resolve_rule_secret(rule).ok()
+    }) {
+        Ok(env) if !env.is_empty() => env,
+        _ => return BTreeMap::new(),
+    };
+    if let Some(url) = runtime_proxy_url(active_project) {
+        env.insert(SECRET_PROXY_URL_ENV.to_string(), url.clone());
+        env.insert("HTTP_PROXY".to_string(), url.clone());
+        env.insert("http_proxy".to_string(), url);
+        env.entry("NO_PROXY".to_string())
+            .or_insert_with(|| "127.0.0.1,localhost".to_string());
+        env.entry("no_proxy".to_string())
+            .or_insert_with(|| "127.0.0.1,localhost".to_string());
+    }
+    env
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

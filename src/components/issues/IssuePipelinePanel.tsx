@@ -189,6 +189,28 @@ function CiFixes({ ciFix, limit, working }: { ciFix: CiFix; limit: number; worki
   );
 }
 
+/** Folded disclosure showing the failing reproduction test recorded before changing code. */
+function ReproFold({ reproduction }: { reproduction: NonNullable<IssuePipeline["reproduction"]> }) {
+  return (
+    <Fold
+      testId="pipeline-repro-fold"
+      label={
+        <span className="inline-flex min-w-0 items-baseline gap-2">
+          <span>See the failing test</span>
+          <span className="truncate font-mono text-faint">{reproduction.reproLocation}</span>
+        </span>
+      }
+    >
+      <div className="ps-4 pt-1.5">
+        <p className="text-xs text-muted-foreground">{reproduction.reproSummary}</p>
+        {reproduction.reproOutput && (
+          <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground">{reproduction.reproOutput}</pre>
+        )}
+      </div>
+    </Fold>
+  );
+}
+
 /** Single-line quiet stage rail with no colored progress bars and no sub-labels. */
 function QuietStageRail({ steps }: { steps: PipelineStep[] }) {
   return (
@@ -396,7 +418,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
 
   const headline = checksHeadline(checks) ?? pipelineHeadline(pipeline);
   const planApprovalPending = pipeline.stage === "plan" && pipeline.state === "needsYou" && pipeline.reason?.kind === "planApproval";
-  const bugReproView = (pipeline.stage === "reproduce" || pipeline.reproduction != null) && !done;
+  const bugReproView = (pipeline.stage === "reproduce" || (pipeline.stage === "work" && pipeline.reproduction != null && !pipeline.pr)) && !done;
 
   if (pipeline.state === "answered") {
     return (
@@ -530,24 +552,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
 
         <QuietStageRail steps={steps} />
 
-        {pipeline.reproduction && (
-          <Fold
-            testId="pipeline-repro-fold"
-            label={
-              <span className="inline-flex min-w-0 items-baseline gap-2">
-                <span>See the failing test</span>
-                <span className="truncate font-mono text-faint">{pipeline.reproduction.reproLocation}</span>
-              </span>
-            }
-          >
-            <div className="ps-4 pt-1.5">
-              <p className="text-xs text-muted-foreground">{pipeline.reproduction.reproSummary}</p>
-              {pipeline.reproduction.reproOutput && (
-                <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground">{pipeline.reproduction.reproOutput}</pre>
-              )}
-            </div>
-          </Fold>
-        )}
+        {pipeline.reproduction && <ReproFold reproduction={pipeline.reproduction} />}
 
         {(pipeline.state === "needsYou" || pipeline.state === "readyToMerge" || pipeline.state === "stopped") && (primary || secondary.length > 0) && (
           <div className="flex flex-wrap items-center gap-1.5">
@@ -636,6 +641,8 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           </li>
         ))}
       </ol>
+
+      {pipeline.reproduction && <ReproFold reproduction={pipeline.reproduction} />}
 
       {(stop || checks?.outcome === "failed") && (
         <div className="flex items-start gap-2 rounded-lg border border-destructive/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">

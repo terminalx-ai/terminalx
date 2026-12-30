@@ -15,9 +15,14 @@ export interface PipelinePlanWire {
   title?: string | null;
   summary?: string | null;
   note?: string | null;
+  planNote?: string | null;
   status?: string | null;
   state?: string | null;
+  planSteps?: readonly (string | { number?: number; title?: string; text?: string; summary?: string; detail?: string | null; description?: string | null })[] | null;
   steps?: readonly (string | { number?: number; title?: string; text?: string; summary?: string; detail?: string | null; description?: string | null })[] | null;
+  planFiles?: readonly string[] | null;
+  files?: readonly string[] | null;
+  approvedAt?: string | null;
   markdown?: string | null;
   text?: string | null;
 }
@@ -27,6 +32,7 @@ export interface FeaturePlanApproval {
   title?: string | null;
   note?: string | null;
   steps: FeaturePlanStep[];
+  files?: string[];
   issueIdentifier?: string | null;
   pipelineId?: string | null;
 }
@@ -175,11 +181,16 @@ export function readFeaturePlanApproval(
   const issue = source.issue ?? null;
   const planWire = pipeline?.plan ?? issue?.plan ?? null;
 
-  const stepsFromWire = parsePlanSteps(planWire?.steps);
+  const stepsFromWire = parsePlanSteps(planWire?.planSteps ?? planWire?.steps);
   const stepsFromText =
     stepsFromWire.length > 0
       ? stepsFromWire
       : parsePlanSteps(planWire?.markdown ?? planWire?.text ?? pipeline?.summary ?? pipeline?.note);
+
+  const rawFiles = planWire?.planFiles ?? planWire?.files;
+  const files = Array.isArray(rawFiles)
+    ? rawFiles.filter((f): f is string => typeof f === "string" && f.trim().length > 0).map((f) => f.trim())
+    : [];
 
   const id = pipeline?.id ?? issue?.id ?? issue?.identifier ?? "plan";
   const title =
@@ -188,6 +199,7 @@ export function readFeaturePlanApproval(
     (pipeline?.issue?.title?.trim() || null) ??
     null;
   const note =
+    (planWire?.planNote?.trim() || null) ??
     (planWire?.note?.trim() || null) ??
     (pipeline?.note?.trim() || null) ??
     null;
@@ -201,6 +213,7 @@ export function readFeaturePlanApproval(
     title,
     note,
     steps: stepsFromText,
+    ...(files.length > 0 ? { files } : {}),
     issueIdentifier,
     pipelineId: pipeline?.id ?? null,
   };

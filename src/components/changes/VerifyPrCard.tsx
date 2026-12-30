@@ -1156,18 +1156,20 @@ export function VerifyPrCard({
               <Captions />
             </Button>
 
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={muted ? "Unmute demo" : "Mute demo"}
-              aria-pressed={muted}
-              title={muted ? "Unmute" : "Mute"}
-              data-testid="verify-demo-mute-toggle"
-              onClick={() => setMuted((prev) => !prev)}
-              className={cn(muted ? "text-faint" : "text-foreground")}
-            >
-              {muted ? <Mute /> : <Unmute />}
-            </Button>
+            {Boolean(videoSrc && run.walkthrough.hasAudioTrack) && (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={muted ? "Unmute demo" : "Mute demo"}
+                aria-pressed={muted}
+                title={muted ? "Unmute" : "Mute"}
+                data-testid="verify-demo-mute-toggle"
+                onClick={() => setMuted((prev) => !prev)}
+                className={cn(muted ? "text-faint" : "text-foreground")}
+              >
+                {muted ? <Mute /> : <Unmute />}
+              </Button>
+            )}
           </div>
         </div>
       )}

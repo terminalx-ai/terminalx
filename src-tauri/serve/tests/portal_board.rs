@@ -413,3 +413,39 @@ fn non_loopback_portal_bind_is_refused_without_allow_remote() {
         "expected clear loopback refusal, got stderr={stderr:?}"
     );
 }
+
+#[test]
+fn portal_unknown_paths_require_bearer_auth_and_config_debug_redacts_token() {
+    let config = raccoon_lib::serve_cli::portal::PortalConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        allow_remote: false,
+        token: raccoon_lib::serve_cli::portal::resolve_portal_token(
+            "super_secret_portal_bearer_token_12345",
+        )
+        .unwrap(),
+        data_dir: std::path::PathBuf::from("/tmp/portal-test"),
+    };
+    let debug = format!("{config:?}");
+    assert!(debug.contains("[redacted]"), "Debug should redact token: {debug}");
+    assert!(
+        !debug.contains("super_secret_portal_bearer_token_12345"),
+        "Debug must never print portal token: {debug}"
+    );
+
+    let world = AgentWorld::new();
+    let (serve, portal_url) = start_portal_server(&world);
+    let unknown_url = format!("{portal_url}/nonexistent-secret-probe");
+    // Unauthenticated unknown route must fail closed with 401, not 404.
+    assert_401(&unknown_url, None, &[]);
+    assert_401(&unknown_url, Some("Bearer wrong-token"), &[]);
+
+    // Authenticated unknown route returns 404 with security headers.
+    let auth = format!("Bearer {}", serve.token);
+    match ureq::get(&unknown_url).set("Authorization", &auth).call() {
+        Err(ureq::Error::Status(status, response)) => {
+            assert_eq!(status, 404, "expected 404 for authenticated unknown path");
+            assert_eq!(response.header("cache-control"), Some("no-store"));
+        }
+        other => panic!("expected 404 for authenticated unknown path, got {other:?}"),
+    }
+}

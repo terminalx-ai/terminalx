@@ -111,7 +111,12 @@ impl ControlService {
                     .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
                     .unwrap_or_default();
                 let state = match optional_string(&params, "state") {
-                    Some(raw) => Some(parse_fix_state(&raw)?),
+                    Some(raw) => {
+                        if caller.verified_bot().is_some() || caller.bot.is_some() {
+                            return Err(caller.forbidden("set a fix's state"));
+                        }
+                        Some(parse_fix_state(&raw)?)
+                    }
                     None => None,
                 };
                 let fix = fixes::log(

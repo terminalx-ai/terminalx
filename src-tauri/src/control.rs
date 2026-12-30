@@ -90,7 +90,7 @@ impl ControlError {
         )
     }
 
-    fn not_found(message: impl Into<String>) -> Self {
+    pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self::new(
             "not_found",
             message,
@@ -4630,7 +4630,7 @@ fn runtime_read(command: &str, params: &Value) -> bool {
     if let Some(method) = command.strip_prefix("runtime.session.") {
         return match method {
             // `memoryView` and `memoryLook` record edits found outside the app: not reads.
-            "bots" => matches!(params["operation"].as_str(), Some("list" | "get" | "templates" | "roleRead" | "spentToday" | "memoryText" | "roleDiff" | "items" | "item" | "needsYou" | "checkinsList")),
+            "bots" => matches!(params["operation"].as_str(), Some("list" | "get" | "templates" | "roleRead" | "spentToday" | "memoryText" | "roleDiff" | "items" | "item" | "needsYou" | "checkinsList" | "fixes")),
             "list" | "log" | "automations" | "automationRuns" | "automationIssues" | "paneAgents" | "resourceOverview" | "resourceSample" | "usage" | "quotaPace"
             | "activity" | "events" | "eventsTail" | "eventsOpen" | "eventsChunk" | "eventsClose" | "status" | "pane" | "queued" | "rowStatuses" | "accountSupport" => true,
             // `questions` answers pending requests and `heldQueue` sends to an idle tab: neither is a read.

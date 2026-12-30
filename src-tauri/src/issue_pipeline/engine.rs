@@ -3374,6 +3374,10 @@ impl Step<'_> {
             event.commit = Some(commit.to_string());
             event.url = Some(link.url.clone());
         }
+        crate::bots::chat_apps::notify_session_lifecycle(
+            &self.p.author.session_id,
+            crate::bots::chat_apps::SlackLifecycleEvent::Merged,
+        );
         // One merged elsewhere was read by whoever merged it.
         if by != MergedBy::Elsewhere { self.open_follow_up(link); }
     }
@@ -3382,11 +3386,19 @@ impl Step<'_> {
     fn advance(&mut self, person: bool) -> Result<()> {
         match self.p.stage {
             Stage::Reproduce => {
+                if !person {
+                    bail!("Only a person can bypass the reproduction gate.");
+                }
                 self.record("note", "Reproduction gate bypassed by a person.");
                 self.enter(Stage::Work, "Working on the fix.");
                 Ok(())
             }
-            Stage::Plan => self.approve_plan(),
+            Stage::Plan => {
+                if !person {
+                    bail!("Only a person can approve a plan.");
+                }
+                self.approve_plan()
+            }
             Stage::Work => {
                 if self.p.standby { self.held_to_now()?; }
                 self.record("workDone", "Taken as done by a person.");
@@ -4605,7 +4617,8 @@ fn refuse(pipeline: &Pipeline, action: Action, commit: Option<&str>) -> Result<(
         Action::Review if pipeline.pr.is_none() => bail!("{} has no pull request to review yet.", pipeline.label()),
         Action::Review if pipeline.stage == Stage::Resolve && pipeline.state == State::Working => bail!("The conflict resolver is still running. Advance to recheck remote resolution, or restart it."),
         Action::Review | Action::Advance if reviewing => bail!("A review of {} is already under way.", pipeline.label()),
-        Action::Review | Action::Advance | Action::Stop | Action::Refresh | Action::RestartResolve if matches!(pipeline.state, State::Merged | State::Answered) => bail!("{} is already finished.", pipeline.label()),
+        Action::Review | Action::Advance | Action::Stop | Action::Refresh | Action::RestartResolve if pipeline.state == State::Merged => bail!("{} is merged.", pipeline.label()),
+        Action::Review | Action::Advance | Action::Stop | Action::Refresh | Action::RestartResolve if pipeline.state == State::Answered => bail!("{} is already answered.", pipeline.label()),
         Action::Review | Action::Advance | Action::Merge if pipeline.stopped => bail!("{} is stopped. Resume it first.", pipeline.label()),
         _ => Ok(()),
     }
@@ -4632,6 +4645,9 @@ fn act_with_authority(host: &dyn Host, id: &str, action: Action, commit: Option<
         let refused = match action {
             Action::LeaveTrial => Some(("Leaving Trial", PERSON_LEAVES)),
             Action::ApprovePlan => Some(("Approving a plan", "Only a person can approve a plan.")),
+            Action::RequestPlanChanges => Some(("Requesting plan changes", "Only a person can request plan changes.")),
+            Action::Advance if stored.stage == Stage::Plan => Some(("Approving a plan", "Only a person can approve a plan.")),
+            Action::Advance if stored.stage == Stage::Reproduce => Some(("Skipping bug reproduction", "Only a person can bypass the reproduction gate.")),
             Action::Merge if in_trial(&stored) => Some(("A merge", trial::RUN_HELD)),
             Action::Merge if !stored.auto_merge => Some(("A merge", PERSON_MERGES)),
             other => ci_fix_steps::refused(other),

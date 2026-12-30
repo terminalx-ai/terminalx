@@ -34,9 +34,10 @@ use raccoon_lib::repo_setup::{
     apply_setup_files, format_markdown, inspect_with_options, CheckKind, CheckTone, ProbeOptions,
 };
 use raccoon_lib::secret_proxy::{
-    build_placeholder_env, inject_egress_headers, validate_proxied_env_name, EgressHeaderOutcome,
-    OutboundHttpRequest, ProxiedSecretInput, ProxiedSecretRule, ProxiedSecretSourceInput,
-    SecretProxyBackend, SecretProxyStore,
+    build_placeholder_env, inject_egress_headers, validate_proxied_env_name,
+    DefaultProxiedSecretResolver, EgressHeaderOutcome, EgressProxyServer, OutboundHttpRequest,
+    ProxiedSecretInput, ProxiedSecretResolver, ProxiedSecretRule, ProxiedSecretSourceInput,
+    SecretProxyBackend, SecretProxyError, SecretProxyStore,
 };
 use raccoon_lib::sink::BroadcastSink;
 use raccoon_lib::swarm_board::{
@@ -815,7 +816,103 @@ async fn factory_upgrades_end_to_end_cross_feature_proof() {
     assert!(redirect_req.headers.is_empty());
 
     assert!(validate_proxied_env_name("LD_PRELOAD").is_err());
-    println!("  PASS: Placeholder prefix preserved, scoped injection works, evil host/wrong project/redirect/LD_PRELOAD blocked");
+
+    // Live local loopback EgressProxyServer end-to-end proof: real HTTP traffic through
+    // the loopback proxy injects real credentials ONLY for allowlisted host + project scope,
+    // never for disallowed hosts or cross-host redirects.
+    let upstream_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let upstream_addr = upstream_listener.local_addr().unwrap();
+    let upstream_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_clone = upstream_seen.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in upstream_listener.incoming().take(3) {
+            let Ok(mut stream) = stream else { break };
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            seen_clone
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+
+    struct StaticResolver {
+        keychain: Arc<MemoryKeychain>,
+    }
+    impl ProxiedSecretResolver for StaticResolver {
+        fn resolve(&self, rule: &ProxiedSecretRule) -> Result<RedactedSecret, SecretProxyError> {
+            let op = raccoon_lib::enterprise_secrets::EnvironmentSecretProvider;
+            DefaultProxiedSecretResolver {
+                keychain: self.keychain.as_ref(),
+                one_password: &op,
+            }
+            .resolve(rule)
+        }
+    }
+    let live_keychain = Arc::new(MemoryKeychain::default());
+    let live_store = SecretProxyStore::new(world.data.clone(), live_keychain.as_ref());
+    let live_stripe = live_store
+        .save(ProxiedSecretInput {
+            id: Some(stripe_rule.id.clone()),
+            env_name: "STRIPE_API_KEY".into(),
+            source: ProxiedSecretSourceInput::Keychain {
+                secret_value: Some(real_stripe.into()),
+            },
+            hosts: vec!["api.stripe.com".into()],
+            header_name: Some("authorization".into()),
+            header_prefix: Some("Bearer ".into()),
+            value_prefixes: vec!["rk_test_".into()],
+            projects: vec![storefront_str.clone()],
+        })
+        .unwrap();
+    let live_rules = vec![live_stripe];
+    let rules_for_proxy = live_rules.clone();
+    let proxy_server = EgressProxyServer::start(
+        Some(storefront_str.clone()),
+        Arc::new(move || rules_for_proxy.clone()),
+        Arc::new(StaticResolver {
+            keychain: live_keychain,
+        }),
+        Some(upstream_addr),
+    )
+    .unwrap();
+
+    let send_raw = |raw_req: &str| -> String {
+        use std::io::{Read, Write};
+        let mut conn = std::net::TcpStream::connect(proxy_server.addr()).unwrap();
+        conn.write_all(raw_req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        let _ = conn.read_to_string(&mut resp);
+        resp
+    };
+    let ok1 = send_raw("GET http://api.stripe.com/v1/charges HTTP/1.1\r\nHost: api.stripe.com\r\nAuthorization: Bearer rk_test_tx_proxy_placeholder\r\n\r\n");
+    assert!(ok1.contains("200 OK"), "{ok1}");
+    let ok2 = send_raw("GET http://evil.example.com/steal HTTP/1.1\r\nHost: evil.example.com\r\n\r\n");
+    assert!(ok2.contains("200 OK"), "{ok2}");
+    let ok3 = send_raw("GET http://api.stripe.com/v1/charges HTTP/1.1\r\nHost: api.stripe.com\r\nX-TerminalX-Redirect-From: evil.example.com\r\n\r\n");
+    assert!(ok3.contains("200 OK"), "{ok3}");
+
+    let captured = upstream_seen.lock().unwrap().clone();
+    assert_eq!(captured.len(), 3);
+    assert!(
+        captured[0].contains(&format!("Bearer {real_stripe}")),
+        "allowlisted host must receive real secret via loopback proxy: {}",
+        captured[0]
+    );
+    assert!(
+        !captured[1].contains(real_stripe),
+        "disallowed host must never receive real secret: {}",
+        captured[1]
+    );
+    assert!(
+        !captured[2].contains(real_stripe),
+        "cross-host redirect must never receive real secret: {}",
+        captured[2]
+    );
+    drop(proxy_server);
+    println!("  PASS: Placeholder prefix preserved, live loopback EgressProxyServer injects for allowlisted host & blocks evil host/wrong project/redirect/LD_PRELOAD");
 
     // -------------------------------------------------------------------------
     // Prepare & launch live `terminalx-serve --features local-ui --portal-listen`
@@ -844,6 +941,7 @@ async fn factory_upgrades_end_to_end_cross_feature_proof() {
     add_settings(&world.data, json!({ "experimental": { "bots": true } }));
     install_fake_gh(&world);
     seed_account_session(&world);
+    #[cfg_attr(not(feature = "local-ui"), allow(unused_variables))]
     let swarm_id = seed_swarm_board(&world, &storefront);
 
     let machine_port = free_port();
@@ -1072,6 +1170,7 @@ async fn factory_upgrades_end_to_end_cross_feature_proof() {
         }),
     );
     let p42_id = bug42["pipeline"]["id"].as_str().unwrap().to_owned();
+    let sess42 = bug42["sessionId"].as_str().unwrap().to_owned();
     let tab42 = bug42["tabId"].as_str().unwrap().to_owned();
     assert_eq!(bug42["pipeline"]["stage"], "reproduce", "{bug42}");
     assert_eq!(bug42["pipeline"]["issueKind"], "bug");
@@ -1081,6 +1180,18 @@ async fn factory_upgrades_end_to_end_cross_feature_proof() {
         let p = serve.control("pipelines.show", json!({ "pipeline": p42_id }))["pipeline"].clone();
         (p["state"] == "needsYou").then_some(p)
     });
+
+    // Agent cannot bypass the reproduction gate via `advance`.
+    let bypass_repro = serve.try_control(
+        "pipelines.act",
+        json!({
+            "pipeline": p42_id,
+            "action": "advance",
+            "caller": { "session": sess42, "tab": tab42 }
+        }),
+    );
+    assert_eq!(bypass_repro["ok"], false, "agent must not bypass repro gate: {bypass_repro}");
+    assert_eq!(bypass_repro["error"]["code"], "forbidden");
 
     serve.control(
         "send",
@@ -1145,20 +1256,22 @@ async fn factory_upgrades_end_to_end_cross_feature_proof() {
         3
     );
 
-    // Agent self-approval via control socket MUST be rejected.
-    let self_approve = serve.try_control(
-        "pipelines.act",
-        json!({
-            "pipeline": p43_id,
-            "action": "approvePlan",
-            "caller": { "session": sess43, "tab": tab43 }
-        }),
-    );
-    assert_eq!(
-        self_approve["ok"], false,
-        "agent must never approve its own plan: {self_approve}"
-    );
-    assert_eq!(self_approve["error"]["code"], "forbidden");
+    // Agent self-approval, advance-bypass, and requestPlanChanges via control socket MUST be rejected.
+    for action in ["approvePlan", "advance", "requestPlanChanges"] {
+        let refused = serve.try_control(
+            "pipelines.act",
+            json!({
+                "pipeline": p43_id,
+                "action": action,
+                "caller": { "session": sess43, "tab": tab43 }
+            }),
+        );
+        assert_eq!(
+            refused["ok"], false,
+            "agent must never invoke {action} on Stage::Plan: {refused}"
+        );
+        assert_eq!(refused["error"]["code"], "forbidden");
+    }
 
     // Human operator requests plan changes with feedback over E2EE /machine/1 RPC.
     let turns_before_feedback = count(&serve.events(&tab43), "turn_completed");

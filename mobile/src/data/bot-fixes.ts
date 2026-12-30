@@ -17,12 +17,18 @@ export interface BotFix {
   id: string;
   botId?: string | null;
   botName?: string | null;
+  bots?: string[];
   title: string;
   summary?: string | null;
   state: BotFixState;
   prUrl?: string | null;
   prNumber?: number | null;
   repo?: string | null;
+  project?: string | null;
+  occurrences?: number | null;
+  minutesLost?: number | null;
+  diffPreview?: string | null;
+  filesChanged?: string[];
   updatedAt?: string | null;
   itemNumber?: number | null;
 }
@@ -103,7 +109,7 @@ export function botFixStateDisplay(state: BotFixState): { label: string; tone: T
     case "needsYou":
       return { label: "Needs you", tone: "attention" };
     case "inReview":
-      return { label: "In review", tone: "working" };
+      return { label: "In review", tone: "neutral" };
     case "readyToReview":
       return { label: "Ready to review", tone: "attention" };
     case "applied":
@@ -145,16 +151,32 @@ export function readBotFix(value: unknown): BotFix | null {
     prObj?.number,
   );
 
+  const bots = Array.isArray(value.bots)
+    ? value.bots.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim())
+    : [];
+  const filesChanged = Array.isArray(value.filesChanged ?? value.files_changed)
+    ? ((value.filesChanged ?? value.files_changed) as unknown[])
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim())
+    : [];
+  const project = readString(value.project);
+
   return {
     id: rawId,
     botId: readString(value.botId, value.bot_id),
-    botName: readString(value.botName, value.bot_name),
+    botName: readString(value.botName, value.bot_name, bots[0]),
+    ...(bots.length > 0 ? { bots } : {}),
     title,
     summary: readString(value.summary, value.why, value.note, value.detail),
     state: normalizeBotFixState(rawState),
     prUrl,
     prNumber,
-    repo: readString(value.repo, value.repository),
+    repo: readString(value.repo, value.repository, project),
+    project,
+    occurrences: readNumber(value.occurrences),
+    minutesLost: readNumber(value.minutesLost, value.minutes_lost),
+    diffPreview: readString(value.diffPreview, value.diff_preview),
+    ...(filesChanged.length > 0 ? { filesChanged } : {}),
     updatedAt: readString(
       value.updatedAt,
       value.updated_at,

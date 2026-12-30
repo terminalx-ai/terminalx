@@ -4844,7 +4844,7 @@ impl WorkspaceRpc {
     fn pipeline_act(&self, params: Value) -> Result<Value, RpcError> {
         use crate::issue_pipeline::engine::{self, Action};
         let pipeline = self.own_pipeline(&params)?;
-        let action: Action = serde_json::from_value(params.get("action").cloned().unwrap_or(Value::Null)).map_err(|_| RpcError::invalid("action must be stop, resume, advance, review or refresh"))?;
+        let action: Action = serde_json::from_value(params.get("action").cloned().unwrap_or(Value::Null)).map_err(|_| RpcError::invalid("action must be stop, resume, advance, review, refresh, approvePlan or requestPlanChanges"))?;
         // The person's switch for its session, as where the run is.
         if matches!(action, Action::Resume) {
             if let Ok(manager) = self.manager() {

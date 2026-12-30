@@ -1108,11 +1108,13 @@ export function IssuesView({
                     </button>
                   </WithTooltip>
                   <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon-xs" aria-label="Issue actions">
-                        <EllipsisVertical aria-hidden />
-                      </Button>
-                    </DropdownMenuTrigger>
+                    <WithTooltip label="Issue actions">
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="icon-xs" aria-label="Issue actions">
+                          <EllipsisVertical aria-hidden />
+                        </Button>
+                      </DropdownMenuTrigger>
+                    </WithTooltip>
                     <DropdownMenuContent align="end">
                       {(cloud || project) && (
                         <DropdownMenuItem onSelect={() => setPipelineSettingsOpen(true)}>

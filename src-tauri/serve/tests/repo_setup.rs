@@ -216,3 +216,59 @@ fn applies_agents_md_section_idempotently_and_replaces_existing_section() {
     assert!(contents.contains("## Rules\n\nKeep it plain."));
     assert!(root.join(".terminalx/verify.json").exists());
 }
+
+#[test]
+fn save_env_secret_and_apply_reject_symlinks_hijack_keys_null_bytes_and_unignored_git_env_local() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+
+    // Forbidden loader/shell hijack keys and null bytes are refused.
+    assert!(save_env_secret(root, "LD_PRELOAD", "/tmp/evil.so").is_err());
+    assert!(save_env_secret(root, "DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib").is_err());
+    assert!(save_env_secret(root, "PATH", "/tmp/bin").is_err());
+    assert!(save_env_secret(root, "NODE_OPTIONS", "--require=/tmp/x.js").is_err());
+    assert!(save_env_secret(root, "STRIPE_SECRET_KEY", "sk_test_\0bad").is_err());
+
+    // Symlink targets are refused for .env.local, AGENTS.md, and .terminalx.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let outside = dir.path().join("outside-target");
+        fs::write(&outside, "untouched").unwrap();
+        symlink(&outside, root.join(".env.local")).unwrap();
+        assert!(save_env_secret(root, "STRIPE_SECRET_KEY", "sk_test_123").is_err());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "untouched");
+        fs::remove_file(root.join(".env.local")).unwrap();
+
+        // Pre-existing world-readable .env.local is tightened to 0o600 on save.
+        fs::write(root.join(".env.local"), "EXISTING=1\n").unwrap();
+        fs::set_permissions(root.join(".env.local"), fs::Permissions::from_mode(0o644)).unwrap();
+        save_env_secret(root, "STRIPE_SECRET_KEY", "sk_test_123").unwrap();
+        let mode = fs::metadata(root.join(".env.local")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "expected .env.local mode 0600, got {:o}", mode);
+
+        symlink(&outside, root.join(".terminalx")).unwrap();
+        assert!(apply_setup_files(root, true).is_err());
+        fs::remove_file(root.join(".terminalx")).unwrap();
+    }
+
+    // In a git repo, writing .env.local is refused unless .env.local is gitignored.
+    let git_dir = TempDir::new().unwrap();
+    let git_root = git_dir.path();
+    let status = std::process::Command::new("git")
+        .arg("init")
+        .arg("-q")
+        .current_dir(git_root)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        save_env_secret(git_root, "STRIPE_SECRET_KEY", "sk_test_unignored").is_err(),
+        "must refuse writing .env.local when not gitignored"
+    );
+    fs::write(git_root.join(".gitignore"), ".env.local\n").unwrap();
+    save_env_secret(git_root, "STRIPE_SECRET_KEY", "sk_test_ignored").unwrap();
+    assert!(fs::read_to_string(git_root.join(".env.local"))
+        .unwrap()
+        .contains("STRIPE_SECRET_KEY=sk_test_ignored"));
+}

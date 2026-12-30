@@ -91,6 +91,33 @@ describe("feature plan approval parsing and state labels", () => {
 
     expect(
       readFeaturePlanApproval({
+        pipeline: {
+          id: "pipe-rust",
+          state: "needsYou",
+          stage: "plan",
+          reason: { kind: "planApproval" },
+          plan: {
+            planSteps: ["Add endpoint", "Render card"],
+            planFiles: ["src/api.ts", "src/Card.tsx"],
+            planNote: "Additive wire change.",
+          },
+        },
+      }),
+    ).toEqual({
+      id: "pipe-rust",
+      title: null,
+      note: "Additive wire change.",
+      steps: [
+        { number: 1, title: "Add endpoint", detail: null },
+        { number: 2, title: "Render card", detail: null },
+      ],
+      files: ["src/api.ts", "src/Card.tsx"],
+      issueIdentifier: null,
+      pipelineId: "pipe-rust",
+    });
+
+    expect(
+      readFeaturePlanApproval({
         pipeline: { id: "pipe-43", state: "working", stage: "work" },
       }),
     ).toBeNull();

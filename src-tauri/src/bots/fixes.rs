@@ -46,8 +46,13 @@ static HOME_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{12,}")
+    Regex::new(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}")
         .expect("bearer scrubber regex compiles")
+});
+
+static URL_CREDS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@:]+:[^/\s@]+)@")
+        .expect("url credentials scrubber regex compiles")
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +179,7 @@ pub fn scrub_text(text: &str) -> String {
     }
     out = HOME_PATH_RE.replace_all(&out, "~").into_owned();
     out = BEARER_RE.replace_all(&out, "Bearer [redacted]").into_owned();
+    out = URL_CREDS_RE.replace_all(&out, "${1}[redacted]@").into_owned();
     for secret in super::memory::secrets_in(&out) {
         if !secret.is_empty() {
             out = out.replace(&secret, "[redacted]");
@@ -329,6 +335,9 @@ fn change<T>(sink: Option<&dyn EventSink>, f: impl FnOnce(&mut File) -> Result<T
 
 /// Log a recurring friction or suggested fix, deduplicating into any matching open fix.
 pub fn log(sink: &dyn EventSink, input: LogInput) -> Result<BotFix> {
+    if matches!(input.state, Some(BotFixState::Applied | BotFixState::Dismissed)) {
+        return Err(refused("New fixes cannot be logged directly as applied or dismissed."));
+    }
     let title = scrub_text(&one_line("A fix's title", &input.title, TITLE_CHARS)?);
     let summary = scrub_text(&one_line("A fix's summary", &input.summary, SUMMARY_CHARS)?);
     let project = match input.project.as_deref().map(str::trim).filter(|value| !value.is_empty()) {

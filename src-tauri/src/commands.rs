@@ -10060,6 +10060,7 @@ pub async fn bot_checkins_list(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn bot_checkin_add(
     state: State<'_, AppState>,
     id: String,

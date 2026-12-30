@@ -159,11 +159,25 @@ pub(super) fn pipelines_by_author() -> std::collections::HashMap<String, crate::
 /// words the pipeline itself is stored with, and none of its history.
 pub(super) fn pipeline_summary(pipeline: &crate::issue_pipeline::Pipeline, cwd: &str) -> Value {
     let kind = |reason: &crate::issue_pipeline::StopReason| json!({ "kind": json!(reason)["kind"] });
-    let mut summary = json!({ "state": pipeline.state, "stage": pipeline.stage });
+    let mut summary = json!({ "id": pipeline.id, "state": pipeline.state, "stage": pipeline.stage });
+    if let Some(issue_kind) = &pipeline.issue_kind { summary["issueKind"] = json!(issue_kind); }
     if let Some(reason) = &pipeline.reason { summary["reason"] = kind(reason); }
     if let Some(answered) = &pipeline.answered { summary["answered"] = kind(answered); }
     if let Some(fix) = &pipeline.ci_fix { summary["ciFix"] = json!({ "round": fix.round, "maxRounds": fix.max_rounds, "phase": fix.phase }); }
     if let Some(pr) = &pipeline.pr { summary["pr"] = json!({ "number": pr.number, "url": pr.url }); }
+    if let Some(plan) = &pipeline.plan {
+        let roots = [cwd, &pipeline.project_path];
+        let steps: Vec<String> = plan.plan_steps.iter().map(|step| phone_note(step, &roots)).collect();
+        let files: Vec<String> = plan.plan_files.iter().map(|file| phone_note(file, &roots)).collect();
+        let mut plan_obj = json!({ "planSteps": steps, "planFiles": files });
+        if let Some(note) = plan.plan_note.as_deref().map(str::trim).filter(|note| !note.is_empty()) {
+            plan_obj["planNote"] = json!(phone_note(note, &roots));
+        }
+        if let Some(approved_at) = &plan.approved_at {
+            plan_obj["approvedAt"] = json!(approved_at);
+        }
+        summary["plan"] = plan_obj;
+    }
     if let Some(note) = pipeline.note.as_deref().map(str::trim).filter(|note| !note.is_empty()) {
         summary["note"] = json!(phone_note(note, &[cwd, &pipeline.project_path]));
     }
@@ -392,6 +406,13 @@ struct PipelineStartParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PipelineIdParams {
     pipeline_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PipelineRequestPlanChangesParams {
+    pipeline_id: String,
+    feedback: String,
 }
 
 #[derive(Deserialize)]
@@ -845,6 +866,28 @@ pub(super) fn pipeline_resume(connection: &MobileConnection, params: Value) -> R
     let pipeline = connection.call(
         "pipelineAct",
         json!({ "id": p.pipeline_id, "action": "resume" }),
+    )?;
+    Ok(json!({ "pipeline": sanitize_pipeline_value(pipeline) }))
+}
+
+pub(super) fn pipeline_approve_plan(connection: &MobileConnection, params: Value) -> Result<Value> {
+    let p: PipelineIdParams = parse_params(params)?;
+    let pipeline = connection.call(
+        "pipelineAct",
+        json!({ "id": p.pipeline_id, "action": "approvePlan" }),
+    )?;
+    Ok(json!({ "pipeline": sanitize_pipeline_value(pipeline) }))
+}
+
+pub(super) fn pipeline_request_plan_changes(connection: &MobileConnection, params: Value) -> Result<Value> {
+    let p: PipelineRequestPlanChangesParams = parse_params(params)?;
+    let feedback = p.feedback.trim();
+    if feedback.is_empty() {
+        return Err(rpc_err(RpcError::invalid("Say what should change in the plan.")));
+    }
+    let pipeline = connection.call(
+        "pipelineAct",
+        json!({ "id": p.pipeline_id, "action": "requestPlanChanges", "feedback": feedback }),
     )?;
     Ok(json!({ "pipeline": sanitize_pipeline_value(pipeline) }))
 }

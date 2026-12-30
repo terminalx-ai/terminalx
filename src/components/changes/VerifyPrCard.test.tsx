@@ -812,11 +812,8 @@ describe("VerifyPrCard", () => {
     fireEvent.click(captionsBtn);
     expect(screen.getByTestId("verify-demo-caption")).toBeTruthy();
 
-    // Mute toggle flips aria-pressed
-    const muteBtn = screen.getByTestId("verify-demo-mute-toggle");
-    expect(muteBtn.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(muteBtn);
-    expect(muteBtn.getAttribute("aria-pressed")).toBe("true");
+    // Mute toggle is hidden when there is no video with an audio track
+    expect(screen.queryByTestId("verify-demo-mute-toggle")).toBeNull();
 
     // Actions: Run again + Post to pull request (single solid button) + quiet privacy line
     expect(screen.getByTestId("verify-start-button").textContent).toBe("Run again");

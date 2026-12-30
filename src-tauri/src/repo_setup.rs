@@ -433,8 +433,14 @@ pub fn copy_setup_prompt(report: &RepoSetupReport) -> String {
 /// Save a missing test key into `<project>/.env.local` and return the refreshed setup report.
 pub fn save_env_secret(project: &Path, key: &str, value: &str) -> Result<RepoSetupReport> {
     let key = key.trim();
-    if !is_valid_env_key(key) {
+    if key.contains('\0') || !is_valid_env_key(key) {
         bail!("Invalid environment variable name `{key}`. Use uppercase letters, digits, and underscores.");
+    }
+    if is_forbidden_env_key(key) {
+        bail!("Refusing to write protected runtime variable `{key}` into .env.local.");
+    }
+    if value.contains('\0') {
+        bail!("Test key values cannot contain null bytes.");
     }
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -445,6 +451,8 @@ pub fn save_env_secret(project: &Path, key: &str, value: &str) -> Result<RepoSet
     }
 
     let env_path = project.join(".env.local");
+    refuse_symlink(&env_path)?;
+    ensure_env_local_gitignored(project)?;
     let formatted_value = if trimmed.chars().any(|c| c.is_whitespace() || c == '#' || c == '"') {
         let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
         format!("\"{escaped}\"")
@@ -485,6 +493,7 @@ pub fn apply_setup_files(project: &Path, include_verify_json: bool) -> Result<Re
     let mut written_paths = Vec::new();
 
     let agents_md_path = project.join("AGENTS.md");
+    refuse_symlink(&agents_md_path)?;
     let existing = fs::read_to_string(&agents_md_path).ok();
     let updated = match existing.as_deref() {
         Some(text) => upsert_agents_md_section(text, &report.agents_md_section),
@@ -497,9 +506,12 @@ pub fn apply_setup_files(project: &Path, include_verify_json: bool) -> Result<Re
     if include_verify_json {
         let verify_path = project.join(VERIFY_JSON_REL_PATH);
         if let Some(parent) = verify_path.parent() {
+            refuse_symlink(parent)?;
             fs::create_dir_all(parent)
                 .with_context(|| format!("Could not create {}", parent.display()))?;
+            refuse_symlink(parent)?;
         }
+        refuse_symlink(&verify_path)?;
         fs::write(&verify_path, &report.verify_json)
             .with_context(|| format!("Could not write {}", verify_path.display()))?;
         written_paths.push(verify_path.display().to_string());
@@ -511,17 +523,83 @@ pub fn apply_setup_files(project: &Path, include_verify_json: bool) -> Result<Re
     })
 }
 
+fn refuse_symlink(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            bail!("Refusing to write through symbolic link {}.", path.display());
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("Could not inspect {}", path.display())),
+    }
+}
+
+fn ensure_env_local_gitignored(project: &Path) -> Result<()> {
+    if !crate::git::is_repo(project) {
+        return Ok(());
+    }
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(project)
+        .args(["check-ignore", "-q", ".env.local"])
+        .output();
+    match output {
+        Ok(status) if status.status.success() => Ok(()),
+        _ => bail!(
+            "Refusing to write .env.local because it is not ignored by Git. Add `.env.local` to `.gitignore` first."
+        ),
+    }
+}
+
+fn is_forbidden_env_key(key: &str) -> bool {
+    if key.starts_with("LD_") || key.starts_with("DYLD_") || key.starts_with("BASH_FUNC_") {
+        return true;
+    }
+    matches!(
+        key,
+        "PATH"
+            | "HOME"
+            | "SHELL"
+            | "IFS"
+            | "ENV"
+            | "BASH_ENV"
+            | "ZDOTDIR"
+            | "PROMPT_COMMAND"
+            | "NODE_OPTIONS"
+            | "NODE_PATH"
+            | "PYTHONPATH"
+            | "PYTHONSTARTUP"
+            | "RUBYOPT"
+            | "PERL5OPT"
+            | "JAVA_TOOL_OPTIONS"
+            | "_JAVA_OPTIONS"
+            | "GIT_SSH_COMMAND"
+            | "GIT_EXEC_PATH"
+            | "GIT_TEMPLATE_DIR"
+            | "GIT_CONFIG_PARAMETERS"
+            | "GIT_ASKPASS"
+            | "SSH_ASKPASS"
+            | "CARGO_BUILD_RUSTC_WRAPPER"
+            | "RUSTC_WRAPPER"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "NO_PROXY"
+    )
+}
+
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let mut file = fs::OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .mode(0o600)
             .open(path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
         file.write_all(bytes)?;
         Ok(())
     }

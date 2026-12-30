@@ -206,3 +206,22 @@ fn empty_title_or_summary_is_refused() {
     assert!(log(&sink, input("Valid title", "   ")).is_err());
     assert!(log(&sink, input("Two\nlines", "Valid summary.")).is_err());
 }
+
+#[test]
+fn logging_directly_as_closed_state_is_refused_and_base64_bearer_and_url_creds_are_scrubbed() {
+    let _home = crate::store::temp_home();
+    let sink = BroadcastSink::new(64);
+
+    assert!(log(&sink, LogInput { state: Some(BotFixState::Applied), ..input("Skip review", "Cannot log applied.") }).is_err());
+    assert!(log(&sink, LogInput { state: Some(BotFixState::Dismissed), ..input("Skip review", "Cannot log dismissed.") }).is_err());
+
+    let saved = log(&sink, LogInput {
+        title: "Proxy auth failed for https://alice:s3cr3tPass@registry.example.com/pkg".into(),
+        summary: "Header Authorization: Bearer abcDEF0123+/=456789~ failed.".into(),
+        ..input("t", "s")
+    }).unwrap();
+    assert!(!saved.title.contains("s3cr3tPass"), "URL password leaked: {}", saved.title);
+    assert!(saved.title.contains("https://[redacted]@registry.example.com/pkg"), "{}", saved.title);
+    assert!(!saved.summary.contains("abcDEF0123+/=456789~"), "Base64 bearer leaked: {}", saved.summary);
+    assert!(saved.summary.contains("Bearer [redacted]"), "{}", saved.summary);
+}

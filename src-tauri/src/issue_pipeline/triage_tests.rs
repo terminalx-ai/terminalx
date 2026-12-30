@@ -150,6 +150,11 @@ fn bug_reproduce_first_gate_requires_structured_repro_and_transitions_to_fixing(
     assert_eq!(blocked.state, State::NeedsYou);
     assert_eq!(blocked.reason, Some(StopReason::BugNotReproducible { detail: "Cannot reproduce on main.".into() }));
 
+    // An agent may never bypass the reproduction gate via Advance.
+    let agent = SwitchActor::Cli { session_id: Some("author".into()), tab_id: Some("t1".into()) };
+    assert!(act_from_agent(&host, &started.id, Action::Advance, &agent).is_err());
+    assert_eq!(store::get(&started.id).unwrap().stage, Stage::Reproduce);
+
     // Structured reproduction records the repro and advances to Stage::Work ("Fixing").
     turn_completed(
         &host,
@@ -218,9 +223,12 @@ fn feature_plan_approval_pauses_until_approved_or_changes_requested() {
     assert_eq!(paused.plan.as_ref().unwrap().plan_steps.len(), 2);
     assert!(paused.plan.as_ref().unwrap().approved_at.is_none());
 
-    // An agent may never approve its own plan.
+    // An agent may never approve its own plan, bypass via Advance, or request plan changes.
     let agent = SwitchActor::Cli { session_id: Some("author".into()), tab_id: Some("t1".into()) };
     assert!(act_from_agent(&host, &started.id, Action::ApprovePlan, &agent).is_err());
+    assert!(act_from_agent(&host, &started.id, Action::Advance, &agent).is_err());
+    assert!(act_from_agent(&host, &started.id, Action::RequestPlanChanges, &agent).is_err());
+    assert_eq!(store::get(&started.id).unwrap().stage, Stage::Plan);
 
     // Requesting changes requires feedback, resumes Stage::Plan, and sends feedback to author.
     assert!(act_with_options(&host, &started.id, Action::RequestPlanChanges, None, Some("   ")).is_err());

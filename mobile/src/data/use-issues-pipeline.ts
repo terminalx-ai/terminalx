@@ -196,7 +196,10 @@ export interface PipelineProgressSummary {
 export function pipelineProgressSummary(pipeline: SanitizedPipeline): PipelineProgressSummary {
   const idx = PIPELINE_STAGES.findIndex((entry) => entry.id === pipeline.stage);
   const stageIndex = idx >= 0 ? idx : 0;
-  const stageLabel = PIPELINE_STAGES[stageIndex]?.label ?? "Working";
+  const stageLabel =
+    pipeline.stage === "reproduce"
+      ? "Reproducing"
+      : (PIPELINE_STAGES[stageIndex]?.label ?? "Working");
   const stateLabels: Record<SanitizedPipeline["state"], string> = {
     working: "Working",
     waiting: "Waiting on checks",
@@ -204,9 +207,10 @@ export function pipelineProgressSummary(pipeline: SanitizedPipeline): PipelinePr
     needsYou: "Needs you",
     planNeedsYou: PLAN_NEEDS_YOU_LABEL,
     merged: "Merged",
+    answered: "Answered",
     stopped: "Paused",
   };
-  const isTerminal = pipeline.state === "merged";
+  const isTerminal = pipeline.state === "merged" || pipeline.state === "answered";
   const isPaused = pipeline.stopped || pipeline.state === "stopped";
   const planNeedsYou = isPlanNeedsYou({ pipeline });
   return {

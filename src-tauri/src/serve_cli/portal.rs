@@ -51,12 +51,23 @@ const MIN_TOKEN_LEN: usize = 16;
 const BOARD_RECENT_MESSAGES: usize = 25;
 
 /// Configuration for the opt-in headless HTTP portal.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PortalConfig {
     pub listen: SocketAddr,
     pub allow_remote: bool,
     pub token: Zeroizing<String>,
     pub data_dir: PathBuf,
+}
+
+impl std::fmt::Debug for PortalConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PortalConfig")
+            .field("listen", &self.listen)
+            .field("allow_remote", &self.allow_remote)
+            .field("token", &"[redacted]")
+            .field("data_dir", &self.data_dir)
+            .finish()
+    }
 }
 
 impl PortalConfig {
@@ -153,8 +164,18 @@ fn build_router(state: PortalState) -> Router {
         .route("/api/board", get(handle_board_api));
 
     router
+        .fallback(handle_not_found)
         .layer(middleware::from_fn_with_state(state.clone(), require_bearer_auth))
         .with_state(state)
+}
+
+async fn handle_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "application/json")],
+        json!({ "error": "not_found", "message": "Route not found." }).to_string(),
+    )
+        .into_response()
 }
 
 /// Fail closed on every request unless a constant-time matching Bearer token is present.

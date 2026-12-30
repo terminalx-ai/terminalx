@@ -24,7 +24,7 @@ describe("bot fixes parsing and state labels", () => {
 
   it("maps fix states to plain StateWord labels and semantic tones", () => {
     expect(botFixStateDisplay("needsYou")).toEqual({ label: "Needs you", tone: "attention" });
-    expect(botFixStateDisplay("inReview")).toEqual({ label: "In review", tone: "working" });
+    expect(botFixStateDisplay("inReview")).toEqual({ label: "In review", tone: "neutral" });
     expect(botFixStateDisplay("readyToReview")).toEqual({ label: "Ready to review", tone: "attention" });
     expect(botFixStateDisplay("applied")).toEqual({ label: "Applied", tone: "done" });
     expect(botFixStateDisplay("queuedForCanary")).toEqual({ label: "queuedForCanary", tone: "neutral" });
@@ -51,13 +51,36 @@ describe("bot fixes parsing and state labels", () => {
           prUrl: "https://github.com/acme/app/pull/413",
           prNumber: 413,
         },
+        {
+          id: "fix-rust",
+          title: "Cache target directory",
+          summary: "Avoid cold cargo rebuilds.",
+          project: "terminalx",
+          bots: ["Atlas", "Sentry"],
+          occurrences: 4,
+          minutesLost: 16,
+          state: "needs_you",
+          diffPreview: "+CARGO_TARGET_DIR=shared",
+          filesChanged: ["scripts/worktree.sh"],
+        },
         { bad: true },
         null,
       ],
       appliedCount: 5,
     });
 
-    expect(parsed.fixes).toHaveLength(2);
+    expect(parsed.fixes).toHaveLength(3);
+    expect(parsed.fixes[2]).toMatchObject({
+      id: "fix-rust",
+      botName: "Atlas",
+      bots: ["Atlas", "Sentry"],
+      project: "terminalx",
+      repo: "terminalx",
+      occurrences: 4,
+      minutesLost: 16,
+      diffPreview: "+CARGO_TARGET_DIR=shared",
+      filesChanged: ["scripts/worktree.sh"],
+    });
     expect(parsed.fixes[0]).toMatchObject({
       id: "fix-1",
       botId: "b1",

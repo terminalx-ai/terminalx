@@ -17,6 +17,7 @@ import type { BotFix, BotFixList } from "@/types/botFixes";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   openBots: vi.fn(),
+  openNewSessionWithPrompt: vi.fn(),
   openUrl: vi.fn(async () => undefined),
   bots: [] as Bot[],
   listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
@@ -42,7 +43,12 @@ vi.mock("@tauri-apps/api/event", () => ({
   }),
 }));
 vi.mock("@/lib/bots", () => ({ useBotStore: () => ({ loaded: true, bots: mocks.bots, revision: 1, unreadable: 0, error: null, templates: null }) }));
-vi.mock("@/lib/sessions", () => ({ openBots: mocks.openBots, openWelcome: vi.fn(), useSessionStore: () => ({ view: "bots" }) }));
+vi.mock("@/lib/sessions", () => ({
+  openBots: mocks.openBots,
+  openNewSessionWithPrompt: mocks.openNewSessionWithPrompt,
+  openWelcome: vi.fn(),
+  useSessionStore: () => ({ view: "bots" }),
+}));
 vi.mock("@/lib/experimentalSettings", () => ({ useExperimentalSettings: () => ({ bots: true }) }));
 vi.mock("@/components/machines/MachineHostError", () => ({
   MachineHostError: ({ error, onRestarted }: { error: string; onRestarted: () => void }) => (
@@ -158,6 +164,7 @@ beforeEach(() => {
   mocks.invoke.mockReset();
   mocks.invoke.mockImplementation(route);
   mocks.openBots.mockClear();
+  mocks.openNewSessionWithPrompt.mockClear();
   mocks.openUrl.mockClear();
   resetBotsPageForTests();
   currentList = sampleList();
@@ -180,7 +187,7 @@ describe("botFixes formatting helpers", () => {
     expect(filesChangedLabel(["a.ts"])).toBe("See changes · 1 file");
     expect(filesChangedLabel(["a.ts", "b.ts"])).toBe("See changes · 2 files");
     expect(fixStateWord("in_review")).toEqual({ tone: "neutral", label: "In review" });
-    expect(fixStateWord("suggested")).toEqual({ tone: "done", label: "Ready to review" });
+    expect(fixStateWord("suggested")).toEqual({ tone: "attention", label: "Ready to review" });
     expect(openFixCount(sampleList().fixes)).toBe(3);
   });
 });
@@ -221,11 +228,11 @@ describe("BotsFixes screen", () => {
     // Dismissed item is never rendered.
     expect(screen.queryByText("Dismissed old check")).toBeNull();
 
-    // Suggested row shows Ready to review (green dot + muted text) and In review (muted).
+    // Suggested row shows Ready to review (attention tone) and In review (neutral tone).
     expect(within(suggested).getByText("Skip flaky webkit cold start")).toBeTruthy();
     expect(within(suggested).getByText("2 times · terminalx")).toBeTruthy();
     const ready = within(suggested).getByText("Ready to review");
-    expect(ready.parentElement?.querySelector(".bg-success")).toBeTruthy();
+    expect(ready.parentElement?.querySelector(".bg-warning")).toBeTruthy();
 
     expect(within(suggested).getByText("Pin offline pnpm store path")).toBeTruthy();
     const inReview = within(suggested).getByText("In review");

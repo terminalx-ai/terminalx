@@ -1367,6 +1367,34 @@ pub fn apply_slack_lifecycle(bot: &str, channel: &str, message_ts: &str, event: 
     Ok(true)
 }
 
+/// Apply a Slack lifecycle reaction (`Merged` / `Reopened`) to every Slack message
+/// delivered to `session_id` whose bot has `react_on_lifecycle` enabled.
+pub fn notify_session_lifecycle(session_id: &str, event: SlackLifecycleEvent) {
+    if session_id.is_empty() || !super::enabled_cached() {
+        return;
+    }
+    let Ok(store) = read() else {
+        return;
+    };
+    let targets: Vec<(String, String, String)> = store
+        .messages
+        .iter()
+        .filter_map(Kept::known)
+        .filter(|msg| {
+            msg.service == SLACK
+                && !msg.message.is_empty()
+                && msg.session.as_deref() == Some(session_id)
+                && store.slack_options(&msg.bot).react_on_lifecycle
+        })
+        .map(|msg| (msg.bot.clone(), msg.chat.clone(), msg.message.clone()))
+        .collect();
+    for (bot, channel, ts) in targets {
+        if let Err(error) = apply_slack_lifecycle(&bot, &channel, &ts, event) {
+            log::warn!("bot chat apps: Slack lifecycle reaction for {bot}: {error}");
+        }
+    }
+}
+
 /// The turns that ended in bots' tabs since the pump last looked: (bot, session, tab).
 static TURNS: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 

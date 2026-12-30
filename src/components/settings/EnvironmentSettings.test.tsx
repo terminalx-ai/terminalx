@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // These cover the switches as a Mac runs them, where they work.
 vi.mock("@/lib/platform", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/platform")>()), isMac: true, hasSecureDialog: true }));
-const { invoke, open } = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn() }));
+const { invoke, open, confirmInApp } = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn(), confirmInApp: vi.fn(async () => true) }));
 vi.mock("@/lib/api", () => ({ invoke, errorMessage: (e: unknown) => String(e) }));
+vi.mock("@/lib/confirm", () => ({ confirmInApp }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ projects: [{ name: "App", path: "/repo", kind: "git" }, { name: "Remote", path: "cloud:org:repo", kind: "git" }] }) }));
 import { EnvironmentSettings } from "./EnvironmentSettings";
@@ -281,6 +282,7 @@ describe("environment settings", () => {
     await screen.findByText("Sent only to api.stripe.com, files.stripe.com · App");
 
     fireEvent.click(screen.getByRole("button", { name: "Remove STRIPE_SECRET_KEY" }));
+    await waitFor(() => expect(confirmInApp).toHaveBeenCalledWith(expect.objectContaining({ title: "Remove STRIPE_SECRET_KEY?" })));
     await waitFor(() => expect(screen.queryByText("STRIPE_SECRET_KEY")).toBeNull());
   });
   it("masks sensitive-looking values like credentialed DATABASE_URL in Variables by default with an eye toggle", async () => {

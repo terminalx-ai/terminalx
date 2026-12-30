@@ -395,11 +395,24 @@ fn run(options: Options) -> Result<()> {
         std::env::set_var("TERMINALX_HOME", &dir);
     }
     let data_dir = crate::store::root().context("open the state directory")?;
+    let portal_listen = match options.portal_listen {
+        Some(addr) => Some(addr),
+        None => match std::env::var(crate::serve_cli::portal::PORTAL_LISTEN_ENV) {
+            Ok(raw) if !raw.trim().is_empty() => {
+                let addr: std::net::SocketAddr = raw
+                    .trim()
+                    .parse()
+                    .with_context(|| format!("{} must be host:port, got {}", crate::serve_cli::portal::PORTAL_LISTEN_ENV, raw.trim()))?;
+                Some(addr)
+            }
+            _ => None,
+        },
+    };
     #[cfg(unix)]
     let guest_mode = crate::local_vm::guest::Guest::installed_for_root(&data_dir)?;
     #[cfg(not(unix))]
     let guest_mode = false;
-    if guest_mode && (options.runtime_kind != RuntimeKind::Local || options.relay_link.is_some() || options.project_root.is_some() || options.portal_listen.is_some()) {
+    if guest_mode && (options.runtime_kind != RuntimeKind::Local || options.relay_link.is_some() || options.project_root.is_some() || portal_listen.is_some()) {
         bail!("Pinned guest cannot expose cloud, relay or generic project routing");
     }
     // A pinned guest is replaced only by its host, never handed over in place.
@@ -482,19 +495,6 @@ fn run(options: Options) -> Result<()> {
         crate::binpath::warm_async();
         runtime.manager.structured_chat().prewarm_defaults_async();
     }
-    let portal_listen = match options.portal_listen {
-        Some(addr) => Some(addr),
-        None => match std::env::var(crate::serve_cli::portal::PORTAL_LISTEN_ENV) {
-            Ok(raw) if !raw.trim().is_empty() => {
-                let addr: std::net::SocketAddr = raw
-                    .trim()
-                    .parse()
-                    .with_context(|| format!("{} must be host:port, got {}", crate::serve_cli::portal::PORTAL_LISTEN_ENV, raw.trim()))?;
-                Some(addr)
-            }
-            _ => None,
-        },
-    };
     if let (Some(addr), false) = (portal_listen, options.self_test) {
         let token = crate::serve_cli::portal::resolve_portal_token(&runtime.control_token)?;
         let config = crate::serve_cli::portal::PortalConfig {
