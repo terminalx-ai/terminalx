@@ -1028,7 +1028,7 @@ export async function continueSessionOnDevice(
 
     emit({
       phase: "transferring",
-      message: `Transferring workspace & scrubbed session artifacts to ${resolvedLabel}…`,
+      message: `Copying your files and this chat to ${resolvedLabel}…`,
       percent: 25,
       resolvedTarget: resolvedTargetToken,
       resolvedLabel,
@@ -1099,8 +1099,8 @@ export async function continueSessionOnDevice(
         }
         keepFenced = true;
         settleSourceLock(source.tabId, "unsure");
-        const why = launchErr instanceof Error ? launchErr.message : String(launchErr);
-        const message = `${resolvedLabel} did not say that the chat started, but may have started it. Look there first. This chat stays locked, so that two copies do not work at once. (${why})`;
+        console.warn("the other device did not answer when the chat was started there:", launchErr);
+        const message = `${resolvedLabel} did not say that the chat started, but may have started it. Look there first. This chat stays locked, so that two copies do not work at once.`;
         throw fenceOpId ? new SourceChatLockedError(message, fenceOpId) : new Error(message);
       }
       const why = launchErr instanceof Error ? launchErr.message : String(launchErr);

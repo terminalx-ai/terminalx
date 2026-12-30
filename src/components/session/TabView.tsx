@@ -2496,6 +2496,12 @@ export function TabView({
     dismissComposerSendNotice(sendScope);
     clearTabViewError(tab.id);
   }, [sendScope, tab.id]);
+  // The box says in short what the note above it says.
+  const movedPlaceholder = handoffLock === null
+    ? null
+    : handoffLock === "moving"
+      ? "This chat is moving to another device"
+      : handoffLock === "moved" ? "This chat was continued on another device" : "This chat may already run on another device";
   const composerDisabledReason = fencedForHandoff
     ? handoffLock === "moving"
       ? "This session is being handed off to another device."
@@ -2982,6 +2988,7 @@ export function TabView({
             contextMax: contextMaxForUsage(tab.harness, transcript, tab.contextMax ?? undefined),
             handoffs,
             disabled: !!gate?.blocked || fencedForHandoff,
+            disabledPlaceholder: movedPlaceholder,
             // Until the backend answers, the tab's agent, model, effort and mode are the ones Create asked for.
             settingsLockedReason: gate && !gate.mayConfigure ? SETTINGS_LOCKED_REASON : optimistic ? SESSION_STARTING_REASON : null,
             modelLockedReason: handLock.model,

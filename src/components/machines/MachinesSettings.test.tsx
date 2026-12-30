@@ -117,7 +117,7 @@ describe("Settings → Machines with no machine paired (PRO-360)", () => {
     expect(within(firstRun).getByText("No machines yet")).toBeTruthy();
     const steps = within(within(firstRun).getByRole("list", { name: "How to add a machine" })).getAllByRole("listitem");
     expect(steps.map((step) => step.querySelector(".font-medium")?.textContent)).toEqual(["Get the other computer ready", "Add it here", "Start a session there"]);
-    expect(steps[0].textContent).toContain("On a Mac or a Windows PC, open Settings → Machines there and turn on letting other computers operate it.");
+    expect(steps[0].textContent).toContain("On a Mac or a Windows PC, open Settings → Updates and devices → Machines and SSH there and turn on letting other computers operate it.");
     expect(steps[0].textContent).toContain("terminalx-serve pair");
     // Add a machine stays the page's one primary button.
     expect(screen.getAllByRole("button", { name: "Add a machine" })).toHaveLength(1);

@@ -158,11 +158,11 @@ function PairingCodeTab({ pairing, onClose, onDone }: { pairing: MachinePairing;
   return (
     <>
       <div className="flex flex-col px-6 py-5">
-        {inspected && <PairingCheck pairing={pairing} name={name} answer="choose Allow" pairedNote="It is in Your machines in Settings → Machines, and in the sidebar." />}
+        {inspected && <PairingCheck pairing={pairing} name={name} answer="choose Allow" pairedNote="It is in Your machines in Settings → Updates and devices → Machines and SSH, and in the sidebar." />}
         <FoldBody open={!codeDone} className="-mx-1 px-1">
           <div className={cn("flex flex-col gap-2 pb-1", inspected && "pt-5")}>
             <label htmlFor="machine-code" className="text-sm font-medium">Pairing code</label>
-            <p className="text-xs text-muted-foreground">On the other computer, open Settings → Machines and choose Create pairing code.</p>
+            <p className="text-xs text-muted-foreground">On the other computer, open Settings → Updates and devices → Machines and SSH and choose Create pairing code.</p>
             <textarea
               ref={codeField}
               id="machine-code"
@@ -181,7 +181,7 @@ function PairingCodeTab({ pairing, onClose, onDone }: { pairing: MachinePairing;
             />
             {step.kind === "invalid" && (
               <Notice tone="failed" title="This is not a machine pairing code">
-                {step.detail ?? `A machine’s code starts with ${MACHINE_CODE_PREFIX} Copy it again from Settings → Machines on the other computer.`}
+                {step.detail ?? `A machine’s code starts with ${MACHINE_CODE_PREFIX} Copy it again from Settings → Updates and devices → Machines and SSH on the other computer.`}
               </Notice>
             )}
             {step.kind === "inspecting" && (

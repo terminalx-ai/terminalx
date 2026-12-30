@@ -708,7 +708,7 @@ function machineUnavailableReason(connState: MachineConnectionState | undefined,
     case "needsUpdate":
       return "Update terminalx-serve on this machine to enable transfers";
     case "accessRemoved":
-      return "Access removed — pair again in Settings → Machines";
+      return "Access removed — pair again in Settings → Updates and devices → Machines and SSH";
     case "disconnected":
       return "Disconnected";
     default:

@@ -37,9 +37,9 @@ const USAGE: &str = "\
 Usage: terminalx-serve pair [--phone [--json]] [--ssh-accept] [--data-dir <dir>]
 
 Let another computer operate this one. Shows a one-time pairing code to paste
-into TerminalX on that computer (Settings → Machines → Add a machine), then
-asks you to allow it. Run it in a terminal of your own: it will not approve
-for an agent or a terminal TerminalX runs.
+into TerminalX on that computer (Settings → Updates and devices → Machines and
+SSH → Add a machine), then asks you to allow it. Run it in a terminal of your
+own: it will not approve for an agent or a terminal TerminalX runs.
 
   --phone         Pair a phone instead: shows a QR to scan with TerminalX on the
                   phone (Machines → Add), then asks you to allow it.
@@ -358,7 +358,7 @@ fn wait_for_listener(mut status: Status, phone: bool, deadline: Instant, mut rea
                 bail!("other computers cannot reach this server: {error}");
             }
             if status.enabled && status.host_key == machine_wire::HostKeyState::Needed {
-                bail!("the runtime's host key is not ready; if TerminalX opened this runtime, pair it from Settings → Machines in the window");
+                bail!("the runtime's host key is not ready; if TerminalX opened this runtime, pair it from Settings → Updates and devices → Machines and SSH in the window");
             }
             if status.listen.as_ref().is_some_and(|listen| listen.addresses.is_empty()) {
                 let relay = match status.relay_state {
@@ -1203,7 +1203,7 @@ mod tests {
         assert_eq!(reads, 1);
         assert_eq!(result, ready);
         let error = wait_for_listener(needed, false, Instant::now(), || panic!("deadline must stop polling"), || {}).unwrap_err().to_string();
-        assert!(error.contains("host key is not ready") && error.contains("Settings → Machines"), "{error}");
+        assert!(error.contains("host key is not ready") && error.contains("Settings → Updates and devices → Machines and SSH"), "{error}");
     }
 
     #[test]

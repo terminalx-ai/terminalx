@@ -87,7 +87,7 @@ describe("Let a computer operate this Mac (screen 21.05)", () => {
     ]);
     expect(within(wont).getByText("Its terminals and agents run as you, so they can reach anything your account can.")).toBeTruthy();
     expect(dialog.textContent).not.toContain("Control this computer’s screen");
-    expect(within(dialog).getByText("You can revoke it later in Settings → Machines.")).toBeTruthy();
+    expect(within(dialog).getByText("You can revoke it later in Settings → Updates and devices → Machines and SSH.")).toBeTruthy();
   });
 
   it("Allow approves the request by its requestId, and the dialog goes when the request ends", async () => {

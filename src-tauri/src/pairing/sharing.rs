@@ -689,7 +689,7 @@ fn share_listener(listener: std::io::Result<()>, direct_only: bool) -> Result<()
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => {
             if direct_only {
-                bail!("{}", crate::platform_profile::localize("This Mac listens on no local network address (Settings → Machines → Where this Mac listens). Choose Local network there, or share through the relay."));
+                bail!("{}", crate::platform_profile::localize("This Mac listens on no local network address (Settings → Updates and devices → Machines and SSH → Where this Mac listens). Choose Local network there, or share through the relay."));
             }
             Ok(())
         }

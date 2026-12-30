@@ -27,6 +27,8 @@ export interface FleetHostTelemetry {
   cpuUsage?: number | null;
   memTotalBytes?: number | null;
   memAvailableBytes?: number | null;
+  /** The memory is assumed, only to rank by: it is never shown. */
+  memAssumed?: boolean;
   activeTurns: number;
   availableAgents: string[];
   observedAtMs?: number | null;
@@ -99,20 +101,24 @@ function formatGiB(bytes: number): string {
 export function formatResourceSummary(
   host: Pick<
     FleetHostTelemetry,
-    "online" | "cores" | "cpuUsage" | "memAvailableBytes" | "memTotalBytes" | "activeTurns"
+    "online" | "cores" | "cpuUsage" | "memAvailableBytes" | "memTotalBytes" | "memAssumed" | "activeTurns"
   >,
 ): string {
   if (!host.online) return "Offline";
 
   const parts: string[] = [];
-  if (typeof host.cpuUsage === "number" && Number.isFinite(host.cpuUsage)) {
+  // Every computer has memory: a size of 0 says that nothing was measured, so a load of 0 beside it is not one either.
+  const measured = host.memTotalBytes !== 0;
+  if (measured && typeof host.cpuUsage === "number" && Number.isFinite(host.cpuUsage)) {
     const pct = Math.round(Math.min(1, Math.max(0, host.cpuUsage)) * 100);
     parts.push(`${pct}% CPU`);
   } else if (typeof host.cores === "number" && host.cores > 0) {
     parts.push(`${host.cores} ${host.cores === 1 ? "core" : "cores"}`);
   }
 
-  if (typeof host.memAvailableBytes === "number" && Number.isFinite(host.memAvailableBytes) && host.memAvailableBytes >= 0) {
+  if (!measured || host.memAssumed) {
+    // Not known: left out.
+  } else if (typeof host.memAvailableBytes === "number" && Number.isFinite(host.memAvailableBytes) && host.memAvailableBytes >= 0) {
     parts.push(`${formatGiB(host.memAvailableBytes)} RAM free`);
   } else if (typeof host.memTotalBytes === "number" && host.memTotalBytes > 0) {
     parts.push(`${formatGiB(host.memTotalBytes)} RAM`);
@@ -169,9 +175,8 @@ function roundScore(score: number): number {
   return Math.round(score * 10_000) / 10_000;
 }
 
-function buildEligibleExplanation(host: FleetHostTelemetry, score: number): string {
-  const summary = formatResourceSummary(host);
-  return `${formatRouteLabel(host.route)} · ${summary} (score ${score.toFixed(2)})`;
+function buildEligibleExplanation(host: FleetHostTelemetry): string {
+  return `${formatRouteLabel(host.route)} · ${formatResourceSummary(host)}`;
 }
 
 /**
@@ -218,6 +223,7 @@ export function scoreFleetCandidates(
       ...(cpuUsage !== null ? { cpuUsage } : {}),
       ...(memTotalBytes !== null ? { memTotalBytes } : {}),
       ...(memAvailableBytes !== null ? { memAvailableBytes } : {}),
+      ...(raw.memAssumed ? { memAssumed: true } : {}),
       activeTurns,
       availableAgents,
       ...(observedAtMs !== null ? { observedAtMs } : {}),
@@ -304,7 +310,7 @@ export function scoreFleetCandidates(
       score,
       eligible: true,
       rejectionReason: null,
-      explanation: buildEligibleExplanation(base, score),
+      explanation: buildEligibleExplanation(base),
     };
   });
 
@@ -590,6 +596,7 @@ export async function buildClientFallbackPreview(
       cpuUsage: null,
       memTotalBytes: localMemTotalBytes,
       memAvailableBytes: localMemAvailableBytes,
+      memAssumed: true,
       activeTurns: localActiveTurns,
       availableAgents: localAgents,
       observedAtMs: nowMs,

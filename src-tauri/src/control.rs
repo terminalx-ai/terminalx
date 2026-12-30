@@ -4560,7 +4560,7 @@ fn bots_refusal(operation: &str, mut error: ControlError, window: &crate::serve_
         error.recovery = Some("Use TerminalX on a Mac for this.".into());
     } else if error.code == "pairing_unavailable" {
         error.message = format!("TerminalX could not confirm that you asked to {action}: the runtime running now was not started by this window.");
-        error.recovery = Some("Restart the runtime (Settings → Machines → Restart runtime), then try again.".into());
+        error.recovery = Some("Restart the runtime (Settings → Updates and devices → Machines and SSH → Restart runtime), then try again.".into());
     } else {
         // `window_consent::unverifiable` reads the refusal's own words: they stay, after ours.
         error.message = format!("Only you may {action}, in the TerminalX window: {}", error.message);

@@ -146,7 +146,7 @@ export function UnprovenNotice({ unproven, onHide }: { unproven: LocalRuntimeUnp
         <CornerNotice label="Local runtime window" data-local-runtime-notice="" data-testid="local-runtime-unpinned" icon={ShieldAlert} tone="attention" title="Bots are held less strictly on this runtime" onDismiss={onHide} dismissLabel="Hide">
           <div className={LONG}>
             <p>{unproven.why}</p>
-            <p>{`To have it check this window's proof, ${UNLOCK}, then in Settings → Machines choose Create pairing code: TerminalX restarts its runtime with the key, or offers Restart runtime there.`}</p>
+            <p>{`To have it check this window's proof, ${UNLOCK}, then in Settings → Updates and devices → Machines and SSH choose Create pairing code: TerminalX restarts its runtime with the key, or offers Restart runtime there.`}</p>
           </div>
         </CornerNotice>
       </InNoticeColumn>

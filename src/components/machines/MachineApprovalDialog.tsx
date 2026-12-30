@@ -104,7 +104,7 @@ export function MachineApprovalDialog({ request }: { request: PendingComputer })
           )}
         </div>
         <footer className="flex items-center gap-2 px-6 pb-5">
-          <span className="min-w-0 flex-1 text-xs text-muted-foreground">You can revoke it later in Settings → Machines.</span>
+          <span className="min-w-0 flex-1 text-xs text-muted-foreground">You can revoke it later in Settings → Updates and devices → Machines and SSH.</span>
           <Button variant="secondary" disabled={host.busy} onClick={decline}>
             Don’t allow
           </Button>
