@@ -395,18 +395,23 @@ impl TerminalSnapshotStore {
         validate_id(session_id, "session_id")?;
         validate_id(pane_id, "pane_id")?;
 
+        // Snapshot both on-disk slot signatures BEFORE probing so any concurrent
+        // write that lands during `probe_valid_slots` leaves a signature mismatch
+        // rather than pairing an older generation with newer post-write metadata.
+        let (path_a, path_b) = self.slot_paths(session_id, pane_id)?;
+        let pre_sig_a = slot_file_sig(&path_a);
+        let pre_sig_b = slot_file_sig(&path_b);
         let probe = self.probe_valid_slots(session_id, pane_id)?;
         let cache_key = (session_id.to_string(), pane_id.to_string());
         match probe.latest() {
             Some((slot, payload)) => {
-                let (path_a, path_b) = self.slot_paths(session_id, pane_id)?;
                 self.latest_slots.lock().unwrap_or_else(|e| e.into_inner()).insert(
                     cache_key,
                     CachedLatestSlot {
                         generation: payload.generation,
                         slot,
-                        sig_a: slot_file_sig(&path_a),
-                        sig_b: slot_file_sig(&path_b),
+                        sig_a: pre_sig_a,
+                        sig_b: pre_sig_b,
                     },
                 );
                 Ok(Some(LoadedTerminalSnapshot {

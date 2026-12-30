@@ -1,4 +1,5 @@
 import "@testing-library/dom";
+import { StrictMode } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -341,5 +342,81 @@ describe("SwarmBoardView performance and windowing regressions", () => {
     expect(screen.queryByTestId("swarm-composer-form")).toBeNull();
     fireEvent.click(screen.getByTestId("swarm-compose-toggle"));
     expect((screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement).value).toBe("");
+  });
+
+  it("applies reply prefill under React.StrictMode and stops auto-scrolling or blanking when Follow is turned off", () => {
+    // 1. StrictMode double-invokes useState initializers and effects: Reply while closed must still prefill.
+    const small = buildLargeSwarmState(10);
+    render(
+      <StrictMode>
+        <SwarmBoardView state={small} initialTab="board" onSendMessage={() => {}} />
+      </StrictMode>,
+    );
+    fireEvent.click(screen.getByTestId("swarm-reply-btn-2"));
+    const input = screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement;
+    expect(input.value).toBe("@worker-api (re #2) ");
+    fireEvent.change(input, { target: { value: "@all strict edited" } });
+    fireEvent.click(screen.getByTestId("swarm-tab-overview"));
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
+    expect((screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement).value).toBe("@all strict edited");
+
+    // 2. Turning Follow off below 40 messages and crossing 40 messages keeps scrollTop=0 anchored on message #1 without blank spacer.
+    cleanup();
+    const heightSpy = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+    const widthSpy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600);
+    const gbrSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => ({
+      top: 0,
+      bottom: 96,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 96,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    }));
+    try {
+      const below40 = buildLargeSwarmState(35);
+      const { rerender } = render(<SwarmBoardView state={below40} initialTab="board" />);
+      const scroller = screen.getByTestId("swarm-feed");
+      scroller.scrollTop = 0;
+
+      // Turn Follow off while at <= 40 messages, then cross 40 messages to 60.
+      fireEvent.click(screen.getByTestId("swarm-filter-toggle"));
+      fireEvent.click(screen.getByRole("switch"));
+      const above40 = buildLargeSwarmState(60);
+      rerender(<SwarmBoardView state={above40} initialTab="board" />);
+
+      expect(screen.getByTestId("swarm-message-1")).toBeTruthy();
+      expect(screen.queryByTestId("swarm-feed-top-spacer")).toBeNull();
+      expect(scroller.scrollTop).toBe(0);
+
+      // 3. Even if scrolled near the bottom with Follow off, new messages must NOT auto-scroll to scrollHeight.
+      const fixedScrollTop = 120;
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
+      scroller.scrollTop = fixedScrollTop;
+      fireEvent.scroll(scroller);
+
+      const appended: SwarmBoardState = {
+        ...above40,
+        messages: [
+          ...above40.messages,
+          {
+            seq: 61,
+            sender: "verifier",
+            text: "Incoming message while Follow is off",
+            createdAt: "2026-12-03T19:30:00Z",
+            threadId: "t-backend",
+          },
+        ],
+      };
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 900 });
+      rerender(<SwarmBoardView state={appended} initialTab="board" />);
+      expect(scroller.scrollTop).toBe(fixedScrollTop);
+    } finally {
+      heightSpy.mockRestore();
+      widthSpy.mockRestore();
+      gbrSpy.mockRestore();
+    }
   });
 });

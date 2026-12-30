@@ -479,17 +479,9 @@ const SwarmComposer = memo(function SwarmComposer({
   onCancelReply,
   onClose,
 }: SwarmComposerProps) {
-  const [draftText, setDraftText] = useState(() => {
-    const saved = savedDraftRef.current;
-    // Apply the reply mention prefix at most once per explicit Reply click so
-    // unmounting/remounting across tab switches preserves user-edited drafts.
-    if (!replyTo || replyNonce === 0 || appliedReplyNonceRef.current === replyNonce) return saved;
-    appliedReplyNonceRef.current = replyNonce;
-    const normalized = normalizeHandle(replyTo.sender);
-    if (saved.trim().startsWith(`@${normalized}`)) return saved;
-    const prefix = formatMentionReplyPrefix(normalized, replyTo.seq);
-    return `${prefix}${saved}`;
-  });
+  // Keep initializer pure (no ref mutation) so React.StrictMode's double-invocation
+  // never skips applying the Reply mention prefix on initial mount.
+  const [draftText, setDraftText] = useState(() => savedDraftRef.current);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -501,7 +493,7 @@ const SwarmComposer = memo(function SwarmComposer({
     return () => window.clearTimeout(timer);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (replyNonce === 0 || appliedReplyNonceRef.current === replyNonce) return;
     appliedReplyNonceRef.current = replyNonce;
     if (replyTo) {
@@ -919,10 +911,12 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     }
   }, [filterKey, autoFollow, viewportHeight]);
 
-  // Re-pin to the newest message when Follow is enabled and messages arrive or Follow turns back on.
+  // Re-pin to the newest message when Follow is enabled and messages arrive or Follow turns back on,
+  // and immediately unpin when Follow is toggled off so subsequent arrivals never auto-scroll or jump.
   useLayoutEffect(() => {
     const lengthIncreased = messages.length > prevLengthRef.current;
     const turnedOnFollow = autoFollow && !prevAutoFollowRef.current;
+    const turnedOffFollow = !autoFollow && prevAutoFollowRef.current;
     prevLengthRef.current = messages.length;
     prevAutoFollowRef.current = autoFollow;
 
@@ -931,8 +925,23 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
       setPinnedToTail((prev) => (prev ? prev : true));
       const el = feedScrollRef.current;
       if (el) el.scrollTop = el.scrollHeight;
+    } else if (turnedOffFollow) {
+      pinnedToTailRef.current = false;
+      setPinnedToTail((prev) => (prev ? false : prev));
+      const el = feedScrollRef.current;
+      const height = el ? Math.round(el.clientHeight) || viewportHeight : viewportHeight;
+      if (el && height > 0) {
+        const next = computeVisibleMessageWindow(
+          topsRef.current,
+          el.scrollTop,
+          height,
+          false,
+          fallbackCount,
+        );
+        setBand((was) => (was.start === next.start && was.end === next.end ? was : next));
+      }
     }
-  }, [messages.length, autoFollow]);
+  }, [messages.length, autoFollow, viewportHeight, fallbackCount]);
 
   // Keep the scroll container pinned to the newest message on mount, viewport resize, and whenever pinnedToTail flips true.
   useLayoutEffect(() => {
@@ -973,7 +982,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
       setViewportHeight(height);
     }
     const distFromBottom = el.scrollHeight - el.scrollTop - height;
-    const nearBottom = distFromBottom <= NEAR_BOTTOM_PX;
+    const nearBottom = autoFollow && distFromBottom <= NEAR_BOTTOM_PX;
     if (pinnedToTailRef.current !== nearBottom) {
       pinnedToTailRef.current = nearBottom;
       setPinnedToTail(nearBottom);
@@ -986,13 +995,14 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
       fallbackCount,
     );
     setBand((was) => (was.start === next.start && was.end === next.end ? was : next));
-  }, [viewportHeight, fallbackCount]);
+  }, [autoFollow, viewportHeight, fallbackCount]);
 
+  const effectivePinnedToTail = autoFollow && pinnedToTail;
   const knownBand = band.end > band.start && band.end <= messages.length;
   const { start, end } =
     viewportHeight <= 0
       ? computeVisibleMessageWindow(messageTops, 0, viewportHeight, true, fallbackCount)
-      : pinnedToTail
+      : effectivePinnedToTail
         ? computeVisibleMessageWindow(messageTops, 0, viewportHeight, true, fallbackCount)
         : knownBand
           ? band
@@ -1035,12 +1045,13 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
 
     if (changed) {
       computeMessageTops(messagesRef.current, heightsRef.current, topsRef.current, firstChanged);
-      if (shift !== 0 && !pinnedToTailRef.current) {
+      const pinned = pinnedToTailRef.current && autoFollow;
+      if (shift !== 0 && !pinned) {
         el.scrollTop = Math.max(0, el.scrollTop + shift);
       }
-      if (pinnedToTailRef.current && !expandedChanged) {
+      if (pinned && !expandedChanged) {
         el.scrollTop = el.scrollHeight;
-      } else if (!pinnedToTailRef.current) {
+      } else if (!pinned) {
         const next = computeVisibleMessageWindow(
           topsRef.current,
           el.scrollTop,
