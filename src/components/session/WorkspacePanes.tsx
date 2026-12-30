@@ -550,7 +550,7 @@ function SplitSwarmPaneBody({ leaf, sessionId }: { leaf: PaneLeafNode; sessionId
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-chat p-2.5"
     >
       <Suspense fallback={<div className="tx-late p-3 text-xs text-muted-foreground">Loading the team…</div>}>
-        <LiveSwarmBoard swarmId={boundSwarmId} sessionId={sessionId} className="min-h-0 flex-1" />
+        <LiveSwarmBoard key={boundSwarmId ?? "none"} swarmId={boundSwarmId} sessionId={sessionId} className="min-h-0 flex-1" />
       </Suspense>
     </div>
   );
