@@ -2021,6 +2021,23 @@ fn a_transcript_end_waits_out_the_hooks_before_the_watcher_closes_it() {
     assert_eq!(*rig.observer.completed.lock().unwrap(), [(SESSION.to_string(), TAB.to_string(), Some("pong".to_string()))]);
 }
 
+/// Nobody has looked at a chat because the runtime ended and stopped its agent.
+#[test]
+fn an_answer_nobody_has_read_is_unread_after_an_orderly_end() {
+    for read in [false, true] {
+        let rig = Rig::on(CliKind::Claude, "opus", None);
+        rig.start_turn();
+        rig.end_turn_in_transcript();
+        rig.hook("Stop", json!({ "last_assistant_message": "pong" }));
+        assert_eq!(rig.tab().status, TabStatus::Completed);
+        if read { rig.manager.mark_read(SESSION, TAB).unwrap(); }
+        let before = rig.tab().status;
+        rig.manager.stop_all_confirmed().unwrap();
+        idle_orphaned_tabs();
+        assert_eq!((rig.tab().status, before), (before, if read { TabStatus::Idle } else { TabStatus::Completed }), "read: {read}");
+    }
+}
+
 /// `/clear` ends Claude Code's session to start a new one (#1498): the turn
 /// the composer opened for it is a command that ran, not a stopped turn, and
 /// an automation that sent it completed. Any other end still aborts.
@@ -8421,15 +8438,17 @@ fn the_row_of_a_chat_over_pipes_says_how_its_turn_ended() {
 fn a_chat_over_pipes_that_needs_a_person_still_says_so_in_the_next_runtime() {
     use crate::structured_chat::provider::StructuredEvent;
     let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
-    for (end, put_off, warning) in [
+    let ends = [
         (failed("You've hit your session limit · resets 8pm"), false, RecoveryKind::UsageLimit),
         (failed(LOST), true, RecoveryKind::Disconnected),
         (failed(LOST), false, RecoveryKind::Disconnected),
         (failed("Prompt is too long"), false, RecoveryKind::ContextLimit),
         (refused, false, RecoveryKind::SignedOut),
-    ] {
+    ];
+    for ((end, put_off, warning), in_order) in ends.iter().flat_map(|end| [(end.clone(), false), (end.clone(), true)]) {
+        let end = (end, if in_order { "ended in order" } else { "killed" });
         let (rig, engine) = Rig::asked_over_pipes();
-        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &end, &Mutex::new(String::new()));
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &end.0, &Mutex::new(String::new()));
         let timer = rig.timer();
         assert!(timer.is_some() || warning != RecoveryKind::Disconnected, "it goes on by itself");
         if put_off { rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap(); }
@@ -8441,7 +8460,8 @@ fn a_chat_over_pipes_that_needs_a_person_still_says_so_in_the_next_runtime() {
         assert_eq!(limit.is_some(), warning == RecoveryKind::UsageLimit, "{end:?}");
         let _ = engine.stop_session(SESSION, TAB);
 
-        // The runtime is killed: nothing settles the tab.
+        // Killed, nothing settles the tab. In order, every tab is stopped.
+        if in_order { rig.manager.stop_all_confirmed().unwrap(); }
         let left = idle_orphaned_tabs_except(&Default::default(), &Default::default());
         let later = SessionManager::new(
             Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
@@ -8485,6 +8505,8 @@ fn an_agent_that_exits_in_a_quiet_chat_fails_no_turn() {
         assert_eq!(told_failed(&rig.rt.lock().unwrap()), stands.1, "{end:?}, read: {read}");
         assert_eq!(rig.timer(), None, "{end:?}, read: {read}: no turn was cut off");
         let _ = engine.stop_session(SESSION, TAB);
+        rig.manager.stop_all_confirmed().unwrap();
+        assert_eq!(tab(), stands, "{end:?}, read: {read}, then the runtime ended");
     }
     let (rig, engine) = Rig::asked_over_pipes();
     rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() }, &Mutex::new(String::new()));

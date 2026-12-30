@@ -3480,10 +3480,10 @@ pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, Strin
         for s in sessions.iter_mut() {
             for t in s.tabs.iter_mut() {
                 let key = (s.id.clone(), t.id.clone());
-                if !tabs.contains(&key) && matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) {
+                if !tabs.contains(&key) {
                     // Its timer ended with the runtime.
                     t.set_goes_on_at(None);
-                    if !waiting.contains(&key) {
+                    if matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) && !waiting.contains(&key) {
                         // A failed turn nobody has looked at is still news.
                         t.status = if t.turn_failed() { TabStatus::Completed } else { TabStatus::Idle };
                     }
@@ -8704,7 +8704,18 @@ impl SessionManager {
         self.settle_status(rt, status);
     }
 
+    /// The runtime ends, which is nothing a person did or saw: an answer nobody has read, and a warning that calls for
+    /// somebody, stay for the next one. Not a guess about a turn that ends with the runtime.
+    fn stands_over_the_end(&self, rt: &TabRuntime) -> bool {
+        self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) && match rt.status {
+            TabStatus::Completed => true,
+            TabStatus::Waiting => !rt.failure_told && rt.recovery.is_some_and(|kind| kind != RecoveryKind::Timeout),
+            _ => false,
+        }
+    }
+
     fn settle_status(&self, rt: &mut TabRuntime, status: TabStatus) {
+        if status == TabStatus::Idle && self.stands_over_the_end(rt) { return; }
         // The end of the runtime is no look at the chat: a failure nobody has read is still there after it.
         let status = if status == TabStatus::Idle && rt.failure_told && self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { TabStatus::Completed } else { status };
         // A failed launch also completes a turn and settles to idle. Keep its
@@ -13146,6 +13157,7 @@ impl SessionManager {
 
     fn set_stopped_status(&self, rt: &mut TabRuntime) {
         rt.live_text.clear();
+        if self.stands_over_the_end(rt) { return; }
         if rt.recovery == Some(RecoveryKind::SignedOut) {
             // Stopping the process does not authenticate it. Keep the same
             // incident (and banner) until a new authenticated turn starts.
@@ -13397,7 +13409,19 @@ impl SessionManager {
             rt.turn_owner = owner;
         }
         let armed = self.auto_resume.continue_cut_off(req, cut_off::CutOff { cause: cut_off::Cause::Restarted, unfinished }, place, expected_rev, now_ms).map_err(|error| anyhow!(error))?;
+        if armed.is_some() { self.show_cut_off(session_id, tab_id)?; }
         Ok(armed.is_some())
+    }
+
+    /// A turn that waits to go on says so, however it was cut off. Where the runtime ended in order, its log says only
+    /// that the turn was stopped: the chat would look quiet until it starts by itself, and call nobody if it does not.
+    fn show_cut_off(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        let mut rt = rt_arc.lock().unwrap();
+        // Somebody may have written, or stopped the timer, since it was set.
+        let waits = rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && self.auto_resume.goes_on_at(session_id, tab_id).is_some();
+        if waits && rt.recovery.is_none() { self.needs_recovery(&mut rt, RecoveryKind::Disconnected, crate::recovery_log::Source::History); }
+        Ok(())
     }
 
     /// Kill the agent but keep resume state, so the next prompt resumes.
@@ -13906,7 +13930,8 @@ impl SessionManager {
         rt.stop_rev = rt.stop_rev.wrapping_add(1);
         rt.stopping = false;
         rt.stopping_pid = None;
-        if closes || pid.is_some() {
+        // It says that nothing is owed any more, which a warning that stays would contradict.
+        if (closes || pid.is_some()) && !(rt.recovery.is_some() && self.stands_over_the_end(&rt)) {
             self.publish(&mut rt, Payload::Status { text: recovery::SESSION_CLOSED_MESSAGE.into(), handoff: None }, None);
         }
         Ok(())

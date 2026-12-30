@@ -663,6 +663,14 @@ fn a_stop_the_app_is_just_ahead_of_is_not_refused() {
     for case in ["tried-codex-stopped-ending", "tried-codex-stopped-ended"] { tried_codex_case(case); }
 }
 
+/// The runtime ends in order, by a signal or by stopping every tab: what nobody has seen yet, and what needs somebody,
+/// is there after it. A turn that was cut off goes on and says so, and if that comes to nothing somebody is asked.
+#[cfg(unix)]
+#[test]
+fn an_orderly_end_leaves_a_codex_chat_as_nobody_had_looked_at_it() {
+    for case in ["unread-signal", "unread-stopped", "warned-signal", "warned-stopped", "cut-signal", "cut-stopped"] { tried_codex_case(&format!("tried-codex-ends-{case}")); }
+}
+
 /// An agent Codex started asks on the same connection: the person is shown its request, and the answer reaches it.
 #[cfg(unix)]
 #[test]
@@ -736,9 +744,59 @@ fn tried_codex_fixture(case: &str) {
         }
         _ => {}
     }
-    mode(match case { "tried-codex-leaves" | "tried-codex-leaves-unread" | "tried-codex-leaves-unseen" => "leave", "tried-codex-lingers" => "linger", "tried-codex-breaks" | "tried-codex-agent" | "tried-codex-stopped-ended" => "open", "tried-codex-stopped" | "tried-codex-stopped-ending" => "stubborn", _ => "answer" });
-    send("first").unwrap();
+    mode(match case { _ if case.starts_with("tried-codex-ends-") && !case.contains("unread") => "open", "tried-codex-leaves" | "tried-codex-leaves-unread" | "tried-codex-leaves-unseen" => "leave", "tried-codex-lingers" => "linger", "tried-codex-breaks" | "tried-codex-agent" | "tried-codex-stopped-ended" => "open", "tried-codex-stopped" | "tried-codex-stopped-ending" => "stubborn", _ => "answer" });
+    let first = send("first").unwrap().events[0].seq;
     match case {
+        _ if case.starts_with("tried-codex-ends-") => {
+            let end = |manager: &SessionManager| {
+                if !case.ends_with("signal") { return manager.stop_all_confirmed().unwrap(); }
+                // As the runtime does when it is told to end.
+                let child = manager.runtime("stdio-owner", "tab").unwrap().lock().unwrap().child.clone();
+                manager.begin_shutdown();
+                manager.host.kill_all_and_wait(Duration::from_secs(5));
+                wait("its Codex is gone", &|| child.as_ref().is_none_or(|child| child.terminal_receipt().is_some()));
+            };
+            let start = || (idle_orphaned_tabs_except(&Default::default(), &Default::default()), SessionManager::new(
+                Arc::new(crate::sink::BroadcastSink::new(256)), Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+                Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap()));
+            let tab = || { let tab = index::get("stdio-owner").unwrap().tab("tab").unwrap().clone(); (tab.status, tab.goes_on_at()) };
+            let warning = |manager: &SessionManager| manager.runtime("stdio-owner", "tab").unwrap().lock().unwrap().recovery;
+            if case.contains("unread") {
+                wait("the turn ends", &|| ended(1) && tab().0 == TabStatus::Completed);
+                end(&manager);
+                assert_eq!(tab(), (TabStatus::Completed, None), "nobody has read it");
+                let (left, later) = start();
+                later.settle_left_waiting(&left);
+                assert_eq!(tab(), (TabStatus::Completed, None), "nor after the start");
+                return;
+            }
+            wait("the turn runs", &|| events().iter().any(|event| matches!(event.payload, Payload::TurnStarted { .. })));
+            if case.contains("warned") {
+                say("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn\",\"status\":\"failed\",\"error\":{\"message\":\"You have hit your usage limit.\"}}}}\n");
+                wait("it stops at its limit", &|| tab().0 == TabStatus::Waiting);
+                assert_eq!(warning(&manager), Some(RecoveryKind::UsageLimit));
+                end(&manager);
+                let (left, later) = start();
+                later.settle_left_waiting(&left);
+                assert_eq!((tab(), warning(&later)), ((TabStatus::Waiting, None), Some(RecoveryKind::UsageLimit)));
+                return;
+            }
+            end(&manager);
+            assert!(ended(1), "the turn was stopped with its Codex");
+            let (_, later) = start();
+            later.enable_local_auto_resume();
+            later.auto_resume().leave_cut_off_for_tests("stdio-owner", "tab", first);
+            later.continue_cut_off_turns(&Default::default(), &Default::default());
+            let armed = later.auto_resume().get("stdio-owner", "tab").expect("it goes on by itself");
+            assert_eq!((tab(), warning(&later)), ((TabStatus::Waiting, Some(armed.resume_at_ms)), Some(RecoveryKind::Disconnected)), "and says so until then");
+            // The runtime ends once more, before it went on.
+            end(&later);
+            let (left, last) = start();
+            assert_eq!(tab(), (TabStatus::Waiting, None), "nothing of the old timer is left");
+            last.settle_left_waiting(&left);
+            assert_eq!((tab(), warning(&last)), ((TabStatus::Waiting, None), Some(RecoveryKind::Disconnected)), "somebody is asked");
+            assert_eq!(prompts(), ["first"]);
+        }
         "tried-codex-leaves-unseen" => {
             wait("the first turn ends", &|| ended(1));
             let pid = rt.lock().unwrap().child_pid.unwrap();
