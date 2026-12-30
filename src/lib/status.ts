@@ -3,6 +3,7 @@ import { createUsagePolling, createUsageRevalidation } from "./statusPolling";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  errorMessage,
   statusBar,
   type ResourceOverview,
   type ResourceSnapshot,
@@ -15,6 +16,8 @@ export interface StatusState {
   usage: UsageSnapshot;
   usageRefreshing: boolean;
   usageError: string | null;
+  /** What the failed refresh itself said, for where no numbers are known. */
+  usageErrorReason?: string | null;
   resources: ResourceOverview;
   resourcesAvailable: boolean;
   resourceGeneration: number;
@@ -136,11 +139,14 @@ export function refreshUsage(manual = false): Promise<void> {
   if (usageFlight) return manual ? usageFlight.then(() => refreshUsage(true)) : usageFlight;
   return (usageFlight = (async () => {
     if (!(await windowCanPoll(false))) return;
-    set({ usageRefreshing: true, usageError: null });
+    // Without a reading of the resources the bar leaves them out, so nobody can ask for one: ask again here.
+    if (!state.resourcesAvailable && !resourceFlight) void refreshResourceOverview();
+    // A failure stays said until a refresh succeeds, so the words do not blink at every try.
+    set({ usageRefreshing: true });
     try {
-      set({ usage: await statusBar.refreshUsage(manual) });
-    } catch {
-      set({ usageError: "Usage refresh failed. Showing last known usage; try Refresh again." });
+      set({ usage: await statusBar.refreshUsage(manual), usageError: null, usageErrorReason: null });
+    } catch (cause) {
+      set({ usageError: "Usage refresh failed. Showing last known usage; try Refresh again.", usageErrorReason: errorMessage(cause) });
     } finally {
       set({ usageRefreshing: false });
     }

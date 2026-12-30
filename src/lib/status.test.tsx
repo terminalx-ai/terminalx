@@ -24,6 +24,7 @@ vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({ isFocused: async () => true, isMinimized: async () => false }),
 }));
 vi.mock("@/lib/api", () => ({
+  errorMessage: (cause: unknown) => (cause instanceof Error ? cause.message : String(cause)),
   statusBar: {
     settings: async () => ({ ...mocks.settings }),
     usage: mocks.usage,
@@ -105,6 +106,7 @@ it("revalidates on expiry and activation, and never lets a delayed command roll 
   mocks.refresh.mockRejectedValueOnce(new Error("transport offline"));
   await act(async () => { await refreshUsage(true); });
   expect(observed?.usageError).toContain("Usage refresh failed");
+  expect(observed?.usageErrorReason).toBe("transport offline");
   expect(observed?.usage.windows[0].usedPercent).toBe(1);
 
   // An explicit refresh during a background request waits, then gets its own
@@ -117,6 +119,8 @@ it("revalidates on expiry and activation, and never lets a delayed command roll 
     manual = refreshUsage(true);
     await vi.advanceTimersByTimeAsync(0);
   });
+  // Still said while the next try is under way, so the words do not blink.
+  expect(observed?.usageError).toContain("Usage refresh failed");
   expect(mocks.refresh).toHaveBeenCalledTimes(6);
   await act(async () => { finish(retry); await background; await manual; });
   expect(mocks.refresh).toHaveBeenCalledTimes(7);
@@ -288,4 +292,30 @@ it("compares revisions only within one runtime", async () => {
   expect(replacesUsage(unnamed, { revision: 3, runtime: null, windows: [] })).toBe(false);
   expect(replacesUsage(unnamed, { revision: 3, runtime: "b", windows: [] })).toBe(true);
   expect(replacesUsage({ revision: 3, runtime: "b", windows: [] }, unnamed)).toBe(true);
+});
+
+it("asks for the resources again with the next usage refresh and on focus, since the bar shows nothing to press", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const usage: UsageSnapshot = { windows: [] };
+  mocks.usage.mockResolvedValue(usage);
+  mocks.refresh.mockResolvedValue(usage);
+  vi.resetModules();
+  const store = await import("./status");
+  let observed!: ReturnType<typeof store.useStatus>;
+  function Probe() { observed = store.useStatus(); return null; }
+  render(<Probe />);
+  mocks.overview.mockRejectedValueOnce(new Error("not yet"));
+  mocks.overview.mockRejectedValueOnce(new Error("not yet"));
+  await act(async () => { await store.bootStatus(); await vi.advanceTimersByTimeAsync(0); });
+  expect(observed.resourcesAvailable).toBe(false);
+  await act(async () => { await store.refreshUsage(); await vi.advanceTimersByTimeAsync(0); });
+  expect(observed.resourcesAvailable).toBe(true);
+
+  await act(async () => { mocks.events.get("local_runtime_disconnected")!({ payload: usage }); });
+  expect(observed.resourcesAvailable).toBe(false);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await act(async () => { window.dispatchEvent(new Event("focus")); await vi.advanceTimersByTimeAsync(0); });
+  expect(observed.resourcesAvailable).toBe(true);
 });
