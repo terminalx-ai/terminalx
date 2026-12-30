@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { clearCleanupRun, getCleanupRun, startCleanupRun, stopCleanupRun, useCleanupRun } from "@/lib/cleanupRun";
 import { useCloudCatalog } from "@/lib/cloudCatalog";
 import { useCloudConnectionsVersion } from "@/lib/cloudConnections";
+import { homeLike } from "@/lib/homePath";
 import { closeWorktreeCleanup, useDialogs } from "@/lib/dialogs";
 import { relativeTime } from "@/lib/time";
 import { formatSize } from "@/lib/workspaceSizes";
@@ -225,7 +226,7 @@ export function WorktreeCleanupDialog() {
                         <div key={project.path} role="group" aria-label={`${entry.host.name}: ${project.name}`} className="mt-2">
                           <div className="flex items-baseline gap-2">
                             <span className="text-xs font-medium">{project.name}</span>
-                            <span className="min-w-0 flex-1 truncate font-mono text-2xs text-faint">{project.path}</span>
+                            <span className="min-w-0 flex-1 truncate font-mono text-2xs text-faint" title={project.path}>{homeLike(project.path)}</span>
                             {projectKeys.length > 0 && (
                               <label className="flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
                                 <input type="checkbox" className="size-3.5 accent-foreground" checked={projectOn} onChange={() => setMany(projectKeys, !projectOn)} aria-label={`Select all safe worktrees of ${project.name} on ${entry.host.name}`} />
@@ -253,7 +254,7 @@ export function WorktreeCleanupDialog() {
                                         <span className="truncate text-xs text-foreground">{candidate.name}</span>
                                         {candidate.branch && <span className="truncate font-mono text-2xs text-muted-foreground">{candidate.branch}</span>}
                                       </span>
-                                      <span className="block truncate font-mono text-2xs text-faint">{candidate.path}</span>
+                                      <span className="block truncate font-mono text-2xs text-faint" title={candidate.path}>{homeLike(candidate.path)}</span>
                                       <span className="block text-2xs text-muted-foreground">
                                         <span className={can ? "text-foreground" : candidate.verdict === "protected" ? undefined : "text-warning"}>{VERDICT_LABEL[candidate.verdict]}</span>
                                         {candidate.lastActivity && ` · active ${relativeTime(candidate.lastActivity)}`}
@@ -297,7 +298,7 @@ export function WorktreeCleanupDialog() {
                       <span className="text-2xs text-muted-foreground">on {row.host.name}</span>
                       <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground">{sizes[row.key] === undefined ? "size not known" : formatSize(sizes[row.key]!)}</span>
                     </div>
-                    <div className="truncate font-mono text-2xs text-faint">{row.candidate.path}</div>
+                    <div className="truncate font-mono text-2xs text-faint" title={row.candidate.path}>{homeLike(row.candidate.path)}</div>
                     <div className="text-2xs text-muted-foreground">
                       {row.candidate.branch ? `Branch ${row.candidate.branch} is kept` : "No branch (detached)"} · {sessionImpact(row.candidate, deleteSessions)}
                     </div>

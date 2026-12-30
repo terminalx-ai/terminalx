@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { homeLike } from "@/lib/homePath";
 import type { MachineProjectNode } from "@/lib/machineCatalog";
 import { sessionCountText } from "@/lib/machineProjects";
 import type { PairedMachine } from "@/types/machines";
@@ -137,7 +138,7 @@ function ProjectRow({ node, machine, canManage, removing, onTransfer, onRemove }
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-medium">{project.name}</div>
         <div className="truncate font-mono text-xs text-faint" title={project.path} data-testid="machine-project-path">
-          {project.path}
+          {homeLike(project.path)}
         </div>
       </div>
       <span className="shrink-0 text-xs text-faint" data-testid="machine-project-sessions">
