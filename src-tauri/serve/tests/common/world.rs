@@ -553,7 +553,7 @@ pub async fn pair_with(code: &MachineCode, endpoint: &str, secret: [u8; 32]) -> 
     let (_cancel, cancelled) = watch::channel(false);
     let me = pair::Me { client_secret: &secret, label: OPERATOR_LABEL, platform: "macos", relay_user: None };
     let outcome = pair::pair(&code, me, PAIRING_WAIT, cancelled).await.unwrap_or_else(|error| panic!("the pairing client failed (not a refusal): {error:#}"));
-    outcome.map(|paired| paired.described)
+    outcome.map(|paired| paired.described.map(|described| described.identity))
 }
 
 /// A paired machine as the operating computer keeps it: the record, the

@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, Segmented } from "@/components/ui/controls";
 import { LISTEN_CHOICES, ROOT_WARNING, listenChoice, listeningText, publicCallersText, runsAsText, sudoText } from "@/lib/machineListen";
 import type { MachineListen, MachineListenStatus, MachineRunsAs } from "@/types/machines";
+import { RootClaudeNotice } from "./RootClaudeNotice";
 
 const OPTIONS = LISTEN_CHOICES.map((choice) => ({ value: choice.value, label: choice.label, title: choice.exposes }));
 
@@ -15,8 +16,10 @@ const OPTIONS = LISTEN_CHOICES.map((choice) => ({ value: choice.value, label: ch
  * No Superdesign screen draws this; it is built from the Machines board's
  * parts (a row with a segmented choice, a hairline card, an outlined button).
  */
-export function MachineHosting({ name, status, runsAs, busy, onChange }: {
+export function MachineHosting({ name, sshHost, status, runsAs, busy, onChange }: {
   name: string;
+  /** Optional SSH host or target for the root setup example; pass `null` for this local computer. */
+  sshHost?: string | null;
   status: MachineListenStatus;
   runsAs: MachineRunsAs | null;
   busy: boolean;
@@ -77,6 +80,9 @@ export function MachineHosting({ name, status, runsAs, busy, onChange }: {
           {runsAsText(runsAs)}
           {runsAs.root ? `. ${ROOT_WARNING}` : sudo ? ` · ${sudo}` : "."}
         </p>
+      )}
+      {runsAs?.root && (
+        <RootClaudeNotice fallback={runsAs.claudeRootFallback} host={sshHost === undefined ? name : sshHost} testId="machine-root-claude-notice" />
       )}
     </div>
   );

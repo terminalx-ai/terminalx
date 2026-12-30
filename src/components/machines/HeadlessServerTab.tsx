@@ -147,6 +147,7 @@ export function HeadlessServerTab({ pairing, onClose, onDone }: { pairing: Machi
               <StepRow n={1} title="Install TerminalX on the server">
                 <CommandBox command={INSTALL_COMMAND} label="install command" />
                 <p className="text-xs text-muted-foreground">Linux x64 and arm64, and macOS. Installs a user service that starts at boot.</p>
+                <p className="text-xs text-muted-foreground">Run as a non-root user so Claude Code can use Full access.</p>
               </StepRow>
               <StepRow n={2} title="Sign in and create a pairing code there">
                 <CommandBox command={LOGIN_COMMAND} label="login command" />

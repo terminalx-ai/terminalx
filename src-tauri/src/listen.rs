@@ -273,6 +273,42 @@ pub struct RunsAs {
     /// `sudo` works for this user without a password. `None`: not known
     /// (not checked yet, or root, who needs none).
     pub passwordless_sudo: Option<bool>,
+    /// When `root` is true, what Claude Code's Full access mode does on this host:
+    /// `"auto"`, `"manual"` (Auto disabled in Claude settings), or `"allowed"`
+    /// (owner declared `IS_SANDBOX=1` / `CLAUDE_CODE_BUBBLEWRAP`). Omitted for non-root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_root_fallback: Option<String>,
+}
+
+impl RunsAs {
+    /// Validate and bound an untrusted `runsAs` object from `machine.describe`
+    /// before persisting it into `machines.json`. Unknown keys, control characters,
+    /// invalid field types, and unrecognized fallback values are dropped.
+    pub fn sanitize_json(value: &serde_json::Value) -> Option<serde_json::Value> {
+        let obj = value.as_object()?;
+        let raw_user = obj.get("user")?.as_str()?.trim();
+        if raw_user.is_empty() || raw_user.chars().any(char::is_control) {
+            return None;
+        }
+        let user: String = raw_user.chars().take(64).collect();
+        let root = obj.get("root")?.as_bool()?;
+        let passwordless_sudo = obj.get("passwordlessSudo").and_then(serde_json::Value::as_bool);
+        let claude_root_fallback = if root {
+            obj.get("claudeRootFallback")
+                .and_then(serde_json::Value::as_str)
+                .filter(|mode| matches!(*mode, "auto" | "manual" | "allowed"))
+                .map(str::to_string)
+        } else {
+            None
+        };
+        serde_json::to_value(Self {
+            user,
+            root,
+            passwordless_sudo,
+            claude_root_fallback,
+        })
+        .ok()
+    }
 }
 
 static RUNS_AS: OnceLock<RunsAs> = OnceLock::new();
@@ -343,13 +379,16 @@ pub fn passwordless_sudo() -> bool {
 /// (`sudo -n true`); the answer is kept for the life of the process, so
 /// sudo's log gains one line a start, not one a status read.
 pub fn runs_as() -> RunsAs {
-    RUNS_AS
+    let mut info = RUNS_AS
         .get_or_init(|| {
             let (user, root) = current_user();
             let passwordless_sudo = if root { None } else { Some(passwordless_sudo()) };
-            RunsAs { user, root, passwordless_sudo }
+            RunsAs { user, root, passwordless_sudo, claude_root_fallback: None }
         })
-        .clone()
+        .clone();
+    // Re-read dynamically for root so edits to `~/.claude/settings.json` take effect without restart.
+    info.claude_root_fallback = crate::harness::claude::root::host_fallback_status(info.root);
+    info
 }
 
 /// [`runs_as`] if it is known already, else who without the sudo answer.
@@ -357,7 +396,9 @@ pub fn runs_as() -> RunsAs {
 /// Never blocks.
 pub fn runs_as_now(probe: bool) -> RunsAs {
     if let Some(known) = RUNS_AS.get() {
-        return known.clone();
+        let mut info = known.clone();
+        info.claude_root_fallback = crate::harness::claude::root::host_fallback_status(info.root);
+        return info;
     }
     if probe {
         RUNS_AS_PROBE.call_once(|| {
@@ -367,7 +408,8 @@ pub fn runs_as_now(probe: bool) -> RunsAs {
         });
     }
     let (user, root) = current_user();
-    RunsAs { user, root, passwordless_sudo: None }
+    let claude_root_fallback = crate::harness::claude::root::host_fallback_status(root);
+    RunsAs { user, root, passwordless_sudo: None, claude_root_fallback }
 }
 
 /// Whether a failed bind means another listener holds the port. Windows

@@ -255,7 +255,20 @@ impl Machines {
             Ok(paired) => paired,
             Err(failure) => return Ok(MachinePairResult::failed(failure)),
         };
-        let identity = paired.described.filter(|described| described.machine_id == code.machine.machine_id).unwrap_or_else(|| code.machine.clone());
+        let described = paired.described.filter(|described| described.identity.machine_id == code.machine.machine_id);
+        let mut other = serde_json::Map::new();
+        let identity = match described {
+            Some(described) => {
+                if let Some(has_window) = described.has_window {
+                    other.insert("hasWindow".into(), serde_json::Value::Bool(has_window));
+                }
+                if let Some(runs_as) = described.runs_as {
+                    other.insert("runsAs".into(), runs_as);
+                }
+                described.identity
+            }
+            None => code.machine.clone(),
+        };
         let now = chrono::Utc::now().timestamp_millis();
         let machine = PairedMachine {
             machine_id: code.machine.machine_id.clone(),
@@ -272,7 +285,7 @@ impl Machines {
             relay: paired.relay.as_ref().map(|credential| credential.info.clone()),
             named_here: false,
             ssh,
-            other: Default::default(),
+            other,
         };
         let keep = self.clone();
         let token = zeroize::Zeroizing::new(code.device_token.clone());

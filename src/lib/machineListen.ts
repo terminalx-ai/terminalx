@@ -63,6 +63,33 @@ export function sudoText(runsAs: MachineRunsAs): string | null {
 
 export const ROOT_WARNING = "Every paired computer and every agent on it acts as root.";
 
+/** Shell snippet to create a non-root user with the current root SSH keys and systemd lingering. */
+export const CREATE_NON_ROOT_USER_COMMAND =
+  "useradd -m -s /bin/bash dev && mkdir -p /home/dev/.ssh && cp ~/.ssh/authorized_keys /home/dev/.ssh/ && chown -R dev:dev /home/dev/.ssh && chmod 700 /home/dev/.ssh && chmod 600 /home/dev/.ssh/authorized_keys && loginctl enable-linger dev";
+
+/** Opt-in `~/.claude/settings.json` snippet for disposable sandboxes only (TerminalX never sets this). */
+export const SANDBOX_CLAUDE_SETTINGS_SNIPPET = '{"env":{"IS_SANDBOX":"1"}}';
+
+/** Plain-word summary of what Claude Code does when a server runs as root. */
+export function claudeRootSummary(fallback?: MachineRunsAs["claudeRootFallback"]): string {
+  if (fallback === "manual") {
+    return "Claude Code won’t use Full access as root (it asks before actions because Auto mode is disabled in Claude settings). Connect as a non-root user for Full access.";
+  }
+  return "Claude Code won’t use Full access as root (it falls back to Auto mode). Connect as a non-root user for Full access.";
+}
+
+/**
+ * Hint shown beside Full access in the Claude permission picker when targeting
+ * a server that runs as root without an owner-declared sandbox.
+ */
+export function claudeRootModeHint(runsAs: MachineRunsAs | null | undefined, harness: string | null | undefined): string | null {
+  if (harness !== "claude" || !runsAs?.root || runsAs.claudeRootFallback === "allowed") return null;
+  if (runsAs.claudeRootFallback === "manual") {
+    return "Runs as Ask every time while this server runs as root (Auto is disabled in Claude settings).";
+  }
+  return "Runs in Auto mode while this server runs as root.";
+}
+
 export interface MachineHostingState {
   listen: MachineListenStatus | null;
   runsAs: MachineRunsAs | null;
@@ -88,11 +115,21 @@ function listenStatus(value: unknown): MachineListenStatus | null {
   };
 }
 
+function claudeRootFallback(value: unknown): MachineRunsAs["claudeRootFallback"] {
+  return value === "auto" || value === "manual" || value === "allowed" ? value : undefined;
+}
+
 function runsAs(value: unknown): MachineRunsAs | null {
   if (!value || typeof value !== "object") return null;
   const who = value as Partial<MachineRunsAs>;
   if (typeof who.user !== "string" || !who.user) return null;
-  return { user: who.user, root: who.root === true, passwordlessSudo: typeof who.passwordlessSudo === "boolean" ? who.passwordlessSudo : null };
+  const fallback = claudeRootFallback(who.claudeRootFallback);
+  return {
+    user: who.user,
+    root: who.root === true,
+    passwordlessSudo: typeof who.passwordlessSudo === "boolean" ? who.passwordlessSudo : null,
+    ...(fallback !== undefined ? { claudeRootFallback: fallback } : {}),
+  };
 }
 
 /**

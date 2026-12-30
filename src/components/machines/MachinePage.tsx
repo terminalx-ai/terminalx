@@ -180,7 +180,7 @@ export function MachinePage({ machineId, onBack }: { machineId: string; onBack: 
       <MachinePageAgents machine={machine} client={view.client} connected={connected} setupGranted={setupGranted} />
       <MachinePageResources name={machine.name} client={view.client} connected={connected} />
       {oldCopy ? <MachineOldCopy machine={machine} client={view.client} /> : connected && <MachineKeepUpToDate machineId={machineId} view={view} />}
-      <MachinePageHosting name={machine.name} client={view.client} connected={connected} manage={listenGranted} />
+      <MachinePageHosting name={machine.name} sshHost={machine.ssh?.target ?? null} client={view.client} connected={connected} manage={listenGranted} />
       {machine.ssh ? (
         <MachineAnywhereAccessSection machine={machine} ssh={machine.ssh} view={view} connected={connected} />
       ) : (

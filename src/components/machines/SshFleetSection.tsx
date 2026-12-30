@@ -39,6 +39,7 @@ import { AddMachineDialog } from "./AddMachineDialog";
 import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { INSTALL_COMMAND } from "./HeadlessServerTab";
 import { OldServerCopy, asksAtConnect } from "./MachineOldCopy";
+import { RootClaudeNotice } from "./RootClaudeNotice";
 import { startMachineSession } from "./machineNewSession";
 import { soft } from "./machineText";
 import {
@@ -845,6 +846,14 @@ function DeployStatusLine({
             </Button>
           )}
         </div>
+      )}
+      {isOk && (result.remoteIsRoot || machine?.runsAs?.root) && (
+        <RootClaudeNotice
+          fallback={machine?.runsAs?.claudeRootFallback}
+          host={result.target || host || machine?.name}
+          compact
+          testId="ssh-deploy-root-notice"
+        />
       )}
     </div>
   );
