@@ -254,6 +254,51 @@ describe("SwarmBoardView performance and windowing regressions", () => {
     expect(screen.getByTestId("swarm-message-1")).toBeTruthy();
     expect(screen.queryByTestId("swarm-message-150")).toBeNull();
     expect(screen.getByTestId("swarm-feed-bottom-spacer")).toBeTruthy();
+
+    // Filtering while scrolled up with Follow enabled must re-pin scrollTop to the bottom instead of stranding over blank spacer.
+    const search = screen.getByTestId("swarm-search-input");
+    fireEvent.change(search, { target: { value: "perf" } });
+    expect(screen.getByTestId("swarm-message-150")).toBeTruthy();
+    expect(scroller.scrollTop).toBe(scroller.scrollHeight);
+
+    // Clear search, turn Follow off, and remount in a measured viewport (clientHeight=500 on mount):
+    // top messages must render immediately at scrollTop=0 with no blank top spacer and no manual scroll.
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.click(screen.getByTestId("swarm-filter-toggle"));
+    fireEvent.click(screen.getByRole("switch"));
+    fireEvent.click(screen.getByTestId("swarm-tab-overview"));
+    const heightSpy = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+    const widthSpy = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600);
+    try {
+      fireEvent.click(screen.getByTestId("swarm-tab-board"));
+      expect(screen.getByTestId("swarm-message-1")).toBeTruthy();
+      expect(screen.queryByTestId("swarm-feed-top-spacer")).toBeNull();
+    } finally {
+      heightSpy.mockRestore();
+      widthSpy.mockRestore();
+    }
+  });
+
+  it("does not eagerly tokenize all messages on Overview/Members tabs and preserves edited reply draft across tab switches", () => {
+    const state = buildLargeSwarmState(200);
+    render(<SwarmBoardView state={state} initialTab="overview" onSendMessage={() => {}} />);
+    // Overview computes latestMessageByWorker without tokenizing all 200 messages (only visible recent highlights).
+    expect(counters.tokenizeCalls).toBeLessThan(20);
+
+    fireEvent.click(screen.getByTestId("swarm-tab-members"));
+    expect(counters.tokenizeCalls).toBeLessThan(20);
+
+    // Open Reply composer on Messages tab, replace the auto-prefilled @mention with @all, switch tabs and return.
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
+    fireEvent.click(screen.getByTestId("swarm-reply-btn-200"));
+    const input = screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement;
+    expect(input.value.startsWith("@")).toBe(true);
+    fireEvent.change(input, { target: { value: "@all custom edited draft" } });
+
+    fireEvent.click(screen.getByTestId("swarm-tab-overview"));
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
+    const restoredInput = screen.getByTestId("swarm-composer-input") as HTMLTextAreaElement;
+    expect(restoredInput.value).toBe("@all custom edited draft");
   });
 
   it("preserves reply prefill, Escape handling, and unsent draft across composer toggles", () => {

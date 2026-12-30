@@ -256,10 +256,7 @@ const MAX_CACHED_ROLLOUTS: usize = 512;
 struct RolloutCache {
     tick: u64,
     found: HashMap<(PathBuf, String), (PathBuf, u64)>,
-    missing: HashMap<(PathBuf, String), (std::time::Instant, u64)>,
 }
-
-const MISSING_ROLLOUT_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn rollout_cache() -> &'static Mutex<RolloutCache> {
     static CACHE: OnceLock<Mutex<RolloutCache>> = OnceLock::new();
@@ -271,11 +268,11 @@ fn rollout_cache() -> &'static Mutex<RolloutCache> {
 /// timestamp in front only orders the directory.
 ///
 /// Walks date directories in reverse chronological order, short-circuiting on
-/// the first (newest) match, and caches both hits (with LRU eviction) and
-/// short-lived misses so repeated quota/usage polls do not re-walk empty trees.
+/// the first (newest) match, and caches hits with LRU eviction. Misses are not
+/// cached so newly created rollouts are immediately visible to fork, reset,
+/// handoff, and usage readers.
 pub fn find_rollout(home: &Path, session_id: &str) -> Option<PathBuf> {
     let key = (home.to_path_buf(), session_id.to_owned());
-    let now = std::time::Instant::now();
     {
         let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
         cache.tick = cache.tick.wrapping_add(1);
@@ -288,12 +285,6 @@ pub fn find_rollout(home: &Path, session_id: &str) -> Option<PathBuf> {
                 return Some(candidate);
             }
             rollout_cache().lock().unwrap_or_else(|e| e.into_inner()).found.remove(&key);
-        } else if let Some((expires_at, used)) = cache.missing.get_mut(&key) {
-            if *expires_at > now {
-                *used = tick;
-                return None;
-            }
-            cache.missing.remove(&key);
         }
     }
 
@@ -312,11 +303,10 @@ pub fn find_rollout(home: &Path, session_id: &str) -> Option<PathBuf> {
             }
         }
     }
-    let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
-    cache.tick = cache.tick.wrapping_add(1);
-    let tick = cache.tick;
     if let Some(ref path) = found {
-        cache.missing.remove(&key);
+        let mut cache = rollout_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
         if !cache.found.contains_key(&key) && cache.found.len() >= MAX_CACHED_ROLLOUTS {
             if let Some(oldest) = cache
                 .found
@@ -328,18 +318,6 @@ pub fn find_rollout(home: &Path, session_id: &str) -> Option<PathBuf> {
             }
         }
         cache.found.insert(key, (path.clone(), tick));
-    } else {
-        if !cache.missing.contains_key(&key) && cache.missing.len() >= MAX_CACHED_ROLLOUTS {
-            if let Some(oldest) = cache
-                .missing
-                .iter()
-                .min_by_key(|(_, (_, used))| *used)
-                .map(|(k, _)| k.clone())
-            {
-                cache.missing.remove(&oldest);
-            }
-        }
-        cache.missing.insert(key, (now + MISSING_ROLLOUT_TTL, tick));
     }
     found
 }
@@ -387,7 +365,6 @@ pub fn copy_rollout(managed: &Path, user: &Path, session_id: &str) -> Result<boo
     cache.tick = cache.tick.wrapping_add(1);
     let tick = cache.tick;
     let key = (managed.to_path_buf(), session_id.to_owned());
-    cache.missing.remove(&key);
     if !cache.found.contains_key(&key) && cache.found.len() >= MAX_CACHED_ROLLOUTS {
         if let Some(oldest) = cache
             .found
@@ -1327,22 +1304,20 @@ url = "https://example.test/mcp"
     }
 
     #[test]
-    fn find_rollout_caches_misses_and_finds_existing_files_across_date_dirs() {
+    fn find_rollout_does_not_cache_misses_and_finds_newly_created_files_immediately() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("codex-home");
         let day = home.join("sessions/2026/12/30");
         std::fs::create_dir_all(&day).unwrap();
 
-        let sid = format!("missing-{}", uuid::Uuid::new_v4());
-        assert!(find_rollout(&home, &sid).is_none());
-        // Second call hits negative cache without erroring.
+        let sid = format!("delayed-{}", uuid::Uuid::new_v4());
         assert!(find_rollout(&home, &sid).is_none());
 
-        let present_sid = format!("present-{}", uuid::Uuid::new_v4());
-        let file = day.join(format!("rollout-2026-12-30T10-00-00-{present_sid}.jsonl"));
+        // Creating the rollout right after a miss must be visible immediately (no negative TTL poison).
+        let file = day.join(format!("rollout-2026-12-30T10-00-00-{sid}.jsonl"));
         std::fs::write(&file, "{}\n").unwrap();
-        assert_eq!(find_rollout(&home, &present_sid).as_deref(), Some(file.as_path()));
+        assert_eq!(find_rollout(&home, &sid).as_deref(), Some(file.as_path()));
         // Repeated lookup hits LRU cache.
-        assert_eq!(find_rollout(&home, &present_sid).as_deref(), Some(file.as_path()));
+        assert_eq!(find_rollout(&home, &sid).as_deref(), Some(file.as_path()));
     }
 }

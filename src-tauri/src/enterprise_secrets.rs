@@ -21,7 +21,7 @@
 //!   for sub-agents or remote machines may only request a strict subset of
 //!   their parent's scopes and may never extend expiry.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -566,6 +566,12 @@ fn pair_bucket(b0: u8, b1: u8) -> usize {
     (((b0 as usize).wrapping_mul(31)) ^ (b1 as usize)) & 1023
 }
 
+fn hash_raw_secret(raw: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(raw);
+    hasher.finalize().into()
+}
+
 /// Stateful per-stream redactor that catches raw and base64 secret echoes even when
 /// split across arbitrary chunk boundaries (PTY reads, streaming deltas, command output).
 ///
@@ -574,6 +580,10 @@ fn pair_bucket(b0: u8, b1: u8) -> usize {
 /// interactive output streams with zero latency. All buffers are zeroized on drop.
 pub struct StreamingSecretScrubber {
     needles: Vec<Zeroizing<Vec<u8>>>,
+    /// SHA-256 digests of raw secret values registered on this scrubber (distinct
+    /// from derived base64 needles) so `merge_secrets` skips work only when every
+    /// incoming raw secret has already had its full needle set generated.
+    known_raw_hashes: HashSet<[u8; 32]>,
     pending: Zeroizing<Vec<u8>>,
     /// True whenever `pending` is known to contain only valid UTF-8, enabling
     /// O(1) char-boundary checks during `push_str` instead of re-validating
@@ -586,8 +596,16 @@ pub struct StreamingSecretScrubber {
 
 impl StreamingSecretScrubber {
     pub fn new(secrets: &[&RedactedSecret]) -> Self {
+        let mut known_raw_hashes = HashSet::with_capacity(secrets.len());
+        for secret in secrets {
+            let raw = secret.expose_secret().as_bytes();
+            if !raw.is_empty() {
+                known_raw_hashes.insert(hash_raw_secret(raw));
+            }
+        }
         let mut scrubber = Self {
             needles: build_secret_needles(secrets),
+            known_raw_hashes,
             pending: Zeroizing::new(Vec::new()),
             pending_valid_utf8: true,
             min_needle_len: usize::MAX,
@@ -681,17 +699,20 @@ impl StreamingSecretScrubber {
         if secrets.is_empty() {
             return;
         }
-        // Every non-empty secret's raw bytes are always present verbatim in `self.needles`,
-        // so skip base64 encoding, sorting, and reallocation when the secret set is unchanged.
-        let all_known = secrets.iter().all(|secret| {
+        // Only skip rebuilding when every incoming raw secret has itself been
+        // registered (not merely matched by another secret's base64 encoding).
+        let mut new_secrets: Vec<&RedactedSecret> = Vec::new();
+        for &secret in secrets {
             let raw = secret.expose_secret().as_bytes();
-            raw.is_empty() || self.needles.iter().any(|n| n.as_slice() == raw)
-        });
-        if all_known {
+            if !raw.is_empty() && self.known_raw_hashes.insert(hash_raw_secret(raw)) {
+                new_secrets.push(secret);
+            }
+        }
+        if new_secrets.is_empty() {
             return;
         }
         let mut combined: Vec<Vec<u8>> = self.needles.iter().map(|n| n.as_slice().to_vec()).collect();
-        for n in build_secret_needles(secrets) {
+        for n in build_secret_needles(&new_secrets) {
             combined.push(n.as_slice().to_vec());
         }
         combined.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
@@ -5832,6 +5853,15 @@ mod tests {
         let mut tiny_out = tiny.push_str("aXbXc");
         tiny_out.push_str(&tiny.finish_str());
         assert_eq!(tiny_out, "a[REDACTED]b[REDACTED]c");
+
+        // Merging secret B whose raw value equals base64(A) must still generate and scrub base64(B).
+        let secret_b = RedactedSecret::new(b64.clone());
+        let b64_of_b = STANDARD.encode(b64.as_bytes());
+        let mut nested = StreamingSecretScrubber::from_slice(std::slice::from_ref(&secret));
+        nested.merge_secrets(&[&secret_b]);
+        let mut nested_out = nested.push_str(&format!("double={b64_of_b};"));
+        nested_out.push_str(&nested.finish_str());
+        assert_eq!(nested_out, "double=[REDACTED];");
     }
 
     #[test]

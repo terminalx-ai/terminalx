@@ -485,18 +485,28 @@ export function CombinedDiffView({
     }
   }, [shouldSyncViewed, model.files, changedFileByPath, viewed, reviewed]);
 
+  const reviewedRef = useRef(reviewed);
+  reviewedRef.current = reviewed;
+  const viewedRef = useRef(viewed);
+  viewedRef.current = viewed;
+  const changedFileByPathRef = useRef(changedFileByPath);
+  changedFileByPathRef.current = changedFileByPath;
+  const shouldSyncViewedRef = useRef(shouldSyncViewed);
+  shouldSyncViewedRef.current = shouldSyncViewed;
+
   const handleToggleFileReviewed = useCallback(
     (path: string, contentHash: string) => {
-      const wasReviewed = reviewed.getStatus(path, contentHash).reviewed;
+      const currentReviewed = reviewedRef.current;
+      const wasReviewed = currentReviewed.getStatus(path, contentHash).reviewed;
       const nextReviewed = !wasReviewed;
-      if (nextReviewed) reviewed.markReviewed(path, contentHash);
-      else reviewed.unmarkReviewed(path);
-      if (shouldSyncViewed) {
-        const cf = changedFileByPath.get(path);
-        if (cf?.blobHash) viewed.set(cf, nextReviewed);
+      if (nextReviewed) currentReviewed.markReviewed(path, contentHash);
+      else currentReviewed.unmarkReviewed(path);
+      if (shouldSyncViewedRef.current) {
+        const cf = changedFileByPathRef.current.get(path);
+        if (cf?.blobHash) viewedRef.current.set(cf, nextReviewed);
       }
     },
-    [reviewed, shouldSyncViewed, changedFileByPath, viewed],
+    [],
   );
 
   const handleMarkAllReviewed = useCallback(() => {
@@ -539,13 +549,14 @@ export function CombinedDiffView({
     setCollapsed((prev) => ({ ...prev, [filePath]: !prev[filePath] }));
   }, []);
 
+  const addComment = commentApi.addComment;
   const handleAddComment = useCallback(
     (input: InlineDiffCommentInput) => {
-      commentApi.addComment(input);
+      addComment(input);
       rangeSelection.clearSelection();
       setSendNotice(null);
     },
-    [commentApi, rangeSelection.clearSelection],
+    [addComment, rangeSelection.clearSelection],
   );
 
   const reviewedStatusByPath = useMemo(() => {

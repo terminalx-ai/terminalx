@@ -449,10 +449,16 @@ async function decodeChunk(
   localKey: Uint8Array | null,
   session: string,
   tab: string,
+  requireSealed: boolean,
 ): Promise<AgentEvent[] | null> {
+  // SQLite chunk rows must fail closed if downgraded to unencrypted plaintext;
+  // only the legacy AsyncStorage path permits pre-encryption plaintext chunks.
+  const plaintextPromise = requireSealed
+    ? (localKey ? openLongStringWithKey(localKey, raw, cKey) : Promise.resolve(null))
+    : (localKey && isSealedLocalEnvelope(raw) ? openLongStringWithKey(localKey, raw, cKey) : Promise.resolve(raw));
   const [digest, plaintext] = await Promise.all([
     chunkChecksum(raw),
-    localKey && isSealedLocalEnvelope(raw) ? openLongStringWithKey(localKey, raw, cKey) : Promise.resolve(raw),
+    plaintextPromise,
   ]);
   if (digest !== ref.checksum || plaintext === null) return null;
   let events: unknown;
@@ -492,7 +498,7 @@ async function readCacheInternal(host: string, session: string, tab: string, exp
       }
       // Verify checksums and decrypt all chunks concurrently so native bridge calls overlap.
       const decoded = await Promise.all(
-        index.chunks.map((ref, i) => decodeChunk(rawChunks[i], ref, chunkKey(host, session, tab, ref.id), localKey, session, tab)),
+        index.chunks.map((ref, i) => decodeChunk(rawChunks[i], ref, chunkKey(host, session, tab, ref.id), localKey, session, tab, true)),
       );
       if (decoded.some((chunk) => chunk === null)) return emptyTranscript();
       const chunks = decoded as AgentEvent[][];
@@ -519,7 +525,7 @@ async function readCacheInternal(host: string, session: string, tab: string, exp
     }
     const localKey = needsKey ? await getLocalStorageKey() : null;
     const decoded = await Promise.all(
-      index.chunks.map((ref, i) => decodeChunk(rawChunks[i], ref, chunkKey(host, session, tab, ref.id), localKey, session, tab)),
+      index.chunks.map((ref, i) => decodeChunk(rawChunks[i], ref, chunkKey(host, session, tab, ref.id), localKey, session, tab, false)),
     );
     if (decoded.some((chunk) => chunk === null)) return emptyTranscript();
     const chunks = decoded as AgentEvent[][];

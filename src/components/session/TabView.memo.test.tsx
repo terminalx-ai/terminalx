@@ -645,4 +645,157 @@ describe("TabView 60fps streaming memoization", () => {
       expect(screen.queryByText(/Couldn’t interrupt the turn\. Try again\./)).toBeNull();
     });
   });
+
+  it("preserves carried-over continuation history when editing the first prompt after reset clears the tab log", async () => {
+    resetSpies();
+    const { continuationPrompt, withUserMessage } = await import("@/lib/continuation");
+    const id = `tabview-edit-cont-${Math.random().toString(36).slice(2, 7)}`;
+    const tabId = `${id}-tab`;
+    activeLogs.push([id, tabId]);
+    const session: SessionEntry = {
+      id,
+      projectPath: "/workspace",
+      cwd: "/workspace",
+      title: "Edit continuation",
+      created: "",
+      modified: "",
+      archived: false,
+      pinned: false,
+      worktreeRemoved: false,
+      tabs: [
+        {
+          id: tabId,
+          harness: "claude",
+          model: "claude-opus-4-6",
+          permissionMode: "default",
+          status: "idle",
+          created: "",
+          modified: "",
+        },
+      ],
+    };
+
+    const carriedPrompt = withUserMessage(
+      continuationPrompt(
+        {
+          sessionId: id,
+          tabId: "prev-tab",
+          title: "Previous agent chat",
+          provider: "codex",
+          providerSessionId: "prev-provider-session",
+          cwd: "/workspace",
+          sourceActive: false,
+          transcriptPath: null,
+          fullUnavailableReason: null,
+          lastPrompt: "Carried summary from previous agent",
+          lastUpdate: "Done",
+          partialCapture: "Carried summary from previous agent",
+        },
+        "focused",
+      ),
+      "Original question",
+    );
+    const initialHistory: AgentEvent[] = [
+      {
+        id: `ev-${id}-1`,
+        sessionId: id,
+        tabId,
+        harness: "claude",
+        seq: 1,
+        ts: "2026-12-01T10:00:00Z",
+        payload: { type: "user_message", text: carriedPrompt, queued: false },
+      },
+      {
+        id: `ev-${id}-2`,
+        sessionId: id,
+        tabId,
+        harness: "claude",
+        seq: 2,
+        ts: "2026-12-01T10:00:01Z",
+        payload: { type: "assistant_text", text: "Old answer" },
+      },
+      {
+        id: `ev-${id}-3`,
+        sessionId: id,
+        tabId,
+        harness: "claude",
+        seq: 3,
+        ts: "2026-12-01T10:00:02Z",
+        payload: { type: "turn_completed", status: "ok", finalText: "Old answer", authFailed: false },
+      },
+    ];
+
+    spy.invoke.mockImplementation(async (command: string) => {
+      if (command === "load_tab_events") return initialHistory;
+      if (command === "load_tab_events_tail") return { events: initialHistory, hasMoreOlder: false, oldestSeq: 1 };
+      if (command === "list_harnesses") return [{ id: "claude", name: "Claude Code", available: true }];
+      if (command === "list_models" || command === "list_workspaces") return [];
+      if (command === "list_projects") return { projects: [], lastSelected: null };
+      if (command === "list_sessions") return [session];
+      if (command === "chats_dir") return "/home/.raccoon/Chats";
+      return null;
+    });
+
+    const sentPrompts: string[] = [];
+    const base = localSessionBackend(id);
+    const backend: SessionBackend = {
+      ...base,
+      send: vi.fn(async (_tid: string, text: string) => {
+        sentPrompts.push(text);
+        return { events: [], queued: false };
+      }),
+      turns: {
+        ...base.turns!,
+        previewReset: vi.fn(async () => ({
+          canRevertFiles: true,
+          unavailableReason: null,
+          files: [],
+          overlap: [],
+          overlapToken: null,
+          isRunning: false,
+          rewindStrategy: "nativeJsonl" as const,
+        })),
+        reset: vi.fn(async () => {
+          // Simulate local reloadTabHistory clearing the tab log before seq 1 and re-rendering TabView.
+          act(() => {
+            replaceTabEvents(id, tabId, []);
+            flushRaf();
+          });
+          await new Promise((r) => setTimeout(r, 10));
+          return null;
+        }),
+      },
+    };
+
+    upsertSession(session);
+    replaceTabEvents(id, tabId, initialHistory);
+
+    function Host() {
+      const current = useSessionStore().sessions.find((s) => s.id === id)!;
+      return (
+        <TooltipProvider>
+          <TabView session={current} tab={current.tabs[0]} active backend={backend} />
+        </TooltipProvider>
+      );
+    }
+
+    render(<Host />);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      flushRaf();
+    });
+
+    // Click Edit on the user prompt, update its text, and save via the inline edit submit button.
+    fireEvent.click(screen.getByRole("button", { name: /edit/i }));
+    const editor = await screen.findByDisplayValue("Original question");
+    fireEvent.change(editor, { target: { value: "Edited question" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /save|send/i })[0]);
+
+    await waitFor(() => {
+      expect(sentPrompts).toHaveLength(1);
+    });
+    expect(sentPrompts[0]).toContain("Carried summary from previous agent");
+    expect(sentPrompts[0]).toContain("Edited question");
+    expect(sentPrompts[0]).not.toContain("Original question");
+  });
 });

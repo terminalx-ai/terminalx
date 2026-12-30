@@ -70,6 +70,16 @@ export function CombinedDiffWindow({ enabled, estimate, initial = false, force =
     return () => observer.disconnect();
   }, [mounted]);
 
+  // Fallback for environments without ResizeObserver: keep dynamic height changes
+  // (inline comments, expanded context gaps, chunked lines) measured after commits.
+  useEffect(() => {
+    if (typeof ResizeObserver !== "undefined") return;
+    const el = element.current;
+    if (!mounted || !el) return;
+    const height = el.getBoundingClientRect().height;
+    if (height > 0) measured.current.height = height;
+  });
+
   useEffect(() => {
     const el = element.current;
     if (!focused || !el || typeof MutationObserver === "undefined") return;

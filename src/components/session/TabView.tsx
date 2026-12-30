@@ -2385,7 +2385,7 @@ export function TabView({
   }, [local, tab.id, attachmentsRef, setAttachments, focusDraftEnd]);
   const turnsRef = useRef(transcript.turns);
   turnsRef.current = transcript.turns;
-  const sendEditedMessage = useCallback(async (request: EditMessageRequest) => {
+  const sendEditedMessage = useCallback(async (request: EditMessageRequest, originalPromptText?: string) => {
     if (blockedRef.current) throw new Error(blockedRef.current);
     setError(null);
     setBusyRefused(null);
@@ -2412,7 +2412,9 @@ export function TabView({
           .map((file) => ({ name: file.name, path: file.path, ...(file.mediaType ? { mediaType: file.mediaType } : {}) }))
       : undefined;
     // Editing the first message after a switch rewinds to before it: the history it carried goes again.
-    const original = turnsRef.current.find((turn) => turn.prompt?.seq === request.seq)?.prompt?.text;
+    // Prefer the pre-reset prompt snapshot from handleEditMessage because resetting reloads the tab log
+    // and removes the edited turn from turnsRef.current before sendEditedMessage runs.
+    const original = originalPromptText ?? turnsRef.current.find((turn) => turn.prompt?.seq === request.seq)?.prompt?.text;
     const text = original && parseContinuationPrompt(original)?.message != null
       ? replaceUserMessage(original, request.text.trim() ? request.text : ATTACHMENT_ONLY_MESSAGE)
       : request.text;
@@ -2425,6 +2427,8 @@ export function TabView({
   }, [backend, local, tab.id, setError]);
   const handleEditMessage = useCallback(async (request: EditMessageRequest): Promise<boolean> => {
     if (!turnActions?.reset) return false;
+    // Snapshot the original prompt before resetting rewinds the tab log and clears turnsRef.current.
+    const originalPromptText = turnsRef.current.find((turn) => turn.prompt?.seq === request.seq)?.prompt?.text;
     let preview: ResetChatPreview | null = null;
     let previewFailed = false;
     if (turnActions.previewReset) {
@@ -2455,7 +2459,7 @@ export function TabView({
           initialPreview: previewFailed ? undefined : preview,
           onConfirmed: async () => {
             try {
-              await sendEditedMessage(request);
+              await sendEditedMessage(request, originalPromptText);
             } catch (e) {
               setError(local ? actionFailure(e, "Couldn’t edit the message. Try again.") : commandError(e));
               if (!getDraft(tab.id).trim() && request.text) {
@@ -2471,7 +2475,7 @@ export function TabView({
     }
     const warning = await turnActions.reset(tab.id, request.seq, false, null, "beforeTurn");
     if (warning) setError(warning);
-    await sendEditedMessage(request);
+    await sendEditedMessage(request, originalPromptText);
     return true;
   }, [turnActions, tab.id, sendEditedMessage, setError, local, commandError]);
   const handleReset = useCallback((endSeq: number, target: ResetTarget) => {

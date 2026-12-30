@@ -422,4 +422,40 @@ describe("offlineCache encrypted SQLite bridge in transcript-cache", () => {
     expect(readKinds.some((kinds) => kinds.includes("transcript"))).toBe(false);
     expect((await readCache("host-par", "s1", "t1")).cursor).toEqual(cursor(500));
   });
+
+  it("rejects unencrypted plaintext SQLite chunk rows even when their checksum matches the index", async () => {
+    const fake = createFakeExpoSqlite();
+    registerOfflineSqliteDriver(fake.driver);
+
+    const events = range(1, 5, "s-sec", "t-sec");
+    await writeCache("host-sec", "s-sec", "t-sec", {
+      events,
+      cursor: cursor(5),
+      hasEarlier: false,
+    });
+
+    // Replace the sealed SQLite chunk row with raw plaintext JSON AND update the sealed index checksum to match it.
+    const plaintextPayload = JSON.stringify(events);
+    const plaintextChecksum = sha256Hex(plaintextPayload);
+    const chunkEntry = [...fake.rows.entries()].find(([k]) => k.startsWith("host-sec:transcript:"));
+    const idxEntry = [...fake.rows.entries()].find(([k]) => k.startsWith("host-sec:checkpoint:"));
+    expect(chunkEntry).toBeTruthy();
+    expect(idxEntry).toBeTruthy();
+
+    const chunkId = chunkEntry![1].id.split(":").at(-1)!;
+    fake.rows.set(chunkEntry![0], { ...chunkEntry![1], payload: plaintextPayload });
+
+    const rewrittenIndex = JSON.stringify({
+      schema: 3,
+      cursor: cursor(5),
+      hasEarlier: false,
+      chunks: [{ id: chunkId, count: 5, checksum: plaintextChecksum }],
+    });
+    const sealedIndex = await sealLocalString(rewrittenIndex, 'terminalx:transcript:v3:["host-sec","s-sec","t-sec"]');
+    fake.rows.set(idxEntry![0], { ...idxEntry![1], payload: sealedIndex });
+
+    // SQLite readCache must fail closed and reject the downgraded plaintext chunk row.
+    const read = await readCache("host-sec", "s-sec", "t-sec");
+    expect(read.events).toEqual([]);
+  });
 });

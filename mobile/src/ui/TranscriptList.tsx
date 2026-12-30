@@ -203,7 +203,6 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
     const target = current.readAloudTargets.get(rowKey);
     if (!target) return rendered;
     const isReading = Boolean(current.readingItemId && current.readingItemId === target.id);
-    const triggerReadAloud = current.onReadAloud;
     return (
       <View
         style={[
@@ -219,7 +218,7 @@ export function TranscriptList<Item>({ data, earlier, latest, onScroll, contentC
             accessibilityLabel={isReading ? (current.readingPaused ? "Resume reading aloud" : "Reading aloud") : "Read aloud"}
             accessibilityState={{ selected: isReading }}
             hitSlop={6}
-            onPress={() => triggerReadAloud(target.id, target.text)}
+            onPress={() => renderStateRef.current.onReadAloud?.(target.id, target.text)}
             style={styles.readAloudBtn}
           >
             {isReading && !current.readingPaused ? (

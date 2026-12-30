@@ -127,4 +127,55 @@ describe("TranscriptList streaming render stability", () => {
     expect(props3.renderItem).toBe(props1.renderItem);
     expect(props3.extraData).not.toBe(props2.extraData);
   });
+
+  it("invokes the latest onReadAloud callback when a cell does not re-render across loading-to-playing transitions", () => {
+    const keyExtractor = (item: { id: string; role: string; text: string }) => item.id;
+    const renderItem = ({ item }: { item: { id: string; role: string; text: string } }) => <span>{item.text}</span>;
+    const items = [{ id: "a-1", role: "assistant", text: "Hello voice" }];
+    const loadingCallback = vi.fn();
+    const playingCallback = vi.fn();
+
+    // Render while read-aloud is in loading state (readingItemId="a-1", readingPaused=false).
+    act(() => root.render(
+      <TranscriptList
+        data={items}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        onReadAloud={loadingCallback}
+        readingItemId="a-1"
+        readingPaused={false}
+      />,
+    ));
+    const cell = flatListProps.at(-1)!.renderItem({ item: items[0], index: 0 });
+
+    // Transition loading -> playing: onReadAloud changes, but readingItemId and readingPaused stay identical.
+    act(() => root.render(
+      <TranscriptList
+        data={items}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        onReadAloud={playingCallback}
+        readingItemId="a-1"
+        readingPaused={false}
+      />,
+    ));
+
+    // Find the Pressable inside the previously rendered cell and invoke its onPress without re-rendering the cell.
+    const findPressableOnPress = (node: any): (() => void) | undefined => {
+      if (!node || typeof node !== "object") return undefined;
+      if (node.props?.testID === "read-aloud-action-a-1") return node.props.onPress;
+      const kids = Array.isArray(node.props?.children) ? node.props.children : [node.props?.children];
+      for (const child of kids) {
+        const found = findPressableOnPress(child);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    const onPress = findPressableOnPress(cell);
+    expect(onPress).toBeTypeOf("function");
+    onPress!();
+
+    expect(loadingCallback).not.toHaveBeenCalled();
+    expect(playingCallback).toHaveBeenCalledWith("a-1", "Hello voice");
+  });
 });

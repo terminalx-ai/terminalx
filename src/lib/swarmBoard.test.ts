@@ -9,6 +9,7 @@ import {
   formatMachineTargetLabel,
   formatMentionReplyPrefix,
   GENERAL_THREAD_ID,
+  getMessageMentions,
   getSwarmStatusCounts,
   getUnreadCount,
   getWorkerEffectiveModel,
@@ -281,5 +282,13 @@ describe("swarmBoard (PRO-616)", () => {
     expect(filterSwarmMessages(sorted, { query: "@p3-orchestration" }).map((m) => m.seq)).toEqual([3]);
     expect(filterSwarmMessages(sorted, { query: "#4" }).map((m) => m.seq)).toEqual([4]);
     expect(filterSwarmMessages(sorted)).not.toBe(sorted.messages);
+
+    // Cached mention arrays are frozen so consumers cannot mutate WeakMap entries.
+    const mentions = getMessageMentions(sorted.messages[0]);
+    expect(Object.isFrozen(mentions)).toBe(true);
+    expect(() => {
+      (mentions as string[]).push("tampered");
+    }).toThrow();
+    expect(getMessageMentions(sorted.messages[0])).toEqual(mentions);
   });
 });

@@ -224,4 +224,29 @@ describe("Combined review viewport bounds", () => {
     const placeholder = container.querySelector('[data-combined-placeholder="w-0"]') as HTMLElement;
     expect(placeholder.style.height).toBe("260px");
   });
+
+  it("still re-measures dynamic content height changes when ResizeObserver is unavailable", () => {
+    vi.stubGlobal("ResizeObserver", undefined);
+    let mockHeight = 140;
+    const origGbr = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return { ...origGbr.call(this), height: mockHeight } as DOMRect;
+    });
+
+    const { rerender, container } = baseRender(
+      <CombinedDiffWindow enabled initial estimate={40} name="no-ro">
+        {() => <p>initial</p>}
+      </CombinedDiffWindow>,
+    );
+    mockHeight = 310;
+    rerender(
+      <CombinedDiffWindow enabled initial estimate={40} name="no-ro">
+        {() => <p>expanded with inline comment</p>}
+      </CombinedDiffWindow>,
+    );
+    const wrapper = container.querySelector('[data-combined-window="no-ro"]')!;
+    intersect(wrapper, false);
+    const placeholder = container.querySelector('[data-combined-placeholder="no-ro"]') as HTMLElement;
+    expect(placeholder.style.height).toBe("310px");
+  });
 });

@@ -456,6 +456,7 @@ interface SwarmComposerProps {
   workers: readonly SwarmWorker[];
   replyTo: SwarmMessage | null;
   replyNonce: number;
+  appliedReplyNonceRef: MutableRefObject<number>;
   selectedThreadId: string | null;
   savedDraftRef: MutableRefObject<string>;
   onSendMessage: (draft: SwarmMessageDraft) => void;
@@ -471,6 +472,7 @@ const SwarmComposer = memo(function SwarmComposer({
   workers,
   replyTo,
   replyNonce,
+  appliedReplyNonceRef,
   selectedThreadId,
   savedDraftRef,
   onSendMessage,
@@ -479,13 +481,15 @@ const SwarmComposer = memo(function SwarmComposer({
 }: SwarmComposerProps) {
   const [draftText, setDraftText] = useState(() => {
     const saved = savedDraftRef.current;
-    if (!replyTo) return saved;
+    // Apply the reply mention prefix at most once per explicit Reply click so
+    // unmounting/remounting across tab switches preserves user-edited drafts.
+    if (!replyTo || replyNonce === 0 || appliedReplyNonceRef.current === replyNonce) return saved;
+    appliedReplyNonceRef.current = replyNonce;
     const normalized = normalizeHandle(replyTo.sender);
     if (saved.trim().startsWith(`@${normalized}`)) return saved;
     const prefix = formatMentionReplyPrefix(normalized, replyTo.seq);
     return `${prefix}${saved}`;
   });
-  const lastReplyNonceRef = useRef(replyNonce);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -498,8 +502,8 @@ const SwarmComposer = memo(function SwarmComposer({
   }, []);
 
   useEffect(() => {
-    if (replyNonce === lastReplyNonceRef.current) return;
-    lastReplyNonceRef.current = replyNonce;
+    if (replyNonce === 0 || appliedReplyNonceRef.current === replyNonce) return;
+    appliedReplyNonceRef.current = replyNonce;
     if (replyTo) {
       const normalized = normalizeHandle(replyTo.sender);
       const prefix = formatMentionReplyPrefix(normalized, replyTo.seq);
@@ -507,7 +511,7 @@ const SwarmComposer = memo(function SwarmComposer({
     }
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => window.clearTimeout(timer);
-  }, [replyTo, replyNonce]);
+  }, [replyTo, replyNonce, appliedReplyNonceRef]);
 
   const insertMention = (handle: string) => {
     const normalized = normalizeHandle(handle);
@@ -842,9 +846,11 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
   messagesRef.current = messages;
 
   const [viewportHeight, setViewportHeight] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const prevWidthRef = useRef(0);
   const [fallbackCount, setFallbackCount] = useState(INITIAL_TAIL_MESSAGES);
-  const [pinnedToTail, setPinnedToTail] = useState(true);
-  const pinnedToTailRef = useRef(true);
+  const [pinnedToTail, setPinnedToTail] = useState(autoFollow);
+  const pinnedToTailRef = useRef(autoFollow);
   pinnedToTailRef.current = pinnedToTail;
   const [band, setBand] = useState({ start: 0, end: 0 });
   const prevLengthRef = useRef(messages.length);
@@ -852,6 +858,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
   const prevFilterKeyRef = useRef(filterKey);
   const prevSwarmIdRef = useRef(swarmId);
   const prevHeightsSwarmIdRef = useRef(swarmId);
+  const prevMeasuredWidthRef = useRef(0);
   const prevExpandedRef = useRef(expandedMessages);
 
   const messageTops = useMemo(() => {
@@ -859,40 +866,56 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
       prevHeightsSwarmIdRef.current = swarmId;
       heightsRef.current.clear();
     }
+    if (viewportWidth > 0 && prevMeasuredWidthRef.current > 0 && prevMeasuredWidthRef.current !== viewportWidth) {
+      heightsRef.current.clear();
+    }
+    if (viewportWidth > 0) {
+      prevMeasuredWidthRef.current = viewportWidth;
+    }
     const indices = new Map<number, number>();
     for (let i = 0; i < messages.length; i++) {
       indices.set(messages[i].seq, i);
     }
     seqIndexRef.current = indices;
     return computeMessageTops(messages, heightsRef.current);
-  }, [swarmId, messages]);
+  }, [swarmId, messages, viewportWidth]);
   topsRef.current = messageTops;
 
-  // Reset scroll window state when switching to a different swarm run.
-  useEffect(() => {
+  // Reset scroll window state synchronously before paint when switching swarm runs.
+  useLayoutEffect(() => {
     if (prevSwarmIdRef.current === swarmId) return;
     prevSwarmIdRef.current = swarmId;
     setFallbackCount((prev) => (prev === INITIAL_TAIL_MESSAGES ? prev : INITIAL_TAIL_MESSAGES));
-    pinnedToTailRef.current = true;
-    setPinnedToTail(true);
-    setBand((prev) => (prev.start === 0 && prev.end === 0 ? prev : { start: 0, end: 0 }));
-  }, [swarmId]);
-
-  // Reset window anchor when search query or board filters change.
-  useEffect(() => {
-    if (prevFilterKeyRef.current === filterKey) return;
-    prevFilterKeyRef.current = filterKey;
-    setFallbackCount((prev) => (prev === INITIAL_TAIL_MESSAGES ? prev : INITIAL_TAIL_MESSAGES));
+    const el = feedScrollRef.current;
     if (autoFollow) {
       pinnedToTailRef.current = true;
       setPinnedToTail((prev) => (prev ? prev : true));
       setBand((prev) => (prev.start === 0 && prev.end === 0 ? prev : { start: 0, end: 0 }));
+      if (el) el.scrollTop = el.scrollHeight;
     } else {
-      const el = feedScrollRef.current;
       if (el) el.scrollTop = 0;
       pinnedToTailRef.current = false;
       setPinnedToTail((prev) => (prev ? false : prev));
-      setBand(computeVisibleMessageWindow(topsRef.current, 0, el?.clientHeight ?? viewportHeight, false));
+      setBand(computeVisibleMessageWindow(topsRef.current, 0, el?.clientHeight ?? viewportHeight, false, INITIAL_TAIL_MESSAGES));
+    }
+  }, [swarmId, autoFollow, viewportHeight]);
+
+  // Reset window anchor synchronously before paint when search query or board filters change.
+  useLayoutEffect(() => {
+    if (prevFilterKeyRef.current === filterKey) return;
+    prevFilterKeyRef.current = filterKey;
+    setFallbackCount((prev) => (prev === INITIAL_TAIL_MESSAGES ? prev : INITIAL_TAIL_MESSAGES));
+    const el = feedScrollRef.current;
+    if (autoFollow) {
+      pinnedToTailRef.current = true;
+      setPinnedToTail((prev) => (prev ? prev : true));
+      setBand((prev) => (prev.start === 0 && prev.end === 0 ? prev : { start: 0, end: 0 }));
+      if (el) el.scrollTop = el.scrollHeight;
+    } else {
+      if (el) el.scrollTop = 0;
+      pinnedToTailRef.current = false;
+      setPinnedToTail((prev) => (prev ? false : prev));
+      setBand(computeVisibleMessageWindow(topsRef.current, 0, el?.clientHeight ?? viewportHeight, false, INITIAL_TAIL_MESSAGES));
     }
   }, [filterKey, autoFollow, viewportHeight]);
 
@@ -911,24 +934,32 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     }
   }, [messages.length, autoFollow]);
 
-  // Keep the scroll container pinned to the newest message on mount, viewport measure, and while pinned.
+  // Keep the scroll container pinned to the newest message on mount, viewport resize, and whenever pinnedToTail flips true.
   useLayoutEffect(() => {
-    if (!autoFollow || !pinnedToTailRef.current) return;
+    if (!autoFollow || !pinnedToTail) return;
     const el = feedScrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [autoFollow, messages, filterKey, swarmId, viewportHeight]);
+  }, [autoFollow, pinnedToTail, messages, filterKey, swarmId, viewportHeight, viewportWidth]);
 
-  // Track the scroller height in real browsers so windowing tracks the actual viewport.
+  // Track both scroller height and width so windowing adapts to viewport resizes
+  // and width-driven line-wrapping invalidates stale cached row heights.
   useLayoutEffect(() => {
     const el = feedScrollRef.current;
     if (!el) return;
-    const syncHeight = () => {
+    const syncSize = () => {
       const nextHeight = Math.round(el.clientHeight) || 0;
+      const nextWidth = Math.round(el.clientWidth) || 0;
+      const widthChanged = prevWidthRef.current > 0 && nextWidth > 0 && nextWidth !== prevWidthRef.current;
+      if (nextWidth > 0) prevWidthRef.current = nextWidth;
+      if (widthChanged) {
+        heightsRef.current.clear();
+        setViewportWidth(nextWidth);
+      }
       setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
     };
-    syncHeight();
+    syncSize();
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(syncHeight);
+    const ro = new ResizeObserver(syncSize);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -959,9 +990,19 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
 
   const knownBand = band.end > band.start && band.end <= messages.length;
   const { start, end } =
-    pinnedToTail || !knownBand || viewportHeight <= 0
+    viewportHeight <= 0
       ? computeVisibleMessageWindow(messageTops, 0, viewportHeight, true, fallbackCount)
-      : band;
+      : pinnedToTail
+        ? computeVisibleMessageWindow(messageTops, 0, viewportHeight, true, fallbackCount)
+        : knownBand
+          ? band
+          : computeVisibleMessageWindow(
+              messageTops,
+              feedScrollRef.current?.scrollTop ?? 0,
+              viewportHeight,
+              false,
+              fallbackCount,
+            );
 
   // Measure rendered message rows in real browsers and anchor scrollTop when
   // above-viewport heights change so scrolling upward never jumps.
@@ -997,7 +1038,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
       if (shift !== 0 && !pinnedToTailRef.current) {
         el.scrollTop = Math.max(0, el.scrollTop + shift);
       }
-      if (pinnedToTailRef.current && autoFollow && !expandedChanged) {
+      if (pinnedToTailRef.current && !expandedChanged) {
         el.scrollTop = el.scrollHeight;
       } else if (!pinnedToTailRef.current) {
         const next = computeVisibleMessageWindow(
@@ -1010,7 +1051,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
         setBand((was) => (was.start === next.start && was.end === next.end ? was : next));
       }
     }
-  }, [messages, start, end, expandedMessages, viewportHeight, autoFollow, fallbackCount]);
+  }, [messages, start, end, expandedMessages, viewportHeight, viewportWidth, autoFollow, fallbackCount]);
 
   const useSpacers = messages.length > INITIAL_TAIL_MESSAGES && viewportHeight > 0;
   const topSpacerHeight = useSpacers ? (messageTops[start] ?? 0) : 0;
@@ -1482,6 +1523,7 @@ export function SwarmBoardView({
   const [composerOpen, setComposerOpen] = useState(false);
   const [replyTo, setReplyTo] = useState<SwarmMessage | null>(null);
   const [replyNonce, setReplyNonce] = useState(0);
+  const appliedReplyNonceRef = useRef(0);
   const savedDraftRef = useRef("");
 
   // Members tab state
@@ -1592,6 +1634,7 @@ export function SwarmBoardView({
   useEffect(() => {
     setComposerOpen(false);
     setReplyTo(null);
+    appliedReplyNonceRef.current = 0;
     savedDraftRef.current = "";
     setAddFormOpen(false);
     setSwitchingWorker(null);
@@ -1622,7 +1665,7 @@ export function SwarmBoardView({
     if (!needsLatestMessageByWorker) return EMPTY_WORKER_MSG_MAP;
     const map = new Map<string, SwarmMessage>();
     for (const msg of state.messages) {
-      const h = getCachedMessageRenderData(msg).senderHandle;
+      const h = normalizeHandle(msg.sender);
       const prev = map.get(h);
       if (!prev || msg.seq >= prev.seq) map.set(h, msg);
     }
@@ -1634,7 +1677,7 @@ export function SwarmBoardView({
     if (!needsPostsByWorker) return EMPTY_POST_COUNTS;
     const map = new Map<string, number>();
     for (const msg of state.messages) {
-      const h = getCachedMessageRenderData(msg).senderHandle;
+      const h = normalizeHandle(msg.sender);
       map.set(h, (map.get(h) ?? 0) + 1);
     }
     return map;
@@ -1872,7 +1915,7 @@ export function SwarmBoardView({
     });
     if (!fromFilter) return list;
     const normFrom = normalizeHandle(fromFilter);
-    return list.filter((m) => getCachedMessageRenderData(m).senderHandle === normFrom);
+    return list.filter((m) => normalizeHandle(m.sender) === normFrom);
   }, [activeTab, state, query, fromFilter, mentionFilter, selectedThreadId, onlyUnread]);
 
   const visibleMessages = useMemo(() => {
@@ -2047,6 +2090,7 @@ export function SwarmBoardView({
 
   const handleCancelReply = useCallback(() => {
     setReplyTo(null);
+    appliedReplyNonceRef.current = 0;
   }, []);
 
   const handleCloseComposer = useCallback(() => {
@@ -3439,6 +3483,7 @@ export function SwarmBoardView({
                   workers={state.workers}
                   replyTo={replyTo}
                   replyNonce={replyNonce}
+                  appliedReplyNonceRef={appliedReplyNonceRef}
                   selectedThreadId={selectedThreadId}
                   savedDraftRef={savedDraftRef}
                   onSendMessage={handleComposerSend}

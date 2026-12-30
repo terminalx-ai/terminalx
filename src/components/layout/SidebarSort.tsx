@@ -106,7 +106,7 @@ export function SortableActivityList({ sessions, children, onAdd, filtered = fal
  * section (another project, branch or status group) cancels.
  * Without sections the scope behaves exactly like separate sortable lists.
  */
-export function SidebarDragScope(props: {
+export function SidebarDragScope({ children, main = true, mainTarget = false, moves: allowMoves = true }: {
   children: ReactNode;
   /** The whole scope is the main list's drop zone (the flat and status layouts). */
   main?: boolean;
@@ -114,23 +114,8 @@ export function SidebarDragScope(props: {
   mainTarget?: boolean;
   moves?: boolean;
 }) {
-  const { custom } = useSidebarOrder();
   const { sections } = useLocalSections();
-  const moves = (props.moves ?? true) && sections.length > 0;
-  // Skip mounting DndContext while neither custom ordering nor section moves are enabled so row memos stay intact.
-  if (!custom && !moves) {
-    return (props.main ?? true) ? <div data-main-drop-zone="">{props.children}</div> : <>{props.children}</>;
-  }
-  return <ActiveSidebarDragScope {...props} sections={sections} moves={moves} />;
-}
-
-function ActiveSidebarDragScope({ children, main = true, mainTarget = false, sections, moves }: {
-  children: ReactNode;
-  main?: boolean;
-  mainTarget?: boolean;
-  sections: ReturnType<typeof useLocalSections>["sections"];
-  moves: boolean;
-}) {
+  const moves = allowMoves && sections.length > 0;
   const lists = useRef(new Map<string, { current: ListEntry }>()).current;
   const scope = useMemo<Scope>(() => ({ lists, moves }), [lists, moves]);
   const latestSections = useRef(sections);

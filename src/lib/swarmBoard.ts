@@ -193,7 +193,7 @@ const DONE_MARKER_RE = /(?:^|\s)\[done\](?:\s|$)/i;
 interface CachedMentionsEntry {
   text: string;
   mentionsProp: readonly string[] | undefined;
-  result: string[];
+  result: readonly string[];
 }
 
 interface CachedSearchHaystackEntry {
@@ -286,7 +286,7 @@ export function extractMentions(text: string): string[] {
 }
 
 /** Return the normalized mention handles for a message (falling back to parsing `text`). */
-export function getMessageMentions(message: Pick<SwarmMessage, "text" | "mentions">): string[] {
+export function getMessageMentions(message: Pick<SwarmMessage, "text" | "mentions">): readonly string[] {
   const cached = messageMentionsCache.get(message);
   if (cached && cached.text === message.text && cached.mentionsProp === message.mentions) {
     return cached.result;
@@ -308,12 +308,13 @@ export function getMessageMentions(message: Pick<SwarmMessage, "text" | "mention
     result = extractMentions(message.text);
   }
 
+  const frozen = Object.freeze(result);
   messageMentionsCache.set(message, {
     text: message.text,
     mentionsProp: message.mentions,
-    result,
+    result: frozen,
   });
-  return result;
+  return frozen;
 }
 
 /** Whether a message carries a `[done]` completion marker. */
