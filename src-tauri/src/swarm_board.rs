@@ -3010,7 +3010,9 @@ impl SwarmManager {
                     && m.is_live()
                     && (m.state == SwarmMemberState::Working || inst.leased.contains_key(&m.name))
             });
-            if has_active_other {
+            let has_pending_wake = inst.leased.contains_key(&bound.name)
+                || inst.pending.get(&bound.name).is_some_and(|&through| through > bound.wait_since);
+            if has_active_other || has_pending_wake {
                 return true;
             }
         }

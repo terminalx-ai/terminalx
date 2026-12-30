@@ -102,15 +102,28 @@ impl Step<'_> {
                 if *checks == LocalChecks::Passed { self.checks_passed_here(); }
                 self.merge_as_reviewed("The author session left the small findings as they are.")?;
             }
+            AuthorReport::Pending { .. } if verdict::says_checks_failed(message) => return Ok(false),
             AuthorReport::Pending { reason } => {
                 if let Some(what) = background.as_deref() {
                     self.author_pending(reason.as_deref(), what);
                 } else if self.host.agent_busy(&author) {
                     self.author_pending(reason.as_deref(), "its next turn");
-                } else if !self.p.person_spoke {
-                    self.merge_as_reviewed("The author session left the small findings as they are.")?;
+                } else if !self.p.person_spoke && !self.p.reminded && !self.halted() {
+                    self.doing = "Asking the session again";
+                    self.p.reminded = true;
+                    self.settle(State::Working, None, "Asked the author session again for its report.");
+                    self.save()?;
+                    self.host.send_fix(&author, &prompts::author_pending_reminder(), &self.p.id)?;
+                    self.record("reminder", "Asked the author session again: it reported pending, but nothing it started is still running.").session_id = Some(author.session_id);
                 } else {
-                    self.needs_you(StopReason::AuthorNotDone { detail: reason.clone().unwrap_or_else(|| "Somebody wrote to it while it looked at small findings, and it did not say that it is done.".into()) });
+                    let detail = reason.clone().unwrap_or_else(|| {
+                        if self.p.person_spoke {
+                            "Somebody wrote to it while it looked at small findings, and it did not say that it is done.".into()
+                        } else {
+                            "It reported pending, but nothing it started is still running.".into()
+                        }
+                    });
+                    self.needs_you(StopReason::AuthorNotDone { detail });
                 }
             }
             AuthorReport::Missing | AuthorReport::Answered if background.is_some() => {

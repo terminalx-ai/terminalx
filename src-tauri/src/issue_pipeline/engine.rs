@@ -1029,7 +1029,7 @@ impl Step<'_> {
             report => report,
         };
         let checks = if matches!(report, AuthorReport::Pending { .. }) {
-            None
+            verdict::says_checks_failed(message).then_some(LocalChecks::Failed)
         } else {
             verdict::reported_checks(message).filter(|checks| *checks != LocalChecks::Failed || !not_run).or(match &report { AuthorReport::Done { checks, .. } => Some(*checks), _ => None })
         };
@@ -1057,13 +1057,6 @@ impl Step<'_> {
             if fixed && self.sent_on_by_person() {
                 let summary = match &report { AuthorReport::Done { summary, .. } => summary.clone(), _ => None };
                 return self.push_sent_on(summary.as_deref());
-            }
-            if matches!(report, AuthorReport::Pending { .. } | AuthorReport::Missing)
-                && self.p.answered.is_some()
-                && self.host.background_work(&self.p.author).is_some()
-            {
-                self.author_waiting = true;
-                return Ok(());
             }
             return if fixed { self.push_ci_fix() } else { self.evaluate(Merger::Pipeline) };
         }
@@ -1114,6 +1107,8 @@ impl Step<'_> {
                     self.author_pending(reason.as_deref(), what);
                 } else if self.host.agent_busy(&self.p.author) {
                     self.author_pending(reason.as_deref(), "its next turn");
+                } else if verdict::says_checks_failed(message) {
+                    self.needs_you(StopReason::LocalChecksFailed);
                 } else {
                     let detail = reason.unwrap_or_else(|| "It reported pending, but nothing it started is still running.".into());
                     let otherwise = StopReason::AuthorNotDone { detail };

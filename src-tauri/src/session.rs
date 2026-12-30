@@ -1965,6 +1965,11 @@ struct Asker {
     turn: bool,
     /// The Autopilot run whose request alone began it.
     pipeline: Option<String>,
+    /// Pipeline provenance carried across an unbroken background-work wakeup
+    /// (background task, subagent, or swarm board wake) when the prior turn
+    /// ended normally with active background work. Cleared on any intervening
+    /// prompt, error, or stop, and never restores `turn` (person authority).
+    pipeline_continuation: Option<String>,
     /// What the app sent and the agent may not have taken yet.
     sent: Vec<SentText>,
 }
@@ -2006,10 +2011,17 @@ impl Asker {
         self.turn = typed && !holds(false) && (only_a_persons || holds(true));
         // A run's request is its own only when it is the sole message and the
         // submitted prompt matches its exact words (unwrapping CLI paste tags,
-        // while still rejecting any pre-typed terminal text joined outside them).
-        self.pipeline = match self.sent.as_slice() {
-            [only] if typed && !only.text.is_empty() && (prompt == only.text || unwrapped == only.text) => only.pipeline.clone(),
-            _ => None,
+        // while still rejecting any pre-typed terminal text joined outside them),
+        // or when a CLI self-started turn continues a pipeline turn that paused
+        // with active background work and nothing else intervened.
+        self.pipeline = if !typed && self.sent.is_empty() {
+            self.pipeline_continuation.take()
+        } else {
+            self.pipeline_continuation = None;
+            match self.sent.as_slice() {
+                [only] if typed && !only.text.is_empty() && (prompt == only.text || unwrapped == only.text) => only.pipeline.clone(),
+                _ => None,
+            }
         };
         self.turn
     }
@@ -2025,6 +2037,7 @@ impl Asker {
         let found = self.sent.iter().position(|sent| sent.seq == Some(seq)).map(|idx| self.sent.remove(idx));
         self.turn = found.as_ref().is_some_and(|sent| sent.by_person);
         self.pipeline = found.and_then(|sent| sent.pipeline);
+        self.pipeline_continuation = None;
         self.turn
     }
 }
@@ -5475,7 +5488,7 @@ impl SessionManager {
                     rt.turn_started_at = Some(ActiveInstant::now());
                     // A provider-reopened turn was not initiated by a person prompt.
                     rt.asker.turn = false;
-                    rt.asker.pipeline = None;
+                    rt.asker.pipeline = rt.asker.pipeline_continuation.take();
                     reopened_turn = true;
                 }
                 if rt.status != TabStatus::InProgress && rt.pending.is_empty() {
@@ -5500,7 +5513,7 @@ impl SessionManager {
                     rt.turn_started_at = Some(ActiveInstant::now());
                     // Reactive post-settle wakeups are never person-initiated turns.
                     rt.asker.turn = false;
-                    rt.asker.pipeline = None;
+                    rt.asker.pipeline = rt.asker.pipeline_continuation.take();
                     reopened_turn = true;
                     // Not kept above, where the turn was still closed: without
                     // it the reply would be saved with its beginning missing.
@@ -5801,6 +5814,9 @@ impl SessionManager {
                 }
             } else if matches!(event, StructuredEvent::TurnCompleted { .. } | StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) && !rt.turn_open {
                 rt.asker.turn = false;
+                if matches!(event, StructuredEvent::TurnFailed { .. } | StructuredEvent::ProviderExited { .. }) {
+                    rt.asker.pipeline_continuation = None;
+                }
             }
             retire
         };
@@ -5829,15 +5845,18 @@ impl SessionManager {
         } else if let Some((status, final_text, detail, generation)) = automation_turn_done {
             match status {
                 TurnStatus::Ok => {
+                    self.arm_pipeline_continuation(rt_arc, session_id, tab_id, generation);
                     self.observer.automation_completed(session_id, tab_id, final_text, generation);
                 }
                 TurnStatus::Error => {
+                    rt_arc.lock().unwrap().asker.pipeline_continuation = None;
                     let message = detail
                         .or(final_text)
                         .unwrap_or_else(|| "The automation turn failed.".to_string());
                     self.observer.automation_failed(session_id, tab_id, &message);
                 }
                 TurnStatus::Aborted => {
+                    rt_arc.lock().unwrap().asker.pipeline_continuation = None;
                     // A detail says how its process ended. Without one a person stopped it, and
                     // that is said before the agent's own last words: a pipeline goes on after a
                     // turn that broke, not after one a person stopped.
@@ -10050,6 +10069,71 @@ impl SessionManager {
         self.send_pressed_inner(session_id, tab_id, text, Vec::new(), None, Vec::new(), None, None, CameFrom { pipeline: Some(pipeline), ..crate::recovery_log::Origin::Programmatic.into() })
     }
 
+    /// Deliver a swarm board wake to an idle member tab. When the tab's prior
+    /// pipeline-owned turn paused with active background work and nothing else
+    /// intervened, preserve `pipeline_continuation` for the wake turn without
+    /// ever granting person authority (`by_person` stays `false`).
+    pub(crate) fn send_from_swarm_wake(&self, session_id: &str, tab_id: &str, text: String) -> Result<SendOutcome> {
+        let pipeline = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned().and_then(|rt_arc| {
+            let mut rt = rt_arc.lock().unwrap();
+            if !rt.turn_open_for_prompts() {
+                settle_asker(&mut rt);
+            }
+            if !rt.turn_open_for_prompts() && rt.asker.sent.is_empty() && rt.queued.is_empty() {
+                rt.asker.pipeline_continuation.take()
+            } else {
+                rt.asker.pipeline_continuation = None;
+                None
+            }
+        });
+        self.send_pressed_inner(
+            session_id,
+            tab_id,
+            text,
+            Vec::new(),
+            None,
+            Vec::new(),
+            None,
+            None,
+            CameFrom { pipeline: pipeline.as_deref(), ..crate::recovery_log::Origin::Programmatic.into() },
+        )
+    }
+
+    /// When a pipeline-owned turn completes normally while work it started is
+    /// still running in the background, arm `asker.pipeline_continuation` so an
+    /// unbroken background wakeup (structured reactive wakeup, CLI self-started
+    /// turn, or swarm board wake) keeps `turn_for` without ever restoring person
+    /// authority.
+    fn arm_pipeline_continuation(&self, rt_arc: &Arc<Mutex<TabRuntime>>, session_id: &str, tab_id: &str, generation: u64) {
+        let candidate = {
+            let mut rt = rt_arc.lock().unwrap();
+            if rt.turn_open || rt.turn_generation != generation {
+                return;
+            }
+            settle_asker(&mut rt);
+            if !rt.asker.sent.is_empty() || !rt.queued.is_empty() || rt.held_queue.next.is_some() {
+                rt.asker.pipeline_continuation = None;
+                return;
+            }
+            rt.asker.pipeline.clone()
+        };
+        let Some(pipeline_id) = candidate else { return };
+        if self.background_work(session_id, tab_id).is_none() {
+            return;
+        }
+        let mut rt = rt_arc.lock().unwrap();
+        if !rt.turn_open && rt.turn_generation == generation {
+            settle_asker(&mut rt);
+            if rt.asker.sent.is_empty()
+                && rt.queued.is_empty()
+                && rt.held_queue.next.is_none()
+                && rt.asker.pipeline.as_deref() == Some(pipeline_id.as_str())
+            {
+                rt.asker.pipeline_continuation = Some(pipeline_id);
+            }
+        }
+    }
+
     /// Whether the turn a tab is in, or was in last, began with that run's
     /// request and nothing else. Known only while the runtime lives.
     pub(crate) fn turn_by_pipeline(&self, session_id: &str, tab_id: &str, pipeline: &str) -> bool {
@@ -10505,6 +10589,7 @@ impl SessionManager {
         if idle { settle_asker(&mut rt); }
         let pipeline = from.pipeline.map(str::to_owned);
         let alone = rt.asker.sent.is_empty();
+        rt.asker.pipeline_continuation = None;
         rt.asker.sent.push(SentText { seq: None, by_person: from.by_person, pipeline: pipeline.clone(), text: bare(text) });
         // Only an idle send begins the active turn now; a mid-turn send is
         // either queued (and restores its per-message provenance via
@@ -11880,6 +11965,7 @@ impl SessionManager {
         rt.turn_open = false;
         rt.open_tool_calls.clear();
         rt.structured_active_subagents.clear();
+        rt.asker.pipeline_continuation = None;
     }
 
     /// Pop the next `StructuredStdio` queued message and mark its turn started.
@@ -18394,9 +18480,13 @@ impl SessionManager {
         match result {
             Ok(final_message) => {
                 if let Some(watch) = watch { watch.lock().unwrap().automation_turn_completed(started, finished, final_message.as_deref()); }
+                self.arm_pipeline_continuation(rt_arc, &session, &tab, generation);
                 self.observer.automation_completed(&session, &tab, final_message, generation);
             }
-            Err(kind) => self.observer.automation_failed(&session, &tab, kind.message()),
+            Err(kind) => {
+                rt_arc.lock().unwrap().asker.pipeline_continuation = None;
+                self.observer.automation_failed(&session, &tab, kind.message());
+            }
         }
         drop(completion);
         crate::swarm_host::on_turn_completed(self, &session, &tab, swarm_outcome);
