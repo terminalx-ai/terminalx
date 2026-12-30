@@ -13,7 +13,7 @@ Words used here:
   computer" reads that way there.
 - **Machine**: the other computer, the one being operated.
 
-Open Settings → Machines to get started. TerminalX 0.2.35 makes this page
+Open Settings → Updates and devices → Machines and SSH to get started. TerminalX 0.2.35 makes this page
 available by default.
 
 ## What you need
@@ -35,10 +35,10 @@ cannot read your prompts, terminals or files.
 
 A Mac mini, another Mac, or a Windows PC you own.
 
-1. **On that computer**, open Settings → Machines and turn on **Let other
+1. **On that computer**, open Settings → Updates and devices → Machines and SSH and turn on **Let other
    computers operate this computer**. It is off until you turn it on. While it
    is off, that computer listens for no one.
-2. **On this computer**, open Settings → Machines and choose **Add a machine**.
+2. **On this computer**, open Settings → Updates and devices → Machines and SSH and choose **Add a machine**.
    Then either:
    - **On your account**: if both computers are signed in to the same
      TerminalX account, the other computer is listed. Choose **Connect**.
@@ -84,14 +84,14 @@ A Linux server, or any computer you reach only through a terminal.
    credential when it makes the new direct connection.
    [Server relay setup](HEADLESS-SERVER.md#how-your-computer-reaches-the-server)
 4. Give the server something to work on. Either add a project from this
-   computer (open the server in Settings → Machines, then **Add a project**
+   computer (open the server in Settings → Updates and devices → Machines and SSH, then **Add a project**
    under Projects), or on the server:
 
    ```sh
    terminalx-serve projects add ~/your-repo
    ```
 
-5. Sign the agents in on the server. The server's page in Settings → Machines
+5. Sign the agents in on the server. The server's page in Settings → Updates and devices → Machines and SSH
    lists each agent with its version and whether it is signed in. **Sign in**
    and **Install** run in a terminal on the server, shown under the agent.
 
@@ -164,12 +164,12 @@ forward ports from here.").
 
 ## Remove a machine
 
-On this computer, open Settings → Machines, open the machine's **⋯** menu and
+On this computer, open Settings → Updates and devices → Machines and SSH, open the machine's **⋯** menu and
 choose **Remove from this computer**. Its section leaves the sidebar and this
 computer forgets its credential. Nothing on the machine is changed or deleted,
 and its sessions keep running there. Adding it again needs a new pairing.
 
-To end the access from the machine's side instead, open Settings → Machines on
+To end the access from the machine's side instead, open Settings → Updates and devices → Machines and SSH on
 it and choose **Revoke** beside this computer under "Computers that can operate
 this computer", or on a server run `terminalx-serve devices revoke`. To take
 TerminalX off a server altogether, run `terminalx-serve service uninstall`
@@ -177,7 +177,7 @@ there.
 
 ## Let other computers operate this computer
 
-The switch at the top of Settings → Machines decides whether other computers
+The switch at the top of Settings → Updates and devices → Machines and SSH decides whether other computers
 can operate this computer. It is off by default. While it is off, this
 computer opens no listener and registers nothing with the relay.
 
@@ -217,13 +217,13 @@ unless you tick **Answer callers from public addresses** under All
 interfaces. A computer that was already operated before this setting existed
 keeps listening as it did; if it has a public address, the page asks once
 whether to keep it or close it. The same block says which user TerminalX runs
-as. A paired machine's page (Settings → Machines → the machine) shows the same
+as. A paired machine's page (Settings → Updates and devices → Machines and SSH → the machine) shows the same
 for that machine under **Listening and privileges**, and a computer that
 manages it can change where it listens from there.
 
 ## Data privacy mode
 
 Data privacy mode turns Machines off on this computer in both directions: no
-other computer can operate it, and it operates no machine. Settings → Machines
+other computer can operate it, and it operates no machine. Settings → Updates and devices → Machines and SSH
 says so. Your machines and the computers you allowed stay paired for when it
 is off.

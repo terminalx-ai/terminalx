@@ -12183,6 +12183,22 @@ mod tests {
     }
 
     #[test]
+    fn a_path_below_a_root_is_read_with_this_computers_separators_and_never_leaves_it() {
+        let below = Path::new("out").join("clips").join("demo.mp4");
+        assert!(is_strictly_relative(&below) && is_strictly_relative(Path::new("demo.mp4")));
+        for bad in ["", "..", "../demo.mp4", "out/../../demo.mp4", "/etc/demo.mp4"] {
+            assert!(!is_strictly_relative(Path::new(bad)), "{bad}");
+        }
+        #[cfg(windows)]
+        for bad in [r"C:\demo.mp4", "C:demo.mp4", r"\server\share\demo.mp4", r"\demo.mp4", r"out\..\..\demo.mp4"] {
+            assert!(!is_strictly_relative(Path::new(bad)), "{bad}");
+        }
+        // There it is a letter of the name, and what a phone sends has none.
+        #[cfg(unix)]
+        assert!(!is_strictly_relative(Path::new(r"out\demo.mp4")));
+    }
+
+    #[test]
     fn phase1_media_preview_supports_allow_documents_and_windows_paths() {
         let _home = store::temp_home();
         let workspace = tempfile::tempdir().unwrap();
