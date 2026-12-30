@@ -235,7 +235,7 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
           <DialogHeader><DialogTitle>Approve pull request #{pr.number}?</DialogTitle>
             <DialogDescription>This submits an approving review on GitHub as {approval}.</DialogDescription>
           </DialogHeader>
-          <p className="text-sm">{data.title}</p>
+          <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{data.title}</p>
           <DialogFooter><Button variant="ghost" onClick={() => setApproval(null)}>Cancel</Button><Button variant="accent" disabled={working} onClick={() => { const viewer = approval; setApproval(null); if (viewer) void act({ kind: "approve", viewer }); }}>Confirm approval</Button></DialogFooter>
         </DialogContent>
       </Dialog>
@@ -248,7 +248,7 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
             <DialogHeader><DialogTitle>Ask for changes on pull request #{pr.number}</DialogTitle>
               <DialogDescription>This sends a review on GitHub as {asking}.</DialogDescription>
             </DialogHeader>
-            <p className="text-sm [overflow-wrap:anywhere]">{data.title}</p>
+            <p className="mb-2 text-sm text-muted-foreground [overflow-wrap:anywhere]">{data.title}</p>
             <label className="grid gap-1.5 text-sm font-medium">What should change?
               <textarea autoFocus value={wanted} onChange={(event) => setWanted(event.target.value)} disabled={working} rows={6} maxLength={65_536} className="tx-field min-h-24 w-full resize-y p-2 text-sm font-normal outline-none" />
             </label>
