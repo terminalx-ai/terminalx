@@ -900,6 +900,7 @@ impl SessionManager {
             .filter(|exit| turn_was_open || exit.sign_in_refused);
         let failed_to_start = early.is_some();
         let mut crashed_mid_turn = false;
+        let mut crashed_at_start = false;
         if let Some(exit) = early {
             // If a corrupted `--resume <id>` crashed immediately on startup (and
             // not because sign-in or the mode was refused), automatically fall back once to
@@ -983,6 +984,20 @@ impl SessionManager {
             self.publish(&mut rt, Payload::Status { text, handoff: None }, None);
             self.needs_recovery(&mut rt, kind, crate::recovery_log::Source::Connection);
             self.announce_tab(&rt);
+        } else if !by_hand && !closing && p.never_got_going() && code != Some(0) {
+            // Startup crash of an app-managed agent before it ever became ready
+            // (for example a launch error while opening a tab or bot): report
+            // why it exited and keep the tab in Chat UI instead of downgrading
+            // it to a plain shell terminal.
+            crashed_at_start = true;
+            self.release_cli(&mut rt);
+            let agent = crate::harness::display_name(&rt.harness);
+            let text = match said.as_deref() {
+                Some(said) => format!("{agent} exited: {said}"),
+                None => format!("{agent} exited."),
+            };
+            self.publish(&mut rt, Payload::Status { text, handoff: None }, None);
+            self.announce_tab(&rt);
         } else {
             self.became_terminal(&mut rt, Gone::Exited, said.as_deref());
         }
@@ -996,7 +1011,7 @@ impl SessionManager {
         // The app's own CLI was the pane's process, so the pane went with it:
         // the tab needs a shell to be the terminal it now is. A CLI started
         // by hand leaves the shell it was started from.
-        if follows && !by_hand && !failed_to_start && !crashed_mid_turn {
+        if follows && !by_hand && !failed_to_start && !crashed_mid_turn && !crashed_at_start {
             if let Err(error) = self.shell_for(&session, &tab) {
                 log::warn!("open a shell in {pane} after its agent exited: {error:#}");
             }
