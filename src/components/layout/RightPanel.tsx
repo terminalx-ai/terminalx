@@ -2065,6 +2065,7 @@ export const RightPanel = memo(function RightPanel({
                     )}
                   >
                     <WithTooltip
+                      overControls
                       label={id === "branch" && checksMark === "failed" ? "Checks · failing" : tabLabel}
                       shortcut={meta.shortcut}
                     >
@@ -2162,7 +2163,7 @@ export const RightPanel = memo(function RightPanel({
                         : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",
                     )}
                   >
-                    <WithTooltip label={panelEntryTitle(entry)}>
+                    <WithTooltip overControls label={panelEntryTitle(entry)}>
                       <button
                         type="button"
                         role="tab"
@@ -2451,7 +2452,7 @@ export const RightPanel = memo(function RightPanel({
         {/* + sits right after the last tab, outside the scrollable tablist so it never scrolls out of sight.
             With no tab open the panel already shows the launcher, so a lone + would only repeat it. */}
         {openTabCount > 0 && (
-        <WithTooltip label="New tab">
+        <WithTooltip overControls label="New tab">
           <Button
             variant="ghost"
             size="icon-xs"

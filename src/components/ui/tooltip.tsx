@@ -122,20 +122,23 @@ export function WithTooltip({
   keys: fixedKeys,
   shortcut,
   side = "bottom",
+  overControls = false,
   children,
 }: {
   label?: string;
   keys?: string[];
+  /** It opens over something to press: it goes as the pointer leaves its button, instead of staying under it and taking the click. */
+  overControls?: boolean;
   /** The action whose current keys to show, kept up to date when the reader changes them. */
   shortcut?: ShortcutId;
   side?: "top" | "bottom" | "left" | "right";
   children: React.ReactElement;
 }) {
-  if (shortcut) return <ShortcutTooltip label={label} shortcut={shortcut} side={side} children={children} />;
+  if (shortcut) return <ShortcutTooltip label={label} shortcut={shortcut} side={side} overControls={overControls} children={children} />;
   const keys = fixedKeys;
   if (!label && !keys?.length) return children;
   return (
-    <Tooltip delayDuration={400}>
+    <Tooltip delayDuration={400} disableHoverableContent={overControls}>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent side={side}>
         {label}
@@ -146,10 +149,10 @@ export function WithTooltip({
 }
 
 /** A tooltip whose keys are the action's current ones; only these follow the keymap. */
-function ShortcutTooltip({ label, shortcut, side, children }: { label?: string; shortcut: ShortcutId; side: "top" | "bottom" | "left" | "right"; children: React.ReactElement }) {
+function ShortcutTooltip({ label, shortcut, side, overControls, children }: { label?: string; shortcut: ShortcutId; side: "top" | "bottom" | "left" | "right"; overControls: boolean; children: React.ReactElement }) {
   const first = useKeymap()[shortcut][0];
   return (
-    <WithTooltip label={label} keys={first ? keycaps(first) : []} side={side}>
+    <WithTooltip label={label} keys={first ? keycaps(first) : []} side={side} overControls={overControls}>
       {children}
     </WithTooltip>
   );

@@ -8,7 +8,7 @@
 // and pressable whatever tab the panel shows and on a page with no chat, and names and notices stay readable.
 // Run after pnpm build: node scripts/webkit/bot-chat.mjs
 // BOT_CHAT_SHOTS=<dir> saves a screenshot of each case.
-import { launch, open, openSession, report, serve, sidebar, openBotPanel, openRightPanelTab } from "./harness.mjs";
+import { launch, open, openSession, report, serve, sidebar, openBotPanel, openRightPanelTab, walkTo } from "./harness.mjs";
 
 const shots = process.env.BOT_CHAT_SHOTS;
 const server = await serve();
@@ -99,6 +99,23 @@ async function smallestWindowsWindow(colorScheme) {
   buttonsOff["Bot"] = await windowButtonsOff(page);
   const note = await inspector.getByTestId("bot-undelivered").locator("p").first().evaluate((words) => ({ width: words.getBoundingClientRect().width, lines: Math.round(words.getBoundingClientRect().height / parseFloat(getComputedStyle(words).lineHeight)) }));
   if (shots) await page.screenshot({ path: `${shots}/bot-chat-smallest-${colorScheme}.png` });
+  // At rest on the panel's tab until its tooltip is open, then straight down to the page's own tab under it, and pressed.
+  await inspector.getByTestId("inspector-tab-chats").click();
+  const work = inspector.getByTestId("inspector-tab-home");
+  await page.mouse.move(500, 480);
+  await walkTo(view.getByTestId("panel-core-tab-bot"));
+  const tip = page.locator("[data-radix-popper-content-wrapper]").filter({ hasText: "Bot" });
+  await tip.waitFor();
+  const [tipBox, workBox] = [await tip.boundingBox(), await work.boundingBox()];
+  await walkTo(work);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  failed += report(`bot panel ${name}`, {
+    "the tooltip of the panel's tab opens over the page's tabs": tipBox.y + tipBox.height > workBox.y && tipBox.x < workBox.x + workBox.width && workBox.x < tipBox.x + tipBox.width,
+    "a tab under that tooltip takes the press": (await work.getAttribute("aria-selected")) === "true",
+  }, { tipBox, workBox });
+
   await inspector.getByTestId("inspector-tab-connectors").click();
   const channels = inspector.getByTestId("inspector-setup-channels");
   await channels.getByRole("button", { name: "Manage Slack" }).waitFor();
