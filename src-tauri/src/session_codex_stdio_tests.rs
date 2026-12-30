@@ -491,7 +491,7 @@ fn slow_codex_fixture(case: &str) {
 #[cfg(unix)]
 #[test]
 fn a_bots_gate_answers_native_codex_approvals() {
-    for case in ["bot-approval-refused", "bot-approval-asked"] {
+    for case in ["bot-approval-refused", "bot-approval-asked", "bot-approval-own-chat"] {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "session::codex_stdio::tests::child_fixture", "--nocapture"])
             .env(CASE, case).output().unwrap();
@@ -515,14 +515,23 @@ fn bot_approval_fixture(case: &str) {
     let bot = crate::bots::create(sink.as_ref(), "cto", "Atlas").unwrap();
     let access = if case == "bot-approval-refused" { crate::bots::BotAccess::ReadReport } else { crate::bots::BotAccess::AskOutward };
     crate::bots::update(sink.as_ref(), &bot.id, crate::bots::BotPatch { access: Some(access), harness: Some("codex".into()), ..Default::default() }).unwrap();
-    let script = RESUMING_CODEX.replace("      printf '{\"method\":\"item/agentMessage/delta\"", "      printf '{\"id\":\"approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"thread-1\",\"turnId\":\"turn-%s\",\"itemId\":\"tool\",\"command\":\"git push origin main\"}}\\n' \"$id\"\n      continue\n      printf '{\"method\":\"item/agentMessage/delta\"");
+    // The request as codex-cli 0.180.0 sends it, with a command that changes something.
+    let mut request: serde_json::Value = serde_json::from_str(include_str!("harness/codex/fixtures/command_approvals_0180.jsonl").lines().next().unwrap()).unwrap();
+    request["id"] = json!("approval");
+    for (field, value) in [("threadId", json!("thread-1")), ("turnId", json!("turn-now")), ("itemId", json!("tool")), ("command", json!("/bin/zsh -lc 'git push origin main'")), ("proposedExecpolicyAmendment", json!(["git", "push"]))] {
+        assert!(request["params"].get(field).is_some(), "{field}");
+        request["params"][field] = value;
+    }
+    std::fs::write(bin.join("request"), format!("{request}\n")).unwrap();
+    let answers = "      printf '{\"method\":\"item/agentMessage/delta\"";
+    let script = RESUMING_CODEX.replace(answers, &format!("      sed \"s/turn-now/turn-$id/\" \"$here/request\"\n      continue\n{answers}"));
     assert_ne!(script, RESUMING_CODEX);
     std::fs::write(bin.join("codex"), script).unwrap();
     std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(bin.join("answer"), "thread-1").unwrap();
     let session: index::SessionEntry = serde_json::from_value(json!({
         "id":"stdio-owner", "projectPath":root, "cwd":root, "title":"fixture",
-        "created":index::now(), "modified":index::now(), "bot": {"id": bot.id},
+        "created":index::now(), "modified":index::now(), "bot": (case != "bot-approval-own-chat").then(|| json!({"id": bot.id})),
         "tabs":[{"id":"tab", "harness":"codex", "transport":"experimentalCodexStdio", "permissionMode":"plan", "providerSessionId":"thread-1", "created":index::now()}]
     })).unwrap();
     index::save(&[session]).unwrap();
@@ -545,17 +554,32 @@ fn bot_approval_fixture(case: &str) {
     wait("the card", &|| events().iter().any(|event| matches!(event.payload, Payload::PermissionRequested { .. })));
     let reason = events().iter().find_map(|event| match &event.payload { Payload::PermissionRequested { reason, .. } => reason.clone(), _ => None }).unwrap_or_default();
     let rt = manager.runtime("stdio-owner", "tab").unwrap();
+    let answered = || frames().into_iter().find(|frame| frame["id"] == "approval").map(|frame| frame["result"].clone());
     if case == "bot-approval-refused" {
         assert!(reason.contains("Read and report") && reason.contains("`git push origin main`"), "{reason}");
-        wait("Codex told no", &|| frames().iter().any(|frame| frame["id"] == "approval" && frame["result"]["decision"] == "decline"));
+        wait("Codex told no", &|| answered().is_some());
+        assert_eq!(answered().unwrap(), json!({"decision": "decline"}));
         wait("the card settled", &|| rt.lock().unwrap().pending.is_empty());
         assert!(events().iter().any(|event| matches!(event.payload, Payload::PermissionDecided { allowed: false, .. })));
+        return;
+    }
+    if case == "bot-approval-own-chat" {
+        assert_eq!(reason, "", "no bot, so no rule of one");
     } else {
         assert!(reason.contains("asks before it changes anything") && reason.contains("`git push origin main`"), "{reason}");
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(rt.lock().unwrap().pending.len(), 1, "it waits for the owner");
-        assert!(!frames().iter().any(|frame| frame["id"] == "approval"), "nothing answered for them");
+        assert!(!reason.contains("asks for more"), "{reason}");
     }
+    std::thread::sleep(Duration::from_millis(200));
+    let request = {
+        let rt = rt.lock().unwrap();
+        assert_eq!(rt.pending.len(), 1, "it waits for the owner");
+        rt.pending.keys().next().unwrap().clone()
+    };
+    assert_eq!(answered(), None, "nothing answered for them");
+    manager.respond_permission("stdio-owner", "tab", &request, "allow").unwrap();
+    wait("Codex told yes", &|| answered().is_some());
+    assert_eq!(answered().unwrap(), json!({"decision": "accept"}), "this once, and none of the lasting rules Codex offers");
+    wait("the card settled", &|| rt.lock().unwrap().pending.is_empty());
 }
 
 #[cfg(unix)]

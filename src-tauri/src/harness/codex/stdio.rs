@@ -564,7 +564,7 @@ impl Stdio {
         if let Some(decisions) = p.get("availableDecisions").and_then(Value::as_array) {
             // Only a yes for this once has to be on offer. Codex 0.180 lists
             // "cancel" and not "decline", and honours a "decline" all the same.
-            ensure!(decisions.iter().any(|d| d == "accept"), "Codex offers approval choices this experimental client cannot represent");
+            ensure!(decisions.iter().any(|d| d == "accept"), "Codex asked for an approval that cannot be given for this once only. Nothing was approved.");
         }
         self.asks.insert(key.clone(), Ask { id: id.clone(), turn, method: method.clone() });
         Ok(vec![Action::Emit(Payload::PermissionRequested { request_id: key, tool_use_id: required(p, "itemId")?, tool_name: method, input: p.clone(), cwd: p["cwd"].as_str().map(str::to_owned), title: Some("Codex requests approval".into()), description: p["reason"].as_str().map(str::to_owned), reason: None, agent_id: None, agent_type: None, options: vec![PermissionOption { id: "allow".into(), label: "Allow once".into(), kind: PermissionOptionKind::AllowOnce }, PermissionOption { id: "deny".into(), label: "Deny".into(), kind: PermissionOptionKind::Deny }] })])

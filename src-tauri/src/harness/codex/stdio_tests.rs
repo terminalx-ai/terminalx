@@ -512,5 +512,5 @@ fn a_command_approval_as_codex_sends_it_is_shown_and_answered_once() {
     turn(&mut client);
     let mut request: Value = serde_json::from_str(recorded.lines().next().unwrap()).unwrap();
     request["params"]["availableDecisions"] = json!(["acceptForSession", "cancel"]);
-    assert!(client.handle(&request.to_string()).is_err());
+    assert!(client.handle(&request.to_string()).unwrap_err().to_string().contains("Nothing was approved"));
 }
