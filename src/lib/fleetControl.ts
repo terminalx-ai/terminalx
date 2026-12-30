@@ -36,6 +36,8 @@ interface Followed {
   watchLost: () => void;
   /** Resolves once a cut-off turn known by now is on the board, so that it is told before the next message goes. */
   tellLost: () => Promise<void>;
+  /** Its last report is on the board and it was given nothing since: its VM need not be held. */
+  told?: boolean;
 }
 
 /** The remote workers this window follows, by target, session and tab. */
@@ -232,6 +234,8 @@ function stillHolding(key: string) {
 
 function holdVm(key: string, targetToken: string) {
   if (!vmPart(targetToken)) return;
+  const follower = followed.get(key);
+  if (follower) follower.told = false;
   // Signed out, or closed for good, since: that one brings nothing back.
   if (holds.get(key)?.lease?.ended()) letVmGo(key);
   if (holds.has(key)) {
@@ -390,7 +394,10 @@ function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, ses
         if (seq >= 0) keepReportedSeq(key, seq);
         followFailures = 0;
         // Told, and at nothing new: the VM may sleep again.
-        if (!turnOpen) letVmGo(key);
+        if (!turnOpen) {
+          entry.told = true;
+          letVmGo(key);
+        }
       } catch {
         // The runtime did not take it. Let go, and follow again soon: that replays it.
         if (followed.get(key) !== entry) return;
@@ -529,7 +536,9 @@ export async function followRemoteWorkers(): Promise<void> {
         continue;
       }
       // At work when this window last knew: its report is still to come, or came while nobody listened.
-      if (worker.state === "working") holdVm(workerKey(token, worker.sessionId, worker.tabId), token);
+      // Not when it has just reported: this list can be older than that, and would keep its VM awake for nothing.
+      const key = workerKey(token, worker.sessionId, worker.tabId);
+      if (worker.state === "working" && !followed.get(key)?.told) holdVm(key, token);
       try {
         followRemoteWorker(resolveTargetClient(token).client, token, worker.sessionId, worker.tabId, { owesReport: worker.state === "working" });
       } catch {

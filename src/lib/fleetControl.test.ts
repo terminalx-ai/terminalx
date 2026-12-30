@@ -868,6 +868,13 @@ describe("a swarm worker on a cloud VM", () => {
     await settle();
     expect(reports()).toHaveLength(1);
     expect(mocks.vm!.leases).toBe(0);
+
+    // A connection changes, and the list of workers still says "working": it is older than the report.
+    const asked = mocks.vm!.asked.length;
+    mocks.cloudListeners.forEach((listener) => listener());
+    await settle();
+    expect(mocks.vm!.asked).toHaveLength(asked);
+    expect(mocks.vm!.leases).toBe(0);
   });
 
   it("does not open the VM for a worker that owes nothing", async () => {
