@@ -554,6 +554,8 @@ impl Phones {
 
     /// End connections, the live code, and the owner lease and its grants.
     pub(crate) fn stop(&self) {
+        // While its phones are still there to hear it.
+        self.host.mobile.release(&self.host, None);
         self.invalidate();
         let (connections, code) = {
             let mut state = self.state.lock().unwrap();

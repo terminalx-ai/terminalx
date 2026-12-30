@@ -714,6 +714,8 @@ impl PairingManager {
     }
 
     pub fn stop(&self) {
+        // While its phones are still there to hear it.
+        self.phone.mobile.release(&self.phone, None);
         self.stopped.store(true, Ordering::SeqCst);
         self.release_direct_port();
         self.leave_guest();

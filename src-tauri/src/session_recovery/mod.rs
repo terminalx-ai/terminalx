@@ -179,6 +179,10 @@ struct PersistedState {
 /// Runtime callback that actually sends the auto-resume prompt to a tab or Swarm worker.
 pub trait AutoResumeDispatcher: Send + Sync + 'static {
     fn dispatch_auto_resume(&self, entry: &AutoResumeEntry, prompt: &str) -> Result<()>;
+
+    /// The tab's timer was set, moved, taken away or used: [`AutoResumeWorker::goes_on_at`] may say something else.
+    /// Called with no lock of the worker held, and maybe with the tab's own.
+    fn timer_changed(&self, _session_id: &str, _tab_id: &str) {}
 }
 
 /// Normalize an epoch timestamp that may be expressed in seconds or milliseconds.
@@ -550,7 +554,16 @@ impl AutoResumeWorker {
         self.detach_runtime();
     }
 
+    /// When a turn that was cut off goes on by itself in this tab. Not for a
+    /// usage limit: that takes hours, and the person may want another account.
+    pub fn goes_on_at(&self, session_id: &str, tab_id: &str) -> Option<i64> {
+        let entry = self.get(session_id, tab_id)?;
+        (entry.cut_off.is_some() && (entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching)).then_some(entry.resume_at_ms)
+    }
+
     fn emit(&self, action: &str, entry: &AutoResumeEntry) {
+        let dispatcher = self.dispatcher.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(dispatcher) = dispatcher { dispatcher.timer_changed(&entry.session_id, &entry.tab_id); }
         let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(sink) = sink {
             sink.emit(

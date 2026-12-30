@@ -273,6 +273,10 @@ impl UsageLimit {
     }
 }
 
+/// How long after its time a chat may take to go on. Then nothing says any more that it does: its runtime may have
+/// ended. The same number is in packages/portable/src/goesOn.ts.
+pub const GOES_ON_GRACE_MS: i64 = 30_000;
+
 impl TabEntry {
     /// The terminal pane the tab lives in: its own, unless it took over a
     /// shell's (#437).
@@ -329,6 +333,22 @@ impl TabEntry {
             Some(limit) => { self.unknown.insert("usageLimit".into(), limit); }
             None => { self.unknown.remove("usageLimit"); }
         }
+    }
+
+    /// When the chat goes on by itself, in ms: its turn was cut off and its timer runs. Until then it needs nobody.
+    /// Only beside [`TabStatus::Waiting`]. Kept in `unknown`, as [`Self::turn_failed`].
+    pub fn goes_on_at(&self) -> Option<i64> { self.unknown.get("goesOnAt")?.as_i64() }
+
+    pub fn set_goes_on_at(&mut self, at: Option<i64>) {
+        match at {
+            Some(at) => { self.unknown.insert("goesOnAt".into(), at.into()); }
+            None => { self.unknown.remove("goesOnAt"); }
+        }
+    }
+
+    /// Whether the chat waits and goes on by itself, as `goesOnByItself` in packages/portable/src/goesOn.ts says it.
+    pub fn goes_on_by_itself(&self, now_ms: i64) -> bool {
+        self.status == TabStatus::Waiting && self.goes_on_at().is_some_and(|at| now_ms < at + GOES_ON_GRACE_MS)
     }
 
     /// Extra directories linked to this tab via `/add-dir` or the `@` menu (PRO-213).

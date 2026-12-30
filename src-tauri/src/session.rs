@@ -3652,6 +3652,9 @@ struct TabStatusTold {
     event: TabStatusEvent,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     turn_failed: bool,
+    /// Beside `waiting`: when it goes on by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    goes_on_at: Option<i64>,
 }
 
 /// Told to the frontend when a tab's CLI gets its terminal pane, so the pane
@@ -6722,6 +6725,8 @@ impl SessionManager {
                     )?;
                     Ok(())
                 }
+
+                fn timer_changed(&self, session_id: &str, tab_id: &str) { self.0.note_goes_on(session_id, tab_id); }
             }
             let mut dispatch_mgr = manager.clone();
             drop(dispatch_mgr.watcher_lifetime.take());
@@ -8630,7 +8635,8 @@ impl SessionManager {
         rt.status = status;
         self.observer.tab_status(rt.key(), status);
         let event = TabStatusEvent { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), status };
-        self.sink.emit("tab_status", &TabStatusTold { event, turn_failed: status == TabStatus::Completed && rt.turn_failed });
+        let goes_on_at = (status == TabStatus::Waiting).then(|| self.auto_resume.goes_on_at(&rt.session_id, &rt.tab_id)).flatten();
+        self.sink.emit("tab_status", &TabStatusTold { event, turn_failed: status == TabStatus::Completed && rt.turn_failed, goes_on_at });
         self.notify_waiters();
         true
     }
@@ -8644,8 +8650,19 @@ impl SessionManager {
         let _ = index::update_tab(&sid, &tid, |t| {
             t.status = status;
             t.set_turn_failed(failed);
+            if status != TabStatus::Waiting { t.set_goes_on_at(None); }
             Ok(())
         });
+    }
+
+    /// Keep with the tab when it goes on by itself, or that it does not any more, and tell the windows and phones.
+    /// Takes no tab's lock: the timer may be taken away under it.
+    fn note_goes_on(&self, session_id: &str, tab_id: &str) {
+        let at = self.auto_resume.goes_on_at(session_id, tab_id);
+        if index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).map(|tab| tab.goes_on_at() == at)).unwrap_or(true) { return; }
+        // Asked again under the index's lock: of two changes at once, the last one to write says what is so by then.
+        let saved = index::update_tab(session_id, tab_id, |tab| { tab.set_goes_on_at(self.auto_resume.goes_on_at(session_id, tab_id)); Ok(()) });
+        if let Ok(session) = saved.and_then(|()| index::get(session_id)) { self.sink.emit("session_updated", &session); }
     }
 
     /// The log, with any ask the running child is not actually waiting on

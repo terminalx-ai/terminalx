@@ -124,6 +124,16 @@ fn tab_activity(status: TabStatus, asked: Option<&'static str>, listed: bool, fa
         .or_else(|| (failed && status == TabStatus::Completed).then_some("turn_failed"))
 }
 
+/// Whether a waiting tab goes on by itself in a moment. It is told as work
+/// under way, so that a version that does not know the word says "Working".
+/// What the agent asks, and a stop, come first; an agent that has to be
+/// started again for it is no failed start.
+fn going_on(status: TabStatus, activity: Option<&str>, at: Option<i64>, now_ms: i64) -> bool {
+    status == TabStatus::Waiting
+        && !matches!(activity, Some("needs_permission" | "needs_answer" | "review_plan" | "stopping"))
+        && at.is_some_and(|at| now_ms < at + index::GOES_ON_GRACE_MS)
+}
+
 fn background_jobs(jobs: Vec<(String, Option<u32>, bool)>, scan: impl FnOnce() -> Option<String>) -> HashSet<String> {
     let table = jobs.iter().any(|(_, pid, known)| pid.is_some() && !known).then(scan).flatten();
     jobs.into_iter().filter_map(|(key, pid, known)| {
@@ -163,6 +173,7 @@ impl SessionManager {
         }
         self.row_prs.observe_turn_activity(&now_active);
         self.row_prs.refresh_with(projects, folders, LiveSource(self.clone()));
+        let now_ms = chrono::Utc::now().timestamp_millis();
         mine.iter().map(|(session, key)| {
             let tabs: Vec<_> = session.tabs.iter().map(|tab| {
                 let key = key_of(&session.id, &tab.id);
@@ -181,6 +192,9 @@ impl SessionManager {
                 }).unwrap_or((tab.status, None, false, tab.turn_failed()));
                 let listed = listed || self.has_active_swarm_work(&session.id, &tab.id);
                 let activity = tab_activity(status, activity, listed, failed, || self.row_prs.background(&key));
+                if going_on(status, activity, self.auto_resume.goes_on_at(&session.id, &tab.id), now_ms) {
+                    return json!({"status":TabStatus::InProgress,"activity":"going_on"});
+                }
                 json!({"status":status,"activity":activity})
             }).collect();
             let carries = eligible(session, key) && !shared.contains(&session.id);
@@ -640,6 +654,22 @@ mod tests {
         assert_eq!(shown(TabStatus::Completed, false, false), "no_changes");
         // Something of it still runs: that is what the row says first.
         assert_eq!(shown(TabStatus::Completed, true, true), "background");
+    }
+    #[test]
+    fn a_chat_that_goes_on_by_itself_is_at_work_and_not_waiting_for_the_reader() {
+        let now = 1_800_000_000_000;
+        let goes_on = |status, activity, at| going_on(status, activity, at, now);
+        assert!(goes_on(TabStatus::Waiting, None, Some(now + 10_000)));
+        assert!(goes_on(TabStatus::Waiting, Some("setup_failed"), Some(now + 10_000)), "its agent is started again for it");
+        assert!(goes_on(TabStatus::Waiting, None, Some(now - 1_000)), "its time has just come");
+        assert!(!goes_on(TabStatus::Waiting, None, Some(now - index::GOES_ON_GRACE_MS)), "its time has long passed");
+        assert!(!goes_on(TabStatus::Waiting, None, None));
+        for asks in ["needs_permission", "needs_answer", "review_plan", "stopping"] {
+            assert!(!goes_on(TabStatus::Waiting, Some(asks), Some(now + 10_000)), "{asks} comes first");
+        }
+        for status in [TabStatus::Idle, TabStatus::InProgress, TabStatus::Completed] { assert!(!goes_on(status, None, Some(now + 10_000))); }
+        let row = select(&json!({"tabs":[{"status":TabStatus::InProgress,"activity":"going_on"}]}));
+        assert_eq!((&row["id"], &row["label"], &row["detail"]), (&json!("going_on"), &json!("Working"), &json!("Goes on soon")));
     }
     #[test]
     fn local_changes_update_before_remote_poll_and_a_shared_branch_reads_one_pr() {

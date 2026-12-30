@@ -276,7 +276,7 @@ impl PhoneHost {
             "agent_event",
             Box::new(move |payload| {
                 if let Some(host) = host.upgrade() {
-                    host.mobile.capture_agent_event(&host, payload);
+                    rpc::MobileRuntime::capture_agent_event(&host, payload);
                 }
             }),
         );

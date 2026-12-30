@@ -450,6 +450,50 @@ fn fires(asked: &Asked, armed: &crate::session_recovery::AutoResumeEntry) -> usi
     asked.rig.manager.auto_resume().process_due(armed.resume_at_ms)
 }
 
+/// While a chat waits to go on by itself its tab says until when, and nobody is called for it.
+#[test]
+fn a_tab_says_when_it_goes_on_by_itself_and_only_while_it_does() {
+    let cut_off = || {
+        let asked = Asked::new();
+        asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap();
+        asked.rig.up();
+        asked.takes(TEXT);
+        asked
+    };
+    let says = || index::get(SESSION).unwrap().tab(TAB).unwrap().goes_on_at();
+    let row = |asked: &Asked| {
+        let entry = index::get(SESSION).unwrap();
+        let tab = asked.rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry))[SESSION]["tabs"][0].clone();
+        (tab["status"].as_str().unwrap().to_string(), tab["activity"].as_str().map(str::to_string))
+    };
+    let at_work = ("in_progress".to_string(), Some("going_on".to_string()));
+
+    let asked = cut_off();
+    loses_its_connection(&asked);
+    let armed = timer(&asked).expect("it goes on by itself");
+    asked.rig.wait("the tab to say so", || says() == Some(armed.resume_at_ms));
+    assert!(index::get(SESSION).unwrap().tab(TAB).unwrap().goes_on_by_itself(crate::session_recovery::AutoResumeWorker::now()));
+    assert_eq!(row(&asked), at_work);
+    assert_eq!(fires(&asked, &armed), 1);
+    assert_eq!(says(), None, "it went on");
+    drop(asked);
+
+    // Told not to: it needs the person at once.
+    let asked = cut_off();
+    loses_its_connection(&asked);
+    timer(&asked).expect("it goes on by itself");
+    asked.rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+    assert_eq!((says(), row(&asked).0.as_str()), (None, "waiting"));
+    drop(asked);
+
+    // A usage limit takes hours: the person may want another account.
+    let asked = cut_off();
+    asked.reaches_its_limit();
+    assert!(timer(&asked).is_some());
+    assert_eq!(says(), None);
+    assert_ne!(row(&asked), at_work);
+}
+
 /// A phone asked for the turn. It goes on, though the phone is out of reach by then, and only while it is paired.
 #[test]
 #[cfg(unix)]
