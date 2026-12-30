@@ -2859,6 +2859,41 @@ fn claude_api_error_at_the_pty_turn_boundary() {
     }
 }
 
+/// Codex 0.180 in a terminal calls no hook at the end of a turn it gave up on. Its record of the end carries the reason,
+/// in the words recorded from it: the turn ends as failed, once, and its warning says what kind of failure it was.
+#[test]
+fn a_turn_codex_gave_up_in_a_terminal_ends_as_failed_by_its_record() {
+    for (error, kind) in [
+        (Some("stream disconnected before completion: Transport error: network error: error decoding response body"), Some(RecoveryKind::Disconnected)),
+        (Some("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com), visit https://chatgpt.com to purchase more credits or try again at 9:13 PM."), Some(RecoveryKind::UsageLimit)),
+        (Some(r#"{"type":"error","error":{"type":"invalid_request_error","message":"The request was refused."}}"#), Some(RecoveryKind::Failed)),
+        (None, None),
+    ] {
+        let rig = Rig::working(CliKind::Codex);
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+            "title": "gave up", "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": "codex", "status": "in_progress", "created": index::now() }]
+        })).unwrap();
+        index::save(&[entry]).unwrap();
+        let error = error.map(|message| json!({ "message": message, "codex_error_info": "other" }));
+        rig.append(&format!("{}\n", json!({ "timestamp": "2026-12-30T15:38:09.685Z", "type": "event_msg",
+            "payload": { "type": "task_complete", "turn_id": "turn-1", "last_agent_message": null, "error": error } })));
+        rig.advance(PATIENCE.settle + MOMENT);
+        for _ in 0..3 {
+            rig.tick();
+        }
+        let ends: Vec<_> = rig.events().into_iter().filter_map(|ev| match ev.payload {
+            Payload::TurnCompleted { status, .. } => Some(status), _ => None,
+        }).collect();
+        assert_eq!(ends, [if kind.is_some() { TurnStatus::Error } else { TurnStatus::Ok }], "{kind:?}");
+        let status = if kind.is_some() { TabStatus::Waiting } else { TabStatus::Completed };
+        assert_eq!((rig.turn_open(), rig.status(), rig.banner()), (false, status, kind), "{kind:?}");
+        let failed: Vec<_> = kind.iter().map(|kind| kind.message().to_string()).collect();
+        assert_eq!(*rig.observer.failed.lock().unwrap(), failed, "{kind:?}");
+    }
+}
+
 /// Since 2.1.78 the CLI calls `StopFailure`, not `Stop`, when it gives up on an API error, and writes no end of the
 /// turn to its transcript: the hook alone ends it, as a failure, whether its error line came before, later or never.
 #[test]

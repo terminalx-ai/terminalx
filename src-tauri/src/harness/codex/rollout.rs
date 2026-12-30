@@ -229,7 +229,16 @@ fn decode_event(p: &Value, out: &mut Vec<Payload>) {
         // "worked for" line. The hooks are the authority (they are what closes
         // a Claude turn too, and they carry the same `last_assistant_message`),
         // so these records only carry the tail forward to them.
-        "task_complete" | "turn_aborted" => {}
+        //
+        // But a turn Codex gave up on calls no `Stop` hook, and 0.180 writes
+        // its reason nowhere else than in `task_complete`. Left out, a lost
+        // connection or a limit reads as a turn that ended well.
+        "task_complete" => {
+            if let Some(message) = p["error"]["message"].as_str().filter(|message| !message.trim().is_empty()) {
+                out.push(Payload::Error { message: message.to_string(), fatal: false, detail: None });
+            }
+        }
+        "turn_aborted" => {}
         "token_count" => {
             let info = &p["info"];
             // `last` is what the next request will carry, which is occupancy;
@@ -731,6 +740,20 @@ mod tests {
         let mut out = Vec::new();
         decode_line(r#"{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"t"}}"#, &none(), &mut out);
         assert!(out.is_empty());
+    }
+
+    /// As 0.180.0 wrote it after a connection that broke for good.
+    #[test]
+    fn a_turn_codex_gave_up_on_says_why() {
+        let gave_up = r#"{"timestamp":"2026-12-30T15:38:09.685Z","ordinal":22,"type":"event_msg","payload":{"type":"task_complete","root_turn_id":"turn-1","turn_id":"turn-1","last_agent_message":null,"error":{"message":"stream disconnected before completion: Transport error: network error: error decoding response body","codex_error_info":"other"},"started_at":1798645088,"completed_at":1798645089,"duration_ms":912}}"#;
+        let mut out = Vec::new();
+        assert_eq!(decode_marked(gave_up, &none(), &mut out), Some(TurnMark::Ended));
+        let [Payload::Error { message, fatal: false, .. }] = &out[..] else { panic!("{out:?}") };
+        assert!(message.starts_with("stream disconnected before completion"), "{message}");
+
+        let mut out = Vec::new();
+        decode_line(&gave_up.replace(r#"{"message":"stream disconnected before completion: Transport error: network error: error decoding response body","codex_error_info":"other"}"#, "null"), &none(), &mut out);
+        assert!(out.is_empty(), "{out:?}");
     }
 
     #[test]
