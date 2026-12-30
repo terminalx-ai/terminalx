@@ -5836,7 +5836,10 @@ impl Caller {
 pub(crate) const FULL_CONTROL: &str = "fullControl";
 
 /// Whether this runtime started process `pid` or what it came from: a
-/// terminal, an agent of a chat, or anything of theirs, also once they let it go.
+/// terminal, an agent of a chat, or anything of theirs. What a terminal let go
+/// is told too, on every system. What a chat's agent let go is told on macOS,
+/// and on Linux where TerminalX runs in a systemd unit of its own; elsewhere
+/// nothing the system keeps leads back to the agent.
 fn runs_below_this_app(pid: i32) -> bool {
     use crate::serve_cli::consent;
     #[cfg(windows)]
