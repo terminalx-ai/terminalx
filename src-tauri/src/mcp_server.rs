@@ -1528,6 +1528,8 @@ pub struct ControlExecutor {
     full_mode: bool,
     /// The longest a wait may take, where the connection would not outlast a longer one.
     longest_wait: Option<u64>,
+    /// Whether an app outside started this server, so that TerminalX checks with each request that it was not a tab.
+    started_by_an_app: bool,
 }
 
 impl ControlExecutor {
@@ -1536,10 +1538,10 @@ impl ControlExecutor {
     }
 
     pub fn full_from_env() -> Self {
-        Self::from_env_with_mode(true)
+        Self { started_by_an_app: true, ..Self::from_env_with_mode(true) }
     }
 
-    /// For apps that connect over HTTP.
+    /// For apps that connect over HTTP to the server TerminalX itself runs.
     pub fn full_over_http() -> Self {
         Self { longest_wait: Some(crate::mcp_full::MAX_HTTP_WAIT_SECONDS), ..Self::from_env_with_mode(true) }
     }
@@ -1560,6 +1562,7 @@ impl ControlExecutor {
             cwd,
             full_mode,
             longest_wait: None,
+            started_by_an_app: false,
         }
     }
 }
@@ -1599,6 +1602,14 @@ fn call_control_chunked_wait(
 }
 
 impl ControlExecutor {
+    /// A request as it is sent: from a server an app started, TerminalX looks whose process that is.
+    fn marked(&self, (command, mut params, timeout): (String, Value, Duration)) -> (String, Value, Duration) {
+        if self.started_by_an_app {
+            params[crate::control::FULL_CONTROL] = json!(true);
+        }
+        (command, params, timeout)
+    }
+
     fn tab_token_eligible_for_live_bot_session_tools(token: Option<&str>) -> bool {
         token.is_some_and(crate::hooks::is_tab_token) && crate::bots::enabled()
     }
@@ -1639,7 +1650,7 @@ impl ToolExecutor for ControlExecutor {
         });
         let (command, params, timeout) = if self.full_mode {
             let arguments = if name == "wait_session" { shorter_wait(arguments, self.longest_wait) } else { arguments };
-            crate::mcp_full::full_control_request(name, arguments, caller)?
+            self.marked(crate::mcp_full::full_control_request(name, arguments, caller)?)
         } else {
             let timeout = match name {
                 "ask_user_question" => QUESTION_CALL_TIMEOUT,
@@ -2322,7 +2333,7 @@ pub fn run_mcp_cli() -> Option<i32> {
                 token_access: crate::mcp_policy::McpScopes::all(),
                 token_file,
             };
-            let executor = std::sync::Arc::new(ControlExecutor::full_over_http());
+            let executor = std::sync::Arc::new(ControlExecutor { started_by_an_app: true, ..ControlExecutor::full_over_http() });
             match crate::mcp_http::serve_http_blocking(executor, config) {
                 Ok(()) => Some(0),
                 Err(err) => {
@@ -2521,12 +2532,21 @@ mod tests {
 
     #[test]
     fn update_steps_validates_snapshots_without_contacting_the_control_socket() {
-        let exec = ControlExecutor { session_id: None, tab_id: None, cwd: None, full_mode: false, longest_wait: None };
+        let exec = ControlExecutor { session_id: None, tab_id: None, cwd: None, full_mode: false, longest_wait: None, started_by_an_app: false };
         for input in [json!({}), json!({"steps":[]}), json!({"steps":[{"title":" ", "status":"done"}]}),
             json!({"steps":[{"title":"Test","status":"unknown"}]})] {
             assert!(exec.call_tool("update_steps", input).is_err());
         }
         assert!(exec.call_tool("update_steps", json!({"steps":[{"title":"Test","status":"in_progress"}]})).is_ok());
+    }
+
+    #[test]
+    fn only_a_server_an_app_started_marks_what_it_sends() {
+        let sent = |executor: ControlExecutor| executor.marked(("send".into(), json!({"text": "go"}), Duration::from_secs(1))).1;
+        assert_eq!(sent(ControlExecutor::full_from_env()), json!({"text": "go", crate::control::FULL_CONTROL: true}));
+        // TerminalX's own server for apps on the web, and a tab's server.
+        assert_eq!(sent(ControlExecutor::full_over_http()), json!({"text": "go"}));
+        assert_eq!(sent(ControlExecutor::from_env()), json!({"text": "go"}));
     }
 
     #[test]

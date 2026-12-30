@@ -463,9 +463,14 @@ impl ControlService {
         }
     }
 
-    pub fn handle(&self, request: ControlRequest) -> ControlResponse {
+    pub fn handle(&self, mut request: ControlRequest) -> ControlResponse {
         let _github_request = crate::github_process::scope();
         let id = request.id.clone();
+        if request.params.as_object_mut().is_some_and(|params| params.remove(FULL_CONTROL).is_some()) {
+            if let Err(error) = self.refuse_full_control_in_a_tab() {
+                return ControlResponse::failure(id, error);
+            }
+        }
         let _request = match self.local_lifetime.as_ref().map(|lifetime| lifetime.enter_command(request.command == "runtime.stopAll")).transpose() {
             Ok(guard) => guard,
             Err(error) => return ControlResponse::failure(id, error),
@@ -496,6 +501,31 @@ impl ControlService {
             }));
         }
         None
+    }
+
+    /// A server with full control works for an app outside TerminalX. One
+    /// started in a tab refuses to run as far as it can tell, but an agent
+    /// may give it nothing that says so, and Codex may start one before a tab
+    /// has taken that Codex. So whose process asks is settled here, for every
+    /// request, by what the system keeps of it.
+    ///
+    /// This holds back this program's own server, which marks its requests.
+    /// It is no wall around an agent that means harm: that one runs as the
+    /// person, and what it may do is the business of its session's limits.
+    fn refuse_full_control_in_a_tab(&self) -> Result<(), ControlError> {
+        let inside = crate::hooks::caller_capability().is_some() || match crate::hooks::caller() {
+            crate::hooks::Peer::InProcess => false,
+            crate::hooks::Peer::Unreadable => true,
+            crate::hooks::Peer::Pid(pid) => self.manager.runs_in_a_tab(pid) || !process_runs(pid),
+        };
+        if !inside {
+            return Ok(());
+        }
+        Err(ControlError::new(
+            "forbidden",
+            "This server controls all of TerminalX for an app outside it, and it was started from a TerminalX tab, so it does nothing here. In a tab, use the tab's own TerminalX tools or the terminalx command. An app opened from a tab counts too: open it from the Dock, the Start menu or your own terminal.",
+            None::<String>,
+        ))
     }
 
     /// A request as the control socket hands it on, for tests outside this module.
@@ -5797,6 +5827,17 @@ impl Caller {
     }
 }
 
+/// The parameter with which a server with full control (`terminalx mcp --full`) marks each request it sends.
+pub(crate) const FULL_CONTROL: &str = "fullControl";
+
+/// Whether process `pid` still runs. One that has gone can no longer be placed.
+fn process_runs(pid: i32) -> bool {
+    #[cfg(unix)]
+    return crate::serve_cli::consent::alive(pid);
+    #[cfg(windows)]
+    return u32::try_from(pid).is_ok_and(crate::win::process::is_running);
+}
+
 /// A command whose sender had exited, or could no longer be read, when it was looked at.
 fn gone() -> ControlError {
     ControlError::new(
@@ -6500,6 +6541,35 @@ mod tests {
             Arc::new(Default::default()), Arc::new(Default::default()), endpoint.clone(),
         );
         (ControlService::headless(sink.clone(), manager, endpoint, "test".into()), sink)
+    }
+
+    #[test]
+    fn a_server_with_full_control_gets_nothing_from_a_tab_and_its_answer_outside_one() {
+        let _home = crate::store::temp_home();
+        let (service, _sink) = headless_service();
+        let ask = |pid: i32, params: Value| {
+            crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(pid)));
+            let response = service.handle(ControlRequest { id: "r".into(), token: String::new(), command: "projects.list".into(), params });
+            crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+            response.error.map(|error| error.code)
+        };
+        let session: SessionEntry = serde_json::from_value(json!({
+            "id":"s1", "projectPath":"/fixture", "cwd":"/fixture", "title":"A session", "created":"now", "modified":"now",
+            "tabs":[{"id":"t1","harness":"claude","created":"now"}]
+        })).unwrap();
+        index::update(|entries| { entries.push(session.clone()); Ok(()) }).unwrap();
+        let marked = || json!({ FULL_CONTROL: true });
+        let (program, args): (_, &[&str]) = if cfg!(windows) { ("ping", &["-n", "60", "127.0.0.1"]) } else { ("sleep", &["60"]) };
+        let mut process = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = process.id() as i32;
+        assert_eq!(ask(pid, marked()), None, "no tab has it: an app outside");
+        service.manager.note_child_for_test("s1", "t1", Some(process.id()));
+        assert_eq!(ask(pid, marked()).as_deref(), Some("forbidden"));
+        assert_eq!(ask(pid, json!({})), None, "a tab's own commands are held to its limits, as before");
+        service.manager.note_child_for_test("s1", "t1", None);
+        process.kill().unwrap();
+        process.wait().unwrap();
+        assert_eq!(ask(pid, marked()).as_deref(), Some("forbidden"), "one that is gone cannot be placed");
     }
 
     #[cfg(unix)]
@@ -7449,6 +7519,33 @@ mod tests {
         assert_eq!(ask("bots.memory.list", json!({"bot": "argus"})).unwrap_err().code, "forbidden");
         assert_eq!(ask("bots.memory.list", json!({"caller": claim})).unwrap()["bot"], id.as_str());
         crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+        service.manager.terminals().kill(&chat.tabs[0].pane_id());
+        let _ = std::process::Command::new("pkill").args(["-f", &format!("^sleep {marker}$")]).status();
+    }
+
+    /// What a terminal's program let go for good, in a session of its own and
+    /// as another program, is in no tab any more, and still gets nothing as a
+    /// server with full control: its coalition tells on macOS, and on Linux
+    /// the terminal's supervisor, to which it comes.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn what_a_terminal_let_go_gets_nothing_as_a_server_with_full_control() {
+        let marker = format!("84.{}", std::process::id());
+        let script = format!("/bin/sh -c '/usr/bin/perl -e \"use POSIX; exit if fork; POSIX::setsid(); exit if fork; exec q(sleep), q({marker})\"; sleep 60'");
+        let (_home, service, _sink, _id, chat, _owners, pid) = bot_with_a_process(&script, &marker);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !matches!(service.manager.session_of_process(pid), Ok(None)) {
+            assert!(std::time::Instant::now() < deadline, "it did not let go");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let ask = |params: Value| {
+            crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(Some(pid)));
+            let response = service.handle(ControlRequest { id: "r".into(), token: String::new(), command: "projects.list".into(), params });
+            crate::hooks::TEST_CALLER_PID.with(|caller| caller.set(None));
+            response.error.map(|error| error.code)
+        };
+        assert_eq!(ask(json!({ FULL_CONTROL: true })).as_deref(), Some("forbidden"));
+        assert_eq!(ask(json!({})), None);
         service.manager.terminals().kill(&chat.tabs[0].pane_id());
         let _ = std::process::Command::new("pkill").args(["-f", &format!("^sleep {marker}$")]).status();
     }

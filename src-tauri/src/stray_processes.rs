@@ -307,7 +307,8 @@ pub(crate) fn below_a_tab() -> bool {
     below(std::process::id() as libc::pid_t, crate::serve_cli::consent::parent_of, |pid| environment(pid).iter().any(|variable| names_a_tab(variable)))
 }
 
-/// Windows shows another process's variables only through its memory, so there it is known only from this one's own.
+/// Windows shows another process's variables only through its memory. There the app tells, by the job a tab's
+/// processes run in (`control::FULL_CONTROL`).
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn below_a_tab() -> bool {
     false
@@ -496,7 +497,15 @@ mod tests {
                 command.env("RACCOON_TAB_ID", tab);
             }
             let mut child = command.spawn().unwrap();
-            let variables = environment(child.id() as libc::pid_t);
+            // On Linux a process just started has none until the kernel has laid out its new program.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let variables = loop {
+                let variables = environment(child.id() as libc::pid_t);
+                if !variables.is_empty() || std::time::Instant::now() > deadline {
+                    break variables;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
             let above = crate::serve_cli::consent::parent_of(child.id() as libc::pid_t);
             child.kill().unwrap();
             child.wait().unwrap();
