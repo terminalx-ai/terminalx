@@ -1032,7 +1032,7 @@ impl CodexProtocol {
 
     /// Process stdout in order, including EOF. Only a tab that handed a
     /// prompt to this server and still expects a result needs a failure.
-    fn receive(&mut self, frame: Option<&Value>, now_ms: u64) -> CodexParseOutput {
+    pub(crate) fn receive(&mut self, frame: Option<&Value>, now_ms: u64) -> CodexParseOutput {
         let Some(frame) = frame else {
             let mut out = CodexParseOutput::default();
             if std::mem::take(&mut self.awaiting_completion) {

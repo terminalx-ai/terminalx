@@ -85,7 +85,7 @@ describe("the recovery offer the desktop and the phone share", () => {
   });
 
   it("classifies context overflow as context_limit and keeps Compact-in-place wording intact", () => {
-    for (const msg of ["Prompt is too long", "context_length_exceeded", "context window limit reached"]) {
+    for (const msg of ["Prompt is too long", "context_length_exceeded", "context window limit reached", "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying."]) {
       expect(classifyRecovery(msg)).toBe("context_limit");
     }
     const offer = recoveryOffer("context_limit", { asks: 0, canSendContinue: true });

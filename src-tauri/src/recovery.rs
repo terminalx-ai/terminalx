@@ -31,7 +31,7 @@ pub fn is_context_limit(message: &str) -> bool {
     {
         return true;
     }
-    if text.contains("context window") && ["full", "exceeded", "limit"].iter().any(|w| text.contains(w)) {
+    if text.contains("context window") && ["full", "exceeded", "limit", "out of room"].iter().any(|w| text.contains(w)) {
         return true;
     }
     text.contains("exceeds") && text.contains("context")
@@ -1300,6 +1300,8 @@ mod lifecycle_tests {
             "Prompt is too long",
             "context_length_exceeded: max 200000 tokens",
             "Your context window limit reached",
+            // Codex 0.180.
+            "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
             "This conversation is too long; please compact",
             "Input exceeds the model's context window",
         ] {

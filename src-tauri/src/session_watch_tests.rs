@@ -8198,6 +8198,43 @@ fn a_chats_turn_that_fails_waits_with_its_warning_unless_the_failure_is_a_genera
     }
 }
 
+/// The same for Codex, from the lines its app-server 0.180 writes: an error, and the end of the turn with the same words.
+/// One it will try again is no end: without a network it waits by itself, for as long as that takes.
+#[test]
+fn a_codex_chats_turn_that_fails_waits_with_its_warning_unless_the_failure_is_a_general_one() {
+    use crate::structured_chat::{codex_pool::CodexProtocol, provider::ProviderKind};
+    for (words, warning) in [
+        ("stream disconnected before completion: Transport error: network error: error decoding response body", Some(RecoveryKind::Disconnected)),
+        ("You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 8:35 PM.", Some(RecoveryKind::UsageLimit)),
+        ("Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.", Some(RecoveryKind::ContextLimit)),
+        ("unexpected status 401 Unauthorized: Incorrect API key provided.", Some(RecoveryKind::SignedOut)),
+        (r#"{"error":{"type":"invalid_request_error","message":"The request was refused."}}"#, None),
+    ] {
+        let (rig, engine) = Rig::asked_over_pipes();
+        if let Engine::StructuredStdio(state) = &mut rig.rt.lock().unwrap().engine { state.provider = ProviderKind::Codex; }
+        let mut agent = crate::structured_chat::tests::stand_in_agent(SESSION, None);
+        (agent.provider, agent.provider_session_id) = (ProviderKind::Codex, Some("thread".into()));
+        let mut codex = CodexProtocol::new(&agent);
+        let streamed = Mutex::new(String::new());
+        let mut hear = |line: serde_json::Value| {
+            for event in codex.receive(Some(&line), 1).events { rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed); }
+        };
+        let error = |words: &str, again: bool| json!({ "method": "error", "params": { "threadId": "thread", "turnId": "turn", "willRetry": again, "error": { "message": words } } });
+        hear(json!({ "method": "turn/started", "params": { "threadId": "thread", "turn": { "id": "turn", "status": "inProgress" } } }));
+        hear(error("Reconnecting... waiting for network", true));
+        assert_eq!((rig.turn_open(), rig.status(), rig.recovery()), (true, TabStatus::InProgress, None), "{words}");
+        hear(error(words, false));
+        hear(json!({ "method": "turn/completed", "params": { "threadId": "thread", "turn": { "id": "turn", "status": "failed", "error": { "message": words } } } }));
+        let events = rig.events();
+        let raised: Vec<_> = events.iter().filter_map(|e| match &e.payload { Payload::Recovery { kind } => *kind, _ => None }).collect();
+        let ends = events.iter().filter(|e| matches!(e.payload, Payload::TurnCompleted { .. })).count();
+        assert_eq!((raised, ends), (Vec::from_iter(warning), 1), "{words}");
+        let (status, told) = { let rt = rig.rt.lock().unwrap(); (rt.status, told_failed(&rt)) };
+        assert_eq!((status, told), if warning.is_some() { (TabStatus::Waiting, false) } else { (TabStatus::Completed, true) }, "{words}");
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+}
+
 /// What the lists say of each ending, now, once the agent has exited after it, and in the next runtime.
 #[test]
 fn the_row_of_a_chat_over_pipes_says_how_its_turn_ended() {
