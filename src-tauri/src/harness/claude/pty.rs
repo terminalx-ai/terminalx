@@ -414,11 +414,14 @@ const PROMPT_GLYPHS: &[&str] = &["❯", ">"];
 /// above it with the same glyph, and the hints and status sit below it.
 ///
 /// An empty box shows a suggestion drawn faint (`Try "fix lint errors"`),
-/// or nothing at all once a prompt has been sent. Anything drawn at normal
-/// weight is in the box: typed, pasted (`[Pasted text #1 +33 lines]`), or a
-/// prompt the CLI put back when it dropped a turn before answering it. A
-/// glyph other than the prompt's says the box is in a mode the reader put it
-/// in (`!` for a shell command), and that is not empty either.
+/// or nothing at all once a prompt has been sent. So does a box after a turn
+/// that lost its connection (`Send a message to try again`). The cursor stands
+/// on the first letter of such words, which is then drawn inverse and not
+/// faint. Anything else drawn at normal weight is in the box: typed, pasted
+/// (`[Pasted text #1 +33 lines]`), or a prompt the CLI put back when it
+/// dropped a turn before answering it. A glyph other than the prompt's says
+/// the box is in a mode the reader put it in (`!` for a shell command), and
+/// that is not empty either.
 pub fn composer(screen: &vt100::Screen) -> crate::harness::tui::Composer {
     use crate::harness::tui::Composer;
     let (rows, cols) = screen.size();
@@ -448,6 +451,16 @@ pub fn composer(screen: &vt100::Screen) -> crate::harness::tui::Composer {
     let mut words = Vec::new();
     if !PROMPT_GLYPHS.contains(&glyph) {
         words.push(glyph.to_string());
+    }
+    // The cursor on the first letter of words that are faint otherwise: a
+    // suggestion too. Text of the reader's is not faint behind the cursor.
+    let mut drawn = (top + 1..bottom)
+        .flat_map(|row| (u16::from(row == top + 1)..cols).filter_map(move |col| screen.cell(row, col)))
+        .filter(|cell| !cell.contents().trim().is_empty());
+    let on_cursor = drawn.next().is_some_and(|first| first.inverse() && !first.dim());
+    let mut behind = drawn.peekable();
+    if words.is_empty() && on_cursor && behind.peek().is_some() && behind.all(|cell| cell.dim()) {
+        return Composer::Empty;
     }
     for row in top + 1..bottom {
         let mut line = String::new();
@@ -785,6 +798,23 @@ mod tests {
         let Composer::Holds(text) = composer(drawn(include_bytes!("fixtures/composer_restored.bin")).screen()) else { panic!("the restored prompt is in the box") };
         assert!(text.starts_with("This is a long prompt that the probe pastes"), "{text}");
         assert!(text.ends_with("so I want you to understand this scenario and create a proper issue with expected behavior"), "every wrapped row: {text}");
+    }
+
+    /// Claude Code 2.1.358, recorded in a pty: a turn that lost its
+    /// connection, after which the box is empty and says what to do. Its
+    /// first letter is under the cursor. A message to go on found the box
+    /// taken there, by an "S" that nobody had typed.
+    #[test]
+    fn the_hint_after_a_lost_connection_is_not_in_the_box() {
+        let lost = drawn(include_bytes!("fixtures/composer_lost_2_1_358.bin"));
+        assert!(lost.screen().contents().contains("Send a message to try again"), "{}", lost.screen().contents());
+        assert_eq!(composer(lost.screen()), Composer::Empty);
+        // What the reader typed stays theirs, wherever they moved the cursor.
+        let rule = "─".repeat(80);
+        let typed = |text: &str| composer(drawn_in(format!("{rule}\r\n❯ {text}\r\n{rule}\r\n").as_bytes(), 24, 80).screen());
+        assert_eq!(typed("\x1b[7mS\x1b[27mend it"), Composer::Holds("Send it".into()));
+        assert_eq!(typed("\x1b[7mS\x1b[27m"), Composer::Holds("S".into()));
+        assert_eq!(typed("fix\x1b[7m \x1b[27m\x1b[2mthe tests\x1b[22m"), Composer::Holds("fix".into()));
     }
 
     /// `output` as a window of this size has drawn it.
