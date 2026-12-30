@@ -1824,14 +1824,20 @@ export function CommandPalette({
       { id: "session-actions", label: "This session", labelDetail: sessionTitle ?? undefined, rows: sessionMatches.map(commandRow) },
       { id: "commands", label: "App", rows: appMatches.map(commandRow) },
     ];
+    // “mcp” is how people look for connecting an app, and a project or its folder often has the word somewhere in its
+    // name. Only a title that starts with it is more likely meant.
+    const mcp = deferredQuery.trim().toLowerCase() === "mcp";
+    const connectFirst = mcp && ![...entityMatches.sessions, ...entityMatches.workspaces, ...entityMatches.projects].some(({ item }) => item.primary.toLowerCase().startsWith("mcp"));
     const settingsFirst = searched && (settingsMatches[0]?.score ?? Infinity) < Math.min(sessionMatches[0]?.score ?? Infinity, appMatches[0]?.score ?? Infinity);
+    const actionGroups = mcp ? [...commandGroups.reverse(), settingsGroup] : settingsFirst ? [settingsGroup, ...commandGroups] : [...commandGroups, settingsGroup];
     return [
       { id: "smart", label: "Smart input", rows: smartRows },
+      ...(connectFirst ? actionGroups : []),
       { id: "sessions", label: searched ? "Sessions" : "Recent sessions", rows: allSessionRows },
       { id: "workspaces", label: searched ? "Workspaces" : "Recent workspaces", rows: workspaceRows },
       { id: "projects", label: searched ? "Projects" : "Recent projects", rows: projectRows },
       { id: "files", label: activeProject ? `Files · ${activeProject.name}` : "Files", rows: fileRows },
-      ...(settingsFirst ? [settingsGroup, ...commandGroups] : [...commandGroups, settingsGroup]),
+      ...(connectFirst ? [] : actionGroups),
     ].filter((group) => paletteScopeShows(scope, group.id));
   }, [confirmRemoveId, confirmRemoveSession, runConfirmedRemoval, leaveSubview, moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, localSessionById, projectByPath, statusForSession, unreadForSession, openSessionTab, activeSessionChipId, filterState.saved, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap]);
 
