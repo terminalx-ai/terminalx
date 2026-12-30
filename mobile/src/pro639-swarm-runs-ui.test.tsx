@@ -913,18 +913,22 @@ it("says on an agent's row that its chat waits for the person, and only on that 
     makeMember("p2-works", "working"),
     makeMember("p3-gone", "killed"),
     makeMember("p4-studio", "working", { machineTarget: { kind: "machine", hostId: "mach-7f3a" } }),
+    makeMember("p5-goes-on", "working"),
   ] });
   // An agent on another machine makes the screen look up that machine's name.
   Object.assign(api, { hasMultiMachineTransfer: vi.fn(async () => false) });
   const chat = (name: string, status: string) => ({ id: `sess-${name}`, title: name, project: "raccoon", worktree: name, modified: "today", tabs: [{ id: `tab-${name}`, harness: "claude", status }] });
-  mocks.app.sessions = [...mocks.app.sessions, chat("p1-asks", "waiting"), chat("p2-works", "in_progress"), chat("p3-gone", "waiting"), chat("p4-studio", "waiting")];
+  // Cut off, and about to go on by itself: it asks nobody.
+  const goesOn = chat("p5-goes-on", "waiting");
+  Object.assign(goesOn.tabs[0], { goesOnAt: Date.now() + 60_000 });
+  mocks.app.sessions = [...mocks.app.sessions, chat("p1-asks", "waiting"), chat("p2-works", "in_progress"), chat("p3-gone", "waiting"), chat("p4-studio", "waiting"), goesOn];
   mocks.params = { sessionId: "sess-main", swarmId: "swarm-1", tab: "members" };
   await render(<SwarmScreen />);
   await waitFor(() => { expect(container.querySelector('[data-testid="swarm-members-tab"]')).not.toBeNull(); });
   const row = (name: string) => container.querySelector(`[data-testid="swarm-member-${name}"]`)!;
   expect(row("p1-asks").textContent).toContain("Needs you");
   expect(row("p1-asks").querySelector("button")!.getAttribute("aria-label")).toContain("Needs you");
-  for (const other of ["p2-works", "p3-gone", "p4-studio"]) expect(row(other).textContent).not.toContain("Needs you");
+  for (const other of ["p2-works", "p3-gone", "p4-studio", "p5-goes-on"]) expect(row(other).textContent).not.toContain("Needs you");
 });
 
 describe("team members on another machine", () => {

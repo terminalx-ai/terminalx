@@ -425,20 +425,29 @@ describe("LiveSwarmBoard", () => {
 
       act(() => patchTab("sess-ask", "tab-ask", { status: "in_progress" }));
       await waitFor(() => expect(said()).toContain("Waiting for your go"));
+
+      // Cut off, and about to go on by itself: it asks nobody.
+      act(() => patchTab("sess-ask", "tab-ask", { status: "waiting", goesOnAt: Date.now() + 60_000 }));
+      expect(said()).toContain("Waiting for your go");
+      act(() => patchTab("sess-ask", "tab-ask", { status: "waiting", goesOnAt: null }));
+      await waitFor(() => expect(said()).toContain("Needs you"));
     } finally {
       removeSessions(["sess-ask"]);
     }
   });
 
+  const soon = Date.now() + 3_600_000;
   it.each([
-    ["machine", { source: "live" }, true],
-    ["machine", { source: "cache" }, false],
-    ["cloud", { connected: true }, true],
-    ["cloud", { connected: false }, false],
-  ] as const)("says that a worker on a %s (%o) waits for an answer: %s", async (where, known, said) => {
+    ["machine", { source: "live" }, true, {}],
+    ["machine", { source: "cache" }, false, {}],
+    ["machine", { source: "live" }, false, { goesOnAt: soon }],
+    ["cloud", { connected: true }, true, {}],
+    ["cloud", { connected: false }, false, {}],
+    ["cloud", { connected: true }, false, { goesOnAt: soon }],
+  ] as const)("says that a worker on a %s (%o) waits for an answer: %s (%o)", async (where, known, said, goesOn) => {
     const snapshot = { ...initialSnapshot, workers: [initialSnapshot.workers[0], { ...initialSnapshot.workers[0], id: "m-far", name: "far", state: "working", machineTarget: { kind: "machine", hostId: "m1" }, sessionId: "r-s", tabId: "r-t" }] };
     mocks.invoke.mockImplementation(async (cmd: string) => (cmd === "swarm_get_snapshot" ? snapshot : null));
-    remote[where] = [{ sessionId: "r-s", tabs: [{ tabId: "r-t", status: "waiting" }], ...known }];
+    remote[where] = [{ sessionId: "r-s", tabs: [{ tabId: "r-t", status: "waiting", ...goesOn }], ...known }];
     try {
       render(<LiveSwarmBoard swarmId="swarm-live-42" initialTab="members" />);
       const row = await screen.findByTestId("swarm-member-row-far");

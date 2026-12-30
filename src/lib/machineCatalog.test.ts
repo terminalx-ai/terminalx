@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTabInfo, MachineProject, RuntimeSession, WorkspaceConnectionState, WorkspaceNotification } from "@terminalx/portable/workspace";
 import type { MachineConnectionsState } from "@/lib/machineConnections";
 import type { CloudWorkspaceConnection } from "@/lib/api";
+import type { CloudAgentTab } from "@/lib/cloudAgents";
 
 // The catalog follows the connections `machineConnections` holds. Those are
 // replaced here by a fake machine runtime that answers the `machine/1` and
@@ -431,5 +432,17 @@ describe("machine catalog", () => {
       syncedAt: null,
     };
     expect(catalog.buildMachineSessions("m1", entry, []).map((row) => row.sessionId)).toEqual(["pinned-old", "newest", "middle"]);
+  });
+
+  it("says when a chat goes on by itself only as the machine says it now, and not for one that asks", () => {
+    const at = Date.now() + 60_000;
+    const cut = session("s1", "P1", "Cut off");
+    cut.tabs = [{ ...cut.tabs[0], id: "t1", status: "waiting", goesOnAt: at }];
+    const entry = (source: "live" | "cache") => ({ projects: [project("P1", "terminalx")], sessions: [cut], unread: [], source, syncedAt: null });
+    const asks = { tabId: "t1", unread: false, live: true, info: tab("s1", "waiting", { pendingPermissions: [{}] as AgentTabInfo["pendingPermissions"] }) } as unknown as CloudAgentTab;
+    const goesOnAt = (source: "live" | "cache", agents: CloudAgentTab[] = []) => catalog.buildMachineSessions("m1", entry(source), agents)[0].tabs[0].goesOnAt;
+    expect(goesOnAt("live")).toBe(at);
+    expect(goesOnAt("cache")).toBeUndefined();
+    expect(goesOnAt("live", [asks])).toBeUndefined();
   });
 });

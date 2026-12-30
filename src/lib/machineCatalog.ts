@@ -56,6 +56,8 @@ export interface MachineSessionTab {
   created?: string;
   lastMessageAt?: string | null;
   live: boolean;
+  /** When its chat goes on by itself, in ms, as the machine says now. Absent when it does not, or asks something. */
+  goesOnAt?: number;
 }
 
 /** A session on a machine, as its sidebar row, the overview and the badge read it. */
@@ -335,6 +337,7 @@ function tabRow(tab: RuntimeSession["tabs"][number], session: RuntimeSession, fi
     created: agent?.info.created ?? tab.created,
     lastMessageAt: newestMessageTime(agent?.info.lastMessageAt, tab.lastMessageAt),
     live: agent?.live ?? false,
+    ...(live && status === "waiting" && tab.goesOnAt && !agent?.info.pendingPermissions.length ? { goesOnAt: tab.goesOnAt } : {}),
   };
 }
 
