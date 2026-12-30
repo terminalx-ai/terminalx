@@ -320,6 +320,8 @@ function admitHistoryRead(
   if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) return;
   current.compactionContinuityKnown = true;
   current.loadError = undefined;
+  // Merging clears the previews when the newest saved event is the reader's message.
+  const previews = current.stream;
   const existingOldest = current.oldestLoadedSeq ?? current.events[0]?.seq;
   const pageFirst = page.events[0];
   const pageOldest = page.oldestSeq ?? pageFirst?.seq;
@@ -341,7 +343,7 @@ function admitHistoryRead(
     current.loadingOlder = false;
     current.olderLoadError = undefined;
     replaceTabEvents(sessionId, tabId, [...page.events, ...newerLive]);
-    showLiveText(sessionId, tabId, page.live);
+    showLiveText(sessionId, tabId, page.live, previews);
     return;
   }
   if (existingOldest === undefined) {
@@ -358,7 +360,7 @@ function admitHistoryRead(
     current.leadingConversation = null;
   }
   mergeTabEvents(sessionId, tabId, page.events);
-  showLiveText(sessionId, tabId, page.live);
+  showLiveText(sessionId, tabId, page.live, previews);
 }
 
 function sameBlock(a: BlockRef, b: BlockRef) {
@@ -495,9 +497,10 @@ export function holdPiece(ev: AgentEvent) {
  * Show the text of an answer still being written, as the history read just
  * merged brought it, then the pieces that came meanwhile, each once. What the
  * history or a later event finished is not shown again. Without `live` (an
- * older runtime) the previews stay as they are.
+ * older runtime) the previews stay as they are. `previews` are those from
+ * before the merge, which may have more of a text than the runtime kept.
  */
-export function showLiveText(sessionId: string, tabId: string, live: LiveText | undefined) {
+export function showLiveText(sessionId: string, tabId: string, live: LiveText | undefined, previews?: StreamBlock[]) {
   const k = key(sessionId, tabId);
   const log = logs.get(k);
   if (!log) return;
@@ -520,7 +523,7 @@ export function showLiveText(sessionId: string, tabId: string, live: LiveText | 
   const same = (a: StreamBlock, b: StreamBlock) => a.kind === b.kind && sameBlock(a.ref, b.ref);
   const shown = joined.stream.filter((b) => b.kind === "text" || b.kind === "thinking").map((b) => {
     // This window may have more of the beginning: the runtime cut it, or took the agent over in the middle of it.
-    const had = log.stream.find((s) => same(s, b));
+    const had = (previews ?? log.stream).find((s) => same(s, b));
     if (had && had.text.length >= b.text.length && had.text.endsWith(b.text)) return { ...had, done: b.done };
     const cut = live.blocks.some((l) => l.cut && l.kind === b.kind && sameBlock(l.block, b.ref));
     return { ...b, text: cut ? `…${b.text}` : b.text, startedAt: had?.startedAt ?? b.startedAt };

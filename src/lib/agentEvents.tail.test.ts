@@ -479,7 +479,7 @@ it("keeps what it has when nothing was running at the time of the read", async (
 it("reads an older runtime, which sends no running text, as before", async () => {
   const { store, texts, read } = await joining();
   store.applyEvent(piece(4, "four "));
-  await read({});
+  await read({ events: [msg(1, "go"), { ...msg(2, ""), payload: { type: "turn_started" } }] });
   store.applyEvent(piece(5, "five"));
   expect(texts()).toEqual(["four five"]);
 });
