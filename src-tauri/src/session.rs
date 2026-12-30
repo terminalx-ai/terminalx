@@ -10269,7 +10269,7 @@ impl SessionManager {
         )
     }
 
-    fn has_pending_swarm_wake(&self, session_id: &str, tab_id: &str) -> bool {
+    pub(crate) fn has_pending_swarm_wake(&self, session_id: &str, tab_id: &str) -> bool {
         let Some(host) = self.swarm_host_if_loaded() else {
             return false;
         };
