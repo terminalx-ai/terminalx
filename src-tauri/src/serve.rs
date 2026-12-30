@@ -131,6 +131,11 @@ impl Options {
     fn runs_local_work(&self) -> bool {
         self.runtime_kind == RuntimeKind::Local && !self.self_test && (self.relay_link.is_none() || self.serves_machine())
     }
+
+    /// Whether this runtime finds out after its start which cut-off turns go on by themselves.
+    fn takes_up_cut_off_turns(&self, guest_mode: bool) -> bool {
+        !guest_mode && !self.self_test && (self.runs_local_work() || self.runtime_kind == RuntimeKind::CloudWorkspace)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -937,7 +942,7 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     crate::workspace_setup::recover(&manager);
     // Dropped once it is known which turns go on by themselves; at once where none is looked at.
     let (turns_taken_up, taken_up_by) = std::sync::mpsc::channel::<()>();
-    let turns_taken_up = (options.runs_local_work() && !guest_mode).then_some(turns_taken_up);
+    let mut turns_taken_up = options.takes_up_cut_off_turns(guest_mode).then_some(turns_taken_up);
     if !options.self_test {
         manager.swarm_host().settle_after_restart_soon(taken_up_by);
     }
@@ -1004,11 +1009,13 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     if options.runtime_kind == RuntimeKind::CloudWorkspace && !options.self_test {
         manager.enable_cloud_auto_resume();
         let (manager, kept) = (manager.clone(), kept_tabs.clone());
+        let turns_taken_up = turns_taken_up.take();
         // Whose turns they were may only be judged once the workspace has said who may write.
         let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || {
-            let until = std::time::Instant::now() + Duration::from_secs(300);
+            let until = std::time::Instant::now() + crate::swarm_host::MEMBERS_KNOWN_WITHIN;
             while !manager.members_known() && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(500)); }
             manager.continue_cut_off_turns(&kept, &Default::default());
+            drop(turns_taken_up);
         });
         if let Err(error) = spawned { log::error!("continue the turns that were cut off: {error}"); }
     }
@@ -1028,6 +1035,7 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         if options.runtime_kind == RuntimeKind::Local && !options.self_test {
             // Their transcripts are read for it, which nothing here waits for.
             let (manager, kept) = (manager.clone(), kept_tabs.clone());
+            let turns_taken_up = turns_taken_up.take();
             let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || {
                 manager.continue_cut_off_turns(&kept, &automated);
                 drop(turns_taken_up);
@@ -1761,6 +1769,21 @@ mod tests {
         assert!(parse(&args(&["--runtime-kind", "cloud-workspace", "--relay-link", "/run/link.json"])).is_err(), "a cloud workspace still needs its root");
         let Command::Serve(plain) = parse(&args(&["--data-dir", "/home"])).unwrap() else { panic!("expected serve") };
         assert!(!plain.serves_machine() && plain.runs_local_work());
+    }
+
+    #[test]
+    fn teams_are_settled_only_once_it_is_known_whose_turns_go_on() {
+        let options = |list: &[&str]| match parse(&args(list)).unwrap() {
+            Command::Serve(options) => options,
+            _ => panic!("expected serve"),
+        };
+        let cloud = options(&["--runtime-kind", "cloud-workspace", "--project-root", "/w"]);
+        assert!(cloud.takes_up_cut_off_turns(false), "it looks at them once its members are known");
+        let local = options(&["--data-dir", "/home"]);
+        assert!(local.takes_up_cut_off_turns(false));
+        assert!(!local.takes_up_cut_off_turns(true), "a guest runtime looks at none");
+        let one_root = options(&["--data-dir", "/home", "--relay-link", "/run/link.json", "--project-root", "/w"]);
+        assert!(!one_root.takes_up_cut_off_turns(false));
     }
 
     #[test]
