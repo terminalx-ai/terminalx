@@ -623,6 +623,12 @@ pub fn is_auth_retry_loop(attempt: u32, reason: Option<&str>) -> bool {
     attempt >= AUTH_RETRY_LOOP_THRESHOLD && reason.is_some_and(sign_in_refused)
 }
 
+/// What a turn that ended in an error ended on: by the agent's own last words, or where it has none by the reason
+/// that came with the end.
+fn ended_on(final_text: Option<&str>, detail: Option<&str>) -> RecoveryKind {
+    RecoveryKind::classify([final_text, detail].into_iter().flatten().find(|said| !said.trim().is_empty()).unwrap_or_default())
+}
+
 /// What ends a turn or stops the agent getting any further. A tool or command
 /// that failed is neither: the agent reads the result and carries on, and a
 /// turn that ends badly says so itself.
@@ -631,7 +637,7 @@ pub fn failure(payload: &Payload) -> Option<RecoveryKind> {
         Payload::Error { message, .. } => Some(RecoveryKind::classify(message)),
         // The agent said its provider refused its sign-in, in whatever words (#667).
         Payload::TurnCompleted { auth_failed: true, .. } => Some(RecoveryKind::SignedOut),
-        Payload::TurnCompleted { status: TurnStatus::Error, final_text, .. } => Some(RecoveryKind::classify(final_text.as_deref().unwrap_or(""))),
+        Payload::TurnCompleted { status: TurnStatus::Error, final_text, detail, .. } => Some(ended_on(final_text.as_deref(), detail.as_deref())),
         // Some providers emit rate-limit warnings while requests still succeed.
         Payload::RateLimited { status, .. } if status.as_deref() == Some("rejected") => Some(RecoveryKind::UsageLimit),
         // Break Claude's blind 401/auth retry loop at attempt >= 3 instead of
@@ -747,7 +753,7 @@ pub fn sanitize(payload: &mut Payload) {
             *detail = detail.as_deref().and_then(self::detail);
         }
         Payload::TurnCompleted { status: TurnStatus::Error, final_text, auth_failed, detail, .. } => {
-            let kind = if *auth_failed { RecoveryKind::SignedOut } else { RecoveryKind::classify(final_text.as_deref().unwrap_or("")) };
+            let kind = if *auth_failed { RecoveryKind::SignedOut } else { ended_on(final_text.as_deref(), detail.as_deref()) };
             *final_text = Some(kind.message().into());
             *detail = detail.as_deref().and_then(self::detail);
         }
@@ -963,6 +969,24 @@ mod lifecycle_tests {
         assert_eq!(failure(&end(TurnStatus::Aborted, None)), None);
         assert_eq!(failure(&end(TurnStatus::Error, Some("exited"))), Some(RecoveryKind::Failed));
         assert_eq!(failure(&end(TurnStatus::Error, Some("connection closed"))), Some(RecoveryKind::Disconnected));
+    }
+    /// A chat over pipes reports a failed turn twice, as an error and as the turn's end. The end has no last words, only
+    /// the reason, and says no other thing than the error did.
+    #[test]
+    fn a_turn_that_ends_without_last_words_failed_for_the_reason_it_gives() {
+        use crate::structured_chat::{provider::StructuredEvent, structured_event_to_payloads};
+        for (reason, kind) in [
+            ("API Error: Connection error.", RecoveryKind::Disconnected),
+            ("You've hit your usage limit.", RecoveryKind::UsageLimit),
+            ("Prompt is too long", RecoveryKind::ContextLimit),
+            ("Overloaded", RecoveryKind::Capacity),
+            ("exited", RecoveryKind::Failed),
+        ] {
+            let mut payloads = structured_event_to_payloads(&StructuredEvent::TurnFailed { turn_id: None, message: reason.into(), recoverable: true });
+            assert_eq!(payloads.iter().filter_map(failure).collect::<Vec<_>>(), [kind, kind], "{reason}");
+            payloads.iter_mut().for_each(sanitize);
+            assert_eq!(payloads.iter().filter_map(failure).collect::<Vec<_>>(), [kind, kind], "{reason}, as it is kept");
+        }
     }
     fn a_retry_with_attempts_left_is_not_a_failure() {
         assert_eq!(failure(&Payload::ApiRetry { attempt: 2, max_retries: 10, reason: Some("overloaded".into()) }), None);
