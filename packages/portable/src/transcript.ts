@@ -1049,6 +1049,9 @@ export class TranscriptReducer {
               break;
             }
           }
+          // A message that waited is taken before its turn starts, and the checkpoint names that start: a place inside
+          // the turn, not its first event. Without this it opened an empty turn of nobody's, and the real one had none.
+          target ??= [...this.turns].reverse().find((candidate) => candidate.seq < payload.seq && (candidate.completed?.seq ?? 0) > payload.seq);
           const turn = target ?? this.ensureTurn(event);
           turn.checkpointSeq = payload.seq;
           if (turn.prompt && !turn.prompt.baseline && payload.base) {

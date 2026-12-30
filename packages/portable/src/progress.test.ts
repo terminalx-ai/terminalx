@@ -117,6 +117,12 @@ describe("an agent's steps over a whole conversation", () => {
     expect(twice?.changedAt).toBe(once?.changedAt);
   });
 
+  it("does not take what the app notes after the end of a turn for a later turn", () => {
+    const work = [says("Mend it"), ...steps(["Test", "done"], ["Mend", "pending"]), ended()];
+    expect(conversationSteps(talk(...work, { type: "status", text: "Session closed." } as Payload).turns)?.earlier).toBe(false);
+    expect(conversationSteps(talk(...work, { type: "assistant_text", text: "One more thing." } as Payload).turns)?.earlier).toBe(true);
+  });
+
   it("does not give one agent's list to the agent that took over", () => {
     const { turns } = talk(says("Mend it"), ...steps(["Mend", "pending"]), ended(), [says("Go on"), { harness: "codex" }]);
     expect(conversationSteps(turns)).toBeNull();

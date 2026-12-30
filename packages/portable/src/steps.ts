@@ -242,5 +242,7 @@ export function conversationSteps(turns: readonly Turn[]): ConversationSteps | n
   });
   const found = items();
   if (incomplete || !found.length) return null;
-  return { items: found, changedAt, earlier: changedIn < turns.length - 1 };
+  // What the app notes after a turn's end (a checkpoint, a line about the session) opens a turn of nobody's: no later one.
+  const later = turns.slice(changedIn + 1).some((turn) => turn.prompt || turn.work.some((item) => item.kind === "tool" || item.kind === "tool_group" || item.kind === "text" || item.kind === "reasoning"));
+  return { items: found, changedAt, earlier: later };
 }
