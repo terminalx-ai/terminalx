@@ -179,6 +179,9 @@ impl Verdict {
 pub enum AuthorReport {
     /// Done, with what the checks were and a summary for the pull request.
     Done { checks: LocalChecks, summary: Option<String> },
+    /// Not done yet: waiting on work it started (background commands,
+    /// subagents, or swarm workers) that will wake another turn.
+    Pending { reason: Option<String> },
     /// Not done: the agent's own reason, when it gave one.
     NotDone { reason: Option<String> },
     /// Nothing to carry: it was asked something, and answered (`prompts::standby_brief`).
@@ -221,6 +224,9 @@ pub fn author_report(message: &str) -> AuthorReport {
     };
     let status = text_field(&value, &["status"]).unwrap_or_default().to_ascii_lowercase();
     if status == "answered" { return AuthorReport::Answered; }
+    if status == "pending" {
+        return AuthorReport::Pending { reason: text_field(&value, &["reason", "summary"]) };
+    }
     if status != "done" {
         return AuthorReport::NotDone { reason: text_field(&value, &["reason", "summary"]) };
     }
@@ -361,6 +367,8 @@ mod tests {
         assert_eq!(author_report("```json\n{\"status\":\"done\"}\n```"), AuthorReport::Missing);
         assert_eq!(author_report("```terminalx-status\nnot json\n```"), AuthorReport::Missing);
         assert_eq!(author_report("```terminalx-status\n{\"status\":\"blocked\",\"reason\":\"Which database?\"}\n```"), AuthorReport::NotDone { reason: Some("Which database?".into()) });
+        assert_eq!(author_report("```terminalx-status\n{\"status\":\"pending\",\"reason\":\"Waiting on swarm worker starter\"}\n```"), AuthorReport::Pending { reason: Some("Waiting on swarm worker starter".into()) });
+        assert_eq!(author_report("```terminalx-status\n{\"status\":\"pending\"}\n```"), AuthorReport::Pending { reason: None });
     }
 
     #[test]

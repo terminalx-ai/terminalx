@@ -417,6 +417,9 @@ pub trait SwarmSessionDriver: Send + Sync {
 
     /// Dispatch a prompt to `(session_id, tab_id)`.
     fn send_prompt(&self, session_id: &str, tab_id: &str, prompt: String) -> Result<()>;
+    fn send_swarm_wake(&self, session_id: &str, tab_id: &str, prompt: String) -> Result<()> {
+        self.send_prompt(session_id, tab_id, prompt)
+    }
 
     /// Cancel/stop any running turn on `(session_id, tab_id)`.
     fn cancel_turn(&self, session_id: &str, tab_id: &str) -> Result<()>;
@@ -538,6 +541,11 @@ impl SwarmSessionDriver for crate::session::SessionManager {
 
     fn send_prompt(&self, session_id: &str, tab_id: &str, prompt: String) -> Result<()> {
         self.send(session_id, tab_id, prompt, Vec::new())?;
+        Ok(())
+    }
+
+    fn send_swarm_wake(&self, session_id: &str, tab_id: &str, prompt: String) -> Result<()> {
+        self.send_from_swarm_wake(session_id, tab_id, prompt)?;
         Ok(())
     }
 
@@ -2536,7 +2544,7 @@ impl SwarmHost {
                 .or_else(|| self.manager.member_machine_target(swarm_id, &wake.member))
                 .unwrap_or_default();
             let dispatch_result = if target.kind.is_local() {
-                self.driver.send_prompt(&sid, &tid, wake_prompt(wake.through))
+                self.driver.send_swarm_wake(&sid, &tid, wake_prompt(wake.through))
             } else if let Some(ref d) = dispatcher {
                 // Remote workers do not share the coordinator's local board store, so peek
                 // their scoped unread messages WITHOUT advancing `last_read_seq`; commit the
