@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppWindow, ArrowUp, ArrowUpRight, AudioLines, Bell, BellOff, Check, CornerDownLeft, FileText, Film, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, MessageSquare, Mic, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, SquareTerminal, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
 import { tabEndUnread } from "@terminalx/portable/goesOn";
+import { useTabGoesOn } from "@mobile/data/use-goes-on";
 import { lateAnswer, type PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { heldQueueFrom } from "@terminalx/portable/heldQueue";
@@ -1101,7 +1102,8 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     const extra = queuedRows(queue, transcript.pendingAsks.length > 0).concat(pendingSendRows(pendingSends, queue, connected));
     return extra.length ? history.concat(extra) : history;
   }, [history, queue, pendingSends, connected, transcript.pendingAsks.length]);
-  const said = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
+  const goesOn = useTabGoesOn(app.sessions, sessionId, tabId);
+  const said = useMemo(() => statusLineState({ transcript, events, tabStatus, goesOn }), [events, goesOn, tabStatus, transcript]);
   const branch = app.sessions.find((item) => item.id === sessionId)?.rowStatus;
   const progress = useChatProgress({ transcript, tabId, phase: progressPhase(said), branch, team });
   const unfinished = said?.kind === "done" && !progress?.scope && !progress?.earlier && openSteps(progress).length > 0;
@@ -1627,6 +1629,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   onSendingChange(sending: boolean): void;
 }) {
   const app = useApp();
+  // Cut off and about to go on, it has no turn to interrupt: only ending the session takes that away.
+  const goesOn = useTabGoesOn(app.sessions, sessionId, tabId);
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
   const tabBarInset = useTabBarInset();
@@ -2422,7 +2426,7 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       <ProgressLine key={stateKey} progress={progress} chatKey={stateKey} stateBelow={connected && !!status}
         action={continueId ? <Button label="Continue" kind="secondary" size="small" disabled={sending} onPress={() => void goOn(continueId)} /> : null} />
       {/* What the agent is doing now, right under the latest card and over the composer (22.03). Not connected, the line would only repeat what was true when the phone last heard: it goes, and the connection says why (22.01). */}
-      {connected ? <StatusLine state={status} onStop={controls && !isViewer ? controls.interrupt : undefined} onStopSession={isViewer ? undefined : stopSession} stopping={!!controls?.working} /> : null}
+      {connected ? <StatusLine state={status} onStop={controls && !isViewer ? (goesOn ? controls.stop : controls.interrupt) : undefined} onStopSession={isViewer ? undefined : stopSession} stopping={!!controls?.working} /> : null}
       {/* PRO-642: Active Full-Duplex Voice Mode bar (phases, waveform, barge-in, PTT, recovery). */}
       {hasVoiceDuplex && canDrive ? (
         <VoiceModeBar

@@ -63,9 +63,11 @@ const timeOf = (events: readonly AgentEvent[], seq: number) => {
  * second: an ask waiting wins, then a turn under way, then how the last turn
  * ended. `tabStatus` is the Sessions list's, which may lag the transcript.
  */
-export function statusLineState({ transcript, events, tabStatus }: { transcript: Transcript; events: readonly AgentEvent[]; tabStatus?: StatusTab["status"] | null }): StatusLineState | null {
+export function statusLineState({ transcript, events, tabStatus, goesOn = false }: { transcript: Transcript; events: readonly AgentEvent[]; tabStatus?: StatusTab["status"] | null; goesOn?: boolean }): StatusLineState | null {
   const ask = transcript.pendingAsks.at(-1);
   if (ask) return { kind: ask.kind === "questions" ? "needs_answer" : "needs_approval", since: timeOf(events, ask.seq) };
+  // Its turn was cut off, and it goes on by itself soon (`goesOn.ts`): at work, as its row says.
+  if (goesOn) return { kind: "working" };
   const own = events.filter((event) => !event.subagent);
   const latest = own.at(-1)?.payload;
   const recovery = recoveryFromEvents([...own]);
@@ -73,6 +75,8 @@ export function statusLineState({ transcript, events, tabStatus }: { transcript:
   if (latest?.type === "error" && latest.fatal) return { kind: "failed", reason: fewWords(latest.message), at: own.at(-1)!.ts };
   let last = transcript.turns.at(-1);
   if (last && !last.completed) {
+    // The computer's program ended under it, and nothing goes on: the turn has no end, and nobody works on it.
+    if (tabStatus === "waiting" && recovery === "disconnected") return { kind: "needs_you" };
     if (transcript.workingSince !== undefined) return { kind: "working", since: transcript.workingSince };
     if (tabStatus === "in_progress") return { kind: "working", since: Date.parse(last.ts) || undefined };
     // A status or error line after a turn ended opens a turn of no one's

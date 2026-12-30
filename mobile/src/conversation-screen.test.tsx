@@ -1645,6 +1645,20 @@ describe("the session screen's status line, keyboard and send feedback (#985)", 
     expect(mocks.app.api.stop).not.toHaveBeenCalled();
   });
 
+  it("stops the session from the line while the chat is about to go on by itself: there is no turn to interrupt", async () => {
+    takesControls();
+    mocks.app.sessions = mocks.app.sessions.map((session: { id: string; tabs: { id: string }[] }) => session.id !== "worktree" ? session
+      : { ...session, tabs: session.tabs.map((tab) => tab.id === "claude" ? { ...tab, status: "waiting", goesOnAt: Date.now() + 10_000 } : tab) });
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [...working(), at(3, ago(0), { type: "turn_completed", status: "error", authFailed: false }), at(4, ago(0), { type: "recovery", kind: "disconnected" })], hasMore: false });
+    await render();
+    await act(async () => { await Promise.resolve(); });
+    expect(text()).toContain("Goes on soon");
+    expect(text()).not.toContain("Failed");
+    await click("Stop");
+    expect(mocks.app.api.stop).toHaveBeenCalledWith("worktree", "claude");
+    expect(mocks.app.api.interrupt).not.toHaveBeenCalled();
+  });
+
   it("keeps Send in the composer while the agent works; Stop on the line, held, stops the session after asking (22.03)", async () => {
     takesControls();
     mocks.alert.mockReset();
