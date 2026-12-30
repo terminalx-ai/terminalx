@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { SessionChrome } from "@/components/session/SessionView";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -29,7 +29,9 @@ vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }), loadAutomationRuns: vi.fn(async () => []) }));
 vi.mock("@/lib/bots", async (original) => ({ ...(await original<typeof import("@/lib/bots")>()), useBotStore: () => mocks.bots }));
 vi.mock("@/components/session/SessionView", () => ({
-  SessionView: ({ session, chrome }: { session: SessionEntry; chrome?: { leading?: ReactNode } }) => <div data-testid="session-view" data-session={session.id}>{chrome?.leading}</div>,
+  SessionView: ({ session, chrome }: { session: SessionEntry; chrome?: SessionChrome }) => (
+    <div data-testid="session-view" data-session={session.id}><span data-testid="session-title">{session.title}</span>{chrome?.bot?.page}</div>
+  ),
 }));
 vi.mock("@/components/bots/BotDuties", () => ({ BotDuties: () => null }));
 vi.mock("@/components/bots/BotRoleMemory", () => ({ BotRoleMemory: () => null }));
@@ -122,14 +124,14 @@ const group = (name: string) => within(screen.getByRole("region", { name }));
 const titles = (name: string) => group(name).getAllByTestId("bot-chat-title").map((title) => title.textContent);
 const row = (name: string, title: string) => group(name).getByText(title).closest("button")!;
 
-/** The bot's page with its chat list open: the inspector's Chats tab. */
+/** The bot's page with its chat list open: the right panel's Bot tab, on Chats. */
 function showChats() {
   render(<Window />);
   openChatsTab();
 }
 const openChatsTab = () => fireEvent.click(screen.getByRole("tab", { name: "Chats" }));
-/** What the bot's header calls the open chat. */
-const headerTitle = () => screen.getByTestId("bot-header-session").textContent;
+/** What the header calls the open chat. */
+const headerTitle = () => screen.getByTestId("session-title").textContent;
 
 async function openMenu(element: HTMLElement) {
   fireEvent.contextMenu(element);
@@ -242,7 +244,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     expect(calls("set_session_archived")).toEqual([{ sessionId: "check", archived: true }]);
     expect(calls("delete_session")).toEqual([]);
     // The open chat was the one archived: not Welcome, the bot's page on its home chat.
-    expect(store.getSessionStore()).toMatchObject({ view: "bot", selectedBotId: "b1", selectedSessionId: null });
+    expect(store.getSessionStore()).toMatchObject({ view: "welcome", selectedSessionId: "home", selectedBotId: "b1" });
     expect(screen.getByTestId("session-view").getAttribute("data-session")).toBe("home");
     // The app's own notice, with its undo.
     const notice = within(await screen.findByRole("status"));
@@ -281,7 +283,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     expect(titles("Chats with Atlas")).toEqual(["Home chat"]);
     // Not Welcome: the bot's page, on its home chat.
     expect(screen.queryByTestId("not-a-bot-view")).toBeNull();
-    expect(store.getSessionStore()).toMatchObject({ view: "bot", selectedBotId: "b1", selectedSessionId: null });
+    expect(store.getSessionStore()).toMatchObject({ view: "welcome", selectedSessionId: "home", selectedBotId: "b1" });
     expect(screen.getByTestId("session-view").getAttribute("data-session")).toBe("home");
   });
 
@@ -322,8 +324,7 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     await act(async () => { await store.refreshEverything(); });
     showChats();
     expect(titles("Chats with Atlas")).toEqual(["Home chat", "Clone this repo in ~/code/ai/ and zip"]);
-    // The home chat is the bot itself: its header is the bot's name alone.
-    expect(screen.queryByTestId("bot-header-session")).toBeNull();
+    expect(headerTitle()).toBe("Home chat");
     act(() => store.selectSession("check"));
     expect(headerTitle()).toBe("Clone this repo in ~/code/ai/ and zip");
   });

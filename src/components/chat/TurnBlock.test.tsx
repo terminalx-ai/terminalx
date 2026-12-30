@@ -586,14 +586,40 @@ describe("a settled turn's header and footer", () => {
     expect(effectiveTurnDurationMs(failed(worked, "ok"))).toBe(20 * 3_600_000 + 60_000);
   });
 
-  it("leaves the time out of the reader's bubble", () => {
+  it("says the time in the reader's bubble, also in one sent while the agent worked, and nowhere twice", () => {
     const value = turn([]);
     value.prompt!.messageTs = "2026-10-03T00:00:00Z";
-    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
-    const bubble = screen.getByTestId("reader-message").firstElementChild!;
-    expect(bubble.className).toContain("border-transparent");
-    expect(bubble.querySelector("time")).toBeNull();
-    expect(screen.getByTestId("prompt-relative-time").getAttribute("dateTime")).toBe("2026-10-03T00:00:00.000Z");
+    value.work = [{ kind: "message", key: "m2", seq: 2, text: "One more thing", messageTs: "2026-10-03T00:04:00Z" }];
+    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} onEditPrompt={() => {}} />);
+    const times = screen.getAllByTestId("reader-message").map((message) => [...message.querySelectorAll(".prompt-bubble time")].map((time) => time.getAttribute("dateTime")));
+    expect(times).toEqual([["2026-10-03T00:00:00.000Z"], ["2026-10-03T00:04:00.000Z"]]);
+    expect(document.querySelectorAll("time")).toHaveLength(2);
+  });
+
+  describe("the time of what the agent says", () => {
+    const text = (key: string, at: string) => ({ kind: "text", key, seq: Number(key.slice(1)), text: `Said ${key}.`, messageTs: `2026-10-03T${at}Z` });
+    const working = (work: unknown[]) => ({ ...turn([]), live: true, work }) as unknown as Turn;
+    const shown = () => [...screen.getByTestId("turn-reply-content").querySelectorAll('[data-testid="message-time"]')].map((time) => time.getAttribute("dateTime")!.slice(11, 19));
+
+    it("stands under each message while the turn runs", () => {
+      render(<TurnBlock turn={working([text("a2", "00:01:00"), text("a3", "00:05:00")])} sessionId="s" stream={[]} working />);
+      expect(shown()).toEqual(["00:01:00", "00:05:00"]);
+    });
+
+    it("is said once for messages of the same minute, and again after the reader's own message", () => {
+      const reader = { kind: "message", key: "m4", seq: 4, text: "Go on", messageTs: "" };
+      render(<TurnBlock turn={working([text("a2", "00:01:05"), text("a3", "00:01:50"), reader, text("a5", "00:01:55")])} sessionId="s" stream={[]} working />);
+      expect(shown()).toEqual(["00:01:50", "00:01:55"]);
+    });
+
+    it("is the footer's for the answer of a turn that ended well, and the message's own when the turn was stopped", () => {
+      const ended = (status: string) => ({ ...working([text("a2", "00:01:00"), text("a3", "00:05:00")]), live: false, completed: { status, ts: "2026-10-03T00:09:00Z", seq: 9 } }) as unknown as Turn;
+      const { rerender } = render(<TurnBlock turn={ended("ok")} sessionId="s" stream={[]} working={false} />);
+      expect(shown()).toEqual(["00:01:00"]);
+      expect(screen.getByTestId("turn-footer").textContent).toMatch(/\d{1,2}:\d{2}/);
+      rerender(<TurnBlock turn={ended("aborted")} sessionId="s" stream={[]} working={false} />);
+      expect(shown()).toEqual(["00:01:00", "00:05:00"]);
+    });
   });
 });
 

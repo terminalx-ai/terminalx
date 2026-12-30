@@ -109,6 +109,81 @@ pub fn composer(screen: &vt100::Screen) -> crate::harness::tui::Composer {
     }
 }
 
+/// The question Codex is stopped on in its own screen, in the words it drew:
+/// whether to trust a folder, hooks to review, which directory to resume in.
+/// Only for a screen [`composer`] reads as a choice.
+///
+/// Codex 0.169 and 0.180 draw these alike, on a screen of their own: a bold
+/// heading, what it is about, the choices numbered with the chosen one behind
+/// `›`, a blank row, and the keys it takes.
+///
+/// ```text
+///   Folder access
+///   /work/project
+///
+///   Trust this folder? Codex can read, edit, and run files here…
+///
+/// › 1. Trust and continue
+///   2. Back to Agent Command Center
+///
+///   enter continue · esc back · ⌃c quit
+/// ```
+///
+/// What Escape does is not offered: here it can end Codex.
+pub fn terminal_prompt(screen: &vt100::Screen) -> Option<crate::harness::tui::ScreenPrompt> {
+    use crate::harness::tui::{Composer, ScreenOption, ScreenPrompt};
+    if composer(screen) != Composer::Choice { return None; }
+    let (rows, cols) = screen.size();
+    let (rows, cols) = (rows.get(), cols.get());
+    let line = |row: u16| {
+        let mut line = String::new();
+        for col in 0..cols {
+            let Some(cell) = screen.cell(row, col).filter(|cell| !cell.is_wide_continuation()) else { continue };
+            line.push_str(if cell.has_contents() { cell.contents() } else { " " });
+        }
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let pointer = (0..rows).rev().find(|row| screen.cell(*row, 0).is_some_and(|cell| cell.contents() == "›" && cell.inverse()))?;
+    let mut first = pointer;
+    while first > 0 && !line(first - 1).is_empty() { first -= 1; }
+    let mut last = pointer;
+    while last + 1 < rows && !line(last + 1).is_empty() { last += 1; }
+    let hint = (last + 1..rows).map(line).find(|line| !line.is_empty()).filter(|line| line.to_lowercase().contains("enter"))?;
+
+    let numbered = |line: &str| line.split_once(". ").filter(|(number, _)| !number.is_empty() && number.len() <= 2 && number.bytes().all(|byte| byte.is_ascii_digit())).map(|(_, label)| label.to_string());
+    let mut options: Vec<ScreenOption> = Vec::new();
+    let mut selected = None;
+    for row in first..=last {
+        let drawn = line(row);
+        let text = drawn.strip_prefix('›').unwrap_or(&drawn).trim();
+        if row == pointer { selected = Some(options.len()); }
+        match (numbered(text), options.last_mut()) {
+            (Some(label), _) => options.push(ScreenOption { label, description: None }),
+            // The rest of a choice too long for its row.
+            (None, Some(option)) => { option.label.push(' '); option.label.push_str(text); }
+            (None, None) => return None,
+        }
+    }
+    let selected = selected.filter(|selected| *selected < options.len())?;
+
+    let mut paragraphs: Vec<String> = Vec::new();
+    let mut open = false;
+    for row in 0..first {
+        let text = line(row);
+        // The heading stands by itself, though what it is about follows at once.
+        if text.is_empty() { open = false; } else if open && paragraphs.len() > 1 {
+            let paragraph = paragraphs.last_mut().expect("an open paragraph");
+            paragraph.push(' ');
+            paragraph.push_str(&text);
+        } else { paragraphs.push(text); open = true; }
+    }
+    let mut paragraphs = paragraphs.into_iter();
+    let title = paragraphs.next();
+    let text = paragraphs.collect::<Vec<_>>().join("\n\n");
+    let id = ScreenPrompt::identify(title.as_deref(), &options);
+    Some(ScreenPrompt { id, title, text: (!text.is_empty()).then_some(text), options, selected: Some(selected), dismiss: None, hint: Some(hint) })
+}
+
 fn timeout_for(event: &str) -> u64 {
     if matches!(event, "PermissionRequest" | "PreToolUse") {
         DECIDING_HOOK_TIMEOUT_SECS
@@ -432,6 +507,33 @@ mod tests {
         let mut parser = vt100::Parser::new(std::num::NonZeroU16::new(4).unwrap(), std::num::NonZeroU16::new(40).unwrap(), 0);
         parser.process("\x1b[2;1H\x1b[1m›\x1b[22m 1. Use session directory\r\n\r\n  GPT-6 xhigh".as_bytes());
         assert_eq!(composer(parser.screen()), Composer::Holds("1. Use session directory".into()));
+    }
+
+    /// Recorded from codex-cli 0.180.0 started in a terminal in new folders,
+    /// and the resume question from 0.169.0.
+    #[test]
+    fn a_question_codex_asks_by_itself_is_read_in_its_own_words() {
+        let read = |output: &[u8], cols: u16| {
+            let mut parser = vt100::Parser::new(std::num::NonZeroU16::new(40).unwrap(), std::num::NonZeroU16::new(cols).unwrap(), 0);
+            parser.process(output);
+            terminal_prompt(parser.screen()).expect("a question")
+        };
+        let labels = |prompt: &crate::harness::tui::ScreenPrompt| prompt.options.iter().map(|option| option.label.clone()).collect::<Vec<_>>();
+        let trust = read(include_bytes!("fixtures/trust_question.bin"), 120);
+        assert_eq!((trust.title.as_deref(), trust.asks()), (Some("Folder access"), Some("Trust this folder?")));
+        assert!(trust.text.as_deref().unwrap().ends_with("Your trust decision will be saved."), "{:?}", trust.text);
+        assert_eq!((labels(&trust), trust.selected, trust.dismiss.as_deref()), (vec!["Trust and continue".into(), "Back to Agent Command Center".into()], Some(0), None));
+        let restricted = read(include_bytes!("fixtures/restricted_question.bin"), 120);
+        assert_eq!((restricted.asks(), labels(&restricted)[0].as_str()), (Some("Folder access"), "Open restricted"));
+        assert_ne!(trust.id, restricted.id);
+        let hooks = read(include_bytes!("fixtures/hooks_question.bin"), 120);
+        assert_eq!((hooks.asks(), labels(&hooks).len()), (Some("Hooks need review"), 3));
+        let resume = read(include_bytes!("fixtures/resume_cwd_question.bin"), 300);
+        assert_eq!((resume.asks(), labels(&resume).len()), (Some("Working directory · resume"), 4));
+        // Its input box is no question.
+        for idle in [&include_bytes!("fixtures/composer_idle.bin")[..], include_bytes!("fixtures/composer_holding.bin")] {
+            assert_eq!(terminal_prompt(drawn(idle).screen()), None);
+        }
     }
 
     #[test]

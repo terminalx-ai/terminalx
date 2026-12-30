@@ -1648,6 +1648,8 @@ fn parse_issues(tokens: &mut Tokens, stdin: &mut dyn FnMut() -> Result<String, C
             tokens,
         );
     }
+    // `show` reads one everywhere else here (`sessions show`, `runs show`), so it does for an issue too.
+    let command = if command == "show" { "view".to_string() } else { command };
     if !matches!(command.as_str(), "view" | "comment" | "status" | "assign" | "label" | "create") {
         return Err(invalid(format!("Unknown issues command {command}. Use list, view, comment, status, assign, label or create.")));
     }

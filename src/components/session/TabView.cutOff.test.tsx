@@ -151,3 +151,81 @@ describe("an answer a workspace restart cut off", () => {
     expect(button()).toBeNull();
   });
 });
+
+describe("a question the agent stopped waiting for", () => {
+  beforeEach(() => { send.mockClear(); });
+  const lapse = () => {
+    emit({ type: "user_message", text: "Release it", queued: false } as Payload);
+    emit({ type: "questions_asked", requestId: "q1", toolUseId: "", questions: [{ question: "Ship it?", header: "Release", multiSelect: false, freeText: false, options: [{ label: "Yes" }, { label: "No" }] }] } as Payload);
+    emit({ type: "permission_decided", requestId: "q1", allowed: false, label: "Lapsed", automatic: true } as Payload);
+    emit({ type: "turn_completed", status: "ok", authFailed: false } as Payload);
+  };
+
+  it("stays there to be answered, and the answer goes as a message that names it", async () => {
+    render(<Harness backend={cloudBackend()} />);
+    lapse();
+    status("idle");
+    expect(screen.getByText(/went on without an answer/)).toBeTruthy();
+    await act(async () => screen.getByRole("button", { name: /Yes/ }).click());
+    await act(async () => screen.getByRole("button", { name: /^Answer/ }).click());
+    expect(send.mock.calls.map((call) => (call as unknown[]).slice(0, 2))).toEqual([[session.tabs[0].id, "My answer to your earlier question “Ship it?”: Yes"]]);
+    emit({ type: "user_message", text: "My answer to your earlier question “Ship it?”: Yes", queued: false } as Payload);
+    expect(screen.queryByText(/went on without an answer/)).toBeNull();
+  });
+
+  it("is put away with Skip, which sends nothing", async () => {
+    render(<Harness backend={cloudBackend()} />);
+    lapse();
+    status("idle");
+    await act(async () => screen.getByRole("button", { name: /^Skip/ }).click());
+    expect(screen.queryByText(/went on without an answer/)).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("a turn on this computer that a restart cut off", () => {
+  const timer = (over: Record<string, unknown>) => mocks.invoke.mockImplementation(async (command: string) => {
+    if (command === "load_tab_events" || command === "list_workspaces" || command === "list_models") return [];
+    if (command === "check_agent_readiness") return { state: "ready", checkedAt: null, version: null };
+    if (command === "session_auto_resume_get") return { sessionId: session.id, tabId: session.tabs[0].id, dispatchId: "ar-1", status: "armed", resetsAtMs: 0, resumeAtMs: Date.now() + 9_500, armedAtMs: Date.now() + 5_000, updatedAtMs: 1, capped: false, attemptsUsed: 0, maxAttempts: 3, snoozeCount: 0, isSwarmWorker: false, cutOff: { cause: "restarted" }, ...over };
+    return null;
+  });
+  const shown = async () => {
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    cutOff();
+    status("idle");
+    return (await screen.findByTestId("turn-cut-off")).textContent;
+  };
+
+  it("says when it goes on by itself, and how to stop that", async () => {
+    timer({});
+    expect(await shown()).toMatch(/A restart cut this answer off\. It goes on by itself in \d+s\./);
+    await act(async () => screen.getByRole("button", { name: "Don’t continue" }).click());
+    expect(mocks.invoke).toHaveBeenCalledWith("session_auto_resume_cancel", expect.objectContaining({ sessionId: session.id, tabId: session.tabs[0].id }));
+  });
+
+  it("says that it gave up, and offers to go on", async () => {
+    timer({ status: "exhausted", attemptsUsed: 3 });
+    expect(await shown()).toContain("It went on by itself 3 times and was cut off again, so it waits for you.");
+    expect(button()).toBeTruthy();
+  });
+
+  it("says nothing about a turn that somebody began after it", async () => {
+    timer({ status: "exhausted", attemptsUsed: 3, armedAtMs: 1 });
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    cutOff();
+    status("idle");
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId("turn-cut-off")).toBeNull();
+  });
+
+  it("still offers to go on after a second restart, and nothing after a person's no", async () => {
+    timer({ status: "cancelled", cancelReason: "restart_requires_confirmation" });
+    expect(await shown()).toBe("A restart cut this answer off. Continue");
+    cleanup();
+    timer({ status: "cancelled", cancelReason: "user_cancelled" });
+    render(<Harness backend={localSessionBackend(session.id)} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByTestId("turn-cut-off")).toBeNull();
+  });
+});

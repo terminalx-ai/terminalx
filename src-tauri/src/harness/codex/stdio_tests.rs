@@ -488,3 +488,32 @@ fn codex_plan_updates_emit_a_finished_checklist_and_ignore_other_turns() {
         Action::Emit(Payload::ToolCallCompleted { .. })
     ] if name == "update_plan" && input["plan"][0]["step"] == "Verify"));
 }
+
+/// Recorded from codex-cli 0.180.0: it offers "accept", "accept and allow such
+/// commands from now on" and "cancel". A plain "decline" is not among them and
+/// is honoured all the same.
+#[test]
+fn a_command_approval_as_codex_sends_it_is_shown_and_answered_once() {
+    let recorded = include_str!("fixtures/command_approvals_0180.jsonl");
+    assert_eq!(recorded.lines().count(), 5);
+    for request in recorded.lines() {
+        for (option, decision) in [("allow", "accept"), ("deny", "decline")] {
+            let (mut client, _) = ready("hello");
+            turn(&mut client);
+            let actions = client.handle(request).unwrap();
+            let [Action::Emit(Payload::PermissionRequested { request_id, input, .. })] = &actions[..] else { panic!("no card for {request}") };
+            assert_eq!(input["environmentId"], "local");
+            let response = wire(&client.answer(request_id, option).unwrap()).remove(0);
+            assert_eq!(response["result"], json!({"decision": decision}), "only this once, and nothing it proposes besides");
+        }
+    }
+    // One that cannot be allowed once is not shown as if it could: it is declined, and the person is told.
+    let (mut client, _) = ready("hello");
+    turn(&mut client);
+    let mut request: Value = serde_json::from_str(recorded.lines().next().unwrap()).unwrap();
+    request["params"]["availableDecisions"] = json!(["acceptForSession", "cancel"]);
+    let actions = client.handle(&request.to_string()).unwrap();
+    assert_eq!(wire(&actions).remove(0)["result"], json!({"decision": "decline"}));
+    assert!(matches!(&actions[1..], [Action::Emit(Payload::Status { text, .. })] if text.contains("Nothing was approved")));
+    assert!(client.asks.is_empty());
+}

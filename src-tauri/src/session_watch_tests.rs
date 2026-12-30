@@ -1148,7 +1148,7 @@ fn verifier_lookups_keep_actionable_model_visible_outcomes() {
             if kind == CliKind::Codex {
                 assert!(rig.events().iter().any(|event| matches!(&event.payload,
                     Payload::ToolCallCompleted { result, .. } if result.is_error
-                        && result.text == RecoveryKind::Tool.message())),
+                        && !result.text.is_empty() && result.structured.is_none())),
                     "the sanitized UI row must not replace the model's hook response");
             }
         }

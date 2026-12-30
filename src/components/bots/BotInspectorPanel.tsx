@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowUp, Calendar, ChevronRight, MessageSquarePlus, Moon, Play, Plus } from "@/icons";
 import { FoldBody } from "@/components/ui/Fold";
 import { StateWord } from "@/components/ui/page";
@@ -12,6 +12,7 @@ import {
 } from "@/components/settings/AddBotAppsModal";
 import type { BotSettingsPart } from "@/components/settings/BotDetailSettings";
 import { BotAppLogo } from "@/components/settings/BotAppLogo";
+import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/menu";
@@ -20,17 +21,19 @@ import { useAccount } from "@/lib/account";
 import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage, gh, issues, type GitHubConnectionStatus, type LinearStatus } from "@/lib/api";
 import { loadAutomationRuns, useAutomationStore } from "@/lib/automations";
-import { useChatApps } from "@/lib/botChatApps";
-import { allBotSessions, botPlaces, chatPlace, type BotPlace } from "@/lib/botChats";
+import { refreshChatApps, useChatApps, useChatAppsError } from "@/lib/botChatApps";
+import { allBotSessions, botChats, botPlaces, chatPlace, type BotPlace } from "@/lib/botChats";
 import { clockOf, dutiesApi, dutiesOf, lastRun, reportsToLabel, runAt, runOutcome, wakesOn } from "@/lib/botDuties";
 import { useTeamBrief } from "@/lib/botHandoffs";
-import { giveBotWork, sameDay, snoozed, useBotItems } from "@/lib/botItems";
+import { giveBotWork, needsYouTrouble, reloadBotItems, sameDay, snoozed, useBotItems, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
 import { hasRoleDraft, useBotRoleMemory } from "@/lib/botMemory";
 import { runStateLine, startedStateLine, workerSessions } from "@/lib/botRuns";
 import { showBotsDuties, type BotInspectorTab } from "@/lib/botsPage";
 import { cn } from "@/lib/cn";
+import { restartRequired } from "@/lib/machines";
 import { mcp, type McpServerRow } from "@/lib/mcpServers";
 import { useRunsByLead } from "@/lib/orchestration";
+import { useSessionStore } from "@/lib/sessions";
 import { openSettingRow } from "@/lib/settingsLinks";
 import { relativeTime } from "@/lib/time";
 import type { Automation, AutomationRun } from "@/types/automations";
@@ -103,24 +106,20 @@ const TABS: { id: CanonicalTab; label: string }[] = [
   { id: "home", label: "Work" },
   { id: "chats", label: "Chats" },
   { id: "connectors", label: "Apps" },
-  { id: "files", label: "Setup" },
+  { id: "files", label: "Settings" },
 ];
 
 /**
- * Beside a bot's chat: what it works on and does by itself, its chats, the apps that reach it, and how it is set up.
- * The bot's name, state and menu are in the header above, and its questions in the band over the chat, so neither is
- * said again here. In a narrow window the panel takes the chat's place instead of covering half of it.
+ * A bot's own tab in the right panel of its chats: what it works on and does by itself, its chats, the apps that reach
+ * it, and how it is set up. The bot's name, state and menu are in the header, and its questions in the band over the
+ * chat, so neither is said again here. The panel's frame, width and tabs are the panel's: this is only a page in it, so
+ * its own four pages are a line of words, not a second row of tabs.
  */
-export function BotInspectorPanel({
+export const BotInspectorPanel = memo(function BotInspectorPanel({
   bot,
   bots,
   tab,
   onTabChange,
-  onClose,
-  sessions,
-  chats,
-  startedBy,
-  dutyRuns,
   openSessionId,
   onOpenSession,
   onNewChat,
@@ -132,11 +131,6 @@ export function BotInspectorPanel({
   bots: Bot[];
   tab: BotInspectorTab;
   onTabChange: (tab: BotInspectorTab) => void;
-  onClose: () => void;
-  sessions: readonly SessionEntry[];
-  chats: SessionEntry[];
-  startedBy: SessionEntry[];
-  dutyRuns: SessionEntry[];
   openSessionId: string | null;
   onOpenSession: (chat: SessionEntry) => void;
   onNewChat: (org?: string) => void;
@@ -145,72 +139,60 @@ export function BotInspectorPanel({
   onOpenDrawer: (drawer: InspectorDrawer, part?: BotSettingsPart) => void;
 }) {
   const activeTab = normalizeTab(tab);
-  const automations = useAutomationStore();
-  const botDuties = useMemo(() => dutiesOf(automations.automations ?? [], bot.id), [automations.automations, bot.id]);
-  const runsMap = automations.runs ?? {};
 
   return (
-    <aside
-      aria-label={`${bot.name} at work`}
-      data-testid="bot-inspector-panel"
-      className="absolute inset-0 z-30 flex h-full min-h-0 shrink-0 flex-col overflow-hidden bg-background @[720px]/bot-chat:static @[720px]/bot-chat:z-auto @[720px]/bot-chat:w-80 @[720px]/bot-chat:border-l @[720px]/bot-chat:border-hairline"
-    >
-      <div className="flex shrink-0 items-center gap-1 px-3 pt-2.5 pb-1.5">
-        <div role="tablist" aria-label={`${bot.name}, more`} className="flex min-w-0 flex-1 items-center gap-0.5" onKeyDown={moveBetweenTabs}>
-          {TABS.map((entry) => {
-            const selected = activeTab === entry.id;
-            return (
-              <button
-                key={entry.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => onTabChange(entry.id)}
-                data-testid={`inspector-tab-${entry.id}`}
-                className={cn(
-                  "h-7 shrink-0 rounded-[9px] px-2.5 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
-                  selected ? "bg-(--control) text-foreground" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {entry.label}
-              </button>
-            );
-          })}
-        </div>
-        <Button variant="ghost" size="sm" className="@[720px]/bot-chat:hidden" onClick={onClose} data-testid="inspector-back">Back to chat</Button>
+    <div data-testid="bot-inspector-panel" className="flex h-full min-h-0 flex-col">
+      <div role="tablist" aria-label={`${bot.name}, more`} className="flex h-9 shrink-0 items-center gap-2.5 px-4 @min-[260px]:gap-4 @min-[260px]:px-5" onKeyDown={moveBetweenTabs}>
+        {TABS.map((entry) => {
+          const selected = activeTab === entry.id;
+          return (
+            <button
+              key={entry.id}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => onTabChange(entry.id)}
+              data-testid={`inspector-tab-${entry.id}`}
+              className={cn(
+                "-mx-1 h-6 shrink-0 rounded-md px-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+                selected ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {entry.label}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Tab content */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-2 pb-6 scrollbar-thin">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-6 scrollbar-thin">
         {activeTab === "home" ? (
-          <HomeTab
-            bot={bot}
-            bots={bots}
-            duties={botDuties}
-            runsMap={runsMap}
-            onOpenItem={onOpenItem}
-            onOpenDrawer={onOpenDrawer}
-          />
+          <HomeTab key={bot.id} bot={bot} bots={bots} onOpenItem={onOpenItem} onOpenDrawer={onOpenDrawer} />
         ) : activeTab === "connectors" ? (
           <ConnectorsTab bot={bot} />
         ) : activeTab === "chats" ? (
-          <ChatsTab
-            bot={bot}
-            sessions={sessions}
-            chats={chats}
-            startedBy={startedBy}
-            dutyRuns={dutyRuns}
-            openSessionId={openSessionId}
-            onOpenSession={onOpenSession}
-            onNewChat={onNewChat}
-            busy={busy}
-          />
+          <ChatsTab bot={bot} openSessionId={openSessionId} onOpenSession={onOpenSession} onNewChat={onNewChat} busy={busy} />
         ) : (
           <FilesTab bot={bot} onOpenDrawer={onOpenDrawer} />
         )}
       </div>
-    </aside>
+    </div>
+  );
+});
+
+/** Something here could not be read: why, and the way to read it again. */
+function ReadAgain({ what, error, onRetry, testId }: { what: string; error: string; onRetry: () => Promise<unknown> | void; testId?: string }) {
+  const [busy, setBusy] = useState(false);
+  const retry = () => {
+    setBusy(true);
+    void Promise.resolve(onRetry()).finally(() => setBusy(false));
+  };
+  if (restartRequired(error)) return <MachineHostError error={error} onRestarted={retry} stacked className="px-2" />;
+  return (
+    <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2 px-2 text-xs" data-testid={testId}>
+      <p className="min-w-0 flex-1 basis-40 break-words text-destructive">Couldn't read {what}: {error}</p>
+      <Button size="xs" variant="secondary" busy={busy} onClick={retry}>Try again</Button>
+    </div>
   );
 }
 
@@ -219,19 +201,20 @@ export function BotInspectorPanel({
 function HomeTab({
   bot,
   bots,
-  duties,
-  runsMap,
   onOpenItem,
   onOpenDrawer,
 }: {
   bot: Bot;
   bots: Bot[];
-  duties: Automation[];
-  runsMap: Record<string, AutomationRun[]>;
   onOpenItem: (number: number) => void;
   onOpenDrawer: (drawer: InspectorDrawer, part?: BotSettingsPart) => void;
 }) {
+  const automations = useAutomationStore();
+  const duties = useMemo(() => dutiesOf(automations.automations ?? [], bot.id), [automations.automations, bot.id]);
+  const runsMap: Record<string, AutomationRun[]> = automations.runs ?? {};
   const { list, error: itemsError } = useBotItems(bot.id);
+  // The count at the panel's button cannot be trusted then, and this is where it leads.
+  const trouble = needsYouTrouble(useNeedsYou(), useNeedsYouError(), bot.id);
   const items = list?.items ?? [];
   const activeItems = items.filter((item) => !snoozed(item) && item.state !== "done" && item.state !== "dropped");
   const doneToday = items.filter((item) => item.state === "done" && sameDay(item.closed));
@@ -268,13 +251,14 @@ function HomeTab({
       <UndeliveredNotes bots={[bot]} botId={bot.id} />
 
       <section aria-label="Work" className="flex min-w-0 flex-col gap-1" data-testid="inspector-backlog">
-        {itemsError && !list && <p role="alert" className="px-2 text-xs text-destructive">Couldn't read its work: {itemsError}</p>}
+        {itemsError ? <ReadAgain what="its work" error={itemsError} onRetry={() => reloadBotItems(bot.id)} testId="inspector-items-error" />
+          : trouble ? <ReadAgain what="what needs you" error={trouble} onRetry={() => reloadBotItems(bot.id)} testId="inspector-needs-error" /> : null}
         <QuickGiveTask bot={bot} />
         {activeItems.length > 0 ? (
           <ul className="flex flex-col" aria-label="In hand">
             {activeItems.map((item) => <InspectorItemRow key={item.number} item={item} onOpen={onOpenItem} />)}
           </ul>
-        ) : (
+        ) : list === null && itemsError ? null : (
           <p className="px-2 py-1 text-xs text-muted-foreground" data-testid="inspector-no-items">Nothing in hand. What {bot.name} takes on shows here, with what it needs from you.</p>
         )}
         {doneToday.length > 0 && (
@@ -377,6 +361,7 @@ function HomeTab({
 
 function ConnectorsTab({ bot }: { bot: Bot }) {
   const chatApps = useChatApps(bot.id);
+  const chatAppsError = useChatAppsError(bot.id);
   const [githubConnected, setGithubConnected] = useState<boolean | null>(null);
   const [linearConnected, setLinearConnected] = useState<boolean | null>(null);
   const [chatAppModal, setChatAppModal] = useState<ChatAppService | null>(null);
@@ -445,6 +430,7 @@ function ConnectorsTab({ bot }: { bot: Bot }) {
     <div role="tabpanel" aria-label="Apps" className="flex min-w-0 flex-col gap-6" data-testid="inspector-connectors">
       <section aria-label="Channels" className="min-w-0" data-testid="inspector-setup-channels">
         <PanelHeading title={`Reach ${bot.name} from`} />
+        {!chatApps && chatAppsError && <div className="pb-2"><ReadAgain what="Slack and Telegram" error={chatAppsError} onRetry={() => refreshChatApps(bot.id)} testId="inspector-chat-apps-error" /></div>}
         <ul className="flex flex-col">
           <ChannelRow
             icon={<BotAppLogo id="slack" size="xs" added={!!slack?.connected} />}
@@ -513,25 +499,19 @@ function ConnectorsTab({ bot }: { bot: Bot }) {
 
 function ChatsTab({
   bot,
-  sessions,
-  chats,
-  startedBy,
-  dutyRuns,
   openSessionId,
   onOpenSession,
   onNewChat,
   busy,
 }: {
   bot: Bot;
-  sessions: readonly SessionEntry[];
-  chats: SessionEntry[];
-  startedBy: SessionEntry[];
-  dutyRuns: SessionEntry[];
   openSessionId: string | null;
   onOpenSession: (chat: SessionEntry) => void;
   onNewChat: (org?: string) => void;
   busy: boolean;
 }) {
+  const { sessions } = useSessionStore();
+  const { chats, startedBy, dutyRuns } = useMemo(() => botChats(sessions, bot.id), [sessions, bot.id]);
   const runsByLead = useRunsByLead(true);
   const started = useMemo(() => startedRows(startedBy, chats, runsByLead), [startedBy, chats, runsByLead]);
 
@@ -611,7 +591,7 @@ function ChatsTab({
   );
 }
 
-// ---------------------------------------------------------------- Files Tab (Soul, Memory, Setup)
+// ---------------------------------------------------------------- Settings: what it knows, how it works
 
 function FilesTab({ bot, onOpenDrawer }: { bot: Bot; onOpenDrawer: (drawer: InspectorDrawer, part?: BotSettingsPart) => void }) {
   const { view: memoryView } = useBotRoleMemory(bot);
@@ -627,7 +607,7 @@ function FilesTab({ bot, onOpenDrawer }: { bot: Bot; onOpenDrawer: (drawer: Insp
   const briefLine = !brief ? "House rules for every bot" : brief.text.trim() === "" ? "Nothing written yet" : `${brief.lines} ${brief.lines === 1 ? "line" : "lines"}`;
 
   return (
-    <div role="tabpanel" aria-label="Setup" className="flex min-w-0 flex-col gap-5" data-testid="inspector-setup">
+    <div role="tabpanel" aria-label="Settings" className="flex min-w-0 flex-col gap-5" data-testid="inspector-setup">
       <section aria-label="What it knows">
         <PanelHeading title="What it knows" />
         <ul className="flex flex-col">
@@ -723,12 +703,13 @@ function InspectorItemRow({ item, onOpen }: { item: BotItem; onOpen: (number: nu
         <StateIcon item={item} className="mt-0.5 size-4 shrink-0" />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm text-foreground" title={item.title}>{item.title}</span>
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span>#{item.number}</span>
-            {item.state === "needsYou" && <span className="text-warning">· needs you</span>}
-            {lines.length > 0 && <span>· {met} of {lines.length} done</span>}
-            {!KNOWN_ITEM_STATES.includes(item.state) && <span>· {item.state}</span>}
-            <span>· {relativeTime(item.modified)}</span>
+          {/* One line of words, cut at its end where the panel is narrow. */}
+          <span className="block truncate text-xs text-muted-foreground">
+            #{item.number}
+            {item.state === "needsYou" && <> · <span className="text-warning">needs you</span></>}
+            {lines.length > 0 && ` · ${met} of ${lines.length} done`}
+            {!KNOWN_ITEM_STATES.includes(item.state) && ` · ${item.state}`}
+            {` · ${relativeTime(item.modified)}`}
           </span>
         </span>
         {item.spentUsd > 0 && <span className="shrink-0 pt-0.5 text-xs tabular-nums text-faint" data-testid="inspector-item-spend">{usd.format(item.spentUsd)}</span>}

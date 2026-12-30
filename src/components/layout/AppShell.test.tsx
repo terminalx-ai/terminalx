@@ -168,10 +168,6 @@ vi.mock("@/lib/status", async () => {
   };
 });
 vi.mock("@/components/layout/StatusBar", () => ({
-  // The sidebar's foot holds it while the sidebar is open.
-  SidebarStatus: ({ onOpenAgentSettings, onOpenUsageDetails }: { onOpenAgentSettings: () => void; onOpenUsageDetails: () => void }) => (
-    <><button type="button" onClick={onOpenAgentSettings}>Agent settings</button><button type="button" onClick={onOpenUsageDetails}>Open usage</button></>
-  ),
   StatusBar: ({ onOpenAgentSettings, onOpenUsageDetails }: { onOpenAgentSettings: () => void; onOpenUsageDetails: () => void }) => (
     <><button type="button" onClick={onOpenAgentSettings}>Agent settings</button><button type="button" onClick={onOpenUsageDetails}>Open usage</button></>
   ),
@@ -250,11 +246,10 @@ vi.mock("@/components/ui/tooltip", () => ({
     isValidElement(children) && label ? cloneElement(children as ReactElement<{ "data-tooltip"?: string }>, { "data-tooltip": label }) : children,
 }));
 vi.mock("@/components/layout/Sidebar", () => ({
-  Sidebar: ({ onOpenSettings, onOpenHome, footerStatus }: { onOpenSettings: () => void; onOpenHome: () => void; footerStatus?: ReactNode }) => (
+  Sidebar: ({ onOpenSettings, onOpenHome }: { onOpenSettings: () => void; onOpenHome: () => void }) => (
     <div data-testid="sidebar">
       <button type="button" onClick={onOpenHome}>Home</button>
       <button type="button" onClick={onOpenSettings}>Open settings</button>
-      {footerStatus}
     </div>
   ),
 }));
@@ -833,6 +828,31 @@ describe("the Run view shortcut (PRO-362)", () => {
     expect(runShortcut.showRunView).toHaveBeenCalledWith("lead", true);
   });
 
+  it("opens the run a bot's chat leads with that switch off, and nothing on a chat that leads none", () => {
+    const chat = { ...lead, id: "bot-lead", kind: "quick", bot: { id: "b1" } };
+    runShortcut.bots = true;
+    botStore.listed = [{ id: "b1" }];
+    const press = (run: unknown) => {
+      sessionStore.sessions = [chat as never];
+      sessionStore.selectedSessionId = "bot-lead" as never;
+      sessionStore.view = "welcome";
+      runShortcut.runs = { "bot-lead": run };
+      runShortcut.showRunView.mockReset();
+      render(<AppShell />);
+      act(() => shortcuts.get("app.runView")!());
+      cleanup();
+    };
+    try {
+      press({ id: "run-1", state: "running" });
+      expect(runShortcut.showRunView).toHaveBeenCalledWith("bot-lead", true);
+      press(null);
+      expect(runShortcut.showRunView).not.toHaveBeenCalled();
+    } finally {
+      runShortcut.bots = false;
+      botStore.listed = [];
+    }
+  });
+
   it("does nothing while runs are off", () => {
     show("lead", false, { id: "run-1", state: "running" });
     expect(runShortcut.showRunView).not.toHaveBeenCalled();
@@ -1239,8 +1259,10 @@ it("renders cloud workspace deletion purge notices inside the bottom-right notic
   }
 });
 
-it("shows usage and resources exactly when the Status bar setting is on", async () => {
+it.each([true, false])("shows the status bar exactly when its setting is on, with the sidebar open: %s", async (sidebarOpen) => {
+  setPrefs({ sidebarOpen });
   render(<AppShell />);
+  expect(!!screen.queryByTestId("sidebar")).toBe(sidebarOpen);
   expect(screen.getByRole("button", { name: "Agent settings" })).toBeTruthy();
 
   act(() => statusBarSetting.set(false));

@@ -206,6 +206,154 @@ fn the_apps_own_continuation_after_a_limit_is_no_answer() {
     assert_eq!((asked.answers(), asked.by_person()), (answers, false));
 }
 
+/// A turn that lost its provider goes on by itself: only one its owner began, and none a person stopped.
+#[test]
+fn a_turn_that_lost_its_connection_goes_on_by_itself() {
+    let lost = |status: TurnStatus| Payload::TurnCompleted { status, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: Some("API Error: Connection error.".into()) };
+    let ended = |send: fn(&Asked), payload: Payload| {
+        let asked = Asked::new();
+        send(&asked);
+        asked.rig.up();
+        asked.takes(TEXT);
+        let rt = asked.rig.rt();
+        asked.rig.manager.apply(&mut rt.lock().unwrap(), payload, None);
+        asked
+    };
+    let owner: fn(&Asked) = |asked| drop(asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap());
+    let entry = |asked: &Asked| asked.rig.manager.auto_resume().get(SESSION, TAB);
+
+    let asked = ended(owner, lost(TurnStatus::Error));
+    asked.rig.wait("the timer", || entry(&asked).is_some());
+    let armed = entry(&asked).unwrap();
+    assert!(armed.status.is_pending() && armed.cut_off.is_some(), "{armed:?}");
+    assert_eq!(asked.rig.manager.auto_resume().process_due(armed.resume_at_ms), 1);
+    asked.rig.wait("the message", || asked.rig.said().iter().any(|line| line.starts_with("user: The connection was lost in the middle of your last turn")));
+    drop(asked);
+
+    let member: fn(&Asked) = |asked| relayed(asked, "member", false).unwrap();
+    for (what, send, payload) in [("a person stopped it", owner, lost(TurnStatus::Aborted)), ("somebody else's turn", member, lost(TurnStatus::Error))] {
+        let asked = ended(send, payload);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(entry(&asked), None, "{what}");
+    }
+}
+
+/// A session that acts for a new bot, and the bot's id.
+fn of_a_bot(asked: &Asked) -> String {
+    let mut settings = store::settings::load();
+    settings.experimental.bots = true;
+    store::settings::save(&settings).unwrap();
+    let bot = crate::bots::chat::hire(asked.rig.manager.sink.as_ref(), "cto", "Atlas").unwrap().id;
+    index::update_session(SESSION, |session| { crate::bots::chat::set_session_bot(session, &serde_json::from_value(json!({ "id": bot })).unwrap()); Ok(()) }).unwrap();
+    bot
+}
+
+/// What an automation, a run or a review reports on has failed by then, and may be in other hands: nobody
+/// would time out or report an agent that went on. A paused bot starts nothing.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_lost_connection_leaves_work_that_others_report_on_alone() {
+    let mark = |change: fn(&mut index::SessionEntry)| index::update_session(SESSION, |session| { change(session); Ok(()) }).unwrap();
+    type Case<'a> = (&'a str, &'a dyn Fn(&Asked));
+    let goes_on = |of: &dyn Fn(&Asked)| {
+        let asked = Asked::new();
+        // As an automation, a run's lead and a pipeline send: it counts as the owner's turn.
+        asked.rig.manager.send(SESSION, TAB, TEXT.into(), Vec::new()).unwrap();
+        asked.rig.up();
+        asked.takes(TEXT);
+        of(&asked);
+        let lost = Payload::TurnCompleted { status: TurnStatus::Error, final_text: None, usage: None, duration_ms: None, head: None, auth_failed: false, detail: Some("API Error: Connection error.".into()) };
+        asked.rig.manager.apply(&mut asked.rig.rt().lock().unwrap(), lost, None);
+        let timer = || asked.rig.manager.auto_resume().get(SESSION, TAB);
+        let until = Instant::now() + Duration::from_millis(600);
+        while timer().is_none() && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        timer().is_some()
+    };
+    let pipeline = |role: &str| {
+        let mut run = json!({
+            "id": "run", "projectPath": "/nonexistent-project", "branch": "topic", "author": { "sessionId": "somebody", "tabId": "else" },
+            "stage": "work", "state": "working", "stopped": false, "maxRounds": 3, "created": index::now(), "modified": index::now(),
+        });
+        run[role] = json!({ "sessionId": SESSION, "tabId": TAB });
+        crate::issue_pipeline::store::insert(&serde_json::from_value(run).unwrap()).unwrap();
+    };
+    assert!(goes_on(&|_| {}), "an ordinary session");
+    assert!(goes_on(&|_| pipeline("author")), "the author of a pull request");
+    assert!(goes_on(&|asked| drop(of_a_bot(asked))), "a bot's chat");
+    let others: [Case; 5] = [
+        ("an automation's session", &|_| mark(|session| session.automation = Some(index::AutomationRef { id: "a".into(), name: "Nightly".into(), run_id: "r".into(), run_number: 1 }))),
+        ("a run's worker", &|_| mark(|session| session.mark_run_worker())),
+        ("a reviewer", &|_| pipeline("reviewer")),
+        ("a resolver of conflicts", &|_| pipeline("resolver")),
+        ("a paused bot's chat", &|asked| {
+            let bot = of_a_bot(asked);
+            crate::bots::pause_from(asked.rig.manager.sink.as_ref(), &bot, "owner", "window").unwrap();
+        }),
+    ];
+    for (who, of) in others { assert!(!goes_on(of), "{who}"); }
+}
+
+/// Paused while its chat waits to go on, with no agent running: the pause puts that away, and one that was
+/// only written down is seen when the time comes.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_bot_paused_while_its_chat_waits_does_not_go_on() {
+    let now = crate::session_recovery::AutoResumeWorker::now();
+    let waits = |asked: &Asked| {
+        let (resumes, cut) = (asked.rig.manager.auto_resume(), cut_off::CutOff { cause: cut_off::Cause::Restarted, unfinished: Vec::new() });
+        let req = crate::session_recovery::ArmAutoResumeRequest { session_id: SESSION.into(), tab_id: TAB.into(), resets_at_ms: 0, window: None, is_swarm_worker: false, swarm_id: None, worker_name: None };
+        assert!(resumes.continue_cut_off(req, cut, 0, resumes.tab_revision(SESSION, TAB), now).unwrap().is_some_and(|entry| entry.status.is_pending()));
+        assert!(!asked.rig.manager.is_running(SESSION, TAB));
+        resumes
+    };
+    let said_nothing = |asked: &Asked| assert!(!asked.rig.said().iter().any(|line| line.starts_with("user: ")), "{:?}", asked.rig.said());
+
+    let asked = Asked::new();
+    let bot = of_a_bot(&asked);
+    let resumes = waits(&asked);
+    let call = |operation: &str| crate::bots::enforce::call(&asked.rig.manager, operation, &json!({ "id": bot })).unwrap();
+    call("pause");
+    assert!(!resumes.get(SESSION, TAB).unwrap().status.is_pending());
+    call("resume");
+    assert_eq!(resumes.process_due(now + 3_600_000), 0, "a resume is no word to go on");
+    said_nothing(&asked);
+    drop(asked);
+
+    let asked = Asked::new();
+    let bot = of_a_bot(&asked);
+    let resumes = waits(&asked);
+    crate::bots::pause_from(asked.rig.manager.sink.as_ref(), &bot, "owner", "window").unwrap();
+    assert_eq!(resumes.process_due(now + 3_600_000), 0);
+    said_nothing(&asked);
+}
+
+/// The runtime ended under a turn: the next one takes it up, once, and not one that ended or was stopped.
+#[test]
+fn a_turn_that_a_restart_cut_off_is_taken_up_once() {
+    let asked = Asked::new();
+    let manager = &asked.rig.manager;
+    manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap();
+    asked.rig.up();
+    asked.takes(TEXT);
+    let resumes = manager.auto_resume();
+    let (kept, none) = (HashSet::from([(SESSION.to_string(), TAB.to_string())]), HashSet::new());
+    manager.continue_cut_off_turns(&kept, &none);
+    assert_eq!(resumes.get(SESSION, TAB), None, "handed over, it still runs");
+    // As the next runtime finds the tab: no agent in it, and no end in its transcript.
+    {
+        let rt = asked.rig.rt();
+        let mut rt = rt.lock().unwrap();
+        rt.turn_open = false;
+        rt.turn_local_owner_generation = None;
+    }
+    manager.continue_cut_off_turns(&HashSet::new(), &none);
+    let armed = resumes.get(SESSION, TAB).expect("it goes on by itself");
+    assert!(armed.status.is_pending() && armed.cut_off.is_some_and(|cut_off| cut_off.cause == cut_off::Cause::Restarted));
+    resumes.cancel(SESSION, TAB, "user_cancelled").unwrap();
+    manager.continue_cut_off_turns(&HashSet::new(), &none);
+    assert!(!resumes.get(SESSION, TAB).unwrap().status.is_pending(), "once, and a person's no holds");
+}
+
 /// A person's send that goes nowhere leaves nothing for the next one to be taken for.
 #[test]
 fn a_persons_send_that_fails_lends_nothing_to_an_agents_after_it() {

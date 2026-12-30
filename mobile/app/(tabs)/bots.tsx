@@ -12,7 +12,9 @@ import { BotManageSheet } from "@mobile/components/bots/BotManageSheet";
 import {
   buildBotSessions,
   groupBotSessionsByStatus,
+  listedBotRows,
   useBotsSessionsByBot,
+  type BotListedRows,
   type BotSessionRowItem,
 } from "@mobile/components/bots/bot-sessions";
 import { BotSessionRow } from "@mobile/components/bots/BotSessionRow";
@@ -160,10 +162,10 @@ function BotsScreen() {
         : teamToneToStatusKind(status.tone);
     // What waits is at the top of the page and what it works on is in its line: its sessions show when asked for.
     const expanded = expandedOverrides[bot.id] ?? false;
-    return { bot, status, statusKind, sessions, expanded };
+    return { bot, status, statusKind, listed: listedBotRows(sessions, appSessions), expanded };
   });
 
-  const allSessions = botModels.flatMap((m) => m.sessions);
+  const allSessions = botModels.flatMap((m) => m.listed.rows);
   const statusGroups = groupBotSessionsByStatus(allSessions);
 
   const openEntry = (entry: NeedsYouEntry) => {
@@ -422,13 +424,13 @@ function BotsScreen() {
             <>
               <BotSection>Team</BotSection>
               <View style={styles.botCardStack}>
-                {botModels.map(({ bot, status, statusKind, sessions, expanded }) => (
+                {botModels.map(({ bot, status, statusKind, listed, expanded }) => (
                   <ExpandableBotCard
                     key={bot.id}
                     bot={bot}
                     status={status}
                     statusKind={statusKind}
-                    sessions={sessions}
+                    listed={listed}
                     expanded={expanded}
                     compact={layout.isSplit}
                     selected={layout.isSplit && activeBot?.botId === bot.id}
@@ -439,6 +441,7 @@ function BotsScreen() {
                     onNewSession={() => openBotNewSession(bot)}
                     onManage={() => setManagingBotId(bot.id)}
                     onPressSession={(session) => openBotSession(bot, session)}
+                    onPressStarted={() => router.navigate("/(tabs)/sessions")}
                   />
                 ))}
               </View>
@@ -666,7 +669,7 @@ function ExpandableBotCard({
   bot,
   status,
   statusKind,
-  sessions,
+  listed,
   expanded,
   compact = false,
   selected = false,
@@ -677,11 +680,12 @@ function ExpandableBotCard({
   onNewSession,
   onManage,
   onPressSession,
+  onPressStarted,
 }: {
   bot: Bot;
   status: ReturnType<typeof teamStatus>;
   statusKind: BotStatusKind;
-  sessions: readonly BotSessionRowItem[];
+  listed: BotListedRows;
   expanded: boolean;
   compact?: boolean;
   selected?: boolean;
@@ -692,9 +696,12 @@ function ExpandableBotCard({
   onNewSession(): void;
   onManage(): void;
   onPressSession(session: BotSessionRowItem): void;
+  onPressStarted(): void;
 }) {
   const { palette } = useTheme();
   const statusColor = botStatusColor(statusKind, palette);
+  const { rows: sessions, quietRuns, started } = listed;
+  const [runsOpen, setRunsOpen] = useState(false);
   const avatarDot: BotStatusKind | null = statusKind === "quiet" ? null : statusKind;
 
   return (
@@ -786,7 +793,7 @@ function ExpandableBotCard({
         </View>
       </View>
 
-      {expanded && sessions.length > 0 ? (
+      {expanded && sessions.length + quietRuns.length + started > 0 ? (
         <View
           testID={`bot-sessions-${bot.id}`}
           style={[
@@ -804,9 +811,36 @@ function ExpandableBotCard({
               onPress={() => onPressSession(session)}
             />
           ))}
+          {quietRuns.length > 0 ? (
+            <QuietLine testID={`bot-quiet-runs-${bot.id}`} label={`${quietRuns.length} earlier duty ${quietRuns.length === 1 ? "run" : "runs"}`} expanded={runsOpen} onPress={() => setRunsOpen((open) => !open)} />
+          ) : null}
+          {runsOpen ? quietRuns.map((session) => <BotSessionRow key={session.key} session={session} now={now} indented onPress={() => onPressSession(session)} />) : null}
+          {started > 0 ? (
+            <QuietLine testID={`bot-started-${bot.id}`} label={`Started ${started} ${started === 1 ? "session" : "sessions"}`} hint="Shows the sessions, by project" onPress={onPressStarted} />
+          ) : null}
         </View>
       ) : null}
     </Card>
+  );
+}
+
+/** A line under a bot's chats that stands for others: it opens them in place, or leads to where they are listed. */
+function QuietLine({ testID, label, hint, expanded, onPress }: { testID: string; label: string; hint?: string; expanded?: boolean; onPress(): void }) {
+  const { palette } = useTheme();
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityHint={hint}
+      accessibilityState={expanded === undefined ? undefined : { expanded }}
+      onPress={onPress}
+      style={({ pressed }) => [styles.quietLine, { borderTopColor: palette.border }, pressed && { backgroundColor: palette.selected }]}
+    >
+      <Text numberOfLines={1} style={[styles.quietText, { color: palette.muted }]}>{label}</Text>
+      <Chevron size={14} color={palette.muted} strokeWidth={2} />
+    </Pressable>
   );
 }
 
@@ -924,6 +958,8 @@ const styles = StyleSheet.create({
   teamStatus: { flex: 1, fontSize: 13 },
   time: { fontSize: 12, fontVariant: ["tabular-nums"] },
   sessionsWrap: { borderTopWidth: StyleSheet.hairlineWidth },
+  quietLine: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44, paddingLeft: 58, paddingRight: 14, borderTopWidth: StyleSheet.hairlineWidth },
+  quietText: { flex: 1, fontSize: 13 },
   statusGroupStack: { gap: 14 },
   statusGroup: { gap: 8 },
   statusGroupHead: { flexDirection: "row", alignItems: "center", gap: 7, marginLeft: 4 },

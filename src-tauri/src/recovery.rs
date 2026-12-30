@@ -115,6 +115,22 @@ pub fn detail(text: &str) -> Option<String> {
     Some(line.chars().take(DETAIL_CHARS - 1).chain(std::iter::once('…')).collect())
 }
 
+/// Why a tool or command failed, for the person and the agents that read the
+/// chat: "permission denied" and "no such file" ask for different things.
+///
+/// A short failure whole. Of a longer one the first line, where a refusal says
+/// its reason, and the last two, where a command does. Each line is cut as
+/// [`detail`] cuts its own. Reading its own result back gives the same result.
+fn tool_failure(text: &str) -> Option<String> {
+    let lines: Vec<String> = plain_text(text).lines().filter_map(detail).collect();
+    match lines.as_slice() {
+        [] => None,
+        short if short.len() <= 4 => Some(short.join("\n")),
+        [first, .., before, last] => Some([first, "…", before, last].join("\n")),
+        _ => None,
+    }
+}
+
 /// What a terminal shows, without its escape sequences or control bytes.
 /// A carriage return ends a line, as it does on screen.
 fn plain_text(text: &str) -> String {
@@ -718,7 +734,7 @@ pub fn sanitize(payload: &mut Payload) {
             *detail = detail.as_deref().and_then(self::detail);
         }
         Payload::ToolCallCompleted { result, .. } if result.is_error => {
-            result.text = RecoveryKind::Tool.message().into();
+            result.text = tool_failure(&result.text).unwrap_or_else(|| RecoveryKind::Tool.message().into());
             result.structured = None;
             result.images.clear();
         }
@@ -884,6 +900,26 @@ mod lifecycle_tests {
         let public = serde_json::to_string(&failed).unwrap();
         assert!(!public.contains("secret"));
         assert!(!public.contains("/Users"));
+    }
+    #[test]
+    fn a_failed_tool_keeps_its_reason_without_secrets() {
+        let kept = |text: &str| {
+            let mut payload = Payload::ToolCallCompleted { call_id: "c".into(), result: ToolResult { text: text.into(), is_error: true, ..Default::default() } };
+            sanitize(&mut payload);
+            let once = payload.clone();
+            sanitize(&mut payload);
+            assert_eq!(payload, once, "read back, it stays as it is");
+            let Payload::ToolCallCompleted { result, .. } = payload else { unreachable!() };
+            result.text
+        };
+        assert_eq!(kept("This bot may only read. `gh pr merge` was not run."), "This bot may only read. `gh pr merge` was not run.");
+        assert_eq!(kept("Exit code 1\n\x1b[31mcat: missing: No such file or directory\x1b[0m\n"), "Exit code 1\ncat: missing: No such file or directory");
+        let long: String = (1..=40).map(|line| format!("line {line}\n")).collect();
+        assert_eq!(kept(&long), "line 1\n…\nline 39\nline 40");
+        let secret = kept("fatal: https://me:hunter2@example.com/private?token=abc\nAuthorization: Bearer abcdef0123456789\nPASSWORD=hunter2 in /Users/someone/work");
+        for hidden in ["hunter2", "abcdef0123456789", "token=abc", "someone"] { assert!(!secret.contains(hidden), "sanitization failed for expected redaction token: {hidden}"); }
+        assert!(kept(&"x ".repeat(5_000)).chars().count() <= DETAIL_CHARS);
+        assert_eq!(kept(" \n"), RecoveryKind::Tool.message(), "nothing was said");
     }
     fn a_turn_that_ends_in_an_error_is_a_failure_and_one_that_ends_well_is_not() {
         let end = |status, final_text: Option<&str>| Payload::TurnCompleted { status, final_text: final_text.map(Into::into), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None };

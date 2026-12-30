@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bookmark, Check, Link2, Pencil, Shrink, Square, Undo2, Unmute } from "@/icons";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/cn";
 import { canReadAloud, readAloud, stopReading, useReadingAloudStatus } from "@/lib/readAloud";
-import { messageTime } from "@terminalx/portable/transcript";
 
 /**
  * Shared Read aloud button with idle, loading and playing states (PRO-232).
@@ -52,85 +51,6 @@ export function ReadAloudButton({
   );
 }
 
-/** Calm relative timestamp under a user prompt (`just now`, `3m ago`, or local time). */
-export function formatRelativePromptTime(ts?: string, now = Date.now()): string | null {
-  const time = messageTime(ts);
-  if (!time) return null;
-  const at = Date.parse(time.iso);
-  if (!Number.isFinite(at)) return time.short;
-  const diffSec = Math.max(0, Math.floor((now - at) / 1000));
-  if (diffSec < 60) return "just now";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  return time.short;
-}
-
-const RELATIVE_TIME_TICK_MS = 30_000;
-const RELATIVE_TIME_WINDOW_MS = 60 * 60 * 1000;
-
-let sharedClockNow = Date.now();
-let sharedClockTimer: number | null = null;
-const sharedClockListeners = new Set<() => void>();
-
-function subscribeMinuteClock(listener: () => void): () => void {
-  sharedClockListeners.add(listener);
-  if (sharedClockTimer === null && typeof window !== "undefined") {
-    sharedClockNow = Date.now();
-    sharedClockTimer = window.setInterval(() => {
-      sharedClockNow = Date.now();
-      for (const notify of sharedClockListeners) notify();
-    }, RELATIVE_TIME_TICK_MS);
-  }
-  return () => {
-    sharedClockListeners.delete(listener);
-    if (sharedClockListeners.size === 0 && sharedClockTimer !== null && typeof window !== "undefined") {
-      window.clearInterval(sharedClockTimer);
-      sharedClockTimer = null;
-    }
-  };
-}
-
-function subscribeStaticClock(): () => void {
-  return () => {};
-}
-
-function getSharedClockSnapshot(): number {
-  return sharedClockNow;
-}
-
-function getStaticClockSnapshot(): number {
-  return 0;
-}
-
-/**
- * Keeps recent relative prompt timestamps (`just now`, `1m ago`, …) advancing
- * via a single shared minute-clock store. Timestamps >= 1 hour old never
- * subscribe and return their formatted static time without creating timers.
- */
-function useRelativePromptTime(ts?: string): string | null {
-  const time = ts ? messageTime(ts) : null;
-  const at = time ? Date.parse(time.iso) : Number.NaN;
-  const hasValidTime = time !== null && Number.isFinite(at);
-  const referenceNow = sharedClockTimer !== null ? sharedClockNow : Date.now();
-  const needsTick = hasValidTime && referenceNow - at < RELATIVE_TIME_WINDOW_MS;
-  if (needsTick && sharedClockTimer === null) sharedClockNow = referenceNow;
-
-  const now = useSyncExternalStore(
-    needsTick ? subscribeMinuteClock : subscribeStaticClock,
-    needsTick ? getSharedClockSnapshot : getStaticClockSnapshot,
-    getStaticClockSnapshot,
-  );
-
-  if (!time) return null;
-  if (!Number.isFinite(at)) return time.short;
-  if (!needsTick) return time.short;
-  const diffSec = Math.max(0, Math.floor((now - at) / 1000));
-  if (diffSec < 60) return "just now";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  return time.short;
-}
-
 /** Hash fragment pointing to a specific turn in the current chat (`#turn=<key>`). */
 export function turnAnchorHash(turnKey: string): string {
   return `#turn=${encodeURIComponent(turnKey)}`;
@@ -173,8 +93,7 @@ export function buildTurnLink(turnKey: string, href?: string): string {
 }
 
 /**
- * Hover actions for a user's prompt bubble (PRO-232, screen 03.06): quiet relative
- * timestamp, Copy exact markdown, Copy link to turn, Edit message,
+ * Hover actions for a user's prompt bubble (PRO-232, screen 03.06): Copy exact markdown, Copy link to turn, Edit message,
  * Undo to this point (checkpoint rewind), Read aloud, and Save as snippet.
  */
 export type EditablePromptFile = { name: string; path?: string; size?: number; mediaType?: string };
@@ -184,7 +103,6 @@ export function PromptHoverActions({
   files,
   onCopy,
   hasAttachments = false,
-  ts,
   turnKey,
   speechKey,
   onEditPrompt,
@@ -199,7 +117,6 @@ export function PromptHoverActions({
   files?: readonly EditablePromptFile[];
   onCopy?: () => Promise<void> | void;
   hasAttachments?: boolean;
-  ts?: string;
   turnKey?: string;
   speechKey?: string;
   onEditPrompt?: (text: string, files?: readonly EditablePromptFile[]) => void;
@@ -214,7 +131,6 @@ export function PromptHoverActions({
   const [linkCopied, setLinkCopied] = useState(false);
   const turnLinkFor = useContext(TurnLinkContext);
   const status = useReadingAloudStatus(speechKey ?? "");
-  const relativeTime = useRelativePromptTime(ts);
   useEffect(() => {
     if (!copied) return;
     const id = window.setTimeout(() => setCopied(false), 1500);
@@ -240,11 +156,6 @@ export function PromptHoverActions({
         active ? "opacity-100" : "opacity-0 group-hover/msg:opacity-100 focus-within:opacity-100",
       )}
     >
-      {relativeTime && (
-        <time dateTime={messageTime(ts)?.iso} title={messageTime(ts)?.full} className="mr-1 select-none text-xs tabular-nums text-faint" data-testid="prompt-relative-time">
-          {relativeTime}
-        </time>
-      )}
       {(hasText || onCopy) && (
         <button
           type="button"

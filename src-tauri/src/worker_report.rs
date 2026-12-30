@@ -4,8 +4,9 @@
 //! fenced code block, found the way the pipeline's blocks are
 //! (`reply_block`). `terminalx sessions report` returns it parsed, so a lead
 //! learns whether the piece is done without reading the transcript, and a
-//! failure cannot read as confidently as a success. A reply without a
-//! readable block is `missing`: no status is ever guessed from prose.
+//! failure cannot read as confidently as a success. A turn that says something
+//! more after its report has still reported. One without a readable block is
+//! `missing`: no status is ever guessed from prose.
 //!
 //! A session asked for a report (`sessions create --report`) is held to it:
 //! when its turn ends without one it is asked once more, as a pipeline asks
@@ -272,9 +273,36 @@ struct Deciding {
     /// Where its `turn_completed` is.
     end: usize,
     reply: Option<(u64, String)>,
+    /// What the same turn said after the reply its report is in: the
+    /// sequence number of its last words.
+    closing: Option<u64>,
     /// A later turn the agent started itself and ended without a report:
     /// the sequence number of what it said.
     later: Option<u64>,
+}
+
+/// The reply a turn's report is read from, and the sequence number of what
+/// the turn said after it, if that is another one: its last reply, or an
+/// earlier one that has a report block when the last has none. A worker that
+/// closes with a line of its own has reported all the same. A prompt that came
+/// in between asked for more than the report answers, so nothing before it counts.
+fn reporting(events: &[AgentEvent], end: usize) -> (Option<(u64, String)>, Option<u64>) {
+    let last = turn_reply(events, end);
+    let has_block = |text: &str| last_block(text, REPORT_FENCE).is_some();
+    let Some(closing) = last.as_ref().filter(|(_, text)| !has_block(text)).map(|(seq, _)| *seq) else { return (last, None) };
+    let earlier = events[..end]
+        .iter()
+        .rev()
+        .filter(|event| top_level(event))
+        .take_while(|event| !matches!(event.payload, Payload::TurnStarted { .. } | Payload::TurnCompleted { .. } | Payload::UserMessage { .. }))
+        .find_map(|event| match &event.payload {
+            Payload::AssistantText { text, .. } if has_block(text) => Some((event.seq, text.clone())),
+            _ => None,
+        });
+    match earlier {
+        Some(report) => (Some(report), Some(closing)),
+        None => (last, None),
+    }
 }
 
 /// The last turn somebody prompted, or a later one the agent started itself
@@ -285,18 +313,19 @@ fn deciding(events: &[AgentEvent]) -> Option<Deciding> {
     let ends: Vec<usize> = events.iter().enumerate().rev().filter(|(_, event)| top_level(event) && matches!(event.payload, Payload::TurnCompleted { .. })).map(|(at, _)| at).collect();
     let mut later = None;
     for &end in &ends {
-        let reply = turn_reply(events, end);
+        let (reply, closing) = reporting(events, end);
         let ok = matches!(events[end].payload, Payload::TurnCompleted { status: TurnStatus::Ok, .. });
         let carries = ok && reply.as_ref().is_some_and(|(_, text)| last_block(text, REPORT_FENCE).is_some());
         if self_started(events, end) && !carries {
             later.get_or_insert(reply.map_or(events[end].seq, |(seq, _)| seq));
             continue;
         }
-        return Some(Deciding { end, reply, later });
+        return Some(Deciding { end, reply, closing, later });
     }
     // Nothing but turns the agent started itself: the last of them is all there is.
     let end = *ends.first()?;
-    Some(Deciding { end, reply: turn_reply(events, end), later: None })
+    let (reply, closing) = reporting(events, end);
+    Some(Deciding { end, reply, closing, later: None })
 }
 
 /// A turn that has not ended: whatever an earlier turn reported is not its answer.
@@ -322,6 +351,9 @@ pub fn of_tab(events: &[AgentEvent], open: Option<OpenTurn>, owed: bool) -> Valu
         return missing("noTurn", "The tab has not finished a turn.".into(), None, events);
     };
     let mut row = of_turn(events, &turn);
+    if let Some(seq) = turn.closing {
+        row["laterReply"] = json!({ "seq": seq });
+    }
     if let Some(seq) = turn.later {
         row["laterTurn"] = json!({ "seq": seq });
     }
@@ -688,6 +720,50 @@ mod tests {
         assert!(reminder(&NoReport::NoBlock).starts_with(REMINDER_OPENING));
         assert!(reminder(&NoReport::Malformed("it has no `status`".into())).contains("it has no `status`"));
         assert!(!brief().starts_with(REMINDER_OPENING));
+    }
+
+    #[test]
+    fn a_report_followed_by_a_closing_line_in_the_same_turn_is_not_asked_for_again() {
+        let events_of = |then: Vec<AgentEvent>| {
+            let mut events = vec![
+                event(1, false, json!({ "type": "user_message", "text": "Fix the login." })),
+                event(2, false, json!({ "type": "turn_started" })),
+                event(3, false, json!({ "type": "assistant_text", "text": block(FULL) })),
+            ];
+            events.extend(then);
+            events
+        };
+        let closing = |from: u64, text: &str| vec![
+            event(from, false, json!({ "type": "assistant_text", "text": text })),
+            event(from + 1, false, json!({ "type": "turn_completed", "status": "ok", "finalText": text })),
+        ];
+        let asked = |events: &[AgentEvent]| {
+            let asked = std::cell::Cell::new(false);
+            turn_completed(None, || Ok(events.to_vec()), |_| {
+                asked.set(true);
+                Ok(())
+            });
+            asked.get()
+        };
+
+        let events = events_of(closing(4, "I also closed the browser tab."));
+        assert!(!asked(&events), "its report is in, before the closing line");
+        let row = of_tab(&events, None, true);
+        assert_eq!((row["status"].as_str(), row["seq"].as_u64(), &row["laterReply"]), (Some("partial"), Some(3), &json!({ "seq": 5 })));
+        assert!(row.get("reminderPending").is_none());
+
+        // What it says last still counts: a newer block that cannot be read is asked about, not passed over for the older one.
+        assert!(asked(&events_of(closing(4, &block(r#"{"result":"Not after all."}"#)))));
+        // A prompt that came in after the report asks for something the report does not answer.
+        let mut steered = vec![event(4, false, json!({ "type": "user_message", "text": "And the logout?" }))];
+        steered.extend(closing(5, "The logout is fine."));
+        assert!(asked(&events_of(steered)));
+        // Neither a subagent's report nor one from the turn before is this turn's.
+        let subagent = [event(4, false, json!({ "type": "turn_completed", "status": "ok" })), event(5, false, json!({ "type": "user_message", "text": "Now the logout." })), event(6, false, json!({ "type": "turn_started" })), event(7, true, json!({ "type": "assistant_text", "text": block(FULL) }))];
+        assert!(asked(&events_of(subagent.into_iter().chain(closing(8, "All done.")).collect())));
+        // A turn that was cut short after its report did not finish what it reported.
+        let cut = events_of(vec![event(4, false, json!({ "type": "turn_completed", "status": "aborted" }))]);
+        assert_eq!(of_tab(&cut, None, false)["reason"], json!("turnAborted"));
     }
 
     #[test]
