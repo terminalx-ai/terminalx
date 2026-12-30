@@ -7846,6 +7846,22 @@ fn row_status_keeps_completed_tab_running_while_subagents_or_swarm_workers_are_a
     let rows = rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry));
     assert_eq!(rows[SESSION]["tabs"][0]["activity"], Value::Null);
 
+    // Active structured background task also counts as background work.
+    rig.rt.lock().unwrap().structured_bg_tasks.insert(
+        "task-1".into(),
+        crate::events::BackgroundTask {
+            id: "task-1".into(),
+            label: Some("cargo test".into()),
+            kind: Some("background".into()),
+            command: Some("cargo test".into()),
+            output_file: None,
+        },
+    );
+    assert_eq!(rig.manager.background_work(SESSION, TAB).as_deref(), Some("a background task it has not heard back from"));
+    assert!(rig.manager.has_background_work());
+    rig.rt.lock().unwrap().structured_bg_tasks.clear();
+    assert_eq!(rig.manager.background_work(SESSION, TAB), None);
+
     // Active swarm worker on this coordinator tab also keeps it in "background" (Running).
     let swarm_mgr = Arc::new(crate::swarm_board::SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
     let host = Arc::new(crate::swarm_host::SwarmHost::new(swarm_mgr.clone(), Arc::new(rig.manager.clone())));
@@ -7861,9 +7877,15 @@ fn row_status_keeps_completed_tab_running_while_subagents_or_swarm_workers_are_a
     assert_eq!(rows[SESSION]["tabs"][0]["activity"], json!("background"));
     assert!(rig.manager.background_work(SESSION, TAB).is_some());
 
+    // Unpumped pending wake on the coordinator after all workers are done/killed must NOT
+    // keep tab_has_active_swarm_workers / background_work permanently active.
+    swarm_mgr
+        .post_message(&snap.swarm_id, "worker-1", "@coordinator Finished before kill.")
+        .unwrap();
     swarm_mgr.kill_worker(&snap.swarm_id, "worker-1").unwrap();
     let rows = rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry));
     assert_eq!(rows[SESSION]["tabs"][0]["activity"], Value::Null);
+    assert_eq!(rig.manager.background_work(SESSION, TAB), None);
 }
 
 impl Rig {

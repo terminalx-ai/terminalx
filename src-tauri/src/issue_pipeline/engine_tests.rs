@@ -152,6 +152,7 @@ struct World {
     merge_error: Option<String>,
     /// Something that happens in the world while the pipeline is reading the diff.
     during_diff: Option<Hook>,
+    during_background_work: Option<Hook>,
     /// A commit something else makes in the checkout while the pipeline is reading the diff.
     commit_during_diff: Option<String>,
     /// A commit made at the moment of the push, after everything was read.
@@ -276,6 +277,7 @@ impl FakeHost {
             merge_answer: None,
             merge_error: None,
             during_diff: None,
+            during_background_work: None,
             commit_during_diff: None,
             commit_at_push: None,
             stale_reads: 0,
@@ -458,6 +460,10 @@ impl Host for FakeHost {
     }
 
     fn background_work(&self, who: &SessionRef) -> Option<String> {
+        let hook = self.world().during_background_work.take();
+        if let Some(hook) = hook {
+            hook();
+        }
         self.world().background.get(&key(who)).cloned()
     }
 

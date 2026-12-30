@@ -129,7 +129,7 @@ pub fn fix(request: &FixRequest<'_>) -> String {
     if let Some(extra) = request.instructions.map(str::trim).filter(|extra| !extra.is_empty()) {
         parts.push(format!("Additional instructions:\n{extra}"));
     }
-    parts.push(format!("End your reply with the `{STATUS_FENCE}` block as before."));
+    parts.push(format!("End your reply with the `{STATUS_FENCE}` block as before (use \"status\": \"pending\" with a \"reason\" if you are pausing to wait on background commands, subagents or team workers you started)."));
     parts.join("\n\n")
 }
 
