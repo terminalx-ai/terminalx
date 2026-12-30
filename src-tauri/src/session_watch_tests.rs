@@ -8240,6 +8240,39 @@ fn the_row_of_a_chat_over_pipes_says_how_its_turn_ended() {
     }
 }
 
+/// An agent that dies in a quiet chat failed no turn: the chat stays as it was, read or not, and sends nothing, whatever
+/// the agent's last words were. In a turn, the same exit is a failure.
+#[test]
+fn an_agent_that_exits_in_a_quiet_chat_fails_no_turn() {
+    use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
+    let exit = StructuredEvent::ProviderExited { code: Some(1), stderr: "Connection error.".into() };
+    let done = StructuredEvent::TurnCompleted { turn_id: None, status: StructuredTurnStatus::Completed, final_text: Some("Done.".into()), usage: None };
+    let refused = failed("API Error: 400 The request was refused.");
+    // How the turn ended, whether somebody looked at it since, and what stands on the tab from then on.
+    for (end, read, stands) in [
+        (&done, true, (TabStatus::Idle, false)),
+        (&done, false, (TabStatus::Completed, false)),
+        (&refused, true, (TabStatus::Idle, false)),
+        (&refused, false, (TabStatus::Completed, true)),
+    ] {
+        let (rig, engine) = Rig::asked_over_pipes();
+        let tell = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &Mutex::new(String::new()));
+        let tab = || (rig.tab().status, rig.tab().turn_failed());
+        tell(end);
+        if read { rig.manager.mark_read(SESSION, TAB).unwrap(); }
+        assert_eq!(tab(), stands, "{end:?}, read: {read}");
+        tell(&exit);
+        assert_eq!(tab(), stands, "{end:?}, read: {read}, then its agent exited");
+        assert_eq!(told_failed(&rig.rt.lock().unwrap()), stands.1, "{end:?}, read: {read}");
+        assert_eq!(rig.timer(), None, "{end:?}, read: {read}: no turn was cut off");
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+    let (rig, engine) = Rig::asked_over_pipes();
+    rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &StructuredEvent::ProviderExited { code: Some(1), stderr: String::new() }, &Mutex::new(String::new()));
+    assert_eq!((rig.tab().status, rig.tab().turn_failed()), (TabStatus::Completed, true), "in a turn it is a failure");
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
 /// While its timer runs, such a chat is at work in the lists, whether its agent still lives or not.
 #[test]
 fn a_chat_over_pipes_is_at_work_in_the_lists_until_it_goes_on() {

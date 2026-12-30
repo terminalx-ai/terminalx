@@ -5888,8 +5888,13 @@ impl SessionManager {
                 let refused = matches!(&payload, Payload::TurnCompleted { auth_failed: true, .. });
                 let worked = matches!(&payload, Payload::TurnCompleted { status: TurnStatus::Ok, auth_failed: false, .. });
                 self.agent_failover_observe(&rt, &payload);
-                self.auto_resume_observe(&rt, &payload);
+                // An agent that exits after its turn failed no turn, whatever its last words were: nothing was cut
+                // off that could go on, and a chat at rest stays as it was.
+                let late_exit = !rt.turn_open && matches!(event, StructuredEvent::ProviderExited { .. });
+                let failed_before = rt.turn_failed;
+                if !late_exit { self.auto_resume_observe(&rt, &payload); }
                 self.publish(&mut rt, payload, None);
+                if late_exit { rt.turn_failed = failed_before; }
                 // As on the terminal path: a refused sign-in is reported so a fresh
                 // credential is fetched and the tab is told to sign in; a turn that
                 // worked takes back an earlier refusal of the credential it ran on.
@@ -5914,7 +5919,9 @@ impl SessionManager {
                     if matches!(rt.engine, Engine::StructuredStdio(_)) && !rt.queued.is_empty() {
                         claim_queued = true;
                     } else {
-                        self.settle_structured_end(&mut rt, ended_on, turn_was_open);
+                        if !late_exit || !matches!(rt.status, TabStatus::Idle | TabStatus::Completed) {
+                            self.settle_structured_end(&mut rt, ended_on, turn_was_open);
+                        }
                         if turn_was_open {
                             if let Some((status, final_text, detail)) = turn_done_parts {
                                 // The provider queue above has priority. Once it is empty,
