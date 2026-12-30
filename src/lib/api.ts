@@ -98,7 +98,7 @@ import type { DiscoveredSkill, SkillDetail, SkillInstallAgent, SkillInstalled, S
 import type { AgentConfigChange, AgentConfigComparison, AgentConfigPreview, AgentConfigWritten } from "@/types/agentConfigs";
 import type { AutomationReadiness, Automation, AutomationInput, AutomationIssueState, AutomationRun, AutomationRef, AutomationEventSource, PrecheckTrial, PrecheckTryInput, SourceMatch } from "@/types/automations";
 import type { Bot, BotList, BotPatch, BotPauseFrom, BotRoleTemplate, PauseHeld } from "@/types/bots";
-import type { CiFixAction, CloudMerge, IssuePipeline, IssuePipelineSettings, PipelineAction, StartedIssuePipeline } from "@/types/issuePipeline";
+import type { CiFixAction, CloudMerge, IssueKind, IssuePipeline, IssuePipelineSettings, PipelineAction, StartedIssuePipeline } from "@/types/issuePipeline";
 import type { MachineName, PairingConnectionMode, PairingStatus } from "@/types/pairing";
 import type { RepositoryFilesPreview } from "@/types/repositorySettings";
 import type { RepositoryFolders } from "@/types/repositoryFolders";
@@ -5233,16 +5233,16 @@ export interface GithubIdentity {
 export const issuePipelines = {
   list: () => invoke<IssuePipeline[]>("issue_pipelines_list"),
   /** Rejects, with the reason, for a session the pipeline cannot serve (one on the default branch, a project that turned it off). */
-  start: (sessionId: string, tabId: string, autoMerge: boolean | null, options: { trial?: boolean; resolveConflicts?: boolean; fixChecks?: boolean } = {}) => invoke<StartedIssuePipeline>("issue_pipeline_start", { sessionId, tabId, autoMerge, ...options }),
+  start: (sessionId: string, tabId: string, autoMerge: boolean | null, options: { trial?: boolean; resolveConflicts?: boolean; fixChecks?: boolean; issueKind?: IssueKind } = {}) => invoke<StartedIssuePipeline>("issue_pipeline_start", { sessionId, tabId, autoMerge, ...options }),
   /** A message is about to go to the tab: its session's run, started on standby where there is none, with what the session has kept (`auto_pr::stand_by`). */
   standBy: (sessionId: string, tabId: string, options: { trial?: boolean; fixChecks?: boolean } = {}) => invoke<StartedIssuePipeline>("issue_pipeline_stand_by", { sessionId, tabId, ...options }),
-  continue: (sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean }) => invoke<StartedIssuePipeline | null>("issue_pipeline_continue", { sessionId, tabId, options }),
+  continue: (sessionId: string, tabId: string, options: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean; issueKind?: IssueKind }) => invoke<StartedIssuePipeline | null>("issue_pipeline_continue", { sessionId, tabId, options }),
   setResolveConflicts: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_resolve_conflicts", { id, value }),
   setAutoMerge: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_auto_merge", { id, value }),
   /** For a person, as automatic merge is: turning it on may push commits. */
   setFixChecks: (id: string, value: boolean) => invoke<IssuePipeline>("issue_pipeline_set_fix_checks", { id, value }),
-  /** `commit` names the exact commit a person lets through, for the two actions that push one. */
-  act: (id: string, action: PipelineAction | CiFixAction, commit?: string) => invoke<IssuePipeline>("issue_pipeline_act", { id, action, ...(commit === undefined ? {} : { commit }) }),
+  /** `commit` names the exact commit a person lets through, for the two actions that push one; `feedback` carries plan-change feedback. */
+  act: (id: string, action: PipelineAction | CiFixAction, commit?: string, feedback?: string) => invoke<IssuePipeline>("issue_pipeline_act", { id, action, ...(commit === undefined ? {} : { commit }), ...(feedback === undefined ? {} : { feedback }) }),
   /** Merge a cloud workspace's pull request with the reader's own `gh`, pinned to the reviewed commit; `repository` is the cloud project's own. */
   mergeCloud: (pipeline: IssuePipeline, repository: string, settings: IssuePipelineSettings) => invoke<CloudMerge>("issue_pipeline_merge_cloud", { pipeline, repository, settings }),
   /** Move a cloud workspace's Linear issue to review with the reader's own Linear key; what it did, for the record. */

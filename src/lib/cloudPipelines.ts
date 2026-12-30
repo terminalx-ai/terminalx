@@ -263,14 +263,14 @@ export async function setCloudPipelineResolveConflicts(pipeline: IssuePipeline, 
   } finally { lease.release(); }
 }
 
-export async function actOnCloudPipeline(pipeline: IssuePipeline, action: Exclude<PipelineAction, "merge">): Promise<void> {
+export async function actOnCloudPipeline(pipeline: IssuePipeline, action: Exclude<PipelineAction, "merge">, feedback?: string): Promise<void> {
   if (action === "leaveTrial") throw new Error("A cloud VM never merges by itself, so its runs are not in Trial.");
   if (action === "restartResolve") throw new Error("Restarting a resolver is not supported by cloud VMs yet.");
   const target = targetOf(pipeline);
   const lease = await wakeCloudConnection(target);
   try {
     const client = await waitCloudConnected(lease, WAKE_WITHIN_MS, { whileStarting: true });
-    takeOne(target, await client.actOnPipeline(pipeline.id, action));
+    takeOne(target, await (feedback === undefined ? client.actOnPipeline(pipeline.id, action) : client.actOnPipeline(pipeline.id, action, feedback)));
   } finally {
     lease.release();
   }

@@ -179,6 +179,12 @@ impl Verdict {
 pub enum AuthorReport {
     /// Done, with what the checks were and a summary for the pull request.
     Done { checks: LocalChecks, summary: Option<String> },
+    /// Bug reproduced on the default branch before editing production code.
+    Reproduced(super::ReproductionRecord),
+    /// Bug could not be reproduced.
+    NotReproducible { reason: Option<String> },
+    /// Feature plan submitted for human approval before branching or editing code.
+    Plan(super::FeaturePlan),
     /// Not done: the agent's own reason, when it gave one.
     NotDone { reason: Option<String> },
     /// Nothing to carry: it was asked something, and answered (`prompts::standby_brief`).
@@ -215,12 +221,56 @@ pub fn reported_checks(message: &str) -> Option<LocalChecks> {
     })
 }
 
+fn string_list(value: &Value, names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .find_map(|name| value.get(name).and_then(Value::as_array))
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Optional summary from an `answered` status block, for question issues answered without a branch.
+pub fn answer_summary(message: &str) -> Option<String> {
+    let value = last_block(message, STATUS_FENCE).and_then(|block| serde_json::from_str::<Value>(&block).ok())?;
+    text_field(&value, &["summary", "answer", "reason"])
+}
+
 pub fn author_report(message: &str) -> AuthorReport {
     let Some(value) = last_block(message, STATUS_FENCE).and_then(|block| serde_json::from_str::<Value>(&block).ok()) else {
         return AuthorReport::Missing;
     };
     let status = text_field(&value, &["status"]).unwrap_or_default().to_ascii_lowercase();
     if status == "answered" { return AuthorReport::Answered; }
+    if status == "reproduced" {
+        let Some(repro_location) = text_field(&value, &["reproLocation", "repro_location"]) else {
+            return AuthorReport::NotDone { reason: Some("The reproduction report needs reproLocation and reproSummary.".into()) };
+        };
+        let Some(repro_summary) = text_field(&value, &["reproSummary", "repro_summary"]) else {
+            return AuthorReport::NotDone { reason: Some("The reproduction report needs reproLocation and reproSummary.".into()) };
+        };
+        let repro_output = text_field(&value, &["reproOutput", "repro_output"]).unwrap_or_default();
+        return AuthorReport::Reproduced(super::ReproductionRecord { repro_location, repro_summary, repro_output });
+    }
+    if matches!(status.as_str(), "not_reproducible" | "notreproducible" | "cannot_reproduce") {
+        return AuthorReport::NotReproducible { reason: text_field(&value, &["reason", "summary"]) };
+    }
+    if matches!(status.as_str(), "plan" | "plan_ready" | "planready") {
+        let plan_steps = string_list(&value, &["planSteps", "plan_steps"]);
+        if plan_steps.is_empty() {
+            return AuthorReport::NotDone { reason: Some("The plan block lists no steps.".into()) };
+        }
+        let plan_files = string_list(&value, &["planFiles", "plan_files"]);
+        let plan_note = text_field(&value, &["planNote", "plan_note", "summary"]);
+        return AuthorReport::Plan(super::FeaturePlan { plan_steps, plan_files, plan_note, approved_at: None });
+    }
     if status != "done" {
         return AuthorReport::NotDone { reason: text_field(&value, &["reason", "summary"]) };
     }

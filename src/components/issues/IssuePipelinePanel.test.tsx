@@ -651,3 +651,89 @@ describe("fixing failed checks", () => {
     expect(screen.queryByText(/was pushed and is being reviewed/)).toBeNull();
   });
 });
+
+describe("bug reproduction gate (#42) and feature plan approval (#43)", () => {
+  it("renders the calm bug reproduction status block with quiet rail and folded failing test", () => {
+    render(
+      <IssuePipelinePanel
+        pipeline={pipeline({
+          issueKind: "bug",
+          stage: "work",
+          state: "working",
+          reason: null,
+          pr: null,
+          verdict: null,
+          round: 0,
+          note: "Reproduced the bug. Now changing the code.",
+          reproduction: {
+            reproLocation: "src/tabs.test.ts:42",
+            reproSummary: "Opening an empty tab throws TypeError.",
+            reproOutput: "TypeError: Cannot read properties of undefined",
+          },
+        })}
+      />,
+    );
+    const panel = within(screen.getByTestId("issue-pipeline"));
+    expect(panel.getAllByText("Fixing").length).toBeGreaterThanOrEqual(2);
+    expect(panel.getByText("Reproduced the bug. Now changing the code.")).toBeTruthy();
+    fireEvent.click(panel.getByRole("button", { name: "Open session" }));
+    expect(selectSession).toHaveBeenCalledWith("author");
+
+    const stages = within(panel.getByRole("list", { name: "Stages" })).getAllByRole("listitem").map((item) => item.textContent?.replace(/\s+/g, " ").trim());
+    expect(stages).toEqual(["✓ Reproduced", "Fixing", "Pull request", "Review", "Merge"]);
+
+    const toggle = panel.getByRole("button", { name: /See the failing test/ });
+    expect(toggle.textContent).toContain("src/tabs.test.ts:42");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.getByText("Opening an empty tab throws TypeError.")).toBeTruthy();
+    expect(panel.getByText("TypeError: Cannot read properties of undefined")).toBeTruthy();
+  });
+
+  it("renders the feature plan approval amber block and wires approve and request-changes actions", async () => {
+    render(
+      <IssuePipelinePanel
+        pipeline={pipeline({
+          issueKind: "feature",
+          stage: "plan",
+          state: "needsYou",
+          reason: { kind: "planApproval" },
+          pr: null,
+          verdict: null,
+          round: 0,
+          note: "No branch has been started yet.",
+          plan: {
+            planSteps: ["Add triage toggle to project settings", "Pause feature runs until approved"],
+            planFiles: ["src/lib/issuePipeline.ts", "src/components/issues/IssuePipelinePanel.tsx"],
+            planNote: "Wire format stays additive.",
+          },
+        })}
+      />,
+    );
+    const block = screen.getByTestId("pipeline-plan-approval");
+    expect(block.className).toContain("tx-needs-you");
+    const panel = within(block);
+    expect(panel.getByText("Plan needs you")).toBeTruthy();
+    expect(panel.getByText("No branch has been started yet.")).toBeTruthy();
+    const stages = within(panel.getByRole("list", { name: "Stages" })).getAllByRole("listitem").map((item) => item.textContent?.replace(/\s+/g, " ").trim());
+    expect(stages).toEqual(["Plan", "Work", "Pull request", "Review", "Merge"]);
+    expect(panel.getByText("Add triage toggle to project settings")).toBeTruthy();
+    expect(panel.getByText("Pause feature runs until approved")).toBeTruthy();
+    expect(panel.getByText("src/lib/issuePipeline.ts")).toBeTruthy();
+
+    fireEvent.click(panel.getByRole("button", { name: "Approve plan" }));
+    await waitFor(() => expect(acts()).toEqual([["issue_pipeline_act", { id: "p1", action: "approvePlan" }]]));
+
+    invoke.mockClear();
+    fireEvent.click(panel.getByRole("button", { name: "Ask for changes" }));
+    const box = panel.getByLabelText("What should change in the plan?");
+    fireEvent.change(box, { target: { value: "Include a migration test." } });
+    fireEvent.click(panel.getByRole("button", { name: "Send feedback" }));
+    await waitFor(() =>
+      expect(acts()).toEqual([
+        ["issue_pipeline_act", { id: "p1", action: "requestPlanChanges", feedback: "Include a migration test." }],
+      ]),
+    );
+  });
+});

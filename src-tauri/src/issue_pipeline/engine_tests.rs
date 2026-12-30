@@ -6417,6 +6417,9 @@ mod ci_fix;
 #[path = "ticket_tests.rs"]
 mod ticket;
 
+#[path = "triage_tests.rs"]
+mod triage;
+
 #[path = "restart_tests.rs"]
 mod restart;
 

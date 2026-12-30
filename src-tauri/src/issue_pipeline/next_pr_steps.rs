@@ -241,5 +241,10 @@ fn after_merge(p: Pipeline, pr: PrLink, merged: MergeRecord, max_rounds: u32) ->
         merge_refused: None,
         merged: None,
         releasing: Vec::new(),
+        issue_kind: p.issue_kind,
+        reproduction: None,
+        plan: None,
+        answer_summary: None,
+        no_branch: false,
     }
 }

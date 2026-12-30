@@ -6995,9 +6995,9 @@ pub async fn issue_pipelines_list() -> CmdResult<Vec<crate::issue_pipeline::Pipe
 /// cannot serve: one on the default branch, or in a project that turned it off.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub async fn issue_pipeline_start(app: AppHandle, session_id: String, tab_id: String, auto_merge: Option<bool>, trial: Option<bool>, resolve_conflicts: Option<bool>, fix_checks: Option<bool>) -> CmdResult<StartedIssuePipeline> {
+pub async fn issue_pipeline_start(app: AppHandle, session_id: String, tab_id: String, auto_merge: Option<bool>, trial: Option<bool>, resolve_conflicts: Option<bool>, fix_checks: Option<bool>, issue_kind: Option<crate::issue_pipeline::IssueKind>) -> CmdResult<StartedIssuePipeline> {
     let sessions = app.state::<AppState>().sessions().map_err(err)?;
-    github_work(move || sessions.pipeline("start", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"autoMerge":auto_merge,"trial":trial,"resolveConflicts":resolve_conflicts,"fixChecks":fix_checks})).map_err(err)).await.map_err(err)?
+    github_work(move || sessions.pipeline("start", serde_json::json!({"sessionId":session_id,"tabId":tab_id,"autoMerge":auto_merge,"trial":trial,"resolveConflicts":resolve_conflicts,"fixChecks":fix_checks,"issueKind":issue_kind})).map_err(err)).await.map_err(err)?
 }
 
 /// A message is about to go to a session's tab, which may start a run nobody
@@ -7039,11 +7039,12 @@ pub async fn issue_pipeline_set_fix_checks(app: AppHandle, id: String, value: bo
     github_work(move || sessions.pipeline("fixChecks", serde_json::json!({"id":id,"value":value})).map_err(err)).await.map_err(err)?
 }
 
-/// `commit` is the one the person saw, for an action that pushes it.
+/// `commit` is the one the person saw, for an action that pushes it; `feedback`
+/// carries plan-change feedback for `Action::RequestPlanChanges`.
 #[tauri::command]
-pub async fn issue_pipeline_act(app: AppHandle, id: String, action: crate::issue_pipeline::engine::Action, commit: Option<String>) -> CmdResult<crate::issue_pipeline::Pipeline> {
+pub async fn issue_pipeline_act(app: AppHandle, id: String, action: crate::issue_pipeline::engine::Action, commit: Option<String>, feedback: Option<String>) -> CmdResult<crate::issue_pipeline::Pipeline> {
     let sessions = app.state::<AppState>().sessions().map_err(err)?;
-    github_work(move || sessions.pipeline("act", serde_json::json!({"id":id,"action":action,"commit":commit})).map_err(err)).await.map_err(err)?
+    github_work(move || sessions.pipeline("act", serde_json::json!({"id":id,"action":action,"commit":commit,"feedback":feedback})).map_err(err)).await.map_err(err)?
 }
 
 /// Move a cloud workspace's Linear issue to its team's review state with the
