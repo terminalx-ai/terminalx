@@ -5220,6 +5220,13 @@ pub(super) fn is_strictly_relative_path(path: &str) -> bool {
         .all(|component| matches!(component, std::path::Component::Normal(_)))
 }
 
+/// The same for a path of this computer's own, such as what is left of one below its root. Windows writes its
+/// folders with `\`, which [`is_strictly_relative_path`] refuses in what a phone sends.
+pub(super) fn is_strictly_relative(path: &Path) -> bool {
+    let parts: Option<Vec<&str>> = path.components().map(|part| part.as_os_str().to_str()).collect();
+    parts.is_some_and(|parts| is_strictly_relative_path(&parts.join("/")))
+}
+
 fn session_files(params: &SessionFilesParams) -> Result<Value> {
     let session = index::get(&params.session_id)
         .map_err(|_| anyhow::Error::new(PhoneRpcError(crate::remote::protocol::RpcError::not_found("session not found"))))?;
@@ -6768,7 +6775,7 @@ fn read_session_media_preview_chunk_inner(
             }
         }
     };
-    if !is_strictly_relative_path(relative.to_str().unwrap_or_default()) {
+    if !is_strictly_relative(&relative) {
         return Err(forbidden());
     }
     let mime = preview_mime_for_path(&relative, allow_documents).ok_or_else(|| {
@@ -9172,6 +9179,12 @@ mod tests {
         std::fs::write(dir.join("sub/hello.txt"), "hello world\n").unwrap();
         run(&["add", "-A"]);
         run(&["commit", "-m", "Initial commit"]);
+    }
+
+    /// `path` as a link names it: with `/` between folders, and before a drive letter.
+    fn file_url(path: &Path) -> String {
+        let path = path.to_string_lossy().replace('\\', "/");
+        format!("file://{}{path}", if path.starts_with('/') { "" } else { "/" })
     }
 
     fn test_phone_connection(scope: DeviceScope) -> (Arc<PhoneHost>, Arc<MobileConnection>, DeviceEntry) {
@@ -11965,8 +11978,8 @@ mod tests {
                 "payload": {
                     "type": "assistant_text",
                     "text": format!(
-                        "Recorded [Simulator Run](out/june-google-e2e-simulator.mp4) and repeated `out/june-google-e2e-simulator.mp4` plus [External](file://{})",
-                        ext_video.display()
+                        "Recorded [Simulator Run](out/june-google-e2e-simulator.mp4) and repeated `out/june-google-e2e-simulator.mp4` plus [External]({})",
+                        file_url(&ext_video)
                     )
                 }
             }),
@@ -12340,13 +12353,13 @@ mod tests {
         );
 
         // `file://` URL pointing to local workspace file resolves cleanly.
-        let file_url = format!("file://{}", repo.join("out/video.mp4").display());
+        let video_url = file_url(&repo.join("out/video.mp4"));
         let from_url = dispatch_req(
             &host,
             &conn,
             &viewer,
             "session.mediaPreview",
-            json!({ "sessionId": "s-docs", "path": file_url }),
+            json!({ "sessionId": "s-docs", "path": video_url }),
         )
         .unwrap();
         assert_eq!(from_url["mediaType"], "video/mp4");
@@ -12950,10 +12963,7 @@ mod tests {
             std::fs::write(p, format!("{content}\n")).unwrap();
         };
 
-        let external_spaced_url = format!(
-            "file://{}",
-            external_spaced_mp4.to_string_lossy().replace(' ', "%20")
-        );
+        let external_spaced_url = file_url(&external_spaced_mp4).replace(' ', "%20");
         #[cfg(unix)]
         let disguised_mentions = {
             let mut s = format!(" [DisguisedSecret](file://{})", disguised_secret_png.display());
@@ -12986,9 +12996,9 @@ mod tests {
                     "payload": {
                         "type": "assistant_text",
                         "text": format!(
-                            "Full link: [01-navigation.mp4](file://{}) and [SUMMARY-REPORT.md](file://{}) and [Spaced Clip]({}). Checked `hive/status.md`.{}",
-                            nav_mp4.display(),
-                            summary_md.display(),
+                            "Full link: [01-navigation.mp4]({}) and [SUMMARY-REPORT.md]({}) and [Spaced Clip]({}). Checked `hive/status.md`.{}",
+                            file_url(&nav_mp4),
+                            file_url(&summary_md),
                             external_spaced_url,
                             disguised_mentions
                         )

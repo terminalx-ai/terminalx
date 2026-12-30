@@ -987,6 +987,10 @@ mod tests {
     #[test]
     fn every_method_names_a_served_capability_and_mutations_are_idempotent() {
         for method in METHODS {
+            // Only a runtime on Unix serves phones itself.
+            if cfg!(not(unix)) && method.capability == super::super::machine::MACHINE_11 {
+                continue;
+            }
             assert!(served(true).contains(&method.capability) || served(false).contains(&method.capability), "{}", method.name);
             assert!(namespace_prefixes(method.capability).iter().any(|prefix| method.name.starts_with(prefix)), "{}", method.name);
         }
