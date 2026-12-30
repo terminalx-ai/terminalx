@@ -1,4 +1,4 @@
-import { GOES_ON_GRACE_MS, goesOnByItself } from "@terminalx/portable/goesOn";
+import { GOES_ON_GRACE_MS, GOES_ON_KNOWN_MS, goesOnByItself } from "@terminalx/portable/goesOn";
 import { getSessions, subscribeSessions } from "@/lib/sessions";
 
 /**
@@ -8,7 +8,7 @@ import { getSessions, subscribeSessions } from "@/lib/sessions";
  * held for a moment, and then for as long as the chat goes on by itself. It
  * is said once the chat gives up, was told not to go on, or let its time pass.
  */
-const UNTIL_KNOWN_MS = 3_000;
+const UNTIL_KNOWN_MS = GOES_ON_KNOWN_MS;
 /** A message of the person's own takes the time away just before the chat works again. */
 const UNTIL_AT_WORK_MS = 1_000;
 

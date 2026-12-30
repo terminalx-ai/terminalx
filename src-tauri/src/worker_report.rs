@@ -336,6 +336,16 @@ pub fn last_reply(events: &[AgentEvent], limit: usize) -> Option<(String, bool)>
     Some((if more { text.chars().take(limit).collect() } else { text }, more))
 }
 
+/// Why the last turn failed, in the words of the agent or its service, where they are known. The sentence the chat shows
+/// for it is ours, and no reply.
+pub fn why_it_failed(events: &[AgentEvent]) -> Option<String> {
+    let end = events.iter().rev().filter(|event| top_level(event)).find(|event| matches!(event.payload, Payload::TurnCompleted { .. }))?;
+    match &end.payload {
+        Payload::TurnCompleted { status: TurnStatus::Error, detail, .. } => detail.clone(),
+        _ => None,
+    }
+}
+
 /// A turn that has not ended: whatever an earlier turn reported is not its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenTurn {

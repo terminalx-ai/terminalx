@@ -3196,13 +3196,18 @@ impl ControlService {
     }
 
     /// For a wait that asked for it (`withReply`): what the agent said when its turn ended, so that the one who waited
-    /// need not ask again. `share` tabs answer the same call.
+    /// need not ask again. Of a turn that failed, the words of the agent or its service for why. `share` tabs answer
+    /// the same call.
     fn add_reply(&self, answer: &mut Value, end: WaitEnd, params: &Value, target: &Target, share: usize) {
         const LIMIT: usize = 12_000;
-        if params["withReply"] != true || !matches!(end, WaitEnd::Stop | WaitEnd::Stopped) {
+        if params["withReply"] != true || !matches!(end, WaitEnd::Stop | WaitEnd::Stopped | WaitEnd::Recovery(_)) {
             return;
         }
         let Ok(events) = self.manager.load_events(&target.session.id, &target.tab.id) else { return };
+        if matches!(end, WaitEnd::Recovery(_)) {
+            if let Some(words) = crate::worker_report::why_it_failed(&events) { answer["reply"] = json!(words); }
+            return;
+        }
         if let Some((reply, more)) = crate::worker_report::last_reply(&events, LIMIT / share.max(1)) {
             answer["reply"] = json!(reply);
             if more {
@@ -6326,6 +6331,9 @@ fn wait_end(view: &WaitView) -> Option<WaitEnd> {
     if view.asks {
         return Some(WaitEnd::Permission);
     }
+    if view.goes_on {
+        return None;
+    }
     if view.status == TabStatus::Waiting {
         return Some(view.recovery.map_or(WaitEnd::Terminal, WaitEnd::Recovery));
     }
@@ -6334,6 +6342,8 @@ fn wait_end(view: &WaitView) -> Option<WaitEnd> {
         return None;
     }
     match view.status {
+        // A chat over pipes leaves no warning for a general failure, and its turn has not ended well for that.
+        TabStatus::Completed if view.failed => Some(WaitEnd::Recovery(view.recovery.unwrap_or(RecoveryKind::Failed))),
         TabStatus::Completed => Some(WaitEnd::Stop),
         // A failed turn somebody looked at: the tab rests, and the error it stopped on stands.
         TabStatus::Idle if view.recovery.is_some() => view.recovery.map(WaitEnd::Recovery),
@@ -6347,6 +6357,9 @@ fn wait_end(view: &WaitView) -> Option<WaitEnd> {
 /// with its agent running is in none.
 pub(crate) fn open_turn(view: &WaitView) -> Option<crate::worker_report::OpenTurn> {
     use crate::worker_report::OpenTurn;
+    if view.goes_on && !view.asks {
+        return Some(OpenTurn::Working);
+    }
     if view.asks || view.status == TabStatus::Waiting {
         return Some(OpenTurn::Waiting);
     }
@@ -6734,7 +6747,10 @@ mod tests {
     #[test]
     fn a_report_is_not_read_while_its_tabs_turn_is_open() {
         use crate::worker_report::OpenTurn;
-        let view = |status, asks, queued, running| WaitView { status, asks, recovery: None, queued, running };
+        let view = |status, asks, queued, running| WaitView { status, asks, recovery: None, queued, running, goes_on: false, failed: false };
+        let soon = WaitView { goes_on: true, ..view(TabStatus::Waiting, false, false, true) };
+        assert_eq!(open_turn(&soon), Some(OpenTurn::Working), "it goes on by itself");
+        assert_eq!(open_turn(&WaitView { asks: true, ..soon }), Some(OpenTurn::Waiting));
         assert_eq!(open_turn(&view(TabStatus::InProgress, false, false, true)), Some(OpenTurn::Working));
         assert_eq!(open_turn(&view(TabStatus::Completed, false, true, true)), Some(OpenTurn::Working), "a prompt behind the turn starts as it ends");
         assert_eq!(open_turn(&view(TabStatus::Waiting, false, false, true)), Some(OpenTurn::Waiting));
@@ -10303,8 +10319,9 @@ mod tests {
 
     #[test]
     fn wait_says_permission_only_for_a_request_someone_can_answer() {
-        let view = |status, asks, recovery, queued, running| WaitView { status, asks, recovery, queued, running };
+        let view = |status, asks, recovery, queued, running| WaitView { status, asks, recovery, queued, running, goes_on: false, failed: false };
         let failed = Some(RecoveryKind::Failed);
+        let lost = view(TabStatus::Waiting, false, Some(RecoveryKind::Disconnected), false, true);
         for (seen, expected) in [
             // A request held for an answer, whatever else the tab is doing.
             (view(TabStatus::Waiting, true, None, false, true), Some(WaitEnd::Permission)),
@@ -10319,6 +10336,13 @@ mod tests {
             // Waiting on the agent's own terminal prompt: said, without a request to look for.
             (view(TabStatus::Waiting, false, None, false, true), Some(WaitEnd::Terminal)),
             (view(TabStatus::Waiting, false, None, true, true), Some(WaitEnd::Terminal)),
+            // Cut off: it needs nobody while it is about to go on by itself, but for what it asks.
+            (WaitView { goes_on: true, ..lost }, None),
+            (WaitView { goes_on: true, asks: true, ..lost }, Some(WaitEnd::Permission)),
+            (lost, Some(WaitEnd::Recovery(RecoveryKind::Disconnected))),
+            // Over pipes a general failure leaves no warning: its turn failed all the same.
+            (WaitView { failed: true, ..view(TabStatus::Completed, false, None, false, true) }, Some(WaitEnd::Recovery(RecoveryKind::Failed))),
+            (WaitView { failed: true, ..view(TabStatus::Completed, false, None, true, true) }, None),
             (view(TabStatus::InProgress, false, None, false, true), None),
             (view(TabStatus::Completed, false, None, false, true), Some(WaitEnd::Stop)),
             // The prompt sent behind the turn that just ended has not started yet.

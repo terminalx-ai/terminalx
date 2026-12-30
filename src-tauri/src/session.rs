@@ -3714,6 +3714,11 @@ pub struct WaitView {
     /// the turn in the CLI's input.
     pub queued: bool,
     pub running: bool,
+    /// Its turn was cut off and it goes on by itself soon, by the rule of the
+    /// rows, or was cut off a moment ago and may: until then it needs nobody.
+    pub goes_on: bool,
+    /// Told as failed ([`told_failed`]), also where the failure left no warning.
+    pub failed: bool,
 }
 
 /// The warning a tab shows, for whoever decides whether its agent has ended.
@@ -9180,7 +9185,7 @@ impl SessionManager {
     pub fn wait_view(&self, session_id: &str, tab_id: &str) -> WaitView {
         let runtime = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned();
         let Some(runtime) = runtime else {
-            return WaitView { status: TabStatus::Idle, asks: false, recovery: None, queued: false, running: false };
+            return WaitView { status: TabStatus::Idle, asks: false, recovery: None, queued: false, running: false, goes_on: false, failed: false };
         };
         let rt = runtime.lock().unwrap();
         let (pane_running, held) = match &rt.engine {
@@ -9189,12 +9194,20 @@ impl SessionManager {
         };
         let structured_running = matches!(rt.engine, Engine::StructuredStdio(_))
             && self.structured_chat.is_alive(session_id, tab_id);
+        // The state wakes whoever waits, and the timer is set just after it. A warning read from the log has no moment
+        // of its own: then the tab was loaded a moment ago.
+        let just_cut_off = rt.recovery == Some(RecoveryKind::Disconnected)
+            && self.auto_resume_enabled.load(std::sync::atomic::Ordering::Relaxed)
+            && rt.recovery_since.unwrap_or(rt.last_activity).elapsed() < index::GOES_ON_KNOWN;
         WaitView {
             status: rt.status,
             asks: !rt.pending.is_empty(),
             recovery: rt.recovery,
             queued: held || !rt.queued.is_empty() || !rt.held_queue.items.is_empty(),
             running: rt.child.is_some() || pane_running || structured_running,
+            goes_on: rt.status == TabStatus::Waiting && (just_cut_off || self.auto_resume.goes_on_at(session_id, tab_id)
+                .is_some_and(|at| crate::session_recovery::AutoResumeWorker::now() < at + index::GOES_ON_GRACE_MS)),
+            failed: told_failed(&rt),
         }
     }
 

@@ -507,6 +507,10 @@ A `wait` right after a `send` waits for the agent to take that message, so a tur
 failed before it is not reported. A message the agent holds behind an error it has stopped on
 still reports that `recovery`.
 
+A turn that a lost connection or a restart cut off may go on by itself within seconds or minutes.
+`wait` goes on waiting then, and reports `recovery` only when nothing goes on: do not send
+`continue` yourself while it waits.
+
 The safe polling loop is: capture the largest `seq` from `read`, `wait`, then `read --since`
 that sequence. Do not scrape terminal escape sequences.
 

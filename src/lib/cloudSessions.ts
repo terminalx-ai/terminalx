@@ -111,6 +111,11 @@ function takeLive(target: CloudTarget, sessions: RuntimeSession[], capabilities:
   publish();
 }
 
+/** When a tab goes on by itself, by the list its runtime sends while connected; null for none, and where no list is held. */
+export function liveGoesOnAt(orgId: string, workspaceId: string, tabId: string): number | null {
+  return live.get(cloudWorkspaceKey(orgId, workspaceId))?.sessions.flatMap((session) => session.tabs).find((tab) => tab.id === tabId)?.goesOnAt ?? null;
+}
+
 function capabilitiesOf(client: WorkspaceRpcClient): string[] {
   const state = client.connection;
   return state.state === "connected" ? state.capabilities : [];

@@ -1,3 +1,4 @@
+import { GOES_ON_GRACE_MS } from "@terminalx/portable/goesOn";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountStatus, CloudWorkspaceListItem } from "@/lib/api";
 import type { SessionStatusInput } from "@terminalx/portable/sessionStatus";
@@ -742,6 +743,33 @@ describe("why a wait ends (#668)", () => {
     expect(settledReason(info("idle", 2, { followUps: [followUp] }), replied, false)).toBeNull();
     // The transcript's newest event is a prompt the status has not caught up with.
     expect(settledReason(info("completed", 3), [...replied, said(3, { type: "user_message", text: "and the docs" })], false)).toBeNull();
+  });
+
+  it("says that a turn failed, not that it ended, and brings the last words of what refused it", () => {
+    const ended = (payload: Record<string, unknown>) => [prompt, said(2, { type: "turn_completed", status: "error", finalText: "The agent encountered an error.", authFailed: false, ...payload })];
+    const refused = ended({ detail: "API Error: 400 The request was refused." });
+    for (const status of ["completed", "idle"]) {
+      const settled = settledReason(info(status, 2), refused, false)!;
+      expect(settled).toEqual({ reason: "recovery", recovery: "failed" });
+      expect(endedReply({ withReply: true }, settled, info(status, 2), refused)).toEqual({ reply: "API Error: 400 The request was refused." });
+      expect(endedReply({}, settled, info(status, 2), refused)).toEqual({});
+    }
+    // Without words there is nothing to bring: our own sentence is no reply.
+    expect(endedReply({ withReply: true }, { reason: "recovery", recovery: "failed" }, info("completed", 2), ended({}))).toEqual({});
+    // One a person stopped, one that went on after it, and one the transcript has not reached.
+    expect(settledReason(info("completed", 2), ended({ status: "aborted" }), false)).toEqual({ reason: "stop" });
+    expect(settledReason(info("completed", 4), [...refused, said(3, { type: "user_message", text: "again" }), said(4, { type: "turn_completed", status: "ok", finalText: "Done." })], false)).toEqual({ reason: "stop" });
+    expect(settledReason(info("completed", 6), refused, false)).toEqual({ reason: "stop" });
+  });
+
+  it("goes on waiting for a chat that is about to go on by itself, until that time has run out", () => {
+    const lost = [prompt, said(2, { type: "recovery", kind: "disconnected" })];
+    const at = 1_000_000;
+    expect(settledReason(info("waiting", 2), lost, false, { goesOnAt: at, now: at - 9_000 })).toBeNull();
+    expect(settledReason(info("waiting", 2), lost, false, { goesOnAt: at, now: at + GOES_ON_GRACE_MS })).toEqual({ reason: "recovery", recovery: "disconnected" });
+    expect(settledReason(info("waiting", 2), lost, false, { goesOnAt: null, now: at })).toEqual({ reason: "recovery", recovery: "disconnected" });
+    // What it asks comes first.
+    expect(settledReason(info("waiting", 2, { pendingPermissions: [ask] }), lost, false, { goesOnAt: at, now: at })).toEqual({ reason: "permission" });
   });
 });
 

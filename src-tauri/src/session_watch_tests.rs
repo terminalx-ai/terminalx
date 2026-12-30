@@ -8313,6 +8313,50 @@ fn a_codex_chat_goes_on_when_its_own_words_say_it_can() {
     }
 }
 
+/// What `wait` is told of a chat over pipes: a general failure is one, though it left no warning, and one that is cut off
+/// needs nobody until its time has run out.
+#[test]
+fn a_wait_hears_that_a_chat_over_pipes_failed_or_goes_on() {
+    let end = |rig: &Rig, words: &str| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &failed(words), &Mutex::new(String::new()));
+    let seen = |rig: &Rig| { let view = rig.manager.wait_view(SESSION, TAB); (view.status, view.recovery, view.goes_on, view.failed) };
+    {
+        let (rig, engine) = Rig::asked_over_pipes();
+        end(&rig, "API Error: 400 The request was refused.");
+        assert_eq!(seen(&rig), (TabStatus::Completed, None, false, true));
+        assert_eq!(crate::worker_report::why_it_failed(&rig.events()).as_deref(), Some("API Error: 400 The request was refused."));
+        let _ = engine.stop_session(SESSION, TAB);
+    }
+    let (rig, engine) = Rig::asked_over_pipes();
+    end(&rig, LOST);
+    // At once: whoever waits is woken by the state, before the timer is set.
+    assert_eq!(seen(&rig), (TabStatus::Waiting, Some(RecoveryKind::Disconnected), true, false));
+    rig.timer().expect("it goes on by itself");
+    rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
+    rig.rt.lock().unwrap().recovery_since = Some(Instant::now() - index::GOES_ON_KNOWN);
+    assert_eq!(seen(&rig), (TabStatus::Waiting, Some(RecoveryKind::Disconnected), false, false), "nothing goes on");
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
+/// A wait that runs while the connection is lost answers when the chat has gone on and ended.
+#[test]
+fn a_running_wait_outlasts_a_lost_connection() {
+    use crate::structured_chat::provider::{StructuredEvent, StructuredTurnStatus};
+    let (rig, engine) = Rig::asked_over_pipes();
+    let tell = |event: &StructuredEvent| rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, event, &Mutex::new(String::new()));
+    let service = crate::control::ControlService::headless(rig.manager.sink.clone(), rig.manager.clone(), crate::hooks::prepare_control().unwrap(), "test".into());
+    let waiting = std::thread::spawn(move || service.execute_for_tests("wait", json!({ "target": SESSION, "timeoutSeconds": 30, "withReply": true })).unwrap());
+    std::thread::sleep(Duration::from_millis(300));
+    tell(&failed(LOST));
+    let armed = rig.timer().expect("it goes on by itself");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!waiting.is_finished(), "it goes on by itself: nobody is needed");
+    assert_eq!(rig.manager.auto_resume().process_due(armed.resume_at_ms), 1);
+    tell(&StructuredEvent::TurnCompleted { turn_id: None, status: StructuredTurnStatus::Completed, final_text: Some("Done.".into()), usage: None });
+    let answer = waiting.join().unwrap();
+    assert_eq!((answer["reason"].as_str(), answer["reply"].as_str()), (Some("stop"), Some("Done.")), "{answer}");
+    let _ = engine.stop_session(SESSION, TAB);
+}
+
 /// What fails while no turn runs, a conversation opened ahead say, cuts nothing off: the turn before it ended well.
 #[test]
 fn a_failure_after_the_turn_sets_no_timer() {

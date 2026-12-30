@@ -18,6 +18,12 @@ export interface WaitingTab {
  */
 export const GOES_ON_GRACE_MS = 30_000;
 
+/**
+ * How long after a chat was cut off it may take until it is known when it goes
+ * on: its state is told first, and the timer set after it.
+ */
+export const GOES_ON_KNOWN_MS = 3_000;
+
 /** Whether a time to go on by itself still holds. */
 export function goesOnSoon(goesOnAt: number | null | undefined, now = Date.now()): boolean {
   return typeof goesOnAt === "number" && now < goesOnAt + GOES_ON_GRACE_MS;

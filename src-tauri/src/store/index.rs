@@ -277,6 +277,10 @@ impl UsageLimit {
 /// ended. The same number is in packages/portable/src/goesOn.ts.
 pub const GOES_ON_GRACE_MS: i64 = 30_000;
 
+/// How long after a chat was cut off it may take until its timer is set, which happens beside the change of its state.
+/// The same number is in packages/portable/src/goesOn.ts.
+pub const GOES_ON_KNOWN: std::time::Duration = std::time::Duration::from_secs(3);
+
 impl TabEntry {
     /// The terminal pane the tab lives in: its own, unless it took over a
     /// shell's (#437).
