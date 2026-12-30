@@ -755,6 +755,120 @@ fn a_bots_chat_is_told_when_a_session_it_started_ends_its_turn() {
     assert!(woken().is_empty(), "old");
 }
 
+/// Set the timer that has `session` go on by itself in three hours, as a usage limit does.
+fn waits_for_its_limit(lead: &Lead, session: &str) {
+    let resets_at_ms = (chrono::Utc::now() + chrono::Duration::hours(3)).timestamp_millis();
+    let request = crate::session_recovery::ArmAutoResumeRequest { session_id: session.into(), tab_id: "t".into(), resets_at_ms, window: None, is_swarm_worker: false, swarm_id: None, worker_name: None };
+    lead.service.manager.auto_resume().arm(request).unwrap();
+}
+
+/// Put when the tab of `session` last changed, on disk, and that it is in no turn.
+fn tab_ended(session: &str, minutes: i64) {
+    index::update(|entries| {
+        let tab = &mut entries.iter_mut().find(|entry| entry.id == session).unwrap().tabs[0];
+        (tab.status, tab.modified) = (index::TabStatus::Completed, (chrono::Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339());
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A bot whose item 1 waits for a report of the session `worker` its chat started, for an hour by now.
+fn waiting_for_a_worker() -> (Lead, SessionEntry) {
+    let lead = Lead::new();
+    lead.service.manager.enable_local_auto_resume();
+    lead.bot("bots.items.add", json!({"title": "Runner move", "start": true})).unwrap();
+    let worker = started_by(&lead, "worker", &lead.chat.id);
+    lead.bot("bots.items.set", json!({"item": 1, "checkBack": "report"})).unwrap();
+    item_changed(&lead, 60);
+    (lead, worker)
+}
+
+fn told_that_nothing_comes(lead: &Lead) {
+    tick(lead);
+    let wakes = woken();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert!(wakes[0].1.contains("Nothing you wait for on item #1 is running any more"), "{}", wakes[0].1);
+}
+
+/// A worker that waits for its usage limit goes on by itself: its bot is not told to start the work again, which would
+/// have two agents at it, and its check-back is kept for the report. Once nobody resumes it, the bot is told.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_worker_that_goes_on_after_its_limit_is_waited_for() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    let (lead, worker) = waiting_for_a_worker();
+    waits_for_its_limit(&lead, &worker.id);
+    tick(&lead);
+    assert!(woken().is_empty() && lead.item(1).check_back.is_some(), "it goes on by itself");
+    lead.service.manager.auto_resume().cancel(&worker.id, "t", "user_cancelled").unwrap();
+    told_that_nothing_comes(&lead);
+}
+
+/// A restart cut a worker off: its bot waits until it is settled whether the worker goes on, and is told when not.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_worker_that_a_restart_cut_off_is_waited_for_until_it_is_settled() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    // As the runtime before this one left it.
+    let before = crate::session_recovery::AutoResumeWorker::new(Some(crate::store::root().unwrap().join(crate::session_recovery::STORE_FILE)));
+    before.note_own_turn("worker", "t", 5);
+    before.runtime_ends();
+    let (lead, _worker) = waiting_for_a_worker();
+    tick(&lead);
+    assert!(woken().is_empty() && lead.item(1).check_back.is_some(), "not settled yet");
+    // Its transcript does not hold the message the mark names, so it is not taken up.
+    lead.service.manager.continue_cut_off_turns(&Default::default(), &Default::default());
+    told_that_nothing_comes(&lead);
+}
+
+/// A worker that ended its turn to wait for something it left running is woken by that, and one that ended it a moment
+/// ago may still report. What was left running for good is not waited for.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_worker_with_work_left_running_is_waited_for_but_not_for_ever() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    let (lead, worker) = waiting_for_a_worker();
+    tab_ended(&worker.id, 0);
+    tick(&lead);
+    assert!(woken().is_empty(), "a moment ago");
+    // The bot's chat had a turn since, so what is asked here is the check-back alone.
+    tab_ended(&lead.chat.id, 0);
+    tab_ended(&worker.id, 30);
+    lead.service.manager.leave_running_for_tests(&worker.id, "t");
+    tick(&lead);
+    assert!(woken().is_empty() && lead.item(1).check_back.is_some(), "it waits for what it left running");
+    tab_ended(&worker.id, 60 * 13);
+    told_that_nothing_comes(&lead);
+}
+
+/// A session that stopped at its usage limit has not ended its work while it goes on by itself: the chat that started
+/// it is told only when it does not.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_bots_chat_is_not_told_of_a_session_that_goes_on_by_itself() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    let lead = Lead::new();
+    lead.service.manager.enable_local_auto_resume();
+    let started = started_by(&lead, "work-of-atlas", &lead.chat.id);
+    for payload in [json!({"type": "user_message", "text": "Work"}), json!({"type": "turn_completed", "status": "error"})] {
+        lead.service.manager.publish_external(&started.id, "t", serde_json::from_value(payload).unwrap()).unwrap();
+    }
+    tab_ended(&lead.chat.id, 60);
+    tab_ended(&started.id, 5);
+    waits_for_its_limit(&lead, &started.id);
+    tick(&lead);
+    assert!(woken().is_empty(), "it goes on by itself");
+    lead.service.manager.auto_resume().cancel(&started.id, "t", "user_cancelled").unwrap();
+    tick(&lead);
+    let wakes = woken();
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert!(wakes[0].1.contains("stopped before it finished its turn"), "{}", wakes[0].1);
+}
+
 /// A session a bot starts in a project is recorded there as one a person starts: its project, folder, branch and
 /// worktree. The one thing added is which bot it works for.
 #[test]
