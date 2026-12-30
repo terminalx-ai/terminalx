@@ -205,6 +205,37 @@ pub struct BlockRef {
     pub index: u32,
 }
 
+/// The text of an answer still being written, for a window that joins in the
+/// middle of it (`live_text`). Always sent, also with no blocks: missing means
+/// an older runtime.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveText {
+    /// Every piece up to this seq is in `blocks` or, finished, in the log.
+    /// Only pieces with a higher seq are to be added.
+    pub seq: u64,
+    /// Unfinished text and thinking of the main agent, in the order they began.
+    pub blocks: Vec<LiveBlock>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveBlock {
+    pub block: BlockRef,
+    pub kind: LiveKind,
+    pub text: String,
+    /// As on the pieces: when the block began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_ts: Option<String>,
+    /// The beginning was left out, since the text is very long.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveKind { Text, Thinking }
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImageRef {

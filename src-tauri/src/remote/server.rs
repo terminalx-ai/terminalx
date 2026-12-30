@@ -102,6 +102,8 @@ const MAX_SESSION_REPLAY_PAGE_BYTES: usize = 512 * 1024;
 /// `session.event`, leaving room for the RPC envelope, E2EE header, and base64 overhead
 /// inside the relay's 1 MiB frame cap.
 const MAX_SESSION_EVENT_WIRE_BYTES: usize = MAX_SESSION_REPLAY_PAGE_BYTES - 1024;
+/// Most JSON the text of a running answer may add to the last replay page, for the same frame cap.
+const MAX_LIVE_TEXT_WIRE_BYTES: usize = MAX_SESSION_REPLAY_PAGE_BYTES / 2;
 /// Bounded window of delivered live seq numbers per subscription for out-of-order dedupe.
 const MAX_SENT_LIVE_SEQS: usize = 2048;
 
@@ -7132,17 +7134,21 @@ impl WorkspaceRpc {
             },
         );
         self.subscriptions.lock().unwrap().insert(subscription_id.clone(), Subscription::Session { peer: peer.id });
-        let page = match self.manager().and_then(|m| {
-            m.load_events_page_after(
+        let (live, page) = match self.manager().and_then(|m| {
+            // Before the log is read: a block that finishes in between is then
+            // in both, and the window shows the finished one.
+            let live = m.live_text(&session.id, &tab_id);
+            let page = m.load_events_page_after(
                 &session.id,
                 &tab_id,
                 since,
                 max_bytes,
                 MAX_SESSION_EVENT_WIRE_BYTES,
             )
-            .map_err(RpcError::internal)
+            .map_err(RpcError::internal)?;
+            Ok((live, page))
         }) {
-            Ok(page) => page,
+            Ok(read) => read,
             Err(error) => {
                 self.session_subs.lock().unwrap().remove(&subscription_id);
                 self.subscriptions.lock().unwrap().remove(&subscription_id);
@@ -7153,6 +7159,14 @@ impl WorkspaceRpc {
         let mut has_more = page.has_more;
         // Reserve room for the JSON-RPC response envelope (`id`, `ok`, `result` metadata).
         let mut used_bytes: usize = 512;
+        let live = match max_bytes {
+            Some(budget) if !live.blocks.is_empty() => {
+                let live = live.bounded(MAX_LIVE_TEXT_WIRE_BYTES.min(budget / 2));
+                used_bytes += serialized_bytes(&live);
+                live
+            }
+            _ => live,
+        };
         for event in page.events {
             let event = bound_event_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
             let entry = json!({ "cursor": self.cursor(event.seq), "event": event });
@@ -7196,7 +7210,10 @@ impl WorkspaceRpc {
                     let mut buffered = sub.buffered.take().unwrap_or_default();
                     buffered.sort_by_key(|event| event.seq);
                     for event in buffered {
-                        if sub.record_live_seq(event.seq) {
+                        // The log can already hold a later event than a piece that
+                        // came after `live` was taken; the piece is in neither.
+                        let missed = matches!(event.payload, crate::events::Payload::Delta(_)) && event.seq > live.seq && event.seq <= last_seq;
+                        if missed || sub.record_live_seq(event.seq) {
                             let event = bound_event_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
                             if !sub.peer.try_notify(
                                 "session.event",
@@ -7224,6 +7241,7 @@ impl WorkspaceRpc {
             "events": replay,
             "cursor": self.cursor(last_seq),
             "hasMore": false,
+            "live": live,
         }))
     }
 
