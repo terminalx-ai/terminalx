@@ -300,6 +300,11 @@ pub(crate) fn apply_described(machine: &mut super::store::PairedMachine, describ
     if let Some(has_window) = described["hasWindow"].as_bool() {
         machine.other.insert("hasWindow".into(), Value::Bool(has_window));
     }
+    // Who the machine's runtime runs as (`runsAs` in `PairedMachine`): kept so
+    // session compositors can hint when Claude Code refuses Full access as root.
+    if described["runsAs"].is_object() && described["runsAs"]["user"].as_str().is_some_and(|user| !user.is_empty()) {
+        machine.other.insert("runsAs".into(), described["runsAs"].clone());
+    }
     machine.last_seen_at = Some(now);
     machine.last_route = Some(route.clone());
 }
@@ -463,7 +468,8 @@ mod tests {
             "name": "Hetzner GPU",
             "os": { "family": "linux", "version": "24.04" },
             "version": "0.2.52",
-            "directEndpoints": ["ws://10.0.0.5:6768/machine/1"]
+            "directEndpoints": ["ws://10.0.0.5:6768/machine/1"],
+            "runsAs": { "user": "root", "root": true, "passwordlessSudo": null, "claudeRootFallback": "auto" }
         });
         apply_described(&mut machine, &described, &route, 99);
         assert_eq!(machine.name, "Hetzner GPU");
@@ -473,6 +479,8 @@ mod tests {
             vec!["ws://127.0.0.1:54321/machine/1".to_string()],
             "SSH-backed machine must not overwrite its tunnel directEndpoints with remote LAN addresses"
         );
+        assert_eq!(machine.other["runsAs"]["root"], json!(true));
+        assert_eq!(machine.other["runsAs"]["claudeRootFallback"], json!("auto"));
         assert_eq!(machine.last_seen_at, Some(99));
     }
 

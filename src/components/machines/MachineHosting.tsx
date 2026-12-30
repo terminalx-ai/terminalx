@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox, Segmented } from "@/components/ui/controls";
 import { LISTEN_CHOICES, ROOT_WARNING, listenChoice, listeningText, publicCallersText, runsAsText, sudoText } from "@/lib/machineListen";
 import type { MachineListen, MachineListenStatus, MachineRunsAs } from "@/types/machines";
+import { RootClaudeNotice } from "./RootClaudeNotice";
 
 const OPTIONS = LISTEN_CHOICES.map((choice) => ({ value: choice.value, label: choice.label, title: choice.exposes }));
 
@@ -77,6 +78,9 @@ export function MachineHosting({ name, status, runsAs, busy, onChange }: {
           {runsAsText(runsAs)}
           {runsAs.root ? `. ${ROOT_WARNING}` : sudo ? ` · ${sudo}` : "."}
         </p>
+      )}
+      {runsAs?.root && (
+        <RootClaudeNotice fallback={runsAs.claudeRootFallback} host={name} testId="machine-root-claude-notice" />
       )}
     </div>
   );

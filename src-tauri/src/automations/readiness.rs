@@ -139,6 +139,8 @@ pub(super) struct Facts {
     pub agent: Agent,
     /// TerminalX runs as root, and Claude Code refuses bypass mode for it.
     pub root: bool,
+    /// Claude Code's settings also disable Auto mode (`disableAutoMode: "disable"`).
+    pub root_auto_disabled: bool,
     pub merges: Merges,
     /// A person has said in the app that agents may work in this project.
     pub trusted: bool,
@@ -188,7 +190,12 @@ pub(super) fn judge(need: &Need, facts: &Facts) -> Report {
         items.push(item("ticketAgent", missing, "Only Claude Code, Codex, Gemini and Antigravity work on tickets by themselves: TerminalX can hold them to their own tools there. Choose one of them.", &[]));
     }
     if facts.root && need.harness == "claude" && crate::harness::claude::normalize_mode(&need.mode) == "bypassPermissions" {
-        items.push(item("root", missing, "TerminalX runs as root here, and Claude Code refuses to work as root without asking for permissions. Choose the Auto mode, or run TerminalX as another user.", &[]));
+        let copy = if facts.root_auto_disabled {
+            "TerminalX runs as root here, and Claude Code refuses Full access as root. Auto mode is also disabled in Claude Code's settings, so choose Ask every time, or run TerminalX as another user."
+        } else {
+            "TerminalX runs as root here, and Claude Code refuses to work as root without asking for permissions. Choose the Auto mode, or run TerminalX as another user."
+        };
+        items.push(item("root", missing, copy, &[]));
     }
     // Not held back: the agent may have been told outside the app, where this cannot see it.
     if need.asks_trust && !facts.trusted {
@@ -259,7 +266,7 @@ pub(crate) mod stand_in {
     pub(super) fn facts(need: &Need) -> Facts {
         let out = SAID.lock().unwrap_or_else(|error| error.into_inner()).get(&need.project).copied().unwrap_or(false);
         let github = GithubFacts { gh: if out { Gh::SignedOut } else { Gh::Connected }, push: Push::Allowed, name: true, email: true, account: true };
-        Facts { agent: Agent::Ready, root: false, merges: super::merges(&need.project), trusted: true, github: need.github.then_some(github) }
+        Facts { agent: Agent::Ready, root: false, root_auto_disabled: false, merges: super::merges(&need.project), trusted: true, github: need.github.then_some(github) }
     }
 }
 
@@ -285,6 +292,7 @@ fn look(need: &Need) -> Facts {
         Facts {
             // A run's Claude Code starts in a terminal (`run_tab`).
             root: need.harness == "claude" && crate::harness::claude::root::refuses_bypass(&need.project, crate::harness::claude::root::Start::Terminal),
+            root_auto_disabled: need.harness == "claude" && crate::harness::claude::root::auto_mode_disabled(&need.project),
             merges: merges(&need.project),
             trusted: !need.asks_trust || crate::store::configuration::is_agent_trusted(&need.project),
             github: github.map(|(gh, push)| GithubFacts {

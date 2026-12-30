@@ -35,6 +35,7 @@ import { MACHINE_CODE_PREFIX, type PairedMachine } from "@/types/machines";
 import { AddMachineProjectDialog } from "./AddMachineProjectDialog";
 import { INSTALL_COMMAND } from "./HeadlessServerTab";
 import { OldServerCopy, asksAtConnect } from "./MachineOldCopy";
+import { RootClaudeNotice } from "./RootClaudeNotice";
 import { startMachineSession } from "./machineNewSession";
 import { useMachinePairing } from "./useMachinePairing";
 
@@ -672,6 +673,14 @@ function OpenSshHostModal({
 
   const added = connectState.phase === "done" && !!connectState.machine;
   const keyName = identityFile.split("/").pop();
+  const matchedInputHost = hosts.find((host) => host.alias === trimmedInput) ?? null;
+  const parsedInputHost = matchedInputHost ? null : parseSshHostTarget(trimmedInput);
+  const rootTargetHost =
+    matchedInputHost?.user === "root"
+      ? matchedInputHost.hostName || matchedInputHost.alias
+      : parsedInputHost?.user === "root"
+        ? parsedInputHost.host
+        : null;
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent width="max-w-[520px]" layout="pinned" data-testid="open-ssh-host-dialog">
@@ -703,6 +712,15 @@ function OpenSshHostModal({
           />
           <Button type="submit" variant={added || connectState.phase === "hostKeyConfirm" ? "secondary" : "default"} busy={busy} disabled={!trimmedInput}>Connect</Button>
         </form>
+
+        {rootTargetHost && (connectState.phase === "idle" || connectState.phase === "hostKeyConfirm") && (
+          <RootClaudeNotice
+            host={rootTargetHost}
+            compact
+            className="mt-3 shrink-0"
+            testId="open-ssh-root-notice"
+          />
+        )}
 
         {(connectState.phase === "hostKeyConfirm" || connectState.phase === "hostKeyChanged") && (
           <SshHostKeyCard
@@ -1027,6 +1045,15 @@ function ConnectStatusBanner({
           <span className="min-w-0 flex-1 break-words text-destructive">SSH tunnel failed: {tunnelError}</span>
           {onRetryTunnel && <Button size="sm" variant="secondary" onClick={onRetryTunnel}>Retry tunnel</Button>}
         </div>
+      )}
+      {isOk && (state.result?.remoteIsRoot || machine?.runsAs?.root) && (
+        <RootClaudeNotice
+          fallback={machine?.runsAs?.claudeRootFallback}
+          host={parseSshHostTarget(state.result?.target ?? "")?.host ?? machine?.name}
+          compact
+          className="mt-2.5"
+          testId="open-ssh-connected-root-notice"
+        />
       )}
     </div>
   );

@@ -5,7 +5,7 @@ fn need(harness: &str, mode: &str, github: bool) -> Need {
 }
 
 fn all_there() -> Facts {
-    Facts { agent: Agent::Ready, root: false, merges: Merges::ByItself, trusted: true, github: Some(GithubFacts { gh: Gh::Connected, push: Push::Allowed, name: true, email: true, account: true }) }
+    Facts { agent: Agent::Ready, root: false, root_auto_disabled: false, merges: Merges::ByItself, trusted: true, github: Some(GithubFacts { gh: Gh::Connected, push: Push::Allowed, name: true, email: true, account: true }) }
 }
 
 fn with(change: impl FnOnce(&mut Facts)) -> Facts {
@@ -70,6 +70,10 @@ fn root_holds_back_claude_code_without_questions_and_nothing_else() {
     }
     assert!(judge(&need("claude", "auto", true), &root).ready);
     assert!(judge(&need("codex", "bypass", true), &root).ready);
+
+    let root_no_auto = with(|its| { its.root = true; its.root_auto_disabled = true; });
+    let report = judge(&need("claude", "bypassPermissions", true), &root_no_auto);
+    assert!(!report.ready && of(&report, "root").text.contains("Ask every time"));
 }
 
 #[test]

@@ -75,5 +75,21 @@ describe("ComposerPermissionMenu Plan Mode pill", () => {
     for (const mode of PERMISSION_MODES) {
       expect(screen.getByTestId(`permission-option-${mode.id}`).textContent).toBe(`${mode.label}${mode.hint}`);
     }
+    expect(screen.queryByTestId("permission-option-bypass-root-hint")).toBeNull();
+  });
+
+  it("shows a subtle root hint under Full access when bypassHint is provided", () => {
+    render(
+      <ComposerPermissionMenu
+        picked="auto"
+        label="Auto"
+        bypassHint="Runs in Auto mode while this server runs as root."
+        onChoose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("permission-mode"));
+    const hint = screen.getByTestId("permission-option-bypass-root-hint");
+    expect(hint.textContent).toBe("Runs in Auto mode while this server runs as root.");
+    expect(screen.getByTestId(`permission-option-${BYPASS_MODE}`).contains(hint)).toBe(true);
   });
 });

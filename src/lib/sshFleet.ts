@@ -70,6 +70,8 @@ export interface DeployRemoteServeResult {
   localTunnelPort: number | null;
   remotePid: number | null;
   remoteVersion: string | null;
+  remoteUser?: string | null;
+  remoteIsRoot?: boolean;
   healthOk: boolean;
   bootstrapScript: string;
   uploadScript: string;

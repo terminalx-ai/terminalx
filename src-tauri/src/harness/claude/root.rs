@@ -23,8 +23,11 @@ use crate::harness::settings::BYPASS_MODE;
 
 /// The nearest mode Claude Code starts in as root.
 pub const MODE_INSTEAD: &str = "auto";
+/// Fallback when Claude Code's settings also disable Auto mode (`disableAutoMode: "disable"`).
+pub const FALLBACK_MANUAL: &str = "manual";
 
 pub const NOTICE: &str = "TerminalX runs as root on this computer, and Claude Code refuses to bypass permissions as root. This chat is in Auto mode instead. To use Full access here, run TerminalX as another user.";
+pub const NOTICE_MANUAL: &str = "TerminalX runs as root on this computer, and Claude Code refuses Full access as root. Auto mode is also disabled in Claude Code's settings, so this chat asks before actions instead. To use Full access here, run TerminalX as another user.";
 
 /// How a chat's agent is started, which decides what it finds in its environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,9 +38,33 @@ pub enum Start {
     Pipes,
 }
 
+/// The mode Claude Code falls back to as root in `cwd`: Auto by default, or
+/// Ask every time (`manual`) when Claude Code's settings turn Auto mode off.
+pub fn fallback_mode(cwd: &Path) -> &'static str {
+    if auto_mode_disabled(cwd) { FALLBACK_MANUAL } else { MODE_INSTEAD }
+}
+
+/// The status notice shown in chat when root forces `fallback`.
+pub fn notice(fallback: &str) -> &'static str {
+    if fallback == FALLBACK_MANUAL { NOTICE_MANUAL } else { NOTICE }
+}
+
 /// The mode to start or switch to in place of `mode`, where Claude Code would refuse that one in `cwd`.
 pub fn instead_of(mode: &str, cwd: &Path, start: Start) -> Option<&'static str> {
-    (super::normalize_mode(mode) == BYPASS_MODE && refuses_bypass(cwd, start)).then_some(MODE_INSTEAD)
+    (super::normalize_mode(mode) == BYPASS_MODE && refuses_bypass(cwd, start)).then(|| fallback_mode(cwd))
+}
+
+/// Host-level summary for `machine.describe` (`runsAs.claudeRootFallback`):
+/// `None` when not root, `"allowed"` when the host owner declared a sandbox,
+/// else `"auto"` or `"manual"` matching [`fallback_mode`].
+pub fn host_fallback_status(root: bool) -> Option<String> {
+    if !root {
+        return None;
+    }
+    if declares_sandbox(inherited) || settings_declare_sandbox() {
+        return Some("allowed".into());
+    }
+    Some(fallback_mode(Path::new("")).into())
 }
 
 /// Whether Claude Code, started here for `cwd`, refuses bypass mode.
@@ -72,6 +99,44 @@ fn settings_declare_sandbox() -> bool {
         let value = settings.get("env")?.get(name)?;
         Some(value.as_str().map_or_else(|| value.to_string(), str::to_owned))
     }))
+}
+
+fn json_disables_auto(settings: &serde_json::Value) -> bool {
+    settings.get("disableAutoMode").and_then(serde_json::Value::as_str) == Some("disable")
+        || settings
+            .get("permissions")
+            .and_then(|permissions| permissions.get("disableAutoMode"))
+            .and_then(serde_json::Value::as_str)
+            == Some("disable")
+}
+
+fn file_disables_auto(path: &Path) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|settings| json_disables_auto(&settings))
+}
+
+/// Whether Claude Code's settings disable Auto mode (`disableAutoMode: "disable"`).
+/// Unlike sandbox declaration, project settings can only narrow permissions here, so
+/// user, managed-remote, and project/local settings files are all checked.
+pub fn auto_mode_disabled(cwd: &Path) -> bool {
+    if let Some(user_settings) = super::trust::settings_file() {
+        if file_disables_auto(&user_settings)
+            || file_disables_auto(&user_settings.with_file_name("remote-settings.json"))
+        {
+            return true;
+        }
+    }
+    if !cwd.as_os_str().is_empty() {
+        let claude_dir = cwd.join(".claude");
+        if file_disables_auto(&claude_dir.join("settings.json"))
+            || file_disables_auto(&claude_dir.join("settings.local.json"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// What `shell` has in the two variables once it has read the user's profile.
@@ -216,5 +281,49 @@ mod tests {
         assert!(!shell("silent", "echo Welcome"));
         assert!(!shell("fails", "exit 3"));
         assert!(!login_shell_says(dir.path().join("missing").to_str().unwrap()));
+    }
+
+    #[test]
+    fn root_fallback_drops_to_manual_when_claude_settings_disable_auto_mode() {
+        let _home = crate::store::temp_home();
+        let root = tempfile::tempdir().unwrap();
+        stand_in::as_root(root.path(), false);
+
+        let user_settings = super::super::trust::settings_file().unwrap();
+        std::fs::create_dir_all(user_settings.parent().unwrap()).unwrap();
+
+        // Top-level disableAutoMode in user settings.
+        std::fs::write(&user_settings, r#"{"disableAutoMode":"disable"}"#).unwrap();
+        assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), Some("manual"));
+        assert_eq!(notice("manual"), NOTICE_MANUAL);
+        assert_eq!(host_fallback_status(true).as_deref(), Some("manual"));
+        assert_eq!(host_fallback_status(false), None);
+
+        // Nested permissions.disableAutoMode in user settings.
+        std::fs::write(&user_settings, r#"{"permissions":{"disableAutoMode":"disable"}}"#).unwrap();
+        assert_eq!(instead_of("bypassPermissions", root.path(), Start::Terminal), Some("manual"));
+
+        // Explicit false leaves Auto available.
+        std::fs::write(&user_settings, r#"{"disableAutoMode":false,"permissions":{"disableAutoMode":false}}"#).unwrap();
+        assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), Some("auto"));
+        assert_eq!(notice("auto"), NOTICE);
+        assert_eq!(host_fallback_status(true).as_deref(), Some("auto"));
+
+        // Managed remote-settings.json also narrows the fallback.
+        let remote_settings = user_settings.with_file_name("remote-settings.json");
+        std::fs::write(&remote_settings, r#"{"permissions":{"disableAutoMode":"disable"}}"#).unwrap();
+        assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), Some("manual"));
+        std::fs::remove_file(&remote_settings).unwrap();
+
+        // Project .claude/settings.local.json narrows the fallback for that folder.
+        let project_claude = root.path().join(".claude");
+        std::fs::create_dir_all(&project_claude).unwrap();
+        std::fs::write(project_claude.join("settings.local.json"), r#"{"disableAutoMode":"disable"}"#).unwrap();
+        assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), Some("manual"));
+
+        // Owner-declared IS_SANDBOX=1 still allows Full access even when Auto is disabled.
+        std::fs::write(&user_settings, r#"{"disableAutoMode":"disable","env":{"IS_SANDBOX":"1"}}"#).unwrap();
+        assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), None);
+        assert_eq!(host_fallback_status(true).as_deref(), Some("allowed"));
     }
 }

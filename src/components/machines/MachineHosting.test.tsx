@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
-import { listeningText } from "@/lib/machineListen";
+import { CREATE_NON_ROOT_USER_COMMAND, SANDBOX_CLAUDE_SETTINGS_SNIPPET, claudeRootModeHint, listeningText } from "@/lib/machineListen";
 import type { MachineListenStatus, MachineRunsAs } from "@/types/machines";
 import { MachineHosting } from "./MachineHosting";
 import { MachinePageHosting } from "./MachinePageHosting";
@@ -60,6 +60,66 @@ describe("where a machine listens (PRO-487)", () => {
     expect(runs().textContent).toBe("Runs as dev · No passwordless sudo.");
     // Shown only: no control without the right to change it.
     expect(screen.queryByRole("radiogroup")).toBeNull();
+  });
+
+  it("shows the Claude root Full access notice with expandable non-root snippet and respects sandbox opt-in", () => {
+    const { rerender } = render(
+      <MachineHosting
+        name="prod-vps"
+        status={status()}
+        runsAs={{ user: "root", root: true, passwordlessSudo: null, claudeRootFallback: "auto" }}
+        busy={false}
+      />,
+    );
+    const notice = screen.getByTestId("machine-root-claude-notice");
+    expect(notice.textContent).toContain("Claude Code won’t use Full access as root");
+    expect(screen.queryByTestId("machine-root-claude-notice-guide")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("machine-root-claude-notice-toggle"));
+    const guide = screen.getByTestId("machine-root-claude-notice-guide");
+    expect(guide.textContent).toContain(CREATE_NON_ROOT_USER_COMMAND);
+    expect(guide.textContent).toContain("dev@prod-vps");
+    expect(guide.textContent).toContain(SANDBOX_CLAUDE_SETTINGS_SNIPPET);
+
+    // When Claude settings also disable Auto mode, the summary says so.
+    rerender(
+      <MachineHosting
+        name="prod-vps"
+        status={status()}
+        runsAs={{ user: "root", root: true, passwordlessSudo: null, claudeRootFallback: "manual" }}
+        busy={false}
+      />,
+    );
+    expect(screen.getByTestId("machine-root-claude-notice").textContent).toContain("Auto mode is disabled");
+
+    // When the host owner declared IS_SANDBOX=1, no refusal notice is shown.
+    rerender(
+      <MachineHosting
+        name="prod-vps"
+        status={status()}
+        runsAs={{ user: "root", root: true, passwordlessSudo: null, claudeRootFallback: "allowed" }}
+        busy={false}
+      />,
+    );
+    expect(screen.queryByTestId("machine-root-claude-notice")).toBeNull();
+
+    // Non-root hosts never show the root notice.
+    rerender(<MachineHosting name="prod-vps" status={status()} runsAs={DEV} busy={false} />);
+    expect(screen.queryByTestId("machine-root-claude-notice")).toBeNull();
+  });
+
+  it("derives Claude mode-picker hints only for Claude on root servers without a declared sandbox", () => {
+    const rootAuto: MachineRunsAs = { user: "root", root: true, passwordlessSudo: null, claudeRootFallback: "auto" };
+    const rootManual: MachineRunsAs = { user: "root", root: true, passwordlessSudo: null, claudeRootFallback: "manual" };
+    const rootAllowed: MachineRunsAs = { user: "root", root: true, passwordlessSudo: null, claudeRootFallback: "allowed" };
+    const rootLegacy: MachineRunsAs = { user: "root", root: true, passwordlessSudo: null };
+
+    expect(claudeRootModeHint(rootAuto, "claude")).toContain("Runs in Auto mode");
+    expect(claudeRootModeHint(rootLegacy, "claude")).toContain("Runs in Auto mode");
+    expect(claudeRootModeHint(rootManual, "claude")).toContain("Ask every time");
+    expect(claudeRootModeHint(rootAllowed, "claude")).toBeNull();
+    expect(claudeRootModeHint(rootAuto, "codex")).toBeNull();
+    expect(claudeRootModeHint(DEV, "claude")).toBeNull();
   });
 });
 

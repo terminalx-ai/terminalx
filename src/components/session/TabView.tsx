@@ -80,6 +80,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { openTerminal, selectSessionTab, useTerminals } from "@/lib/terminal";
 import { cn } from "@/lib/cn";
+import { claudeRootModeHint } from "@/lib/machineListen";
 import { MachineMessage } from "@/components/machines/MachineMessage";
 import { cancelTerminalView, clearTabViewError, enterTerminalView, forgetTabView, isPtyFirst, leaveTerminalView, startTabAgent, useTabViews } from "@/lib/tabViews";
 import { byHandLock, isByHand, isTerminalTab, resumable, tabPaneId, tabViewIn, type Resumable } from "@/lib/tabFront";
@@ -2986,6 +2987,7 @@ export function TabView({
             settingsLockedReason: gate && !gate.mayConfigure ? SETTINGS_LOCKED_REASON : optimistic ? SESSION_STARTING_REASON : null,
             modelLockedReason: handLock.model,
             modeLockedReason: handLock.mode,
+            bypassHint: claudeRootModeHint(backend.machineRunsAs, tab.harness),
             settingsNote: settingsNotice === "ignored" ? SETTINGS_IGNORED_REASON : settingsNotice === "pending" ? SETTINGS_WITH_NEXT_MESSAGE : byHandNote,
             settingsNoteWarning: settingsNotice === "ignored",
             canStop: !gate || gate.mayStop,

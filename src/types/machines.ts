@@ -117,6 +117,8 @@ export interface MachineRunsAs {
   root: boolean;
   /** Null: not known (not checked yet, or root, who needs none). */
   passwordlessSudo: boolean | null;
+  /** When `root` is true, what Claude Code's Full access mode does on this host. */
+  claudeRootFallback?: "auto" | "manual" | "allowed" | null;
 }
 
 export interface MachineHostStatus {
@@ -233,6 +235,8 @@ export interface PairedMachine {
   relay?: MachineRelayInfo | null;
   /** From `machine.describe`: a desktop app (true) or headless (false); absent until it was connected (PRO-349). */
   hasWindow?: boolean;
+  /** From `machine.describe`: who the machine's runtime runs as; absent on older runtimes or before connecting. */
+  runsAs?: MachineRunsAs | null;
   /** SSH transport config when paired via 1-click SSH tunnel auto-pairing; null/absent otherwise. */
   ssh?: SshMachineTransport | null;
 }

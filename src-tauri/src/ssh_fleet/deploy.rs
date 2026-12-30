@@ -201,6 +201,10 @@ pub struct DeployRemoteServeResult {
     pub local_tunnel_port: Option<u16>,
     pub remote_pid: Option<u32>,
     pub remote_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_user: Option<String>,
+    #[serde(default)]
+    pub remote_is_root: bool,
     pub health_ok: bool,
     pub bootstrap_script: String,
     pub upload_script: String,
@@ -454,6 +458,8 @@ UNAME_S="$(uname -s)"
 UNAME_M="$(uname -m)"
 printf 'TX_OS=%s\n' "$UNAME_S"
 printf 'TX_ARCH=%s\n' "$UNAME_M"
+printf 'TX_USER=%s\n' "$(id -un 2>/dev/null || true)"
+printf 'TX_UID=%s\n' "$(id -u 2>/dev/null || true)"
 
 case "$UNAME_S" in
   Linux) NORM_OS="linux" ;;
@@ -967,6 +973,8 @@ pub fn build_ssh_tunnel_args_with_config(
 pub struct ParsedDeployOutput {
     pub os: Option<String>,
     pub arch: Option<String>,
+    pub remote_user: Option<String>,
+    pub remote_is_root: bool,
     pub status: DeployStatus,
     pub ownership: Option<InstanceOwnership>,
     pub remote_port: Option<u16>,
@@ -981,6 +989,8 @@ pub struct ParsedDeployOutput {
 pub fn parse_deploy_output(stdout: &str, launcher_id: &str) -> ParsedDeployOutput {
     let mut os = None;
     let mut arch = None;
+    let mut remote_user = None;
+    let mut remote_is_root = false;
     let mut status = DeployStatus::Error;
     let mut ownership_raw = None;
     let mut remote_port = None;
@@ -997,6 +1007,8 @@ pub fn parse_deploy_output(stdout: &str, launcher_id: &str) -> ParsedDeployOutpu
         match key {
             "TX_OS" => os = Some(val.to_string()),
             "TX_ARCH" => arch = Some(val.to_string()),
+            "TX_USER" if !val.is_empty() => remote_user = Some(val.to_string()),
+            "TX_UID" => remote_is_root = val == "0",
             "TX_BIN" => binary_path = Some(val.to_string()),
             "TX_OWNERSHIP" => ownership_raw = Some(val.to_string()),
             "TX_PORT" => remote_port = val.parse::<u16>().ok(),
@@ -1027,6 +1039,8 @@ pub fn parse_deploy_output(stdout: &str, launcher_id: &str) -> ParsedDeployOutpu
     ParsedDeployOutput {
         os,
         arch,
+        remote_user,
+        remote_is_root,
         status,
         ownership,
         remote_port,
@@ -1240,6 +1254,8 @@ pub fn deploy_remote_serve(
             local_tunnel_port: reported_local_tunnel_port,
             remote_pid: None,
             remote_version: Some(effective_version),
+            remote_user: None,
+            remote_is_root: false,
             health_ok: false,
             bootstrap_script,
             upload_script,
@@ -1328,6 +1344,8 @@ pub fn deploy_remote_serve(
         local_tunnel_port: reported_local_tunnel_port,
         remote_pid: parsed.remote_pid,
         remote_version: parsed.remote_version,
+        remote_user: parsed.remote_user,
+        remote_is_root: parsed.remote_is_root,
         health_ok,
         bootstrap_script,
         upload_script,
@@ -2021,5 +2039,18 @@ srv.close()
         let key_file = dir.path().join("id_ed25519");
         std::fs::write(&key_file, "fake-key").unwrap();
         assert!(validate_identity_file_is_regular_file(key_file.to_str().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn parses_remote_user_and_root_flag_from_bootstrap_output() {
+        let root_out = "TX_OS=Linux\nTX_ARCH=x86_64\nTX_USER=root\nTX_UID=0\nTX_STATUS=READY\n";
+        let root_parsed = parse_deploy_output(root_out, "launcher-1");
+        assert_eq!(root_parsed.remote_user.as_deref(), Some("root"));
+        assert!(root_parsed.remote_is_root);
+
+        let dev_out = "TX_OS=Linux\nTX_ARCH=x86_64\nTX_USER=dev\nTX_UID=1000\nTX_STATUS=READY\n";
+        let dev_parsed = parse_deploy_output(dev_out, "launcher-1");
+        assert_eq!(dev_parsed.remote_user.as_deref(), Some("dev"));
+        assert!(!dev_parsed.remote_is_root);
     }
 }
