@@ -5,7 +5,7 @@
 // Run after pnpm build: node scripts/webkit/bot-pages.mjs
 // Each part's <NAME>_SHOTS=<dir> (BOT_ITEMS_SHOTS, BOT_HANDOFFS_SHOTS, BOT_RUNS_SHOTS, BOT_SUGGESTIONS_SHOTS) saves a
 // screenshot of each of its cases.
-import { LEGACY_SIDEBAR_SCRIPT, heldStill, launch, open, openBotsPage, openSession, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, heldStill, launch, open, openBotsPage, openSession, report, serve, sidebar, openBotPanel } from "./harness.mjs";
 
 const server = await serve();
 const browser = await launch();
@@ -122,9 +122,7 @@ async function botItems() {
       const selector = "main[aria-label='Kestrel, CTO']";
 
       // Bots V2.1: the band over the chat, the panel's Work tab (its items, Give a task) + item sheet + Bots Needs you queue.
-      if (!(await view.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
-        await view.getByTestId("bot-inspector-toggle").click();
-      }
+      await openBotPanel(view);
       await view.getByTestId("inspector-tab-home").click();
       const work = view.getByTestId("inspector-home");
       const band = view.getByTestId("bot-needs-you-bar");
@@ -133,13 +131,19 @@ async function botItems() {
       if (shots) await page.screenshot({ path: `${shots}/bot-home-${viewport.width}-${colorScheme}.png` });
       const homeProblems = await measure(page, viewport.width < 1024 ? "[data-testid=bot-inspector-panel]" : selector);
       const [bandBox, emptyBox] = await Promise.all([band, view.getByTestId("bot-home-empty-state")].map(box));
+      // The count stands beside Show panel, and only while the panel that lists it is closed.
+      const countOpen = await view.getByTestId("bot-inspector-count").count();
+      await view.getByTestId("right-panel-close").click();
       const panelCount = await view.getByTestId("bot-inspector-count").textContent();
+      await view.getByTestId("bot-inspector-count").click();
+      await openBotPanel(view, "home");
       const railCount = await rail.getByTestId("bot-row-needs-you").count();
       failed += report(`bot inspector work ${name}`, {
         "fits the view": homeProblems.length === 0,
-        "what needs you stands over the chat and does not cover it": bandBox.bottom <= emptyBox.top + 0.5,
+        // In a window too short for both, the empty chat's words give way.
+        "what needs you stands over the chat and does not cover it": (viewport.height <= 600 && emptyBox.height === 0) || bandBox.bottom <= emptyBox.top + 0.5,
         "the recommended answer is there, and the question is asked once": (await band.getByTestId("bot-needs-you-quick-answer").count()) === 1 && (await view.getByText("Approve it, or say what to change?").count()) <= 1,
-        "the panel's button and the sidebar row count it": panelCount?.trim() === "1" && railCount === 1,
+        "the header counts it while the panel is closed, and the sidebar row does": countOpen === 0 && panelCount?.trim() === "1" && railCount === 1,
         "the inline give-task form is present": (await work.getByTestId("inspector-give-task").count()) === 1,
         "no page errors": errors.length === 0,
       }, { homeProblems, bandBox, emptyBox, panelCount, railCount, errors });
@@ -342,7 +346,7 @@ async function botHandoffs() {
       // The strip is measured on its own: the chat below it is SessionView's, checked by bot-chat.mjs.
       const stripProblems = await measure(page, "[data-testid=bot-handoff-cards]");
       const stripBox = await box(strip);
-      const panel = await box(view.locator('section[aria-label="Chat"]'));
+      const panel = await box(view.locator("[data-conversation-column]"));
       const lineBoxes = await Promise.all((await lines.all()).map(box));
       const states = await strip.getByTestId("bot-handoff-state").allTextContents();
       const stripText = (await strip.textContent()) ?? "";
@@ -393,9 +397,7 @@ async function botHandoffs() {
       console.log(`     hand-off strip ${name}: strip ${stripBox.height.toFixed(1)}px of a ${panel.height.toFixed(1)}px panel (${(100 * stripBox.height / panel.height).toFixed(1)}%), transcript ${visibleTranscript?.toFixed(1)}px, lines ${lineBoxes.map((line) => line.height.toFixed(1)).join(" and ")}px high, rows ${reach.scrollHeight}px in ${reach.clientHeight}px`);
 
       // The team brief drawer, opened from Inspector → Files → Team brief.
-      if (!(await view.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
-        await view.getByTestId("bot-inspector-toggle").click();
-      }
+      await openBotPanel(view);
       await view.getByTestId("inspector-tab-files").click();
       await view.getByTestId("inspector-setup-brief").click();
       const briefDrawer = page.getByTestId("bot-drawer-brief");
@@ -568,16 +570,14 @@ async function botRuns() {
       // 23.04: the run plan card above the chat, and "Started by Atlas" in the Inspector Chats tab.
       const plans = view.getByTestId("bot-run-plans");
       await plans.getByTestId("bot-run-plan-piece").nth(2).waitFor();
-      if (!(await view.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
-        await view.getByTestId("bot-inspector-toggle").click();
-      }
+      await openBotPanel(view);
       // What the bot started is listed with its chats (Inspector → Chats) since bad3aeae5.
       await view.getByTestId("inspector-tab-chats").click();
       await view.getByTestId("bot-started-run").nth(1).waitFor();
       if (shots) await page.screenshot({ path: `${shots}/bot-run-plan-${viewport.width}-${colorScheme}.png` });
       const planProblems = await measure(page, "[data-testid=bot-run-plans]");
       const listProblems = await measure(page, "[data-testid=bot-inspector-panel]");
-      const [plansBox, panel] = await Promise.all([box(plans), box(view.locator('section[aria-label="Chat"]'))]);
+      const [plansBox, panel] = await Promise.all([box(plans), box(view.locator("[data-conversation-column]"))]);
       const startedRuns = await view.getByTestId("bot-started-run").allTextContents();
       failed += report(`run plan card ${name}`, {
         "fits the view": planProblems.length === 0 && listProblems.length === 0,
@@ -726,23 +726,22 @@ async function botSuggestions() {
       }
       await view.waitFor();
       const selector = "[data-testid=bot-inspector-panel]";
-      if (!(await view.getByTestId("bot-inspector-panel").isVisible().catch(() => false))) {
-        await view.getByTestId("bot-inspector-toggle").click();
-      }
+      await openBotPanel(view);
       await view.getByTestId("inspector-tab-home").click();
       const aside = view.getByTestId("bot-inspector-panel");
       await aside.getByTestId("bot-suggestion").nth(2).waitFor();
       if (shots) await page.screenshot({ path: `${shots}/bot-suggestions-${viewport.width}-${colorScheme}.png` });
       const problems = await measure(page, selector);
       const asideBox = await box(aside);
+      const panelBox = await box(view.locator("[data-right-panel]"));
       const statusLine = await aside.getByTestId("bot-look-status").textContent();
       const wide = viewport.width >= 1280;
       failed += report(`bot suggestions ${name}`, {
-        "fits the inspector": problems.length === 0,
-        "the inspector is the design's 320px on wide windows": !wide || Math.abs(asideBox.width - 320) < 1.5,
+        "fits the panel": problems.length === 0,
+        "the page fills the right panel, as wide as any session's": Math.abs(asideBox.width - panelBox.width) < 1.5 && (!wide || Math.abs(panelBox.width - 400) < 1.5),
         "the status line says the last look and what was refused": /Last looked 20m ago: 3 suggestions; 2 actions refused/.test(statusLine ?? "") && (await aside.getByTestId("bot-look-refused").isVisible()),
         "no page errors": errors.length === 0,
-      }, { problems, asideBox, statusLine, errors });
+      }, { problems, asideBox, panelBox, statusLine, errors });
 
       // A duty's Run comes in over the end of its row with the pointer, clear of the switch: both can be pressed.
       const duties = [];
@@ -772,11 +771,15 @@ async function botSuggestions() {
       await aside.getByTestId("bot-suggestion").first().getByTestId("bot-suggestion-dismiss").click();
       await page.waitForFunction(() => document.querySelectorAll("[data-testid=bot-suggestion]").length === 1);
       const after = await aside.getByTestId("bot-suggestion").allTextContents();
+      // The rows moved under the pointer: a duty there would show its Run over the end of its name, as it should.
+      await page.mouse.move(0, 0);
+      await aside.getByTestId("inspector-duties").evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
+      const problemsAfter = await measure(page, selector);
       failed += report(`bot suggestions act ${name}`, {
         "Start and Dismiss each take one away": after.length === 1 && after[0].includes("Sort the 37 untriaged issues"),
-        "fits the inspector after": (await measure(page, selector)).length === 0,
+        "fits the panel after": problemsAfter.length === 0,
         "no page errors": errors.length === 0,
-      }, { after, errors });
+      }, { after, problemsAfter, errors });
       await page.close();
   }
   return failed;

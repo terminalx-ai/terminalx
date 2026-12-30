@@ -10,7 +10,7 @@ import type { StatusDescription } from "@terminalx/portable/sessionStatus";
 import { cn } from "@/lib/cn";
 import { getDraft, subscribeTabDrafts } from "@/lib/drafts";
 import { pty } from "@/lib/api";
-import { refreshWorkspaces, useSessionStore } from "@/lib/sessions";
+import { refreshWorkspaces, useSessionSelector, useSessionStore } from "@/lib/sessions";
 import { useTerminals } from "@/lib/terminal";
 import { usePrefs } from "@/lib/prefs";
 import type { SessionEntry, Workspace } from "@/types/session";
@@ -139,7 +139,7 @@ export function SessionRowExtras({
   at?: string;
   mode?: "age" | "full";
 }) {
-  const { workspaces } = useSessionStore();
+  const workspaces = useSessionSelector((store) => store.workspaces);
   const { colourLineCounts } = usePrefs();
   const running = useContext(RunningSessions);
   if (mode === "age") {

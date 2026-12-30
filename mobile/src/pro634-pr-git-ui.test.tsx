@@ -783,6 +783,31 @@ describe("PRO-634 Mobile PRs, CI Check Logs, Review Threads & Git Sync UI", () =
     );
   });
 
+  it("switches Autopilot on only in the merge sheet, which shows the commit and the method, and off in one tap", async () => {
+    const show = async (autoMergeEnabled: boolean) => {
+      const host = makeMockHostApi({ pr: makeSamplePr({ autoMergeEnabled }) });
+      await act(async () => {
+        root.render(<SessionChangesModal key={String(autoMergeEnabled)} visible title="open" client={makeWorkspaceClient()} hostApi={host} sessionId="sess-1" initialTab="pr" deviceScope="driver" onClose={vi.fn()} />);
+      });
+      await vi.waitFor(() => { expect(button(autoMergeEnabled ? "Turn off Autopilot" : "Set up Autopilot")).toBeDefined(); });
+      return host;
+    };
+    const off = await show(false);
+    await act(async () => button("Set up Autopilot")!.click());
+    expect(off.prSetAutopilot).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Merges the branch as of 4a91c2f.");
+    // The computer merges at once when nothing is left to wait for, so the sheet has to say it.
+    expect(container.textContent).toContain("right away if they are now");
+    await act(async () => button("Rebase and merge")!.click());
+    await act(async () => button("Toggle merge Autopilot")!.click());
+    expect(off.prSetAutopilot).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ number: 417, enable: true, method: "rebase" }));
+
+    const on = await show(true);
+    await act(async () => button("Turn off Autopilot")!.click());
+    expect(on.prSetAutopilot).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ number: 417, enable: false }));
+    expect(container.textContent).not.toContain("Merges the branch as of");
+  });
+
   describe("what the merge sheet confirms", () => {
     const merged = { ok: true as const, value: { merged: true } };
     const mergePr = vi.fn(async (): Promise<unknown> => merged);

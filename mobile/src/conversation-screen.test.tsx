@@ -9,7 +9,8 @@ import * as ImagePicker from "expo-image-picker";
 import type { AgentEvent } from "@terminalx/portable/events";
 import SessionScreen from "../app/session/[sessionId]";
 import SessionsScreen from "../app/(tabs)/sessions";
-import { openLocalString } from "@mobile/data/local-crypto";
+import { openLocalString, resetLocalStorageKeyCacheForTests } from "@mobile/data/local-crypto";
+import * as SecureStore from "expo-secure-store";
 import { forgetConversationState, sendHeldMessages } from "@mobile/state/conversation-state";
 import { RelayOuterError } from "./transport/relay-client";
 
@@ -323,7 +324,9 @@ describe("mobile transcript ordering (#384)", () => {
     await type("Same words"); await click("Send");
     expect(input().value).toBe("");
     expect(messages()).toEqual(["claude transcript", desktop.text, "Same words", "Same words"]);
-    expect(container.textContent?.match(/Queued/g)).toHaveLength(3);
+    // What this phone sent waits for the turn; the desktop's own list says only that it is queued.
+    expect(container.textContent?.match(/Queued/g)).toHaveLength(1);
+    expect(container.textContent?.match(/Waits for this turn to end/g)).toHaveLength(2);
 
     await act(async () => mocks.sessionListeners.get("claude")!({ ...event("claude", "Same words", 2), promptRequestId: "2" }));
     expect(messages()).toEqual(["claude transcript", "Same words", desktop.text, "Same words"]);
@@ -331,6 +334,36 @@ describe("mobile transcript ordering (#384)", () => {
     phone = [];
     await act(async () => changed());
     expect(messages()).toEqual(["claude transcript", "Same words", desktop.text]);
+  });
+
+  it("still takes the answer to a question the agent stopped waiting for, and sends it as a message", async () => {
+    const ts = "2026-12-05T10:00:00Z";
+    mocks.app.api.deviceScope = async () => "driver";
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [
+      at(1, ts, { type: "user_message", text: "Release it", queued: false }),
+      at(2, ts, { type: "questions_asked", requestId: "mcp-q:q1", toolUseId: "", questions: [{ question: "Ship it?", multiSelect: false, freeText: false, options: [{ label: "Yes" }, { label: "No" }] }] }),
+      at(3, ts, { type: "permission_decided", requestId: "mcp-q:q1", allowed: false, label: "Lapsed", automatic: true }),
+      at(4, ts, { type: "turn_completed", status: "ok", authFailed: false }),
+    ], hasMore: false });
+    await render();
+    expect(container.textContent).toContain("The agent went on without an answer.");
+    await click("Yes");
+    await click("Answer");
+    expect(mocks.app.api.sendSession).toHaveBeenCalledExactlyOnceWith("claude", "My answer to your earlier question “Ship it?”: Yes", [], "answer-mcp-q-q1");
+    expect(mocks.app.api.answerQuestions).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain("The agent went on without an answer.");
+  });
+
+  it("says that a message from the phone waits for the answer while the agent asks something", async () => {
+    const held = { items: [], sending: null, next: null, paused: false, error: null };
+    mocks.app.api.features = async () => ({ messageQueue: 1 });
+    mocks.app.api.messageQueue = vi.fn(async () => ({ seq: 1, held, phone: [{ id: "2", text: "And the logs" }] }));
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Working"), at(2, "2026-10-03T10:00:00Z", { type: "permission_requested", requestId: "p1", toolUseId: "tool", toolName: "shell", input: {}, options: [{ id: "allow", label: "Allow", kind: "allow_once" }] })], hasMore: false });
+    await render();
+    expect(container.textContent).toContain("Waits for your answer");
+    await act(async () => mocks.sessionListeners.get("claude")!(at(3, "2026-10-03T10:00:01Z", { type: "permission_decided", requestId: "p1", allowed: true, label: "Allow", automatic: false })));
+    expect(container.textContent).not.toContain("Waits for your answer");
+    expect(container.textContent).toContain("Waits for this turn to end");
   });
 
   it("places notes around a promptless turn using its first event, even after completion", async () => {
@@ -931,6 +964,31 @@ describe("mobile conversation navigation", () => {
     expect(container.textContent).toContain("Couldn’t load new messages from Mac.");
     expect(container.textContent).not.toContain("relay_outer");
     expect(mocks.app.connection.reportError).toHaveBeenCalledWith("Transcript sync failed", lost);
+  });
+
+  it("does not show a Keychain error banner when local cache persistence fails on a live transcript", async () => {
+    mocks.app.api.features = async () => ({ transcript: 1 });
+    mocks.app.api.syncTranscript = vi.fn().mockResolvedValue({
+      events: [event("claude", "Synced reply from host.", 10)],
+      reset: true,
+      cursor: { offset: 10, digest: "a".repeat(64) },
+      hasMore: false,
+      hasEarlier: false,
+    });
+    resetLocalStorageKeyCacheForTests();
+    const keychainLocked = new Error("Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: User interaction is not allowed.");
+    const getSpy = vi.spyOn(SecureStore, "getItemAsync").mockRejectedValue(keychainLocked);
+    try {
+      await render();
+      await waitFor(() => expect(container.textContent).toContain("Synced reply from host."));
+      expect(container.textContent).not.toContain("getValueWithKeyAsync");
+      expect(container.textContent).not.toContain("User interaction is not allowed");
+      expect(() => button("Try again")).toThrow();
+      expect(mocks.app.connection.reportError).not.toHaveBeenCalledWith("Transcript sync failed", expect.anything());
+    } finally {
+      getSpy.mockRestore();
+      resetLocalStorageKeyCacheForTests();
+    }
   });
 
   it("stops asking for a page that keeps dropping the connection over Relay, until Retry (#670)", async () => {

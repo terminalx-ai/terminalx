@@ -610,3 +610,79 @@ fn a_tickets_run_finds_its_folder_question_answered_for_as_long_as_a_turn_needs_
     settle();
     assert!(!accepted(&config), "however the turn ended");
 }
+
+/// Codex asks in its terminal about a folder with a repository that it was
+/// told nothing of, and a session an agent started has nobody at its terminal.
+/// Its start says what holds, and nothing is written down as trusted.
+#[cfg(unix)]
+#[test]
+fn a_codex_start_in_a_terminal_says_what_holds_for_the_projects_folder() {
+    let rig = Rig::new("s-codex-folder", "codex");
+    let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(&rig.checkout).status().unwrap();
+    assert!(git.success());
+    let said = |level: &str| format!(r#"projects={{ "{}" = {{ trust_level = "{level}" }} }}"#, rig.checkout());
+    let notices = || rig.manager.load_events(rig.session, TAB).unwrap().iter().filter(|event| matches!(&event.payload, Payload::Status { text, .. } if text == codex::project::NOT_USED)).count();
+
+    let ran = rig.start("codex");
+    assert!(ran["ARGS"].contains(&said("trusted")), "it brings nothing of its own for Codex: {}", ran["ARGS"]);
+    let config = std::fs::read_to_string(Path::new(&ran["CODEX_HOME"]).join("config.toml")).unwrap();
+    assert!(!config.contains("trust_level"), "said for this start only: {config}");
+    assert!(!store::configuration::is_agent_trusted(&rig.checkout));
+    assert_eq!(notices(), 0);
+
+    // Settings of its own that nobody approved are not used, and the chat says so.
+    rig.stop();
+    std::fs::create_dir(rig.checkout.join(".codex")).unwrap();
+    std::fs::write(rig.checkout.join(".codex/config.toml"), "model = 'a'").unwrap();
+    let ran = rig.start("codex");
+    assert!(ran["ARGS"].contains(&said("untrusted")), "{}", ran["ARGS"]);
+    assert_eq!(notices(), 1);
+
+    // Once approved they are, also where a conversation goes on.
+    rig.stop();
+    store::configuration::approve_agent_trust(&rig.checkout).unwrap();
+    let conversation = "0199aaaa-0000-7000-8000-000000000000";
+    let folder = Path::new(&ran["CODEX_HOME"]).join("sessions/2026/01/02");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(format!("rollout-2026-01-02T00-00-00-{conversation}.jsonl")), "{}\n").unwrap();
+    index::update_tab(rig.session, TAB, |tab| { tab.provider_session_id = Some(conversation.into()); Ok(()) }).unwrap();
+    let ran = rig.start("codex");
+    assert!(ran["ARGS"].contains(&format!("resume {conversation}")) && ran["ARGS"].contains(&said("trusted")), "{}", ran["ARGS"]);
+    rig.stop();
+}
+
+/// The reader's own "untrusted" is in their Codex home, which ours for
+/// terminals does not mirror.
+#[test]
+fn a_folder_the_reader_told_codex_not_to_trust_is_never_said_to_be_trusted_in_a_terminal() {
+    let _home = store::temp_home();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonical().unwrap();
+    let (work, theirs, ours) = (root.join("work"), root.join("theirs"), root.join("ours"));
+    for folder in [&work, &theirs, &ours] { std::fs::create_dir(folder).unwrap(); }
+    assert_eq!(codex_terminal_word(&work, Some(&theirs), &ours), codex::project::Word::Trusted);
+    std::fs::write(theirs.join("config.toml"), format!("[projects.{:?}]\ntrust_level = \"untrusted\"\n", work.to_str().unwrap())).unwrap();
+    assert_eq!(codex_terminal_word(&work, Some(&theirs), &ours), codex::project::Word::Theirs);
+}
+
+/// A run's worker: told of the folder like any other, with its limits in place.
+#[cfg(unix)]
+#[test]
+fn a_runs_worker_starts_without_a_question_and_with_all_its_limits() {
+    let rig = Rig::new("s-codex-worker", "codex");
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&rig.checkout).status().unwrap().success());
+    // This Codex names the hooks it found, as the real one does.
+    let program = std::fs::read_to_string(rig.program("codex")).unwrap().replace("app-server) exit 0;;", r#"app-server) while read -r line; do case "$line" in
+    *'"initialize"'*) echo '{"id":1,"result":{}}';;
+    *'"hooks/list"'*) echo '{"id":2,"result":{"data":[{"hooks":[{"key":"ours","currentHash":"sha256:aa","sourcePath":"'"$CODEX_HOME"'/hooks.json"}]}]}}';;
+    esac; done; exit 0;;"#).replace("for name in CLAUDE_CONFIG_DIR", "for name in GIT_CONFIG_GLOBAL CLAUDE_CONFIG_DIR");
+    executable(&rig.program("codex"), &program);
+    index::update_session(rig.session, |session| { session.mark_run_worker(); Ok(()) }).unwrap();
+    let ran = rig.start("codex");
+    assert!(ran["ARGS"].contains(r#"trust_level = "trusted""#), "only our own rules are there: {}", ran["ARGS"]);
+    assert_eq!(std::fs::read_to_string(rig.checkout.join(crate::orchestration::guard::CODEX_RULES_FILE)).unwrap(), crate::orchestration::guard::codex_rules());
+    assert!(Path::new(&ran["GIT_CONFIG_GLOBAL"]).is_file(), "git pushes nowhere: {ran:?}");
+    let hooks = std::fs::read_to_string(Path::new(&ran["CODEX_HOME"]).join("hooks.json")).unwrap();
+    assert!(hooks.contains("PreToolUse") && hooks.contains("PermissionRequest"), "the app hears every call: {hooks}");
+    rig.stop();
+}

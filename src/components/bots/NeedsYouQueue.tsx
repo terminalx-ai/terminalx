@@ -1,12 +1,13 @@
 import { useState } from "react";
 import type { Bot } from "@/types/bots";
 import type { NeedsYou } from "@/types/botItems";
+import { RotateCw } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/page";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { olderRuntime, refreshNeedsYou, useNeedsYou } from "@/lib/botItems";
 import { useLocalRuntime } from "@/lib/localRuntime";
-import { NeedsYouRow, UndeliveredNotes } from "./NeedsYou";
+import { NeedsYouRow, SuggestionNote, UndeliveredNotes } from "./NeedsYou";
 
 /** The Needs you card's note on the Bots page: how long the oldest has waited. */
 export function needsYouNote(needs: NeedsYou | null, now = Date.now()): string {
@@ -39,9 +40,11 @@ function NeedsYouError({ error }: { error: string }) {
     return <MachineHostError error={offer} className="tx-notice rounded-xl px-4 py-3" onRestarted={refreshNeedsYou} onFailed={(message) => setRestartFailure({ for: error, message })} />;
   }
   return (
-    <p role="alert" className="tx-notice rounded-xl px-4 py-3 text-xs break-words text-destructive" data-tone="failed" data-testid="bots-needs-you-error">
-      Couldn't read what needs you: {error}
-    </p>
+    <div data-testid="bots-needs-you-error">
+      <Notice tone="failed" action={<Button variant="outline" size="sm" onClick={refreshNeedsYou}><RotateCw /> Try again</Button>}>
+        <span className="break-words text-destructive">Couldn't read what needs you: {error}</span>
+      </Notice>
+    </div>
   );
 }
 
@@ -63,6 +66,7 @@ export function NeedsYouQueue({
   error?: string | null;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [allSuggestions, setAllSuggestions] = useState(false);
   const storeNeeds = useNeedsYou();
   const entries = (needs?.entries ?? []).filter((entry) => bots.some((bot) => bot.id === entry.botId));
   // A bot whose list cannot be read: its questions are not known, and it says so.
@@ -72,7 +76,9 @@ export function NeedsYouQueue({
     .filter((value) => value.bot);
   const undelivered = (needs?.undelivered ?? storeNeeds?.undelivered ?? []).filter((entry) => bots.some((bot) => bot.id === entry.botId));
 
-  if (entries.length === 0 && !error && unread.length === 0 && undelivered.length === 0) {
+  const suggestions = (needs?.suggestions ?? []).filter((entry) => bots.some((bot) => bot.id === entry.botId));
+
+  if (entries.length === 0 && suggestions.length === 0 && !error && unread.length === 0 && undelivered.length === 0) {
     return null;
   }
 
@@ -104,6 +110,19 @@ export function NeedsYouQueue({
           )}
         </div>
       ) : <h2 id="bots-needs-you" className="sr-only">Needs you</h2>}
+      {!error && suggestions.length > 0 && (
+        <section aria-labelledby="bots-suggestions" className="min-w-0 rounded-xl border border-hairline" data-testid="bots-suggestions">
+          <h2 id="bots-suggestions" className="flex items-center gap-2 px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">Suggestions <span className="tabular-nums">{suggestions.length}</span></h2>
+          <div className="px-1 pb-1">
+            {(allSuggestions || suggestions.length <= LIMIT + 1 ? suggestions : suggestions.slice(0, LIMIT)).map((suggestion) => (
+              <SuggestionNote key={`${suggestion.botId}#${suggestion.number}`} bot={bots.find((bot) => bot.id === suggestion.botId)!} suggestion={suggestion} />
+            ))}
+          </div>
+          {suggestions.length > LIMIT + 1 && (
+            <Button variant="ghost" size="sm" className="mx-1.5 mb-1.5" aria-expanded={allSuggestions} onClick={() => setAllSuggestions(!allSuggestions)}>{allSuggestions ? "Show fewer" : `Show ${suggestions.length - LIMIT} more`}</Button>
+          )}
+        </section>
+      )}
     </section>
   );
 }

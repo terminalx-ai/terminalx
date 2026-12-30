@@ -885,6 +885,7 @@ impl SessionManager {
         rt.queued = record.queued;
         rt.portfolio_manager_prompts = record.portfolio_manager_prompts.into_iter().collect();
         rt.held_queue = record.held_queue;
+        self.note_held_start(&rt);
         rt.turn_open = record.turn_open;
         rt.turn_generation = record.turn_generation;
         rt.turn_opener = record.turn_opener.as_ref().and_then(|(source, kind)| Some((label(source)?, label(kind)?)));

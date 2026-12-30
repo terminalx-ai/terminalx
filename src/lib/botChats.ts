@@ -7,8 +7,9 @@ import type { SessionEntry } from "@/types/session";
 /**
  * A bot's chats (PRO-468). Each is an ordinary quick chat that runs in the
  * bot's home folder and names its bot (`session.bot`). They are listed under
- * their bot, not in the project lists; "Started by" a bot are the sessions
- * one of its chats started (`parent`).
+ * their bot, not in the project lists. The sessions its chats started
+ * (`botStarted`) are listed where any session is, in their project, with a
+ * mark that names the bot.
  */
 
 /** Where a chat that a mention started came from (PRO-480): "GitHub · acme/app#12", or nothing for any other chat. */
@@ -31,13 +32,73 @@ export function actingBotOf(session: Pick<SessionEntry, "bot" | "botStarted">): 
 }
 
 /**
- * Whether the sidebar leaves `session` to its bot's view: a bot's chats and the sessions working for it that they
- * started, only while Bots is on and the bot is listed, so a session whose bot is gone, or cannot be read, stays
- * where it can still be found.
+ * Whether the sidebar lists `session` under its bot: a chat of a listed bot, one of its duties' runs among them. A
+ * session a bot started is not: it is in its project like any other. Only while Bots is on and the bot is listed, so
+ * a chat whose bot is gone, or cannot be read, stays where it can still be found.
  */
-export function listedUnderBot(session: Pick<SessionEntry, "bot" | "botStarted">, bots: readonly Pick<Bot, "id">[]): boolean {
-  const id = actingBotOf(session);
+export function listedUnderBot(session: Pick<SessionEntry, "bot">, bots: readonly Pick<Bot, "id">[]): boolean {
+  const id = botOf(session);
   return !!id && bots.some((bot) => bot.id === id);
+}
+
+/** The sessions of the listed bots, read from the store in one pass. */
+export interface BotSessionSplit {
+  /** What is listed under each bot: its live chats, and the workers of the runs those chats lead. */
+  own: ReadonlyMap<string, SessionEntry[]>;
+  /** Every live session that works for each bot, wherever it is listed. */
+  acting: ReadonlyMap<string, SessionEntry[]>;
+  /** The ids listed under a bot, which the other lists leave out. */
+  under: ReadonlySet<string>;
+}
+
+const splits = new WeakMap<readonly SessionEntry[], { bots: string; split: BotSessionSplit }>();
+
+/**
+ * Split `sessions` between the listed bots and the other lists. A run's worker goes where its lead is, so one led
+ * from a bot's chat stays under that chat. An archived chat is under no bot: it is in the Archived list, as any
+ * archived session is. The answer is kept for as long as the store's list is, since every list of the sidebar asks.
+ */
+export function splitBotSessions(sessions: readonly SessionEntry[], bots: readonly Pick<Bot, "id">[]): BotSessionSplit {
+  const key = bots.map((bot) => bot.id).join("\0");
+  const known = splits.get(sessions);
+  if (known?.bots === key) return known.split;
+  const listed = new Set(bots.map((bot) => bot.id));
+  const own = new Map<string, SessionEntry[]>();
+  const acting = new Map<string, SessionEntry[]>();
+  const under = new Set<string>();
+  if (listed.size) {
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    const holder = (session: SessionEntry): string | null => {
+      const seen = new Set<string>();
+      let at: SessionEntry | undefined = session;
+      // Up through the workers to the chat that leads them; a loop in the records leads nowhere.
+      while (at && !seen.has(at.id)) {
+        const bot = botOf(at);
+        if (bot) return listed.has(bot) ? bot : null;
+        if (!at.runWorker || !at.parent?.sessionId) return null;
+        seen.add(at.id);
+        at = byId.get(at.parent.sessionId);
+      }
+      return null;
+    };
+    const add = (to: Map<string, SessionEntry[]>, bot: string, session: SessionEntry) => {
+      const list = to.get(bot);
+      if (list) list.push(session);
+      else to.set(bot, [session]);
+    };
+    for (const session of sessions) {
+      if (session.archived) continue;
+      const works = actingBotOf(session);
+      if (works && listed.has(works)) add(acting, works, session);
+      const bot = holder(session);
+      if (!bot) continue;
+      add(own, bot, session);
+      under.add(session.id);
+    }
+  }
+  const split = { own, acting, under };
+  splits.set(sessions, { bots: key, split });
+  return split;
 }
 
 /**

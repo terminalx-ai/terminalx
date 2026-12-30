@@ -498,7 +498,7 @@ impl Step<'_> {
         let author = self.p.author.clone();
         let workspace = self.host.workspace(&self.cwd)?;
         if workspace.branch.as_deref() != Some(self.p.branch.as_str()) {
-            self.needs_you(StopReason::WorkspaceMoved { expected: self.p.branch.clone(), found: workspace.branch.unwrap_or_else(|| "no branch".into()) });
+            self.needs_you(StopReason::WorkspaceMoved { expected: self.p.branch.clone(), found: workspace.branch.unwrap_or_else(|| super::gate::NO_BRANCH.into()) });
             return Ok(false);
         }
         let (what, note) = if self.host.holds_message(&author) {

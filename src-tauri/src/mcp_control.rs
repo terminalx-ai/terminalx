@@ -41,14 +41,19 @@ fn question_outcome_reply(
         .get(question)
         .cloned()
         .or_else(|| answers.values().next().cloned());
-    json!({
+    let mut reply = json!({
         "question": question,
         "header": header,
         "status": status,
         "answer": answer,
         "answers": answers,
         "answered": status == "answered",
-    })
+    });
+    // The card stays there to be answered (`Transcript.lateQuestion`), so silence is no answer and no permission.
+    if status == "timed_out" {
+        reply["note"] = json!("Nobody has answered yet, and that is not a yes. The question stays open in the chat, and an answer will come as a message. Go on only with what does not depend on it, or say what you wait for and end your turn.");
+    }
+    reply
 }
 
 fn caller_field<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
@@ -1674,6 +1679,8 @@ mod question_outcome_tests {
             let reply = question_outcome_reply("Ship it?", "Release", outcome);
             assert_eq!(reply["status"], status);
             assert_eq!(reply["answered"], false);
+            // Only a question that can still be answered says so.
+            assert_eq!(reply["note"].as_str().is_some_and(|note| note.contains("not a yes")), status == "timed_out");
         }
     }
 }

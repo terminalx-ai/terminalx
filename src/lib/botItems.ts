@@ -51,15 +51,15 @@ interface State {
   itemLoaded: Record<string, boolean>;
   /** Whether a read is currently in flight for `botId#number`. */
   itemLoading: Record<string, boolean>;
-  /** Why the last read failed, if it did. */
-  error: string | null;
+  /** Why the last read of a bot's list failed, by bot: one bot's failure is never shown as another's. */
+  listErrors: Record<string, string>;
   /** An item the next bot view should open: `openBotItem` sets it, the bot's view takes it. */
   opening: { botId: string; number: number } | null;
   /** Why the last read of what needs the owner failed: shown as an error, never as nothing waiting. */
   needsError: string | null;
 }
 
-const EMPTY: State = { needs: null, lists: {}, items: {}, itemErrors: {}, itemLoaded: {}, itemLoading: {}, error: null, opening: null, needsError: null };
+const EMPTY: State = { needs: null, lists: {}, items: {}, itemErrors: {}, itemLoaded: {}, itemLoading: {}, listErrors: {}, opening: null, needsError: null };
 let state: State = EMPTY;
 const listeners = new Set<() => void>();
 const __subscribe_listeners = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -93,9 +93,12 @@ async function readNeeds(mine: number) {
 async function readList(botId: string, mine = generation) {
   try {
     const list = await botItemsApi.items(botId);
-    if (mine === generation && list && Array.isArray(list.items)) set({ lists: { ...state.lists, [botId]: list } });
+    if (mine === generation && list && Array.isArray(list.items)) {
+      const { [botId]: _settled, ...listErrors } = state.listErrors;
+      set({ lists: { ...state.lists, [botId]: list }, listErrors });
+    }
   } catch (error) {
-    if (mine === generation) set({ error: reason(error) });
+    if (mine === generation) set({ listErrors: { ...state.listErrors, [botId]: reason(error) } });
   }
 }
 
@@ -124,7 +127,6 @@ async function readItem(botId: string, number: number, mine = generation) {
     if (mine === generation) {
       const message = reason(error);
       set({
-        error: message,
         itemErrors: { ...state.itemErrors, [key]: message },
         itemLoaded: { ...state.itemLoaded, [key]: true },
         itemLoading: { ...state.itemLoading, [key]: false },
@@ -152,14 +154,19 @@ function refresh(botId: string | null) {
   }, REFRESH_MS);
 }
 
+/** How many pages have each item open, by `botId#number`. */
+const itemPages = new Map<string, number>();
+
 /** One read of what needs the owner, and of the lists and items shown of `bots` (every bot when null). */
 function readNow(bots: Set<string> | null) {
   if (!booted) return;
   const mine = generation;
   void readNeeds(mine);
   const shown = (id: string) => bots === null || bots.has(id);
-  for (const id of Object.keys(state.lists)) if (shown(id)) void readList(id, mine);
-  for (const key of Object.keys(state.items)) {
+  // A list whose first read failed is read again too: it was asked for, and nothing else would ask again.
+  for (const id of new Set([...Object.keys(state.lists), ...Object.keys(state.listErrors)])) if (shown(id)) void readList(id, mine);
+  // Only the items a page has open: one looked at earlier is read when it is opened again.
+  for (const key of itemPages.keys()) {
     const [id, number] = key.split("#");
     if (shown(id)) void readItem(id, Number(number), mine);
   }
@@ -179,6 +186,10 @@ export async function bootBotItems() {
       }),
       // A bot hired, paused, renamed or removed changes the counts.
       listen("bots_changed", () => {
+        if (mine === generation) refresh(null);
+      }),
+      // A suggestion made, started, dismissed or put away.
+      listen("bot_suggestions_changed", () => {
         if (mine === generation) refresh(null);
       }),
       // A run an item links moved on (PRO-476): its item shows the run as it is now.
@@ -283,6 +294,13 @@ export function olderRuntime(error: string | null): boolean {
   return !!error && /Unknown bots operation (needsYou|items|item)\b/.test(error);
 }
 
+/** What an entry asks, in one line, whatever its kind. */
+export function entryAsks(entry: NeedsYouEntry, botName: string): string {
+  if (entry.kind === "item") return entry.item.question?.text ?? entry.item.title;
+  if (entry.kind === "permission") return `May ${botName} do this? ${entry.what}`;
+  return entry.questions[0]?.question ?? `${botName} asks a question`;
+}
+
 /** The entries of `needs` for bot `botId`, newest first. */
 export function needsYouOf(needs: NeedsYou | null, botId: string): NeedsYouEntry[] {
   return (needs?.entries ?? []).filter((entry) => entry.botId === botId);
@@ -294,7 +312,7 @@ export function useBotItems(botId: string): { list: BotItemList | null; error: s
   useEffect(() => {
     if (booted && !state.lists[botId]) void readList(botId);
   }, [botId]);
-  return { list: store.lists[botId] ?? null, error: store.error };
+  return { list: store.lists[botId] ?? null, error: store.listErrors[botId] ?? null };
 }
 
 /** One item with its activity, read when its page opens. */
@@ -302,7 +320,14 @@ export function useBotItem(botId: string, number: number): { item: BotItem | nul
   const store = useStore();
   const key = itemKey(botId, number);
   useEffect(() => {
+    const page = itemKey(botId, number);
+    itemPages.set(page, (itemPages.get(page) ?? 0) + 1);
     if (booted) void readItem(botId, number);
+    return () => {
+      const left = (itemPages.get(page) ?? 1) - 1;
+      if (left > 0) itemPages.set(page, left);
+      else itemPages.delete(page);
+    };
   }, [botId, number]);
   const reload = useCallback(() => {
     if (booted) void readItem(botId, number);
@@ -359,6 +384,11 @@ export async function stopBotItem(botId: string, number: number) {
 /** Read what needs the owner again now (after answering a session's question card). */
 export function refreshNeedsYou() {
   if (booted) void readNeeds(generation);
+}
+
+/** Read bot `botId`'s list, and what needs the owner, again now (Try again after a failed read). */
+export async function reloadBotItems(botId: string) {
+  if (booted) await Promise.all([readList(botId), readNeeds(generation)]);
 }
 
 /** Open item `number` of bot `botId` on its bot's Home tab. */

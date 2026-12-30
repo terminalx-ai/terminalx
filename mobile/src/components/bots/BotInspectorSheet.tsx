@@ -272,7 +272,7 @@ export function BotInspectorSheet({
                 {manage.supported ? (
                   <>
                     <BotSegmentedControl<SetupSection>
-                      accessibilityLabel="Setup subsections"
+                      accessibilityLabel="Settings sections"
                       value={setupSection}
                       onChange={onSetupSectionChange}
                       options={[

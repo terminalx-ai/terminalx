@@ -88,7 +88,8 @@ import { CleanupIndicator } from "@/components/cleanup/CleanupIndicator";
 import { bootStatus, useStatusSelector } from "@/lib/status";
 import { scheduleIdle } from "@/lib/idle";
 import { stableSessionKey } from "@/lib/optimisticSession";
-import { preloadChatChunks } from "@/lib/preloadChunks";
+import { lazyView } from "@/lib/lazyView";
+import { NewSessionDialog, preloadChatChunks, RightPanel, SessionView } from "@/lib/preloadChunks";
 import { useRuntimeSwitch } from "@/lib/localRuntime";
 import { bootAutomations } from "@/lib/automations";
 import { bootBots, pauseAllBots, shutBots, useBotStore } from "@/lib/bots";
@@ -133,7 +134,7 @@ import { useNavigationShortcuts } from "@/lib/useNavigationShortcuts";
 import { isMac } from "@/lib/platform";
 // Loaded with the shell, not lazily: a lazy bar would hold its row while it loads, then drop it when it has nothing to show,
 // moving the sidebar footer and every column's bottom edge.
-import { SidebarStatus, StatusBar } from "@/components/layout/StatusBar";
+import { StatusBar } from "@/components/layout/StatusBar";
 
 const CloudWorkspaceMain = lazy(() => import("@/components/cloud/CloudWorkspaceMain").then((module) => ({ default: module.CloudWorkspaceMain })));
 const CloudVmsView = lazy(() => import("@/components/cloud/CloudVmsView").then((module) => ({ default: module.CloudVmsView })));
@@ -146,15 +147,12 @@ const PortfolioView = lazy(() => import("@/components/portfolio/PortfolioView"))
 const SkillsView = lazy(() => import("@/components/skills/SkillsView").then((module) => ({ default: module.SkillsView })));
 const AutomationsView = lazy(() => import("@/components/automations/AutomationsView").then((module) => ({ default: module.AutomationsView })));
 const BotsView = lazy(() => import("@/components/bots/BotsView").then((module) => ({ default: module.BotsView })));
-const BotView = lazy(() => import("@/components/bots/BotView").then((module) => ({ default: module.BotView })));
+const BotView = lazyView(() => import("@/components/bots/BotView").then((module) => ({ default: module.BotView })));
 const NewBotModal = lazy(() => import("@/components/bots/NewBotModal").then((module) => ({ default: module.NewBotModal })));
 const CommandPalette = lazy(() => import("@/components/command/CommandPalette").then((module) => ({ default: module.CommandPalette })));
 const ShortcutCheatSheet = lazy(() => import("@/components/shortcuts/ShortcutCheatSheet").then((module) => ({ default: module.ShortcutCheatSheet })));
-const SessionView = lazy(() => import("@/components/session/SessionView").then((module) => ({ default: module.SessionView })));
 const MachineSessionHost = lazy(() => import("@/components/machines/MachineSessionHost").then((module) => ({ default: module.MachineSessionHost })));
 const CloudSessionHost = lazy(() => import("@/components/session/CloudSessionHost").then((module) => ({ default: module.CloudSessionHost })));
-const NewSessionDialog = lazy(() => import("@/components/session/NewSessionDialog").then((module) => ({ default: module.NewSessionDialog })));
-const RightPanel = lazy(() => import("@/components/layout/RightPanel").then((module) => ({ default: module.RightPanel })));
 const SimulatorFloatingDock = lazy(() =>
   import("@/components/simulator/SimulatorFloatingDock").then((module) => ({
     default: module.SimulatorFloatingDock,
@@ -487,6 +485,8 @@ export function AppShell() {
   useEffect(() => {
     if (botsOn) {
       void bootBots();
+      // Its code at hand before a bot is first opened; a failure is met again, and shown, then.
+      BotView.preload().catch(() => {});
       void bootBotItems();
       void bootBotPause();
     } else {
@@ -531,7 +531,7 @@ export function AppShell() {
   const opening = store.view === "new" && !store.selectedSessionId ? store.newSessionReturn : null;
   const behind = opening?.sessionId ? (store.sessions.find((s) => s.id === opening.sessionId && !s.archived) ?? null) : null;
   // Both of a session's docks have the Device tab: the drawer's, and the right panel's unless it is hidden there.
-  const localDockVisible = (prefs.terminalDrawerOpen || (prefs.panelOpen && prefs.panelTerminalDock !== false)) && !botView && !zenMode && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
+  const localDockVisible = (prefs.terminalDrawerOpen || (prefs.panelOpen && prefs.panelTerminalDock !== false)) && !zenMode && !settingsOpen && !machineSession && !cloudKey && !!(selected || behind);
   // Keep the full-screen New Session composer clean on entry: its right panel uses local state so entering
   // New Session never inherits `prefs.panelOpen` from active sessions, while toggling still works locally.
   const newSessionScreen = !machineSession && !cloudKey && !botView && !selected && !behind && !cloudWorkspace && !opening && store.view === "new";
@@ -548,9 +548,11 @@ export function AppShell() {
   // leads none it opens the page that says how to start one (18.08), which nothing else in the session offers
   // (#1404). A cloud session, or one whose run is still being read, has none to open: the keys do nothing there.
   const orchestrating = experimentalSwitches?.orchestratorRuns === true;
-  const selectedRun = useRun(selected && !cloudKey ? selected.id : undefined, orchestrating);
+  // A bot's chat leads runs whether or not that switch is on, and has no page to start one from.
+  const botLead = !!botView && !!selected?.bot;
+  const selectedRun = useRun(selected && !cloudKey ? selected.id : undefined, orchestrating || botLead);
   useShortcut("app.runView", () => {
-    if (!selected || selectedRun === undefined) return;
+    if (!selected || selectedRun === undefined || (botLead && !selectedRun)) return;
     if (!canLeave()) return;
     setSettingsOpen(false);
     showRunView(selected.id, true);
@@ -652,8 +654,6 @@ export function AppShell() {
                   onOpenPortfolio={showPortfolio}
                   onOpenAutomations={showAutomations}
                   onOpenSkills={showSkills}
-                  // Usage and resources live in the sidebar's foot; the bar along the window's edge is for when it is closed.
-                  footerStatus={statusBarVisible || runtimeSwitch ? <Suspense fallback={null}><SidebarStatus onOpenAgentSettings={openAgentSettings} onOpenUsageDetails={showStats} /></Suspense> : null}
                   onSearch={openPalette}
                 />
               </ErrorBoundary>
@@ -693,7 +693,7 @@ export function AppShell() {
                 </ErrorBoundary>
               </main>
             ) : botView ? (
-              // A bot's view (PRO-468): its header, tabs and chats, a selected chat of the bot's open in it.
+              // A bot's view (PRO-468): the ordinary session view of the chat selected, with what the bot adds to it.
               <ErrorBoundary key={botView.botId} label="the bot">
                 <Suspense fallback={viewFallback}>
                   <BotView botId={botView.botId} chatId={botView.chatId} sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} titlebarInset={TITLEBAR_INSET} />
@@ -790,7 +790,7 @@ export function AppShell() {
       </div>
 
       <div className="flex shrink-0 items-center justify-end px-2 pb-1 empty:hidden">
-        {((statusBarVisible && !zenMode && !sidebarOpen) || (runtimeSwitch && !sidebarOpen)) && !(settingsOpen && cloudSetup) ? (
+        {((statusBarVisible && !zenMode) || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
           <div className="min-w-0 flex-1">
             <ErrorBoundary label="the status bar" fallback={null}>
               <Suspense fallback={statusBarFallback}>

@@ -7,8 +7,8 @@ use crate::events::{Payload, TurnStatus};
 use crate::sink::{EventSink, Handler, ListenerId};
 
 #[derive(Default)]
-struct MockDispatcher {
-    sent: Mutex<Vec<(String, String, String, bool)>>,
+pub(super) struct MockDispatcher {
+    pub(super) sent: Mutex<Vec<(String, String, String, bool)>>,
     fail_next: Mutex<bool>,
 }
 
@@ -30,7 +30,7 @@ impl AutoResumeDispatcher for MockDispatcher {
 }
 
 #[derive(Default)]
-struct RecordingSink {
+pub(super) struct RecordingSink {
     events: Mutex<Vec<(String, String)>>,
 }
 
@@ -49,7 +49,7 @@ impl EventSink for RecordingSink {
     fn unlisten(&self, _id: ListenerId) {}
 }
 
-fn temp_store_path(label: &str) -> PathBuf {
+pub(super) fn temp_store_path(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "tx-auto-resume-test-{label}-{}.json",
         uuid::Uuid::new_v4().simple()
@@ -285,8 +285,10 @@ fn persistence_prevents_double_fire_across_restarts() {
                 worker_name: None,
                 cancel_reason: None,
                 last_error: None,
+                cut_off: None,
             }],
             dispatched_ids: vec!["ar-crashed-1".into()],
+            own_turns: Default::default(),
         };
         write_persisted_atomic(&path, &crashed_state).unwrap();
 

@@ -110,7 +110,7 @@ function ReadError({ what, error, onRetry }: { what: string; error: string; onRe
   );
 }
 
-const KIND_WORD: Record<string, string> = { answer: "An answer", tell: "A message", handoff: "The hand-off", stopped: "A note", failed: "A note" };
+const KIND_WORD: Record<string, string> = { answer: "An answer", tell: "A message", handoff: "The hand-off", stopped: "A note", failed: "A note", reminder: "A reminder" };
 
 /** Messages between bots that did not reach their chat: why, and a Resend. Never their text. */
 function Undelivered({ messages, onResent }: { messages: UndeliveredMessage[]; onResent: () => void }) {
@@ -172,7 +172,7 @@ function HandoffLine({ handoff, now, busy, onStop }: { handoff: Handoff; now: nu
           <Hourglass className="size-3" /> {handoff.waitingMessages}
         </span>
       )}
-      <Button size="xs" variant="outline" className="min-w-0 max-w-[40%] shrink-0" disabled={busy} onClick={onStop} data-testid="bot-handoff-stop" aria-label={`Stop ${toName}'s work on hand-off ${handoff.number}`} title={`Stop ${toName}'s work on this hand-off`}>
+      <Button size="xs" variant="outline" className="min-w-0 max-w-[min(40%,11rem)] shrink-0" disabled={busy} onClick={onStop} data-testid="bot-handoff-stop" aria-label={`Stop ${toName}'s work on hand-off ${handoff.number}`} title={`Stop ${toName}'s work on this hand-off`}>
         {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Square />} <span className="truncate @max-[26rem]/handoffs:hidden">Stop {toName}</span>
       </Button>
     </li>

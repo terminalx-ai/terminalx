@@ -8,7 +8,7 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppWindow, ArrowUp, ArrowUpRight, AudioLines, Bell, BellOff, Check, CornerDownLeft, FileText, Film, GitBranch, Keyboard as KeyboardIcon, ListOrdered, MessageCircleQuestion, MessageSquare, Mic, MoreHorizontal, Pause, Pencil, Play, Plus, RotateCcw, Search, Shield, ShieldAlert, Square, SquareTerminal, StickyNote, TextCursorInput, WifiOff, X, Zap } from "lucide-react-native";
 import type { ModelInfo } from "@terminalx/portable/agentSettings";
-import type { PendingAsk } from "@terminalx/portable/transcript";
+import { lateAnswer, type PendingAsk } from "@terminalx/portable/transcript";
 import type { AgentEvent } from "@terminalx/portable/events";
 import { heldQueueFrom } from "@terminalx/portable/heldQueue";
 import { mergeEvents, type AddTabInput, type AttachmentInput, type ChatNote, type DeviceScope, type HostSnippet, type ShellTerminalTab, type TurnCheckpointSummary, type VoiceVadMode } from "@mobile/data/host-api";
@@ -1089,9 +1089,9 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     resend: resendQueued,
   });
   const items = useMemo(() => {
-    const extra = queuedRows(queue).concat(pendingSendRows(pendingSends, queue, connected));
+    const extra = queuedRows(queue, transcript.pendingAsks.length > 0).concat(pendingSendRows(pendingSends, queue, connected));
     return extra.length ? history.concat(extra) : history;
-  }, [history, queue, pendingSends, connected]);
+  }, [history, queue, pendingSends, connected, transcript.pendingAsks.length]);
   const activeSteps = useMemo(() => latestTurnSteps(transcript.turns), [transcript.turns]);
   const status = useMemo(() => statusLineState({ transcript, events, tabStatus }), [events, tabStatus, transcript]);
 
@@ -1435,6 +1435,21 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const respondPermission = (ask: PendingAsk, optionId: string) => answerAsk(ask, () => app.api.respondPermission(sessionId, tabId, ask.requestId, optionId), "The host could not answer this request.");
   const answerQuestions = (ask: PendingAsk, answers: Record<string, string>) => answerAsk(ask, () => app.api.answerQuestions(sessionId, tabId, ask.requestId, answers), "The answer could not be sent.");
 
+  // The agent stopped waiting for this one: an answer goes as a message, and Skip only puts the card away.
+  const [putAway, setPutAway] = useState<string | null>(null);
+  const lateQuestion = canDrive && !transcript.pendingAsks.length && transcript.lateQuestion?.requestId !== putAway ? transcript.lateQuestion : undefined;
+  const answerLate = (ask: PendingAsk, answers: Record<string, string>) => {
+    if (!Object.keys(answers).length) return setPutAway(ask.requestId);
+    return answerAsk(ask, async () => {
+      // Named after the question, so a second press after a lost reply is the same message.
+      // An id takes letters, digits, "-" and "_" only, and a request's can have more in it.
+      const sent = await app.api.sendSession(tabId, lateAnswer(answers), [], `answer-${ask.requestId.replace(/[^A-Za-z0-9_-]/g, "-")}`.slice(0, 128));
+      if (!sent.sent) return { answered: false, message: sent.message };
+      setPutAway(ask.requestId);
+      return { answered: true };
+    }, "The answer could not be sent.");
+  };
+
   const retryTranscript = () => {
     // One more read, even of a page that halted after breaking the connection.
     retryHaltedTranscript(hostId, sessionId, tabId);
@@ -1485,7 +1500,9 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   return <PromptImageContext.Provider value={imageSource}><MediaPreviewProvider key={`${hostId}:${sessionId}`} loader={mediaLoader}><TranscriptToolsContext.Provider value={transcriptToolsValue}><KeyboardAvoidingView style={styles.flex} behavior={keyboardAvoidingBehavior()}><View style={styles.flex}>{noticeLine}{hasTranscriptTools ? <ChatFindBar controller={chatFind} /> : null}{notes.length > 0 ? <View style={[styles.notesStrip, { borderBottomColor: palette.border }]}><Pressable accessibilityRole="button" accessibilityLabel="Open session notes" onPress={() => { setPromoteError(null); setNotesDrawerOpen(true); }} style={[styles.notesPill, { backgroundColor: palette.card, borderColor: palette.border }]}><StickyNote size={14} color={palette.accent} /><Text style={[styles.notesPillText, { color: palette.ink }]}>Session notes ({notes.length})</Text></Pressable>{promoteError && !notesDrawerOpen ? <Text accessibilityRole="alert" numberOfLines={1} style={[styles.notesInlineError, { color: palette.danger }]}>{promoteError}</Text> : null}</View> : null}<TranscriptList inset={composerHeight} scrollTarget={scrollTarget} data={items} keyExtractor={keyOfConversationItem} contentContainerStyle={styles.transcriptRows} earlier={transcriptHeader} ListEmptyComponent={emptyTranscript} renderItem={renderItem} onReadAloud={readAloud.canReadAloud ? handleReadAloud : undefined} readingItemId={readAloud.activeMessageId} readingPaused={readAloud.isPaused} latest={<>{transcript.compacting ? <CompactingLine /> : null}{transcript.pendingAsks.map((ask) => ask.kind === "questions"
   // Until the Mac has said what it takes, nothing can be sent; one that takes no answer shows the question to be answered there.
   ? <QuestionCard key={ask.requestId} ask={ask} stateKey={stateKey} connected={connected} answering={answeringPermission !== null || (connected && answersQuestions === null)} readOnly={answersQuestions === false ? answerThere(words) : null} error={permissionErrors[ask.requestId]} onAnswer={(answers) => void answerQuestions(ask, answers)} />
-  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}</>} /><SessionNotesDrawer visible={notesDrawerOpen} notes={notes} tabId={tabId} agentLabel={agentLabel} canDrive={canDrive} connected={connected} promotingNoteId={promotingNoteId} promoteError={promoteError} onPromote={(note) => void promoteNote(note)} onPostNote={postDrawerNote} onClose={() => setNotesDrawerOpen(false)} />{hasTranscriptTools ? (
+  : <PermissionCard key={ask.requestId} ask={ask} connected={connected} answering={answeringPermission !== null} error={permissionErrors[ask.requestId]} onRespond={(optionId) => void respondPermission(ask, optionId)} />)}{lateQuestion
+  ? <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} stateKey={stateKey} connected={connected} answering={answeringPermission !== null} note="The agent went on without an answer. You can still give one: it is sent as a message." error={permissionErrors[lateQuestion.requestId]} onAnswer={(answers) => void answerLate(lateQuestion, answers)} />
+  : null}</>} /><SessionNotesDrawer visible={notesDrawerOpen} notes={notes} tabId={tabId} agentLabel={agentLabel} canDrive={canDrive} connected={connected} promotingNoteId={promotingNoteId} promoteError={promoteError} onPromote={(note) => void promoteNote(note)} onPostNote={postDrawerNote} onClose={() => setNotesDrawerOpen(false)} />{hasTranscriptTools ? (
     <>
       <PromptMapSheet
         visible={promptMapOpen}
@@ -1683,14 +1700,14 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       if (!active || draftEdited.current || !raw) return;
       const value = isSealedLocalEnvelope(raw) ? await openLocalString(raw, cacheKey) : raw;
       if (active && !draftEdited.current && value) setDraft((current) => current || value);
-    });
+    }).catch(() => undefined);
     // A draft whose send failed goes again under the same id after the app
     // was closed (#675). Not once the person has typed or sent: a send that
     // succeeded retired the id.
     void AsyncStorage.getItem(draftIdKey).then((value) => {
       const saved = readDraftId(value);
       if (active && !draftEdited.current && saved) setDraftId((current) => current ?? saved);
-    });
+    }).catch(() => undefined);
     return () => { active = false; };
   }, [cacheKey, draftIdKey, setDraft, setDraftId]);
 

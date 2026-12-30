@@ -1,4 +1,5 @@
 import { configure } from "@testing-library/dom";
+import { afterAll } from "vitest";
 
 // Keep Testing Library's default unless a run explicitly opts into a budget.
 // Retain the older _MS alias; the main branch's name takes precedence.
@@ -35,3 +36,9 @@ if (typeof Range !== "undefined") {
     Range.prototype.getBoundingClientRect = () => ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON() {} }) as DOMRect;
   }
 }
+
+// A Radix dialog gives focus back on a timer after it is unmounted. A file whose last test closes one can be over
+// before that timer, which then finds jsdom gone and fails the run with every test passed. Let such timers run first.
+// This hook was added before any of the file's own, so it runs after them. The real timer is kept, whatever a test fakes.
+const realSetTimeout = globalThis.setTimeout;
+afterAll(() => new Promise<void>((resolve) => { realSetTimeout(resolve, 0); }));

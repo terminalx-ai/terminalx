@@ -136,16 +136,18 @@ export function refusalSentence(message: string): string {
  * - `readOnly` says why this reader may not answer at all (a viewer, or a Mac
  *   too old to take an answer): the question and its options are shown, with
  *   that reason and nothing to press.
+ * - `note` says what is different about this one: that the agent no longer waits for it.
  * - Not `connected`, the options can still be chosen, and Answer and Skip wait
  *   for the connection.
  */
-export function QuestionCard({ ask, stateKey, connected, answering, readOnly = null, error, onAnswer }: { ask: PendingAsk; stateKey: string; connected: boolean; answering: boolean; readOnly?: string | null; error?: string; onAnswer(answers: Record<string, string>): void }) {
+export function QuestionCard({ ask, stateKey, connected, answering, readOnly = null, note, error, onAnswer }: { ask: PendingAsk; stateKey: string; connected: boolean; answering: boolean; readOnly?: string | null; note?: string; error?: string; onAnswer(answers: Record<string, string>): void }) {
   const { palette } = useTheme();
   const [draft, setDraft] = useConversationState<QuestionDraft>(`${stateKey}:question:${ask.requestId}`, NO_ANSWERS);
   const questions = ask.questions ?? [];
   const blocked = !connected || answering;
   return <Card testID="question-card" style={[styles.permission, { borderColor: `${palette.warning}66` }]}>
     <View style={styles.askLabel}><View style={[styles.askDot, { backgroundColor: palette.warning }]} /><Text style={[styles.permissionLabel, { color: palette.warning }]}>{questionsLabel(questions.length)}</Text></View>
+    {note ? <Text style={[styles.permissionHint, { color: palette.muted }]}>{note}</Text> : null}
     {questions.map((question, qi) => {
       const picked = draft.chosen[qi] ?? [];
       return <View key={qi} style={styles.question}>
@@ -213,7 +215,7 @@ export function CompactingLine() {
 /**
  * The reader's own words: a turn's prompt, a message the agent took while the
  * turn ran, or one still queued for it. Under it, its time and where it is
- * (design 22.03): a small tick once the Mac has it, "Queued" while it waits.
+ * (design 22.03): a small tick once the Mac has it, and what it waits for until then.
  */
 export function ReaderBubble({ text, ts, note, steered, images, delivery }: { text: string; ts?: string; note?: string; steered?: string; images?: { url: string; name?: string }[]; delivery?: MessageDelivery }) {
   const { palette } = useTheme();
@@ -241,11 +243,13 @@ export type MessagePlace = "mac" | "workspace";
 const DELIVERED: Record<MessagePlace, string> = { mac: "Delivered to your computer", workspace: "Delivered to the workspace" };
 const DeliveredTo = createContext<MessagePlace>("mac");
 
-/** Where the reader's message is, in a word or a tick, beside its time. */
+const WAITS: Record<Exclude<MessageDelivery, "delivered">, string> = { queued: "Queued", afterTurn: "Waits for this turn to end", afterAnswer: "Waits for your answer" };
+
+/** Where the reader's message is, in a few words or a tick, beside its time. */
 function DeliveryMark({ delivery }: { delivery: MessageDelivery }) {
   const { palette } = useTheme();
   const place = useContext(DeliveredTo);
-  if (delivery === "queued") return <Text testID="message-queued" accessibilityLiveRegion="polite" style={[styles.deliveryMark, { color: palette.muted }]}>Queued</Text>;
+  if (delivery !== "delivered") return <Text testID="message-queued" accessibilityLiveRegion="polite" style={[styles.deliveryMark, { color: palette.muted }]}>{WAITS[delivery]}</Text>;
   return <View testID="message-delivered" accessible accessibilityLabel={DELIVERED[place]} style={styles.tick}><CheckCheck size={14} color={palette.muted} /></View>;
 }
 

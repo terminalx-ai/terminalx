@@ -56,6 +56,8 @@ const STOP_SIGNAL_EXIT = /^provider exited \((?:129|130|143)\)(?::|$)/;
 
 /** How the cloud runtime's "this turn ended with the restart" notice begins (src-tauri `cloud_agents`). */
 const RUNTIME_RESTARTED_NOTICE = "The workspace runtime restarted";
+/** How the line a stopped session ends with begins: `SESSION_CLOSED_MESSAGE` in src-tauri/src/recovery.rs. */
+const SESSION_CLOSED_NOTICE = "Session closed.";
 
 /**
  * How Claude Code begins a compaction's summary. Logs from before #524 hold
@@ -253,6 +255,15 @@ export function questionAnswers(questions: readonly Question[], chosen: Question
   return answers;
 }
 
+/**
+ * The message a late answer goes to the agent as: its tool call is over, so the answer has to name the question.
+ * `answers` is what {@link questionAnswers} makes of the card.
+ */
+export function lateAnswer(answers: Readonly<Record<string, string>>): string {
+  const given = Object.entries(answers).map(([question, answer]) => `“${question}”: ${answer}`);
+  return given.length === 1 ? `My answer to your earlier question ${given[0]}` : `My answers to your earlier questions:\n${given.map((line) => `- ${line}`).join("\n")}`;
+}
+
 /** A question card's label. */
 export function questionsLabel(count: number): string {
   return count > 1 ? `${count} questions` : "Question";
@@ -262,6 +273,11 @@ export interface Transcript {
   goal?: Goal;
   turns: Turn[];
   pendingAsks: PendingAsk[];
+  /**
+   * The last question the agent stopped waiting for: nobody answered in time, or a restart ended its wait. Nobody
+   * wrote since, so an answer still helps, as a message ({@link lateAnswer}). Never a permission: one that lapsed is a no.
+   */
+  lateQuestion?: PendingAsk;
   tasks: BackgroundTask[];
   contextUsed?: number;
   contextMax?: number;
@@ -631,6 +647,7 @@ export class TranscriptReducer {
   private readonly versions = new Map<Turn, number>();
   private readonly shown = new Map<Turn, Shown>();
   private asksVersion = 0;
+  private lateQuestion: PendingAsk | undefined;
   private pendingAsks: { version: number; asks: PendingAsk[] } | null = null;
   private last: { version: number; live: boolean; transcript: Transcript } | null = null;
 
@@ -766,6 +783,7 @@ export class TranscriptReducer {
         // Queued card that nothing clears, after the agent has answered it.
         if (this.messageSeqs.has(event.seq)) break;
         this.messageSeqs.add(event.seq);
+        this.lateQuestion = undefined;
         // Only Claude Code's own record of a `!` command, which names nobody:
         // a message someone sent is drawn as theirs, whatever it holds.
         const shell = event.harness === "claude" && !author ? shellRecord(visibleUserText(payload.text)) : null;
@@ -1098,6 +1116,7 @@ export class TranscriptReducer {
       case "questions_asked":
         if (this.asks.has(payload.requestId) || this.decidedAsks.has(payload.requestId)) break;
         this.asks.set(payload.requestId, { requestId: payload.requestId, toolUseId: payload.toolUseId, seq: event.seq, kind: "questions", questions: payload.questions });
+        this.lateQuestion = undefined;
         this.asksVersion++;
         break;
       case "permission_decided": {
@@ -1106,6 +1125,8 @@ export class TranscriptReducer {
         const prev = this.asks.get(payload.requestId);
         if (this.asks.delete(payload.requestId)) this.asksVersion++;
         const lapsed = /^lapsed$/i.test(payload.label.trim()) || /^expired\b/i.test(payload.label.trim());
+        // A secret goes into the field that asked for it, never into a message.
+        if (lapsed && prev?.kind === "questions" && prev.questions?.length && !prev.questions.some((question) => question.secret)) this.lateQuestion = prev;
         if (this.current && (!payload.automatic || lapsed)) {
           const prevInput = prev?.input && typeof prev.input === "object" ? (prev.input as Record<string, unknown>) : null;
           const detail = prev?.kind === "permission"
@@ -1300,12 +1321,14 @@ export class TranscriptReducer {
             // Ignore malformed optional usage metadata.
           }
         } else if (!payload.text.startsWith("tool_pending:")) {
-          // A cloud runtime that restarted several times says so each time;
-          // back to back, that notice is shown once. Every other notice,
-          // local sessions' included, is shown as often as it was said.
+          // A cloud runtime that restarted several times says so each time,
+          // and older apps wrote a session's closing again for every stop
+          // asked for since: back to back, either is shown once. Every other
+          // notice is shown as often as it was said.
           const turn = this.ensureTurn(event);
           const last = turn.work[turn.work.length - 1];
-          if (payload.text.startsWith(RUNTIME_RESTARTED_NOTICE) && last?.kind === "status" && last.text === payload.text) break;
+          const saidOnce = payload.text.startsWith(RUNTIME_RESTARTED_NOTICE) || payload.text.startsWith(SESSION_CLOSED_NOTICE);
+          if (saidOnce && last?.kind === "status" && last.text === payload.text) break;
           turn.work.push({ kind: "status", text: payload.text, ...(payload.handoff ? { handoff: payload.handoff, ts: event.ts } : {}), key: `st${event.seq}`, seq: event.seq });
         }
         break;
@@ -1425,6 +1448,7 @@ export class TranscriptReducer {
       goal: this.goal,
       turns,
       pendingAsks: this.pendingAsks.asks,
+      ...(this.lateQuestion ? { lateQuestion: this.lateQuestion } : {}),
       tasks: this.tasks,
       contextUsed: this.contextUsed,
       contextMax: this.contextMax,

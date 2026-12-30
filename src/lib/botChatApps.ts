@@ -1,13 +1,13 @@
 /**
  * A bot's Slack and Telegram view (PRO-481), shared by its Channels settings and its home chat's "Also sends to":
  * read when first shown, every 30 seconds while something shows it, and at once after a change. A runtime that does
- * not know the call answers with an error, and the view is then `null`: nothing about chat apps is shown.
+ * not know the call answers with an error, and the view is then `null`: why is kept beside it (`useChatAppsError`).
  */
 import { useEffect, useSyncExternalStore } from "react";
-import { botsApi } from "@/lib/api";
+import { botsApi, errorMessage } from "@/lib/api";
 import type { BotChatAppsView } from "@/types/botChatApps";
 
-type Entry = { view: BotChatAppsView | null; watchers: number; timer: number | null; reading: Promise<void> | null };
+type Entry = { view: BotChatAppsView | null; error: string | null; watchers: number; timer: number | null; reading: Promise<void> | null };
 
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
@@ -20,7 +20,7 @@ function notify() {
 function entry(id: string): Entry {
   let found = entries.get(id);
   if (!found) {
-    found = { view: null, watchers: 0, timer: null, reading: null };
+    found = { view: null, error: null, watchers: 0, timer: null, reading: null };
     entries.set(id, found);
   }
   return found;
@@ -32,7 +32,7 @@ export function refreshChatApps(id: string): Promise<void> {
   if (held.reading) return held.reading;
   held.reading = Promise.resolve()
     .then(() => botsApi.chatApps(id))
-    .then((view) => { held.view = view; }, () => { held.view = null; })
+    .then((view) => { held.view = view; held.error = null; }, (cause) => { held.view = null; held.error = errorMessage(cause); })
     .finally(() => {
       held.reading = null;
       notify();
@@ -42,7 +42,9 @@ export function refreshChatApps(id: string): Promise<void> {
 
 /** Take a view a change answered with, as the newest. */
 export function setChatApps(id: string, view: BotChatAppsView) {
-  entry(id).view = view;
+  const held = entry(id);
+  held.view = view;
+  held.error = null;
   notify();
 }
 
@@ -117,6 +119,11 @@ export function useChatApps(id: string | null): BotChatAppsView | null {
     };
   }, [id]);
   return view;
+}
+
+/** Why `id`'s chat apps could not be read, if the last read failed. Something else shown must watch them (`useChatApps`). */
+export function useChatAppsError(id: string): string | null {
+  return useSyncExternalStore(__subscribe_listeners, () => entries.get(id)?.error ?? null);
 }
 
 export const CHAT_APP_NAME: Record<string, string> = { slack: "Slack", telegram: "Telegram" };

@@ -164,9 +164,11 @@ export function PrTab({
     await prSync.markReady(pr.number, pr.url);
   };
 
-  const handleToggleAutopilotQuick = async () => {
+  /** Off is one tap. On agrees to a merge, so it is switched on in the merge sheet, which shows the commit and the way. */
+  const handleAutopilot = async () => {
     if (!pr) return;
-    await prSync.setAutopilot(pr.number, !pr.autoMergeEnabled, { url: pr.url });
+    if (!pr.autoMergeEnabled) return setMergeOpen(true);
+    await prSync.setAutopilot(pr.number, false, { url: pr.url });
   };
 
   const prBadge = pr ? prStateBadge(pr, palette, isLight) : null;
@@ -309,10 +311,10 @@ export function PrTab({
                 <>
                   <Pressable hitSlop={3}
                     accessibilityRole="button"
-                    accessibilityLabel={pr.autoMergeEnabled ? "Disable autopilot" : "Enable autopilot"}
+                    accessibilityLabel={pr.autoMergeEnabled ? "Turn off Autopilot" : "Set up Autopilot"}
                     accessibilityState={{ selected: pr.autoMergeEnabled }}
                     disabled={prSync.busy}
-                    onPress={() => void handleToggleAutopilotQuick()}
+                    onPress={() => void handleAutopilot()}
                     style={[
                       styles.secondaryBtn,
                       {

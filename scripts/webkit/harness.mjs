@@ -180,6 +180,22 @@ export async function openSession(page, sessionId, name, { timeout = 30_000 } = 
 }
 
 /**
+ * Show the bot's page in the right panel of its chat (`view`, as `openSession` gives it): the panel opened by the
+ * header's own button when it is closed, on the Bot tab. `tab` is one of that page's: home, chats, connectors, files.
+ */
+export async function openBotPanel(view, tab = null) {
+  const panel = view.locator("[data-right-panel]");
+  if (!(await panel.isVisible())) await view.getByTestId("header-panel-toggle").click();
+  await view.getByTestId("panel-core-tab-bot").click();
+  const page = panel.getByTestId("bot-inspector-panel");
+  await page.waitFor();
+  // Its space opens from nothing: what is measured next is measured once it is still.
+  await view.getByTestId("panel-presence").evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
+  if (tab) await page.getByTestId(`inspector-tab-${tab}`).click();
+  return page;
+}
+
+/**
  * Open a conversation from the sidebar by its name. In the project view a row
  * alone on its branch is named "<branch>, <title>" ("No branch, …" until the
  * branch is known); in the flat list it is named by its title alone. Resolves

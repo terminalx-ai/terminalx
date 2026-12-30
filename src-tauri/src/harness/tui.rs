@@ -191,6 +191,20 @@ impl ScreenPrompt {
         Self { id: Self::UNREAD.into(), title: None, text: None, options: Vec::new(), selected: None, dismiss: None, hint: None }
     }
 
+    /// The question in one line, to say elsewhere what the terminal asks: its
+    /// title, or the sentence under it that is the question ("Trust this
+    /// folder?" under the heading "Folder access").
+    pub fn asks(&self) -> Option<&str> {
+        let title = self.title.as_deref().map(str::trim).filter(|title| !title.is_empty());
+        if title.is_some_and(|title| title.contains('?')) { return title; }
+        let question = self.text.as_deref().and_then(|text| {
+            let text = &text[..=text.find('?')?];
+            let start = text.rfind("\n").into_iter().chain(text.rfind(". ").map(|at| at + 1)).max().map_or(0, |at| at + 1);
+            Some(text[start..].trim())
+        });
+        question.or(title)
+    }
+
     /// An id from what makes the question this one: its title and the
     /// choices' labels, not where the pointer is.
     pub fn identify(title: Option<&str>, options: &[ScreenOption]) -> String {

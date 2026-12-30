@@ -31,6 +31,7 @@ pub mod slack;
 pub mod suggestions;
 pub mod telegram;
 pub mod templates;
+pub mod upkeep;
 pub mod wakes;
 
 use std::collections::BTreeMap;
@@ -766,18 +767,41 @@ pub fn create_with_options(sink: &dyn EventSink, role_template_id: &str, name: &
     saved
 }
 
+/// The key of a bot whose duties could not all be made when it was hired: they are made at a later look (`upkeep`).
+pub(crate) const DUTIES_MISSING: &str = "dutiesMissing";
+
+/// Make the duties a hire brings: its role's, each switched off until a person turns it on (PRO-471), and its built-in
+/// Look around and Tidy memory, switched on: a look only reads and a tidy is one undoable change (PRO-477). What could
+/// not be made is marked on the bot and made later; one it has is never made twice, nor one its owner removed.
+pub(crate) fn set_up_duties(sink: &dyn EventSink, bot: &Bot) {
+    let made = duties::from_template(sink, bot).and_then(|()| builtins::ensure(sink, bot, true));
+    if let Err(error) = &made {
+        log::warn!("bot {}: its duties could not be made, and are tried again: {error:#}", bot.id);
+    }
+    if made.is_err() == bot.unknown.contains_key(DUTIES_MISSING) {
+        return;
+    }
+    let marked = change(sink, |bots| {
+        if let Some(bot) = bots.iter_mut().find(|other| other.id == bot.id) {
+            match made {
+                Ok(()) => bot.unknown.remove(DUTIES_MISSING),
+                Err(_) => bot.unknown.insert(DUTIES_MISSING.into(), Value::Bool(true)),
+            };
+        }
+        Ok(())
+    });
+    if let Err(error) = marked {
+        log::warn!("bot {}: note whether its duties are made: {error:#}", bot.id);
+    }
+}
+
 /// Hire a bot with optional overrides and provision its home chat and default duties.
 fn hire_with_options(sink: &dyn EventSink, role_template_id: &str, name: &str, options: BotCreateOptions) -> Result<Bot> {
     let bot = create_with_options(sink, role_template_id, name, options)?;
     if let Err(error) = chat::home_chat(sink, &bot.id) {
         log::warn!("bot {} was hired without its home chat: {error:#}", bot.id);
     }
-    if let Err(error) = duties::from_template(sink, &bot) {
-        log::warn!("bot {} was hired without its role's duties: {error:#}", bot.id);
-    }
-    if let Err(error) = builtins::ensure(sink, &bot, true) {
-        log::warn!("bot {} was hired without its built-in duties: {error:#}", bot.id);
-    }
+    set_up_duties(sink, &bot);
     Ok(bot)
 }
 

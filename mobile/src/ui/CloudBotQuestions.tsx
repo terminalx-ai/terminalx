@@ -42,7 +42,7 @@ export function CloudBotQuestions({ client, live }: { client: BotsClient; live: 
     setErrors((current) => { const next = { ...current }; delete next[key]; return next; });
     try {
       const result = await answerCloudBot(client, question, reply);
-      if (result.delivery && !result.delivery.sent) setNotes((current) => [...current, `Saved. ${question.bot.name} gets it when its chat next starts.`]);
+      if (result.delivery && !result.delivery.sent) setNotes((current) => [...current, `Saved. TerminalX keeps trying to give it to ${question.bot.name}.`]);
       await read();
     } catch (cause) {
       setErrors((current) => ({ ...current, [key]: screenMessage(cause, "Couldn’t reach the VM. Try again once it is connected.") }));

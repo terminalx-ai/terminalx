@@ -780,3 +780,18 @@ fn a_guest_s_steer_interrupts_and_goes_next_to_the_same_process() {
         assert!(!rig.said_session_closed(), "{kind:?}");
     }
 }
+
+/// A bot's or a clean-up's stop comes again and again to a session that does
+/// not run. One such chat held this line 974 times.
+#[cfg(unix)]
+#[test]
+fn a_session_says_that_it_closed_once_for_each_time_it_did() {
+    let rig = Rig::with_live_pane();
+    let closed = || rig.events().iter().filter(|e| matches!(&e.payload, Payload::Status { text, .. } if text == recovery::SESSION_CLOSED_MESSAGE)).count();
+    for _ in 0..3 { rig.manager.stop(SESSION, TAB).unwrap(); }
+    assert_eq!(closed(), 1);
+    // Work that was open again is closed again.
+    rig.rt.lock().unwrap().turn_open = true;
+    for _ in 0..2 { rig.manager.stop(SESSION, TAB).unwrap(); }
+    assert_eq!(closed(), 2);
+}

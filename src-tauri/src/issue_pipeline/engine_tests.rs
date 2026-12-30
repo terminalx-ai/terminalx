@@ -161,6 +161,14 @@ struct World {
     stale_reads: u32,
     previous_head: Option<String>,
     pauses: u32,
+    /// How long the pipeline waited before it asked GitHub again, each time.
+    waits: Vec<u64>,
+    /// What GitHub's next answers about pull requests fail with, the first one first.
+    pr_errors: std::collections::VecDeque<String>,
+    /// The next pull request is opened, and the answer that says so is lost.
+    lost_create: Option<String>,
+    /// A checkout on no branch only shows somebody else's commit.
+    visiting: bool,
     settings_error: Option<String>,
     /// A merge that tells the test it has begun and waits to be let go.
     merge_hold: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
@@ -275,6 +283,10 @@ impl FakeHost {
             stale_reads: 0,
             previous_head: None,
             pauses: 0,
+            waits: Vec::new(),
+            pr_errors: Default::default(),
+            lost_create: None,
+            visiting: false,
             settings_error: None,
             merge_hold: None,
             cloud: false,
@@ -471,6 +483,14 @@ impl Host for FakeHost {
         self.world().pauses += 1;
     }
 
+    fn pause_for(&self, wait: std::time::Duration) {
+        self.world().waits.push(wait.as_secs());
+    }
+
+    fn only_visits(&self, _cwd: &Path, _branch: &str, _since: &str) -> Result<bool> {
+        Ok(self.world().visiting)
+    }
+
     fn send(&self, to: &SessionRef, prompt: &str) -> Result<()> {
         let mut world = self.world();
         if let Some(error) = world.send_error.take() {
@@ -642,7 +662,9 @@ impl Host for FakeHost {
     }
 
     fn open_pull_request(&self, _cwd: &Path, _branch: &str) -> Result<Option<PrSnapshot>> {
-        Ok(self.world().pr.clone().filter(|pr| pr.state == "OPEN"))
+        let mut world = self.world();
+        if let Some(error) = world.pr_errors.pop_front() { bail!("{error}"); }
+        Ok(world.pr.clone().filter(|pr| pr.state == "OPEN"))
     }
 
     fn create_pull_request(&self, _cwd: &Path, title: &str, body: &str) -> Result<u64> {
@@ -673,6 +695,7 @@ impl Host for FakeHost {
             checks_unread: false,
             validation: Some(vec![check("CI", "success")]),
         });
+        if let Some(error) = world.lost_create.take() { bail!("{error}"); }
         Ok(number)
     }
 
@@ -685,6 +708,7 @@ impl Host for FakeHost {
 
     fn pull_request(&self, _cwd: &Path, number: u64) -> Result<PrSnapshot> {
         let mut world = self.world();
+        if let Some(error) = world.pr_errors.pop_front() { bail!("{error}"); }
         if let Some(earlier) = world.earlier_prs.iter().find(|pr| pr.number == number) { return Ok(earlier.clone()); }
         let mut pr = world.pr.clone().ok_or_else(|| anyhow::anyhow!("no pull request"))?;
         // GitHub still showing the head from before the push.
@@ -6450,6 +6474,119 @@ fn a_question_on_a_branch_with_earlier_commits_opens_nothing() {
     // Asked for by the person, those commits go.
     let asked = "Here it comes.\n\n```terminalx-status\n{\"status\": \"done\", \"checks\": \"passed\", \"summary\": \"Pads.\", \"pullRequest\": true}\n```";
     assert_eq!(run.author(asked).stage, Stage::Review);
+}
+
+/// A run somebody asked for by name, in a session with no issue.
+fn asked_for_without_an_issue() -> Run {
+    let host = FakeHost::new(&github_issue());
+    host.world().sessions.values_mut().for_each(|session| session.issue = None);
+    let run = Run::start_in(host, true);
+    assert!(!run.pipeline().standby);
+    run
+}
+
+#[test]
+fn an_author_that_finishes_without_a_commit_leaves_the_run_waiting_quietly() {
+    let run = asked_for_without_an_issue();
+    run.host.world().workspace.ahead_of_base = 0;
+    let quiet = run.author(&done("Reviewed the pull request; nothing to change here."));
+    assert_eq!((quiet.stage, quiet.state, quiet.standby, quiet.reason.clone()), (Stage::Work, State::Working, true, None), "{:?}", quiet.note);
+    assert!(quiet.auto_merge, "its switches are the ones it was started with");
+    assert!(!engine::waits_on_pull_request(&quiet) && !super::needs_person(&quiet));
+    assert!(engine::leaves_its_issue(&quiet, false), "it keeps nothing from being started again");
+    assert!(run.host.world().pushes.is_empty() && run.host.world().pr.is_none());
+    let told = quiet.events.iter().filter(|event| event.message.contains("without a commit")).count();
+    assert_eq!((told, quiet.events.iter().filter(|event| event.kind == "needsYou").count()), (1, 0));
+
+    // Answers that finish no work are answers: nobody is reminded and nothing is said twice.
+    let prompts = run.host.prompts_to("author").len();
+    for reply in ["It is the third one.", &done("Explained it."), "```terminalx-status\n{\"status\": \"blocked\", \"reason\": \"Which one?\"}\n```"] {
+        let still = run.author(reply);
+        assert!(still.standby && still.state == State::Working, "{reply}");
+        assert_eq!(still.events.iter().filter(|event| event.message.contains("without a commit")).count(), 1);
+    }
+    assert_eq!(run.host.prompts_to("author").len(), prompts);
+
+    // A commit after that is work, and the run somebody asked for carries it, though Auto PR is off by default here.
+    run.host.world().settings.auto_merge = Some(false);
+    run.host.world().settings.resolve_conflicts = Some(false);
+    run.host.world().workspace.ahead_of_base = 1;
+    run.host.commit(C2);
+    let reviewing = run.author(&done("Pads the minutes."));
+    assert_eq!((reviewing.stage, reviewing.standby, reviewing.auto_merge), (Stage::Review, false, true), "{:?}", reviewing.note);
+}
+
+#[test]
+fn a_run_an_older_build_stopped_for_an_empty_branch_goes_quiet_at_the_authors_next_reply() {
+    let run = asked_for_without_an_issue();
+    run.host.world().workspace.ahead_of_base = 0;
+    // A person who asks for the pull request themselves is told why there is none.
+    let stopped = act(&run.host, &run.id, Action::Advance).unwrap();
+    assert_eq!((stopped.stage, stopped.reason), (Stage::PullRequest, Some(StopReason::NothingToReview)));
+    let quiet = run.author("There was nothing to change.");
+    assert_eq!((quiet.stage, quiet.state, quiet.standby, quiet.reason), (Stage::Work, State::Working, true, None));
+}
+
+#[test]
+fn a_checkout_of_somebody_elses_commit_is_no_missing_branch() {
+    let run = asked_for_without_an_issue();
+    {
+        let mut world = run.host.world();
+        world.workspace.branch = None;
+        world.workspace.ahead_of_base = 3;
+        world.visiting = true;
+    }
+    let quiet = run.author(&done("Reviewed the pull request."));
+    assert_eq!((quiet.stage, quiet.state, quiet.standby, quiet.reason), (Stage::Work, State::Working, true, None));
+    assert!(run.host.world().pushes.is_empty());
+
+    // Commits made there are on no branch: said with the way back, and nothing is pushed.
+    drop(run);
+    let run = asked_for_without_an_issue();
+    run.host.world().workspace.branch = None;
+    let stopped = run.author(&done("Fixed it."));
+    assert_eq!((stopped.stage, stopped.state), (Stage::PullRequest, State::NeedsYou));
+    let note = stopped.note.unwrap();
+    assert!(note.contains("on no branch") && note.contains("raccoon/433-open-a-pull-request") && note.contains("Try again"), "{note}");
+    assert!(run.host.world().pushes.is_empty());
+}
+
+#[test]
+fn an_answer_of_github_that_broke_off_is_asked_for_again_with_growing_pauses() {
+    const BROKEN: &str = "unexpected end of JSON input";
+    let run = asked_for_without_an_issue();
+    run.host.world().pr_errors = [BROKEN, "HTTP 502: Bad Gateway (https://api.github.com/graphql)"].map(String::from).into();
+    let reviewing = run.author(&done("Done."));
+    assert_eq!((reviewing.stage, reviewing.state), (Stage::Review, State::Working), "{:?}", reviewing.note);
+    let waits = run.host.world().waits.clone();
+    assert!(waits.len() == 2 && waits[0] < waits[1], "{waits:?}");
+    let sent = |run: &Run| { let world = run.host.world(); (world.pushes.len(), world.created.len()) };
+    assert_eq!(sent(&run), (1, 1));
+
+    // The pull request was opened and only the answer was lost: it is found, and no second one is opened.
+    drop(run);
+    let run = asked_for_without_an_issue();
+    run.host.world().lost_create = Some(BROKEN.into());
+    let reviewing = run.author(&done("Done."));
+    assert_eq!((reviewing.stage, sent(&run)), (Stage::Review, (1, 1)), "{:?}", reviewing.note);
+
+    // It ends: what failed, that it was tried, and what to press.
+    drop(run);
+    let run = asked_for_without_an_issue();
+    run.host.world().pr_errors = std::iter::repeat_n(BROKEN.to_string(), 40).collect();
+    let failed = run.author(&done("Done."));
+    assert_eq!((failed.stage, failed.state), (Stage::PullRequest, State::NeedsYou));
+    let note = failed.note.unwrap();
+    assert!(note.contains(BROKEN) && note.contains("tried") && note.contains("Try again"), "{note}");
+    let waits = run.host.world().waits.clone();
+    assert!((3..=6).contains(&waits.len()) && waits.windows(2).all(|pair| pair[0] < pair[1]) && waits.iter().sum::<u64>() <= 120, "{waits:?}");
+
+    // What is no broken answer is said at once, as before.
+    drop(run);
+    let run = asked_for_without_an_issue();
+    run.host.world().pr_errors = ["HTTP 403: Resource not accessible by integration".to_string()].into();
+    assert_eq!(run.author(&done("Done.")).state, State::NeedsYou);
+    assert!(run.host.world().waits.is_empty());
 }
 
 #[test]

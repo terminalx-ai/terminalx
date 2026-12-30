@@ -9,6 +9,7 @@ import type { Handoff, HandoffList } from "@/types/botHandoffs";
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   answerQuestions: vi.fn(async () => undefined),
+  respondPermission: vi.fn(async () => undefined),
   confirm: vi.fn(async () => true),
   selectSession: vi.fn(),
   openBot: vi.fn(),
@@ -19,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   invoke: mocks.invoke,
-  agent: { answerQuestions: mocks.answerQuestions },
+  agent: { answerQuestions: mocks.answerQuestions, respondPermission: mocks.respondPermission },
   errorMessage: (error: unknown) => String(error),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -244,6 +245,20 @@ describe("a work item's page (PRO-469, 23.09)", () => {
     expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "Stop item #12?", destructive: true }));
   });
 
+  it("stacks long done-means verification notes underneath the requirement text without shrink-0 overflow", async () => {
+    const longHow = "Verified redesign 1ee248b3b and main da76e90e4. 15 conflicts. Two active sessions own empty Refresh and accessibility. Integration lead confirmed scope.";
+    list.items = list.items.map((value) => (value.number === 12
+      ? { ...value, doneMeans: [{ text: "Confirm ownership and scope", how: longHow, met: true, metAt: "2026-11-21T12:48:00Z" }] }
+      : value));
+    render(<BotItemPage bot={atlas} number={12} onBack={() => {}} />);
+    const row = (await screen.findAllByTestId("bot-item-done-line"))[0];
+    const howEl = within(row).getByText(longHow);
+    expect(howEl.tagName).toBe("P");
+    expect(howEl.className).toContain("break-words");
+    expect(howEl.className).not.toContain("shrink-0");
+    expect(within(row).getByText("Confirm ownership and scope").className).toContain("flex-1");
+  });
+
   it("lists the hand-offs between bots the item belongs to among its links, and each opens the Hand-offs page at that step (PRO-540)", async () => {
     const { getBotsPage, resetBotsPageForTests } = await import("@/lib/botsPage");
     resetBotsPageForTests();
@@ -362,6 +377,43 @@ describe("Needs you across the bots", () => {
     expect(card.textContent).toContain("Which database?");
     fireEvent.click(within(card).getByRole("button", { name: "Open" }));
     expect(mocks.selectSession).toHaveBeenCalledWith("s2");
+  });
+
+  const permission = (extra: object = {}) => ({
+    kind: "permission" as const, botId: "b2", at: now, sessionId: "s3", tabId: "t3", requestId: "p3", sessionTitle: "Release", tool: "Bash", what: "`git push origin main`", detail: "git push origin main", cut: false, options: ["allow", "deny"], ...extra,
+  });
+
+  it("shows what a bot asks to do and answers it there, once all of it is on screen", async () => {
+    laidOut(() => false);
+    render(<NeedsYouQueue bots={[atlas, iris]} needs={{ entries: [permission()], counts: [] }} />);
+    const card = screen.getByTestId("needs-you-permission");
+    expect(card.getAttribute("aria-label")).toBe("Iris asks to run a command");
+    expect(within(card).getByTestId("needs-you-permission-detail").textContent).toBe("git push origin main");
+    fireEvent.click(within(card).getByTestId("needs-you-allow"));
+    await waitFor(() => expect(mocks.respondPermission).toHaveBeenCalledWith("s3", "t3", "p3", "allow"));
+  });
+
+  it("never offers to allow what it does not show whole: it is read in its session", () => {
+    laidOut((element) => element.dataset.testid === "needs-you-permission-detail");
+    const { rerender } = render(<NeedsYouQueue bots={[atlas, iris]} needs={{ entries: [permission()], counts: [] }} />);
+    expect(screen.queryByTestId("needs-you-allow")).toBeNull();
+    fireEvent.click(screen.getByTestId("needs-you-open"));
+    expect(mocks.selectSession).toHaveBeenCalledWith("s3");
+    for (const restore of layouts.splice(0)) restore();
+    laidOut(() => false);
+    rerender(<NeedsYouQueue bots={[atlas, iris]} needs={{ entries: [permission({ requestId: "p4", detail: "git push", cut: true })], counts: [] }} />);
+    expect(screen.queryByTestId("needs-you-allow")).toBeNull();
+  });
+
+  it("lists what the bots propose under what waits, to start or dismiss there", async () => {
+    const before = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((command: string, args?: Record<string, unknown>) => command.startsWith("bot_suggestion_") ? Promise.resolve({}) : before(command, args));
+    render(<NeedsYouQueue bots={[atlas, iris]} needs={{ entries: [], counts: [], suggestions: [{ botId: "b2", number: 4, title: "Close the old issues", why: "37 are done.", at: now }] }} />);
+    const row = screen.getByTestId("needs-you-suggestion");
+    expect(row.textContent).toContain("Close the old issues");
+    fireEvent.click(within(row).getByText("Start"));
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("bot_suggestion_start", { id: "b2", number: 4 }));
+    expect(screen.queryByText("Needs you", { selector: ".text-warning" })).toBeNull();
   });
 
   it("sends a question or answer the row cuts to the item's page instead of answering it from the row", () => {
@@ -553,7 +605,7 @@ describe("Needs you across the bots", () => {
     expect(needsYouNote({ entries: [{ kind: "item", botId: "b1", at: "2026-11-21T09:34:00Z", item: asking }], counts: [] }, at)).toBe("oldest waiting 26 minutes");
     expect(needsYouNote(null)).toBe("Nothing waiting");
     expect(undeliveredNote(atlas, { number: 14, kind: "answer", count: 1, error: "the runtime is restarting" })).toBe(
-      "Your answer on item #14 is recorded but not delivered yet: the runtime is restarting. Atlas gets it when its home chat next starts, or send again now.",
+      "Your answer on item #14 is recorded but not delivered yet: the runtime is restarting. TerminalX keeps trying to give it to Atlas, or send again now.",
     );
     expect(undeliveredNote(atlas, { number: 3, kind: "comment", count: 2, error: "" })).toContain("2 of your messages on item #3 are recorded");
     expect(items.snoozed({ state: "planned", snoozedUntil: "2999-01-01T00:00:00Z" })).toBe(true);

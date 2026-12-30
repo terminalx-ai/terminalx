@@ -74,6 +74,12 @@ pub fn pause(manager: &SessionManager, id: Option<&str>, by: &str, from: &str) -
     reconcile(manager, id);
     // Its agents that are not in a turn start again at their next message, told they are paused: their answer says so.
     refresh(manager, id);
+    // Nor does one that waits for its connection, a limit or a restart go on by itself, whether or not its agent runs.
+    for entry in sessions(|entry| acting_bot(entry).is_some_and(|bot| id.is_none_or(|id| id == bot))) {
+        for tab in entry.tabs.iter().filter(|tab| !tab.is_terminal()) {
+            manager.auto_resume().on_session_stopped(&entry.id, &tab.id);
+        }
+    }
     super::pause::note(sink.as_ref(), looked);
     Ok(match id {
         Some(id) => serde_json::to_value(super::get(id)?)?,
@@ -84,6 +90,18 @@ pub fn pause(manager: &SessionManager, id: Option<&str>, by: &str, from: &str) -
 /// Whether `entry` acts for a bot that is paused now: its run's workers finish the step they are on.
 fn paused_bot(entry: &SessionEntry) -> bool {
     acting_bot(entry).is_some_and(|id| matches!(crate::store::bots::get(&id), Ok(Some(bot)) if bot.paused.is_some()))
+}
+
+/// Whether no turn may begin by itself in `entry`: the bot it acts for is
+/// paused, works on another computer now, or cannot be read. A session whose
+/// bot is gone, and every one while Bots is off, is an ordinary one
+/// ([`chat::mode_limit`]).
+pub(crate) fn rests(entry: &SessionEntry) -> bool {
+    super::enabled() && acting_bot(entry).is_some_and(|id| match crate::store::bots::get(&id) {
+        Ok(Some(bot)) => bot.paused.is_some() || !bot.runs_on.here(),
+        Ok(None) => false,
+        Err(_) => true,
+    })
 }
 
 /// After a resume, or a change to a bot's access or rules: its running agents

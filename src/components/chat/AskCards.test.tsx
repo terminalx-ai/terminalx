@@ -471,7 +471,7 @@ it("renders collapsed answered and expired ask rows (PRO-221)", () => {
   rerender(
     <AnsweredAskRow item={{ kind: "decision", label: "Lapsed", allowed: false, automatic: true, detail: "rm -rf build", key: "d2", seq: 2, lapsed: true }} />,
   );
-  expect(screen.getByTestId("answered-ask").textContent).toContain("Expired · 10 min");
+  expect(screen.getByTestId("answered-ask").textContent).toContain("Not answered in time");
 });
 
 it("navigates QuestionCard tabs with Left/Right, picks 1–9, focuses Other on 0, masks secrets, cancels on ⇧⌘⌫, and retries send failures (PRO-221)", async () => {

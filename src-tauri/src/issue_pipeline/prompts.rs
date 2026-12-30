@@ -759,6 +759,7 @@ mod tests {
             fix_checks: false,
             standby: false,
             standby_from: None,
+            came_up_empty: false,
             told: Vec::new(),
             ci_fix: None,
             resolutions: 0,

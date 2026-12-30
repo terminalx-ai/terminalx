@@ -523,7 +523,7 @@ export function AnsweredAskRow({
   linkContext?: ChatLinkContext;
 }) {
   const lapsed = !!item.lapsed || /^lapsed$/i.test(item.label.trim());
-  const label = lapsed ? "Expired · 10 min" : item.label;
+  const label = lapsed ? "Not answered in time" : item.label;
   return (
     <div
       className={cn(

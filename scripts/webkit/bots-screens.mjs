@@ -9,7 +9,7 @@
 // session is in a turn says so in its sidebar row and in Doing now (PRO-515).
 //
 //   pnpm build && node scripts/webkit/bots-screens.mjs
-import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, sidebar } from "./harness.mjs";
+import { LEGACY_SIDEBAR_SCRIPT, launch, open, report, serve, sidebar, openBotsPage } from "./harness.mjs";
 
 const extra = (on) => `(() => {
   const stub = window.__PW_STUB__;
@@ -183,7 +183,7 @@ try {
   // One press hires a role as it is.
   await main.getByRole("button", { name: "Hire CTO" }).click();
   await rail.locator("[data-testid=bot-row]").first().waitFor();
-  await page.getByTestId("bot-back-team").click();
+  await openBotsPage(page);
   await main.locator("[data-testid=bots-team]").waitFor();
 
   // New bot: what it should do, a role and a name suggested from that, what it may do, Hire.
@@ -224,7 +224,7 @@ try {
   await shot(page, "new-bot-dialog");
   await modal.getByTestId("bots-hire-submit").click();
   await modal.waitFor({ state: "detached" });
-  await page.getByTestId("bot-back-team").click();
+  await openBotsPage(page);
   await main.locator("[data-testid=bots-team]").waitFor();
   for (const name of ["Iris", "Argus"]) {
     await main.getByTestId("bots-hire").click();
@@ -232,7 +232,7 @@ try {
     await modal.getByTestId("bots-hire-name").fill(name);
     await modal.getByTestId("bots-hire-submit").click();
     await modal.waitFor({ state: "detached" });
-    await page.getByTestId("bot-back-team").click();
+    await openBotsPage(page);
     await main.locator("[data-testid=bots-team]").waitFor();
   }
 

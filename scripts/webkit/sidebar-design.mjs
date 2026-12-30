@@ -149,7 +149,7 @@ try {
     const footer = rail.getByTestId("sidebar-footer");
     const footerButtons = await footer.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
     // The row: Settings leads, then Pull requests while a session with a repository is open; Update and Account sit at the
-    // far end. Issues is a page of the list above. Usage is here when it is on (the last part of this check).
+    // far end. Issues is a page of the list above. Usage is the status bar's.
     // Hovering or focusing an icon moves nothing, and at the narrowest sidebar (200px) the row stays on one line.
     const footerRow = async () => footer.evaluate((node) => {
       const rect = node.getBoundingClientRect();
@@ -288,7 +288,7 @@ try {
       "footer icons carry no text (including Settings)":
         !footerAtRest.hasSettingsKbd &&
         footerWithSession.buttons.every((button) => button.text === "" || (button.label === "Account" && button.text.length === 1)),
-      "footer has no usage button while usage is off": !footerButtons.some((btn) => /usage/i.test(btn ?? "")) && (await footer.getByTestId("sidebar-footer-usage").count()) === 0,
+      "footer has no usage button": !footerButtons.some((btn) => /usage/i.test(btn ?? "")),
       "footer icons fit on one line with no overflow at rest": [footerAtRest, footerWithSession].every((row) => row.oneLine && !row.overflow && row.buttons.every((button) => button.inside)),
       "footer icons do not move on hover or keyboard focus": !footerShift && focusedInFooter === footerButtons.at(-1),
       "Pull requests is not drawn while no session is open, and live after Settings once one is": prsWithoutSession === 0 && prsLive,
@@ -317,8 +317,8 @@ try {
   }
 
   // The footer's widest case: a session open and an update ready, so Settings, Pull requests, Update and Account, with
-  // live usage. The row still fits a 200px sidebar on one line with nothing clipped. Usage is in one place: here while
-  // the sidebar is open, and in the status bar along the window's edge while it is closed.
+  // live usage. The row still fits a 200px sidebar on one line with nothing clipped. Usage is in one place, the status
+  // bar along the window's edge, whether the sidebar is open or closed.
   for (const colorScheme of ["dark", "light"]) {
     const name = `footer, live usage and an update, ${colorScheme}, 200px`;
     const busy = () => {
@@ -344,7 +344,6 @@ try {
     const footer = rail.getByTestId("sidebar-footer");
     await rail.locator('[data-row-sessions~="s24"] button[data-row-trigger]').first().click();
     await footer.getByRole("button", { name: "Pull requests", exact: true }).waitFor();
-    await footer.getByTestId("sidebar-footer-usage").waitFor();
     // The first update check runs 15 seconds after launch.
     await footer.locator('[data-testid="sidebar-update"], [role="status"][aria-label^="Installing update"]').first().waitFor({ timeout: 40_000 });
     const measure = () => footer.evaluate((node) => {
@@ -375,31 +374,31 @@ try {
       column.style.width = column.dataset.footerProbeWidth ?? "";
       delete column.dataset.footerProbeWidth;
     });
-    const statusBarUsage = await page.locator("[data-status-bar] [data-usage-agent]").count();
-    const footerUsage = await footer.getByTestId("sidebar-footer-usage").count();
-    await rail.getByRole("button", { name: "Hide sidebar" }).click();
     const barUsage = page.locator("[data-status-bar] [data-usage-agent]").first();
-    const usageMoves = await barUsage.waitFor({ timeout: 5_000 }).then(() => true, () => false);
+    const inBar = () => barUsage.waitFor({ timeout: 5_000 }).then(() => true, () => false);
+    const besideOpenSidebar = await inBar();
+    const footerUsage = await footer.getByRole("button", { name: /%|usage/i }).count();
+    await rail.getByRole("button", { name: "Hide sidebar" }).click();
+    const withoutSidebar = await inBar();
     const labels = narrow.boxes.map((box) => box.label ?? "");
     const fits = (row) => row.oneLine && !row.overflow && !row.clipped;
     if (!fits(atRest) || !fits(narrow)) console.log(`footer ${name}: ${JSON.stringify({ atRest, narrow })}`);
     failed += report(name, {
-      "every control is present: Settings, Pull requests, Usage, Update, Account; no inline shortcut text":
+      "every control is present: Settings, Pull requests, Update, Account; no inline shortcut text":
         JSON.stringify(labels.slice(0, 2)) === JSON.stringify(["Settings", "Pull requests"]) &&
         narrow.boxes[0]?.text === "" &&
-        footerUsage === 1 && /^Claude 5h 82% used/.test(labels[2]) && narrow.boxes[2].text === "82%" &&
         labels.some((label) => /^(Install TerminalX|Installing update)/.test(label)) &&
         /^(Account|Sign in|Finish signing in)$/.test(labels.at(-1)),
       "the full row sits on one line, centred, with nothing clipped at rest": fits(atRest),
       "the full row fits a 200px sidebar on one line, centred, with nothing clipped": fits(narrow),
-      "usage is said once: not in a status bar too with the sidebar open, and there once it is closed": statusBarUsage === 0 && usageMoves,
+      "usage is in the status bar with the sidebar open and closed, and not in the footer too": besideOpenSidebar && withoutSidebar && footerUsage === 0,
       "no browser errors": errors.length === 0,
-    }, { atRest, narrow, statusBarUsage, footerUsage, errors });
+    }, { atRest, narrow, besideOpenSidebar, withoutSidebar, footerUsage, errors });
     await page.close();
   }
 
-  // Everything the footer can hold at once: a repository, usage at its widest, running agents, a Mac kept awake, updates of
-  // agents and of the app. In a narrow sidebar the agent count gives way; every button stays whole and the account last.
+  // Everything the footer can hold at once: a repository, and updates of agents and of the app. Usage and running agents
+  // are on, and stay in the status bar. Every button stays whole and the account last.
   for (const accountRow of [false, true]) {
     const everything = ({ accountRow }) => {
       const later = window.setTimeout.bind(window);
@@ -423,11 +422,11 @@ try {
     page.setDefaultTimeout(30_000);
     const rail = await sidebar(page);
     const footer = rail.getByTestId(accountRow ? "sidebar-account-row" : "sidebar-footer");
-    await rail.locator('[data-row-sessions~="s24"] button[data-row-trigger]').first().click();
+    // Before the session opens: that one waits for an answer, and the card steps aside for it.
     await page.getByTestId("agent-updates-card").getByRole("button", { name: "Later" }).click();
-    for (const id of ["sidebar-footer-usage", "sidebar-update", "sidebar-agent-updates"]) await footer.getByTestId(id).waitFor();
-    const agents = footer.getByRole("button", { name: /^12 live agents/ });
-    await agents.waitFor({ state: "attached" });
+    await rail.locator('[data-row-sessions~="s24"] button[data-row-trigger]').first().click();
+    for (const id of ["sidebar-update", "sidebar-agent-updates"]) await footer.getByTestId(id).waitFor();
+    await page.locator("[data-status-bar]").getByRole("button", { name: /^12 live agents/ }).waitFor();
     const widths = {};
     for (const width of [200, 219, 220, 229, 230, 259, 260, 280, 340]) {
       widths[width] = await footer.evaluate(async (node, width) => {
@@ -447,20 +446,15 @@ try {
         return { row: row.width, overflow: node.scrollWidth > node.clientWidth + 1, drawn };
       }, width);
     }
-    // The keyboard still reaches what gave way, and shows it.
-    await footer.evaluate((node) => { node.parentElement.parentElement.style.width = "200px"; });
-    await agents.focus();
-    const reached = await agents.evaluate((button) => button.contains(document.elementFromPoint(button.getBoundingClientRect().left + 4, button.getBoundingClientRect().top + 8)));
     // At 340 the column lies under the page beside it, so there only what it shows is read.
     const rows = Object.entries(widths).filter(([width]) => Number(width) <= 280).map(([, row]) => row);
     const whole = (row) => !row.overflow && row.drawn.every((button) => button.whole && button.pressable) && Math.max(...row.drawn.map((button) => button.middle)) - Math.min(...row.drawn.map((button) => button.middle)) < 1;
     const has = (row, name) => row.drawn.some((button) => name.test(button.label));
     failed += report(`footer, everything at once${accountRow ? ", account row" : ""}`, {
       "every button that shows is whole, in line and can be pressed, from 200 to 280px": rows.every(whole),
-      "usage, both updates, Settings and the account show at every width": rows.every((row) => [/^Claude 5h 100% used/, /agent update/, /^(Install TerminalX|Update)/, /^Settings$/, accountRow ? /^A$/ : /^Account$/].every((name) => has(row, name))),
-      "the agent count shows where it fits, and gives way at 200px": !has(widths[200], /live agents/) && has(widths[340], /live agents/),
-      "the keyboard still reaches the agent count at 200px": reached,
-    }, { widths, reached });
+      "both updates, Settings and the account show at every width": rows.every((row) => [/agent update/, /^(Install TerminalX|Update)/, /^Settings$/, accountRow ? /^A$/ : /^Account$/].every((name) => has(row, name))),
+      "usage and the agent count are not in the footer": Object.values(widths).every((row) => !has(row, /% used|live agents/)),
+    }, { widths });
     await page.close();
   }
 } finally {

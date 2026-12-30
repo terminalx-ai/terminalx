@@ -4,21 +4,27 @@ import type { AgentEvent } from "@terminalx/portable/events";
 import type { HostConnection } from "../transport/connection";
 import { HostApi } from "./host-api";
 import { cacheEpoch, clearTranscriptCaches, readCache, writeCache, type SyncCursor, type TranscriptCache } from "./transcript-cache";
+import { resetLocalStorageKeyCacheForTests } from "./local-crypto";
 import { RelayOuterError } from "../transport/relay-client";
 import { openTranscriptsOf, retryHaltedTranscript, TranscriptHaltedError, watchTranscript } from "./transcript-sync";
 import { startPrefetch } from "./prefetch";
 
 const storage = vi.hoisted(() => new Map<string, string>());
+const keychain = vi.hoisted(() => ({ store: new Map<string, string>(), error: null as Error | null }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "client" }));
-vi.mock("expo-secure-store", () => {
-  const store = new Map<string, string>();
-  return {
-    WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
-    getItemAsync: async (key: string) => store.get(key) ?? null,
-    setItemAsync: async (key: string, value: string) => { store.set(key, value); },
-    deleteItemAsync: async (key: string) => { store.delete(key); },
-  };
-});
+vi.mock("expo-secure-store", () => ({
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
+  getItemAsync: async (key: string) => {
+    if (keychain.error) throw keychain.error;
+    return keychain.store.get(key) ?? null;
+  },
+  setItemAsync: async (key: string, value: string) => {
+    if (keychain.error) throw keychain.error;
+    keychain.store.set(key, value);
+  },
+  deleteItemAsync: async (key: string) => { keychain.store.delete(key); },
+}));
 vi.mock("@react-native-async-storage/async-storage", () => ({ default: {
   getItem: async (key: string) => storage.get(key) ?? null,
   setItem: async (key: string, value: string) => { storage.set(key, value); },
@@ -72,7 +78,7 @@ function host(initial = 20, supported = true) {
 }
 
 // Clearing the caches also resets the drop counts kept across watchers.
-beforeEach(async () => { storage.clear(); await clearTranscriptCaches(); vi.useFakeTimers(); });
+beforeEach(async () => { keychain.error = null; storage.clear(); resetLocalStorageKeyCacheForTests(); await clearTranscriptCaches(); vi.useFakeTimers(); });
 afterEach(() => { stops.splice(0).forEach((stop) => stop()); vi.useRealTimers(); });
 
 describe("incremental transcript sync", () => {
@@ -253,6 +259,32 @@ describe("incremental transcript sync", () => {
     expect((await readCache("host", "session", "tab")).events).toEqual([]);
     expect((await readCache("other", "session", "tab")).events).toHaveLength(1);
     await clearTranscriptCaches(); expect(storage.size).toBe(0);
+  });
+
+  it("keeps syncing and draining pages without surfacing an error when Keychain is temporarily locked", async () => {
+    keychain.error = new Error("Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: User interaction is not allowed.");
+    const h = host(1050);
+    h.start(); await settle();
+    h.ready(); await vi.advanceTimersByTimeAsync(100); await settle();
+    expect(h.error).not.toHaveBeenCalled();
+    expect(h.updates.at(-1)!.state.events.at(-1)?.seq).toBe(1050);
+    expect(h.known).toEqual([true]);
+
+    // Legacy host path (tail + live events) also treats local cache write failures as non-fatal.
+    stops.splice(0).forEach((stop) => stop());
+    const legacy = host(25, false);
+    legacy.start(); await settle();
+    legacy.live(event(26)); await settle();
+    expect(legacy.error).not.toHaveBeenCalled();
+    expect(legacy.updates.at(-1)!.state.events.at(-1)?.seq).toBe(26);
+
+    // Once Keychain unlocks, subsequent updates persist cleanly to disk.
+    keychain.error = null;
+    stops.splice(0).forEach((stop) => stop());
+    const recovered = host(20);
+    recovered.start(); await settle();
+    expect(recovered.error).not.toHaveBeenCalled();
+    expect((await readCache("host", "session", "tab")).cursor?.offset).toBe(20);
   });
 });
 
