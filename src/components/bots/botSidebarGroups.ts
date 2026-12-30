@@ -4,6 +4,7 @@ import { passesSidebarViewFilters } from "@/components/layout/SidebarTitlebar";
 import { isFoldOpen } from "@/components/layout/useFold";
 import { useAutomationStore } from "@/lib/automations";
 import { botDoing, isDutyRun, splitBotSessions, type BotDoing } from "@/lib/botChats";
+import { usageLimitOf, type BotLimit } from "@/lib/botStops";
 import { needsYouCount, needsYouTrouble, useNeedsYou, useNeedsYouError } from "@/lib/botItems";
 import { useBotStore } from "@/lib/bots";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
@@ -47,6 +48,8 @@ export interface BotSidebarGroup {
   /** Sessions it started that are listed in their projects. */
   started: number;
   doing: BotDoing | null;
+  /** The usage limit its agent stopped at, reset or not. */
+  limit: BotLimit | null;
   asking: number;
   trouble: string | null;
   /** The open session, when it is in this group. */
@@ -90,7 +93,7 @@ function sameWorkers(a: BotSidebarGroup["workersOf"], b: BotSidebarGroup["worker
 }
 function sameGroup(a: BotSidebarGroup, b: BotSidebarGroup): boolean {
   return a.bot === b.bot && a.open === b.open && a.working === b.working && a.waiting === b.waiting && a.failed === b.failed && a.started === b.started && a.asking === b.asking && a.trouble === b.trouble
-    && a.selectedId === b.selectedId && a.pageOpen === b.pageOpen && a.runs === b.runs
+    && a.limit?.resetsAt === b.limit?.resetsAt && a.limit?.tabId === b.limit?.tabId && a.selectedId === b.selectedId && a.pageOpen === b.pageOpen && a.runs === b.runs
     && a.doing?.state === b.doing?.state && a.doing?.what === b.doing?.what && a.doing?.workers === b.doing?.workers
     && a.quietRunsOpen === b.quietRunsOpen && sameList(a.quietRuns, b.quietRuns) && sameList(a.failedRuns, b.failedRuns)
     && sameList(a.chats, b.chats) && sameList(a.shown, b.shown) && sameWorkers(a.workersOf, b.workersOf);
@@ -149,6 +152,7 @@ export function useBotSidebarGroups(showWorkerSessions: boolean): BotSidebarGrou
         open: filter.active || isFoldOpen(prefs.sidebarSections, botGroupKey(bot.id), busy || pageOpen || selectedId !== null),
         started: acting.filter((session) => !split.under.has(session.id) && (showWorkerSessions || !isHiddenWorkerSession(session))).length,
         doing: bot.paused ? null : botDoing(acting, bot.id),
+        limit: usageLimitOf(acting),
         asking,
         trouble: needsYouTrouble(needs, needsError, bot.id),
         selectedId,

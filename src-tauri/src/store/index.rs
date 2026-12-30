@@ -258,6 +258,21 @@ pub struct TabEntry {
     pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
+/// A usage limit an agent stopped at ([`TabEntry::usage_limit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageLimit {
+    /// When it resets, in ms since the epoch, where the provider said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
+}
+
+impl UsageLimit {
+    pub fn holds_at(&self, now_ms: i64) -> bool {
+        self.resets_at_ms.is_none_or(|resets| resets > now_ms)
+    }
+}
+
 impl TabEntry {
     /// The terminal pane the tab lives in: its own, unless it took over a
     /// shell's (#437).
@@ -300,6 +315,19 @@ impl TabEntry {
             self.unknown.insert("turnFailed".into(), true.into());
         } else {
             self.unknown.remove("turnFailed");
+        }
+    }
+
+    /// The usage limit the tab's agent stopped at. It stands until a turn starts, not until it is read: the agent can
+    /// do nothing before it resets. Kept in `unknown`, as [`Self::turn_failed`].
+    pub fn usage_limit(&self) -> Option<UsageLimit> {
+        serde_json::from_value(self.unknown.get("usageLimit")?.clone()).ok()
+    }
+
+    pub fn set_usage_limit(&mut self, limit: Option<UsageLimit>) {
+        match limit.and_then(|limit| serde_json::to_value(limit).ok()) {
+            Some(limit) => { self.unknown.insert("usageLimit".into(), limit); }
+            None => { self.unknown.remove("usageLimit"); }
         }
     }
 

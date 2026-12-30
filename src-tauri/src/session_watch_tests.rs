@@ -379,7 +379,7 @@ impl Rig {
             seq: 0,
             source_timestamp: None,
             message_times: HashMap::new(),
-            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: false, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(), stdio_retiring: None, codex_project_left_out: false,
+            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: false, usage_limit: None, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(), stdio_retiring: None, codex_project_left_out: false,
             status: TabStatus::Idle,
             child: None,
             child_pid: None,

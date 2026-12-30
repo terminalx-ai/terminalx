@@ -526,6 +526,38 @@ fn a_failed_turn_is_told_on_the_row_until_it_is_read_or_the_next_one_starts() {
 }
 
 #[test]
+fn a_usage_limit_stands_on_the_tab_until_a_turn_starts_and_reading_does_not_take_it_off() {
+    let rig = Rig::new(json!({}));
+    let rt = rig.rt();
+    let publish = |payload| { rig.manager.publish(&mut rt.lock().unwrap(), payload, None); };
+    let limit = || index::get(SESSION).unwrap().tab(TAB).unwrap().usage_limit();
+    let ended = |status, text: Option<&str>| Payload::TurnCompleted { status, final_text: text.map(String::from), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None };
+    let asked = || Payload::UserMessage { author: None, bot: None, text: "Check the build".into(), images: Vec::new(), files: Vec::new(), baseline: None, queued: false, cwd: None };
+    let resets = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    let reported = |status: &str| Payload::RateLimited { status: Some(status.into()), resets_at: Some(resets as u64), window: Some("five_hour".into()), message: None };
+    // A warning ends nothing.
+    publish(reported("allowed_warning"));
+    assert_eq!(limit(), None);
+    publish(reported("rejected"));
+    // The turn's end names the limit again, without the time.
+    publish(ended(TurnStatus::Error, Some("You've hit your usage limit")));
+    rig.manager.set_status(&mut rt.lock().unwrap(), TabStatus::Completed);
+    let stopped = Some(index::UsageLimit { resets_at_ms: Some(resets) });
+    assert_eq!(limit(), stopped);
+    rig.manager.mark_read(SESSION, TAB).unwrap();
+    assert_eq!(limit(), stopped, "it is still stopped once that was read");
+    publish(asked());
+    assert_eq!(limit(), None);
+    // One whose provider names no time.
+    publish(ended(TurnStatus::Error, Some("You've hit your usage limit")));
+    assert_eq!(limit(), Some(index::UsageLimit { resets_at_ms: None }));
+    // Any other failure is none, and neither is a turn that works.
+    publish(asked());
+    publish(ended(TurnStatus::Error, Some("the agent crashed")));
+    assert_eq!(limit(), None);
+}
+
+#[test]
 fn unread_bulk_and_single_noops_do_not_load_cold_transcripts() {
     let rig = Rig::new(json!({}));
     index::update(|sessions| {

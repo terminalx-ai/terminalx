@@ -52,6 +52,8 @@ export interface TabEntry {
   status: TabStatus;
   /** Its last turn ended in an error and nobody has looked since: said only while `status` is `completed`. */
   turnFailed?: boolean;
+  /** The usage limit its agent stopped at, until a turn starts: read or not, it can do nothing before it resets. */
+  usageLimit?: { resetsAtMs?: number };
   /** A persisted reminder, independent of the agent status. */
   markedUnread?: boolean;
   created: string;

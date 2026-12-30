@@ -4,7 +4,7 @@
 // neither the title nor the row's buttons.
 // Run after pnpm build: node scripts/webkit/bot-rows.mjs [a word from a case's name]
 // BOT_ROWS_SHOTS=<dir> saves a screenshot of each case.
-import { launch, open, report, serve, sidebar } from "./harness.mjs";
+import { launch, open, openBotPanel, report, serve, sidebar } from "./harness.mjs";
 
 const shots = process.env.BOT_ROWS_SHOTS;
 
@@ -50,6 +50,36 @@ const cases = [
         "the two failed chats that are listed say Failed, in a word": JSON.stringify(words) === JSON.stringify(["Failed", "Failed"]),
         "a chat that went well has its unread dot and no word": (await rail.getByTestId("row-unread-dot").count()) === 2,
         "the folded bot says it of its chat": (await rail.locator("[data-bot-group=b2] [data-testid=bot-row-folded-mark][data-state=failed]").getAttribute("title")) === "1 chat failed",
+      };
+    } },
+  { name: "a limit and an offline computer", state: `
+      const soon = new Date(); soon.setHours(23, 30, 0, 0);
+      sessions.push(chat("b1", "c1", "Move the nightly build to the new machine", 4, { usageLimit: { resetsAtMs: soon.getTime() } }));
+      bots[1].runsOn = "machine:m-studio";
+      bots[2].runsOn = "machine:m-studio"; bots[2].paused = { at, by: "owner" };
+      backend.answers.machines_list = [{ machineId: "m-studio", name: "Studio", os: { family: "linux", version: null }, version: "0.2.89", publicKeyB64: "a2V5", directEndpoints: [], route: "relayAndNearby", pairedAt: Date.now() - 86400000, lastSeenAt: Date.now() - 3600000, lastRoute: null, relay: null }];
+      backend.answers.machines_connections = () => [{ machineId: "m-studio", state: { state: "offline", lastSeenAt: Date.now() - 3600000, retryInMs: 10000 } }];
+      prefs.sidebarSections = { "bot:b1": "expanded", "bot:b2": "collapsed", "bot:b3": "collapsed" };
+      prefs.panelOpen = true;`,
+    ready: async (rail) => {
+      await rail.locator("[data-bot-group=b2] [data-stopped=machine]").waitFor();
+      await rail.locator("[data-bot-group=b1] [data-stopped=limit]").waitFor();
+    },
+    act: async (rail, page) => {
+      await rail.locator("[data-testid=bot-row][data-bot=b1]").click();
+      const view = page.getByRole("main", { name: "Kestrel, CTO" });
+      await view.waitFor();
+      await openBotPanel(view);
+      await view.getByTestId("inspector-stops").waitFor();
+    },
+    checks: async (rail, page) => {
+      const line = (id) => rail.locator(`[data-bot-group=${id}] [data-testid=bot-row-status]`).textContent();
+      const notice = page.getByTestId("inspector-stops");
+      return {
+        "the row says until when the limit holds, uncut": /^Limit until \d/.test(await line("b1")) && await rail.locator("[data-bot-group=b1] [data-testid=bot-row-status]").evaluate((node) => node.scrollWidth <= node.clientWidth),
+        "the row of a bot on a computer that is away says so": (await line("b2")) === "Offline",
+        "a paused bot there says both": /^Paused.* · Offline$/.test(await line("b3")),
+        "the Bot tab says it in a sentence, with the way to its chat": (await notice.textContent()).includes("Stopped by the usage limit") && (await notice.getByRole("button", { name: "Open its chat" }).count()) === 1,
       };
     } },
 ];

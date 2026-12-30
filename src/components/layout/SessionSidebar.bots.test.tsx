@@ -175,6 +175,32 @@ describe("a chat whose turn failed", () => {
   });
 });
 
+describe("a bot whose agent stopped at a usage limit", () => {
+  const limited = (id: string, resetsAtMs: number | undefined, more = {}) => { const entry = chat(id, 3, more); return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, usageLimit: { resetsAtMs } })) } as SessionEntry; };
+  const line = () => screen.getByTestId("bot-row-status");
+
+  it("says so on its row, with the time it resets, open or folded, and beside a pause", async () => {
+    const resets = Date.now() + 5 * 60_000;
+    await show([home(), limited("stopped", resets)]);
+    expect(line().textContent).toMatch(/^Limit until \S+/);
+    expect(line().className).not.toContain("sr-only");
+    expect(screen.getByRole("button", { name: /^Atlas, CTO, Limit until/ })).toBeTruthy();
+    cleanup(); botStore.resetBotsForTests();
+    mocks.bots = [{ ...atlas, paused: { at: at(1), by: "owner" } }];
+    prefs.setPrefs({ sidebarSections: { "bot:b1": "collapsed" } });
+    await show([home(), limited("stopped", undefined)]);
+    expect(line().textContent).toMatch(/^Paused.* · Usage limit reached$/);
+  });
+
+  it("says nothing of a limit that has reset, or while the bot is at work", async () => {
+    await show([home(), limited("stopped", Date.now() - 1000)]);
+    expect(line().textContent).toBe("Quiet");
+    cleanup(); botStore.resetBotsForTests();
+    await show([home(), limited("stopped", Date.now() + 60_000), chat("works", 4, {}, "in_progress")]);
+    expect(line().textContent).not.toContain("limit");
+  });
+});
+
 describe("a folded bot", () => {
   it.each([null, { at: at(1), by: "owner" }])("says on its own row that a chat waits, a duty run failed and another works, none hiding the others (paused: %o)", async (paused) => {
     mocks.bots = [{ ...atlas, paused }];

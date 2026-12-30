@@ -81,6 +81,15 @@ describe("saying it", () => {
     expect(teamStatus(bot(), undefined, 0, now)).toEqual({ text: "Quiet", tone: "quiet", at: "" });
   });
 
+  it("says until when a usage limit holds a bot up, and nothing once it has reset", () => {
+    const limit = (usageLimit: { resetsAtMs?: number } | null) => teamStatus(bot(), { botId: "b1", usageLimit }, 0, now).text;
+    expect(limit({ resetsAtMs: now + 60 * 60_000 })).toMatch(/^Limit until .*\d\d:\d\d$/);
+    expect(limit({})).toBe("Usage limit reached");
+    expect(limit({ resetsAtMs: now - 1 })).toBe("Quiet");
+    expect(limit(null)).toBe("Quiet");
+    expect(teamStatus(bot(), { botId: "b1", usageLimit: {} }, 1, now).text).toBe("Needs your answer");
+  });
+
   it("says an entry's question in one line", () => {
     expect(entryQuestion({ kind: "item", botId: "b1", at: "", item: item as never })).toBe("Fix now or file it?");
     expect(entryQuestion({ kind: "agentQuestion", botId: "b1", at: "", sessionId: "s", tabId: "t", requestId: "r", sessionTitle: "Chat", questions: [{ question: "Which branch?" }, { question: "Rebase?" }] })).toBe("Which branch? (and 1 more)");

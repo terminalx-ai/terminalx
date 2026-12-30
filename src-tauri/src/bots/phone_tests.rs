@@ -232,6 +232,30 @@ fn a_bot_whose_session_is_in_a_turn_is_listed_as_working_and_as_nothing_once_it_
 }
 
 #[test]
+fn a_bot_whose_agent_stopped_at_a_usage_limit_is_listed_with_the_time_it_resets() {
+    use crate::store::index::{TabStatus, UsageLimit};
+    let _home = bots_on();
+    let (manager, sink) = manager();
+    let bot = crate::bots::chat::hire(sink.as_ref(), "cto", "Kestrel").unwrap();
+    let chat = crate::bots::chat::home_chat(sink.as_ref(), &bot.id).unwrap();
+    let limit = |status: TabStatus, limit: Option<UsageLimit>| {
+        index::update_tab(&chat.id, &chat.tabs[0].id, |tab| {
+            tab.status = status;
+            tab.set_usage_limit(limit);
+            Ok(())
+        })
+        .unwrap();
+        call(&manager, "list", &json!({})).unwrap()["team"][0]["usageLimit"].clone()
+    };
+    let resets = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    assert_eq!(limit(TabStatus::Idle, None), json!(null));
+    assert_eq!(limit(TabStatus::Idle, Some(UsageLimit { resets_at_ms: Some(resets) })), json!({"resetsAtMs": resets}));
+    assert_eq!(limit(TabStatus::Idle, Some(UsageLimit { resets_at_ms: None })), json!({}), "a limit with no time named");
+    assert_eq!(limit(TabStatus::Idle, Some(UsageLimit { resets_at_ms: Some(1) })), json!(null), "it has reset");
+    assert_eq!(limit(TabStatus::InProgress, Some(UsageLimit { resets_at_ms: Some(resets) })), json!(null), "at work, it has room");
+}
+
+#[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
 fn bots_home_includes_active_bot_started_sessions_without_displacing_home_chat() {
     let _home = bots_on();

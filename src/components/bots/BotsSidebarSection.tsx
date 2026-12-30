@@ -18,6 +18,7 @@ import { errorMessage } from "@/lib/api";
 import { startBotChat } from "@/lib/botChats";
 import { refreshNeedsYou } from "@/lib/botItems";
 import { pausedStatus, usePauseHeld } from "@/lib/botPause";
+import { stopWord, useBotStops } from "@/lib/botStops";
 import { pauseBot, reloadBots, resumeBot, useBotStore } from "@/lib/bots";
 import { openBotInspector, openNewBotModal, showBotsTeam } from "@/lib/botsPage";
 import { cn } from "@/lib/cn";
@@ -191,7 +192,7 @@ function BotsList({ groups }: { groups: BotSidebarGroup[] }) {
 
 /** An expandable Bot parent group with its indented live chats underneath (SuperDesign 45.01 / 45.05). */
 const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
-  const { bot, chats, shown, quietRuns, quietRunsOpen, failedRuns, failed, working, waiting, workersOf, runs, open: expanded, started, doing, asking, trouble, selectedId, pageOpen } = group;
+  const { bot, chats, shown, quietRuns, quietRunsOpen, failedRuns, failed, working, waiting, workersOf, runs, open: expanded, started, doing, limit, asking, trouble, selectedId, pageOpen } = group;
   // What is drawn is what folds: the default follows the bot's work, so the opposite of it is what a press asks for.
   const fold = (key: string, open: boolean) => setPrefs({ sidebarSections: { ...getPrefs().sidebarSections, [key]: open ? "collapsed" : "expanded" } });
   const toggleFold = () => fold(botGroupKey(bot.id), expanded);
@@ -213,7 +214,11 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
     ].filter(Boolean).join(", ") },
     working > 0 && { state: "working", text: `${working} ${working === 1 ? "session" : "sessions"} at work` },
   ].filter((mark) => mark !== false);
-  const status = bot.paused ? pausedStatus(bot, held) : statusLine(bot, doing);
+  // A bot that is held up says why, in words; what it is doing meanwhile, or that it is paused, stays beside it.
+  const stops = useBotStops(bot, limit);
+  const stopped = stops.map((stop) => stopWord(stop)).join(" · ");
+  const usual = bot.paused ? pausedStatus(bot, held) : statusLine(bot, doing);
+  const status = !stopped ? usual : bot.paused || doing ? `${usual} · ${stopped}` : stopped;
 
   const [busy, setBusy] = useState(false);
   const [startingChat, setStartingChat] = useState(false);
@@ -242,7 +247,7 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
   };
 
   // Keep expanded quiet rows single-line like Projects; show live status visibly when paused or collapsed/empty.
-  const showStatusLine = !!bot.paused || (!!doing && (!expanded || chats.length + quietRuns.length === 0));
+  const showStatusLine = !!bot.paused || !!stopped || (!!doing && (!expanded || chats.length + quietRuns.length === 0));
 
   return (
     <li role="group" aria-label={bot.name} data-bot-group={bot.id} className="mb-1 last:mb-0">
@@ -307,15 +312,16 @@ const BotGroup = memo(function BotGroup({ group }: { group: BotSidebarGroup }) {
                     showStatusLine ? "truncate text-xs leading-tight" : "sr-only",
                     bot.paused
                       ? "text-warning"
-                      : doing?.state === "waiting"
+                      : doing?.state === "waiting" || stops.some((stop) => stop.kind === "limit")
                         ? "text-warning"
-                        : doing
+                        : doing || stopped
                           ? "text-muted-foreground"
                           : "text-faint",
                   )}
-                  title={doing || bot.paused ? status : undefined}
+                  title={doing || bot.paused || stopped ? status : undefined}
                   data-testid="bot-row-status"
                   data-doing={bot.paused ? "paused" : doing?.state ?? "quiet"}
+                  data-stopped={stops.map((stop) => stop.kind).join(" ") || undefined}
                 >
                   {status}
                 </span>

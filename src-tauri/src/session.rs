@@ -3039,6 +3039,8 @@ pub struct TabRuntime {
     /// The last turn of the conversation ended in an error. Told only while that end is unread
     /// (`TabStatus::Completed`): the next turn and a look at the chat both take it off the row.
     turn_failed: bool,
+    /// The usage limit the agent stopped at, as the tab's entry has it (`TabEntry::usage_limit`).
+    usage_limit: Option<index::UsageLimit>,
     /// Each frame with the phone or share a prompt came from, if any.
     stdio_writer: Option<std::sync::mpsc::SyncSender<codex_stdio::Delivery>>,
     /// The phone or share the prompt just sent came from, until its frame is
@@ -7944,7 +7946,7 @@ impl SessionManager {
             compact_boundary_at: None,
             source_timestamp: None,
             message_times: HashMap::new(),
-            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: tab.turn_failed(), stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
+            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: tab.turn_failed(), usage_limit: tab.usage_limit(), stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
             stdio_retiring: None,
             codex_project_left_out: false,
             turn_started_at: None,
@@ -8119,6 +8121,12 @@ impl SessionManager {
             self.secret_handles
                 .scrub_payload(&mut payload, crate::enterprise_secrets::current_unix_ms());
         }
+        // Read before the text is cleaned below: the reset time may stand only there.
+        let limit = (subagent.is_none() && recovery::failure(&payload) == Some(RecoveryKind::UsageLimit)).then(|| {
+            let said = crate::session_recovery::extract_rate_limit_reset(&payload, chrono::Utc::now().timestamp_millis()).map(|reset| reset.resets_at_ms);
+            // The turn's end repeats the limit without the time its first report gave.
+            index::UsageLimit { resets_at_ms: said.or(rt.usage_limit.and_then(|limit| limit.resets_at_ms)) }
+        });
         if rt.route_switch_after_turn && matches!(&payload, Payload::TurnCompleted { status, .. } if *status != TurnStatus::Ok) {
             rt.route_turn_unfinished = true;
         }
@@ -8265,6 +8273,11 @@ impl SessionManager {
             match &ev.payload {
                 Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. } => rt.turn_failed = false,
                 Payload::TurnCompleted { status, auth_failed, .. } => rt.turn_failed = *status == TurnStatus::Error || *auth_failed,
+                _ => {}
+            }
+            match &ev.payload {
+                _ if limit.is_some() => self.note_usage_limit(rt, limit),
+                Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. } | Payload::TurnCompleted { status: TurnStatus::Ok, .. } => self.note_usage_limit(rt, None),
                 _ => {}
             }
         }
@@ -8550,6 +8563,19 @@ impl SessionManager {
             // or treating hydration/tab creation as fresh usage.
             self.sink.emit("agent_work_started", &total);
             self.observer.work_started(total as u64);
+        }
+    }
+
+    /// Keep the usage limit the tab's agent stopped at with the tab, or take it off, and tell the windows.
+    fn note_usage_limit(&self, rt: &mut TabRuntime, limit: Option<index::UsageLimit>) {
+        if rt.usage_limit == limit { return; }
+        rt.usage_limit = limit;
+        let saved = index::update_tab(&rt.session_id, &rt.tab_id, |tab| {
+            tab.set_usage_limit(limit);
+            Ok(())
+        });
+        if let Ok(session) = saved.and_then(|()| index::get(&rt.session_id)) {
+            self.sink.emit("session_updated", &session);
         }
     }
 

@@ -124,10 +124,21 @@ fn list(manager: &SessionManager, only: Option<&BTreeSet<String>>) -> Result<Val
                 "working": working.as_ref().map(|(what, _)| what.clone()),
                 "workingSince": working.as_ref().map(|(_, since)| since.clone()),
                 "nextCheck": duties.get(&bot.id),
+                "usageLimit": usage_limit(&bot.id, &sessions, chrono::Utc::now().timestamp_millis()),
             })
         })
         .collect();
     Ok(json!({"bots": listing, "needsYou": needs_you, "team": team}))
+}
+
+/// The usage limit that keeps bot `id` from working: one a session of its stopped at, while none of its sessions is at
+/// work. Of several, the one that resets last. The desktop's twin is `usageLimitOf` in `src/lib/botStops.ts`.
+fn usage_limit(id: &str, sessions: &[index::SessionEntry], now_ms: i64) -> Option<index::UsageLimit> {
+    let tabs: Vec<_> = sessions.iter().filter(|entry| !entry.archived && super::chat::acting_bot(entry).as_deref() == Some(id)).flat_map(|entry| &entry.tabs).collect();
+    if tabs.iter().any(|tab| tab.status == index::TabStatus::InProgress) {
+        return None;
+    }
+    tabs.iter().filter_map(|tab| tab.usage_limit()).filter(|limit| limit.holds_at(now_ms)).max_by_key(|limit| limit.resets_at_ms.unwrap_or(i64::MAX))
 }
 
 /// The soonest next run of each bot's duties that are on, by bot id.
