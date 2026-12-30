@@ -17067,9 +17067,12 @@ impl SessionManager {
             _ => Vec::new(),
         };
         self.queued_prompts_unsent(&mut rt, &unsent);
+        // Codex's record of an end that also says why it gave up. No `Stop` hook follows such an end.
+        let (mut at_end, mut gave_up) = (false, false);
         for (payload, ts, preceding_mark, record_mark, lineage) in payloads {
             rt.source_timestamp = Some(ts);
             if let Some(mark) = record_mark {
+                (at_end, gave_up) = (mark == tui::TurnMark::Ended, false);
                 if matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Codex) {
                     match mark {
                         tui::TurnMark::Aborted => {
@@ -17114,6 +17117,9 @@ impl SessionManager {
                 continue;
             }
             let Some(payload) = payload else { continue };
+            // The record's own payload comes right behind its mark.
+            gave_up |= std::mem::take(&mut at_end) && matches!(&payload, Payload::Error { .. })
+                && matches!(&rt.engine, Engine::Cli(p) if p.harness == CliKind::Codex);
             let diagnostic = match &payload {
                 Payload::Error { message, .. } | Payload::ApiRetry { reason: Some(message), .. }
                 | Payload::RateLimited { message: Some(message), .. } => Some(message),
@@ -17377,8 +17383,10 @@ impl SessionManager {
         rt.source_timestamp = None;
         // No hook closes the turn of a CLI the reader started by hand (#437),
         // so the transcript's own word that it ended is taken at once. It is
-        // read after the payloads, so the turn's reply is in it.
-        if mark.is_some_and(tui::TurnMark::ends) && rt.turn_open && matches!(&rt.engine, Engine::Cli(p) if p.by_hand.is_some()) {
+        // read after the payloads, so the turn's reply is in it. The same for a
+        // turn Codex gave up on: while it waited for a hook that never comes,
+        // the chat asked for a person although it goes on by itself.
+        if mark.is_some_and(tui::TurnMark::ends) && rt.turn_open && (gave_up || matches!(&rt.engine, Engine::Cli(p) if p.by_hand.is_some())) {
             let said = match &rt.engine {
                 Engine::Cli(p) => p.turn_tail.last_assistant_message().map(str::to_owned),
                 _ => None,

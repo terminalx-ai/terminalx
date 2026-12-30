@@ -2880,6 +2880,9 @@ fn a_turn_codex_gave_up_in_a_terminal_ends_as_failed_by_its_record() {
         let error = error.map(|message| json!({ "message": message, "codex_error_info": "other" }));
         rig.append(&format!("{}\n", json!({ "timestamp": "2026-12-30T15:38:09.685Z", "type": "event_msg",
             "payload": { "type": "task_complete", "turn_id": "turn-1", "last_agent_message": null, "error": error } })));
+        // At once: until its turn has ended, a chat that goes on by itself asks for a person. An end without a reason
+        // still waits for the `Stop` hook, which has the reply.
+        assert_eq!(rig.turn_open(), kind.is_none(), "{kind:?}");
         rig.advance(PATIENCE.settle + MOMENT);
         for _ in 0..3 {
             rig.tick();
