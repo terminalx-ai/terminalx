@@ -22,23 +22,50 @@ const OFFERED: &str = "tools.update_plan.enabled=true";
 /// None when the person's own configuration, the profile it names or the
 /// project's says anything about the tool: an argument would win over all
 /// three. None either when one of them cannot be read.
+///
+/// A home TerminalX keeps for its chats takes over only some of the person's
+/// settings, and this is not one of them (`home::MIRRORED`): their own file is
+/// asked too, and only a tool turned off there is left out.
 pub(crate) fn arguments(cwd: &Path, home: Option<&Path>, given: &[String]) -> Vec<String> {
+    arguments_beside(cwd, home, super::home::user_root().as_deref(), given)
+}
+
+fn arguments_beside(cwd: &Path, home: Option<&Path>, person: Option<&Path>, given: &[String]) -> Vec<String> {
     let named = given.windows(2).any(|pair| (pair[0] == "-c" || pair[0] == "--config") && pair[1].starts_with("tools") && pair[1].contains(TOOL));
     let files = home.map(|home| home.join("config.toml")).into_iter().chain(super::project::configurations(cwd, home));
     if named || files.into_iter().any(|file| speaks_of_it(&file)) { return Vec::new(); }
+    if person.filter(|person| Some(*person) != home).is_some_and(|person| turns_it_off(&person.join("config.toml"))) { return Vec::new(); }
     vec!["-c".into(), OFFERED.into()]
 }
 
 fn speaks_of_it(file: &Path) -> bool {
-    let text = match std::fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) => return !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
-    };
-    let Ok(config) = text.parse::<toml::Table>() else { return true };
-    let says = |table: Option<&toml::Value>| table.and_then(|table| table.get("tools")).and_then(|tools| tools.get(TOOL)).is_some();
-    let profile = config.get("profile").and_then(|name| name.as_str());
-    config.get("tools").and_then(|tools| tools.get(TOOL)).is_some()
-        || says(profile.and_then(|name| config.get("profiles").and_then(|all| all.get(name))))
+    match read(file) {
+        Ok(config) => config.is_some_and(|config| !said(&config).is_empty()),
+        Err(()) => true,
+    }
+}
+
+fn turns_it_off(file: &Path) -> bool {
+    match read(file) {
+        // The profile in use wins over the rest of the file.
+        Ok(config) => config.is_some_and(|config| said(&config).into_iter().find_map(|tool| tool.get("enabled")).is_some_and(|enabled| enabled.as_bool() != Some(true))),
+        Err(()) => true,
+    }
+}
+
+/// A configuration, if there is one; an error when it cannot be read.
+fn read(file: &Path) -> Result<Option<toml::Table>, ()> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => text.parse().map(Some).map_err(drop),
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// What `config` says of the tool: the profile it names first, then the file itself.
+fn said(config: &toml::Table) -> Vec<&toml::Value> {
+    let profile = config.get("profile").and_then(|name| name.as_str()).and_then(|name| config.get("profiles")?.get(name)?.get("tools")?.get(TOOL));
+    profile.into_iter().chain(config.get("tools").and_then(|tools| tools.get(TOOL))).collect()
 }
 
 /// The plan a terminal Codex's `PostToolUse` hook reports.
@@ -98,7 +125,7 @@ mod tests {
     use super::*;
 
     fn offered(cwd: &Path, home: &Path, given: &[&str]) -> bool {
-        let args = arguments(cwd, Some(home), &given.iter().map(|word| word.to_string()).collect::<Vec<_>>());
+        let args = arguments_beside(cwd, Some(home), None, &given.iter().map(|word| word.to_string()).collect::<Vec<_>>());
         assert!(args.is_empty() || args == ["-c", "tools.update_plan.enabled=true"], "{args:?}");
         !args.is_empty()
     }
@@ -132,6 +159,27 @@ mod tests {
 
         std::fs::write(project.join(".codex/config.toml"), "[tools.update_plan]\nenabled = false\n").unwrap();
         assert!(!offered(&cwd, &home, &[]), "the project's file, above the folder of the chat");
+    }
+
+    /// The home of a chat in a terminal is TerminalX's own and does not have the person's setting in it.
+    #[test]
+    fn a_tool_the_person_turned_off_stays_off_in_a_home_of_terminalx() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, person, cwd) = (dir.path().join("managed"), dir.path().join("person"), dir.path().join("project"));
+        for folder in [&home, &person, &cwd] { std::fs::create_dir_all(folder).unwrap(); }
+        std::fs::write(home.join("config.toml"), "model = \"m\"\n").unwrap();
+        let given = |config: Option<&str>| {
+            let file = person.join("config.toml");
+            match config { Some(config) => std::fs::write(&file, config).unwrap(), None => drop(std::fs::remove_file(&file)) }
+            !arguments_beside(&cwd, Some(&home), Some(&person), &[]).is_empty()
+        };
+        assert!(given(None), "no file of the person's");
+        assert!(given(Some("model = \"m\"\n")));
+        assert!(!given(Some("[tools.update_plan]\nenabled = false\n")));
+        // Turned on there, it would be missing here without the argument.
+        assert!(given(Some("[tools.update_plan]\nenabled = true\n")));
+        assert!(!given(Some("profile = \"calm\"\n[tools.update_plan]\nenabled = true\n[profiles.calm.tools.update_plan]\nenabled = false\n")));
+        assert!(!given(Some("tools = [")), "one that cannot be read may say so");
     }
 
     /// Recorded from codex-cli 0.180.0: a plan made inside a script, one called
