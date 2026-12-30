@@ -71,7 +71,7 @@ const PHASE_META: Record<
   },
   speaking: {
     label: "Speaking",
-    announcement: "Agent speaking — interrupt anytime",
+    announcement: "Agent speaking. Stop it at any time",
     badgeClass: "border-pill-success-border bg-pill-success-bg text-pill-success-fg",
   },
   interrupted: {
@@ -247,7 +247,7 @@ export function VoiceModeBar({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={levelPercent}
-            title={isPtt ? "Hold to talk · release to send" : "Speak naturally · interrupt anytime"}
+            title={isPtt ? "Hold to talk · release to send" : "Speak naturally · stop it at any time"}
             className="hidden h-1.5 w-20 shrink-0 overflow-hidden rounded-[8px] bg-well ring-1 ring-border-subtle sm:block"
           >
             <div
@@ -354,14 +354,14 @@ export function VoiceModeBar({
           size="sm"
           onClick={onInterrupt}
           disabled={!canInterrupt}
-          aria-label="Interrupt agent speech"
+          aria-label="Stop agent speech"
           className={cn(
             "rounded-control",
             !canInterrupt && "border-border-control bg-surface-subtle text-muted-foreground",
           )}
         >
           <Square className="size-3.5" aria-hidden="true" />
-          <span>Interrupt</span>
+          <span>Stop</span>
         </Button>
 
         {onClose && (

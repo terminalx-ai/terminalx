@@ -1594,6 +1594,7 @@ describe("the session screen's status line, keyboard and send feedback (#985)", 
     await act(async () => { await Promise.resolve(); });
     expect(text()).toContain("Working · 3 min");
     expect(() => button("Interrupt")).toThrow();
+    expect(() => button("Stop session")).toThrow();
     expect(button("Send").disabled).toBe(true);
     await act(async () => { button("Stop").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
     expect(mocks.alert).toHaveBeenCalledTimes(1);
