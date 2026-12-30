@@ -114,6 +114,11 @@ try {
         monoInRows: local.some((row) => [...row.querySelectorAll("span")].some((span) => span.textContent && !span.closest("[data-row-meta]") && /mono/i.test(style(span).fontFamily))),
         titlesWhole: local.every((row) => whole(row) && !row.querySelector('[data-testid="row-second-line"]')),
         twoLines: local.every(twoLines),
+        // Which row breaks the rule, and by how much, so that a failure says it without a second run.
+        notWhole: local.filter((row) => !(row.querySelector('[data-testid="row-second-line"]') ? twoLines(row) : whole(row))).map((row) => {
+          const title = row.querySelector("[data-row-title]");
+          return { title: title.textContent, word: row.querySelector('[data-testid="row-status-pill"]')?.textContent ?? null, row: box(row).height, width: box(title).width, shown: title.clientHeight, needs: title.scrollHeight };
+        }),
         // By status: two lines of one fixed height for a session that wants attention, one line for an idle one.
         shaped: local.every((row) => row.dataset.rowLines === "2" ? Math.round(box(row).height) === 46 && !!row.querySelector('[data-testid="row-second-line"]') : box(row).height <= 34 && !row.querySelector('[data-testid="row-second-line"]')),
         faces: document.querySelectorAll('[data-testid="bot-face"], [data-testid="chat-mark"], [data-testid="chat-preview"]').length,
@@ -270,6 +275,7 @@ try {
     // The footer's measurements on their own line, so a fit failure shows its cause without reading the full dump.
     const footerFits = footerAtRest.oneLine && !footerAtRest.overflow && footerAtRest.buttons.every((button) => button.inside) && footerNarrow.oneLine && !footerNarrow.overflow && !footerNarrow.clipped;
     if (!footerFits) console.log(`footer ${name}: ${JSON.stringify({ atRest: footerAtRest, narrow: footerNarrow })}`);
+    if (layout === "simple" && facts.notWhole.length) console.log(`rows ${name}: ${JSON.stringify(facts.notWhole)}`);
     failed += report(name, {
       "rows are named by their session's title, not a branch": titles.every((title) => facts.titles.includes(title)) && !facts.branchText,
       "titles are in the UI font at 14px, with no mono label in the row": facts.fonts.every((font) => !/mono/i.test(font)) && facts.sizes.every((size) => size === "14px") && !facts.monoInRows,
