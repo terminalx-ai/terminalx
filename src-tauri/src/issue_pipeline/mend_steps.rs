@@ -108,7 +108,10 @@ impl Step<'_> {
                     self.author_pending(reason.as_deref(), what);
                 } else if self.host.agent_busy(&author) {
                     self.author_pending(reason.as_deref(), "its next turn");
-                } else if !self.p.person_spoke && !self.p.reminded && !self.halted() {
+                } else if !self.p.person_spoke && !self.p.reminded {
+                    if self.halted() {
+                        return Ok(true);
+                    }
                     self.doing = "Asking the session again";
                     self.p.reminded = true;
                     self.settle(State::Working, None, "Asked the author session again for its report.");

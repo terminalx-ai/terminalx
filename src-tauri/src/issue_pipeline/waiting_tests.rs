@@ -379,6 +379,22 @@ fn an_author_waiting_on_background_work_stays_working_until_its_followup_turn_re
     assert!(run.merges().is_empty(), "pending with checks: failed must never auto-merge");
     drop(run);
 
+    // Small findings mending: if the pipeline is concurrently stopped mid-step, Pending must keep
+    // State::Stopped (not fall through to NeedsYou).
+    let run = Run::start(&github_issue(), true);
+    run.host.world().settings.small_findings = Some("mend".into());
+    run.to_review();
+    run.reviewer(&reviewed(C1, "merge", r#"[{"severity":"low","title":"Rename helper"}]"#));
+    let id = run.id.clone();
+    run.host.world().during_background_work = Some(Box::new(move || {
+        store::set_switches(&id, |pipeline| pipeline.stopped = true).unwrap();
+    }));
+    let halted = run.author(&pending("Short task finished"));
+    assert!(run.host.world().during_background_work.is_none(), "stop ran mid-step");
+    assert_eq!((halted.stage, halted.state, halted.reason), (Stage::Address, State::Stopped, None));
+    assert!(run.merges().is_empty());
+    drop(run);
+
     // Stage::Merge security: person push authorization (`answered`) is strictly scoped to that single turn
     // and must NOT stay armed across an idle window with background work for a later non-person turn.
     let run = fixing_ci(FakeHost::new(&github_issue()));

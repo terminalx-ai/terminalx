@@ -3010,9 +3010,36 @@ impl SwarmManager {
                     && m.is_live()
                     && (m.state == SwarmMemberState::Working || inst.leased.contains_key(&m.name))
             });
-            let has_pending_wake = inst.leased.contains_key(&bound.name)
-                || inst.pending.get(&bound.name).is_some_and(|&through| through > bound.wait_since);
-            if has_active_other || has_pending_wake {
+            if has_active_other {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether `(session_id, tab_id)` has an in-flight wake lease or unread pending
+    /// wake waiting to be dispatched to it on its live, non-superseded swarm.
+    pub fn tab_has_pending_swarm_wake(&self, session_id: &str, tab_id: &str) -> bool {
+        let sid = session_id.trim();
+        let tid = tab_id.trim();
+        if sid.is_empty() || tid.is_empty() {
+            return false;
+        }
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        for inst in swarms.values() {
+            if inst.plan.superseded_by.is_some() {
+                continue;
+            }
+            let Some(bound) = inst.plan.members.iter().find(|m| {
+                m.is_live()
+                    && m.session_id.as_deref() == Some(sid)
+                    && m.tab_id.as_deref() == Some(tid)
+            }) else {
+                continue;
+            };
+            if inst.leased.contains_key(&bound.name)
+                || inst.pending.get(&bound.name).is_some_and(|&through| through > bound.wait_since)
+            {
                 return true;
             }
         }

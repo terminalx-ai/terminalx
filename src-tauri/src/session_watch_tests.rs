@@ -7875,9 +7875,15 @@ fn row_status_keeps_completed_tab_running_while_subagents_or_swarm_workers_are_a
     assert_eq!(rows[SESSION]["tabs"][0]["activity"], json!("background"));
     assert!(rig.manager.background_work(SESSION, TAB).is_some());
 
+    // Unpumped pending wake on the coordinator after all workers are done/killed must NOT
+    // keep tab_has_active_swarm_workers / background_work permanently active.
+    swarm_mgr
+        .post_message(&snap.swarm_id, "worker-1", "@coordinator Finished before kill.")
+        .unwrap();
     swarm_mgr.kill_worker(&snap.swarm_id, "worker-1").unwrap();
     let rows = rig.manager.row_statuses_among(std::slice::from_ref(&entry), std::slice::from_ref(&entry));
     assert_eq!(rows[SESSION]["tabs"][0]["activity"], Value::Null);
+    assert_eq!(rig.manager.background_work(SESSION, TAB), None);
 }
 
 impl Rig {

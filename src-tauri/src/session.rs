@@ -1944,6 +1944,9 @@ struct CameFrom<'a> {
     resumes: Option<&'a str>,
     /// The Autopilot run whose own request it is, by its id. Never a person's.
     pipeline: Option<&'a str>,
+    /// A local swarm board wake that may consume `asker.pipeline_continuation`
+    /// atomically inside `note_sent` under the per-tab admission and runtime locks.
+    swarm_wake: bool,
     /// Revalidate at runtime admission that Portfolio is enabled and the target
     /// session is still the live, non-archived Portfolio Manager before admitting.
     require_live_portfolio_manager: bool,
@@ -1953,7 +1956,7 @@ struct CameFrom<'a> {
 /// they come in. Every other way in has to say so.
 impl From<crate::recovery_log::Origin> for CameFrom<'_> {
     fn from(origin: crate::recovery_log::Origin) -> Self {
-        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None, pipeline: None, require_live_portfolio_manager: false }
+        Self { origin, by_person: matches!(origin, crate::recovery_log::Origin::Phone | crate::recovery_log::Origin::Share), resumes: None, pipeline: None, swarm_wake: false, require_live_portfolio_manager: false }
     }
 }
 
@@ -10071,21 +10074,10 @@ impl SessionManager {
 
     /// Deliver a swarm board wake to an idle member tab. When the tab's prior
     /// pipeline-owned turn paused with active background work and nothing else
-    /// intervened, preserve `pipeline_continuation` for the wake turn without
-    /// ever granting person authority (`by_person` stays `false`).
+    /// intervened, `note_sent` consumes `pipeline_continuation` atomically under
+    /// the per-tab admission and runtime locks without ever granting person
+    /// authority (`by_person` stays `false`).
     pub(crate) fn send_from_swarm_wake(&self, session_id: &str, tab_id: &str, text: String) -> Result<SendOutcome> {
-        let pipeline = self.tabs.lock().unwrap().get(&key_of(session_id, tab_id)).cloned().and_then(|rt_arc| {
-            let mut rt = rt_arc.lock().unwrap();
-            if !rt.turn_open_for_prompts() {
-                settle_asker(&mut rt);
-            }
-            if !rt.turn_open_for_prompts() && rt.asker.sent.is_empty() && rt.queued.is_empty() {
-                rt.asker.pipeline_continuation.take()
-            } else {
-                rt.asker.pipeline_continuation = None;
-                None
-            }
-        });
         self.send_pressed_inner(
             session_id,
             tab_id,
@@ -10095,8 +10087,15 @@ impl SessionManager {
             Vec::new(),
             None,
             None,
-            CameFrom { pipeline: pipeline.as_deref(), ..crate::recovery_log::Origin::Programmatic.into() },
+            CameFrom { swarm_wake: true, ..crate::recovery_log::Origin::Programmatic.into() },
         )
+    }
+
+    fn has_pending_swarm_wake(&self, session_id: &str, tab_id: &str) -> bool {
+        let Some(host) = self.swarm_host_if_loaded() else {
+            return false;
+        };
+        host.manager().tab_has_pending_swarm_wake(session_id, tab_id)
     }
 
     /// When a pipeline-owned turn completes normally while work it started is
@@ -10111,14 +10110,14 @@ impl SessionManager {
                 return;
             }
             settle_asker(&mut rt);
-            if !rt.asker.sent.is_empty() || !rt.queued.is_empty() || rt.held_queue.next.is_some() {
+            if !rt.asker.sent.is_empty() || !rt.queued.is_empty() || rt.held_queue.next.is_some() || !rt.held_queue.items.is_empty() {
                 rt.asker.pipeline_continuation = None;
                 return;
             }
             rt.asker.pipeline.clone()
         };
         let Some(pipeline_id) = candidate else { return };
-        if self.background_work(session_id, tab_id).is_none() {
+        if self.background_work(session_id, tab_id).is_none() && !self.has_pending_swarm_wake(session_id, tab_id) {
             return;
         }
         let mut rt = rt_arc.lock().unwrap();
@@ -10127,6 +10126,7 @@ impl SessionManager {
             if rt.asker.sent.is_empty()
                 && rt.queued.is_empty()
                 && rt.held_queue.next.is_none()
+                && rt.held_queue.items.is_empty()
                 && rt.asker.pipeline.as_deref() == Some(pipeline_id.as_str())
             {
                 rt.asker.pipeline_continuation = Some(pipeline_id);
@@ -10587,9 +10587,21 @@ impl SessionManager {
         let prev_pipeline = rt.asker.pipeline.clone();
         let idle = !rt.turn_open_for_prompts();
         if idle { settle_asker(&mut rt); }
-        let pipeline = from.pipeline.map(str::to_owned);
         let alone = rt.asker.sent.is_empty();
-        rt.asker.pipeline_continuation = None;
+        let continuation = rt.asker.pipeline_continuation.take();
+        let pipeline = from.pipeline.map(str::to_owned).or_else(|| {
+            if from.swarm_wake
+                && idle
+                && alone
+                && rt.queued.is_empty()
+                && rt.held_queue.next.is_none()
+                && rt.held_queue.items.is_empty()
+            {
+                continuation
+            } else {
+                None
+            }
+        });
         rt.asker.sent.push(SentText { seq: None, by_person: from.by_person, pipeline: pipeline.clone(), text: bare(text) });
         // Only an idle send begins the active turn now; a mid-turn send is
         // either queued (and restores its per-message provenance via
@@ -13095,6 +13107,8 @@ impl SessionManager {
             // is deterministically fenced even after `stop_with` completes.
             rt.stop_rev = rt.stop_rev.wrapping_add(1);
             rt.turn_local_owner_generation = None;
+            rt.asker.pipeline = None;
+            rt.asker.pipeline_continuation = None;
             self.pause_held_for_stop(&mut rt);
         }
         self.auto_resume.on_session_stopped(session_id, tab_id);

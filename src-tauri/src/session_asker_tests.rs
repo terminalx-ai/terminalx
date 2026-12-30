@@ -520,4 +520,41 @@ fn pipeline_continuation_survives_unbroken_background_wakeups_without_granting_p
     asked_swarm.takes("Board wake");
     assert!(asked_swarm.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"));
     assert!(!asked_swarm.by_person());
+
+    // 5. Swarm board wake does NOT inherit pipeline_continuation when held_queue has waiting items.
+    {
+        let mut rt = swarm_rt.lock().unwrap();
+        rt.turn_open = false;
+        rt.asker.pipeline = Some("run-1".into());
+        rt.asker.pipeline_continuation = Some("run-1".into());
+        rt.held_queue.items.push(held::Item {
+            id: "h-held".into(),
+            text: "Person queued note".into(),
+            images: Vec::new(),
+            files: Vec::new(),
+            replaces: None,
+            by_person: true,
+        });
+    }
+    asked_swarm.rig.manager.send_from_swarm_wake(SESSION, TAB, "Board wake with held item".into()).unwrap();
+    assert!(!asked_swarm.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"));
+    assert_eq!(swarm_rt.lock().unwrap().asker.pipeline_continuation, None);
+    swarm_rt.lock().unwrap().held_queue.items.clear();
+
+    // 6. Stopping an idle tab clears both asker.pipeline and asker.pipeline_continuation so a
+    // subsequent swarm wake cannot inherit stale pipeline provenance.
+    {
+        let mut rt = swarm_rt.lock().unwrap();
+        rt.turn_open = false;
+        rt.asker.pipeline = Some("run-1".into());
+        rt.asker.pipeline_continuation = Some("run-1".into());
+    }
+    asked_swarm.rig.manager.stop(SESSION, TAB).unwrap();
+    {
+        let rt = swarm_rt.lock().unwrap();
+        assert_eq!(rt.asker.pipeline, None);
+        assert_eq!(rt.asker.pipeline_continuation, None);
+    }
+    let _ = asked_swarm.rig.manager.send_from_swarm_wake(SESSION, TAB, "Late wake after stop".into());
+    assert!(!asked_swarm.rig.manager.turn_by_pipeline(SESSION, TAB, "run-1"));
 }
