@@ -417,7 +417,57 @@ async function ensureHostMigrated(store: OfflineCacheStore, host: string, expect
   return run;
 }
 
-export async function readCache(host: string, session: string, tab: string): Promise<TranscriptCache> {
+const sameCursor = (left?: SyncCursor, right?: SyncCursor) => left?.offset === right?.offset && left?.digest === right?.digest;
+
+/**
+ * Reads only the cached transcript index's sync cursor without loading or
+ * decrypting any transcript chunks. Used by background prefetch to decide
+ * whether a reset or forward page applies before touching chunk storage.
+ */
+export async function readCacheCursor(host: string, session: string, tab: string): Promise<SyncCursor | undefined> {
+  const k = indexKey(host, session, tab);
+  try {
+    const store = await getOfflineStore();
+    if (store) {
+      await ensureHostMigrated(store, host);
+      const idxRows = await store.read(host, ["checkpoint"], [indexRowId(session, tab)]);
+      if (idxRows.length === 0) return undefined;
+      const localKey = await getLocalStorageKey();
+      return openIndexEnvelope(localKey, host, session, tab, idxRows[0].payload)?.cursor;
+    }
+
+    const index = readIndex(await AsyncStorage.getItem(k));
+    if (index) return index.cursor;
+    return (await readCacheV2(host, session, tab)).cursor;
+  } catch { return undefined; }
+}
+
+async function decodeChunk(
+  raw: string,
+  ref: ChunkRef,
+  cKey: string,
+  localKey: Uint8Array | null,
+  session: string,
+  tab: string,
+): Promise<AgentEvent[] | null> {
+  const [digest, plaintext] = await Promise.all([
+    chunkChecksum(raw),
+    localKey && isSealedLocalEnvelope(raw) ? openLongStringWithKey(localKey, raw, cKey) : Promise.resolve(raw),
+  ]);
+  if (digest !== ref.checksum || plaintext === null) return null;
+  let events: unknown;
+  try {
+    events = JSON.parse(plaintext);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(events) || events.length !== ref.count || !events.every((e: unknown) => isAgentEvent(e) && e.sessionId === session && e.tabId === tab)) {
+    return null;
+  }
+  return events;
+}
+
+async function readCacheInternal(host: string, session: string, tab: string, expectedCursor?: SyncCursor): Promise<TranscriptCache | null> {
   const k = indexKey(host, session, tab);
   const generation = generations.get(k) ?? 0;
   try {
@@ -425,49 +475,70 @@ export async function readCache(host: string, session: string, tab: string): Pro
     if (store) {
       await ensureHostMigrated(store, host);
       const idxRows = await store.read(host, ["checkpoint"], [indexRowId(session, tab)]);
-      if (idxRows.length === 0) return emptyTranscript();
+      if (idxRows.length === 0) return expectedCursor ? null : emptyTranscript();
       const localKey = await getLocalStorageKey();
       const index = openIndexEnvelope(localKey, host, session, tab, idxRows[0].payload);
-      if (!index) return emptyTranscript();
+      if (!index) return expectedCursor ? null : emptyTranscript();
+      if (expectedCursor && !sameCursor(index.cursor, expectedCursor)) return null;
       const storedRows = index.chunks.length
         ? await store.read(host, ["transcript"], index.chunks.map((c) => chunkRowId(session, tab, c.id)))
         : [];
       const byRowId = new Map(storedRows.map((row) => [row.id, row.payload]));
-      const chunks: AgentEvent[][] = [];
+      const rawChunks: string[] = [];
       for (const ref of index.chunks) {
         const raw = byRowId.get(chunkRowId(session, tab, ref.id));
-        if (typeof raw !== "string" || await chunkChecksum(raw) !== ref.checksum) return emptyTranscript();
-        const plaintext = await openLongStringWithKey(localKey, raw, chunkKey(host, session, tab, ref.id));
-        if (plaintext === null) return emptyTranscript();
-        const events: unknown = JSON.parse(plaintext);
-        if (!Array.isArray(events) || events.length !== ref.count || !events.every((e: unknown) => isAgentEvent(e) && e.sessionId === session && e.tabId === tab)) return emptyTranscript();
-        chunks.push(events);
+        if (typeof raw !== "string") return emptyTranscript();
+        rawChunks.push(raw);
       }
+      // Verify checksums and decrypt all chunks concurrently so native bridge calls overlap.
+      const decoded = await Promise.all(
+        index.chunks.map((ref, i) => decodeChunk(rawChunks[i], ref, chunkKey(host, session, tab, ref.id), localKey, session, tab)),
+      );
+      if (decoded.some((chunk) => chunk === null)) return emptyTranscript();
+      const chunks = decoded as AgentEvent[][];
       const events = chunks.flat();
       if ((generations.get(k) ?? 0) === generation) layouts.set(k, { index, last: chunks.at(-1) ?? [], lastId: events.at(-1)?.id ?? null });
       return { events: events.slice(-LIMIT), ...(index.cursor ? { cursor: index.cursor } : {}), hasEarlier: index.hasEarlier || events.length > LIMIT };
     }
 
     const index = readIndex(await AsyncStorage.getItem(k));
-    if (!index) return await readCacheV2(host, session, tab);
-    const stored = index.chunks.length ? await AsyncStorage.multiGet(index.chunks.map((c) => chunkKey(host, session, tab, c.id))) : [];
-    const needsKey = stored.some((entry) => typeof entry?.[1] === "string" && isSealedLocalEnvelope(entry[1]));
-    const localKey = needsKey ? await getLocalStorageKey() : null;
-    const chunks: AgentEvent[][] = [];
-    for (const [i, ref] of index.chunks.entries()) {
-      const raw = stored[i]?.[1];
-      if (typeof raw !== "string" || await chunkChecksum(raw) !== ref.checksum) return emptyTranscript();
-      const cKey = chunkKey(host, session, tab, ref.id);
-      const plaintext = localKey && isSealedLocalEnvelope(raw) ? await openLongStringWithKey(localKey, raw, cKey) : raw;
-      if (plaintext === null) return emptyTranscript();
-      const events: unknown = JSON.parse(plaintext);
-      if (!Array.isArray(events) || events.length !== ref.count || !events.every((e: unknown) => isAgentEvent(e) && e.sessionId === session && e.tabId === tab)) return emptyTranscript();
-      chunks.push(events);
+    if (!index) {
+      const legacy = await readCacheV2(host, session, tab);
+      if (expectedCursor && !sameCursor(legacy.cursor, expectedCursor)) return null;
+      return legacy;
     }
+    if (expectedCursor && !sameCursor(index.cursor, expectedCursor)) return null;
+    const stored = index.chunks.length ? await AsyncStorage.multiGet(index.chunks.map((c) => chunkKey(host, session, tab, c.id))) : [];
+    const rawChunks: string[] = [];
+    let needsKey = false;
+    for (let i = 0; i < index.chunks.length; i++) {
+      const raw = stored[i]?.[1];
+      if (typeof raw !== "string") return emptyTranscript();
+      if (!needsKey && isSealedLocalEnvelope(raw)) needsKey = true;
+      rawChunks.push(raw);
+    }
+    const localKey = needsKey ? await getLocalStorageKey() : null;
+    const decoded = await Promise.all(
+      index.chunks.map((ref, i) => decodeChunk(rawChunks[i], ref, chunkKey(host, session, tab, ref.id), localKey, session, tab)),
+    );
+    if (decoded.some((chunk) => chunk === null)) return emptyTranscript();
+    const chunks = decoded as AgentEvent[][];
     const events = chunks.flat();
     if ((generations.get(k) ?? 0) === generation) layouts.set(k, { index, last: chunks.at(-1) ?? [], lastId: events.at(-1)?.id ?? null });
     return { events: events.slice(-LIMIT), ...(index.cursor ? { cursor: index.cursor } : {}), hasEarlier: index.hasEarlier || events.length > LIMIT };
-  } catch { return emptyTranscript(); }
+  } catch { return expectedCursor ? null : emptyTranscript(); }
+}
+
+export async function readCache(host: string, session: string, tab: string): Promise<TranscriptCache> {
+  return (await readCacheInternal(host, session, tab)) ?? emptyTranscript();
+}
+
+/**
+ * Reads the cached transcript only if its stored index cursor matches `expected`.
+ * Returns `null` without fetching or decrypting chunks when the cursor differs.
+ */
+export async function readCacheIfCursor(host: string, session: string, tab: string, expected: SyncCursor): Promise<TranscriptCache | null> {
+  return readCacheInternal(host, session, tab, expected);
 }
 
 /** A transcript saved before #1283, as one value; and before that, without a cursor. */
@@ -524,8 +595,6 @@ export async function savedCursors(host: string, limit: number, first: { session
     return found.sort((left, right) => rank(left) - rank(right) || right.savedAt - left.savedAt).slice(0, limit).map(({ sessionId, tabId, cursor }) => ({ sessionId, tabId, cursor }));
   } catch { return []; }
 }
-
-const sameCursor = (left?: SyncCursor, right?: SyncCursor) => left?.offset === right?.offset && left?.digest === right?.digest;
 
 // Serialize writes and deletion, so an in-flight save cannot resurrect an
 // unpaired host. An index names its chunks and checkpoint together.
@@ -604,26 +673,27 @@ async function saveIndexOffline(
   layouts.set(k, { index, last, lastId });
 }
 
-async function chunkOf(localKey: Uint8Array, events: AgentEvent[], written: [string, string][], host: string, session: string, tab: string): Promise<ChunkRef> {
+async function buildChunk(localKey: Uint8Array, events: AgentEvent[], host: string, session: string, tab: string): Promise<{ ref: ChunkRef; pair: [string, string] }> {
   const id = newChunkId();
   const cKey = chunkKey(host, session, tab, id);
   const sealed = await sealLongStringWithKey(localKey, JSON.stringify(events), cKey);
-  written.push([cKey, sealed]);
-  return { id, count: events.length, checksum: await chunkChecksum(sealed) };
+  return { ref: { id, count: events.length, checksum: await chunkChecksum(sealed) }, pair: [cKey, sealed] };
 }
 
-async function offlineChunkOf(localKey: Uint8Array, events: AgentEvent[], written: OfflineCacheRow[], host: string, session: string, tab: string, savedAt: number): Promise<ChunkRef> {
+async function buildOfflineChunk(localKey: Uint8Array, events: AgentEvent[], host: string, session: string, tab: string, savedAt: number): Promise<{ ref: ChunkRef; row: OfflineCacheRow }> {
   const id = newChunkId();
   const cKey = chunkKey(host, session, tab, id);
   const sealed = await sealLongStringWithKey(localKey, JSON.stringify(events), cKey);
-  written.push({
-    hostId: host,
-    kind: "transcript",
-    id: chunkRowId(session, tab, id),
-    payload: sealed,
-    updatedAtMs: savedAt,
-  });
-  return { id, count: events.length, checksum: await chunkChecksum(sealed) };
+  return {
+    ref: { id, count: events.length, checksum: await chunkChecksum(sealed) },
+    row: {
+      hostId: host,
+      kind: "transcript",
+      id: chunkRowId(session, tab, id),
+      payload: sealed,
+      updatedAtMs: savedAt,
+    },
+  };
 }
 
 async function appendChunks(host: string, session: string, tab: string, layout: Layout, added: AgentEvent[], cursor: SyncCursor | undefined, hasEarlier: boolean): Promise<void> {
@@ -634,15 +704,22 @@ async function appendChunks(host: string, session: string, tab: string, layout: 
   let last = layout.last;
   let rest = added;
   const open = chunks.at(-1);
+  const pending: { replaceLast: boolean; events: AgentEvent[] }[] = [];
   if (open && last.length < CHUNK && rest.length) {
     last = [...last, ...rest.slice(0, CHUNK - last.length)];
     rest = rest.slice(CHUNK - layout.last.length);
     dropped.push(open.id);
-    chunks[chunks.length - 1] = await chunkOf(localKey, last, written, host, session, tab);
+    pending.push({ replaceLast: true, events: last });
   }
   for (let at = 0; at < rest.length; at += CHUNK) {
     last = rest.slice(at, at + CHUNK);
-    chunks.push(await chunkOf(localKey, last, written, host, session, tab));
+    pending.push({ replaceLast: false, events: last });
+  }
+  const built = await Promise.all(pending.map((item) => buildChunk(localKey, item.events, host, session, tab)));
+  for (let i = 0; i < pending.length; i++) {
+    written.push(built[i].pair);
+    if (pending[i].replaceLast) chunks[chunks.length - 1] = built[i].ref;
+    else chunks.push(built[i].ref);
   }
   let total = chunks.reduce((sum, c) => sum + c.count, 0);
   while (chunks.length > 1 && total - chunks[0].count >= LIMIT) {
@@ -662,15 +739,22 @@ async function appendChunksOffline(store: OfflineCacheStore, host: string, sessi
   let last = layout.last;
   let rest = added;
   const open = chunks.at(-1);
+  const pending: { replaceLast: boolean; events: AgentEvent[] }[] = [];
   if (open && last.length < CHUNK && rest.length) {
     last = [...last, ...rest.slice(0, CHUNK - last.length)];
     rest = rest.slice(CHUNK - layout.last.length);
     dropped.push(open.id);
-    chunks[chunks.length - 1] = await offlineChunkOf(localKey, last, written, host, session, tab, savedAt);
+    pending.push({ replaceLast: true, events: last });
   }
   for (let at = 0; at < rest.length; at += CHUNK) {
     last = rest.slice(at, at + CHUNK);
-    chunks.push(await offlineChunkOf(localKey, last, written, host, session, tab, savedAt));
+    pending.push({ replaceLast: false, events: last });
+  }
+  const built = await Promise.all(pending.map((item) => buildOfflineChunk(localKey, item.events, host, session, tab, savedAt)));
+  for (let i = 0; i < pending.length; i++) {
+    written.push(built[i].row);
+    if (pending[i].replaceLast) chunks[chunks.length - 1] = built[i].ref;
+    else chunks.push(built[i].ref);
   }
   let total = chunks.reduce((sum, c) => sum + c.count, 0);
   while (chunks.length > 1 && total - chunks[0].count >= LIMIT) {
@@ -697,7 +781,13 @@ async function replaceChunks(host: string, session: string, tab: string, events:
   const written: [string, string][] = [];
   const chunks: ChunkRef[] = [];
   if (localKey) {
-    for (let at = 0; at < events.length; at += CHUNK) chunks.push(await chunkOf(localKey, events.slice(at, at + CHUNK), written, host, session, tab));
+    const slices: AgentEvent[][] = [];
+    for (let at = 0; at < events.length; at += CHUNK) slices.push(events.slice(at, at + CHUNK));
+    const built = await Promise.all(slices.map((slice) => buildChunk(localKey, slice, host, session, tab)));
+    for (const entry of built) {
+      written.push(entry.pair);
+      chunks.push(entry.ref);
+    }
   }
   const last = events.length ? events.slice(Math.floor((events.length - 1) / CHUNK) * CHUNK) : [];
   if (unreadable) {
@@ -729,8 +819,12 @@ async function replaceChunksOffline(store: OfflineCacheStore, host: string, sess
   }
   const written: OfflineCacheRow[] = [];
   const chunks: ChunkRef[] = [];
-  for (let at = 0; at < events.length; at += CHUNK) {
-    chunks.push(await offlineChunkOf(localKey, events.slice(at, at + CHUNK), written, host, session, tab, savedAt));
+  const slices: AgentEvent[][] = [];
+  for (let at = 0; at < events.length; at += CHUNK) slices.push(events.slice(at, at + CHUNK));
+  const built = await Promise.all(slices.map((slice) => buildOfflineChunk(localKey, slice, host, session, tab, savedAt)));
+  for (const entry of built) {
+    written.push(entry.row);
+    chunks.push(entry.ref);
   }
   const last = events.length ? events.slice(Math.floor((events.length - 1) / CHUNK) * CHUNK) : [];
   if (unreadable) {
