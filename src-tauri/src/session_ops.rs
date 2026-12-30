@@ -1837,10 +1837,22 @@ pub(crate) fn adopt_tab_titles(session_id: &str) -> Result<Option<SessionEntry>>
     .map_err(err)
 }
 
+/// Where the entry records a title someone gave it: with Rename in a window, from a phone, or with the CLI. Not every
+/// way pins the tab's name too, and a given name may read like one the app makes, so its words do not tell.
+const GIVEN_TITLE_KEY: &str = "givenTitle";
+
+/// Whether `session` goes by a title someone gave it, which nothing the app makes up replaces.
+pub(crate) fn has_given_title(session: &SessionEntry) -> bool {
+    session.unknown.get(GIVEN_TITLE_KEY).and_then(|value| value.as_str()) == Some(session.title.as_str())
+}
+
 /// Whether `session` still carries a placeholder title made before anything
 /// was asked in it (`""`, `"New session"`, `"Quick chat"`, or a plain bot
 /// chat's `"Chat with <bot>"`, PRO-585).
 pub(crate) fn is_placeholder_title(session: &SessionEntry) -> bool {
+    if has_given_title(session) {
+        return false;
+    }
     let title = session.title.trim();
     title.is_empty()
         || title == "New session"
@@ -1853,7 +1865,7 @@ pub(crate) fn is_placeholder_title(session: &SessionEntry) -> bool {
 /// first request or agent. System-owned bot chat titles (home chat, channel
 /// chats, duty runs) are never replaced (PRO-585).
 pub(crate) fn automatic_session_title(session: &SessionEntry, first_prompt: &str) -> bool {
-    if crate::bots::chat::has_fixed_title(session) {
+    if crate::bots::chat::has_fixed_title(session) || has_given_title(session) {
         return false;
     }
     // A title written for the session from its opening message is kept, even
@@ -1907,6 +1919,12 @@ pub(crate) fn update_session_meta(session_id: &str, patch: &SessionPatch) -> Res
     index::update_session(session_id, |s| {
         if let Some(title) = &patch.title {
             s.title = title.clone();
+            // An emptied one gives the choice back to the app.
+            if title.trim().is_empty() {
+                s.unknown.remove(GIVEN_TITLE_KEY);
+            } else {
+                s.unknown.insert(GIVEN_TITLE_KEY.into(), title.clone().into());
+            }
         }
         if let Some(pinned) = patch.pinned {
             s.pinned = pinned;
@@ -2540,6 +2558,19 @@ mod tests {
         let pinned = index::get("plain-short").unwrap();
         assert_eq!(pinned.title, "STL archive");
         assert_eq!(pinned.tabs[0].title.as_deref(), Some("STL archive"));
+
+        // 2b. A name given without pinning the tab (from the phone, or with the CLI) stays too, also when it reads like
+        // one the app makes: the start of the first message, or "Chat with …".
+        for (id, given) in [("given-start", "Clone this repo"), ("given-chat", "Chat with the design team")] {
+            bot_session(id, "Chat with Tony Stark", false, serde_json::json!({}));
+            said(id, "only", "clone this repo in ~/code/ai/ and zip stl files");
+            store::conversation_titles::name_tab(id, "only").unwrap();
+            update_session_meta(id, &SessionPatch { title: Some(given.into()), ..Default::default() }).unwrap();
+            assert!(adopt_agent_title(id).unwrap().is_none(), "{given}");
+            adopt_tab_titles(id).unwrap();
+            let kept = index::get(id).unwrap();
+            assert_eq!((kept.title.as_str(), kept.tabs[0].title.as_deref()), (given, Some(given)));
+        }
 
         // 3. New non-home bot chat with a long prompt gets its short generated name.
         bot_session("plain-long", "Chat with Tony Stark", false, serde_json::json!({}));

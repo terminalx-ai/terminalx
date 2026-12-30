@@ -98,7 +98,7 @@ pub(crate) fn has_fixed_title(entry: &SessionEntry) -> bool {
 /// Whether `entry` is a plain (non-home, non-channel, non-duty) bot chat still
 /// carrying its initial `"Chat with <bot>"` placeholder title (PRO-585).
 pub(crate) fn is_default_chat_title(entry: &SessionEntry) -> bool {
-    if session_bot(entry).is_none() || has_fixed_title(entry) {
+    if session_bot(entry).is_none() || has_fixed_title(entry) || crate::session_ops::has_given_title(entry) {
         return false;
     }
     entry.title.trim().strip_prefix("Chat with ").is_some_and(|rest| !rest.trim().is_empty())

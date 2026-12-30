@@ -231,12 +231,23 @@ fn chat(manager: &SessionManager, entry: &SessionEntry) -> Value {
     json!({
         "sessionId": entry.id,
         "tabId": tab.map(|tab| tab.id.clone()),
-        "title": entry.title,
+        "title": shown_title(entry),
         "modified": entry.modified,
         "home": is_home(entry),
         "duty": entry.automation.is_some(),
         "running": entry.tabs.iter().any(|tab| manager.is_running(&entry.id, &tab.id)),
     })
+}
+
+/// The name a chat is listed by: one still called "Chat with …" goes by what its tab is about, as in the window
+/// (`botChatTitle` in `src/components/bots/BotChatRow.tsx`).
+fn shown_title(entry: &SessionEntry) -> &str {
+    let tab = entry.active_tab.as_deref().and_then(|id| entry.tab(id)).or(entry.tabs.first());
+    let about = tab.and_then(|tab| tab.title.as_deref()).map(str::trim).filter(|title| !title.is_empty());
+    match about {
+        Some(about) if super::chat::is_default_chat_title(entry) => about,
+        _ => &entry.title,
+    }
 }
 
 /// The bot's home chat as it is, never made or brought back here: a notice

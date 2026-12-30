@@ -364,3 +364,26 @@ fn a_member_of_a_workspace_sees_nothing_of_another_members_bots() {
     let nobody = workspace_call(&manager, "list", &json!({}), None).unwrap().to_string();
     assert!(!nobody.contains("Atlas") && !nobody.contains("Iris"), "{nobody}");
 }
+
+/// A chat from before it was titled is still called "Chat with …": the phone lists it by what its tab is about, as
+/// the window does, and one with a name of its own by that.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_chat_nobody_named_is_listed_by_what_its_tab_is_about() {
+    let _home = bots_on();
+    let (manager, sink) = manager();
+    let bot = crate::bots::chat::hire(sink.as_ref(), "cto", "Atlas").unwrap();
+    let old = crate::bots::chat::new_chat(sink.as_ref(), &bot.id, None).unwrap();
+    let named = crate::bots::chat::work_chat(sink.as_ref(), &bot, "Hand-off from Iris: Check the runner".into(), "personal").unwrap();
+    for entry in [&old, &named] {
+        index::update_tab(&entry.id, &entry.tabs[0].id, |tab| {
+            tab.title = Some("Check why the build is slow".into());
+            Ok(())
+        })
+        .unwrap();
+    }
+    let chats = call(&manager, "home", &json!({"id": bot.id})).unwrap()["chats"].clone();
+    let title = |id: &str| chats.as_array().unwrap().iter().find(|chat| chat["sessionId"] == id).unwrap()["title"].clone();
+    assert_eq!(title(&old.id), "Check why the build is slow");
+    assert_eq!(title(&named.id), "Hand-off from Iris: Check the runner");
+}
