@@ -31,9 +31,49 @@ pub const HOOK_EVENTS: &[(&str, Option<&str>)] = &[
     ("PostToolUse", Some("*")),
     ("Notification", None),
     ("Stop", None),
+    (STOP_FAILURE, None),
     ("SubagentStop", None),
     ("SessionEnd", None),
 ];
+
+/// Called instead of `Stop` when an API error ends the turn. The CLI writes no end of such a turn to its transcript.
+pub const STOP_FAILURE: &str = "StopFailure";
+
+/// Leave out of `settings` what a CLI of `version` may not know. `StopFailure` came with 2.1.78, and a CLI before
+/// 2.1.101 ignores the whole file for one unknown name: every hook would go, the permission cards with them. So a
+/// version nobody knows yet is not asked for it either.
+pub fn for_version(settings: &mut Value, version: Option<&str>) {
+    let knows = |version: semver::Version| version >= semver::Version::new(2, 1, 78);
+    if !version.and_then(|version| semver::Version::parse(version).ok()).is_some_and(knows) {
+        if let Some(hooks) = settings["hooks"].as_object_mut() {
+            hooks.remove(STOP_FAILURE);
+        }
+    }
+}
+
+/// The version of the CLI a launch would run, if it is known. A launch holds its tab's lock, so the CLI is not waited
+/// for: one not asked yet is asked beside it, for the next launch.
+pub fn known_version() -> Option<String> {
+    let version = crate::harness::readiness::kept_version(&crate::binpath::resolve("claude")?);
+    if version.is_none() {
+        ask_version();
+    }
+    version
+}
+
+/// Ask the installed CLI for its version, off this thread: at the runtime's start, so that launches know it. A test's
+/// stand-in is not run for it.
+pub fn ask_version() {
+    if cfg!(test) {
+        return;
+    }
+    let asked = std::thread::Builder::new().name("claude-version".into()).spawn(|| {
+        crate::binpath::resolve("claude").and_then(|program| crate::harness::readiness::installed_version(&program))
+    });
+    if let Err(error) = asked {
+        log::warn!("ask Claude Code for its version: {error}");
+    }
+}
 
 /// How long the CLI waits for a hook. A permission card is answered by a
 /// person, so that one is given the CLI's default timeout; the rest only
@@ -919,6 +959,20 @@ mod tests {
         }
         assert_eq!(local["hooks"]["Stop"][0]["hooks"][0]["timeout"], 10);
         assert!(!local["hooks"]["Stop"][0]["hooks"][0]["command"].as_str().unwrap().contains("--local-owner-decision"));
+    }
+
+    #[test]
+    fn a_cli_that_does_not_know_stop_failure_is_not_asked_for_it() {
+        let asked = |version: Option<&str>| {
+            let mut settings = settings_json(Path::new("/opt/raccoon"));
+            for_version(&mut settings, version);
+            let hooks = settings["hooks"].as_object().unwrap();
+            assert!(hooks.contains_key("PermissionRequest") && hooks.contains_key("Stop"));
+            hooks.contains_key("StopFailure")
+        };
+        assert!(!asked(Some("2.1.77")) && !asked(Some("1.0.128")));
+        assert!(asked(Some("2.1.78")) && asked(Some("2.1.358")));
+        assert!(!asked(None) && !asked(Some("unknown")), "the permission cards come first");
     }
 
     #[test]

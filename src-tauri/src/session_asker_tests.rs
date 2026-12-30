@@ -256,6 +256,27 @@ fn a_turn_that_lost_its_connection_goes_on_by_itself() {
     }
 }
 
+/// Claude Code ends such a turn with `StopFailure`: a lost connection goes on by itself, a refused request does not.
+#[test]
+fn a_turn_claude_code_gave_up_goes_on_only_after_a_lost_connection() {
+    for (said, goes_on) in [("API Error: Connection error.", true), ("API Error: 400 The request was refused.", false)] {
+        let asked = Asked::new();
+        asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap();
+        asked.rig.up();
+        asked.takes(TEXT);
+        asked.hook("StopFailure", json!({ "error": "unknown", "last_assistant_message": said }));
+        assert!(!asked.rig.rt().lock().unwrap().turn_open, "{said}");
+        let entry = || asked.rig.manager.auto_resume().get(SESSION, TAB);
+        if goes_on {
+            asked.rig.wait("the timer", || entry().is_some());
+            assert!(entry().unwrap().cut_off.is_some(), "{said}");
+        } else {
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(entry(), None, "{said}");
+        }
+    }
+}
+
 /// A session that acts for a new bot, and the bot's id.
 fn of_a_bot(asked: &Asked) -> String {
     let mut settings = store::settings::load();

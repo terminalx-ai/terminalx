@@ -202,18 +202,24 @@ fn stamp_of(path: &std::path::Path) -> Option<Stamp> {
     Some((meta.modified().ok(), meta.len(), file))
 }
 
+/// What `path` said its version is, if it was asked since it last changed on
+/// disk: it is never run for this, so it may be asked under a lock.
+pub(crate) fn kept_version(path: &std::path::Path) -> Option<String> {
+    kept_as(path, stamp_of(path)?)
+}
+
+fn kept_as(path: &std::path::Path, stamp: Stamp) -> Option<String> {
+    VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).get(path).filter(|(kept, _)| *kept == stamp).map(|(_, version)| version.clone())
+}
+
 /// Cached `--version` probe, so repeated readiness checks never re-spawn
 /// `<cli> --version` unless the program changed on disk ([`Stamp`]). Only an
 /// answer is kept: a program too slow for the deadline once, on a busy
 /// computer, is asked again.
 pub(crate) fn installed_version(path: &std::path::Path) -> Option<String> {
     let stamp = stamp_of(path);
-    if let Some(stamp) = stamp {
-        if let Some((kept, version)) = VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
-            if *kept == stamp {
-                return Some(version.clone());
-            }
-        }
+    if let Some(version) = stamp.and_then(|stamp| kept_as(path, stamp)) {
+        return Some(version);
     }
 
     let mut version = std::process::Command::new(path);
@@ -390,8 +396,11 @@ mod tests {
         // On a busy computer the program can miss its deadline: that is no answer, and is asked again.
         let read = || (0..10).find_map(|_| installed_version(&program));
         install("0.176.0");
+        assert_eq!(kept_version(&program), None, "not asked yet, and not run for it");
         assert_eq!(read().as_deref(), Some("0.176.0"));
+        assert_eq!(kept_version(&program).as_deref(), Some("0.176.0"));
         install("0.180.0");
+        assert_eq!(kept_version(&program), None, "another program now");
         assert_eq!(read().as_deref(), Some("0.180.0"));
     }
 

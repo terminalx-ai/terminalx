@@ -15990,6 +15990,7 @@ impl SessionManager {
             (Some(_), _) => unsent::restart(unsent::said_in(&rt.log_path, tab.follow.conversation.as_deref()), tab.continuation, fork_from.is_none()),
         };
         let mut settings = claude::pty::settings_json(exe);
+        claude::pty::for_version(&mut settings, claude::pty::known_version().as_deref());
         // A user-managed route's credential helper, for this session only:
         // `--settings` sits above the user's and the checkout's files.
         if let Some(helper) = route.and_then(|route| route.api_key_helper.clone()) {
@@ -17290,6 +17291,22 @@ impl SessionManager {
         let Engine::Cli(p) = &mut rt.engine else { return };
         p.turn_tail.anticipate(want);
         self.apply(&mut rt, Payload::AssistantText { block: None, text: want.to_string() }, None);
+    }
+
+    /// Wait, briefly, for the transcript to deliver the error a `StopFailure`
+    /// hook reports, so that its record lands inside the turn it ended. The
+    /// hook's words are no answer and are never drawn as one.
+    fn settle_failure(&self, rt_arc: &Arc<Mutex<TabRuntime>>, tail: &Arc<tui::Tail>) {
+        let deadline = Instant::now() + tui::STOP_SETTLE;
+        loop {
+            {
+                let rt = rt_arc.lock().unwrap();
+                if !Self::has_tail(&rt, tail) || !rt.turn_open || rt.pending_api_error.is_some() { return; }
+            }
+            if Instant::now() >= deadline { return; }
+            std::thread::sleep(tui::POLL_INTERVAL);
+            self.pump(rt_arc, tail);
+        }
     }
 
     /// A `!` command's output came (#1294). The turn a `!command` from the
@@ -18597,9 +18614,13 @@ impl SessionManager {
                 return HookReply::default();
             }
         }
+        // A subagent that gave up has not ended the turn it works for.
+        if frame.event == claude::pty::STOP_FAILURE && !frame.payload["agent_id"].is_null() {
+            return HookReply::default();
+        }
         // Stop at hook receipt, before transcript settling/git snapshots, so
         // time spent waiting for display bookkeeping is not agent work.
-        if matches!(frame.event.as_str(), "Stop" | "SessionEnd") {
+        if matches!(frame.event.as_str(), "Stop" | claude::pty::STOP_FAILURE | "SessionEnd") {
             let rt = rt_arc.lock().unwrap();
             if !mine(&rt) { return HookReply::default(); }
             self.record_activity(&rt, TabStatus::Completed, store::activity::Source::Live);
@@ -18643,7 +18664,7 @@ impl SessionManager {
 
         // Codex creates its session on the first prompt; Claude announces
         // startup before accepting input, so its SessionStart proves less.
-        if (matches!(frame.event.as_str(), "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PermissionRequest" | "Stop") && source == claude::transcript::PromptSource::Reader)
+        if (matches!(frame.event.as_str(), "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PermissionRequest" | "Stop" | claude::pty::STOP_FAILURE) && source == claude::transcript::PromptSource::Reader)
             || (kind == CliKind::Codex && frame.event == "SessionStart") {
             let mut rt = rt_arc.lock().unwrap();
             if !mine(&rt) { return HookReply::default(); }
@@ -18891,6 +18912,26 @@ impl SessionManager {
                 rt.last_activity = Instant::now();
                 if rt.turn_open {
                     let completed = rt.pty_completion(final_text);
+                    let (status, text) = completed.boundary(true);
+                    let rt = self.close_open_turn_unlocked(&rt_arc, rt, status, text);
+                    self.after_turn_completed(&rt_arc, rt, completed);
+                    return HookReply::default();
+                }
+            }
+            // Claude Code gave up on an API error: it calls this instead of
+            // `Stop`, and its transcript never says that the turn is over.
+            claude::pty::STOP_FAILURE => {
+                let said = frame.payload["last_assistant_message"].as_str().map(str::trim).filter(|said| !said.is_empty());
+                self.settle_failure(&rt_arc, &tail);
+                let mut rt = rt_arc.lock().unwrap();
+                if !mine(&rt) { return HookReply::default(); }
+                rt.last_activity = Instant::now();
+                if rt.turn_open {
+                    let mut completed = rt.pty_completion(said.map(String::from));
+                    // Its error is not in the transcript yet: the hook's own words say what kind it is.
+                    if completed.result.is_ok() {
+                        completed.result = Err(said.map_or(RecoveryKind::Failed, RecoveryKind::classify));
+                    }
                     let (status, text) = completed.boundary(true);
                     let rt = self.close_open_turn_unlocked(&rt_arc, rt, status, text);
                     self.after_turn_completed(&rt_arc, rt, completed);

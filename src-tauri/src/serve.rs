@@ -927,6 +927,10 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
     let served = crate::hooks::serve(control_endpoint, on_hook, on_control);
     let (socket, bridge) = served.context("listen on the hook and control socket")?;
     log::info!("hook socket at {}", socket.display());
+    if !options.self_test {
+        // Before the first launch, which does not wait for it.
+        crate::harness::claude::pty::ask_version();
+    }
     // The decisions the handed-over hooks were waiting for are waited for here.
     #[cfg(unix)]
     {

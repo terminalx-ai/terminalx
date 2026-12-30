@@ -2831,7 +2831,7 @@ fn an_open_turn_recovers_on_its_next_tool_or_reasoning_event() {
 
 #[test]
 fn claude_api_error_at_the_pty_turn_boundary() {
-    for (resumed, stop_hook) in [(false, false), (true, false), (false, true)] {
+    for (resumed, stop_hook) in [(false, None), (true, None), (false, Some("Stop")), (false, Some("StopFailure"))] {
         let rig = Rig::working(CliKind::Claude);
         let message = "Provider could not finish this response";
         let record = json!({ "type": "assistant", "uuid": "api-error", "isApiErrorMessage": true,
@@ -2841,8 +2841,8 @@ fn claude_api_error_at_the_pty_turn_boundary() {
         if resumed {
             rig.append(&agent_text(CliKind::Claude, "resumed"));
         }
-        if stop_hook {
-            rig.hook("Stop", json!({ "last_assistant_message": message }));
+        if let Some(event) = stop_hook {
+            rig.hook(event, json!({ "error": "unknown", "last_assistant_message": message }));
         } else {
             rig.append(&first_turn().1);
             rig.advance(PATIENCE.settle);
@@ -2856,6 +2856,37 @@ fn claude_api_error_at_the_pty_turn_boundary() {
         assert_eq!(rig.observer.completed.lock().unwrap().len(), usize::from(resumed));
         assert_eq!(rig.observer.failed.lock().unwrap().len(), usize::from(!resumed));
         assert_eq!(rig.status(), if resumed { TabStatus::Completed } else { TabStatus::Waiting });
+    }
+}
+
+/// Since 2.1.78 the CLI calls `StopFailure`, not `Stop`, when it gives up on an API error, and writes no end of the
+/// turn to its transcript: the hook alone ends it, as a failure, whether its error line came before, later or never.
+#[test]
+fn a_turn_claude_code_gave_up_ends_as_failed_with_its_own_hook() {
+    let message = "API Error: 400 The request was refused.";
+    let record = format!("{}\n", json!({ "type": "assistant", "uuid": "api-error", "isApiErrorMessage": true, "error": "unknown",
+        "message": { "role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": message}] } }));
+    let gave_up = json!({ "hook_event_name": "StopFailure", "error": "unknown", "last_assistant_message": message });
+    for written in ["before", "later", "never"] {
+        let rig = Rig::working(CliKind::Claude);
+        // A subagent's failure ends nothing: the agent it works for goes on.
+        rig.hook("StopFailure", json!({ "agent_id": "worker", "error": "unknown", "last_assistant_message": message }));
+        assert!(rig.turn_open(), "{written}");
+        if written == "before" {
+            rig.append(&record);
+        }
+        rig.hook("StopFailure", gave_up.clone());
+        if written == "later" {
+            rig.append(&record);
+        }
+        let ends: Vec<_> = rig.events().into_iter().filter_map(|ev| match ev.payload {
+            Payload::TurnCompleted { status, final_text, .. } => Some((status, final_text)), _ => None,
+        }).collect();
+        assert_eq!(ends, [(TurnStatus::Error, Some(RecoveryKind::Failed.message().to_string()))], "{written}");
+        assert_eq!((rig.turn_open(), rig.status(), rig.banner()), (false, TabStatus::Waiting, Some(RecoveryKind::Failed)), "{written}");
+        assert!(rig.events().iter().all(|ev| !matches!(&ev.payload, Payload::AssistantText { text, .. } if text == message)), "{written}: an error is no answer");
+        assert!(rig.observer.completed.lock().unwrap().is_empty(), "{written}");
+        assert_eq!(*rig.observer.failed.lock().unwrap(), [RecoveryKind::Failed.message()], "{written}");
     }
 }
 
