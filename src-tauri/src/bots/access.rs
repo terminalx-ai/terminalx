@@ -39,6 +39,7 @@
 //! would do by habit or because text it read told it to; a bot with full
 //! access can still write any file on this Mac by other means.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -998,64 +999,14 @@ fn own_settings(
     // changes to or tells a program to work in.
     let trim = |word: &str| word.trim_matches(|c| matches!(c, '"' | '\'' | ';' | '&' | '|' | '(' | ')')).to_string();
     let raw: Vec<String> = command.split_whitespace().map(trim).collect();
-    let mut places: Vec<Option<String>> = vec![cwd.map(str::to_owned)];
-    // One command at a time, as the shell ends them (`cd;cat x`, `cd ~&&cat x`,
-    // a new line), so a folder change takes its folder from its own words only.
-    let mut changes = false;
-    // Redirections go first, with what they point at, wherever they stand
-    // (`cd ~/code>/dev/null`, `cd 2>&1 ~/code`, `&>`, `>|`): none is a folder
-    // to change to, and their `&` and `|` end no command.
-    static REDIRECTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(\d+|&)?(>>|>\||>&|<&|<>|>|<)[ \t]*(&?[^\s;&|()<>]+)?").expect("a valid pattern")
-    });
-    let unredirected = REDIRECTION.replace_all(&command, " ");
-    for part in unredirected.split([';', '&', '|', '\n', '(', ')', '{', '}']) {
-        let words: Vec<&str> = part.split_whitespace().map(|word| word.trim_matches(['"', '\''])).collect();
-        let mut targets: Vec<&str> = Vec::new();
-        for (at, word) in words.iter().enumerate() {
-            if matches!(*word, "cd" | "pushd") {
-                // Past its options. With no folder named it goes home; `-` goes back to one already read.
-                // Nor is a redirection its folder (`cd 2>/dev/null`, `cd > /dev/null ~`).
-                let mut after = words[at + 1..].iter();
-                let mut operand = None;
-                while let Some(next) = after.next() {
-                    let redirect = next.trim_start_matches(|c: char| c.is_ascii_digit());
-                    if redirect.starts_with(['>', '<']) {
-                        if redirect.chars().all(|c| matches!(c, '>' | '<')) { after.next(); }
-                    } else if next.contains(['>', '<']) {
-                        // A redirection in a form not known here: what follows it may or may not be the folder.
-                        return Some("a folder the command changes to, which cannot be told before it runs");
-                    } else if !(next.starts_with('-') && next.len() > 1) {
-                        operand = Some(next);
-                        break;
-                    }
-                }
-                match operand {
-                    Some(&"-") => {}
-                    Some(dir) if !dir.is_empty() => targets.push(dir),
-                    _ => targets.push("~"),
-                }
-                changes = true;
-            } else if matches!(*word, "-C" | "--directory" | "--chdir" | "--cwd") {
-                targets.extend(words.get(at + 1));
-                changes = true;
-            } else if let Some(dir) = ["--directory=", "--chdir=", "--cwd=", "-C"].iter().find_map(|option| word.strip_prefix(option)).filter(|dir| !dir.is_empty()) {
-                targets.push(dir.trim_matches(['"', '\'']));
-                changes = true;
-            }
-        }
-        for target in targets {
-            // Written out first; what is still a variable or a command's output
-            // then leads somewhere that cannot be read ahead of it.
-            let expanded = expand_home(target, &guarded.root);
-            let written = expanded.to_string_lossy();
-            if written.contains('$') || written.contains('`') {
-                return Some(UNKNOWN_FOLDER);
-            }
-            let from = places.last().cloned().flatten();
-            places.push(Some(resolved(&expanded, from.as_deref()).to_string_lossy().into_owned()));
-        }
+    let mut folders = Folders::new(&guarded.root, cwd);
+    if let Err(what) = folders.follow(&command, cwd.map(str::to_owned), true) {
+        return Some(what);
     }
+    let Folders { places, changes, words, texts, .. } = folders;
+    // Every word as it is written, and as the shell reads it: past its quotes,
+    // and with what a redirection points at, which is no argument of a program.
+    let written: Vec<String> = raw.iter().cloned().chain(words).collect();
     // `~name` is the home folder of whoever is named, the owner included, and
     // `~+` / `~-` a folder the shell keeps: none can be read from the word.
     let other_home = |word: &str| word.match_indices('~').any(|(at, _)| {
@@ -1069,13 +1020,13 @@ fn own_settings(
     // goes by it: every folder read above would be another one.
     let sets = |word: &String| ["HOME=", "TERMINALX_HOME=", "RACCOON_HOME=", "CDPATH="].iter().any(|name| word.starts_with(name));
     let uses_home = |word: &String| word.starts_with('~') || ["$HOME", "${HOME}", "$TERMINALX_HOME", "${TERMINALX_HOME}", "$RACCOON_HOME", "${RACCOON_HOME}"].iter().any(|name| word.contains(name));
-    if raw.iter().any(sets) && (changes || raw.iter().any(|word| !sets(word) && uses_home(word)) || raw.iter().filter(|word| sets(word)).any(|word| word.split_once('=').is_some_and(|(_, value)| uses_home(&value.to_string())))) {
+    if written.iter().any(sets) && (changes || written.iter().any(|word| !sets(word) && uses_home(word)) || written.iter().filter(|word| sets(word)).any(|word| word.split_once('=').is_some_and(|(_, value)| uses_home(&value.to_string())))) {
         return Some(OWN_HOME);
     }
     let named = |word: &str| places.iter().find_map(|place| guarded.word(word, place.as_deref()));
-    // Every word as it is written, also those a program takes before its
-    // subcommand, which the scan below may leave out.
-    if let Some(what) = raw.iter().find_map(|word| named(word)) {
+    // Also the words a program takes before its subcommand, which the scan
+    // below leaves out.
+    if let Some(what) = written.iter().chain(&texts).find_map(|word| named(word)) {
         return Some(what);
     }
     // The scan below reads `{` and `}` as the ends of commands, so a brace
@@ -1131,6 +1082,173 @@ fn own_settings(
             }
         }
         guard::CommandScan::Clear => None,
+    }
+}
+
+/// Where a command line goes, read from its simple commands as the shell takes
+/// them apart (`guard::simple_commands`).
+///
+/// It reads text and runs nothing: a path put together while the command runs
+/// (by a script, a variable, a program's output) is not seen, and a change is
+/// taken to have happened, also one that failed, was skipped or ended with its
+/// subshell.
+struct Folders<'a> {
+    root: &'a Path,
+    /// Every folder a word of it may be read from: where it runs, those it
+    /// changes to, and those it tells a program to work in.
+    places: Vec<Option<String>>,
+    /// Its words and what its redirections point at, past their quotes.
+    words: Vec<String>,
+    /// The same of the words that may be command lines for another program.
+    texts: Vec<String>,
+    /// It changes folder, or tells a program to.
+    changes: bool,
+    /// Where each text read as a command line leads, by where it starts.
+    seen: HashMap<(String, Option<String>, bool), Option<String>>,
+}
+
+impl<'a> Folders<'a> {
+    /// More texts than this in one command line are not read.
+    const MOST: usize = 4096;
+
+    fn new(root: &'a Path, cwd: Option<&str>) -> Self {
+        Self { root, places: vec![cwd.map(str::to_owned)], words: Vec::new(), texts: Vec::new(), changes: false, seen: HashMap::new() }
+    }
+
+    /// Reads `command` from the folder `from`, and says where the shell stands
+    /// after it, or why that cannot be told. `runs` is false for a word that a
+    /// program may run and may as well only show or store (`git commit -m
+    /// 'cd src; ls'`): its folders count, but it is not held to shell syntax.
+    fn follow(&mut self, command: &str, from: Option<String>, runs: bool) -> Result<Option<String>, &'static str> {
+        let key = (command.to_string(), from.clone(), runs);
+        if let Some(led) = self.seen.get(&key) {
+            return Ok(led.clone());
+        }
+        if self.seen.len() >= Self::MOST {
+            return Err(OPAQUE_SHELL);
+        }
+        self.seen.insert(key.clone(), from.clone());
+        let (mut commands, opaque) = guard::simple_commands(command);
+        if opaque.is_some_and(|why| why.contains("heredoc") || why.contains("process substitution")) {
+            // The scan decides about these; the folders are read around them.
+            commands = guard::simple_commands(&command.replace("<<", "  ").replace("<(", " (").replace(">(", " (")).0;
+        }
+        let mut here = from;
+        for simple in &commands {
+            here = self.step(simple, here, runs)?;
+        }
+        self.seen.insert(key, here.clone());
+        Ok(here)
+    }
+
+    /// One simple command, from `here`: where the shell stands after it.
+    fn step(&mut self, simple: &guard::Simple, here: Option<String>, runs: bool) -> Result<Option<String>, &'static str> {
+        let words = &simple.words;
+        let read = if runs { &mut self.words } else { &mut self.texts };
+        read.extend(words.iter().chain(&simple.redirected).map(|word| word.text.clone()));
+        let program = words.iter().position(|word| !guard::is_assignment(&word.text)).unwrap_or(words.len());
+        let wrapped = words.get(program).is_some_and(|word| guard::WRAPPERS.contains(&guard::base(&word.text)));
+        let shell = words.iter().any(|word| guard::SHELLS.contains(&guard::base(&word.text)));
+        // In backticks a text more often shows a command than runs it (`Run `cd $REPO` first`).
+        let shown = !runs && simple.backticks;
+        let mut after = here.clone();
+        // Where a program is told to work: each option goes on from the one before, and the shell stays where it is.
+        let mut inside = here.clone();
+        for (at, word) in words.iter().enumerate() {
+            // `cd` counts wherever it stands (`repeat 1 cd ~`), and moves the shell where a program is named.
+            let named = at == program || (wrapped && at > program);
+            if matches!(word.text.as_str(), "cd" | "pushd" | "chdir") {
+                self.changes = true;
+                if runs && named && simple.unclear {
+                    return Err(UNKNOWN_FOLDER);
+                }
+                // Past its options. With no folder named it goes home; `-` goes back to one already read.
+                let mut rest = words[at + 1..].iter();
+                let operand = loop {
+                    match rest.next() {
+                        Some(next) if next.text == "--" => break rest.next(),
+                        Some(next) if next.text.len() > 1 && next.text.starts_with('-') => {}
+                        other => break other,
+                    }
+                };
+                let to = match operand.filter(|dir| !dir.exact.is_empty()) {
+                    Some(dir) if dir.text == "-" => continue,
+                    Some(dir) => self.folder(dir, here.as_deref()),
+                    None => Ok(self.go(&expand_home("~", self.root), None)),
+                };
+                match to {
+                    Ok(to) if named => after = Some(to),
+                    Err(_) if shown => {}
+                    to => { to?; }
+                }
+                continue;
+            }
+            let joined = ["--directory=", "--chdir=", "--cwd=", "-C"].iter().find_map(|option| word.exact.strip_prefix(option)).filter(|dir| !dir.is_empty());
+            let told = if matches!(word.text.as_str(), "-C" | "--directory" | "--chdir" | "--cwd") {
+                self.changes = true;
+                if runs && simple.unclear && at + 2 >= words.len() {
+                    return Err(UNKNOWN_FOLDER);
+                }
+                words.get(at + 1).map(|dir| self.folder(dir, inside.as_deref()))
+            } else if let Some(dir) = joined {
+                self.changes = true;
+                if runs && simple.unclear && at + 1 == words.len() {
+                    return Err(UNKNOWN_FOLDER);
+                }
+                Some(self.folder(&guard::Word { exact: dir.to_string(), dynamic: word.dynamic, ..guard::Word::default() }, inside.as_deref()))
+            } else {
+                None
+            };
+            match told {
+                Some(Ok(to)) => inside = Some(to),
+                Some(Err(what)) if !shown => return Err(what),
+                _ => {}
+            }
+            if named && word.text == "eval" {
+                // Its words are one command line, run by this same shell.
+                let line = words[at + 1..].iter().map(|word| word.exact.as_str()).collect::<Vec<_>>().join(" ");
+                after = self.follow(&line, here.clone(), runs)?;
+                break;
+            }
+            // A word that is a command line itself, for a program to run (`find -exec sh -c '…'`, `trap '…' EXIT`).
+            if word.line {
+                self.follow(&word.exact, inside.clone(), runs && shell)?;
+            }
+        }
+        Ok(after)
+    }
+
+    /// The folder `dir` names from `base`, as the shell expands the word. What
+    /// is still a variable or a command's output after that leads somewhere
+    /// that cannot be read ahead of it.
+    fn folder(&mut self, dir: &guard::Word, base: Option<&str>) -> Result<String, &'static str> {
+        let word = dir.exact.as_str();
+        let tilde = word.starts_with('~');
+        let prefix = word.find('/').unwrap_or(word.len());
+        // Quoted, `~` is a folder of that name, and `$HOME` only text. Shells differ on `~"/x"`.
+        let plain = match dir.quoted {
+            Some(0) if tilde => {
+                self.go(&expand_home(word, self.root), base);
+                true
+            }
+            Some(at) if tilde && at <= prefix => return Err(UNKNOWN_FOLDER),
+            _ => !tilde && !dir.dynamic,
+        };
+        let expanded = if plain { PathBuf::from(word) } else { expand_home(word, self.root) };
+        let written = expanded.to_string_lossy();
+        if written.contains('$') || written.contains('`') {
+            return Err(UNKNOWN_FOLDER);
+        }
+        Ok(self.go(&expanded, base))
+    }
+
+    fn go(&mut self, dir: &Path, base: Option<&str>) -> String {
+        let to = resolved(dir, base).to_string_lossy().into_owned();
+        let place = Some(to.clone());
+        if !self.places.contains(&place) {
+            self.places.push(place);
+        }
+        to
     }
 }
 
