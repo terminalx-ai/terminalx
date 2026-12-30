@@ -2023,13 +2023,15 @@ mod tests {
                 observe_at(&peer, 2, done());
             }
             std::fs::write(repo.path().join("a.txt"), "edited\n").unwrap();
-            let before = git::starts_for_test();
+            git::take_starts_for_test();
             observe_at(&session, 2, done());
-            let starts = git::starts_for_test() - before;
+            let starts = git::take_starts_for_test();
             let turn = load(&session.id, &session.tabs[0].id).unwrap().turns.remove(0);
             assert!(!turn.concurrent_unknown, "every picture is there");
             starts
         };
+        // What Git is asked once for the whole process is asked here.
+        starts(1);
         assert_eq!(starts(5), starts(1));
     }
 

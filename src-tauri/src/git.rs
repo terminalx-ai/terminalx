@@ -165,18 +165,18 @@ fn is_only_git_lfs_hook_content(content: &str, hook_name: &str) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_STARTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static TEST_STARTS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// How often this thread has set out to run Git.
+/// What this thread has set out to ask Git since the last call, in order.
 #[cfg(test)]
-pub(crate) fn starts_for_test() -> u64 {
-    TEST_STARTS.with(|starts| starts.get())
+pub(crate) fn take_starts_for_test() -> Vec<String> {
+    TEST_STARTS.with(|starts| starts.take())
 }
 
 pub(crate) fn git() -> Command {
     #[cfg(test)]
-    TEST_STARTS.with(|starts| starts.set(starts.get() + 1));
+    TEST_STARTS.with(|starts| starts.borrow_mut().push(String::new()));
     let mut c = Command::new(crate::binpath::resolve("git").unwrap_or_else(|| PathBuf::from("git")));
     c.env("PATH", crate::binpath::login_path());
     c.env("GIT_TERMINAL_PROMPT", "0");
@@ -325,6 +325,10 @@ fn bound_at(cwd: &Path) -> Option<(std::os::unix::io::RawFd, PathBuf)> {
 /// started in a bound checkout when `cwd` names one (see `bind`).
 pub(crate) fn git_in(cwd: &Path, args: &[&str]) -> Command {
     let mut command = git();
+    #[cfg(test)]
+    TEST_STARTS.with(|starts| {
+        if let Some(start) = starts.borrow_mut().last_mut() { *start = subcommand(args).unwrap_or_default().to_string(); }
+    });
     command.args(hooks_for(cwd, args));
     if subcommand(args).is_some_and(is_lfs_smudge_subcommand) {
         command.args(NO_LFS_SMUDGE_ARGS);
