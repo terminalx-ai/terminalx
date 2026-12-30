@@ -192,6 +192,7 @@ describe("renaming a chat in the list", () => {
       "Rename",
       expect.stringMatching(/^Pin$/),
       "Mark as unread",
+      "Set aside",
       "Fork into a new session",
       "Share…",
       "Move to section",
@@ -493,9 +494,9 @@ describe("row shapes in the status and list layouts", () => {
     expect(mark.closest("[data-row-slot]")).toBeTruthy();
   });
 
-  it("leaves Group by Project rows one line, with no subline or fixed slot, and marks unread with the dot there too", async () => {
+  it("leaves Group by Project rows one line when the second line is off, with no subline or fixed slot, and marks unread with the dot there too", async () => {
     await boot([...sessionsFor(), session("said", "/repos/web", at(2), { worktreeName: "notes", cwd: "/repos/web/.raccoon/worktrees/notes", branch: "raccoon/notes" }, "completed")]);
-    prefs.setPrefs({ sidebarLayout: "simple" });
+    prefs.setPrefs({ sidebarLayout: "simple", sidebarSecondLine: false });
     mount();
     // Here a row stands for a branch: its sessions are listed in its attribute (sessions on main fold under main).
     const branchRow = (id: string) => document.querySelector<HTMLElement>(`[data-row-sessions~="${id}"]`)!;

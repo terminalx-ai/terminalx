@@ -307,7 +307,6 @@ it("asks for the resources again with the next usage refresh and on focus, since
   function Probe() { observed = store.useStatus(); return null; }
   render(<Probe />);
   mocks.overview.mockRejectedValueOnce(new Error("not yet"));
-  mocks.overview.mockRejectedValueOnce(new Error("not yet"));
   await act(async () => { await store.bootStatus(); await vi.advanceTimersByTimeAsync(0); });
   expect(observed.resourcesAvailable).toBe(false);
   await act(async () => { await store.refreshUsage(); await vi.advanceTimersByTimeAsync(0); });

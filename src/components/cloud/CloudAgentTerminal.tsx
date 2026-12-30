@@ -3,6 +3,7 @@ import type { WorkspaceYou } from "@terminalx/portable/workspace";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
 import { viewerText } from "@/components/cloud/CloudTerminalPane";
+import { inputErrorText } from "@/lib/cloudTerminals";
 import { useMachinePlace } from "@/components/cloud/workspacePlace";
 import { usePeople } from "@/lib/cloudPeople";
 import {

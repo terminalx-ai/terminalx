@@ -241,10 +241,10 @@ describe("cloud organizations in the sidebar", () => {
     const api = within(acme).getByRole("group", { name: "acme/api" });
     expect(within(api).queryAllByTestId("cloud-workspace-group")).toHaveLength(0);
     const fix = within(api).getByRole("button", { name: /^Fix login redirect/ });
-    // As 02.04: the mark leads, and the row ends in its PR number or its time, not its branch.
+    // The mark leads, the row ends in its PR number or its time, and its branch stands on the second line.
     expect(fix.querySelector("[data-session-status]")).toBeTruthy();
     expect(fix.querySelector("[data-row-meta]")).toBeTruthy();
-    expect(fix.textContent).not.toContain("terminalx/fix-login");
+    expect(within(fix).getByTestId("row-second-line").textContent).toContain("terminalx/fix-login");
     expect(within(api).getByRole("button", { name: /^Add tests/ })).toBeTruthy();
     // Beta's one workspace lists its sessions directly under the project.
     const beta = orgSection(OTHER);

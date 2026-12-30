@@ -239,7 +239,8 @@ export function runText(run: Pick<CloudScheduleRun, "state" | "category">, webho
   const state = RUN_STATE[run.state] ?? sentenceCase(run.state);
   if (!run.category || run.state === "completed") return state;
   const webhookReason = webhookAvailable ? WEBHOOK_RUN_CATEGORY[run.category] : undefined;
-  return `${state}: ${webhookReason ?? RUN_CATEGORY[run.category] ?? plainWords(run.category)}`;
+  const unknown = plainWords(run.category);
+  return `${state}: ${webhookReason ?? RUN_CATEGORY[run.category] ?? `${unknown.charAt(0).toLowerCase()}${unknown.slice(1)}`}`;
 }
 
 /** What started a run: "Schedule", "GitHub", "Started by hand". */

@@ -479,7 +479,7 @@ describe("a settled turn's header and footer", () => {
     expect(screen.getByTestId("turn-fold").textContent).toBe("Thought for 9s");
   });
 
-  it.each([["aborted", "Stopped after 14s"], ["failed", "Failed after 14s"]])("says once, in the head, that a turn %s, and leaves the time in the footer", (status, words) => {
+  it.each([["aborted", "Stopped after 14s"], ["failed", "Failed after 14s"]] as const)("says once, in the head, that a turn %s, and leaves the time in the footer", (status, words) => {
     setPrefs({ foldToolCalls: true });
     const { container } = render(<TurnBlock turn={worked(status)} sessionId="s" stream={[]} working={false} />);
     expect(screen.getByTestId("turn-fold").textContent).toContain(words);
