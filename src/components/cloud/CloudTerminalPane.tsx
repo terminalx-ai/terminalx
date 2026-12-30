@@ -8,7 +8,7 @@ import { RotateCcw } from "@/icons";
 import { errorMessage } from "@/lib/api";
 import { TERMINAL_APPROVER_REASON, canDrive } from "@/lib/cloudCollab";
 import { usePeople } from "@/lib/cloudPeople";
-import { cloudTerminalFactory, errorCode, takeControl, type CloudTerminal } from "@/lib/cloudTerminals";
+import { cloudTerminalFactory, errorCode, inputErrorText, takeControl, type CloudTerminal } from "@/lib/cloudTerminals";
 import { getInstance } from "@/lib/terminal";
 import { terminalSize } from "@/lib/terminalFit";
 import { useMachinePlace } from "./workspacePlace";
@@ -176,26 +176,4 @@ export function viewerText(
   if (terminal.tabId && terminal.control === "none") return "Nobody controls this terminal yet; you are watching.";
   if (manage || mayControl) return "Another device controls this terminal's input and size; you are watching.";
   return "View only: this attachment cannot type into or resize terminals.";
-}
-
-export function inputErrorText(code: string, agent = false, machineName?: string): string {
-  if (agent && code === "unavailable") return "the agent is not running.";
-  switch (code) {
-    case "lease_held":
-      return "someone else is driving this tab.";
-    case "not_controller":
-      return "another device controls this terminal. Take control to type.";
-    case "forbidden":
-      return machineName
-        ? `your access to ${machineName} does not allow typing in terminals.`
-        : "your access to this VM does not allow typing in terminals (it needs a VM admin, or a driver who can approve permissions).";
-    case "unavailable":
-      return "the shell has exited.";
-    case "not_found":
-      return "the terminal no longer exists.";
-    case "not connected":
-      return machineName ? `not connected to ${machineName}.` : "not connected to the VM.";
-    default:
-      return code;
-  }
 }

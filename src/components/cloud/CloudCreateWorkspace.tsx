@@ -42,6 +42,7 @@ import { cloudOrgArg, rememberCreatedWorkspace } from "@/lib/cloudCatalog";
 import { creatableProviders, noProviderRefusal, pausedProviders } from "@/lib/hiddenProviders";
 import { cloudProviderLabel } from "@/lib/cloudProviders";
 import { AllowNewMachines } from "./AllowNewMachines";
+import { ErrorDetails } from "./ErrorDetails";
 import { errorCode } from "@/lib/cloudTerminals";
 import { getAccount, useAccount } from "@/lib/account";
 import { managesOrganization } from "@/lib/multiOrg";
@@ -271,7 +272,7 @@ export function CloudCreateWorkspace({
     >
       <DialogScrollArea aria-label="VM settings" className="flex flex-auto flex-col gap-6 -mx-1 px-1 py-1">
         {loadError && (
-          <Notice tone="failed" title={`Cloud VMs are unavailable (${loadError}).`} action={
+          <Notice tone="failed" title="Cloud VMs could not be loaded" action={
             <Button
               size="sm"
               variant="secondary"
@@ -282,7 +283,9 @@ export function CloudCreateWorkspace({
             >
               Try again
             </Button>
-          } />
+          }>
+            <ErrorDetails>{loadError}</ErrorDetails>
+          </Notice>
         )}
         {providers && usable.length === 0 && (
           <NoProvider providers={providers} organizationId={organizationId} onAllowed={showProviders} />
@@ -292,7 +295,8 @@ export function CloudCreateWorkspace({
           <legend className="mb-1.5 text-sm font-medium">Which repository?</legend>
           {repositoriesError && (
             <Notice tone="failed" action={<Button size="sm" variant="secondary" onClick={loadRepositories}>Try again</Button>}>
-              {`The organization's repositories could not be loaded (${repositoriesError}).`}
+              The organization's repositories could not be loaded. Nothing was changed. Try again.
+              <ErrorDetails>{repositoriesError}</ErrorDetails>
             </Notice>
           )}
           {selected?.length === 0 && (
