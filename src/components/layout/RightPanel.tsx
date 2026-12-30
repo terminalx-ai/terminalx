@@ -63,8 +63,8 @@ import { getSwarmSnapshot, type SwarmRpcClient, type SwarmTransportTarget } from
 import { setupActive, useWorkspaceSetup } from "@/lib/workspaceSetup";
 import { normalizeHandle, type SwarmWorker } from "@/lib/swarmBoard";
 import { showSwarmAgent } from "@/lib/swarmBoardMemory";
-import { openTarget, setActiveTab } from "@/lib/sessions";
-import { closeReview, confirmEndShells, openSwarmWorkerTab } from "@/lib/tabActions";
+import { closeReview, confirmEndShells } from "@/lib/tabActions";
+import { openWorkerChat } from "@/lib/workerChat";
 import { openWorkspaceDelete, openWorkspaceRemove } from "@/lib/dialogs";
 import { api, type PullRequest } from "@/lib/api";
 import { openBrowserPage } from "@/lib/browser";
@@ -1160,20 +1160,6 @@ export const RightPanel = memo(function RightPanel({
     [openSubagents, activeAuxTab, visibleOpenCoreTabs, openPanelFiles, visibleOpenTerminals, openHubTabs, showOpenCoreTab],
   );
 
-  const focusWorkerSession = useCallback(
-    (worker: SwarmWorker) => {
-      if (!worker.tabId) return;
-      const targetSessionId = worker.sessionId ?? sessionId;
-      if (!targetSessionId) return;
-      if (worker.sessionId && worker.sessionId !== sessionId) {
-        openTarget({ sessionId: worker.sessionId, tabId: worker.tabId });
-      } else {
-        void setActiveTab(targetSessionId, worker.tabId).catch(() => {});
-      }
-    },
-    [sessionId],
-  );
-
   const handleSelectSwarmWorker = useCallback(
     (worker: SwarmWorker) => {
       openSubagentTab(worker);
@@ -1183,12 +1169,8 @@ export const RightPanel = memo(function RightPanel({
 
   // "Open tab" on a worker's Members row: its agent tab, pinned in the strip so it stays after a switch away.
   const handleOpenSwarmWorkerTab = useCallback(
-    (worker: SwarmWorker) => {
-      const targetSessionId = worker.sessionId ?? sessionId;
-      if (!worker.tabId || !targetSessionId) return;
-      if (!openSwarmWorkerTab(targetSessionId, worker.tabId)) focusWorkerSession(worker);
-    },
-    [sessionId, focusWorkerSession],
+    (worker: SwarmWorker) => openWorkerChat(worker, sessionId, { keep: true }),
+    [sessionId],
   );
 
   // Files close one after another, each asking about unsaved changes in turn; a cancelled discard
@@ -2787,7 +2769,7 @@ export const RightPanel = memo(function RightPanel({
           {activeSubagent && (
             <RightPanelSubagentTab
               worker={activeSubagent}
-              onFocusTab={() => focusWorkerSession(activeSubagent)}
+              onFocusTab={() => openWorkerChat(activeSubagent, sessionId)}
               onManage={effectiveSwarmId ? () => {
                 showSwarmAgent(effectiveSwarmId, normalizeHandle(activeSubagent.name));
                 openCoreTab("swarm");
