@@ -83,6 +83,7 @@ vi.mock("expo-crypto", () => ({
 // SecureStore is native: tests use an in-memory keychain map unless a test defines its own mock.
 const defaultSecureStore = ((globalThis as { __terminalxTestSecureStore?: Map<string, string> }).__terminalxTestSecureStore ??= new Map<string, string>());
 vi.mock("expo-secure-store", () => ({
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
   getItemAsync: async (key: string) => defaultSecureStore.get(key) ?? null,
   setItemAsync: async (key: string, value: string) => { defaultSecureStore.set(key, value); },

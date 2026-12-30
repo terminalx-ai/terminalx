@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({
   asyncStorage: new Map<string, string>(),
   secureStore: new Map<string, string>(),
   secureSetOpts: [] as unknown[],
+  secureGetError: null as Error | null,
+  secureSetError: null as Error | null,
 }));
 
 vi.mock("@react-native-async-storage/async-storage", () => ({
@@ -20,9 +22,14 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
 }));
 
 vi.mock("expo-secure-store", () => ({
+  AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 1,
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 5,
-  getItemAsync: async (key: string) => mocks.secureStore.get(key) ?? null,
+  getItemAsync: async (key: string) => {
+    if (mocks.secureGetError) throw mocks.secureGetError;
+    return mocks.secureStore.get(key) ?? null;
+  },
   setItemAsync: async (key: string, value: string, opts?: unknown) => {
+    if (mocks.secureSetError) throw mocks.secureSetError;
     mocks.secureSetOpts.push(opts);
     mocks.secureStore.set(key, value);
   },
@@ -43,6 +50,8 @@ beforeEach(async () => {
   mocks.asyncStorage.clear();
   mocks.secureStore.clear();
   mocks.secureSetOpts.length = 0;
+  mocks.secureGetError = null;
+  mocks.secureSetError = null;
   resetLocalStorageKeyCacheForTests();
   await clearTranscriptCaches();
 });
@@ -56,7 +65,7 @@ describe("S-48: encrypted local-host transcripts, saved summaries, drafts, and s
     expect(isSealedLocalEnvelope(sealed)).toBe(true);
     expect(sealed).not.toContain("production API key");
     expect(mocks.secureStore.has(LOCAL_STORAGE_KEY)).toBe(true);
-    expect(mocks.secureSetOpts[0]).toEqual({ keychainAccessible: 5 });
+    expect(mocks.secureSetOpts[0]).toEqual({ keychainAccessible: 1 });
 
     // Same purpose decrypts cleanly (even after process restart / cache clear).
     resetLocalStorageKeyCacheForTests();
@@ -102,5 +111,39 @@ describe("S-48: encrypted local-host transcripts, saved summaries, drafts, and s
     mocks.asyncStorage.set("terminalx:draft-id:host-1:s-1:t-1", JSON.stringify({ id: "1", content: "abc" }));
     await clearTranscriptCaches();
     expect(mocks.asyncStorage.size).toBe(0);
+  });
+
+  it("migrates an existing Keychain entry to AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY without rotating the key", async () => {
+    const purpose = "terminalx:draft:host-1:s-1:t-1";
+    const sealed = await sealLocalString("keep-me", purpose);
+    const originalRaw = mocks.secureStore.get(LOCAL_STORAGE_KEY)!;
+
+    // Simulate process restart with an existing Keychain entry written under the older accessibility.
+    resetLocalStorageKeyCacheForTests();
+    mocks.secureSetOpts.length = 0;
+
+    expect(await openLocalString(sealed, purpose)).toBe("keep-me");
+    expect(mocks.secureStore.get(LOCAL_STORAGE_KEY)).toBe(originalRaw);
+    expect(mocks.secureSetOpts).toEqual([{ keychainAccessible: 1 }]);
+
+    // Even if the in-place accessibility upgrade write fails, reading the existing key still succeeds.
+    resetLocalStorageKeyCacheForTests();
+    mocks.secureSetError = new Error("Calling the 'setValueWithKeyAsync' function has failed\n→ Caused by: User interaction is not allowed.");
+    expect(await openLocalString(sealed, purpose)).toBe("keep-me");
+  });
+
+  it("does not rotate or overwrite the key when Keychain refuses reads while locked", async () => {
+    const purpose = "terminalx:draft:host-1:s-1:t-1";
+    const sealed = await sealLocalString("preserved", purpose);
+    const originalRaw = mocks.secureStore.get(LOCAL_STORAGE_KEY)!;
+
+    resetLocalStorageKeyCacheForTests();
+    mocks.secureGetError = new Error("Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: User interaction is not allowed.");
+    await expect(openLocalString(sealed, purpose)).rejects.toThrow("User interaction is not allowed.");
+    expect(mocks.secureStore.get(LOCAL_STORAGE_KEY)).toBe(originalRaw);
+
+    // Once unlocked, the original key still decrypts existing data.
+    mocks.secureGetError = null;
+    expect(await openLocalString(sealed, purpose)).toBe("preserved");
   });
 });

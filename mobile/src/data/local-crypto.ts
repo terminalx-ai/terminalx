@@ -7,19 +7,26 @@ import { nativeOpen, nativeSeal } from "./native-seal";
  * Device-bound AES-256-GCM encryption for local-host data cached in `AsyncStorage`
  * (transcript chunks, saved session summaries, and unsent prompt drafts; S-48).
  *
- * The 256-bit key lives only in `SecureStore` under `WHEN_UNLOCKED_THIS_DEVICE_ONLY`,
+ * The 256-bit key lives only in `SecureStore` under `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`,
  * so app-container backups or post-sign-out storage dumps cannot read cached local
- * conversations or drafts.
+ * conversations or drafts, while background wakes (grace window, remote notifications,
+ * iOS prewarming) after first unlock do not fail with `errSecInteractionNotAllowed`.
  */
 export const LOCAL_STORAGE_KEY = "terminalx.local.storage.key.v1";
+const afterFirstUnlockThisDeviceOnly = (): SecureStore.KeychainAccessibilityConstant | undefined =>
+  "AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY" in SecureStore
+    ? SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY
+    : undefined;
 const SECURE_OPTIONS: SecureStore.SecureStoreOptions = {
-  keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+  keychainAccessible: afterFirstUnlockThisDeviceOnly() ?? SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
 };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 let cachedKey: Uint8Array | null = null;
 let keyInFlight: Promise<Uint8Array> | null = null;
+let keyGeneration = 0;
+let migratedAccessibility = false;
 
 interface SealedEnvelope {
   v: 1;
@@ -35,15 +42,28 @@ function aadFor(purpose: string): Uint8Array {
 export async function getLocalStorageKey(): Promise<Uint8Array> {
   if (cachedKey) return cachedKey;
   if (keyInFlight) return keyInFlight;
+  const started = keyGeneration;
   const run = (async () => {
-    // Do not swallow transient Keychain errors (e.g. device locked during background wake)
+    // Do not swallow transient Keychain errors (e.g. device locked before first unlock)
     // as "key missing", which would rotate and overwrite the key and break local caches.
     const existing = await SecureStore.getItemAsync(LOCAL_STORAGE_KEY, SECURE_OPTIONS);
     if (existing) {
       try {
         const decoded = unb64(existing);
         if (decoded.length === KEY_LEN) {
-          cachedKey = decoded;
+          // Existing installs created this key under `WHEN_UNLOCKED_THIS_DEVICE_ONLY`.
+          // Re-writing the same value with `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY` atomically
+          // updates `kSecAttrAccessible` in place via `SecItemUpdate` so later background
+          // wakes do not fail with `errSecInteractionNotAllowed`.
+          if (!migratedAccessibility && afterFirstUnlockThisDeviceOnly() !== undefined) {
+            try {
+              await SecureStore.setItemAsync(LOCAL_STORAGE_KEY, existing, SECURE_OPTIONS);
+              if (keyGeneration === started) migratedAccessibility = true;
+            } catch {
+              // Best-effort upgrade: still return the valid key and retry on a future launch.
+            }
+          }
+          if (keyGeneration === started) cachedKey = decoded;
           return decoded;
         }
       } catch {
@@ -52,26 +72,33 @@ export async function getLocalStorageKey(): Promise<Uint8Array> {
     }
     const created = secureRandom.bytes(KEY_LEN);
     await SecureStore.setItemAsync(LOCAL_STORAGE_KEY, b64(created), SECURE_OPTIONS);
-    cachedKey = created;
+    if (keyGeneration === started) {
+      migratedAccessibility = true;
+      cachedKey = created;
+    }
     return created;
-  })();
-  keyInFlight = run.finally(() => {
+  })().finally(() => {
     if (keyInFlight === run) keyInFlight = null;
   });
+  keyInFlight = run;
   return run;
 }
 
 /** Deletes the device-bound key from SecureStore and clears the in-memory cache (called on sign-out). */
 export async function clearLocalStorageKey(): Promise<void> {
+  keyGeneration++;
   cachedKey = null;
   keyInFlight = null;
+  migratedAccessibility = false;
   await SecureStore.deleteItemAsync(LOCAL_STORAGE_KEY, SECURE_OPTIONS).catch(() => undefined);
 }
 
 /** Resets only the in-memory key cache (for tests simulating app restart). */
 export function resetLocalStorageKeyCacheForTests(): void {
+  keyGeneration++;
   cachedKey = null;
   keyInFlight = null;
+  migratedAccessibility = false;
 }
 
 export function isSealedLocalEnvelope(raw: string): boolean {
