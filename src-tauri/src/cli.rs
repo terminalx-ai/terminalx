@@ -192,6 +192,10 @@ Usage:
   terminalx bots memory list [--bot BOT] [--place PLACE] [--json]
   terminalx bots memory tidy --plan JSON [--bot BOT] [--json]
   terminalx bots suggest --title TITLE --why TEXT [--json]
+  terminalx bots fix log --title TITLE --summary TEXT [--project PROJECT] [--minutes N] [--diff-file PATH] [--file PATH]... [--pr-url URL] [--bot BOT] [--json]
+  terminalx bots fixes list [--state STATE] [--project PROJECT] [--all] [--json]
+  terminalx bots fixes dismiss ID [--json]
+  terminalx bots fixes apply ID [--pr-url URL] [--mark-applied] [--json]
   terminalx bots items list [--all] [--bot BOT] [--json]
   terminalx bots items show ITEM [--bot BOT] [--json]
   terminalx bots items add --title TITLE [--summary TEXT] [--done "TEXT | HOW"]... [--start] [--asked-by WHO] [--json]
@@ -1871,7 +1875,7 @@ fn parse_pipelines(tokens: &mut Tokens) -> Result<Action, ControlError> {
 /// slug, id or name. The app answers `bots_off` while Settings → Experimental
 /// → Bots is off.
 fn parse_bots(tokens: &mut Tokens) -> Result<Action, ControlError> {
-    const COMMANDS: &str = "list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, handoff, tell, handoffs, suggest, post, reply, message or duty-off";
+    const COMMANDS: &str = "list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, handoff, tell, handoffs, suggest, fix, fixes, post, reply, message or duty-off";
     let command = tokens.required_front(&format!("bots command ({COMMANDS})"))?;
     let said = |tokens: &mut Tokens, option: &str, what: &str| -> Result<String, ControlError> {
         match tokens.option(option)? {
@@ -1915,6 +1919,7 @@ fn parse_bots(tokens: &mut Tokens) -> Result<Action, ControlError> {
         "items" => parse_bot_items(tokens),
         "handoff" | "tell" | "handoffs" => parse_bot_handoffs(&command, tokens),
         "suggest" => parse_bot_suggest(tokens),
+        "fix" | "fixes" => parse_bot_fixes(tokens),
         "post" | "reply" => parse_bot_channels(&command, tokens),
         // From a bot's own chat or duty run (PRO-472): a hand-off, a question or a status for another bot.
         "message" => {
@@ -2175,6 +2180,94 @@ fn parse_bot_suggest(tokens: &mut Tokens) -> Result<Action, ControlError> {
         }
     }
     rpc("bots.suggest", params, tokens)
+}
+
+/// Recurring friction and suggested fixes logged by bots:
+/// `bots fix log`, `bots fixes list`, `bots fixes dismiss`, `bots fixes apply`.
+fn parse_bot_fixes(tokens: &mut Tokens) -> Result<Action, ControlError> {
+    const FIX_COMMANDS: &str = "log, list, dismiss or apply";
+    let action = tokens.required_front(&format!("bots fixes command ({FIX_COMMANDS})"))?;
+    let mut params = json!({});
+    if let Some(caller) = calling_session() {
+        params["caller"] = caller;
+    }
+    match action.as_str() {
+        "log" => {
+            for (option, key, what) in [
+                ("--title", "title", "what to fix, in one line"),
+                ("--summary", "summary", "one-sentence summary"),
+            ] {
+                match tokens.option(option)? {
+                    Some(value) if !value.trim().is_empty() => params[key] = json!(value),
+                    _ => return Err(invalid(format!("bots fix log needs {option} TEXT: {what}."))),
+                }
+            }
+            for (option, key) in [
+                ("--project", "project"),
+                ("--pr-url", "prUrl"),
+                ("--bot", "bot"),
+                ("--state", "state"),
+            ] {
+                if let Some(value) = tokens.option(option)? {
+                    params[key] = json!(value);
+                }
+            }
+            if let Some(minutes) = tokens.option("--minutes")? {
+                let value: u64 = minutes
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| invalid("--minutes is a positive whole number of minutes."))?;
+                params["minutes"] = json!(value);
+            }
+            if let Some(diff_file) = tokens.option("--diff-file")? {
+                let diff = std::fs::read_to_string(&diff_file)
+                    .map_err(|error| invalid(format!("Could not read --diff-file {diff_file}: {error}")))?;
+                params["diff"] = json!(diff);
+            }
+            let files = tokens.options("--file")?;
+            if !files.is_empty() {
+                params["files"] = json!(files);
+            }
+            rpc("bots.fixes.log", params, tokens)
+        }
+        "list" => {
+            if let Some(state) = tokens.option("--state")? {
+                params["state"] = json!(state);
+            }
+            if let Some(project) = tokens.option("--project")? {
+                params["project"] = json!(project);
+            }
+            if tokens.flag("--all")? {
+                params["all"] = json!(true);
+            }
+            rpc("bots.fixes.list", params, tokens)
+        }
+        "dismiss" => {
+            let id = tokens.required_front("fix id")?;
+            if id.trim().is_empty() {
+                return Err(invalid("bots fixes dismiss needs the fix id."));
+            }
+            params["id"] = json!(id);
+            rpc("bots.fixes.dismiss", params, tokens)
+        }
+        "apply" => {
+            if let Some(pr_url) = tokens.option("--pr-url")? {
+                params["prUrl"] = json!(pr_url);
+            }
+            if tokens.flag("--mark-applied")? {
+                params["markApplied"] = json!(true);
+            }
+            let id = tokens.required_front("fix id")?;
+            if id.trim().is_empty() {
+                return Err(invalid("bots fixes apply needs the fix id."));
+            }
+            params["id"] = json!(id);
+            rpc("bots.fixes.apply", params, tokens)
+        }
+        other => Err(invalid(format!("Unknown bots fixes command {other}. Use {FIX_COMMANDS}."))),
+    }
 }
 
 /// A bot's memory (PRO-470): one dated note per line. From a bot's own chat
@@ -3120,7 +3213,23 @@ mod tests {
         assert_eq!(inside[4], json!({"bot": "atlas", "caller": caller}));
         assert_eq!(inside[5], json!({"bot": "atlas", "caller": caller}));
         assert_eq!(inside[6], json!({"role": "cto", "name": "Echo", "caller": caller}));
-        assert!(parse(&args(&["bots", "hire"])).unwrap_err().message.contains("Use list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, handoff, tell, handoffs, suggest, post, reply, message or duty-off"));
+        assert!(parse(&args(&["bots", "hire"])).unwrap_err().message.contains("Use list, show, create, rename, pause, resume, delete, pause-all, resume-all, memory, items, handoff, tell, handoffs, suggest, fix, fixes, post, reply, message or duty-off"));
+        assert_eq!(
+            rpc_of(&["bots", "fix", "log", "--title", "Cache cargo target", "--summary", "Fresh worktrees rebuild everything.", "--project", "terminalx", "--minutes", "12", "--json"]),
+            ("bots.fixes.log".into(), json!({"title": "Cache cargo target", "summary": "Fresh worktrees rebuild everything.", "project": "terminalx", "minutes": 12}), short)
+        );
+        assert_eq!(
+            rpc_of(&["bots", "fixes", "list", "--state", "needs_you", "--json"]),
+            ("bots.fixes.list".into(), json!({"state": "needs_you"}), short)
+        );
+        assert_eq!(
+            rpc_of(&["bots", "fixes", "dismiss", "fix-123"]),
+            ("bots.fixes.dismiss".into(), json!({"id": "fix-123"}), short)
+        );
+        assert_eq!(
+            rpc_of(&["bots", "fixes", "apply", "fix-123", "--pr-url", "https://github.com/acme/repo/pull/1", "--mark-applied"]),
+            ("bots.fixes.apply".into(), json!({"id": "fix-123", "prUrl": "https://github.com/acme/repo/pull/1", "markApplied": true}), short)
+        );
         // PRO-470: a bot's memory, from its own chat (the caller is sent for the app to check) or naming the bot.
         assert_eq!(rpc_of(&["bots", "memory", "add", "Status updates go in a table.", "--bot", "atlas"]), ("bots.memory.add".into(), json!({"bot": "atlas", "text": "Status updates go in a table."}), short));
         assert_eq!(rpc_of(&["bots", "memory", "forget", "--line", "3", "Twice", "--bot", "atlas"]), ("bots.memory.forget".into(), json!({"bot": "atlas", "line": "Twice", "number": 3}), short));

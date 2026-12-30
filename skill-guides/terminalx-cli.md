@@ -2275,6 +2275,28 @@ terminalx bots suggest --title "<what to do, one line>" --why "<why it is worth 
   it runs, with a message saying to suggest it instead. Kept in
   `$TERMINALX_HOME/bot-suggestions/<bot id>.json`.
 
+#### Fixes
+
+Bots log recurring friction and suggested fixes they run into; the owner reviews, dismisses, or
+opens a pull request from Bots → Fixes or the CLI.
+
+```text
+terminalx bots fix log --title "<what to fix, one line>" --summary "<one-sentence summary>" [--project <name>] [--minutes <n>] [--diff-file <path>] [--file <path>]... [--pr-url <url>] [--bot <bot>] --json
+terminalx bots fixes list [--state needs_you|suggested|in_review|applied|dismissed] [--project <name>] [--all] --json
+terminalx bots fixes dismiss <id> --json
+terminalx bots fixes apply <id> [--pr-url <url>] [--mark-applied] --json
+```
+
+- Logging a matching open fix (same title and project, ignoring case, spacing and trailing
+  punctuation) increments `occurrences`, appends the bot name without duplicating it, accumulates
+  `minutesLost`, and promotes a `suggested` fix to `needs_you` once it reaches 3 occurrences or
+  15 minutes lost.
+- Secrets (tokens, API keys, passwords, bearer headers) and local user home directory paths are
+  scrubbed before writing to `$TERMINALX_HOME/bot-fixes.json`.
+- `bots fixes dismiss` and `bots fixes apply` are owner actions and are refused from a bot's own
+  session. `apply` moves a fix to `in_review` (recording `--pr-url` when given), or to `applied`
+  with `--mark-applied`.
+
 #### A message to another bot
 
 ```text

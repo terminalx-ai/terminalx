@@ -435,16 +435,19 @@ describe("Bots: the team, and the page's other views", () => {
     expect(getBotsPage()).toEqual({ page: "roleMemory", botId: "a" });
   });
 
-  it("is one page looked at four ways: the switch changes the view and keeps the page's name and its button", async () => {
+  it("is one page looked at five ways: the switch changes the view and keeps the page's name and its button", async () => {
     await boot(listOf(1, [atlas]));
     act(() => showBotsTeam());
     render(<Screen />);
     const pick = (name: string) => fireEvent.click(main().getByRole("radio", { name }));
     const heading = main().getByRole("heading", { name: "Bots", level: 1 });
-    expect(main().getAllByRole("radio").map((tab) => tab.textContent)).toEqual(["Team", "Duties", "Hand-offs", "Team brief"]);
+    expect(main().getAllByRole("radio").map((tab) => tab.textContent)).toEqual(["Team", "Duties", "Hand-offs", "Fixes", "Team brief"]);
     pick("Team brief");
     expect(getBotsPage()).toEqual({ page: "brief" });
     expect(main().getByTestId("bot-team-brief")).toBeTruthy();
+    pick("Fixes");
+    expect(getBotsPage()).toEqual({ page: "fixes" });
+    expect(main().getByTestId("bots-fixes")).toBeTruthy();
     pick("Hand-offs");
     expect(getBotsPage()).toEqual({ page: "handoffs" });
     expect(main().getByTestId("bots-handoffs")).toBeTruthy();

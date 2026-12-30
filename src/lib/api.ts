@@ -3000,6 +3000,15 @@ export const botsApi = {
   chatAppLink: (id: string, service: string) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_link", { id, service }),
   chatAppUnlink: (id: string, service: string, chat: string) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_unlink", { id, service, chat }),
   chatAppAlsoSends: (id: string, services: string[]) => invoke<import("@/types/botChatApps").BotChatAppsView>("bot_chat_app_also_sends", { id, services }),
+  /** Recurring friction and suggested fixes logged by bots. */
+  fixes: () => invoke<import("@/types/botFixes").BotFixList>("bot_fixes"),
+  fixDismiss: (id: string) => invoke<{ fix: import("@/types/botFixes").BotFix }>("bot_fix_dismiss", { id }),
+  fixApply: (id: string, options?: { prUrl?: string; markApplied?: boolean }) =>
+    invoke<{ fix: import("@/types/botFixes").BotFix }>("bot_fix_apply", {
+      id,
+      prUrl: options?.prUrl ?? null,
+      markApplied: options?.markApplied ?? false,
+    }),
 };
 
 /** What an error says, for a person to read. A refusal of the cloud or of a machine may carry only a code, which is named. */
