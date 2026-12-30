@@ -187,7 +187,7 @@ describe("session controls on the phone", () => {
     mocks.app.api.tabControls.mockResolvedValue({ harness: "claude", model: "opus", effort: "high", permissionMode: "auto", status: "in_progress" });
     mocks.app.api.stop.mockResolvedValue({ done: false, message: "This paired device is read-only." });
     await render();
-    await click("Stop");
+    await click("Stop session");
     expect(container.textContent).toContain("This paired device is read-only.");
   });
 });
