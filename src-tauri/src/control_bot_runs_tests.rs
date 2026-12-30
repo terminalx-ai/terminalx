@@ -811,11 +811,8 @@ fn a_worker_that_goes_on_after_its_limit_is_waited_for() {
 fn a_worker_that_a_restart_cut_off_is_waited_for_until_it_is_settled() {
     let _home = crate::store::temp_home();
     let _switches = Switches;
-    // As the runtime before this one left it.
-    let before = crate::session_recovery::AutoResumeWorker::new(Some(crate::store::root().unwrap().join(crate::session_recovery::STORE_FILE)));
-    before.note_own_turn("worker", "t", 5);
-    before.runtime_ends();
-    let (lead, _worker) = waiting_for_a_worker();
+    let (lead, worker) = waiting_for_a_worker();
+    lead.service.manager.auto_resume().leave_cut_off_for_tests(&worker.id, "t", 5);
     tick(&lead);
     assert!(woken().is_empty() && lead.item(1).check_back.is_some(), "not settled yet");
     // Its transcript does not hold the message the mark names, so it is not taken up.

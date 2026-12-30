@@ -241,5 +241,15 @@ impl AutoResumeWorker {
         state.left_over.contains(&key) || state.entries.get(&key).is_some_and(|entry| entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching)
     }
 
+    /// The mark of a turn as the runtime before this one left it, for tests of
+    /// a session manager: under test it opens no store to read one from.
+    #[cfg(test)]
+    pub(crate) fn leave_cut_off_for_tests(&self, session_id: &str, tab_id: &str, seq: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let key = entry_key(session_id, tab_id);
+        state.left_over.insert(key.clone());
+        state.own_turns.insert(key, seq);
+    }
+
     pub(crate) fn now() -> i64 { now_epoch_ms() }
 }
