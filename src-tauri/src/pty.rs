@@ -455,6 +455,8 @@ struct Pane {
     /// only sign that the program has finished drawing and is listening.
     last_output: Arc<Mutex<Option<Instant>>>,
     scrollback: Arc<Mutex<VecDeque<u8>>>,
+    /// Monotonic identifier for this pane incarnation so caches invalidate across respawns.
+    instance_id: u64,
     /// How much of the scrollback this pane's own program printed. The rest
     /// came before it: what the pane's last program left (`respawn`).
     printed: Arc<AtomicU64>,
@@ -1195,6 +1197,8 @@ const FLOW_STALL: Duration = Duration::from_secs(2);
 /// How long a pane's exit waits for the last of its output to be sent.
 const EXIT_AFTER_OUTPUT: Duration = Duration::from_millis(500);
 
+type LocalUrlsCache = HashMap<String, (u64, u64, Vec<String>)>;
+
 pub struct Terminals {
     startup: Mutex<Option<Arc<crate::startup::Monitor>>>,
     panes: Mutex<HashMap<String, Pane>>,
@@ -1207,6 +1211,10 @@ pub struct Terminals {
     taps: Mutex<HashMap<String, TapSlot>>,
     /// Output sent to the webview since launch, for `terminalx status`.
     emitted: Arc<Emitted>,
+    /// Monotonic generator for `Pane::instance_id` to key per-pane caches across respawns.
+    pane_instance_seq: AtomicU64,
+    /// Cached detected localhost URLs per pane keyed by `(instance_id, byte_stamp)`.
+    local_urls_cache: Mutex<LocalUrlsCache>,
     /// Configurable per-pane scrollback limit and across-panes memory guard (PRO-192).
     scrollback_tracker: Arc<ScrollbackTracker>,
     /// Double-buffered AES-256-GCM encrypted snapshot store for shell terminals (PRO-613).
@@ -1275,6 +1283,29 @@ pub struct PaneFront {
     pub tty: Option<std::path::PathBuf>,
 }
 
+/// Shell snapshot scrollback depth; matches the 500-line cap persisted by `save_shell_snapshot_with`.
+const SHELL_SNAPSHOT_SCROLLBACK_LINES: usize = 500;
+
+/// Compute the maximum trailing raw PTY bytes needed to faithfully reconstruct
+/// `max_lines` of terminal output without parsing megabytes of discarded history.
+fn scrollback_dump_byte_budget(max_lines: usize) -> usize {
+    max_lines.max(400).saturating_mul(1024).clamp(512 * 1024, 2 * 1024 * 1024)
+}
+
+/// Slice `raw` to its trailing `budget` bytes, advancing past the first newline
+/// when truncated so VT100 replay never starts mid-escape or mid-UTF-8 sequence.
+fn tail_bytes_aligned(raw: &[u8], budget: usize) -> &[u8] {
+    if raw.len() <= budget {
+        return raw;
+    }
+    let start = raw.len() - budget;
+    let slice = &raw[start..];
+    match slice.iter().position(|&b| b == b'\n') {
+        Some(pos) if pos + 1 < slice.len() => &slice[pos + 1..],
+        _ => slice,
+    }
+}
+
 /// Render raw PTY bytes through a vt100 parser and return up to the last
 /// `max_lines` non-empty-trimmed lines (PRO-213).
 pub fn render_scrollback_lines(raw: &[u8], rows: u16, cols: u16, max_lines: usize) -> String {
@@ -1285,7 +1316,7 @@ pub fn render_scrollback_lines(raw: &[u8], rows: u16, cols: u16, max_lines: usiz
     let cols = cols.max(20);
     let scrollback_cap = max_lines.max(400);
     let mut parser = vt100::Parser::new(screen_size(rows), screen_size(cols), scrollback_cap);
-    parser.process(raw);
+    parser.process(tail_bytes_aligned(raw, scrollback_dump_byte_budget(max_lines)));
 
     parser.screen_mut().set_scrollback(usize::MAX);
     let total_scrollback = parser.screen().scrollback();
@@ -1331,7 +1362,7 @@ struct Emitted {
 
 impl Default for Terminals {
     fn default() -> Self {
-        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), scrollback_tracker: Arc::default(), snapshot_store: Mutex::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), secret_handles: Mutex::new(Arc::new(crate::enterprise_secrets::ApprovedSecretHandleStore::new())), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
+        Self { startup: Mutex::default(), panes: Mutex::new(HashMap::new()), groups: Mutex::default(), retained: Mutex::default(), sink: Mutex::new(None), taps: Mutex::new(HashMap::new()), emitted: Arc::default(), pane_instance_seq: AtomicU64::new(1), local_urls_cache: Mutex::new(HashMap::new()), scrollback_tracker: Arc::default(), snapshot_store: Mutex::default(), titles: Mutex::new(HashMap::new()), renamed: Mutex::default(), docked: Mutex::default(), frozen: Mutex::new(false), secret_handles: Mutex::new(Arc::new(crate::enterprise_secrets::ApprovedSecretHandleStore::new())), #[cfg(target_os = "linux")] bootstrapping: Default::default(), #[cfg(target_os = "linux")] unsupervised: Mutex::default(), #[cfg(all(test, target_os = "linux"))] notices: Mutex::default() }
     }
 }
 
@@ -2181,12 +2212,17 @@ impl Terminals {
     pub fn respawn(&self, sink: Arc<dyn EventSink>, id: &str, spec: PaneSpec<'_>) -> Result<()> {
         let printed = self.read_output(id).unwrap_or_default();
         let removed = self.panes.lock().unwrap().remove(id);
+        self.scrollback_tracker.unregister_live(id);
+        self.local_urls_cache.lock().unwrap().remove(id);
         if let Some(pane) = removed {
             pane.group.terminate();
         }
         let inferred_session = is_shell_id(id).then(|| shell_session(id)).flatten();
         let result = self.spawn_after(sink, id, spec, printed, None, inferred_session.map(|s| (s, None, None)));
-        if result.is_ok() { self.retained.lock().unwrap().remove(id); }
+        if result.is_ok() && self.retained.lock().unwrap().remove(id).is_some() {
+            let remaining: usize = self.retained.lock().unwrap().values().map(|pane| pane.data.len()).sum();
+            self.scrollback_tracker.set_retained_bytes(remaining);
+        }
         result
     }
 
@@ -2473,10 +2509,21 @@ impl Terminals {
         let (rows, cols) = screen.screen().size();
         let output_size = Arc::new(Mutex::new(OutputSize { cols: cols.get(), rows: rows.get() }));
         let emulator = if is_shell_id(id) {
-            let mut emu = AlacrittyEmulator::new(cols.get(), rows.get(), Some(cwd.clone()));
-            let initial_bytes: Vec<u8> = scrollback.lock().unwrap().iter().copied().collect();
+            let mut emu = AlacrittyEmulator::with_scrollback(
+                cols.get(),
+                rows.get(),
+                Some(cwd.clone()),
+                SHELL_SNAPSHOT_SCROLLBACK_LINES,
+            );
+            // Replay only the trailing window needed to hydrate the 500-line snapshot grid.
+            const INITIAL_EMULATOR_REPLAY_BYTES: usize = 512 * 1024;
+            let initial_bytes: Vec<u8> = {
+                let sb = scrollback.lock().unwrap();
+                let skip = sb.len().saturating_sub(INITIAL_EMULATOR_REPLAY_BYTES);
+                sb.iter().skip(skip).copied().collect()
+            };
             if !initial_bytes.is_empty() {
-                emu.feed(&initial_bytes);
+                emu.feed(tail_bytes_aligned(&initial_bytes, INITIAL_EMULATOR_REPLAY_BYTES));
             }
             Some(Arc::new(Mutex::new(emu)))
         } else {
@@ -2767,7 +2814,9 @@ impl Terminals {
         }
         #[cfg(unix)]
         let has_secrets = !pane_secrets.is_empty();
-        self.panes.lock().unwrap().insert(id.to_string(), Pane { master, input, pid, explicit_command, #[cfg(unix)] has_secrets, environment, alive, group, last_output, scrollback, printed: own, screen, screen_active, emulator, output_size, output, cwd, created, hold,
+        let instance_id = self.pane_instance_seq.fetch_add(1, Ordering::Relaxed);
+        self.local_urls_cache.lock().unwrap().remove(id);
+        self.panes.lock().unwrap().insert(id.to_string(), Pane { master, input, pid, explicit_command, #[cfg(unix)] has_secrets, environment, alive, group, last_output, scrollback, instance_id, printed: own, screen, screen_active, emulator, output_size, output, cwd, created, hold,
             #[cfg(unix)] reader, #[cfg(unix)] master_fd, #[cfg(unix)] tty });
         self.keep_slot(id, &tap);
         self.changed();
@@ -3117,6 +3166,11 @@ impl Terminals {
         self.panes.lock().unwrap().get(id)?.pid
     }
 
+    /// Return whether a live or retained pane exists for `id` without copying its scrollback.
+    pub fn has_output(&self, id: &str) -> bool {
+        self.panes.lock().unwrap().contains_key(id) || self.retained.lock().unwrap().contains_key(id)
+    }
+
     pub fn read_output(&self, id: &str) -> Option<Vec<u8>> {
         let scrollback = self.panes.lock().unwrap().get(id).map(|pane| pane.scrollback.clone());
         match scrollback {
@@ -3129,7 +3183,29 @@ impl Terminals {
     /// (up to `max_lines`, newest at the end) for attaching terminal output
     /// from the `@` menu (PRO-213).
     pub fn dump_scrollback(&self, id: &str, max_lines: usize) -> Result<String> {
-        let raw = self.read_output(id).ok_or_else(|| anyhow!("no such terminal"))?;
+        let budget = scrollback_dump_byte_budget(max_lines);
+        let raw = {
+            let scrollback = self.panes.lock().unwrap().get(id).map(|pane| pane.scrollback.clone());
+            match scrollback {
+                Some(scrollback) => {
+                    let sb = scrollback.lock().unwrap();
+                    let skip = sb.len().saturating_sub(budget);
+                    let mut buf: Vec<u8> = sb.iter().skip(skip).copied().collect();
+                    if skip > 0 {
+                        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                            if pos + 1 < buf.len() {
+                                buf.drain(..=pos);
+                            }
+                        }
+                    }
+                    Some(buf)
+                }
+                None => self.retained.lock().unwrap().get(id).map(|history| {
+                    tail_bytes_aligned(&history.data, budget).to_vec()
+                }),
+            }
+        }
+        .ok_or_else(|| anyhow!("no such terminal"))?;
         if raw.is_empty() {
             return Ok(String::new());
         }
@@ -3341,7 +3417,13 @@ impl Terminals {
             .unwrap_or(0);
         let mut payload = {
             let emu = emulator.lock().unwrap_or_else(|e| e.into_inner());
-            emu.to_snapshot_payload(session_id, pane_id, 0, Some(500), saved_at_ms)
+            emu.to_snapshot_payload(
+                session_id,
+                pane_id,
+                0,
+                Some(SHELL_SNAPSHOT_SCROLLBACK_LINES),
+                saved_at_ms,
+            )
         };
         if payload.cwd.is_none() && !fallback_cwd.is_empty() {
             payload.cwd = Some(fallback_cwd.to_string());
@@ -3439,6 +3521,7 @@ impl Terminals {
             self.scrollback_tracker.set_retained_bytes(remaining);
         }
         self.scrollback_tracker.unregister_live(id);
+        self.local_urls_cache.lock().unwrap().remove(id);
         let removed = self.panes.lock().unwrap().remove(id);
         if let Some(pane) = removed {
             if is_shell_id(id) {
@@ -3453,8 +3536,56 @@ impl Terminals {
 
     /// Parse the bounded output tail, including a retained pane after runtime
     /// replacement. Reading the whole tail handles URLs split across PTY reads.
+    /// Results are cached per `(instance_id, printed_bytes)` so idle polling
+    /// never copies or regex-scans megabytes of unchanged scrollback.
     pub fn local_urls(&self, id: &str) -> Vec<String> {
-        self.read_output(id).map(|bytes| urls::detect(&bytes)).unwrap_or_default()
+        let live_meta = self
+            .panes
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|pane| (pane.instance_id, pane.printed.load(Ordering::Relaxed), pane.scrollback.clone()));
+        if let Some((instance_id, printed, scrollback)) = live_meta {
+            if let Some((cached_inst, cached_printed, urls)) =
+                self.local_urls_cache.lock().unwrap().get(id)
+            {
+                if *cached_inst == instance_id && *cached_printed == printed {
+                    return urls.clone();
+                }
+            }
+            let bytes: Vec<u8> = scrollback.lock().unwrap().iter().copied().collect();
+            let urls = urls::detect(&bytes);
+            self.local_urls_cache
+                .lock()
+                .unwrap()
+                .insert(id.to_string(), (instance_id, printed, urls.clone()));
+            return urls;
+        }
+
+        let retained_len = self
+            .retained
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|history| history.data.len() as u64);
+        let Some(len) = retained_len else {
+            self.local_urls_cache.lock().unwrap().remove(id);
+            return Vec::new();
+        };
+        if let Some((cached_inst, cached_len, urls)) =
+            self.local_urls_cache.lock().unwrap().get(id)
+        {
+            if *cached_inst == 0 && *cached_len == len {
+                return urls.clone();
+            }
+        }
+        let bytes = self.retained.lock().unwrap().get(id).map(|h| h.data.clone());
+        let urls = bytes.map(|b| urls::detect(&b)).unwrap_or_default();
+        self.local_urls_cache
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), (0, len, urls.clone()));
+        urls
     }
 
     /// Stop a lifecycle script's entire process group, retaining its terminal log.
@@ -3497,7 +3628,22 @@ impl Terminals {
     /// Capture every retained launch of these pane IDs before waiting. A new
     /// pane with a reused ID is not part of this operation's snapshot.
     pub(crate) fn begin_stop_all(&self, ids: &[String]) -> Vec<StoppingPane> {
-        self.retained.lock().unwrap().retain(|id, _| !ids.contains(id));
+        let remaining_retained = {
+            let mut retained = self.retained.lock().unwrap();
+            let before = retained.len();
+            retained.retain(|id, _| !ids.contains(id));
+            (retained.len() != before).then(|| retained.values().map(|pane| pane.data.len()).sum())
+        };
+        if let Some(remaining) = remaining_retained {
+            self.scrollback_tracker.set_retained_bytes(remaining);
+        }
+        {
+            let mut cache = self.local_urls_cache.lock().unwrap();
+            for id in ids {
+                self.scrollback_tracker.unregister_live(id);
+                cache.remove(id);
+            }
+        }
         let (groups, removed_panes) = {
             let mut panes = self.panes.lock().unwrap();
             let groups = self.groups.lock().unwrap().iter()
@@ -3525,7 +3671,13 @@ impl Terminals {
     /// Detach and signal while the caller still owns its launch lock. Waiting
     /// happens later, against this exact group rather than a reused pane id.
     pub(crate) fn begin_stop(&self, id: &str) -> Option<StoppingPane> {
-        self.retained.lock().unwrap().remove(id);
+        let removed_retained = self.retained.lock().unwrap().remove(id).is_some();
+        if removed_retained {
+            let remaining: usize = self.retained.lock().unwrap().values().map(|pane| pane.data.len()).sum();
+            self.scrollback_tracker.set_retained_bytes(remaining);
+        }
+        self.scrollback_tracker.unregister_live(id);
+        self.local_urls_cache.lock().unwrap().remove(id);
         let pane = self.panes.lock().unwrap().remove(id)?;
         if is_shell_id(id) {
             self.persist_shell_snapshot_from_pane(id, &pane);
@@ -3835,6 +3987,7 @@ impl Terminals {
         drop(renamed);
         drop(titles);
         *self.retained.lock().unwrap() = history.into_iter().map(|pane| (pane.id.clone(), pane)).collect();
+        self.local_urls_cache.lock().unwrap().clear();
         self.trim_scrollback_to_limits();
     }
 
@@ -5962,5 +6115,64 @@ time.sleep(60)
         assert!(!scrollback_text.contains(part1) || !scrollback_text.contains(part2));
 
         terminals.kill(secret_pane);
+    }
+
+    #[test]
+    fn begin_stop_and_begin_stop_all_release_scrollback_tracker_entries() {
+        let terminals = Terminals::new();
+        let sb_a = Arc::new(Mutex::new(VecDeque::from(vec![b'a'; 1024])));
+        let sb_b = Arc::new(Mutex::new(VecDeque::from(vec![b'b'; 2048])));
+        terminals.scrollback_tracker.register_live("leak:a", sb_a);
+        terminals.scrollback_tracker.register_live("leak:b", sb_b);
+        terminals.restore_history(vec![crate::local_runtime::scrollback::History {
+            id: "leak:r".into(),
+            cwd: "/tmp".into(),
+            created: "2026-12-30T00:00:00Z".into(),
+            title: None,
+            renamed: false,
+            docked: None,
+            data: vec![b'r'; 4096],
+        }]);
+        assert_eq!(terminals.scrollback_tracker.live_buffers.lock().unwrap().len(), 2);
+        assert!(terminals.has_output("leak:r"));
+
+        let _ = terminals.begin_stop("leak:a");
+        assert_eq!(terminals.scrollback_tracker.live_buffers.lock().unwrap().len(), 1);
+
+        let _ = terminals.begin_stop_all(&["leak:b".into(), "leak:r".into()]);
+        assert_eq!(terminals.scrollback_tracker.live_buffers.lock().unwrap().len(), 0);
+        assert_eq!(terminals.scrollback_tracker.total_tracked(), 0);
+        assert!(!terminals.has_output("leak:r"));
+    }
+
+    #[test]
+    fn local_urls_caches_unchanged_scrollback_and_dump_scrollback_bounds_replay() {
+        let terminals = Terminals::new();
+        let mut buf = Vec::with_capacity(2 * 1024 * 1024);
+        buf.extend_from_slice(b"Listening on http://localhost:4173/demo\r\n");
+        for i in 0..40_000 {
+            buf.extend_from_slice(format!("build line {i:06} ok\r\n").as_bytes());
+        }
+        terminals.restore_history(vec![crate::local_runtime::scrollback::History {
+            id: "s1:0".into(),
+            cwd: "/tmp".into(),
+            created: "2026-12-30T00:00:00Z".into(),
+            title: None,
+            renamed: false,
+            docked: None,
+            data: buf,
+        }]);
+        assert!(terminals.has_output("s1:0"));
+        assert!(!terminals.has_output("s1:missing"));
+
+        let first = terminals.local_urls("s1:0");
+        let second = terminals.local_urls("s1:0");
+        assert_eq!(first, vec!["http://localhost:4173/demo".to_string()]);
+        assert_eq!(second, first);
+
+        let dumped = terminals.dump_scrollback("s1:0", 10).unwrap();
+        let lines: Vec<&str> = dumped.lines().collect();
+        assert_eq!(lines.len(), 10);
+        assert!(lines.last().unwrap().contains("039999"));
     }
 }
