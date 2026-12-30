@@ -305,7 +305,7 @@ impl Host {
         let epoch = self.bump_epoch(key);
         let gen = self.kill_gen.load(Ordering::SeqCst);
 
-        let mut cmd = Command::new(spec.program);
+        let mut cmd = crate::binpath::command_for(spec.program);
         cmd.args(spec.args)
             .current_dir(spec.cwd)
             .env("PATH", crate::binpath::login_path())

@@ -1282,7 +1282,7 @@ impl StructuredChatEngine {
         if !has_user_auth && !has_managed_auth && !has_saved_key {
             return;
         }
-        let mut cmd = std::process::Command::new(&binary);
+        let mut cmd = crate::binpath::command_for(&binary);
         cmd.arg("--version")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -323,7 +323,7 @@ impl StdioUpstreamProcess {
         env: &BTreeMap<String, String>,
         cwd: Option<&PathBuf>,
     ) -> Result<Self> {
-        let mut cmd = Command::new(command);
+        let mut cmd = crate::binpath::command_for(command);
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

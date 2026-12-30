@@ -579,6 +579,71 @@ fn windows_can_start(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|ext| ["exe", "com", "cmd", "bat"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
 }
 
+/// Tells cmd to look a plain program name up on the PATH only.
+#[cfg(windows)]
+pub(crate) const PROGRAMS_FROM_PATH_ONLY: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// Whether `program` is a batch file, which Windows hands to cmd.
+#[cfg(windows)]
+pub(crate) fn is_batch(program: &std::path::Path) -> bool {
+    program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+/// A command that starts `program`, an agent's CLI or another program found by [`resolve`]. On Windows an npm
+/// launcher is a batch file: what it runs is started itself, by its full path, so cmd takes no part. Any other
+/// batch file looks its programs up on the PATH only. An `env_clear` on the command takes that second part away.
+pub fn command_for(program: impl AsRef<std::path::Path>) -> std::process::Command {
+    let program = program.as_ref();
+    #[cfg(windows)]
+    if is_batch(program) {
+        if let Some(argv) = npm_launcher_target(program) {
+            let mut command = std::process::Command::new(&argv[0]);
+            command.args(&argv[1..]);
+            return command;
+        }
+        let mut command = std::process::Command::new(program);
+        command.env(PROGRAMS_FROM_PATH_ONLY, "1");
+        return command;
+    }
+    std::process::Command::new(program)
+}
+
+/// What an npm `.cmd` launcher runs: a native `.exe`/`.com` binary named as
+/// `"%dp0%\...exe" %*`, or its `node` followed by a script named as
+/// `"%dp0%\...js" %*`. None for any other batch file.
+#[cfg(windows)]
+pub(crate) fn npm_launcher_target(launcher: &std::path::Path) -> Option<Vec<String>> {
+    const LARGEST_LAUNCHER: u64 = 64 * 1024;
+    if std::fs::metadata(launcher).ok()?.len() > LARGEST_LAUNCHER {
+        return None;
+    }
+    let text = std::fs::read_to_string(launcher).ok()?;
+    let after_dp0 = text
+        .rsplit_once("\"%dp0%\\")
+        .or_else(|| text.rsplit_once("\"%~dp0\\"))?
+        .1;
+    let (relative, rest) = after_dp0.split_once('"')?;
+    if !rest.trim_start().starts_with("%*") {
+        return None;
+    }
+    let folder = launcher.parent()?;
+    let target = folder.join(relative);
+    if !target.is_file() {
+        return None;
+    }
+    let ext = target.extension()?;
+    if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com") {
+        return Some(vec![target.to_string_lossy().into_owned()]);
+    }
+    let is_script = ["js", "cjs", "mjs"].iter().any(|known| ext.eq_ignore_ascii_case(known));
+    if !is_script {
+        return None;
+    }
+    let beside = folder.join("node.exe");
+    let node = if beside.is_file() { beside } else { resolve("node")? };
+    Some(vec![node.to_string_lossy().into_owned(), target.to_string_lossy().into_owned()])
+}
+
 /// The POSIX shell a setup, archive or action script runs in on Windows:
 /// Git for Windows' `sh.exe`, which every Git install has. Found from the
 /// `git` on the login PATH (`<git>/cmd/git.exe` or `<git>/bin/git.exe` has
@@ -1081,5 +1146,57 @@ mod tests {
         assert!(release_numbers("18.20.5") > release_numbers("18.8.0"));
         assert_eq!(release_numbers("2.1.0-beta"), None);
         assert_eq!(release_numbers(""), None);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod command_for_tests {
+    use super::{command_for, PROGRAMS_FROM_PATH_ONLY};
+    use std::path::Path;
+
+    /// A folder with a program called `helper` that says which folder it came from.
+    fn helper_in(dir: &Path, says: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("helper.cmd"), format!("@echo {says}\r\n")).unwrap();
+    }
+
+    fn said(command: &mut std::process::Command, cwd: &Path) -> String {
+        let output = command.current_dir(cwd).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn an_npm_launcher_is_started_as_the_program_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("node_modules").join("cli").join("bin.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, b"").unwrap();
+        let node = dir.path().join("node.exe");
+        std::fs::write(&node, b"").unwrap();
+        let launcher = dir.path().join("cli.cmd");
+        std::fs::write(&launcher, "@ECHO off\r\nSET \"_prog=node\"\r\n\"%_prog%\"  \"%dp0%\\node_modules\\cli\\bin.js\" %*\r\n").unwrap();
+        let mut command = command_for(&launcher);
+        command.arg("--version");
+        assert_eq!(command.get_program(), node.as_os_str());
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [script.as_os_str(), "--version".as_ref()]);
+    }
+
+    #[test]
+    fn any_other_launcher_finds_its_programs_on_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tools, work) = (dir.path().join("tools"), dir.path().join("work"));
+        helper_in(&tools, "from the path");
+        helper_in(&work, "from the working folder");
+        let launcher = tools.join("cli.cmd");
+        std::fs::write(&launcher, "@helper %*\r\n").unwrap();
+        let path = std::env::join_paths(std::iter::once(tools.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+        assert_eq!(said(command_for(&launcher).env("PATH", path), &work), "from the path");
+    }
+
+    #[test]
+    fn a_program_is_started_as_it_is() {
+        let command = command_for(r"C:\Tools\cli.exe");
+        assert_eq!(command.get_program(), r"C:\Tools\cli.exe");
+        assert!(command.get_envs().all(|(name, _)| name != PROGRAMS_FROM_PATH_ONLY));
     }
 }

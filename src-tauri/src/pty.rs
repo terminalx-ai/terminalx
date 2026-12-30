@@ -1506,12 +1506,11 @@ pub(crate) fn direct_program(command: &str) -> Option<Vec<String>> {
             return Some(argv);
         }
     }
-    let batch = program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
-    if batch {
+    if crate::binpath::is_batch(program) {
         // An npm launcher starts a native `.exe` or `node` on a script: doing
         // that directly keeps cmd (and any fallback shell) from reading the
         // arguments at all.
-        if let Some(mut argv) = npm_launcher_target(program) {
+        if let Some(mut argv) = crate::binpath::npm_launcher_target(program) {
             argv.extend_from_slice(&words[1..]);
             return Some(argv);
         }
@@ -1520,42 +1519,6 @@ pub(crate) fn direct_program(command: &str) -> Option<Vec<String>> {
         }
     }
     Some(words)
-}
-
-/// What an npm `.cmd` launcher runs: a native `.exe`/`.com` binary named as
-/// `"%dp0%\...exe" %*`, or its `node` followed by a script named as
-/// `"%dp0%\...js" %*`. None for any other batch file.
-#[cfg(windows)]
-fn npm_launcher_target(launcher: &std::path::Path) -> Option<Vec<String>> {
-    const LARGEST_LAUNCHER: u64 = 64 * 1024;
-    if std::fs::metadata(launcher).ok()?.len() > LARGEST_LAUNCHER {
-        return None;
-    }
-    let text = std::fs::read_to_string(launcher).ok()?;
-    let after_dp0 = text
-        .rsplit_once("\"%dp0%\\")
-        .or_else(|| text.rsplit_once("\"%~dp0\\"))?
-        .1;
-    let (relative, rest) = after_dp0.split_once('"')?;
-    if !rest.trim_start().starts_with("%*") {
-        return None;
-    }
-    let folder = launcher.parent()?;
-    let target = folder.join(relative);
-    if !target.is_file() {
-        return None;
-    }
-    let ext = target.extension()?;
-    if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com") {
-        return Some(vec![target.to_string_lossy().into_owned()]);
-    }
-    let is_script = ["js", "cjs", "mjs"].iter().any(|known| ext.eq_ignore_ascii_case(known));
-    if !is_script {
-        return None;
-    }
-    let beside = folder.join("node.exe");
-    let node = if beside.is_file() { beside } else { crate::binpath::resolve("node")? };
-    Some(vec![node.to_string_lossy().into_owned(), target.to_string_lossy().into_owned()])
 }
 
 /// Single-quote a word for POSIX shells (`sh`, `bash`, `zsh`, `dash`, `ksh`).
@@ -2304,6 +2267,11 @@ impl Terminals {
                 continue;
             }
             cmd.env(k, v);
+        }
+        // A launcher cmd reads itself finds its programs as `binpath::command_for` says.
+        #[cfg(windows)]
+        if command.and_then(posix_words).and_then(|words| words.into_iter().next()).is_some_and(|program| crate::binpath::is_batch(std::path::Path::new(&program))) {
+            cmd.env(crate::binpath::PROGRAMS_FROM_PATH_ONLY, "1");
         }
         let secret_store = self.secret_handles();
         let pane_secrets: Arc<Vec<crate::enterprise_secrets::RedactedSecret>> =

@@ -462,7 +462,7 @@ enum ClaudeTarget<'a> {
 }
 
 fn claude_command(program: &Path, config_dir: Option<&Path>, home: Option<&Path>, path_env: &str, args: &[&str]) -> Command {
-    let mut command = Command::new(program);
+    let mut command = crate::binpath::command_for(program);
     command.args(args).env("PATH", path_env).env("NO_COLOR", "1");
     if let Some(dir) = config_dir {
         command.env("CLAUDE_CONFIG_DIR", dir);
@@ -537,7 +537,7 @@ fn start_headless_cli(
     #[cfg(windows)]
     let (mut child, lifeline) = {
         let _ = copy_only;
-        let mut command = Command::new(program);
+        let mut command = crate::binpath::command_for(program);
         command.args(args);
         if let Some(template) = env_template {
             for (name, value) in template.get_envs() {
@@ -1069,7 +1069,7 @@ impl SignOut for Cli {
         let mut command = match agent {
             Agent::Claude => claude_command(program, Some(dir), None, &self.programs.path_env, &["auth", "logout"]),
             Agent::Codex => {
-                let mut command = Command::new(program);
+                let mut command = crate::binpath::command_for(program);
                 command
                     .args(["logout", "-c", "cli_auth_credentials_store=\"file\""])
                     .env_clear()
