@@ -2456,6 +2456,7 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
     let ranks = pinned_ranks(&live, &index::sidebar_order()?);
     // Where each session's own pipeline stands; older phones ignore it.
     let mut pipelines = super::phase2_issues_pipeline::pipelines_by_author();
+    let bots = crate::bots::phone::row_bots();
     let mut sessions = Vec::new();
     for session in live {
         let summary = snippets.get(&session.id);
@@ -2475,6 +2476,7 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         // sessions use `session.title`, while single-tab sessions prefer the tab's title
         // when present so desktop and mobile always show the same session title.
         let own_title = session.title.trim();
+        let bot = crate::bots::phone::row_bot(&bots, &session);
         let display_title = if session.tabs.len() > 1 && !own_title.is_empty() {
             own_title.to_string()
         } else {
@@ -2523,6 +2525,8 @@ fn summaries_with_row_statuses_filtered(row_statuses: Value, include_archived: b
         });
         // Left out, not null, for a session with none: as an older host answers.
         if let Some(pipeline) = pipeline { row["pipeline"] = pipeline; }
+        // The bot it works for, likewise; older phones ignore it.
+        if let Some(bot) = bot { row["bot"] = bot; }
         sessions.push(row);
     }
     sessions.sort_by(|left, right| {
@@ -9660,6 +9664,40 @@ mod tests {
         // One an older build stored as waiting although it had gone on is at work.
         standing("merge", true);
         assert_eq!(row("s-author")["pipeline"]["state"], "working");
+    }
+
+    /// A row names the bot its session works for, to a phone that is given that bot in its list of bots: none while
+    /// Bots is off or once the bot is gone, and never a field an older phone would not know what to do with.
+    #[test]
+    #[cfg_attr(windows, ignore = "Bots are off on Windows")]
+    fn a_session_row_names_the_bot_it_works_for() {
+        let _home = store::temp_home();
+        let bots = |on: bool| {
+            let mut settings = store::settings::load();
+            settings.experimental.bots = on;
+            store::settings::save(&settings).unwrap();
+        };
+        bots(true);
+        let sink = crate::sink::BroadcastSink::new(16);
+        let atlas = crate::bots::create(&sink, "cto", "Atlas").unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let entry = |id: &str, key: &str, bot: &str| {
+            let mut entry = session_entry(id, &format!("{id}-t"), folder.path(), None, None);
+            if !key.is_empty() { entry.unknown.insert(key.into(), json!({"id": bot})); }
+            entry
+        };
+        index::save(&[entry("started", "botStarted", &atlas.id), entry("chat", "bot", &atlas.id), entry("gone", "botStarted", "no-such-bot"), entry("plain", "", "")]).unwrap();
+        let row = |id: &str| {
+            let list = summaries_with_row_statuses_filtered(Value::Null, false).unwrap();
+            list["sessions"].as_array().unwrap().iter().find(|row| row["id"] == id).cloned().unwrap()
+        };
+        assert_eq!(row("started")["bot"], json!({"id": atlas.id, "name": "Atlas", "roleTemplateId": "cto", "chat": false}));
+        assert_eq!(row("chat")["bot"]["chat"], true);
+        for id in ["gone", "plain"] {
+            assert!(row(id).get("bot").is_none(), "{id}");
+        }
+        bots(false);
+        assert!(row("started").get("bot").is_none(), "a phone is told of no bot while Bots is off");
     }
 
     #[test]

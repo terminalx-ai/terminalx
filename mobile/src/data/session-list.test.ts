@@ -539,3 +539,22 @@ describe("a session with an Autopilot pipeline", () => {
     expect(one(finished())).toMatchObject({ needsYou: false, liveStatus: "unread" });
   });
 });
+
+describe("the bot a session works for", () => {
+  const atlas = { id: "b1", name: "Atlas", roleTemplateId: "cto" };
+
+  it("is named on the row: started by it, or a chat of it", () => {
+    expect(one(session("a", { bot: atlas })).bot).toEqual({ ...atlas, label: "Started by Atlas" });
+    expect(one(session("b", { bot: { ...atlas, chat: true } })).bot?.label).toBe("Chat of Atlas");
+  });
+
+  it("is found by its name", () => {
+    expect(chatRows([session("a", { bot: atlas }), session("b")], "atlas").map((row) => row.key)).toEqual(["a"]);
+  });
+
+  it("is left out for a computer that sends none, or no name for it", () => {
+    for (const bot of [undefined, null, { ...atlas, name: " " }, { id: "b1" }]) {
+      expect(one(session("a", { bot } as Partial<SessionSummary>)).bot).toBeNull();
+    }
+  });
+});

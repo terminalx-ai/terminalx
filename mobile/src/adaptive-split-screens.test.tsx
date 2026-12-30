@@ -193,7 +193,7 @@ describe("Adaptive List + Detail Split Layout (Tablets, iPad, Foldables & iPhone
       branched: true,
       needsYou: false,
       pinnedRank: null,
-      manualStatus: null,
+      manualStatus: null, bot: null,
       session: {
         id: "s-1",
         title: "Refactor layout",

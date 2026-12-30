@@ -155,6 +155,27 @@ fn next_checks() -> BTreeMap<String, String> {
     next
 }
 
+/// The bots a session's row on the phone may name, by id: those [`list`] gives it, so a row tells a phone of no bot it
+/// could not list. None while Bots is off.
+pub fn row_bots() -> BTreeMap<String, super::Bot> {
+    if !super::enabled() {
+        return BTreeMap::new();
+    }
+    match super::listing() {
+        Ok(listing) => listing.bots.into_iter().map(|bot| (bot.id.clone(), bot)).collect(),
+        Err(error) => {
+            log::warn!("read the bots to name them on the phone's sessions: {error:#}");
+            BTreeMap::new()
+        }
+    }
+}
+
+/// The bot `entry` works for, as its row carries it: whose chat it is (`chat`), or that started it.
+pub fn row_bot(bots: &BTreeMap<String, super::Bot>, entry: &SessionEntry) -> Option<Value> {
+    let bot = bots.get(&super::chat::acting_bot(entry)?)?;
+    Some(json!({"id": bot.id, "name": bot.name, "roleTemplateId": bot.role_template_id, "chat": super::chat::session_bot(entry).is_some()}))
+}
+
 /// A bot's home on the phone: its record, its list, its chats, its duties and its role.
 fn home(manager: &SessionManager, id: &str) -> Result<Value> {
     let bot = super::get(id)?;

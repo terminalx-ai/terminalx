@@ -8,7 +8,7 @@ import { pipelineGroup, pipelineListHeadline, type PipelineFacts } from "@termin
 import { SESSION_STATUSES, sessionStatus, statusText, type AgentActivity, type SessionStatusInput, type StatusDescription, type StatusTab } from "@terminalx/portable/sessionStatus";
 import { isPlaceholderBranch } from "@terminalx/portable/worktreeNames";
 import { conversationLabel, providerName, tabTitle } from "./conversations";
-import type { SessionSummary } from "./host-api";
+import type { SessionBot, SessionSummary } from "./host-api";
 import type { CloudWorkspaceItem } from "../cloud/api";
 
 /** What a chat asks of the reader: an answer, patience, or nothing. The session's tab strip marks its tabs by it. */
@@ -168,9 +168,20 @@ export interface ChatRow {
   archived: boolean;
   /** Manual workflow status (`backlog`..`canceled`), or `null` when absent from older Macs. */
   manualStatus: ManualStatus | null;
+  /** The bot the session works for, with the words that say how; null for any other session. */
+  bot: RowBot | null;
   tabs: TabRow[];
   /** Last activity, in ms; 0 when unknown. */
   time: number;
+}
+
+/** The bot a row names, as the desktop sidebar's mark says it (`useStartedByBot` in `src/components/bots/BotRowMarks.tsx`). */
+export interface RowBot extends SessionBot { label: string }
+
+function rowBot(bot: SessionSummary["bot"]): RowBot | null {
+  const name = typeof bot?.name === "string" ? bot.name.trim() : "";
+  if (!bot || !name) return null;
+  return { ...bot, name, label: bot.chat ? `Chat of ${name}` : `Started by ${name}` };
 }
 
 export interface ProjectGroup { project: string; rows: ChatRow[]; latest: number }
@@ -303,6 +314,7 @@ function chatRow(session: SessionSummary): ChatRow {
     pinnedRank: session.pinned === true && typeof session.pinnedRank === "number" && Number.isFinite(session.pinnedRank) ? session.pinnedRank : null,
     archived: session.archived === true,
     manualStatus: session.manualStatus != null ? normalizeManualStatus(session.manualStatus) : null,
+    bot: rowBot(session.bot),
     tabs,
     time: parsedTime(session.modified),
   };
@@ -310,7 +322,7 @@ function chatRow(session: SessionSummary): ChatRow {
 
 function matches(session: SessionSummary, words: string[]): boolean {
   if (!words.length) return true;
-  const value = [session.title, session.branch, session.project, session.worktree, session.issueRef, session.lastPrompt, session.lastReply,
+  const value = [session.title, session.branch, session.project, session.worktree, session.issueRef, session.bot?.name, session.lastPrompt, session.lastReply,
     ...session.tabs.map((tab) => conversationLabel(tab, session.tabs))].join(" ").toLowerCase();
   return words.every((word) => value.includes(word));
 }

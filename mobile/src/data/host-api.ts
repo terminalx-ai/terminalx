@@ -307,6 +307,9 @@ export interface ClosedTabSummary {
   closedAt: string;
 }
 
+/** A bot as a session's row names it: enough for its face and its name. */
+export interface SessionBot { id: string; name: string; roleTemplateId: string; chat?: boolean }
+
 export interface SessionSummary {
   rowStatus?: import("@terminalx/portable/sessionStatus").SessionStatusInput;
   manualStatus?: ManualStatus | null;
@@ -337,6 +340,11 @@ export interface SessionSummary {
   archived?: boolean;
   /** Recently closed tabs of this session that can be reopened via `session.reopenTab` (PRO-629). */
   closedTabs?: ClosedTabSummary[];
+  /**
+   * The bot the session works for: whose chat it is (`chat`), or that started it. Absent for any other session,
+   * once the bot is gone, while Bots is off, and from older Macs.
+   */
+  bot?: SessionBot | null;
   /**
    * Where the Mac's Pinned group places it, from 0, while the sidebar is in
    * its custom (dragged) order; null or absent otherwise, and from older Macs.
