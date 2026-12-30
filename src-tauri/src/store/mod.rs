@@ -555,6 +555,18 @@ fn corrupt_backup_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Copy a corrupt local state file to a `.corrupt.<ts>.bak` sibling and leave
+/// it where it is, for a caller that writes a new one over it: if that fails,
+/// the corrupt file still says that something was lost.
+pub fn copy_corrupt_file(path: &Path) -> Result<PathBuf> {
+    let backup = corrupt_backup_path(path);
+    if let Err(error) = fs::copy(path, &backup) {
+        let _ = fs::remove_file(&backup);
+        return Err(error).with_context(|| format!("keep a copy of the corrupt {}", path.display()));
+    }
+    Ok(backup)
+}
+
 /// Move a corrupt local state file aside to a timestamped `.corrupt.<ts>.bak`
 /// sibling so user data is never silently deleted and startup can recover cleanly.
 pub fn quarantine_corrupt_file(path: &Path, reason: &str) -> Option<PathBuf> {
