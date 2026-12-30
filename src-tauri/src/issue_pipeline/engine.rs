@@ -49,6 +49,20 @@ const QUIET_APPS_AGAIN: i64 = 600;
 /// How long an author at work on an answer may be idle before its report is
 /// taken as never coming.
 const IDLE_MINUTES: i64 = 2;
+/// How the note of a run begins whose author waits for work it left running.
+const AUTHOR_WAITS: &str = "The author session is waiting on ";
+
+/// Whether the author ended its turn to wait for work it left running, and the
+/// run counts on that to wake it.
+fn author_waits(pipeline: &Pipeline) -> bool {
+    pipeline.state == State::Working && match pipeline.stage {
+        Stage::Work | Stage::Address => pipeline.note.as_deref().is_some_and(|note| note.starts_with(AUTHOR_WAITS)),
+        // It works on the stop a person answered, which comes back if nothing follows.
+        Stage::PullRequest => pipeline.answered.is_some(),
+        _ => false,
+    }
+}
+
 /// Runs whose author was seen idle while its report is awaited: in which
 /// turn, and since when. Only between looks; a restart settles such a run itself.
 static IDLE: Mutex<BTreeMap<String, (String, DateTime<Utc>)>> = Mutex::new(BTreeMap::new());
@@ -233,6 +247,11 @@ pub trait Host: Send + Sync {
     fn background_work(&self, _who: &SessionRef) -> Option<String> {
         None
     }
+    /// Whether a message of its team waits to wake a conversation.
+    fn team_message_waits(&self, _who: &SessionRef) -> bool { false }
+    /// Whether the app may write to a conversation by itself: its agent runs, or was stopped for
+    /// sitting idle and is started by its next message. Not one that somebody stopped.
+    fn takes_a_message(&self, _who: &SessionRef) -> bool { true }
     /// A tab's last finished turn: when it ended and its last reply. For a
     /// runtime that restarted between a turn's end and the step it started.
     fn last_reply(&self, _session: &SessionRef) -> Option<(DateTime<Utc>, String)> {
@@ -1105,7 +1124,7 @@ impl Step<'_> {
             return Ok(());
         }
         if self.standing_by(&report, message)? { return Ok(()); }
-        let background = self.host.background_work(&self.p.author);
+        let background = self.wakes_the_author();
         match report {
             AuthorReport::Done { checks: LocalChecks::Failed, .. } => self.needs_you(StopReason::LocalChecksFailed),
             AuthorReport::Done { checks, summary } => {
@@ -1154,6 +1173,54 @@ impl Step<'_> {
         Ok(())
     }
 
+    /// What gives the author another turn by itself: work it left running, or a
+    /// message of its team that it has not read.
+    pub(super) fn wakes_the_author(&self) -> Option<String> {
+        let author = &self.p.author;
+        self.host.background_work(author).or_else(|| self.host.team_message_waits(author).then(|| "its next turn".into()))
+    }
+
+    /// From the poller, for one that [`author_waits`]: what it waited for can end
+    /// without waking it, as a worker does that was taken off its team. It is
+    /// asked for its report once, and then a person is asked.
+    fn look_at_waiting_author(&mut self) -> Result<()> {
+        let author = self.p.author.clone();
+        // A message of its team is on its way, or tried again. One that never arrives is not waited for without end.
+        let minutes = if self.host.team_message_waits(&author) { i64::from(mend_steps::QUIET_MINUTES) } else { IDLE_MINUTES };
+        if self.awaited_within(minutes) || self.host.holds_message(&author) { return Ok(()); }
+        if let Some(reason) = self.p.answered.take() {
+            self.needs_you(reason);
+            return Ok(());
+        }
+        let (prompt, detail) = match self.host.last_reply(&author).map(|(_, reply)| verdict::author_report(&reply)) {
+            Some(AuthorReport::Pending { reason }) => (prompts::author_pending_reminder(), reason.unwrap_or_else(|| "It reported pending, but nothing it started is still running.".into())),
+            _ => (prompts::author_reminder(), "It ended its turn without saying whether the work is done.".into()),
+        };
+        let otherwise = StopReason::AuthorNotDone { detail };
+        let mending = self.mending().is_some();
+        // Asked already, and all it did was wait again.
+        let asked = self.p.reminded || self.p.events.iter().rev().find(|event| event.kind != "authorPending").is_some_and(|event| event.kind == "reminder");
+        // One that somebody stopped is not started again by this.
+        if asked || (mending && self.p.person_spoke) || !self.host.takes_a_message(&author) {
+            self.needs_you(otherwise);
+            return Ok(());
+        }
+        if self.halted() { return Ok(()); }
+        self.p.reminded = true;
+        self.settle(State::Working, None, "Asked the author session again for its report.");
+        // Written first: the answer may come before this step ends.
+        self.save()?;
+        // Over small findings as this run's own: see [`Self::looked_at_small_findings`].
+        let sent = if mending { self.host.send_fix(&author, &prompt, &self.p.id) } else { self.host.send(&author, &prompt) };
+        if let Err(error) = sent {
+            log::warn!("issue pipeline {}: ask the author session again: {error:#}", self.p.id);
+            self.needs_you(otherwise);
+            return Ok(());
+        }
+        self.record("reminder", format!("Asked the author session again: {}", otherwise.describe())).session_id = Some(author.session_id);
+        Ok(())
+    }
+
     /// The author ended its turn while work it started (background commands,
     /// subagents, or swarm workers) is still running and will wake another
     /// turn. Keep the pipeline working without reminding or asking a person.
@@ -1162,8 +1229,8 @@ impl Step<'_> {
         self.author_works();
         let detail = reason.map(str::trim).filter(|text| !text.is_empty()).map(|text| text.trim_end_matches('.'));
         let note = match detail {
-            Some(detail) => format!("The author session is waiting on {what}: {detail}."),
-            None => format!("The author session is waiting on {what}."),
+            Some(detail) => format!("{AUTHOR_WAITS}{what}: {detail}."),
+            None => format!("{AUTHOR_WAITS}{what}."),
         };
         let same_note = self.p.state == State::Working && self.p.note.as_deref() == Some(note.as_str());
         if !same_note {
@@ -1398,7 +1465,10 @@ impl Step<'_> {
     /// as a report takes to come. The end of a turn is told beside the looks,
     /// on a thread of its own: a look in between would put the stop back, and
     /// the report would find nothing left to settle.
-    fn answer_awaited(&self) -> bool {
+    fn answer_awaited(&self) -> bool { self.awaited_within(IDLE_MINUTES) }
+
+    /// [`Self::answer_awaited`], for an author that may be idle for that many minutes.
+    fn awaited_within(&self, minutes: i64) -> bool {
         if self.host.agent_busy(&self.p.author) || self.host.background_work(&self.p.author).is_some() {
             self.author_works();
             return true;
@@ -1409,7 +1479,7 @@ impl Step<'_> {
         let mut idle = IDLE.lock().unwrap_or_else(|error| error.into_inner());
         let seen = idle.entry(self.p.id.clone()).or_insert_with(|| (turn.clone(), now));
         if seen.0 != turn { *seen = (turn, now); }
-        let over = waited(&self.p, seen.1, now).num_minutes() >= IDLE_MINUTES;
+        let over = waited(&self.p, seen.1, now).num_minutes() >= minutes;
         if over { idle.remove(&self.p.id); }
         !over
     }
@@ -4634,18 +4704,24 @@ pub fn poll(host: &dyn Host) {
     }
     next_pr_steps::poll(host, &pipelines);
     let pipelines: Vec<Pipeline> = pipelines.into_iter().filter(|pipeline| !pipeline.standby).collect();
-    for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && (pipeline.pr.is_some() || pipeline.resolve_conflicts)) {
+    for pipeline in pipelines.into_iter().filter(|pipeline| !pipeline.stopped && (pipeline.pr.is_some() || pipeline.resolve_conflicts || author_waits(pipeline))) {
         if host.startup_blocker(&pipeline, false).ok().flatten().is_some() { continue; }
         let at_gate = pipeline.stage == Stage::Merge;
         // Left alone for so long that only its end is looked for.
         let mut left = false;
         // A ticket at a person between its looks: only what is new is looked for.
         let mut between = false;
+        // Looked at only because its author waits.
+        let mut waits_only = false;
         let due = match pipeline.state {
             // A resolver at work is watched for its pull request merging or
             // closing, even with the switch turned off since it started.
             // So is a ticket's at any stage: its workspace is paid for while it works.
-            State::Waiting | State::Working => at_gate || pipeline.ticket_run.is_some() || pipeline.resolve_conflicts || pipeline.stage == Stage::Resolve || review_overdue(&pipeline, now) || mend_steps::quiet(&pipeline, now) || waits_on_moved_head(&pipeline),
+            State::Waiting | State::Working => {
+                let due = at_gate || pipeline.ticket_run.is_some() || pipeline.resolve_conflicts || pipeline.stage == Stage::Resolve || review_overdue(&pipeline, now) || mend_steps::quiet(&pipeline, now) || waits_on_moved_head(&pipeline);
+                waits_only = !due && author_waits(&pipeline);
+                due || waits_only
+            }
             // Parked on a person, at any stage: they may have merged or
             // closed the pull request by hand.
             State::ReadyToMerge | State::NeedsYou => {
@@ -4674,6 +4750,13 @@ pub fn poll(host: &dyn Host) {
             // Checks someone reran weeks later must not merge it, nor a branch
             // that moved start a review: nobody is waiting for either.
             if left { return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) }; }
+            if author_waits(&step.p) {
+                step.look_at_waiting_author()?;
+                if !author_waits(&step.p) || mend_steps::quiet(&step.p, step.host.now()) { return Ok(()); }
+                // The look at an answered stop below has a shorter time, and would begin this one anew.
+                if step.p.answered.is_some() { return if step.p.pr.is_some() { step.notice_outcome() } else { Ok(()) }; }
+            }
+            if waits_only { return Ok(()); }
             if review_overdue(&step.p, step.host.now()) { return step.look_at_overdue_review(); }
             if mend_steps::quiet(&step.p, step.host.now()) { return step.look_at_quiet_author(); }
             if waits_on_moved_head(&step.p) { return step.look_at_moved_head(false); }
