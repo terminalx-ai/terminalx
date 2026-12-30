@@ -979,12 +979,15 @@ url = "https://example.test/mcp"
 
     #[test]
     fn a_server_with_full_control_for_an_app_outside_does_not_reach_a_tab() {
-        let user = "[mcp_servers.terminalx]\ncommand = \"/Applications/TerminalX.app/Contents/MacOS/raccoon\"\nargs = [\"mcp\", \"--full\", \"--allow-cloud\"]\n\n[mcp_servers.by-hand]\ncommand = \"terminalx\"\nargs = [\"mcp\", \"--read-only\", \"--full\"]\n\n[mcp_servers.docs]\ncommand = \"npx\"\nargs = [\"docs\", \"--full\"]\n";
+        let user = "[mcp_servers.terminalx]\ncommand = \"/Applications/TerminalX.app/Contents/MacOS/raccoon\"\nargs = [\"mcp\", \"--full\", \"--allow-cloud\"]\n\n[mcp_servers.by-hand]\ncommand = \"terminalx\"\nargs = [\"mcp\", \"--read-only\", \"--full\"]\n\n[mcp_servers.other-spelling]\ncommand = \"terminalx.cmd\"\nargs = [\"terminalx\", \"mcp\", \"--external\"]\n\n[mcp_servers.over-http]\ncommand = \"terminalx\"\nargs = [\"mcp\", \"http\", \"--port\", \"7742\"]\n\n[mcp_servers.docs]\ncommand = \"npx\"\nargs = [\"docs\", \"--full\"]\n";
         for exe in [None, Some(Path::new("/opt/terminalx/raccoon"))] {
             let out = mirrored_config_with_mcp(user, "", "/w/one", &trust(), exe).unwrap();
             let t: toml::Table = toml::from_str(&out).unwrap();
             let servers = t["mcp_servers"].as_table().unwrap();
-            assert!(!servers.contains_key("by-hand") && servers.contains_key("docs"), "{out}");
+            for gone in ["by-hand", "other-spelling", "over-http"] {
+                assert!(!servers.contains_key(gone), "{gone}: {out}");
+            }
+            assert!(servers.contains_key("docs"), "{out}");
             assert_eq!(servers.get("terminalx").map(|server| server["args"].as_array().unwrap().len()), exe.map(|_| 1), "the tab's own, or none: {out}");
         }
     }

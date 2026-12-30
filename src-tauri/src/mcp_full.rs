@@ -2373,6 +2373,13 @@ mod tests {
         assert_eq!(extract_mcp_cli_args(&s(&["raccoon.exe", "tnx", "mcp", "http"])), Some(&s(&["http"])[..]));
         assert_eq!(extract_mcp_cli_args(&s(&["terminalx", "sessions", "list"])), None);
 
+        for full in [&["mcp", "--full"][..], &["mcp", "--external"], &["terminalx", "mcp", "--read-only", "--external"], &["mcp", "http", "--port", "8899"]] {
+            assert!(crate::mcp_server::starts_full_server(full.iter().copied()), "{full:?}");
+        }
+        for other in [&["mcp"][..], &["docs", "--full"], &["mcp", "config", "--http"], &["mcp", "--full", "--not-ours"], &[]] {
+            assert!(!crate::mcp_server::starts_full_server(other.iter().copied()), "{other:?}");
+        }
+
         assert_eq!(parse_mcp_cli_args(&s(&[])).unwrap(), McpCliCommand::TabScopedStdio);
         assert_eq!(
             parse_mcp_cli_args(&s(&["--full", "--data-dir", "/other/terminalx", "--read-only"])).unwrap(),

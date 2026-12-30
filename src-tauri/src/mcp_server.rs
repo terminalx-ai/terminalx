@@ -2003,9 +2003,19 @@ pub fn running_inside_tab_env(
         || non_empty(control_socket)
 }
 
-/// Whether these are the arguments of a server that may do everything (`mcp --full`), under whatever name it is listed.
+impl McpCliCommand {
+    /// Whether this starts a server for apps outside, with full control and none of a tab's limits.
+    fn has_full_control(&self) -> bool {
+        matches!(self, McpCliCommand::FullStdio { .. } | McpCliCommand::Http { .. })
+    }
+}
+
+/// Whether these arguments start a server with full control, under whatever name it is listed. Read as this program
+/// reads its own, so that no spelling of an option is known there and missed here. Arguments it would not start with
+/// start nothing.
 pub(crate) fn starts_full_server<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
-    args.into_iter().skip_while(|arg| *arg != "mcp").any(|arg| arg == "--full")
+    let after: Vec<String> = args.into_iter().skip_while(|arg| *arg != "mcp").skip(1).map(str::to_string).collect();
+    parse_mcp_cli_args(&after).is_ok_and(|command| command.has_full_control())
 }
 
 /// Extract the arguments following `mcp` if invoked as `raccoon mcp ...`,
@@ -2201,7 +2211,7 @@ pub fn run_mcp_cli() -> Option<i32> {
         hook_token.as_deref(),
         hook_socket.as_deref(),
         control_socket.as_deref(),
-    ) || (matches!(cmd, McpCliCommand::FullStdio { .. } | McpCliCommand::Http { .. }) && crate::stray_processes::below_a_tab());
+    ) || (cmd.has_full_control() && crate::stray_processes::below_a_tab());
     match cmd {
         McpCliCommand::Help => {
             let _ = write!(io::stdout(), "{MCP_HELP}");
