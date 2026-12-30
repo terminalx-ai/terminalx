@@ -145,6 +145,24 @@ describe("SecretRequestCard", () => {
     expect(screen.getByText(/invalid or protected/i)).toBeTruthy();
   });
 
+  it("asks only while the request is open, and says what approving does only then", () => {
+    const { container, rerender } = render(<SecretRequestCard request={baseRequest} state="pending" />);
+    const heading = () => screen.getByRole("heading", { level: 3 }).textContent;
+    expect(heading()).toBe("Approve this secret request?");
+    expect(container.textContent).toContain("when you start it again within 5 minutes.");
+    rerender(<SecretRequestCard request={baseRequest} state="approved" />);
+    expect(heading()).toBe("Secret request");
+    expect(container.textContent).not.toContain("5 minutes");
+    expect(container.textContent).toContain("TerminalX does not show the secret, and puts [REDACTED] in its place");
+    for (const state of ["denied", "expired"] as const) {
+      rerender(<SecretRequestCard request={baseRequest} state={state} />);
+      expect(heading()).toBe("Secret request");
+      expect(container.textContent).not.toMatch(/5 minutes|REDACTED/);
+      const describedBy = screen.getByRole("region").getAttribute("aria-describedby");
+      expect(describedBy === null || document.getElementById(describedBy)).toBeTruthy();
+    }
+  });
+
   it("exposes accessible landmarks, unique ids, non-pending states, and escapes untrusted control/bidi characters", () => {
     const unsafe = "deploy\x1b[31m\u202eevil";
     const { container } = render(

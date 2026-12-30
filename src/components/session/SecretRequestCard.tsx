@@ -322,7 +322,7 @@ export function SecretRequestCard({
   return (
     <section
       aria-labelledby={`${id}-title`}
-      aria-describedby={`${id}-disclosure`}
+      aria-describedby={state === "pending" || state === "approved" ? `${id}-disclosure` : undefined}
       data-ask-card
       data-testid="secret-request-card"
       data-secret-state={validState ?? "unavailable"}
@@ -351,7 +351,7 @@ export function SecretRequestCard({
 
       <div className="px-4 py-3.5">
         <h3 id={`${id}-title`} className="text-sm font-medium leading-snug text-foreground">
-          Approve this secret request?
+          {state === "pending" ? "Approve this secret request?" : "Secret request"}
         </h3>
         <p role="status" aria-live="polite" className="mt-1 text-xs text-muted-foreground">
           {statusLabel}
@@ -404,18 +404,23 @@ export function SecretRequestCard({
           )}
         </dl>
 
-        <p
-          id={`${id}-disclosure`}
-          className="mt-3.5 flex items-start gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-muted-foreground"
-        >
-          <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span>
-            Approving reads the secret from 1Password, for this chat only. The agent gets it
-            as <span className="font-mono">{envVar}</span> when you start it again within 5 minutes.
-            TerminalX does not show it, and puts <span className="font-mono">[REDACTED]</span> in its place
-            in what the agent prints.
-          </span>
-        </p>
+        {/* What approving does, while it is to be decided; after a yes, what stays true. How the agent gets it says the note below. */}
+        {(state === "pending" || state === "approved") && (
+          <p
+            id={`${id}-disclosure`}
+            className="mt-3.5 flex items-start gap-2 rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+          >
+            <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span>
+              {state === "pending" && <>
+                Approving reads the secret from 1Password, for this chat only. The agent gets it
+                as <span className="font-mono">{envVar}</span> when you start it again within 5 minutes.{" "}
+              </>}
+              TerminalX does not show {state === "pending" ? "it" : "the secret"}, and puts <span className="font-mono">[REDACTED]</span> in its place
+              in what the agent prints.
+            </span>
+          </p>
+        )}
 
         {state === "pending" && !complete && (
           <p className="mt-2.5 text-xs text-warning">
