@@ -387,6 +387,7 @@ fn workspace_states_in(cwd: &str, sessions: &[index::SessionEntry]) -> Result<Ve
     let mut states = Vec::new();
     let directory = store::root()?.join("sessions");
     let wanted = serde_json::to_string(cwd)?;
+    let mut inside = workspace_folders(cwd);
     for session in sessions {
         trees::reference(&session.id, "validate", "start")?;
         let entries = match std::fs::read_dir(directory.join(&session.id)) {
@@ -434,7 +435,7 @@ fn workspace_states_in(cwd: &str, sessions: &[index::SessionEntry]) -> Result<Ve
                 }
                 // Another chat's record that cannot be read stops nothing here,
                 // but what it did in this checkout is not known any more.
-                Err(_) if named || in_workspace(&session.cwd, cwd) => State::damaged(cwd.to_string()),
+                Err(_) if named || inside(&session.cwd) => State::damaged(cwd.to_string()),
                 Err(_) => continue,
             };
             if state.is_about(cwd) {
@@ -496,9 +497,10 @@ pub(crate) fn retention_state(cwd: &str) -> Result<RetentionState> {
             owned.insert(group);
         }
     }
+    let mut inside = workspace_folders(cwd);
     let discard_prefixes = sessions
         .iter()
-        .filter(|session| in_workspace(&session.cwd, cwd))
+        .filter(|session| inside(&session.cwd))
         .map(|session| format!("refs/raccoon-checkpoints/{}/discard-", session.id))
         .collect();
     Ok(RetentionState {
@@ -791,11 +793,27 @@ pub fn keep(session: &str, tab: &str, seq: u64) -> Result<()> {
 fn in_workspace(candidate: &str, cwd: &str) -> bool {
     crate::paths::canonicalize(candidate).is_ok_and(|p| p.starts_with(cwd)) && root(candidate).ok().as_deref() == Some(cwd)
 }
+
+/// [`in_workspace`] for a walk over many chats: Git is asked once for each
+/// folder, not for each chat in it. Only for one walk: a folder can get a
+/// repository of its own later.
+fn workspace_folders(cwd: &str) -> impl FnMut(&str) -> bool + '_ {
+    let mut known = std::collections::HashMap::<String, bool>::new();
+    move |candidate| match known.get(candidate) {
+        Some(inside) => *inside,
+        None => {
+            let inside = in_workspace(candidate, cwd);
+            known.insert(candidate.to_string(), inside);
+            inside
+        }
+    }
+}
 fn idle(cwd: &str, allow_waiting: bool) -> Result<()> {
     idle_except(cwd, allow_waiting, None)
 }
 
 fn idle_except(cwd: &str, allow_waiting: bool, ignore: Option<(&str, &str)>) -> Result<()> {
+    let mut inside = workspace_folders(cwd);
     for session in index::load()? {
         if session
             .tabs
@@ -806,7 +824,7 @@ fn idle_except(cwd: &str, allow_waiting: bool, ignore: Option<(&str, &str)>) -> 
                     && (t.status == index::TabStatus::InProgress
                         || (!allow_waiting && t.status == index::TabStatus::Waiting))
             })
-            && in_workspace(&session.cwd, cwd)
+            && inside(&session.cwd)
         {
             bail!("Wait for the agents in this workspace to finish before reverting files.");
         }
@@ -941,8 +959,9 @@ pub fn discard(cwd: &str, path: &str, base: Option<&str>, old_path: Option<&str>
         // its agent is told as well, until the chat has a turn again.
         let mut affected = Vec::new();
         let mut backup_owner = None;
+        let mut inside = workspace_folders(&cwd);
         for session in index::load()? {
-            if !in_workspace(&session.cwd, &cwd) {
+            if !inside(&session.cwd) {
                 continue;
             }
             backup_owner.get_or_insert_with(|| session.id.clone());
@@ -2710,6 +2729,59 @@ mod tests {
         // What Git is asked once for the whole process is asked here.
         starts(1);
         assert_eq!(starts(5), starts(1));
+    }
+
+    /// A chat of its own in `folder`.
+    fn chat_in(session: &index::SessionEntry, folder: &Path) -> index::SessionEntry {
+        second_tab(&index::SessionEntry { cwd: folder.to_str().unwrap().into(), ..session.clone() }, true)
+    }
+
+    #[test]
+    fn a_picture_starts_git_as_often_with_many_chats_in_the_folder_as_with_one() {
+        let _home = store::temp_home();
+        let starts = |chats: usize| {
+            let (repo, session) = fixture();
+            let below = repo.path().join("below");
+            std::fs::create_dir(&below).unwrap();
+            // None of them has done anything: they only stand here, or in a folder below.
+            for _ in 0..chats {
+                chat_in(&session, repo.path());
+                chat_in(&session, &below);
+            }
+            git::take_starts_for_test();
+            observe_at(&session, 1, prompt(false));
+            git::take_starts_for_test()
+        };
+        // What Git is asked once for the whole process is asked here.
+        starts(1);
+        assert_eq!(starts(5), starts(1));
+    }
+
+    #[test]
+    fn a_chat_belongs_to_the_checkout_its_folder_is_in() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let (below, nested, gone) = (repo.path().join("below"), repo.path().join("nested"), repo.path().join("gone"));
+        for folder in [&below, &nested, &gone] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        git::run(&nested, &["init", "-q", "-b", "main"]).unwrap();
+        let [below, nested, gone_chat] = [&below, &nested, &gone].map(|folder| chat_in(&session, folder));
+        std::fs::remove_dir(&gone).unwrap();
+
+        let here = root(&session.cwd).unwrap();
+        let mut inside = workspace_folders(&here);
+        // Twice each: what was found out holds for the next chat there.
+        for _ in 0..2 {
+            assert!(inside(&session.cwd));
+            assert!(inside(&below.cwd));
+            assert!(!inside(&nested.cwd), "a repository of its own");
+            assert!(!inside(&gone_chat.cwd));
+        }
+        let prefix = |chat: &index::SessionEntry| format!("refs/raccoon-checkpoints/{}/discard-", chat.id);
+        let discards: BTreeSet<_> = retention_state(&here).unwrap().discard_prefixes.into_iter().collect();
+        assert_eq!(discards, BTreeSet::from([prefix(&session), prefix(&below)]));
+        observe_at(&session, 1, prompt(false));
     }
 
     #[test]
