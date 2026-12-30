@@ -8,7 +8,7 @@ import { actOnCloudPipeline, getCloudPipelines, mergeCloudPipeline, subscribeClo
 import { getMachinePipelines, subscribeMachinePipelines } from "@/lib/machineAutomations";
 import { notePipelinesWaiting, notePipelineState } from "@/lib/notify";
 import { getPrefs } from "@/lib/prefs";
-import type { CiFixAction, CiFixRound, CiFixStop, IssuePipeline, IssuePipelineSettings, PipelineAction, PipelineStage, PipelineTrialDecision, PipelineVerdict, StartedIssuePipeline } from "@/types/issuePipeline";
+import type { CiFixAction, CiFixRound, CiFixStop, IssueKind, IssuePipeline, IssuePipelineSettings, PipelineAction, PipelineStage, PipelineTrialDecision, PipelineVerdict, StartedIssuePipeline } from "@/types/issuePipeline";
 
 /**
  * Issue pipelines as the Rust side reports them. The pipeline itself runs
@@ -144,8 +144,8 @@ export async function setPipelineFixChecks(id: string, value: boolean): Promise<
   return pipeline;
 }
 
-export async function actOnPipeline(id: string, action: PipelineAction | CiFixAction, commit?: string): Promise<IssuePipeline> {
-  const pipeline = await pipelinesApi.act(id, action, ...(commit === undefined ? [] : [commit]));
+export async function actOnPipeline(id: string, action: PipelineAction | CiFixAction, commit?: string, feedback?: string): Promise<IssuePipeline> {
+  const pipeline = await pipelinesApi.act(id, action, ...(feedback !== undefined ? [commit, feedback] : commit !== undefined ? [commit] : []));
   upsertPipeline(pipeline);
   return pipeline;
 }
@@ -156,14 +156,47 @@ export async function actOnPipeline(id: string, action: PipelineAction | CiFixAc
  * made here, with the reader's own `gh`; when nothing is merged, the reason
  * is the error.
  */
-export async function actOnAnyPipeline(pipeline: IssuePipeline, action: PipelineAction): Promise<void> {
+export async function actOnAnyPipeline(pipeline: IssuePipeline, action: PipelineAction, feedback?: string): Promise<void> {
   if (!pipeline.place) {
-    await actOnPipeline(pipeline.id, action);
+    await actOnPipeline(pipeline.id, action, undefined, feedback);
     return;
   }
-  if (action !== "merge") return actOnCloudPipeline(pipeline, action);
+  if (action !== "merge") return feedback === undefined ? actOnCloudPipeline(pipeline, action) : actOnCloudPipeline(pipeline, action, feedback);
   const refused = await mergeCloudPipeline(pipeline, cloudPipelineSettings(pipeline.place.projectKey));
   if (refused) throw new Error(refused);
+}
+
+/** Classify an issue from its labels first, then its title. Twin of `infer_issue_kind` in `src-tauri/src/issue_pipeline/mod.rs`. */
+export function classifyIssueKind(issue: { title: string; labels?: { name: string }[] }): IssueKind | null {
+  for (const label of issue.labels ?? []) {
+    const normalized = label.name.trim().toLowerCase();
+    if (["bug", "defect", "regression", "crash", "fix"].includes(normalized)) return "bug";
+    if (["feature", "enhancement", "feat", "proposal", "rfc"].includes(normalized)) return "feature";
+    if (["question", "support", "help", "help wanted", "q&a"].includes(normalized)) return "question";
+  }
+  const lowered = issue.title.trim().toLowerCase();
+  if (lowered.startsWith("bug:") || lowered.startsWith("[bug]") || lowered.startsWith("fix:")) return "bug";
+  if (lowered.startsWith("feat:") || lowered.startsWith("feature:") || lowered.startsWith("[feature]")) return "feature";
+  if (lowered.endsWith("?") || lowered.startsWith("question:") || lowered.startsWith("[question]")) return "question";
+  return null;
+}
+
+/** Map a pipeline headline tone to the design system's `StateWord` tone. */
+export function pipelineStateWordTone(tone: PipelineTone): "neutral" | "working" | "attention" | "done" | "failed" {
+  switch (tone) {
+    case "add":
+      return "done";
+    case "warning":
+      return "attention";
+    case "info":
+      return "working";
+    case "failed":
+      return "failed";
+    case "merged":
+    case "faint":
+    default:
+      return "neutral";
+  }
 }
 
 // ---- reading a pipeline
@@ -293,9 +326,29 @@ export interface PipelineStep {
  * pipeline that went straight from its first review to the merge skipped it.
  */
 export function pipelineSteps(pipeline: IssuePipeline): PipelineStep[] {
-  const stages = pipeline.stage === "resolve" || pipeline.resolutions ? [...PIPELINE_STAGES.slice(0, -1), { stage: "resolve" as const, label: "Resolve" }, PIPELINE_STAGES[PIPELINE_STAGES.length - 1]] : PIPELINE_STAGES;
-  const at = stages.findIndex((value) => value.stage === pipeline.stage);
-  const here: StepStatus = pipeline.state === "needsYou" ? "attention" : pipeline.state === "stopped" ? "stopped" : pipeline.state === "merged" || pipeline.state === "readyToMerge" ? "done" : "current";
+  const bugRepro = pipeline.stage === "reproduce" || pipeline.reproduction != null;
+  const featurePlan = !bugRepro && (pipeline.stage === "plan" || pipeline.plan != null);
+  const base: { stage: PipelineStage; label: string }[] = bugRepro
+    ? [
+        { stage: "reproduce", label: pipeline.stage === "reproduce" ? "Reproduce" : "Reproduced" },
+        { stage: "work", label: "Fixing" },
+        { stage: "pullRequest", label: "Pull request" },
+        { stage: "review", label: "Review" },
+        { stage: "merge", label: "Merge" },
+      ]
+    : featurePlan
+      ? [
+          { stage: "plan", label: "Plan" },
+          { stage: "work", label: "Work" },
+          { stage: "pullRequest", label: "Pull request" },
+          { stage: "review", label: "Review" },
+          { stage: "merge", label: "Merge" },
+        ]
+      : PIPELINE_STAGES;
+  const stages = pipeline.stage === "resolve" || pipeline.resolutions ? [...base.slice(0, -1), { stage: "resolve" as const, label: "Resolve" }, base[base.length - 1]] : base;
+  const currentStage = (bugRepro || featurePlan) && pipeline.stage === "address" ? "review" : pipeline.stage;
+  const at = stages.findIndex((value) => value.stage === currentStage);
+  const here: StepStatus = pipeline.state === "needsYou" ? "attention" : pipeline.state === "stopped" ? "stopped" : pipeline.state === "merged" || pipeline.state === "readyToMerge" || pipeline.state === "answered" ? "done" : "current";
   return stages.map(({ stage, label }, index) => {
     let status: StepStatus = index < at ? "done" : index === at ? here : "pending";
     if (stage === "resolve" && pipeline.stage !== "resolve") status = pipeline.resolutions ? "done" : index < at ? "skipped" : "pending";
@@ -303,7 +356,7 @@ export function pipelineSteps(pipeline: IssuePipeline): PipelineStep[] {
     if (stage === "address" && index < at && pipeline.round <= 1 && !pipeline.mendedRound) status = "skipped";
     // In a later review, the round of fixes before it is behind us.
     if (stage === "address" && pipeline.stage === "review" && pipeline.round > 1) status = "done";
-    return { stage, label, status, detail: stepDetail(pipeline, stage, status) };
+    return { stage, label, status, detail: bugRepro || featurePlan ? null : stepDetail(pipeline, stage, status) };
   });
 }
 
@@ -574,8 +627,9 @@ export function pipelineSummary(pipeline: IssuePipeline): PipelineSummary {
   const failed = checksHeadline(pipelineChecksView(pipeline));
   const group = pipelineGroup(pipeline);
   const closed = pipeline.state === "needsYou" && group === null;
-  // Conflicts are resolved on the way to the merge: the bar has five parts, and that is the last one.
-  const at = PIPELINE_STAGES.findIndex(({ stage }) => stage === (pipeline.stage === "resolve" ? "merge" : pipeline.stage));
+  // Conflicts are resolved on the way to the merge; pre-work triage gates sit in the first part.
+  const mappedStage = pipeline.stage === "resolve" ? "merge" : pipeline.stage === "reproduce" || pipeline.stage === "plan" ? "work" : pipeline.stage;
+  const at = PIPELINE_STAGES.findIndex(({ stage }) => stage === mappedStage);
   const here: StageMark = failed ? "failed" : pipeline.state === "merged" ? "done" : pipeline.state === "readyToMerge" ? "ready"
     : group === "needs" ? "attention" : group === "working" ? "current" : "stopped";
   const counts = pipeline.checks && pipeline.state !== "merged" ? requiredCheckCounts(pipeline.checks.checks, pipeline.checks.required) : null;
@@ -704,6 +758,7 @@ export function pipelineActions(pipeline: IssuePipeline): { primary: PipelineAct
   }
   switch (pipeline.state) {
     case "merged":
+    case "answered":
       return { primary: null, secondary: [] };
     case "stopped":
       return { primary: { action: "resume", label: "Resume" }, secondary: [] };
@@ -719,6 +774,9 @@ export function pipelineActions(pipeline: IssuePipeline): { primary: PipelineAct
       return { primary: null, secondary: [stop] };
     case "needsYou": {
       const kind = pipeline.reason?.kind;
+      if (kind === "planApproval") {
+        return { primary: { action: "approvePlan", label: "Approve plan" }, secondary: [{ action: "requestPlanChanges", label: "Ask for changes" }, stop] };
+      }
       // A head nobody reviewed, or a review that never produced a verdict: the fix is a review.
       if (pipeline.stage === "merge" && (kind === "headMoved" || kind === "noVerdict")) {
         return { primary: { action: "review", label: "Review the new commit" }, secondary: [{ action: "refresh", label: "Check again" }, stop] };
@@ -736,6 +794,8 @@ export function pipelineActions(pipeline: IssuePipeline): { primary: PipelineAct
 }
 
 const ADVANCE: Record<PipelineStage, string> = {
+  reproduce: "Skip to fix",
+  plan: "Approve plan",
   work: "Open pull request",
   pullRequest: "Try again",
   review: "Review again",

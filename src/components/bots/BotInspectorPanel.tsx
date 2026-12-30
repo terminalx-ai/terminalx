@@ -22,6 +22,7 @@ import { namedOrganizations } from "@/lib/organizationName";
 import { errorMessage, gh, issues, type GitHubConnectionStatus, type LinearStatus } from "@/lib/api";
 import { loadAutomationRuns, useAutomationStore } from "@/lib/automations";
 import { refreshChatApps, useChatApps, useChatAppsError } from "@/lib/botChatApps";
+import { cancelBotCheckin, formatCheckinIn, formatRemainingCount, useBotCheckins } from "@/lib/botCheckins";
 import { allBotSessions, botChats, botPlaces, chatPlace, type BotPlace } from "@/lib/botChats";
 import { clockOf, dutiesApi, dutiesOf, lastRun, reportsToLabel, runAt, runOutcome, wakesOn } from "@/lib/botDuties";
 import { useTeamBrief } from "@/lib/botHandoffs";
@@ -45,7 +46,7 @@ import { dutyRunFailed } from "./botSidebarGroups";
 import { ACCESS_NAMES } from "./botLabels";
 import type { Run } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
-import { ChatAppDialog } from "./BotChatApps";
+import { ChatAppDialog, SlackPresenceSwitches } from "./BotChatApps";
 import { ChatRow } from "./BotChatRow";
 import { StateIcon } from "./BotHome";
 import { StartedRunRow } from "./BotRuns";
@@ -221,6 +222,27 @@ function HomeTab({
   const doneToday = items.filter((item) => item.state === "done" && sameDay(item.closed));
   const [showDone, setShowDone] = useState(false);
 
+  // Scheduled check-ins
+  const checkins = useBotCheckins(bot.id);
+  const [checkinNow, setCheckinNow] = useState(() => Date.now());
+  const [cancellingCheckinId, setCancellingCheckinId] = useState<string | null>(null);
+  const [checkinError, setCheckinError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (checkins.length === 0) return;
+    setCheckinNow(Date.now());
+    const timer = window.setInterval(() => setCheckinNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [checkins.length]);
+
+  const cancelCheckin = (checkinId: string) => {
+    setCancellingCheckinId(checkinId);
+    setCheckinError(null);
+    void cancelBotCheckin(bot.id, checkinId)
+      .catch((cause) => setCheckinError(errorMessage(cause)))
+      .finally(() => setCancellingCheckinId(null));
+  };
+
   // Automations / duties state
   const [dutyState, setDutyState] = useState<DutyState | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -273,6 +295,44 @@ function HomeTab({
           </>
         )}
       </section>
+
+      {checkins.length > 0 && (
+        <section aria-label="Check-ins" className="flex min-w-0 flex-col gap-1" data-testid="inspector-checkins">
+          <PanelHeading title="Check-ins" />
+          {checkinError && <p role="alert" className="px-2 text-xs text-destructive">{checkinError}</p>}
+          <ul className="flex flex-col">
+            {checkins.map((checkin) => (
+              <li
+                key={checkin.id}
+                className="tx-row group/row relative flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5"
+                data-testid="inspector-checkin-row"
+                data-checkin-id={checkin.id}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm text-foreground" title={checkin.title}>{checkin.title}</div>
+                  <p className="truncate text-xs tabular-nums text-muted-foreground">
+                    {formatRemainingCount(checkin.remaining)} · {formatCheckinIn(checkin.nextAt, checkinNow)}
+                  </p>
+                </div>
+                <span className="tx-row-actions relative z-10 flex shrink-0 items-center">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    busy={cancellingCheckinId === checkin.id}
+                    disabled={cancellingCheckinId === checkin.id}
+                    aria-label={`Cancel ${checkin.title}`}
+                    onClick={() => cancelCheckin(checkin.id)}
+                    data-testid="inspector-checkin-cancel"
+                  >
+                    Cancel
+                  </Button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section aria-label="Duties" className="flex min-w-0 flex-col gap-1" data-testid="inspector-duties">
         <PanelHeading
@@ -442,6 +502,11 @@ function ConnectorsTab({ bot }: { bot: Bot }) {
             disabled={!chatApps}
             onAction={() => setChatAppModal("slack")}
           />
+          {slack?.connected && chatApps && chatAppModal !== "slack" && (
+            <li className="min-w-0">
+              <SlackPresenceSwitches bot={bot} view={chatApps} compact />
+            </li>
+          )}
           <ChannelRow
             icon={<BotAppLogo id="github" size="xs" added={githubConnected === true} />}
             name="GitHub"

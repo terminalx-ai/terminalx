@@ -6,6 +6,8 @@ import { StatusPinwheel, ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
+import { Fold } from "@/components/ui/Fold";
+import { StateWord } from "@/components/ui/page";
 import { CheckLogView, PipelineCheckList, webUrl } from "@/components/changes/PrChecks";
 import { errorMessage, gh } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -18,7 +20,7 @@ import { chooseInApp } from "@/lib/confirm";
 import { openReviewStack } from "@/lib/editors";
 import { localGitSource } from "@/lib/gitSource";
 import { hasActionsLog, sendFailedChecks } from "@/lib/fixCheckErrors";
-import { actOnAnyPipeline, actOnPipeline, canFixChecks, ciFixButtons, ciFixing, ciFixOutcome, ciFixStop, checksFailedDetail, checksHeadline, countOf, inTrial, fixChecksOf, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineFixChecks, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
+import { actOnAnyPipeline, actOnPipeline, canFixChecks, ciFixButtons, ciFixing, ciFixOutcome, ciFixStop, checksFailedDetail, checksHeadline, countOf, inTrial, fixChecksOf, pipelineActions, pipelineChecksView, pipelineHeadline, pipelineSettings, pipelineStateWordTone, pipelineSteps, requiredChecksLine, reviewChecksLine, setPipelineAutoMerge, setPipelineFixChecks, setPipelineResolveConflicts, trialLine, trialOutcome, TRIAL_RUN_HELD, type PipelineStep, type PipelineTone } from "@/lib/issuePipeline";
 import { selectSession, useSessionStore } from "@/lib/sessions";
 import { relativeTime } from "@/lib/time";
 import type { CiFix, CiFixAction, FindingSeverity, IssuePipeline, PipelineAction, PipelineFinding } from "@/types/issuePipeline";
@@ -187,6 +189,53 @@ function CiFixes({ ciFix, limit, working }: { ciFix: CiFix; limit: number; worki
   );
 }
 
+/** Folded disclosure showing the failing reproduction test recorded before changing code. */
+function ReproFold({ reproduction }: { reproduction: NonNullable<IssuePipeline["reproduction"]> }) {
+  return (
+    <Fold
+      testId="pipeline-repro-fold"
+      label={
+        <span className="inline-flex min-w-0 items-baseline gap-2">
+          <span>See the failing test</span>
+          <span className="truncate font-mono text-faint">{reproduction.reproLocation}</span>
+        </span>
+      }
+    >
+      <div className="ps-4 pt-1.5">
+        <p className="text-xs text-muted-foreground">{reproduction.reproSummary}</p>
+        {reproduction.reproOutput && (
+          <pre className="mt-1.5 overflow-x-auto whitespace-pre-wrap font-mono text-xs text-muted-foreground">{reproduction.reproOutput}</pre>
+        )}
+      </div>
+    </Fold>
+  );
+}
+
+/** Single-line quiet stage rail with no colored progress bars and no sub-labels. */
+function QuietStageRail({ steps }: { steps: PipelineStep[] }) {
+  return (
+    <ol className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" aria-label="Stages">
+      {steps.map((step, index) => (
+        <li
+          key={step.stage}
+          aria-current={step.status === "current" || step.status === "attention" ? "step" : undefined}
+          className={cn(
+            "inline-flex items-center",
+            index > 0 && "before:me-2 before:text-faint before:content-['·']",
+            step.status === "current" || step.status === "attention"
+              ? "font-medium text-foreground"
+              : step.status === "done"
+                ? "text-muted-foreground"
+                : "text-faint",
+          )}
+        >
+          {step.status === "done" ? `✓ ${step.label}` : step.label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 /**
  * One issue's pipeline on the issue page: the stage it is at and why, the
  * switch that lets it merge by itself, the reviewer's open findings, and the
@@ -202,6 +251,8 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [recordOpen, setRecordOpen] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
+  const [askingChanges, setAskingChanges] = useState(false);
+  const [planFeedback, setPlanFeedback] = useState("");
 
   const place = pipeline.place ?? null;
   const project = store.projects.find((value) => value.path === pipeline.projectPath) ?? null;
@@ -365,6 +416,173 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
     </>
   );
 
+  const headline = checksHeadline(checks) ?? pipelineHeadline(pipeline);
+  const planApprovalPending = pipeline.stage === "plan" && pipeline.state === "needsYou" && pipeline.reason?.kind === "planApproval";
+  const bugReproView = (pipeline.stage === "reproduce" || (pipeline.stage === "work" && pipeline.reproduction != null && !pipeline.pr)) && !done;
+
+  if (pipeline.state === "answered") {
+    return (
+      <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <StateWord tone="neutral" className="font-medium">Answered</StateWord>
+          <p role="status" className="min-w-0 flex-1 text-xs text-muted-foreground">
+            {pipeline.answerSummary || pipeline.note || "Answered without starting a branch."}
+          </p>
+          {authorHere && (
+            <Button size="sm" variant="secondary" onClick={() => openSession(pipeline.author.sessionId, pipeline.author.tabId)}>
+              Open session
+            </Button>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  if (planApprovalPending) {
+    return (
+      <section aria-label="Autopilot" className="shrink-0 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
+        <div data-testid="pipeline-plan-approval" className="tx-needs-you flex flex-col gap-3 rounded-xl px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+              <StateWord tone="attention" className="font-medium">Plan needs you</StateWord>
+              <p role="status" className="text-xs text-muted-foreground">{pipeline.note || "No branch has been started yet."}</p>
+            </div>
+            {authorHere && (
+              <Button size="xs" variant="ghost" onClick={() => openSession(pipeline.author.sessionId, pipeline.author.tabId)}>
+                Open session
+              </Button>
+            )}
+          </div>
+
+          <QuietStageRail steps={steps} />
+
+          {pipeline.plan && (
+            <div className="flex flex-col gap-2">
+              <ol className="list-decimal space-y-1 ps-4 text-sm text-foreground">
+                {pipeline.plan.planSteps.map((stepText, index) => (
+                  <li key={`${index}:${stepText}`}>{stepText}</li>
+                ))}
+              </ol>
+              {pipeline.plan.planFiles.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-xs text-muted-foreground">
+                  {pipeline.plan.planFiles.map((file) => (
+                    <span key={file}>{file}</span>
+                  ))}
+                </div>
+              )}
+              {pipeline.plan.planNote && <p className="text-xs text-muted-foreground">{pipeline.plan.planNote}</p>}
+            </div>
+          )}
+
+          {askingChanges ? (
+            <div className="flex flex-col gap-2">
+              <textarea
+                aria-label="What should change in the plan?"
+                rows={2}
+                value={planFeedback}
+                placeholder="Describe what should change before starting a branch"
+                onChange={(event) => setPlanFeedback(event.target.value)}
+                className="tx-field w-full resize-y rounded-[10px] bg-transparent px-3 py-2 text-sm text-foreground outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
+              />
+              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                <Button size="sm" variant="ghost" disabled={busy != null} onClick={() => { setAskingChanges(false); setPlanFeedback(""); }}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy != null || !planFeedback.trim()}
+                  onClick={() => void run("requestPlanChanges", async () => {
+                    await actOnAnyPipeline(pipeline, "requestPlanChanges", planFeedback.trim());
+                    setAskingChanges(false);
+                    setPlanFeedback("");
+                  })}
+                >
+                  {busy === "requestPlanChanges" && <ProcessingMark size="icon" tone="current" decorative />}
+                  Send feedback
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button size="sm" variant="secondary" disabled={busy != null} onClick={() => setAskingChanges(true)}>
+                Ask for changes
+              </Button>
+              <Button
+                size="sm"
+                variant="accent"
+                disabled={busy != null}
+                onClick={() => void run("approvePlan", () => actOnAnyPipeline(pipeline, "approvePlan"))}
+              >
+                {busy === "approvePlan" && <ProcessingMark size="icon" tone="current" decorative />}
+                Approve plan
+              </Button>
+            </div>
+          )}
+
+          {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        </div>
+      </section>
+    );
+  }
+
+  if (bugReproView) {
+    return (
+      <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2.5 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <StateWord tone={pipelineStateWordTone(headline.tone)} live={headline.tone === "info"} className="font-medium">
+            {headline.label}
+          </StateWord>
+          <p role="status" className={cn("min-w-0 flex-1 text-xs", pipeline.state === "needsYou" ? "text-foreground" : "text-muted-foreground")}>
+            {pipeline.note || (pipeline.reproduction ? "Reproduced the bug. Now changing the code." : "Reproducing the bug before changing code.")}
+          </p>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {pipeline.pr && (
+              <Button size="sm" variant="ghost" onClick={() => void openExternalWebUrl(pipeline.pr!.url)}>
+                <GitPullRequest /> Pull request #{pipeline.pr.number}
+              </Button>
+            )}
+            {authorHere && (
+              <Button size="sm" variant="secondary" onClick={() => openSession(pipeline.author.sessionId, pipeline.author.tabId)}>
+                Open session
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <QuietStageRail steps={steps} />
+
+        {pipeline.reproduction && <ReproFold reproduction={pipeline.reproduction} />}
+
+        {(pipeline.state === "needsYou" || pipeline.state === "readyToMerge" || pipeline.state === "stopped") && (primary || secondary.length > 0) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {primary && (
+              <Button
+                size="sm"
+                variant={primary.action === "merge" ? "default" : "secondary"}
+                className={cn(primary.action === "merge" && "bg-merge text-merge-foreground hover:opacity-90")}
+                disabled={busy != null}
+                onClick={() => void run(primary.action, () => actOnAnyPipeline(pipeline, primary.action))}
+              >
+                {busy === primary.action ? <ProcessingMark size="icon" tone="current" decorative /> : primary.action === "merge" ? <GitMerge /> : null}
+                {primary.label}
+              </Button>
+            )}
+            {secondary.map((button) => (
+              <Button key={button.action} size="sm" variant="ghost" className="text-xs" disabled={busy != null} onClick={() => void run(button.action, () => actOnAnyPipeline(pipeline, button.action))}>
+                {busy === button.action ? <ProcessingMark size="icon" tone="current" decorative /> : null}
+                {button.label}
+              </Button>
+            ))}
+          </div>
+        )}
+
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
+      </section>
+    );
+  }
+
   return (
     <section aria-label="Autopilot" className="flex shrink-0 flex-col gap-2.5 border-b border-hairline px-5 py-3" data-testid="issue-pipeline">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -423,6 +641,8 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
           </li>
         ))}
       </ol>
+
+      {pipeline.reproduction && <ReproFold reproduction={pipeline.reproduction} />}
 
       {(stop || checks?.outcome === "failed") && (
         <div className="flex items-start gap-2 rounded-lg border border-destructive/40 px-3 py-2 text-xs leading-relaxed text-muted-foreground">

@@ -34,11 +34,12 @@ mod archive_script;
 mod project_icons;
 pub mod project_memory;
 mod project_overview;
+pub mod repo_setup;
 #[cfg(feature = "desktop")]
 mod desktop_links;
 mod automations;
 pub mod background_tasks;
-mod bots;
+pub mod bots;
 mod binpath;
 mod graphite;
 mod chat_link;
@@ -167,6 +168,7 @@ pub mod artifact_preview;
 pub mod session_recovery;
 pub mod environment_recipes;
 pub mod enterprise_secrets;
+pub mod secret_proxy;
 pub mod os_sandbox;
 pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]
@@ -194,7 +196,7 @@ mod worktree_files;
 mod workspace_transfer_bundle;
 mod sparse_checkout;
 mod git_media;
-mod github;
+pub mod github;
 mod github_process;
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod forge;
@@ -898,6 +900,9 @@ pub fn run() {
             environment_commands::environment_delete,
             environment_commands::environment_read_file,
             environment_commands::environment_changed,
+            environment_commands::secret_proxy_list,
+            environment_commands::secret_proxy_save,
+            environment_commands::secret_proxy_delete,
             local_runtime::ui::local_runtime_status,
             local_runtime::ui::local_runtime_log,
             local_runtime::ui::local_runtime_reconnect,
@@ -1310,6 +1315,9 @@ pub fn run() {
             commands::bot_suggestions,
             commands::bot_suggestion_start,
             commands::bot_suggestion_dismiss,
+            commands::bot_fixes,
+            commands::bot_fix_dismiss,
+            commands::bot_fix_apply,
             commands::bot_handoffs,
             commands::bot_channels,
             commands::bot_chat_apps,
@@ -1318,6 +1326,11 @@ pub fn run() {
             commands::bot_chat_app_link,
             commands::bot_chat_app_unlink,
             commands::bot_chat_app_also_sends,
+            commands::bot_chat_app_slack_options,
+            commands::bot_checkins_list,
+            commands::bot_checkin_add,
+            commands::bot_checkin_run_now,
+            commands::bot_checkin_cancel,
             commands::bot_handoff_stop,
             commands::bot_handoff_resend,
             commands::bot_item_hand,
@@ -1647,6 +1660,9 @@ pub fn run() {
             commands::local_vm_start_runtime,
             commands::adopt_agent_title,
             commands::project_overview,
+            commands::repo_setup_status,
+            commands::repo_setup_save_secret,
+            commands::repo_setup_apply_agents_md,
             commands::copy_text,
             commands::workspace_disposition,
             commands::remove_workspace,

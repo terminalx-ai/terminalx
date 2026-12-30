@@ -43,6 +43,7 @@ import {
   startBotChat,
   type BotSessionSource,
 } from "@/lib/botChats";
+import { useSessionCheckins } from "@/lib/botCheckins";
 import {
   answerBotItem,
   entryAsks,
@@ -208,6 +209,8 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   // Any session of the bot's that was selected, one opened from the archive too.
   const open = (chatId ? store.sessions.find((chat) => chat.id === chatId && botOf(chat) === botId) : undefined) ?? chats[0] ?? null;
   const openId = open?.id ?? null;
+  const sessionCheckins = useSessionCheckins(bot?.id ?? null, openId);
+  const waitingOnCheckin = sessionCheckins.length > 0;
 
   const act = useCallback((action: () => Promise<unknown>) => {
     const forBot = activeBotId.current;
@@ -281,7 +284,8 @@ export function BotView({ botId, chatId, sidebarOpen, onToggleSidebar, titlebarI
   const inChat = (status: string) => !!open?.tabs.some((tab) => tab.status === status);
   const state = bot.paused ? <ChatState tone="neutral">Paused</ChatState>
     : inChat("waiting") ? <ChatState tone="attention">Waiting for you</ChatState>
-      : inChat("in_progress") ? <ChatState tone="working">Working</ChatState> : null;
+      : inChat("in_progress") ? <ChatState tone="working">Working</ChatState>
+        : waitingOnCheckin ? <ChatState tone="neutral" testId="bot-header-waiting">Waiting</ChatState> : null;
   const actions = <NewChatButton bot={bot} busy={busy} onNewChat={newChat} />;
 
   return (
@@ -456,9 +460,9 @@ function TitleStrip({ sidebarOpen, onToggleSidebar, inset, children }: { sidebar
 }
 
 /** The state after the chat's title. It gives way before the bot's name does: the sidebar's row says it as well. */
-function ChatState({ tone, children }: { tone: "neutral" | "attention" | "working"; children: ReactNode }) {
+function ChatState({ tone, testId = "bot-header-state", children }: { tone: "neutral" | "attention" | "working"; testId?: string; children: ReactNode }) {
   return (
-    <span className="ms-1 flex shrink-0 @max-[560px]/session-header:hidden" data-testid="bot-header-state">
+    <span className="ms-1 flex shrink-0 @max-[560px]/session-header:hidden" data-testid={testId}>
       <StateWord tone={tone} live={tone === "working"}>{children}</StateWord>
     </span>
   );

@@ -28,11 +28,11 @@ use super::plan::{
     is_loopback_ip, is_synthetic_cloud_workspace_path, validate_and_resolve_plan,
     validate_http_url, validate_vm_id, BrowserFlowAction, BrowserFlowSpec, HttpHealthCheckSpec,
     ShellCommandSpec, ValidatedVerifyPlan, VerifyPrRequest, VerifyRuntimeAvailability,
-    VerifyStepKind, VerifyTargetRuntime, VisualAssertSpec,
+    VerifyStepKind, VerifyStepSpec, VerifyTargetRuntime, VisualAssertSpec,
 };
 use super::recorder::{
-    ensure_private_dir, prune_old_runs_preserving, FrameFormat, WalkthroughArtifact,
-    WalkthroughRecorder, DEFAULT_MAX_RETAINED_RUNS,
+    detect_local_tts_binary, ensure_private_dir, prune_old_runs_preserving, FrameFormat,
+    WalkthroughArtifact, WalkthroughRecorder, DEFAULT_MAX_RETAINED_RUNS,
 };
 use super::report::{
     publish_idempotent_pr_comment, render_pr_verification_markdown, PrCommentPublication,
@@ -122,8 +122,16 @@ pub struct VerifyStepResult {
     pub stderr_tail: String,
     pub output_truncated: bool,
     pub frame_paths: Vec<String>,
+    #[serde(default)]
+    pub passed_checks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+fn default_redaction_clean() -> bool {
+    true
 }
 
 /// Complete snapshot of a live or completed PR verification run.
@@ -149,6 +157,10 @@ pub struct VerifyPrRunRecord {
     pub markdown_report: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_comment: Option<PrCommentPublication>,
+    #[serde(default = "default_redaction_clean")]
+    pub redaction_clean: bool,
+    #[serde(default)]
+    pub private_strings_found: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -302,6 +314,10 @@ pub trait VerifyExecutionBackend: Send + Sync {
         crate::binpath::resolve("ffmpeg")
     }
 
+    fn tts_binary(&self) -> Option<PathBuf> {
+        detect_local_tts_binary()
+    }
+
     fn supports_walkthrough_recording(&self, _runtime: VerifyTargetRuntime) -> bool {
         true
     }
@@ -366,18 +382,87 @@ static SECRET_RULES: LazyLock<Vec<RedactionRule>> = LazyLock::new(|| {
         .collect()
 });
 
-/// Scrub known token, API key, credential URL, and secret assignment patterns.
-pub fn redact_secrets(input: &str) -> String {
+static PRIVATE_PATH_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:/Users/[A-Za-z0-9._-]+(?:/[^\s'\x22`<>|)]*)?|/home/[A-Za-z0-9._-]+(?:/[^\s'\x22`<>|)]*)?|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+(?:\\[^\s'\x22`<>|)]*)?)")
+        .expect("valid private path regex")
+});
+
+/// Scrub known token, API key, credential URL, and secret assignment patterns,
+/// returning `(redacted_text, count_of_matches_scrubbed)`.
+pub fn redact_secrets_with_count(input: &str) -> (String, usize) {
+    let mut count = 0usize;
     let mut scrubbed = crate::github_pat::redact(input);
+    if scrubbed != input {
+        count += 1;
+    }
     for rule in SECRET_RULES.iter() {
-        if rule.regex.is_match(&scrubbed) {
+        let matches = rule.regex.find_iter(&scrubbed).count();
+        if matches > 0 {
+            count += matches;
             scrubbed = rule
                 .regex
                 .replace_all(&scrubbed, rule.replacement)
                 .into_owned();
         }
     }
-    scrubbed
+    (scrubbed, count)
+}
+
+/// Scrub private host user paths (`/Users/<name>/...`, `/home/<name>/...`,
+/// `C:\Users\<name>\...`) from public strings such as proven check summaries.
+pub fn scrub_private_paths(input: &str) -> String {
+    if PRIVATE_PATH_REGEX.is_match(input) {
+        PRIVATE_PATH_REGEX
+            .replace_all(input, "[REDACTED_PATH]")
+            .into_owned()
+    } else {
+        input.to_string()
+    }
+}
+
+fn count_private_paths(input: &str) -> usize {
+    PRIVATE_PATH_REGEX.find_iter(input).count()
+}
+
+/// Scrub known token, API key, credential URL, and secret assignment patterns.
+pub fn redact_secrets(input: &str) -> String {
+    redact_secrets_with_count(input).0
+}
+
+fn derive_step_passed_checks(step: &VerifyStepSpec, outcome: &StepExecutionOutcome) -> Vec<String> {
+    if !outcome.passed {
+        return Vec::new();
+    }
+    let mut explicit = Vec::new();
+    for line in outcome.stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("CHECK_PASS:") {
+            let clean = scrub_private_paths(&redact_secrets(rest.trim()));
+            if !clean.is_empty() {
+                explicit.push(clean);
+                if explicit.len() >= 16 {
+                    break;
+                }
+            }
+        }
+    }
+    if !explicit.is_empty() {
+        return explicit;
+    }
+    if let VerifyStepKind::BrowserFlow(spec) = &step.kind {
+        if let Some(caption) = spec.narration_caption.as_deref() {
+            let clean = scrub_private_paths(&redact_secrets(caption.trim()));
+            if !clean.is_empty() {
+                return vec![clean];
+            }
+        }
+    }
+    let fallback = scrub_private_paths(&redact_secrets(step.label.trim()));
+    if fallback.is_empty() {
+        Vec::new()
+    } else {
+        vec![fallback]
+    }
 }
 
 /// Redact secrets and return at most the trailing `max_bytes` on a UTF-8 char boundary.
@@ -3935,6 +4020,8 @@ impl VerifyPrCoordinator {
                 stderr_tail: String::new(),
                 output_truncated: false,
                 frame_paths: Vec::new(),
+                passed_checks: Vec::new(),
+                outcome_summary: None,
                 error: None,
             })
             .collect();
@@ -3961,6 +4048,8 @@ impl VerifyPrCoordinator {
             walkthrough: None,
             markdown_report: None,
             pr_comment: None,
+            redaction_clean: true,
+            private_strings_found: 0,
             error: None,
         };
 
@@ -4246,6 +4335,16 @@ impl VerifyPrCoordinator {
 
         let mut all_passed = true;
         let mut first_failure_error: Option<String> = None;
+        let mut private_strings_found: usize = 0;
+
+        for step in &plan.request.checklist {
+            if let VerifyStepKind::ShellCommand(shell) = &step.kind {
+                for arg in &shell.args {
+                    let (_, count) = redact_secrets_with_count(arg);
+                    private_strings_found = private_strings_found.saturating_add(count);
+                }
+            }
+        }
 
         for (idx, step) in plan.request.checklist.iter().enumerate() {
             if cancel.load(Ordering::SeqCst) {
@@ -4256,10 +4355,18 @@ impl VerifyPrCoordinator {
                     .map(|e| redact_secrets(&format!(" (cleanup error: {e:#})")))
                     .unwrap_or_default();
                 let wt = recorder
-                    .finalize(effective_record_video, self.backend.ffmpeg_binary().as_deref())
+                    .finalize_with_options(
+                        effective_record_video,
+                        self.backend.ffmpeg_binary().as_deref(),
+                        self.backend.tts_binary().as_deref(),
+                    )
                     .ok();
                 let active_ids = self.active_run_ids_including(run_id);
                 let _ = prune_old_runs_preserving(&self.runs_root, self.max_retained_runs, &active_ids);
+                self.mutate_run(run_id, |r| {
+                    r.private_strings_found = private_strings_found;
+                    r.redaction_clean = private_strings_found == 0;
+                });
                 self.finalize_terminal(
                     run_id,
                     VerifyPrRunState::Cancelled,
@@ -4292,7 +4399,43 @@ impl VerifyPrCoordinator {
                         .run_http_health_check(&ctx, &handle, spec, &cancel)
                 }
                 VerifyStepKind::BrowserFlow(spec) => {
-                    self.backend.run_browser_flow(&ctx, &handle, spec, &cancel)
+                    let needs_rehearsal = spec.rehearse_before_record
+                        && (spec.capture_screenshot
+                            || spec.actions.iter().any(|a| {
+                                matches!(a, BrowserFlowAction::CaptureScreenshot { .. })
+                            }));
+                    if needs_rehearsal {
+                        let rehearsal_spec = BrowserFlowSpec {
+                            url: spec.url.clone(),
+                            actions: spec
+                                .actions
+                                .iter()
+                                .filter(|a| {
+                                    !matches!(a, BrowserFlowAction::CaptureScreenshot { .. })
+                                })
+                                .cloned()
+                                .collect(),
+                            timeout_secs: spec.timeout_secs,
+                            capture_screenshot: false,
+                            rehearse_before_record: false,
+                            narration_caption: spec.narration_caption.clone(),
+                        };
+                        match self
+                            .backend
+                            .run_browser_flow(&ctx, &handle, &rehearsal_spec, &cancel)
+                        {
+                            Ok(rehearsal) if rehearsal.passed => {
+                                self.backend.run_browser_flow(&ctx, &handle, spec, &cancel)
+                            }
+                            Ok(mut failed_rehearsal) => {
+                                failed_rehearsal.frames.clear();
+                                Ok(failed_rehearsal)
+                            }
+                            Err(err) => Err(err),
+                        }
+                    } else {
+                        self.backend.run_browser_flow(&ctx, &handle, spec, &cancel)
+                    }
                 }
                 VerifyStepKind::VisualAssert(spec) => {
                     self.backend.run_visual_assert(&ctx, &handle, spec, &cancel)
@@ -4307,10 +4450,18 @@ impl VerifyPrCoordinator {
                     .map(|e| redact_secrets(&format!(" (cleanup error: {e:#})")))
                     .unwrap_or_default();
                 let wt = recorder
-                    .finalize(effective_record_video, self.backend.ffmpeg_binary().as_deref())
+                    .finalize_with_options(
+                        effective_record_video,
+                        self.backend.ffmpeg_binary().as_deref(),
+                        self.backend.tts_binary().as_deref(),
+                    )
                     .ok();
                 let active_ids = self.active_run_ids_including(run_id);
                 let _ = prune_old_runs_preserving(&self.runs_root, self.max_retained_runs, &active_ids);
+                self.mutate_run(run_id, |r| {
+                    r.private_strings_found = private_strings_found;
+                    r.redaction_clean = private_strings_found == 0;
+                });
                 self.finalize_terminal(
                     run_id,
                     VerifyPrRunState::Cancelled,
@@ -4327,26 +4478,61 @@ impl VerifyPrCoordinator {
 
             match exec_result {
                 Ok(outcome) => {
+                    let (_, out_secret_count) = redact_secrets_with_count(&outcome.stdout);
+                    let (_, err_secret_count) = redact_secrets_with_count(&outcome.stderr);
+                    let out_path_count = count_private_paths(&outcome.stdout);
+                    let err_path_count = count_private_paths(&outcome.stderr);
+                    private_strings_found = private_strings_found
+                        .saturating_add(out_secret_count)
+                        .saturating_add(err_secret_count)
+                        .saturating_add(out_path_count)
+                        .saturating_add(err_path_count);
+
                     let (stdout_tail, out_trunc) =
                         bounded_redacted_tail(&outcome.stdout, self.output_tail_bytes);
                     let (stderr_tail, err_trunc) =
                         bounded_redacted_tail(&outcome.stderr, self.output_tail_bytes);
 
+                    let passed_checks = derive_step_passed_checks(step, &outcome);
+                    let step_caption: Option<String> = match &step.kind {
+                        VerifyStepKind::BrowserFlow(spec) => spec
+                            .narration_caption
+                            .as_deref()
+                            .map(|c| scrub_private_paths(&redact_secrets(c)))
+                            .or_else(|| passed_checks.first().cloned()),
+                        _ => passed_checks.first().cloned(),
+                    };
+
                     let mut captured_paths = Vec::new();
                     for payload in &outcome.frames {
-                        if let Ok(saved) = recorder.record_frame(
+                        if let Ok(saved) = recorder.record_frame_with_caption(
                             &step.label,
                             &payload.label,
                             &payload.bytes,
                             payload.format,
                             Some(&step.id),
                             &step_finished_at,
+                            step_caption.as_deref(),
                         ) {
                             captured_paths.push(saved.absolute_path);
                         }
                     }
 
-                    let step_error = outcome.error.as_deref().map(redact_secrets);
+                    let step_error = outcome.error.as_deref().map(|raw| {
+                        let (redacted, count) = redact_secrets_with_count(raw);
+                        private_strings_found = private_strings_found
+                            .saturating_add(count)
+                            .saturating_add(count_private_paths(raw));
+                        redacted
+                    });
+                    let outcome_summary = if outcome.passed {
+                        passed_checks
+                            .first()
+                            .cloned()
+                            .or_else(|| Some(step.label.clone()))
+                    } else {
+                        step_error.clone()
+                    };
                     let status = if outcome.passed {
                         VerifyStepStatus::Passed
                     } else {
@@ -4370,13 +4556,21 @@ impl VerifyPrCoordinator {
                             entry.stderr_tail = stderr_tail;
                             entry.output_truncated = out_trunc || err_trunc;
                             entry.frame_paths = captured_paths;
+                            entry.passed_checks = passed_checks;
+                            entry.outcome_summary = outcome_summary;
                             entry.error = step_error;
                         }
+                        r.private_strings_found = private_strings_found;
+                        r.redaction_clean = private_strings_found == 0;
                         r.updated_at = step_finished_at;
                     });
                 }
                 Err(err) => {
-                    let safe_err = redact_secrets(&format!("{err:#}"));
+                    let raw_err = format!("{err:#}");
+                    let (safe_err, count) = redact_secrets_with_count(&raw_err);
+                    private_strings_found = private_strings_found
+                        .saturating_add(count)
+                        .saturating_add(count_private_paths(&raw_err));
                     all_passed = false;
                     if first_failure_error.is_none() {
                         first_failure_error = Some(safe_err.clone());
@@ -4386,8 +4580,11 @@ impl VerifyPrCoordinator {
                             entry.status = VerifyStepStatus::Failed;
                             entry.finished_at = Some(step_finished_at.clone());
                             entry.duration_ms = Some(step_duration);
+                            entry.outcome_summary = Some(safe_err.clone());
                             entry.error = Some(safe_err);
                         }
+                        r.private_strings_found = private_strings_found;
+                        r.redaction_clean = private_strings_found == 0;
                         r.updated_at = step_finished_at;
                     });
                 }
@@ -4405,9 +4602,10 @@ impl VerifyPrCoordinator {
             }),
         );
         let walkthrough = recorder
-            .finalize(
+            .finalize_with_options(
                 effective_record_video,
                 self.backend.ffmpeg_binary().as_deref(),
+                self.backend.tts_binary().as_deref(),
             )
             .ok();
         let active_ids = self.active_run_ids_including(run_id);
@@ -4416,6 +4614,8 @@ impl VerifyPrCoordinator {
         // Attach walkthrough + pre-final state before generating report
         self.mutate_run(run_id, |r| {
             r.walkthrough = walkthrough.clone();
+            r.private_strings_found = private_strings_found;
+            r.redaction_clean = private_strings_found == 0;
             r.duration_ms = Some(run_started.elapsed().as_millis() as u64);
             r.updated_at = now_rfc3339();
         });

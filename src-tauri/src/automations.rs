@@ -1412,7 +1412,7 @@ fn start_run(
         if let Some(options) = automation.pipeline.as_ref().filter(|options| options.automates()) {
             let host = crate::issue_pipeline::host::LocalHost::new(app.sink(), manager.clone());
             let pipeline = crate::issue_pipeline::engine::start_with_switches(&host, &entry.id, &tab.id,
-                crate::issue_pipeline::Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks, standby: false }, None, &crate::issue_pipeline::SwitchActor::Person)?;
+                crate::issue_pipeline::Switches { auto_merge: Some(options.auto_merge), resolve_conflicts: None, trial: options.trial, fix_checks: options.fix_checks, standby: false, issue_kind: options.issue_kind }, None, &crate::issue_pipeline::SwitchActor::Person)?;
             crate::issue_pipeline::engine::set_resolve_conflicts(&host, &pipeline.id, options.resolve_conflicts)?;
             // The saved prompt: `prompt` has the issue's text filled in.
             crate::issue_pipeline::engine::keep_task(&host, &pipeline.id, &automation.prompt)?;
@@ -2855,6 +2855,7 @@ pub(crate) fn evaluate(app: &impl AutomationHost) -> Result<()> {
     if crate::bots::enabled_cached() {
         if let Ok(manager) = app.sessions() {
             crate::bots::runs::check_backs_due(&manager, now);
+            crate::bots::checkins::tick(&manager, now);
             // What a restart, a pause or a chat that could not start left waiting.
             crate::bots::upkeep::tick(&manager, now);
         }
@@ -3064,6 +3065,11 @@ pub(crate) fn start_recovered_scheduler(app: impl AutomationHost, taken_up: Vec<
                     }
                 }
                 let now = Utc::now();
+                if crate::bots::enabled_cached() {
+                    if let Ok(manager) = app.sessions() {
+                        crate::bots::checkins::tick(&manager, now);
+                    }
+                }
                 if let Err(error) = reconcile_deferred(&app, now) {
                     log::warn!("automation reconciliation: {error:#}");
                 }

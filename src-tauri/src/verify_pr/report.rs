@@ -15,7 +15,8 @@ use serde_json::{json, Value};
 use super::plan::{validate_github_host, validate_repo_slug};
 use super::recorder::WalkthroughMode;
 use super::runner::{
-    redact_secrets, VerifyPrRunRecord, VerifyPrRunState, VerifyStepResult, VerifyStepStatus,
+    redact_secrets, scrub_private_paths, VerifyPrRunRecord, VerifyPrRunState, VerifyStepResult,
+    VerifyStepStatus,
 };
 
 /// HTML comment marker used to locate and update a single idempotent comment on the PR.
@@ -262,6 +263,33 @@ pub fn render_pr_verification_markdown(run: &VerifyPrRunRecord) -> String {
         md.push_str(&format!("- **Summary:** {summary_cat}\n"));
     }
 
+    // Proven plain-word check outcomes (zero private paths or secrets).
+    let mut proven_checks: Vec<String> = Vec::new();
+    for step in &run.steps {
+        if step.status != VerifyStepStatus::Passed {
+            continue;
+        }
+        if step.passed_checks.is_empty() {
+            let clean = scrub_private_paths(&redact_secrets(&step.label));
+            if !clean.trim().is_empty() {
+                proven_checks.push(escape_md_cell(&clean));
+            }
+        } else {
+            for check in &step.passed_checks {
+                let clean = scrub_private_paths(&redact_secrets(check));
+                if !clean.trim().is_empty() {
+                    proven_checks.push(escape_md_cell(&clean));
+                }
+            }
+        }
+    }
+    if !proven_checks.is_empty() {
+        md.push_str("\n### Checks\n\n");
+        for check in &proven_checks {
+            md.push_str(&format!("- ✓ {check}\n"));
+        }
+    }
+
     md.push_str("\n### Checklist Results\n\n");
     if run.steps.is_empty() {
         md.push_str("_No checklist steps were executed._\n");
@@ -373,14 +401,25 @@ pub fn render_pr_verification_markdown(run: &VerifyPrRunRecord) -> String {
                 md.push_str("- **Recording:** Disabled for this run\n");
             }
         }
+        if let Some(captions_name) = walkthrough.captions_path.as_deref().map(sanitize_path_basename) {
+            md.push_str(&format!("- **Captions:** `{captions_name}`\n"));
+        }
+        if let Some(dur_ms) = walkthrough.duration_ms {
+            md.push_str(&format!("- **Demo length:** {}\n", format_duration_ms(dur_ms)));
+        }
         if !walkthrough.frames.is_empty() {
             md.push_str("\n| # | Milestone | Frame | Captured |\n");
             md.push_str("| --- | --- | --- | --- |\n");
             for frame in &walkthrough.frames {
+                let caption_or_milestone = frame
+                    .caption
+                    .as_deref()
+                    .map(|c| scrub_private_paths(&redact_secrets(c)))
+                    .unwrap_or_else(|| frame.milestone.clone());
                 md.push_str(&format!(
                     "| {} | {} | `{}` | `{}` |\n",
                     frame.index,
-                    escape_md_cell(&frame.milestone),
+                    escape_md_cell(&caption_or_milestone),
                     escape_md_cell(&frame.file_name),
                     escape_md_cell(&frame.captured_at)
                 ));

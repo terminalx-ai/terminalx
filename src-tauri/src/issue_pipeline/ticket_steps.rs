@@ -181,7 +181,7 @@ impl Pipeline {
         match self.stage {
             // At whatever stage it was answered.
             _ if self.answered.is_some() => Some(self.author.clone()),
-            Stage::Work | Stage::Address => Some(self.author.clone()),
+            Stage::Reproduce | Stage::Plan | Stage::Work | Stage::Address => Some(self.author.clone()),
             Stage::Review => self.reviewer.clone(),
             Stage::Resolve => self.resolver.clone(),
             Stage::PullRequest | Stage::Merge => None,
@@ -280,7 +280,7 @@ impl Step<'_> {
         self.host.signed_in(&self.p.author)?;
         match self.p.stage {
             _ if self.p.answered.is_some() => self.author_goes_on(),
-            Stage::Work => self.author_goes_on(),
+            Stage::Reproduce | Stage::Plan | Stage::Work => self.author_goes_on(),
             Stage::Address => match self.p.verdict.clone().filter(|verdict| !cut_off && self.p.findings_sent_round < verdict.round) {
                 // They never reached the author.
                 Some(verdict) => self.send_findings(&verdict),

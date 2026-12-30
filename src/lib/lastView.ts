@@ -16,7 +16,7 @@
 import { appWindow } from "@/lib/appWindow";
 import type { PanelTab } from "@/lib/panelTab";
 import {
-  getSessionStore, openAgents, openAutomations, openBots, openHome, openIssues, openProjectOverview, openSkills,
+  getSessionStore, openAgents, openAutomations, openBots, openHome, openIssues, openProjectOverview, openProjectSetup, openSkills,
   selectCloudSession, selectSession, subscribeSessionStore,
 } from "@/lib/sessions";
 import { whenSessionsLoaded } from "@/lib/tabDeepLink";
@@ -31,7 +31,7 @@ const PANEL_TABS: readonly PanelTab[] = ["bot", "artifacts", "branch", "changes"
 
 /** The pages a launch can reopen. The new-session form is a draft and is not one: the session behind it is. */
 /** `bots` reopens only while Settings → Bots is on: off, the app leaves it for the welcome screen. */
-const PAGES = ["welcome", "home", "issues", "agents", "automations", "skills", "project", "bots"] as const;
+const PAGES = ["welcome", "home", "issues", "agents", "automations", "skills", "project", "projectSetup", "bots"] as const;
 /** Pages the main window no longer has, and where a launch saved on one opens instead: Stats moved to Settings (PRO-463). */
 const RETIRED_PAGES: Readonly<Record<string, LastPage>> = { stats: "home" };
 export type LastPage = (typeof PAGES)[number];
@@ -131,7 +131,7 @@ export function viewOf(store: ReturnType<typeof getSessionStore>): Omit<LastView
     return { sessionId: session.id, view: "welcome", projectPath: session.kind === "quick" ? null : session.projectPath };
   }
   if (!PAGES.includes(store.view as LastPage)) return null;
-  return { sessionId: null, view: store.view as LastPage, projectPath: store.view === "project" ? store.selectedProject : null };
+  return { sessionId: null, view: store.view as LastPage, projectPath: store.view === "project" || store.view === "projectSetup" ? store.selectedProject : null };
 }
 
 /**
@@ -161,6 +161,10 @@ export function restoreLastView(saved: LastView = readLastView()): { sessionId: 
       if (!projectExists(saved.projectPath)) return null;
       openProjectOverview(saved.projectPath);
       return { view: "project", projectPath: saved.projectPath };
+    case "projectSetup":
+      if (!projectExists(saved.projectPath)) return null;
+      openProjectSetup(saved.projectPath);
+      return { view: "projectSetup", projectPath: saved.projectPath };
     case "home": openHome(); break;
     case "issues": openIssues(); break;
     case "agents": openAgents(); break;

@@ -441,3 +441,16 @@ describe("automations saved while the project was in Trial", () => {
     expect(automations.update.mock.calls.map(([id, input]) => [id, input.pipeline])).toEqual([["Tickets", { autoMerge: true, resolveConflicts: false, trial: false }], ["Nightly", { autoMerge: true, resolveConflicts: false, trial: false }]]);
   });
 });
+
+describe("intake triage settings", () => {
+  it("toggles reproduceBugsFirst, approveFeaturePlans, and answerQuestionsWithoutBranch", async () => {
+    updateProject.mockClear();
+    render(<IssuePipelineSettingsDialog project={project(defaults)} open onOpenChange={() => {}} />);
+    fireEvent.click(screen.getByRole("switch", { name: "Reproduce bugs first" }));
+    await waitFor(() => expect(updateProject).toHaveBeenLastCalledWith("/repo", { issuePipeline: expect.objectContaining({ reproduceBugsFirst: true }) }));
+    fireEvent.click(screen.getByRole("switch", { name: "Approve feature plans" }));
+    await waitFor(() => expect(updateProject).toHaveBeenLastCalledWith("/repo", { issuePipeline: expect.objectContaining({ approveFeaturePlans: true }) }));
+    fireEvent.click(screen.getByRole("switch", { name: "Answer questions without a branch" }));
+    await waitFor(() => expect(updateProject).toHaveBeenLastCalledWith("/repo", { issuePipeline: expect.objectContaining({ answerQuestionsWithoutBranch: true }) }));
+  });
+});

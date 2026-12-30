@@ -7682,7 +7682,7 @@ impl SessionManager {
                 let (pipeline, brief) = crate::issue_pipeline::auto_pr::stand_by(self, string("sessionId")?, string("tabId")?, new)?;
                 serde_json::json!({"pipeline":pipeline,"authorBrief":brief})
             }
-            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: false },None,&crate::issue_pipeline::SwitchActor::Person)?),
+            "start" => started(engine::start_with_switches(&host,string("sessionId")?,string("tabId")?,crate::issue_pipeline::Switches { auto_merge: params["autoMerge"].as_bool(), resolve_conflicts: params["resolveConflicts"].as_bool(), trial: params["trial"].as_bool(), fix_checks: params["fixChecks"].as_bool(), standby: false, issue_kind: serde_json::from_value(params["issueKind"].clone()).ok().flatten() },None,&crate::issue_pipeline::SwitchActor::Person)?),
             "continue" => engine::continue_launch(&host,string("sessionId")?,string("tabId")?,&serde_json::from_value(params["options"].clone())?)?.map(started).unwrap_or(serde_json::Value::Null),
             "autoMerge" => {
                 let value = params["value"].as_bool().context("value is required")?;
@@ -7698,7 +7698,7 @@ impl SessionManager {
                     let run = crate::issue_pipeline::store::get(string("id")?)?;
                     crate::issue_pipeline::auto_pr::asked_by_a_person(self, &run.author.session_id)?;
                 }
-                let acted = engine::act_on(&host,string("id")?,serde_json::from_value(params["action"].clone())?,params["commit"].as_str())?;
+                let acted = engine::act_with_options(&host,string("id")?,serde_json::from_value(params["action"].clone())?,params["commit"].as_str(),params["feedback"].as_str())?;
                 let on = match params["action"].as_str() { Some("stop") => Some(false), Some("resume") => Some(true), _ => None };
                 kept(acted, Choice { on, ..Default::default() })?
             }

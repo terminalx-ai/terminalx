@@ -27,6 +27,7 @@ import { TeamBriefEditor } from "./BotHandoffs";
 import { BotMenu } from "./BotMenu";
 import { BotRoleMemory } from "./BotRoleMemory";
 import { BotsDuties } from "./BotsDuties";
+import { BotsFixes } from "./BotsFixes";
 import { BotsFrame, type BotsTab } from "./BotsFrame";
 import { BotsHandoffs } from "./BotsHandoffs";
 import { HeldList, PausedNotice, WhatPauseDoes, dollars } from "./BotsPaused";
@@ -99,6 +100,7 @@ function Fleet({ tab, focus }: { tab: BotsTab; focus: boolean }) {
       {error && tab !== "team" && <div className="px-4 pb-3 @min-[640px]/page:px-8"><MachineHostError error={error} onRestarted={() => setError(null)} onFailed={setError} /></div>}
       {tab === "duties" ? <BotsDuties onOpenSession={selectSession} />
         : tab === "handoffs" ? <BotsHandoffs />
+        : tab === "fixes" ? <BotsFixes />
         : tab === "brief" ? <ErrorBoundary label="the team brief"><TeamBriefEditor hideHeading /></ErrorBoundary>
         : <Team known={known} allPaused={allPaused} spend={spend.byBot} error={error} onError={setError} />}
     </BotsFrame>

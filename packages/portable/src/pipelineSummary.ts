@@ -20,6 +20,10 @@ export interface PipelineFacts {
   answered?: { kind: string } | null;
   /** Automatic CI fixing, once a failed check was handled: only what a headline needs of it. */
   ciFix?: { round?: number; maxRounds?: number; phase?: string | null } | null;
+  /** Intake triage classification for this issue, when known. */
+  issueKind?: "bug" | "feature" | "question" | null;
+  /** Structured reproduction recorded before editing production code. */
+  reproduction?: { reproLocation: string; reproSummary: string; reproOutput: string } | null;
 }
 
 /** Closed without merging: an ending, not a request. */
@@ -61,6 +65,8 @@ export type PipelineTone = "add" | "warning" | "info" | "merged" | "faint" | "fa
 export interface PipelineHeadline { label: string; tone: PipelineTone }
 
 const WORKING: Record<string, string> = {
+  reproduce: "Reproducing",
+  plan: "Planning",
   work: "Working",
   pullRequest: "Opening pull request",
   review: "In review",
@@ -100,7 +106,10 @@ export function pipelineHeadline(pipeline: PipelineFacts): PipelineHeadline {
     case "readyToMerge":
       return { label: "Ready to merge", tone: "add" };
     case "needsYou":
+      if (pipeline.reason?.kind === "planApproval") return { label: "Plan needs you", tone: "warning" };
       return { label: "Needs you", tone: "warning" };
+    case "answered":
+      return { label: "Answered", tone: "faint" };
     case "stopped":
       return { label: "Stopped", tone: "faint" };
     case "waiting":
@@ -110,6 +119,9 @@ export function pipelineHeadline(pipeline: PipelineFacts): PipelineHeadline {
       if (pipeline.standby) return { label: "On", tone: "faint" };
       // Answered out of a stop, the author is at work on that, at whatever stage it stopped (#725).
       if (pipeline.answered) return { label: "Working", tone: "info" };
+      if ((pipeline.stage ?? "") === "work" && (pipeline.issueKind === "bug" || pipeline.reproduction != null)) {
+        return { label: "Fixing", tone: "info" };
+      }
       return { label: pipeline.note === "Merging the pull request." ? "Merging" : WORKING[pipeline.stage ?? ""] ?? "Working", tone: "info" };
   }
 }
@@ -181,6 +193,7 @@ export function isAuthorWorkStop(pipeline: PipelineAttentionInput | null | undef
   const kind = attentionReasonKind(pipeline.reason);
   switch (kind) {
     case "authorNotDone":
+    case "bugNotReproducible":
     case "localChecksFailed":
     case "noChangesMade":
     case "uncommittedChanges":
@@ -236,7 +249,7 @@ export function pipelineAttention(
   const detail = attentionDetailText(pipeline)
     || (pipeline.state === "readyToMerge" ? "Reviewed and checks passed. Ready to merge." : "Autopilot paused and needs your attention.");
   const failed = pipeline.state === "needsYou" && kind === "checksFailed";
-  const label = pipeline.state === "readyToMerge" ? "Ready to merge" : failed ? "Required check failed" : "Needs you";
+  const label = pipeline.state === "readyToMerge" ? "Ready to merge" : kind === "planApproval" ? "Plan needs you" : failed ? "Required check failed" : "Needs you";
   const tone: PipelineAttention["tone"] = pipeline.state === "readyToMerge" ? "add" : failed ? "failed" : "warning";
   return {
     label,

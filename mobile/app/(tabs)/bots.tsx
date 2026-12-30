@@ -2,7 +2,8 @@ import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { Alert, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { ChevronDown, ChevronRight, Ellipsis, Pause, Play, Plus } from "lucide-react-native";
-import { ago, entryQuestion, teamStatus, type Bot, type NeedsYouEntry } from "@mobile/data/bots";
+import { ago, entryQuestion, teamStatus, type Bot, type BotFix, type NeedsYouEntry } from "@mobile/data/bots";
+import { BotFixesView } from "@mobile/components/bots/BotFixesView";
 import {
   countPendingHandoffs,
   formatSpendUsd,
@@ -53,7 +54,7 @@ const LazyBotDetailView = lazy(() =>
   import("../bot/[botId]").then((m) => ({ default: m.BotDetailView })),
 );
 
-type BotsViewMode = "byBot" | "byStatus";
+type BotsViewMode = "byBot" | "byStatus" | "fixes";
 
 /**
  * The Bots tab (V2.1 / SuperDesign 45.06 + PRO-638):
@@ -304,6 +305,7 @@ function BotsScreen() {
       items: [
         { id: "by-bot", testID: "bots-group-by-bot", label: "Bot", selected: viewMode === "byBot", onPress: () => setViewMode("byBot") },
         { id: "by-status", testID: "bots-group-by-status", label: "Status", selected: viewMode === "byStatus", onPress: () => setViewMode("byStatus") },
+        { id: "fixes", testID: "bots-view-fixes", label: "Fixes", selected: viewMode === "fixes", onPress: () => setViewMode("fixes") },
       ],
     },
     {
@@ -419,7 +421,27 @@ function BotsScreen() {
       ) : null}
 
       {value ? (
-        team.length ? (
+        viewMode === "fixes" ? (
+          <BotFixesView
+            fixes={value.fixes ?? []}
+            appliedCount={value.appliedFixesCount}
+            now={now}
+            canDrive={canAuthor}
+            connected={connected}
+            onDismiss={
+              typeof app.api?.botsFixDismiss === "function"
+                ? async (fix: BotFix) => {
+                    const res = await app.api.botsFixDismiss({
+                      ...(fix.botId ? { id: fix.botId } : {}),
+                      fixId: fix.id,
+                    });
+                    if (res.ok) void overview.refresh();
+                    return res.ok ? { ok: true } : { ok: false, message: res.message };
+                  }
+                : undefined
+            }
+          />
+        ) : team.length ? (
           viewMode === "byBot" ? (
             <>
               <BotSection>Team</BotSection>

@@ -2860,8 +2860,8 @@ export class WorkspaceRpcClient {
     return result.pipeline;
   }
 
-  async actOnPipeline(pipeline: string, action: "stop" | "resume" | "advance" | "review" | "refresh"): Promise<RuntimeIssuePipeline> {
-    const result = await this.mutate<{ pipeline: RuntimeIssuePipeline }>("pipeline.act", { pipeline, action });
+  async actOnPipeline(pipeline: string, action: "stop" | "resume" | "advance" | "review" | "refresh" | "approvePlan" | "requestPlanChanges", feedback?: string): Promise<RuntimeIssuePipeline> {
+    const result = await this.mutate<{ pipeline: RuntimeIssuePipeline }>("pipeline.act", { pipeline, action, ...(feedback === undefined ? {} : { feedback }) });
     return result.pipeline;
   }
 

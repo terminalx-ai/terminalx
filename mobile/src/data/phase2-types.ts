@@ -779,6 +779,8 @@ export interface IssueDetails extends Issue {
   createdAt: string;
   repo?: string;
   capabilities: IssueCapabilities;
+  /** Optional proposed implementation plan awaiting approval (`Plan needs you`). */
+  plan?: import("./plan-approval").PipelinePlanWire | null;
 }
 
 export interface IssueComment {
@@ -997,8 +999,8 @@ export interface IssuesProjectsResult {
   projects: IssueProject[];
 }
 
-export type PipelineStage = "work" | "pullRequest" | "review" | "address" | "resolve" | "merge";
-export type PipelineState = "working" | "waiting" | "readyToMerge" | "needsYou" | "merged" | "stopped";
+export type PipelineStage = "reproduce" | "plan" | "work" | "pullRequest" | "review" | "address" | "resolve" | "merge";
+export type PipelineState = "working" | "waiting" | "readyToMerge" | "needsYou" | "planNeedsYou" | "merged" | "answered" | "stopped";
 
 export interface PipelineSessionRef {
   sessionId: string;
@@ -1060,6 +1062,14 @@ export interface SanitizedPipeline {
   merged?: { commit: string; at: string; by: "pipeline" | "person" | "elsewhere" };
   /** The pull requests of this branch merged before `pr`: the run went on with another one. */
   earlier?: { pr: PipelinePrLink; merged: { commit: string; at: string; by: "pipeline" | "person" | "elsewhere" }; rounds: number }[];
+  /** Optional issue classification (`bug`, `feature`, `question`, `chore`). */
+  issueKind?: "bug" | "feature" | "question" | "chore" | string | null;
+  /** Optional bug reproduction record captured before editing production code. */
+  reproduction?: { reproLocation: string; reproSummary: string; reproOutput: string } | null;
+  /** Optional proposed implementation plan when the pipeline pauses at `Plan needs you`. */
+  plan?: import("./plan-approval").PipelinePlanWire | null;
+  /** Optional summary for question issues answered without creating a branch. */
+  answerSummary?: string | null;
   events: PipelineEvent[];
   created: string;
   modified: string;
@@ -1126,6 +1136,11 @@ export interface PipelineConfigureParams {
 export interface PipelineConfigureResult {
   pipeline: SanitizedPipeline | null;
   settings: IssuePipelineSettings | null;
+}
+
+export interface PipelineRequestPlanChangesParams {
+  pipelineId: string;
+  feedback: string;
 }
 
 // ---------------------------------------------------------------------------
