@@ -4,6 +4,7 @@
 //! tab whose connection ended resumes its thread only for the next explicit send.
 use super::*;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use crate::harness::codex::owned_transport::{Observation, TurnOutcome};
 use crate::harness::codex::stdio::{Action as StdioAction, Outbound, Stdio};
@@ -201,14 +202,17 @@ pub(super) fn in_workspace() -> bool {
 }
 
 /// What `codex --version` says, cached per `(binary_path, mtime, len, in_workspace)`
-/// so both `codex_supported()` and `prepare_codex_stdio()` reuse the same probe
+/// so both `codex_serves()` and `prepare_codex_stdio()` reuse the same probe
 /// without re-spawning `codex --version` on every launch, while binary upgrades
 /// invalidate the entry automatically.
 ///
 /// Codex makes `$CODEX_HOME/tmp/arg0-*` at every start, this one too, so in a
 /// cloud workspace it runs in the native home the tab will use and the VM
 /// user's own `~/.codex` is left as it was (#705).
-fn codex_version(program: &Path) -> Option<String> {
+///
+/// Only an answer is kept, so a Codex that was too slow is asked again. The
+/// question ends early once `cancel` is set.
+fn codex_version(program: &Path, patience: Duration, cancel: &AtomicBool) -> std::result::Result<String, NoVersion> {
     use std::collections::HashMap;
     use std::sync::LazyLock;
     use std::time::SystemTime;
@@ -227,15 +231,18 @@ fn codex_version(program: &Path) -> Option<String> {
         let cache = VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cached_mtime, cached_len, version)) = cache.get(&key) {
             if *cached_mtime == mtime && *cached_len == len {
-                return Some(version.clone());
+                return Ok(version.clone());
             }
         }
     }
 
     let mut probe = std::process::Command::new(program);
     probe.arg("--version").env("PATH", crate::binpath::login_path());
-    if workspace { probe.env("CODEX_HOME", codex::home::native_root().ok()?); }
-    let version = crate::git::output_within(probe, Duration::from_secs(5)).ok()?;
+    if workspace { probe.env("CODEX_HOME", codex::home::native_root().map_err(|_| NoVersion::Refused)?); }
+    let version = crate::git::output_within_until(probe, patience, cancel).map_err(|error| match error {
+        crate::git::RunError::TimedOut => NoVersion::Silent,
+        _ => NoVersion::Refused,
+    })?;
     if let Some((mtime, len)) = stamp {
         let mut cache = VERSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= 32 {
@@ -243,15 +250,52 @@ fn codex_version(program: &Path) -> Option<String> {
         }
         cache.insert(key, (mtime, len, version.clone()));
     }
-    Some(version)
+    Ok(version)
 }
 
-/// Whether the installed Codex can serve the app-server connection.
-/// Reuses `codex_version`'s `(path, mtime, len, workspace)` cache.
-fn codex_supported() -> bool {
-    let Some(program) = crate::binpath::resolve("codex") else { return false };
-    codex_version(&program).is_some_and(|version| codex::stdio::supported(&version))
+/// Why Codex told no version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoVersion {
+    /// It did not answer in time. Says nothing about whether it can serve: a
+    /// busy computer, or the system's check of a program just updated.
+    Silent,
+    /// It could not be run, or ended with an error.
+    Refused,
 }
+
+/// How long Codex has for its version while the engine is being chosen. That
+/// is done under admission, which every other tab's sends and starts wait for.
+const CHOOSING: Duration = Duration::from_secs(5);
+/// How long it has when it is started, on a thread that holds nothing up.
+const STARTING: Duration = Duration::from_secs(20);
+
+fn patience(limit: Duration) -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = tests::patience(limit) { return limit; }
+    limit
+}
+
+/// Whether the installed Codex can serve the app-server connection, or `None`
+/// when it did not say in time.
+/// Reuses `codex_version`'s `(path, mtime, len, workspace)` cache.
+fn codex_serves() -> Option<bool> {
+    let Some(program) = crate::binpath::resolve("codex") else { return Some(false) };
+    match codex_version(&program, patience(CHOOSING), &AtomicBool::new(false)) {
+        Ok(version) => Some(codex::stdio::supported(&version)),
+        Err(NoVersion::Refused) => Some(false),
+        Err(NoVersion::Silent) => None,
+    }
+}
+
+/// Codex was never started for a prompt, so nothing of it can have arrived.
+#[derive(Debug)]
+struct NotStarted(String);
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+
+impl std::error::Error for NotStarted {}
 
 impl SessionManager {
     /// A recreated runtime has no writer or queue. Preserve pending text but
@@ -262,7 +306,9 @@ impl SessionManager {
 
     /// Native Codex is tried, not required (#644): a tab that has not started
     /// its thread runs on the terminal engine instead when this Codex is older
-    /// than the app server's minimum, or missing. Decided at its first launch,
+    /// than the app server's minimum, or missing. One that only did not answer
+    /// in time stays: its start asks again, with more patience, and a move to
+    /// the terminal is for good. Decided at its first launch,
     /// so an update since the tab was made is followed, and under admission
     /// like the terminal engine's own `--help` probe. Says whether it moved.
     /// Runs the multi-second CLI probe outside `Mutex<TabRuntime>` so other
@@ -274,7 +320,7 @@ impl SessionManager {
                 && matches!(rt.engine, Engine::None) && rt.child.is_none();
             (first, rt.session_id.clone(), rt.tab_id.clone())
         };
-        if !first_launch || codex_supported() { return Ok(false); }
+        if !first_launch || codex_serves() != Some(false) { return Ok(false); }
         index::update_tab(&session_id, &tab_id, |tab| {
             if selected(tab) && tab.provider_session_id.is_none() { tab.transport = AgentTransport::Pty; }
             Ok(())
@@ -637,6 +683,9 @@ impl SessionManager {
                 if let Err(error) = result {
                     rt.stdio_writer = None;
                     manager.codex_stdio_failed(&mut rt, &error, None);
+                    // Nothing runs, so nothing has to be stopped first: the
+                    // next send chooses the engine again.
+                    if error.is::<NotStarted>() { manager.reclaim_ended_codex_stdio(&mut rt); }
                     return;
                 }
             }
@@ -675,8 +724,26 @@ impl SessionManager {
         current()?;
         #[cfg(test)]
         tests::before_version_probe();
-        let version = codex_version(&program).context("Could not verify experimental Codex stdio version. No prompt was sent.")?;
-        anyhow::ensure!(codex::stdio::supported(&version), "Experimental stdio requires Codex {} or newer (found {}). No prompt was sent; PTY fallback is disabled.", codex::stdio::MIN_VERSION, version.trim());
+        // Stop waits only a few seconds for a start to end, so it ends this.
+        let (cancel, answered) = (AtomicBool::new(false), AtomicBool::new(false));
+        let version = std::thread::scope(|scope| {
+            let watch = scope.spawn(|| while !answered.load(Ordering::SeqCst) {
+                if current().is_err() { cancel.store(true, Ordering::SeqCst); return; }
+                std::thread::park_timeout(Duration::from_millis(50));
+            });
+            let version = codex_version(&program, patience(STARTING), &cancel);
+            answered.store(true, Ordering::SeqCst);
+            watch.thread().unpark();
+            version
+        });
+        current()?;
+        let version = version.map_err(|error| NotStarted(match error {
+            NoVersion::Silent => "Codex did not answer when it was started, so your message was not sent. Send it again to try once more.",
+            NoVersion::Refused => "Codex could not say its version, so your message was not sent. Run `codex --version` in a terminal to see why, then send it again.",
+        }.into()))?;
+        if !codex::stdio::supported(&version) {
+            return Err(NotStarted(format!("This chat needs Codex {} or newer (found {}), so your message was not sent. Update Codex, then send it again.", codex::stdio::MIN_VERSION, version.trim())).into());
+        }
         current()?;
         let environment = crate::store::environment::launch(cwd)?;
         let mut env: Vec<_> = environment.values.into_iter().collect();
@@ -1235,6 +1302,11 @@ impl SessionManager {
         // the stderr read at the close can say more: a refused sign-in.
         if matches!(&rt.engine, Engine::CodexStdio(engine) if engine.failed()) && !exit.as_ref().is_some_and(|exit| exit.sign_in_refused) { return; }
         let unaccepted = matches!(&rt.engine, Engine::CodexStdio(engine) if engine.unaccepted());
+        let not_started = error.is::<NotStarted>();
+        // Never sent, so it can be offered again without a doubt.
+        if let Some((seq, _)) = rt.stdio_followups.active.take_if(|(_, accepted)| not_started && !*accepted) {
+            self.publish(rt, Payload::PromptWithdrawn { prompt_seq: seq, unconfirmed: false }, None);
+        }
         self.withdraw_codex_followups(rt);
         rt.stdio_writer = None;
         rt.stdio_authority = None;
@@ -1251,6 +1323,11 @@ impl SessionManager {
                 self.apply(rt, Payload::Error { message: RecoveryKind::SignedOut.message().into(), fatal: false, detail: exit.detail }, None);
                 self.sign_in_refused(rt);
                 self.needs_recovery(rt, RecoveryKind::SignedOut, crate::recovery_log::Source::SignIn);
+            }
+            exit if not_started && rt.turn_open => {
+                self.apply(rt, Payload::Error { message: said, fatal: false, detail: exit.and_then(|exit| exit.detail) }, None);
+                self.close_open_turn(rt, TurnStatus::Aborted, None);
+                self.needs_recovery(rt, RecoveryKind::Unsent, crate::recovery_log::Source::Unsent);
             }
             // No acknowledgement arrived. Keep the prompt available, but
             // do not infer non-delivery from a lost response or replay it.

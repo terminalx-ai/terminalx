@@ -43,6 +43,13 @@ pub(super) fn observed_full_pipe() {
     FULL_PIPE.with(|hook| { if let Some(tx) = hook.borrow_mut().take() { tx.send(()).unwrap(); } });
 }
 
+/// A fixture's own limits for Codex's version, in milliseconds: one while the
+/// engine is chosen, one at the start.
+pub(super) fn patience(limit: Duration) -> Option<Duration> {
+    let name = if limit == CHOOSING { "TERMINALX_TEST_CODEX_CHOOSING_MS" } else { "TERMINALX_TEST_CODEX_STARTING_MS" };
+    std::env::var(name).ok().map(|ms| Duration::from_millis(ms.parse().unwrap()))
+}
+
 pub(super) fn before_version_probe() {
     if std::env::var(CASE).as_deref() == Ok("share-slow-start") {
         // Delay asynchronous preparation beyond the fixture's protocol budget,
@@ -210,7 +217,7 @@ fn owned_stdio_lifecycle_is_process_bounded() {
     for case in ["admission-drain", "retain-drained-child", "full-input-pipe", "expired-input-pipe", "stale-control", "private-diagnostics", "refused-handshake", "refused-exit", "resume-thread", "resume-other-thread", "settings", "to-terminal",
         "phone-input", "phone-compact", "phone-revoked", "phone-reconcile-race", "share-input", "share-slow-start", "share-ended", "host-while-shared",
         "continuation-delivered", "continuation-undelivered", "continuation-stopped", "resend-after-restart", "resend-no-helper-tools",
-        "native-fallback-send", "native-fallback-start", "native-supported-start", "cloud-launch", "local-launch", "outside-project-approved", "outside-project-unapproved", "outside-project-changes", "outside-project-cloud", "outside-project-terminal", "outside-project-terminal-unapproved", "outside-project-terminal-ordinary", "streamed-reply", "streamed-stopped",
+        "native-fallback-send", "native-fallback-start", "native-supported-start", "cloud-launch", "local-launch", "outside-project-approved", "outside-project-unapproved", "outside-project-changes", "outside-project-cloud", "outside-project-terminal", "outside-project-terminal-unapproved", "outside-project-terminal-ordinary", "outside-project-terminal-ordinary-unapproved", "streamed-reply", "streamed-stopped",
         "mailbox-after-refusal", "mailbox-route-gone", "mailbox-route-sign-in", "mailbox-route-outage", "mailbox-route-start-fails", "mailbox-cli-waiting", "busy-while-working", "queued-while-working", "queued-stop", "queued-interrupt", "queued-share-ended", "queued-overflow", "handover-stop", "handover-exit", "handover-descendant"] {
         let dir = tempfile::tempdir().unwrap();
         let log = std::fs::File::create(dir.path().join("child.log")).unwrap();
@@ -352,6 +359,130 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+/// Codex can be slow to answer: a busy computer, or the system's check of a
+/// program just updated. That is not an old Codex and not a missing one.
+#[cfg(unix)]
+#[test]
+fn a_codex_that_answers_late_still_takes_the_message() {
+    slow_codex_case("slow-codex-late");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_that_never_answers_leaves_the_message_to_be_sent_again() {
+    slow_codex_case("slow-codex-silent");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_codex_that_answers_late_moves_to_the_terminal_with_the_next_message() {
+    slow_codex_case("slow-codex-old");
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_ends_a_start_that_waits_for_codex_and_nothing_is_sent_later() {
+    slow_codex_case("slow-codex-stopped");
+}
+
+#[cfg(unix)]
+fn slow_codex_case(case: &str) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "session::codex_stdio::tests::child_fixture", "--nocapture"])
+        .env(CASE, case).output().unwrap();
+    assert!(out.status.success(), "{case}\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+#[cfg(unix)]
+fn slow_codex_fixture(case: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let _home = store::temp_home();
+    let root = store::root().unwrap();
+    std::env::set_var("CODEX_HOME", root.join("user-codex"));
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    // It waits as long as `slow` says before it tells its version.
+    let slow = if case == "slow-codex-old" { FIRST_LAUNCH_CODEX } else { CLOUD_CODEX }
+        .replacen("#!/bin/sh\n", "#!/bin/sh\ncase \"$*\" in *--version) sleep \"$(cat \"$(dirname \"$0\")/slow\")\" ;; esac\n", 1);
+    std::fs::write(bin.join("codex"), slow).unwrap();
+    std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(bin.join("version"), "codex-cli 0.163.0\n").unwrap();
+    std::fs::write(bin.join("slow"), match case { "slow-codex-late" => "6", "slow-codex-old" => "2", _ => "600" }).unwrap();
+    // The late one meets the real limits.
+    if case != "slow-codex-late" { std::env::set_var("TERMINALX_TEST_CODEX_CHOOSING_MS", "300"); }
+    if case == "slow-codex-silent" { std::env::set_var("TERMINALX_TEST_CODEX_STARTING_MS", "300"); }
+    assert!(crate::binpath::set_priority_dir(&bin));
+    let session: index::SessionEntry = serde_json::from_value(json!({
+        "id":"stdio-owner", "projectPath":root, "cwd":root, "title":"fixture",
+        "created":index::now(), "modified":index::now(),
+        "tabs":[{"id":"tab", "harness":"codex", "transport":"experimentalCodexStdio", "permissionMode":"auto", "created":index::now()}]
+    })).unwrap();
+    index::save(&[session]).unwrap();
+    let manager = SessionManager::new(Arc::new(crate::sink::BroadcastSink::new(256)),
+        Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap());
+    let events = || store::read_lines::<AgentEvent>(&store::log_path("stdio-owner", "tab").unwrap()).unwrap_or_default();
+    let transport = || index::get("stdio-owner").unwrap().tab("tab").unwrap().transport;
+    let prompts = || std::fs::read_to_string(bin.join("received")).unwrap_or_default().lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|frame| frame["method"] == "turn/start")
+        .map(|frame| frame["params"]["input"][0]["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let wait = |why: &str, done: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(40);
+        while !done() {
+            assert!(Instant::now() < until, "{case}: {why}: {:?}; provider received: {:?}", events().iter().map(|event| &event.payload).collect::<Vec<_>>(), prompts());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let ended = |turns: usize| events().iter().filter(|event| matches!(event.payload, Payload::TurnCompleted { .. })).count() == turns;
+    manager.send("stdio-owner", "tab", "keep my words".into(), Vec::new()).unwrap();
+    assert_eq!(transport(), AgentTransport::ExperimentalCodexStdio, "{case}: a slow answer is no reason to leave native Codex");
+    if case == "slow-codex-stopped" {
+        // Well into the wait of the start, which has its real limit here.
+        std::thread::sleep(Duration::from_secs(1));
+        manager.stop("stdio-owner", "tab").unwrap();
+        assert!(ended(1), "the turn is closed");
+        std::fs::write(bin.join("slow"), "0").unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(!bin.join("received").exists(), "Codex was started after Stop");
+        manager.send("stdio-owner", "tab", "next".into(), Vec::new()).unwrap();
+        wait("the next message", &|| ended(2));
+        assert_eq!(prompts(), ["next"], "the stopped one is not sent later");
+        manager.stop("stdio-owner", "tab").unwrap();
+        return;
+    }
+    wait("the first turn ends", &|| ended(1));
+    if case == "slow-codex-late" {
+        assert_eq!(prompts(), ["keep my words"]);
+        assert!(!events().iter().any(|event| matches!(event.payload, Payload::Error { .. })), "{:?}", events().iter().map(|event| &event.payload).collect::<Vec<_>>());
+        manager.stop("stdio-owner", "tab").unwrap();
+        return;
+    }
+    let rt = manager.runtime("stdio-owner", "tab").unwrap();
+    wait("the chat asks for the person", &|| rt.lock().unwrap().recovery == Some(RecoveryKind::Unsent));
+    let said = events();
+    let sent = said.iter().find(|event| matches!(&event.payload, Payload::UserMessage { text, .. } if text == "keep my words")).expect("the text stays in the chat").seq;
+    assert!(said.iter().any(|event| matches!(event.payload, Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } if prompt_seq == sent)), "it is offered again: {said:?}");
+    let why = said.iter().find_map(|event| match &event.payload { Payload::Error { detail, .. } => detail.clone(), _ => None }).unwrap();
+    assert!(prompts().is_empty(), "nothing was sent");
+    if case == "slow-codex-old" {
+        assert!(why.contains("0.163.0") && why.contains("Update Codex"), "{why}");
+        manager.send("stdio-owner", "tab", "again".into(), Vec::new()).unwrap();
+        assert_eq!(transport(), AgentTransport::Pty, "now it is known to be too old");
+        manager.stop("stdio-owner", "tab").unwrap();
+        return;
+    }
+    assert!(why.contains("did not answer") && why.contains("Send it again"), "{why}");
+    // No Stop in between: the same tab, once Codex answers.
+    std::fs::write(bin.join("slow"), "0").unwrap();
+    std::env::remove_var("TERMINALX_TEST_CODEX_CHOOSING_MS");
+    std::env::remove_var("TERMINALX_TEST_CODEX_STARTING_MS");
+    manager.send("stdio-owner", "tab", "keep my words".into(), Vec::new()).unwrap();
+    wait("the message goes through", &|| prompts() == ["keep my words"] && ended(2));
+    assert_eq!(transport(), AgentTransport::ExperimentalCodexStdio);
+    manager.stop("stdio-owner", "tab").unwrap();
+}
 
 /// PRO-478: native Codex runs no hooks, so a bot's gate meets its approval
 /// requests. At Read and report a `git push` is refused: the card says why and
@@ -1125,8 +1256,9 @@ fn cloud_launch_fixture(local: bool) {
 /// On outside text, a server that only the project's own settings name: Codex
 /// has it once the project is approved, and it is turned off by its name.
 /// Not approved, Codex never names it and is told not to trust the project, in
-/// a cloud workspace too. Its terminal is started the same way; a terminal of
-/// a person's own conversation is told nothing and asked nothing.
+/// a cloud workspace too. Its terminal is started the same way. A terminal of
+/// a person's own conversation is told what holds for the project as well, but
+/// nothing is asked and no server of it is turned off.
 fn outside_project_fixture(case: &str) {
     use std::os::unix::fs::PermissionsExt;
     let _home = store::temp_home();
@@ -1166,7 +1298,7 @@ esac
         "tabs":[{"id":"tab", "harness":"codex", "transport":"experimentalCodexStdio", "permissionMode":"auto", "created":index::now()}]
     })).unwrap();
     if terminal { session.tab_mut("tab").unwrap().transport = Default::default(); }
-    if case != "outside-project-terminal-ordinary" { crate::outside_work::mark(session.tab_mut("tab").unwrap(), &crate::outside_work::Source::event("ticket")); }
+    if !case.contains("-ordinary") { crate::outside_work::mark(session.tab_mut("tab").unwrap(), &crate::outside_work::Source::event("ticket")); }
     index::save(&[session]).unwrap();
     let manager = SessionManager::new(Arc::new(crate::sink::BroadcastSink::new(256)),
         Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
@@ -1192,7 +1324,10 @@ esac
                 assert_eq!(questions(), 1);
                 assert!(place(r#"trust_level = "untrusted""#).is_some() && place("mcp_servers=").is_none(), "{started}");
             }
-            _ => assert!(questions() == 0 && place("projects=").is_none() && place("mcp_servers=").is_none(), "{started}"),
+            _ => {
+                let holds = if approved { r#"trust_level = "trusted""# } else { r#"trust_level = "untrusted""# };
+                assert!(questions() == 0 && place(holds).is_some() && place("mcp_servers=").is_none(), "{case}: {started}");
+            }
         }
         manager.stop("stdio-owner", "tab").unwrap();
         return;
@@ -2035,9 +2170,9 @@ fn codex_version_probe_is_cached_per_binary_path_and_mtime() {
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-    assert_eq!(codex_version(&program).as_deref(), Some("codex-cli 0.169.0\n"));
-    assert_eq!(codex_version(&program).as_deref(), Some("codex-cli 0.169.0\n"));
-    assert_eq!(codex_version(&program).as_deref(), Some("codex-cli 0.169.0\n"));
+    assert_eq!(codex_version(&program, WAIT, &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.169.0\n"));
+    assert_eq!(codex_version(&program, WAIT, &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.169.0\n"));
+    assert_eq!(codex_version(&program, WAIT, &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.169.0\n"));
     assert_eq!(
         std::fs::read_to_string(&counter).unwrap().lines().count(),
         1,
@@ -2051,7 +2186,7 @@ fn codex_version_probe_is_cached_per_binary_path_and_mtime() {
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(codex_version(&program).as_deref(), Some("codex-cli 0.170.0-new\n"));
+    assert_eq!(codex_version(&program, WAIT, &std::sync::atomic::AtomicBool::new(false)).as_deref(), Ok("codex-cli 0.170.0-new\n"));
     assert_eq!(
         std::fs::read_to_string(&counter).unwrap().lines().count(),
         2,
@@ -2076,6 +2211,8 @@ fn child_fixture() {
     if case == "local-launch" { return cloud_launch_fixture(true); }
     if case.starts_with("outside-project-") { return outside_project_fixture(&case); }
     if case.starts_with("bot-approval-") { return bot_approval_fixture(&case); }
+    #[cfg(unix)]
+    if case.starts_with("slow-codex-") { return slow_codex_fixture(&case); }
     if matches!(case.as_str(), "mailbox-after-refusal" | "mailbox-route-gone" | "mailbox-route-sign-in" | "mailbox-route-outage" | "mailbox-route-start-fails" | "mailbox-cli-waiting") { return mailbox_fixture(&case); }
     if matches!(case.as_str(), "streamed-reply" | "streamed-stopped") { return streamed_fixture(&case); }
     if matches!(case.as_str(), "busy-while-working" | "queued-while-working" | "queued-stop" | "queued-interrupt" | "queued-share-ended" | "queued-overflow") { return busy_fixture(); }
@@ -2416,7 +2553,11 @@ fn native3_fixture(case: &str, manager: &SessionManager, root: &Path, bin: &Path
         assert_ne!(script, RESUMING_CODEX);
         std::fs::write(bin.join("codex"), script).unwrap();
         manager.send("stdio-owner", "tab", "local task".into(), vec![]).unwrap();
-        wait("provider approval request", &|| !rt.lock().unwrap().pending.is_empty());
+        let until = Instant::now() + Duration::from_secs(8);
+        while rt.lock().unwrap().pending.is_empty() {
+            assert!(Instant::now() < until, "provider approval request: {:?}; provider received: {:?}", events().iter().map(|event| &event.payload).collect::<Vec<_>>(), frames());
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let request = rt.lock().unwrap().pending.keys().next().unwrap().clone();
         let (entered, arrived) = mpsc::channel(); let (release, released) = mpsc::channel();
         *APPROVAL_QUEUED.lock().unwrap() = Some(Box::new(move || { entered.send(()).unwrap(); released.recv_timeout(Duration::from_secs(8)).unwrap(); }));

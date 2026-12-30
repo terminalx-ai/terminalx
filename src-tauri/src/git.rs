@@ -571,6 +571,11 @@ pub(crate) fn output_within(command: Command, timeout: std::time::Duration) -> s
     answer_of(capture_within(command, timeout))
 }
 
+/// [`output_within`] that also ends once `cancel` is set.
+pub(crate) fn output_within_until(command: Command, timeout: std::time::Duration, cancel: &std::sync::atomic::AtomicBool) -> std::result::Result<String, RunError> {
+    answer_of(capture(command, None, Some(cancel), timeout))
+}
+
 /// Capture a complete result with a time and byte limit. If a pipe reaches
 /// the limit, close it and refuse the result rather than parsing a prefix.
 #[cfg(any(feature = "desktop", test))]
