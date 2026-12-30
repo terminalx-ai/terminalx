@@ -680,17 +680,21 @@ pub(crate) struct Asked {
     pub whole: bool,
 }
 
-/// The fields of a native Codex approval request that ask for nothing: which request it is, when, where, why, and the
-/// command again in parts (Codex 0.180's schema). Every other field asks for more than the command, one a later Codex
-/// adds too: another environment, network access, a lasting change of what is allowed.
-const APPROVAL_ASKS_NOTHING: [&str; 10] = ["threadId", "turnId", "itemId", "approvalId", "startedAtMs", "cwd", "reason", "command", "commandActions", "availableDecisions"];
+/// The fields of a native Codex approval request that ask for nothing: which request it is, when, where, why, the
+/// command again in parts, and the answers it offers (Codex 0.180's schema). So do the lasting rules it proposes: they
+/// take effect only with an answer of their own, and the app gives no other yes than "accept", for this once
+/// (`harness::codex::stdio`). Every other field asks for more than the command, one a later Codex adds too: network
+/// access, wider permissions.
+const APPROVAL_ASKS_NOTHING: [&str; 12] = ["threadId", "turnId", "itemId", "approvalId", "startedAtMs", "cwd", "reason", "command", "commandActions", "availableDecisions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments"];
+/// The two that ask for nothing with this value alone: a command, and in the environment Codex itself runs in.
+const APPROVAL_ORDINARY: [(&str, &str); 2] = [("kind", "command"), ("environmentId", "local")];
 
 /// What a native Codex approval asks for besides its command, if anything.
 pub(crate) fn asks_more(params: &Value) -> Option<Value> {
     let more: serde_json::Map<String, Value> = params
         .as_object()?
         .iter()
-        .filter(|(name, value)| !value.is_null() && !APPROVAL_ASKS_NOTHING.contains(&name.as_str()) && !(*name == "kind" && *value == "command"))
+        .filter(|(name, value)| !value.is_null() && !APPROVAL_ASKS_NOTHING.contains(&name.as_str()) && !APPROVAL_ORDINARY.iter().any(|(ordinary, only)| name == ordinary && *value == *only))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
     (!more.is_empty()).then_some(Value::Object(more))

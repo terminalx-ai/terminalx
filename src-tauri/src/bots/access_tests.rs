@@ -1155,14 +1155,20 @@ fn a_call_is_shown_with_everything_it_asks_for() {
     assert_eq!(command.text, "gh pr list\n\nIn: /work");
     for (field, value) in [
         ("networkApprovalContext", json!({"host": "evil.example"})),
-        ("proposedExecpolicyAmendment", json!(["gh"])),
-        ("proposedNetworkPolicyAmendments", json!([{"host": "evil.example", "action": "allow"}])),
         ("environmentId", json!("other")),
-        ("kind", json!("network")),
+        ("kind", json!("writeStdin")),
         ("somethingNew", json!({"wide": true})),
     ] {
         let shown = native(json!({field: value.clone()}));
         assert!(shown.text.contains(field), "{field}: {}", shown.text);
+    }
+    // Where it runs anyway, and what it only offers: neither takes effect with a plain yes, the one the app gives.
+    for (field, value) in [
+        ("environmentId", json!("local")),
+        ("proposedExecpolicyAmendment", json!(["gh"])),
+        ("proposedNetworkPolicyAmendments", json!([{"host": "example.com", "action": "allow"}])),
+    ] {
+        assert_eq!(native(json!({field: value})).text, "gh pr list\n\nIn: /work", "{field}");
     }
     // A change to files names neither in Codex's request.
     let change = asked("item/fileChange/requestApproval", json!({"threadId": "t", "turnId": "u", "itemId": "i", "startedAtMs": 1, "grantRoot": "/"}));

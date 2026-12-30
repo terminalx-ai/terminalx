@@ -419,11 +419,9 @@ fn a_built_ins_run_leaves_no_approval_open() {
     assert_eq!(answer(Some(&run(Builtin::TidyMemory)), &Gate::Leave, COMMAND, &params("terminalx bots memory tidy --plan '{}'")), Some(true));
     for (field, value) in [
         ("networkApprovalContext", json!({"host": "evil.example"})),
-        ("proposedExecpolicyAmendment", json!(["gh"])),
-        ("proposedNetworkPolicyAmendments", json!([])),
         ("environmentId", json!("other")),
         ("additionalPermissions", json!({"fileSystem": "write"})),
-        ("kind", json!("network")),
+        ("kind", json!("humanCommand")),
         ("somethingNew", json!(false)),
     ] {
         let mut more = params("gh pr list");
