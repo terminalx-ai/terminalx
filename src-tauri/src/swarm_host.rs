@@ -5850,6 +5850,8 @@ mod tests {
     fn a_person_who_writes_while_an_agent_waits_to_go_on_takes_the_place_of_that_turn() {
         let tmp = tempfile::tempdir().unwrap();
         let (host, mgr, driver, swarm_id, tab) = cut_off_before_it_read(&tmp);
+        // Its turn before the restart ended without a report, which was said then.
+        let told = said_by_workers(&mgr, &swarm_id);
         driver.set_goes_on(&tab, true);
         host.settle_after_restart();
         let sent = || driver.dispatched_prompts().iter().filter(|(_, to, _)| *to == tab).count();
@@ -5860,7 +5862,7 @@ mod tests {
         host.person_wrote("sess-1", &tab);
         driver.set_busy("sess-1", &tab, true);
         host.did_not_go_on("sess-1", &tab, CUT_OFF);
-        assert_eq!(said_by_workers(&mgr, &swarm_id), Vec::<String>::new());
+        assert_eq!(said_by_workers(&mgr, &swarm_id), told);
         assert_eq!(sent(), before, "the person's turn is the only one");
 
         driver.set_busy("sess-1", &tab, false);
