@@ -2272,6 +2272,13 @@ impl SwarmHost {
     /// arrives after that turn.
     pub fn person_wrote(&self, session_id: &str, tab_id: &str) {
         let Some((swarm_id, name)) = self.manager.lookup_member_by_tab(session_id, tab_id) else { return };
+        // Right after a start it may still stand at the turn that was cut off. This turn would then
+        // be taken for that one, and a worker that ends it with the old message unread be taken off.
+        if self.settling.load(std::sync::atomic::Ordering::SeqCst) && !self.driver.is_tab_busy(session_id, tab_id) {
+            if let Err(err) = self.manager.park_cut_off(&swarm_id, &name, true) {
+                log::warn!("put '@{name}' right before a person's message: {err:#}");
+            }
+        }
         if let Err(err) = self.manager.release_held_wake(&swarm_id, &name, None) {
             log::warn!("note that '@{name}' goes on: {err:#}");
         }
@@ -4556,7 +4563,7 @@ mod tests {
                 },
             )
             .unwrap_err();
-        assert!(format!("{err:#}").contains("remote dispatcher"));
+        assert!(format!("{err:#}").contains("no connection to other machines"), "{err:#}");
 
         // Without a remote dispatcher, `auto` falls back to Local and creates a local tab.
         let local_fallback = host
@@ -5550,6 +5557,59 @@ mod tests {
         assert_eq!(prompts_to_coordinator(&driver), 1);
         host.post_message_and_pump(&swarm_id, "coordinator", "@backend go on".into(), PostMessageOptions::default()).unwrap();
         assert_eq!(driver.dispatched_prompts().last().unwrap().1, tab, "a message reaches it again");
+    }
+
+    /// A worker woken for a message it had not read yet when the app closed, and the app started again.
+    fn cut_off_before_it_read(tmp: &tempfile::TempDir) -> (SwarmHost, Arc<SwarmManager>, Arc<MockSessionDriver>, String, String) {
+        let (host, _mgr, driver, swarm_id) = host_with_parked_coordinator(tmp);
+        let (_, tab, _) = driver.dispatched_prompts()[0].clone();
+        driver.set_busy("sess-1", &tab, false);
+        host.on_turn_completed("sess-1", &tab, None).unwrap();
+        host.post_message_and_pump(&swarm_id, "coordinator", "@backend look at this".into(), PostMessageOptions::default()).unwrap();
+        drop(host);
+        driver.set_busy("sess-1", &tab, false);
+        driver.set_busy("sess-1", "tab-coord", false);
+        let mgr = Arc::new(SwarmManager::with_root(tmp.path().join("swarms")).unwrap());
+        let host = SwarmHost::new(mgr.clone(), driver.clone());
+        host.settling.store(true, Ordering::SeqCst);
+        (host, mgr, driver, swarm_id, tab)
+    }
+
+    #[test]
+    fn a_person_who_writes_right_after_a_start_does_not_cost_the_worker_its_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id, tab) = cut_off_before_it_read(&tmp);
+        let backend = || mgr.get_swarm_snapshot(&swarm_id).unwrap().workers.into_iter().find(|m| m.name == "backend").unwrap();
+        let sent = || driver.dispatched_prompts().iter().filter(|(_, to, _)| *to == tab).count();
+        assert_eq!(backend().wake_mode, SwarmWakeMode::Working, "as the board was left");
+
+        // An agent that outlived the start is at that turn still.
+        driver.set_busy("sess-1", &tab, true);
+        host.person_wrote("sess-1", &tab);
+        assert_eq!(backend().wake_mode, SwarmWakeMode::Working);
+
+        driver.set_busy("sess-1", &tab, false);
+        host.person_wrote("sess-1", &tab);
+        assert_eq!((backend().wake_mode, backend().held_wake), (SwarmWakeMode::Mentions, None));
+        let before = sent();
+        host.on_turn_completed("sess-1", &tab, None).unwrap();
+        assert!(backend().is_live(), "it answered the person, and did not read the board");
+        assert_eq!(sent(), before + 1, "the message it never read comes after that turn");
+    }
+
+    #[test]
+    fn a_worker_that_read_the_board_in_a_persons_turn_is_not_woken_for_it_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (host, mgr, driver, swarm_id, tab) = cut_off_before_it_read(&tmp);
+        host.settle_after_restart();
+        host.person_wrote("sess-1", &tab);
+        mgr.read_for_member(&swarm_id, "backend", 0, None).unwrap();
+        let sent = || driver.dispatched_prompts().iter().filter(|(_, to, _)| *to == tab).count();
+        let before = sent();
+        host.on_turn_completed("sess-1", &tab, None).unwrap();
+        assert_eq!(sent(), before, "there is nothing new to read");
+        host.post_message_and_pump(&swarm_id, "coordinator", "@backend and this".into(), PostMessageOptions::default()).unwrap();
+        assert_eq!(sent(), before + 1, "a new message still wakes it");
     }
 
     #[test]

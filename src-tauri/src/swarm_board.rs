@@ -4917,6 +4917,12 @@ impl SwarmManager {
                         let m = &mut inst.plan.members[member_idx];
                         m.wait_since = m.wait_since.max(m.last_read_seq);
                         inst.rescan_pending_for_member(&handle);
+                    } else {
+                        // A person's turn in which it also read the board: no wake for what it knows.
+                        let read = inst.plan.members[member_idx].last_read_seq;
+                        if inst.pending.get(&handle).is_some_and(|&through| through <= read) {
+                            inst.pending.remove(&handle);
+                        }
                     }
                 }
             }
