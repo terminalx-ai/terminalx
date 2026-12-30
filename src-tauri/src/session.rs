@@ -10646,7 +10646,7 @@ impl SessionManager {
         // (#815), and a command it has no request for is the same (#1498):
         // the turn goes on, nothing is raised in the tab, and the sender is
         // told why in words of its own.
-        if outcome.as_ref().is_err_and(|error| error.is::<codex_stdio::Busy>() || error.is::<codex_stdio::QueueFull>() || error.is::<codex_stdio::UnsupportedCommand>() || error.is::<PortfolioRefusal>()) {
+        if outcome.as_ref().is_err_and(|error| error.is::<codex_stdio::Busy>() || error.is::<codex_stdio::Ended>() || error.is::<codex_stdio::QueueFull>() || error.is::<codex_stdio::UnsupportedCommand>() || error.is::<PortfolioRefusal>()) {
             return outcome;
         }
         if let Err(error) = &outcome {
@@ -10916,7 +10916,7 @@ impl SessionManager {
         let (admission, refusal, prompt_seq) = match outcome {
             Ok(sent) => (if sent.queued { Admission::Queued } else { Admission::Admitted }, None,
                 sent.events.iter().find(|event| matches!(event.payload, Payload::UserMessage { .. })).map(|event| event.seq)),
-            Err(error) if error.is::<codex_stdio::Busy>() || error.is::<crate::local_runtime::mobile::Busy>() => (Admission::Busy, Some(Refusal::Busy), None),
+            Err(error) if error.is::<codex_stdio::Busy>() || error.is::<codex_stdio::Ended>() || error.is::<crate::local_runtime::mobile::Busy>() => (Admission::Busy, Some(Refusal::Busy), None),
             Err(error) => {
                 let said = error.to_string();
                 let refusal = if error.is::<follow::Refusal>() { Refusal::LeftTerminal }
@@ -13319,6 +13319,8 @@ impl SessionManager {
             self.pause_held_for_stop(&mut rt);
         }
         self.auto_resume.on_session_stopped(session_id, tab_id);
+        // Let go by the app meanwhile, the tab is stopped below as one with no agent.
+        self.codex_stdio_let_go(&rt_arc);
         if matches!(&rt_arc.lock().unwrap().engine, Engine::CodexStdio(_)) {
             return self.stop_codex_stdio(&rt_arc, keep_unread);
         }

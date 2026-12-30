@@ -552,6 +552,200 @@ fn a_bots_gate_answers_native_codex_approvals() {
     }
 }
 
+/// Codex's app server, whose connection the test tries: each turn ends at once, except as `mode` says. Whatever stands
+/// in `say` is sent as it is, once.
+#[cfg(unix)]
+const TRIED_CODEX: &str = r#"#!/bin/sh
+here=${0%/*}
+if [ "$1" = "--version" ]; then echo "codex-cli 0.180.0"; exit 0; fi
+echo launched >> "$here/launches"
+( while [ -d "$here" ]; do if mv "$here/say" "$here/said" 2>/dev/null; then cat "$here/said"; fi; sleep 0.02; done ) &
+trap 'kill $! 2>/dev/null' EXIT
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$here/received"
+  id=${line#'{"id":'}
+  id=${id%%,*}
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"id":%s,"result":{}}\n' "$id" ;;
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*) printf '{"id":%s,"result":{"thread":{"id":"thread-1"}}}\n' "$id" ;;
+    *'"method":"turn/start"'*)
+      IFS= read -r mode < "$here/mode"
+      printf '{"id":%s,"result":{"turn":{"id":"turn"}}}\n' "$id"
+      printf '{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn"}}}\n'
+      [ "$mode" = open ] && continue
+      [ "$mode" = stubborn ] && { trap '' TERM; continue; }
+      printf '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn","status":"completed"}}}\n'
+      [ "$mode" = leave ] && exit 0 ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+fn tried_codex_case(case: &str) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "session::codex_stdio::tests::child_fixture", "--nocapture"])
+        .env(CASE, case).output().unwrap();
+    assert!(out.status.success(), "{case}\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+/// Nothing was asked of it, so nothing is lost: the next message starts Codex again on the same thread.
+#[cfg(unix)]
+#[test]
+fn a_codex_that_ends_while_idle_is_started_again_by_the_next_message() { tried_codex_case("tried-codex-leaves"); }
+
+/// Codex may begin a turn of its own just as a message is on its way: the message waits for that turn, as any message
+/// sent while Codex works.
+#[cfg(unix)]
+#[test]
+fn a_message_that_codex_forestalls_waits_for_its_turn() { tried_codex_case("tried-codex-forestalls"); }
+
+/// A connection that broke in a turn ends that turn, and its Codex: no Stop is asked for before the next message, and
+/// the loss is told once.
+#[cfg(unix)]
+#[test]
+fn a_connection_that_breaks_needs_no_stop_before_the_next_message() { tried_codex_case("tried-codex-breaks"); }
+
+/// The app is still ending the Codex of a connection that broke when the person presses Stop: that waits for it, and
+/// is not refused.
+#[cfg(unix)]
+#[test]
+fn a_stop_while_the_app_ends_a_broken_connection_waits_for_it() { tried_codex_case("tried-codex-stopped"); }
+
+/// An agent Codex started asks on the same connection: the person is shown its request, and the answer reaches it.
+#[cfg(unix)]
+#[test]
+fn an_agents_request_is_the_persons_to_answer() { tried_codex_case("tried-codex-agent"); }
+
+#[cfg(unix)]
+fn tried_codex_fixture(case: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let _home = store::temp_home();
+    let root = store::root().unwrap().canonicalize().unwrap();
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("codex"), TRIED_CODEX).unwrap();
+    std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mode = |mode: &str| std::fs::write(bin.join("mode"), format!("{mode}\n")).unwrap();
+    // Written beside it and moved there, so it is never read half written.
+    let say = |frames: &str| { std::fs::write(bin.join("next"), frames).unwrap(); std::fs::rename(bin.join("next"), bin.join("say")).unwrap(); };
+    assert!(crate::binpath::set_priority_dir(&bin));
+    let session: index::SessionEntry = serde_json::from_value(json!({
+        "id":"stdio-owner", "projectPath":root, "cwd":root, "title":"fixture",
+        "created":index::now(), "modified":index::now(),
+        "tabs":[{"id":"tab", "harness":"codex", "transport":"experimentalCodexStdio", "permissionMode":"auto", "providerSessionId":"thread-1", "created":index::now()}]
+    })).unwrap();
+    index::save(&[session]).unwrap();
+    let manager = SessionManager::new(Arc::new(crate::sink::BroadcastSink::new(256)), Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap());
+    struct Owner(SessionManager);
+    impl Drop for Owner { fn drop(&mut self) { let _ = self.0.stop("stdio-owner", "tab"); } }
+    let _owner = Owner(manager.clone());
+    let rt = manager.runtime("stdio-owner", "tab").unwrap();
+    let events = || store::read_lines::<AgentEvent>(&store::log_path("stdio-owner", "tab").unwrap()).unwrap_or_default();
+    let prompts = || std::fs::read_to_string(bin.join("received")).unwrap_or_default().lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).filter(|frame| frame["method"] == "turn/start")
+        .map(|frame| frame["params"]["input"][0]["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let launches = || std::fs::read_to_string(bin.join("launches")).unwrap_or_default().lines().count();
+    let wait = |why: &str, done: &dyn Fn() -> bool| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < until, "{case}: {why}: {:?}; prompts: {:?}", events().iter().map(|event| &event.payload).collect::<Vec<_>>(), prompts());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let ended = |turns: usize| events().iter().filter(|event| matches!(event.payload, Payload::TurnCompleted { .. })).count() == turns;
+    let warned = || events().iter().filter(|event| matches!(event.payload, Payload::Error { .. } | Payload::Recovery { kind: Some(_) })).map(|event| format!("{:?}", event.payload)).collect::<Vec<_>>();
+    let send = |text: &str| manager.send("stdio-owner", "tab", text.into(), Vec::new());
+    mode(match case { "tried-codex-leaves" => "leave", "tried-codex-breaks" | "tried-codex-agent" => "open", "tried-codex-stopped" => "stubborn", _ => "answer" });
+    send("first").unwrap();
+    match case {
+        "tried-codex-leaves" => {
+            wait("the first turn ends", &|| ended(1));
+            wait("Codex is gone", &|| { let rt = rt.lock().unwrap(); rt.child.as_ref().is_none_or(|child| child.terminal_receipt().is_some()) });
+            assert!(warned().is_empty(), "{:?}", warned());
+            assert_eq!(rt.lock().unwrap().recovery, None);
+            assert_eq!(manager.status_of("stdio-owner", "tab"), TabStatus::Completed, "its answer is as unread as it was");
+            mode("answer");
+            send("second").unwrap();
+            wait("the second turn ends", &|| ended(2));
+            assert_eq!((prompts(), launches()), (vec!["first".to_owned(), "second".into()], 2));
+            assert!(warned().is_empty(), "{:?}", warned());
+        }
+        "tried-codex-forestalls" => {
+            wait("the first turn ends", &|| ended(1));
+            // The message has left the window and is not written yet when Codex says it began a turn.
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            *PROMPT_QUEUED.lock().unwrap() = Some(Box::new(move || { let _ = held.recv_timeout(Duration::from_secs(8)); }));
+            mode("open");
+            let sent = send("second").unwrap().events[0].seq;
+            say("{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"own\"}}}\n");
+            let begun = |prompt: Option<u64>| events().iter().any(|event| matches!(&event.payload, Payload::TurnStarted { prompt_seq, .. } if event.seq > sent && *prompt_seq == prompt));
+            wait("Codex's own turn is shown, as nobody's message", &|| begun(None));
+            release.send(()).unwrap();
+            wait("the message waits behind it", &|| rt.lock().unwrap().queued.iter().any(|queued| queued.seq == sent && queued.message.text == "second"));
+            assert_eq!(prompts(), ["first"]);
+            assert_eq!(manager.status_of("stdio-owner", "tab"), TabStatus::InProgress);
+            say("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"own\",\"status\":\"completed\"}}}\n");
+            wait("the message is the next turn", &|| begun(Some(sent)));
+            assert_eq!((prompts(), launches()), (vec!["first".to_owned(), "second".into()], 1), "sent once, over the same connection");
+            assert!(warned().is_empty(), "{:?}", warned());
+        }
+        "tried-codex-agent" => {
+            wait("the turn runs", &|| events().iter().any(|event| matches!(event.payload, Payload::TurnStarted { .. })));
+            let recorded = include_str!("harness/codex/fixtures/agent_approvals_0180.jsonl").replace("\"threadId\": \"thread\"", "\"threadId\": \"thread-1\"");
+            let said = |lines: std::ops::Range<usize>| recorded.lines().skip(lines.start).take(lines.len()).map(|line| format!("{line}\n")).collect::<String>();
+            say(&said(0..4));
+            let card = || rt.lock().unwrap().pending.keys().next().cloned();
+            wait("the card", &|| card().is_some());
+            manager.respond_permission("stdio-owner", "tab", &card().unwrap(), "allow").unwrap();
+            let answered = |id: u64, decision: &str| std::fs::read_to_string(bin.join("received")).unwrap_or_default().lines().any(|line| serde_json::from_str::<serde_json::Value>(line).unwrap() == json!({"id": id, "result": {"decision": decision}}));
+            wait("the agent told yes", &|| answered(0, "accept"));
+            say(&said(4..6));
+            wait("the second card", &|| card().is_some());
+            // The turn the person sees ends first.
+            say("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"turn\",\"status\":\"completed\"}}}\n");
+            wait("the turn ends", &|| ended(1));
+            wait("the agent told no", &|| answered(1, "decline"));
+            assert!(card().is_none() && warned().is_empty(), "{:?}", warned());
+            assert_ne!(manager.status_of("stdio-owner", "tab"), TabStatus::Waiting);
+            mode("answer");
+            send("second").unwrap();
+            wait("the second turn ends", &|| ended(2));
+            assert_eq!(launches(), 1, "over the same connection");
+        }
+        "tried-codex-stopped" => {
+            wait("the turn runs", &|| events().iter().any(|event| matches!(event.payload, Payload::TurnStarted { .. })));
+            let broken = rt.lock().unwrap().child_pid.unwrap();
+            say("no frame of Codex's\n");
+            wait("the app ends its Codex", &|| rt.lock().unwrap().stop_in_flight);
+            assert!(crate::harness::host::group_or_process_alive(broken));
+            manager.stop("stdio-owner", "tab").unwrap();
+            assert!(!crate::harness::host::group_or_process_alive(broken));
+            {
+                let rt = rt.lock().unwrap();
+                assert!(matches!(rt.engine, Engine::None) && rt.recovery.is_none() && !rt.stopping && !rt.stop_in_flight);
+            }
+            mode("answer");
+            send("second").unwrap();
+            wait("the second turn ends", &|| ended(2));
+            assert_eq!((prompts(), launches()), (vec!["first".to_owned(), "second".into()], 2));
+        }
+        _ => {
+            wait("the turn runs", &|| events().iter().any(|event| matches!(event.payload, Payload::TurnStarted { .. })));
+            let broken = rt.lock().unwrap().child_pid.unwrap();
+            say("no frame of Codex's\n");
+            wait("the turn ends", &|| ended(1));
+            assert_eq!(rt.lock().unwrap().recovery, Some(RecoveryKind::Disconnected));
+            wait("its Codex ends", &|| !crate::harness::host::group_or_process_alive(broken));
+            mode("answer");
+            wait("the next message is taken", &|| send("second").is_ok());
+            wait("the second turn ends", &|| ended(2));
+            assert_eq!((prompts(), launches()), (vec!["first".to_owned(), "second".into()], 2), "nothing is sent twice");
+            assert_eq!(events().iter().filter(|event| matches!(event.payload, Payload::Recovery { kind: Some(RecoveryKind::Disconnected) })).count(), 1, "{:?}", warned());
+        }
+    }
+}
+
 #[cfg(unix)]
 fn bot_approval_fixture(case: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -2301,6 +2495,8 @@ fn child_fixture() {
     #[cfg(unix)]
     if case.starts_with("slow-codex-") { return slow_codex_fixture(&case); }
     #[cfg(unix)]
+    if case.starts_with("tried-codex-") { return tried_codex_fixture(&case); }
+    #[cfg(unix)]
     if case.starts_with("silent-codex-") { return silent_codex_fixture(&case); }
     if matches!(case.as_str(), "mailbox-after-refusal" | "mailbox-route-gone" | "mailbox-route-sign-in" | "mailbox-route-outage" | "mailbox-route-start-fails" | "mailbox-cli-waiting") { return mailbox_fixture(&case); }
     if matches!(case.as_str(), "streamed-reply" | "streamed-stopped") { return streamed_fixture(&case); }
@@ -2499,8 +2695,13 @@ fn child_fixture() {
     }
 }
 
+static PROMPT_QUEUED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 static APPROVAL_QUEUED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 pub(super) fn before_approval(frame: &Outbound) {
+    if frame.delivers_prompt() {
+        let hook = PROMPT_QUEUED.lock().unwrap().take();
+        if let Some(hook) = hook { hook(); }
+    }
     if frame.approval().is_some() {
         let hook = APPROVAL_QUEUED.lock().unwrap().take();
         if let Some(hook) = hook { hook(); }
