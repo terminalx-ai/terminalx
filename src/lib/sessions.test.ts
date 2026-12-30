@@ -263,6 +263,46 @@ describe("worktree deletion events", () => {
   });
 });
 
+describe("workspace lists asked for while one is being read", () => {
+  const lists = () => mocks.invoke.mock.calls.filter(([command]) => command === "list_workspaces").length;
+
+  it("share one more read, which began after they asked", async () => {
+    let endFirst!: (workspaces: Workspace[]) => void;
+    const first = new Promise<Workspace[]>((resolve) => { endFirst = resolve; });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementationOnce(() => first).mockImplementation(async () => [main]);
+
+    const running = sessions.refreshWorkspaces(projectPath);
+    const asked = Array.from({ length: 5 }, () => sessions.refreshWorkspaces(projectPath));
+    expect(lists()).toBe(1);
+    endFirst([main, worktree]);
+    await running;
+    await Promise.all(asked);
+    expect(lists()).toBe(2);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main]);
+    expect(sessions.getSessionStore().workspacesLoading[projectPath]).toBe(false);
+
+    await sessions.refreshWorkspaces(projectPath);
+    expect(lists()).toBe(3);
+  });
+
+  it("are read after one that failed, and do not wait for another project's", async () => {
+    let failFirst!: (error: Error) => void;
+    const first = new Promise<Workspace[]>((_, reject) => { failFirst = reject; });
+    mocks.invoke.mockClear();
+    mocks.invoke.mockImplementationOnce(() => first).mockImplementation(async () => [main]);
+
+    void sessions.refreshWorkspaces(projectPath);
+    const asked = sessions.refreshWorkspaces(projectPath);
+    await sessions.refreshWorkspaces("/repos/other");
+    expect(lists()).toBe(2);
+    failFirst(new Error("Git gave no answer"));
+    await asked;
+    expect(lists()).toBe(3);
+    expect(sessions.getSessionStore().workspaces[projectPath]).toEqual([main]);
+  });
+});
+
 describe("cloud workspace selection (PRO-58)", () => {
   it("shows a cloud workspace until another session or view is chosen", () => {
     sessions.selectCloudWorkspace("cloud:org-a:ws-1");
