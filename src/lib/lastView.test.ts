@@ -32,6 +32,7 @@ vi.mock("@/lib/sessions", () => ({
   getSessionStore: () => app.store,
   subscribeSessionStore: (listener: () => void) => { app.listeners.add(listener); return () => app.listeners.delete(listener); },
   selectSession: vi.fn((id: string) => app.select(id)),
+  selectCloudSession: vi.fn((key: string) => app.select(key)),
   openProjectOverview: vi.fn((path: string) => app.overview(path)),
   openHome: vi.fn(() => app.page("home")()),
   openIssues: vi.fn(() => app.page("issues")()),
@@ -39,6 +40,16 @@ vi.mock("@/lib/sessions", () => ({
   openAutomations: vi.fn(() => app.page("automations")()),
   openSkills: vi.fn(() => app.page("skills")()),
   openBots: vi.fn(() => app.page("bots")()),
+}));
+// The paired machines as this launch reads them.
+const paired = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const store = { state: { ready: false, error: null as string | null, machines: [] as { machineId: string }[] } };
+  return { listeners, store, read: (patch: Partial<typeof store.state>) => { store.state = { ...store.state, ready: true, error: null, ...patch }; for (const listener of [...listeners]) listener(); } };
+});
+vi.mock("@/lib/machineConnections", () => ({
+  getMachineConnections: () => paired.store.state,
+  subscribeMachineConnections: (listener: () => void) => { paired.listeners.add(listener); return () => paired.listeners.delete(listener); },
 }));
 vi.mock("@/lib/sessionTabs", () => ({ activatePeer: vi.fn() }));
 
@@ -55,6 +66,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetPanelTabs();
   app.listeners.clear();
+  paired.listeners.clear();
+  paired.store.state = { ready: false, error: null, machines: [] };
   app.window = "main";
   Object.assign(app.store, {
     loaded: true, navigationVersion: 0, view: "welcome", selectedSessionId: null, selectedCloudWorkspace: null, selectedProject: null,
@@ -167,6 +180,61 @@ describe("keeping the last view", () => {
     savePanelTab("s2", "files");
     expect(sessions.selectSession).not.toHaveBeenCalledWith("s1");
     expect(saved()).toMatchObject({ sessionId: "s1", panelTabs: {} });
+  });
+});
+
+describe("a paired machine's session", () => {
+  const CHAT = "machine:m-1:p-1:s-9";
+
+  it("is reopened at launch once the paired machines are read", async () => {
+    bootLastView();
+    await settle();
+    app.select(CHAT);
+    expect(saved()).toMatchObject({ sessionId: CHAT, view: "welcome", projectPath: null });
+
+    // A relaunch: the store is fresh, the saved view is still there.
+    const stored = localStorage.getItem(KEY)!;
+    resetLastView();
+    localStorage.setItem(KEY, stored);
+    app.listeners.clear();
+    Object.assign(app.store, { selectedSessionId: null, navigationVersion: 0 });
+    bootLastView();
+    await settle();
+    expect(sessions.selectCloudSession).not.toHaveBeenCalled();
+    expect(saved()).toMatchObject({ sessionId: CHAT });
+    // A list that could not be read does not mean the machine is gone.
+    paired.read({ error: "not reachable" });
+    await settle();
+    expect(saved()).toMatchObject({ sessionId: CHAT });
+    paired.read({ machines: [{ machineId: "m-1" }] });
+    await settle();
+    expect(sessions.selectCloudSession).toHaveBeenCalledExactlyOnceWith(CHAT);
+    expect(saved()).toMatchObject({ sessionId: CHAT });
+    // Going on from there is kept as usual.
+    app.select("s2");
+    expect(saved()).toMatchObject({ sessionId: "s2" });
+  });
+
+  it("is given up when its machine was removed", async () => {
+    save({ sessionId: CHAT });
+    bootLastView();
+    await settle();
+    paired.read({ machines: [{ machineId: "m-2" }] });
+    await settle();
+    expect(sessions.selectCloudSession).not.toHaveBeenCalled();
+    expect(saved()).toMatchObject({ sessionId: null, view: "welcome" });
+  });
+
+  it("is given up when the person went elsewhere first", async () => {
+    save({ sessionId: CHAT });
+    bootLastView();
+    await settle();
+    app.select("s2");
+    await settle();
+    paired.read({ machines: [{ machineId: "m-1" }] });
+    await settle();
+    expect(sessions.selectCloudSession).not.toHaveBeenCalled();
+    expect(saved()).toMatchObject({ sessionId: "s2" });
   });
 });
 
