@@ -598,10 +598,10 @@ function NeedsYouTopBar({
       data-testid="bot-needs-you-bar"
       className="flex max-h-[45%] shrink-0 flex-col gap-1.5 overflow-y-auto border-b border-hairline px-4 py-2 scrollbar-thin"
     >
-      <div className="flex min-w-0 items-start gap-2">
-        <span className="shrink-0 py-1"><StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord></span>
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="shrink-0"><StateWord tone="attention" className="font-medium">{entries.length === 1 ? "Needs you" : `${entries.length} need you`}</StateWord></span>
         {collapsed ? (
-          <span className="min-w-0 flex-1 truncate py-1 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
             {first.kind === "item" ? (first.item.question?.text ?? first.item.title) : (first.questions[0]?.question ?? "Waiting for your reply")}
           </span>
         ) : (
@@ -610,6 +610,7 @@ function NeedsYouTopBar({
         <Button
           size="icon-xs"
           variant="ghost"
+          className="shrink-0"
           aria-expanded={!collapsed}
           aria-label={collapsed ? "Show what needs you" : "Fold what needs you"}
           onClick={() => setCollapsed((v) => !v)}
