@@ -3915,6 +3915,41 @@ pub async fn project_overview(project_path: String) -> CmdResult<crate::project_
         .map_err(err)
 }
 
+/// Inspect a repository's run/test readiness, missing test keys, and proposed `AGENTS.md` diff.
+#[tauri::command]
+pub async fn repo_setup_status(project_path: String) -> CmdResult<crate::repo_setup::RepoSetupReport> {
+    tauri::async_runtime::spawn_blocking(move || crate::repo_setup::inspect(Path::new(&project_path)))
+        .await
+        .map_err(err)
+}
+
+/// Save a missing test key to `<project>/.env.local` and return the refreshed setup report.
+#[tauri::command]
+pub async fn repo_setup_save_secret(
+    project_path: String,
+    key: String,
+    value: String,
+) -> CmdResult<crate::repo_setup::RepoSetupReport> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::repo_setup::save_env_secret(Path::new(&project_path), &key, &value).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Apply the synthesized `## How to run and verify` section to `AGENTS.md` (and optionally `.terminalx/verify.json`).
+#[tauri::command]
+pub async fn repo_setup_apply_agents_md(
+    project_path: String,
+    include_verify_json: bool,
+) -> CmdResult<crate::repo_setup::RepoSetupApplyResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::repo_setup::apply_setup_files(Path::new(&project_path), include_verify_json).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Take the agent's title for a conversation that still has a made-up one,
 /// and give its tabs the names made for them.
 #[tauri::command]

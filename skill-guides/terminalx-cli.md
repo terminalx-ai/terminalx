@@ -229,6 +229,23 @@ Projects → Scripts. Setup and archive scripts and files to copy are
 not read from repository files yet. See `docs/layered-configuration.md` for every
 file location, the schemas and scope.
 
+### Repository setup status
+
+```text
+terminalx setup status [--project <path>] [--md|--json]
+```
+
+Inspects a repository's setup and verification readiness: GitHub remote and `gh` CLI status,
+connected work sources, discovered start and test commands, optional missing test keys from
+`.env.example`, and the proposed `## How to run and verify` section for `AGENTS.md` (plus
+`.terminalx/verify.json`). Secret values from `.env` or `.env.local` are never printed.
+
+Pass `--md` (the default human-readable output) for a plain Markdown checklist suited to external
+agents, or `--json` for the structured report (`setupPrompt`, `statusCommand`, `checks`,
+`agentsMdSection`, `agentsMdDiff`, `verifyJson`, and `verifyJsonDiff`). When the running app is
+available, `--project` accepts either an attached project selector or a directory path; without
+the app, it inspects the given path or the current working directory directly.
+
 ### Sessions a session started (`parent`)
 
 ```text

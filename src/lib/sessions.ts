@@ -54,7 +54,7 @@ export interface SessionStoreState {
   /** Explicit navigation also reveals a destination that was collapsed. */
   navigationVersion: number;
   /** What the workspace shows when no session is selected. */
-  view: "home" | "welcome" | "new" | "issues" | "agents" | "portfolio" | "automations" | "plans" | "skills" | "project" | "bots" | "bot" | "cloud";
+  view: "home" | "welcome" | "new" | "issues" | "agents" | "portfolio" | "automations" | "plans" | "skills" | "project" | "projectSetup" | "bots" | "bot" | "cloud";
   /** Optional workstream section id to focus when opening the Portfolio view. */
   selectedPortfolioWorkstreamId?: string | null;
   /** The issues browser opens its new-issue form when it next shows; it sets this back. */
@@ -650,6 +650,11 @@ export function takeNewIssueRequest() {
 /** A project's overview page: its branches, contributors and latest work, from its name in the sidebar. */
 export function openProjectOverview(path: string) {
   focusProject(path, { selectedSessionId: null, view: "project", selectedAutomationId: null, lastProject: path, navigationVersion: state.navigationVersion + 1 });
+}
+
+/** A project's setup and verification page (`Set up <project>`). */
+export function openProjectSetup(path: string) {
+  focusProject(path, { selectedSessionId: null, view: "projectSetup", selectedAutomationId: null, lastProject: path, navigationVersion: state.navigationVersion + 1 });
 }
 
 /** The agent dashboard, like the issues browser, replaces the whole workspace. */

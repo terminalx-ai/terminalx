@@ -69,6 +69,7 @@ Usage:
   terminalx projects add FOLDER [--json]
   terminalx projects remove PROJECT [--json]
   terminalx config show [--project PROJECT] [--json]
+  terminalx setup status [--project PATH] [--md|--json]
   terminalx sessions list [--project PROJECT|--quick] [--archived] [--json]
   terminalx sessions list --worktree WORKTREE [--project PROJECT] [--json]
   terminalx sessions list --children-of SESSION [--json]
@@ -273,6 +274,11 @@ pub(crate) enum Action {
     },
     /// Runs here, with or without the app.
     Prove(crate::prove::Asked),
+    /// Inspects repository setup status as Markdown or JSON.
+    SetupStatus {
+        project: Option<String>,
+        markdown: bool,
+    },
     VmRecipeDoctor {
         recipe_id: String,
         repo_path: Option<String>,
@@ -416,6 +422,7 @@ fn execute(args: &[String], out: &mut Output) -> (i32, io::Result<()>) {
             (0, written)
         }
         Action::Prove(asked) => prove(out, parsed.json, asked),
+        Action::SetupStatus { project, markdown } => setup_status(out, parsed.json, markdown, project),
         Action::VmRecipeDoctor {
             recipe_id,
             repo_path,
@@ -533,6 +540,89 @@ fn prove(out: &mut Output, json_output: bool, asked: crate::prove::Asked) -> (i3
         Ok(proof) => emit(out.stdout, &proof.text()),
     };
     (code, written)
+}
+
+fn setup_status(
+    out: &mut Output,
+    json_output: bool,
+    markdown: bool,
+    project: Option<String>,
+) -> (i32, io::Result<()>) {
+    let want_md = markdown || !json_output;
+    let project_param = project.as_ref().map(|raw| {
+        let candidate = Path::new(raw);
+        if candidate.is_dir() {
+            std::path::absolute(candidate)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| raw.clone())
+        } else {
+            raw.clone()
+        }
+    });
+    let format = if want_md { "md" } else { "json" };
+    if let Ok(response) = control::call(
+        "setup.status",
+        json!({"project": project_param, "format": format}),
+        Duration::from_secs(30),
+    ) {
+        if response.ok {
+            let written = if json_output {
+                print_response(out, &response, true)
+            } else if let Some(md) = response
+                .result
+                .as_ref()
+                .and_then(|value| value.get("markdown"))
+                .and_then(Value::as_str)
+            {
+                emit(out.stdout, md.strip_suffix('\n').unwrap_or(md))
+            } else {
+                print_response(out, &response, false)
+            };
+            return (0, written);
+        }
+        return (1, print_response(out, &response, json_output));
+    }
+
+    // Standalone fallback when the desktop app is not running.
+    let dir = match project {
+        Some(raw) => match std::path::absolute(&raw) {
+            Ok(abs) => abs,
+            Err(error) => {
+                return (
+                    1,
+                    print_error(out, invalid(format!("Cannot resolve {raw}: {error}")), json_output),
+                );
+            }
+        },
+        None => match std::env::current_dir() {
+            Ok(cwd) => cwd,
+            Err(error) => {
+                return (
+                    1,
+                    print_error(out, ControlError::invalid(format!("Could not determine current directory: {error}")), json_output),
+                );
+            }
+        },
+    };
+    if !dir.is_dir() {
+        return (
+            1,
+            print_error(
+                out,
+                ControlError::not_found(format!("No project directory found at {}.", dir.display())),
+                json_output,
+            ),
+        );
+    }
+    let report = crate::repo_setup::inspect(&dir);
+    let written = if json_output {
+        let payload = serde_json::to_value(&report).unwrap_or(Value::Null);
+        print_response(out, &ControlResponse::success("local", payload), true)
+    } else {
+        let md = crate::repo_setup::format_markdown(&report);
+        emit(out.stdout, md.strip_suffix('\n').unwrap_or(&md))
+    };
+    (0, written)
 }
 
 /// `wait` on several local sessions or tabs: one call the runtime answers
@@ -715,6 +805,16 @@ fn parse_with_stdin(
             expect_word(&mut tokens, "show", "config")?;
             let project = tokens.option("--project")?;
             rpc("config.show", json!({"project": project}), &mut tokens)
+        }
+        "setup" => {
+            expect_word(&mut tokens, "status", "setup")?;
+            let project = tokens.option("--project")?;
+            let markdown = tokens.flag("--md")?;
+            if markdown && json {
+                return Err(invalid("Choose --md or --json, not both."));
+            }
+            tokens.finish()?;
+            Ok(Action::SetupStatus { project, markdown })
         }
         #[cfg(all(feature = "desktop", unix))]
         "ssh-proxy" => {
@@ -4623,5 +4723,22 @@ mod prove_tests {
         assert!(parsed.json);
         assert_eq!(parsed.action, Action::Prove(crate::prove::Asked { check: "npm test".into(), setup: None, breaks: "rules.json".into(), minutes: crate::prove::DEFAULT_MINUTES }));
         assert!(words(&["prove"]).is_err() && words(&["prove", "--check", "make", "--breaks", "r", "more"]).is_err());
+    }
+
+    #[test]
+    fn setup_status_parses_project_and_output_flags() {
+        let words = |args: &[&str]| parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        let md = words(&["setup", "status", "--project", "/repos/web", "--md"]).unwrap();
+        assert!(!md.json);
+        assert_eq!(md.action, Action::SetupStatus { project: Some("/repos/web".into()), markdown: true });
+
+        let js = words(&["setup", "status", "--json"]).unwrap();
+        assert!(js.json);
+        assert_eq!(js.action, Action::SetupStatus { project: None, markdown: false });
+
+        assert!(words(&["setup", "status", "--md", "--json"]).is_err());
+        assert!(words(&["setup", "other"]).is_err());
+        assert!(help_text().contains("terminalx setup status [--project PATH] [--md|--json]"));
+        assert!(GUIDE.contains("terminalx setup status"));
     }
 }

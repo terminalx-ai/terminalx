@@ -1034,6 +1034,37 @@ impl ControlService {
                 let resolved = crate::store::configuration::view(project.as_ref().map(|p| p.path.as_str())).map_err(ControlError::internal)?;
                 serde_json::to_value(resolved).map_err(ControlError::internal)
             }
+            "setup.status" => {
+                let project_path = if let Some(selector) = optional_string(&params, "project") {
+                    if let Ok(project) = resolve_project(&selector) {
+                        std::path::PathBuf::from(project.path)
+                    } else {
+                        let candidate = std::path::PathBuf::from(&selector);
+                        if candidate.is_dir() {
+                            candidate.canonicalize().unwrap_or(candidate)
+                        } else {
+                            return Err(ControlError::not_found(format!("No project or directory found for `{selector}`.")));
+                        }
+                    }
+                } else {
+                    let (list, last_selected) = projects::list().map_err(ControlError::internal)?;
+                    if let Some(path) = last_selected.filter(|p| std::path::Path::new(p).is_dir()) {
+                        std::path::PathBuf::from(path)
+                    } else if let Some(first) = list.first() {
+                        std::path::PathBuf::from(&first.path)
+                    } else {
+                        std::env::current_dir().map_err(ControlError::internal)?
+                    }
+                };
+                let report = crate::repo_setup::inspect(&project_path);
+                let format = optional_string(&params, "format");
+                if format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("md") || f.eq_ignore_ascii_case("markdown")) {
+                    let markdown = crate::repo_setup::format_markdown(&report);
+                    Ok(json!({ "markdown": markdown, "report": report }))
+                } else {
+                    serde_json::to_value(report).map_err(ControlError::internal)
+                }
+            }
             "quota.pace" => crate::quota_pace_control::handle(&self.manager, params),
             "projects.list" => {
                 let (projects, last_selected) = projects::list().map_err(ControlError::internal)?;
@@ -4613,6 +4644,7 @@ struct Caller {
 const READ_ONLY_COMMANDS: &[&str] = &[
     "status",
     "config.show",
+    "setup.status",
     "quota.pace",
     "projects.list",
     "sessions.list",

@@ -34,6 +34,7 @@ mod archive_script;
 mod project_icons;
 pub mod project_memory;
 mod project_overview;
+pub mod repo_setup;
 #[cfg(feature = "desktop")]
 mod desktop_links;
 mod automations;
@@ -1632,6 +1633,9 @@ pub fn run() {
             commands::local_vm_start_runtime,
             commands::adopt_agent_title,
             commands::project_overview,
+            commands::repo_setup_status,
+            commands::repo_setup_save_secret,
+            commands::repo_setup_apply_agents_md,
             commands::copy_text,
             commands::workspace_disposition,
             commands::remove_workspace,
