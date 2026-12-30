@@ -95,6 +95,7 @@ One thing has one name, on the desktop, on the phone and in Settings. Look here 
 | Done, open, next | The line over the message box: how many steps are done, how many are open, which is next. It says only what the agent, the team or the app has on record, and is not there when that is nothing | Status bar, progress bar, summary |
 | Step | One line of an agent's own list. In a team or a run it is a task | To-do, checklist item |
 | Ended | A turn that is over while steps are open or none are known. Done is for steps that are all done | Completed, finished |
+| Continue | Sends "continue" to the agent of this chat, once, because a person pressed it. After a normal end it is offered only while the agent's own steps are open. The app never presses it after a normal end | Resume, proceed |
 | Right panel | The panel beside the chat | Side panel, right sidebar |
 | Bot | The tab of the right panel, in a bot's chat, with its Work, Chats, Apps and Settings | Inspector |
 | Share… | Letting other people into a session | Share session… |

@@ -105,6 +105,10 @@ try {
             overlap: row ? [...row.children].map((part) => part.getBoundingClientRect()).filter((box) => box.width).some((box, i, all) => i > 0 && box.left < all[i - 1].right - 0.5) : false,
             page: document.documentElement.scrollWidth > innerWidth + 1,
             lists: document.querySelectorAll('[data-testid="running-steps-box"]').length,
+            offers: [...(line?.querySelectorAll("button") ?? [])].filter((button) => button.textContent.trim() === "Continue").map((button) => {
+              const box = button.getBoundingClientRect();
+              return box.width > 0 && box.left >= row.getBoundingClientRect().right && box.right <= line.getBoundingClientRect().right;
+            }),
           };
         });
         const checks = {
@@ -113,9 +117,10 @@ try {
           "takes one line, or no room": expected ? seen.height > 0 && seen.height <= 36 : seen.height === 0,
           "stays inside its column, over the message box": !seen.cut && !seen.over && !seen.page && !seen.overlap,
           "shows the running steps in one place": seen.lists === 0,
+          "offers Continue beside the line only where the agent ended with steps open": state === "open" ? seen.offers.length === 1 && seen.offers[0] : seen.offers.length === 0,
         };
         if (expected && state !== "facts") {
-          await line.getByRole("button").click();
+          await line.locator("button[aria-expanded]").click();
           const steps = page.getByTestId("progress-steps");
           await steps.waitFor();
           checks["unfolds to every step"] = await steps.locator("li").count() === (state === "run" ? 4 : 7);

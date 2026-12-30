@@ -189,6 +189,33 @@ describe("the standing line over the message box", () => {
     await waitFor(() => expect(line()?.textContent).toMatch(/^1 of 3 done, 2 open · unchanged since .+ · Next: Mend it$/));
   });
 
+  it("offers Continue where the agent ended with steps open, and a second tap is the same message", async () => {
+    mocks.app.sessions[0].tabs[0].status = "completed";
+    mocks.app.api.deviceScope = async () => "driver";
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Mend it"), ...plan(2), say(4, { type: "turn_completed", status: "ok" })], hasMore: false });
+    mocks.app.api.sendSession.mockRejectedValueOnce(new Error("Connection closed"));
+    await render();
+    expect(mocks.app.api.sendSession).not.toHaveBeenCalled();
+    await click("Continue");
+    expect(container.textContent).toContain("Connection closed");
+    await click("Continue");
+    const calls = mocks.app.api.sendSession.mock.calls;
+    expect(calls).toEqual([["claude", "continue", [], calls[0][3]], ["claude", "continue", [], calls[0][3]]]);
+    expect(calls[0][3]).toMatch(/^continue-claude-\d+$/);
+    // The person's next message answers it: nothing more is offered.
+    await act(async () => { mocks.sessionListeners.get("claude")!(say(5, { type: "user_message", text: "continue", queued: false })); });
+    expect(() => button("Continue")).toThrow();
+  });
+
+  it("offers no Continue on a phone that may only read", async () => {
+    mocks.app.sessions[0].tabs[0].status = "completed";
+    mocks.app.api.deviceScope = async () => "viewer";
+    mocks.app.api.tail.mockResolvedValueOnce({ events: [event("claude", "Mend it"), ...plan(2), say(4, { type: "turn_completed", status: "ok" })], hasMore: false });
+    await render();
+    expect(line()).not.toBeNull();
+    expect(() => button("Continue")).toThrow();
+  });
+
   it("says the pull request of a chat without a plan, and nothing where nothing is known", async () => {
     mocks.app.sessions[0].tabs[0].status = "completed";
     const talk = [event("claude", "Open a pull request"), say(2, { type: "turn_completed", status: "ok" })];

@@ -85,6 +85,20 @@ export function openSteps(progress: Pick<Progress, "steps"> | null | undefined):
   return progress?.steps.filter(isOpen) ?? [];
 }
 
+/**
+ * Whether a chat offers "Continue": its agent ended its turn by itself while
+ * its own steps from that turn are still open. Never for a team or a run,
+ * which go on without the chat, nor for steps from an earlier turn, which the
+ * person may have dropped. Where a question is open the answer goes on with
+ * the work, and a task still running wakes the agent itself. Whoever shows
+ * the offer adds what only it knows: that this person may write here, and
+ * that no message waits.
+ */
+export function offersContinue(progress: Progress | null | undefined, transcript: Pick<Transcript, "pendingAsks" | "terminalPrompt" | "lateQuestion" | "tasks">): boolean {
+  return progress?.phase === "ended" && !progress.scope && !progress.earlier && openSteps(progress).length > 0
+    && !transcript.pendingAsks.length && !transcript.terminalPrompt && !transcript.lateQuestion && !transcript.tasks.length;
+}
+
 function countOf(steps: readonly ProgressStep[], phase: ProgressPhase, group: boolean): string {
   const count = (status: ProgressStep["status"]) => steps.filter((step) => step.status === status).length;
   const done = count("done");

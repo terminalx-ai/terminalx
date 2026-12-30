@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { compactParts, progressText, type Progress } from "@terminalx/portable/progress";
@@ -14,7 +14,7 @@ const unfolded = new Map<string, boolean>();
  * nothing to say it is not there. `stateBelow`: the status line right under it
  * says Working or Done, so this one does not say it again.
  */
-export function ProgressLine({ progress, chatKey, stateBelow = false }: { progress: Progress | null; chatKey: string; stateBelow?: boolean }) {
+export function ProgressLine({ progress, chatKey, stateBelow = false, action }: { progress: Progress | null; chatKey: string; stateBelow?: boolean; /** One action at the end of the line, for what is still open. */ action?: ReactNode }) {
   const { palette } = useTheme();
   const [open, setOpen] = useState(() => unfolded.get(chatKey) ?? false);
   if (!progress) return null;
@@ -36,6 +36,7 @@ export function ProgressLine({ progress, chatKey, stateBelow = false }: { progre
   if (!steps.length) return <View testID="progress-line" accessible accessibilityLabel={progressText(progress)} style={styles.line}>{line}</View>;
   return (
     <View testID="progress-line">
+      <View style={styles.row}>
       <Pressable
         testID="progress-toggle"
         accessibilityRole="button"
@@ -43,11 +44,13 @@ export function ProgressLine({ progress, chatKey, stateBelow = false }: { progre
         accessibilityState={{ expanded: open }}
         hitSlop={6}
         onPress={() => { unfolded.set(chatKey, !open); setOpen(!open); }}
-        style={styles.line}
+        style={[styles.line, styles.fill]}
       >
         {line}
         <Chevron size={15} color={palette.muted} />
       </Pressable>
+      {action}
+      </View>
       {open ? (
         <ScrollView testID="progress-steps" nestedScrollEnabled style={styles.steps} contentContainerStyle={styles.stepsContent}>
           {steps.map((step, index) => <StepRow key={`${index}:${step.title}`} step={step} active={progress.phase === "working"} />)}
@@ -59,6 +62,8 @@ export function ProgressLine({ progress, chatKey, stateBelow = false }: { progre
 }
 
 const styles = StyleSheet.create({
+  row: { flexDirection: "row", alignItems: "center", gap: 6 },
+  fill: { flex: 1 },
   line: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 32, paddingHorizontal: 6 },
   text: { flex: 1, fontSize: 13, lineHeight: 18, fontVariant: ["tabular-nums"] },
   strong: { fontWeight: "600" },

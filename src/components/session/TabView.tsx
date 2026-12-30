@@ -96,6 +96,7 @@ import { RecoveryBanner } from "./RecoveryBanner";
 import { otherCodeNotice } from "@/lib/recovery";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
 import { ProgressLine } from "@/components/chat/ProgressLine";
+import { offersContinue } from "@terminalx/portable/progress";
 import { useSessionProgress } from "@/lib/sessionProgress";
 import { CodexProjectNotice } from "./CodexProjectNotice";
 import { DEFAULT_AUTO_RESUME_SNOOZE_MS, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
@@ -2826,6 +2827,9 @@ export function TabView({
   }, [backend.logSessionId, tab.id]);
 
   const progress = useSessionProgress({ transcript, session, tab, working, local, enabled: active && !readOnly && !optimistic, client: backend.modelClient });
+  // The agent ended its turn with steps of its own still open. It never goes on after an end by itself: a person asks for it.
+  const continueOpenSteps = offersContinue(progress, transcript) && !recovery && tab.status !== "in_progress" && tab.status !== "waiting"
+    && backend.caps.write && !gate?.blocked && !mayContinueCutOff && !restartedTurn && !heldQueue.items.length;
 
   const chat = (
     <RecoveryReports.Provider value={reporter}>
@@ -2962,7 +2966,9 @@ export function TabView({
         <>
         <AccountSwitchNote tabId={tab.id} reportedModel={transcript.model} modelName={(id) => modelLabel(tab.harness, id)} />
         {recovery !== "signed_out" && <AccountGoneNotice gone={accountSwitch.gone} targets={tab.providerSessionId ? accountSwitch.targets : []} switching={accountSwitch.switching} error={accountSwitch.error} onSwitch={(account) => void accountSwitch.switchTo(account)} />}
-        <ProgressLine key={tab.id} progress={progress} tabId={tab.id} />
+        <ProgressLine key={tab.id} progress={progress} tabId={tab.id} action={continueOpenSteps && (
+          <Button size="xs" variant="outline" disabled={recovering} title={'Send "continue" to the agent in this conversation'} onClick={(e) => { actions.pressedWith(inputOf(e)); void sendContinue("chat"); }}>Continue</Button>
+        )} />
         {banner("composer")}
         {local && !readOnly && tab.harness === "codex" && (
           <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden @max-[520px]:px-3.5">

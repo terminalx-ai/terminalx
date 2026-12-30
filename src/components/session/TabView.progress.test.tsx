@@ -38,7 +38,7 @@ const ended = { type: "turn_completed", status: "ok" } as Payload;
 const PLAN: [string, string][] = [["Find the fault", "completed"], ["Mend it", "in_progress"], ["Update the guide", "pending"]];
 const view = () => <TooltipProvider><TabView session={session} tab={session.tabs[0]} active /></TooltipProvider>;
 const line = () => screen.queryByTestId("progress-line");
-const spoken = () => within(line()!).getByRole("button").getAttribute("aria-label");
+const spoken = () => line()!.querySelector("button[aria-expanded]")!.getAttribute("aria-label");
 
 beforeEach(async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
@@ -75,6 +75,33 @@ describe("the standing line over the message box", () => {
     expect(spoken()).toBe("Ended · 1 of 3 done, 2 open · Next: Mend it");
     emit(says("How is it going?"), ended);
     expect(spoken()).toMatch(/^Ended · 1 of 3 done, 2 open · Next: Mend it · Steps unchanged since /);
+  });
+
+  it("offers Continue where the agent ended with steps open, and sends it once", async () => {
+    session.tabs[0].status = "completed";
+    render(view());
+    await act(async () => {});
+    emit(says("Mend it"), ...steps(...PLAN), ended);
+    const sent = () => mocks.invoke.mock.calls.filter(([command, args]) => JSON.stringify(args ?? null).includes('"continue"') && !/record|report|incident/.test(command));
+    expect(sent()).toEqual([]);
+    const press = within(line()!).getByRole("button", { name: "Continue" });
+    await act(async () => { fireEvent.click(press); fireEvent.click(press); });
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("does not offer Continue while the agent works, when all is done, or after a stop", async () => {
+    const offer = () => screen.queryByRole("button", { name: "Continue" });
+    render(view());
+    await act(async () => {});
+    emit(says("Mend it"), { type: "turn_started" } as Payload, ...steps(...PLAN));
+    expect([line() !== null, offer()]).toEqual([true, null]);
+    cleanup();
+    session.tabs[0].status = "completed";
+    render(view());
+    emit({ type: "turn_completed", status: "aborted" } as Payload);
+    expect([line() !== null, offer()]).toEqual([true, null]);
+    emit(says("Go on"), ...steps(["Find the fault", "completed"], ["Mend it", "completed"]), ended);
+    expect([line() !== null, offer()]).toEqual([true, null]);
   });
 
   it("takes no room when nothing is known", async () => {

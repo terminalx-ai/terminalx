@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import cases from "./progressCases.json";
 import type { AgentEvent, Payload } from "./events";
 import { agentsWorking, runSteps, speaksForTeam, teamSteps } from "./groupProgress";
-import { openSteps, progressInput, progressOf, progressText, testRunOf, type ProgressInput } from "./progress";
+import { offersContinue, openSteps, progressInput, progressOf, progressText, testRunOf, type ProgressInput } from "./progress";
 import { conversationSteps } from "./steps";
 import { buildTranscript, type ToolCall } from "./transcript";
 
@@ -45,6 +45,43 @@ describe("the standing line, shared by desktop and phone", () => {
     const progress = progressOf({ phase: "ended", now: 0, steps: { items: [{ title: "A", status: "done" }, { title: "B", status: "in_progress" }, { title: "C", status: "skipped" }, { title: "D", status: "pending" }] } });
     expect(openSteps(progress).map((step) => step.title)).toEqual(["B", "D"]);
     expect(openSteps(null)).toEqual([]);
+  });
+});
+
+describe("when Continue is offered", () => {
+  const offered = (transcript: ReturnType<typeof talk>, more: Partial<ProgressInput> = {}) =>
+    offersContinue(progressOf({ ...progressInput(transcript, { working: false, now: 0 })!, ...more }), transcript);
+  const open = steps(["Test", "done"], ["Mend", "pending"]);
+
+  it("is offered where an agent ended its turn with its own steps open", () => {
+    expect(offered(talk(says("Mend it"), ...open, ended()))).toBe(true);
+  });
+
+  it("is not offered where nothing is left, or nobody said what is", () => {
+    expect(offered(talk(says("Mend it"), ...steps(["Test", "done"], ["Mend", "skipped"]), ended()))).toBe(false);
+    // What the agent only says in its reply is not on record as a step.
+    expect(offered(talk(says("Mend it"), ...edit("a.ts"), { type: "assistant_text", text: "Next I will run the tests." } as Payload, ended()), { focus: "Tests" })).toBe(false);
+  });
+
+  it("is not offered for a turn that was stopped or failed, which have their own notice", () => {
+    expect(offered(talk(says("Mend it"), ...open, ended("aborted")))).toBe(false);
+    expect(offered(talk(says("Mend it"), ...open, ended("error")))).toBe(false);
+  });
+
+  it("goes once the person wrote something else", () => {
+    expect(offered(talk(says("Mend it"), ...open, ended(), says("Leave that. What is this file?"), ended()))).toBe(false);
+  });
+
+  it("is not offered for a team or a run, which go on without the chat", () => {
+    expect(offered(talk(says("Mend it"), ...open, ended()), { scope: "Run" })).toBe(false);
+  });
+
+  it("is not offered while a question is open or a task of the agent still runs", () => {
+    const ended1 = talk(says("Mend it"), ...open, ended());
+    const progress = progressOf(progressInput(ended1, { working: false, now: 0 })!);
+    const task = { id: "t1" } as (typeof ended1.tasks)[number];
+    expect(offersContinue(progress, { ...ended1, tasks: [task] })).toBe(false);
+    expect(offersContinue(progress, { ...ended1, lateQuestion: { requestId: "r" } as typeof ended1.lateQuestion })).toBe(false);
   });
 });
 

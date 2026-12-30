@@ -83,7 +83,8 @@ import { SessionControls } from "@mobile/ui/SessionControls";
 import { progressPhase, StatusLine, statusLineState } from "@mobile/ui/StatusLine";
 import { ProgressLine } from "@mobile/ui/ProgressLine";
 import { useChatProgress } from "@mobile/ui/use-chat-progress";
-import { openSteps, type Progress } from "@terminalx/portable/progress";
+import { offersContinue, openSteps, type Progress } from "@terminalx/portable/progress";
+import { CONTINUE_PROMPT } from "@terminalx/portable/recovery";
 import { useSessionTeam, type SessionTeam } from "@mobile/data/use-session-team";
 import { useMessageQueue } from "@mobile/ui/useMessageQueue";
 import { pendingSendRows, usePendingSends, type PendingQueuedSend } from "@mobile/state/pending-sends";
@@ -1101,6 +1102,11 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
   const branch = app.sessions.find((item) => item.id === sessionId)?.rowStatus;
   const progress = useChatProgress({ transcript, tabId, phase: progressPhase(said), branch, team });
   const unfinished = said?.kind === "done" && !progress?.scope && !progress?.earlier && openSteps(progress).length > 0;
+  // The agent ended its turn with steps of its own still open: a person may ask it to go on. The message is named after
+  // that turn, so a second tap after a lost reply is the same message and reaches the agent once.
+  const endedAt = transcript.turns.findLast((turn) => turn.completed)?.completed?.ts;
+  const continueId = said?.kind === "done" && endedAt && canDrive && available && connected && !queue.length && !pendingSends.length && offersContinue(progress, transcript)
+    ? `continue-${tabId}-${Date.parse(endedAt)}`.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 128) : null;
   const status = useMemo(() => unfinished && said?.kind === "done" ? { ...said, open: true } : said, [said, unfinished]);
 
   // PRO-631 Transcript Tools (ChatFind, Prompt map, Side question, Checkpoints/Reset/Fork, Media Preview).
@@ -1575,6 +1581,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
     agentLabel={agentLabel}
     readAloud={readAloud}
     progress={progress}
+    continueId={continueId}
     onQueuedSend={recordQueued}
     onHeightChange={setComposerHeight}
     onNotePosted={addNote}
@@ -1588,7 +1595,7 @@ function ChatPane({ hostId, sessionId, tabId, sessionTitle, available, connected
  * re-render `ChatPane` or `TranscriptList`. Draft writes to `AsyncStorage`
  * are debounced and flushed on unmount.
  */
-const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, hasVoiceDuplex, agentLabel, readAloud, progress, onQueuedSend, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
+const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stateKey, available, connected, state, harness, status, events, asks, composerHeight, canDrive, deviceScope, hasComposerExtras, hasVoiceDuplex, agentLabel, readAloud, progress, continueId, onQueuedSend, onHeightChange, onNotePosted, onOpenTab, onSendingChange }: {
   hostId: string;
   sessionId: string;
   tabId: string;
@@ -1608,6 +1615,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
   agentLabel: string;
   readAloud: ReturnType<typeof useReadAloud>;
   progress: Progress | null;
+  /** The id "Continue" is sent under; `null` where it is not offered. */
+  continueId: string | null;
   onQueuedSend(entry: PendingQueuedSend): Promise<void>;
   onHeightChange(height: number): void;
   onNotePosted(note: ChatNote): void;
@@ -1832,6 +1841,22 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
     void duplexVoice.transport.sendPcmFrame(new Uint8Array(2), { isFinal: true });
   };
 
+  /** "Continue": `id` names the turn it follows, so the agent gets it once. */
+  const goOn = async (id: string) => {
+    if (sending || sendInFlight.current) return;
+    sendInFlight.current = true;
+    setSending(true);
+    setSendFailure(null);
+    try {
+      const sent = await app.api.sendSession(tabId, CONTINUE_PROMPT, [], id);
+      if (!sent.sent) setSendFailure({ message: sent.message });
+    } catch (error) {
+      setSendFailure({ message: screenMessage(error, "The agent could not be asked to continue.") });
+    } finally {
+      sendInFlight.current = false;
+      setSending(false);
+    }
+  };
   /** `released`: the held message, now that the phone is connected (from this screen or from the app, if it was left). */
   const send = async (released = false) => {
     if (!available) return;
@@ -2391,7 +2416,8 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
         </View>
       ) : null}
       {/* What is done, open and next, as the desktop's standing line says it. */}
-      <ProgressLine key={stateKey} progress={progress} chatKey={stateKey} stateBelow={connected && !!status} />
+      <ProgressLine key={stateKey} progress={progress} chatKey={stateKey} stateBelow={connected && !!status}
+        action={continueId ? <Button label="Continue" kind="secondary" size="small" disabled={sending} onPress={() => void goOn(continueId)} /> : null} />
       {/* What the agent is doing now, right under the latest card and over the composer (22.03). Not connected, the line would only repeat what was true when the phone last heard: it goes, and the connection says why (22.01). */}
       {connected ? <StatusLine state={status} onStop={controls && !isViewer ? controls.interrupt : undefined} onStopSession={isViewer ? undefined : stopSession} stopping={!!controls?.working} /> : null}
       {/* PRO-642: Active Full-Duplex Voice Mode bar (phases, waveform, barge-in, PTT, recovery). */}
