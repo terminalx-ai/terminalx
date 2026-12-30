@@ -93,7 +93,7 @@ MACOS_FILTERS = (
     "os_sandbox::", "pairing::", "phone::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
     "secret_clipboard::", "serve::", "serve_cli::", "sidebar_activity::", "simulator::", "skills::", "startup::", "status::",
     "store::activity", "store::environment", "store::settings", "store::managed_configuration", "stray_processes::", "structured_chat::claude_prewarm", "team_artifact_control::", "transcription::",
-    "transparency::", "updater::", "worktree_cleanup::",
+    "transparency::", "updater::", "verify_pr::", "worktree_cleanup::",
 )
 
 # Rust: the crates, and every path outside them that a Rust test or build
