@@ -1,4 +1,4 @@
-import { goesOnByItself } from "@terminalx/portable/goesOn";
+import { goesOnByItself, tabTurnFailed } from "@terminalx/portable/goesOn";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { closeEditor, getEditors, isReviewEditor, isTabEditor, setActiveEditor, setLastFocused, useEditors, type AttachmentEditorEntry, type FileEditorEntry, type ReviewEditorEntry, type TabEditorEntry } from "@/lib/editors";
 import { activateBrowserPage, closeBrowserPage, getBrowserState, isPanelBrowserPage, pagesFor, useBrowser } from "@/lib/browser";
@@ -565,19 +565,21 @@ export function peerStatus(tab: PeerTab): TabStatus | null {
   return tab.kind === "agent" && !isTerminalTab(tab.tab) ? tab.tab.status : null;
 }
 
-/** The status to show: a chat that goes on by itself is at work. What a close or a restart would end is `peerStatus`. */
+/** The status to show: a chat that goes on by itself is at work, and a failed turn is an end nobody has looked at. What a close or a restart would end is `peerStatus`. */
 export function peerShownStatus(tab: PeerTab): TabStatus | null {
   const status = peerStatus(tab);
-  return status && tab.kind === "agent" && goesOnByItself(tab.tab) ? "in_progress" : status;
+  if (!status || tab.kind !== "agent") return status;
+  return goesOnByItself(tab.tab) ? "in_progress" : tabTurnFailed(tab.tab) ? "completed" : status;
 }
 
 /**
  * A tab's state in words, for its tooltip: "working", "waiting for an
  * answer", "needs attention" (`attention`: it stopped on a problem, not on a
- * question), "unread reply", "exited". Null when there is nothing to say.
+ * question), "unread reply", "failed", "exited". Null when there is nothing to say.
  */
 export function peerStateWords(tab: PeerTab, attention = false): string | null {
   const status = peerShownStatus(tab);
+  if (status && tab.kind === "agent" && tabTurnFailed(tab.tab)) return "failed";
   if (status) return status === "waiting" && attention ? "needs attention" : STATUS_WORDS[status];
   const shell = peerShell(tab);
   return shell?.exited ? (shell.exitCode != null ? `exited (${shell.exitCode})` : "exited") : null;

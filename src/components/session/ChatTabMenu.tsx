@@ -1,3 +1,4 @@
+import { tabTurnFailed } from "@terminalx/portable/goesOn";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
@@ -473,7 +474,7 @@ export function ChatTabMenu({
                           status === "waiting" ? "text-warning" : status === "in_progress" ? "text-info" : "text-faint",
                         )}
                       >
-                        {harnessLabel(tab.tab.harness)} · {statusWord(status)}
+                        {harnessLabel(tab.tab.harness)} · {tabTurnFailed(tab.tab) ? "Failed" : statusWord(status)}
                       </span>
                     </span>
                   </button>

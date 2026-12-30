@@ -307,15 +307,16 @@ impl TabEntry {
     }
 
     /// Whether the tab's last turn ended in an error and nobody has looked at it since. It qualifies
-    /// [`TabStatus::Completed`] and says nothing beside another status. Kept in `unknown` like
+    /// [`TabStatus::Completed`], and [`TabStatus::Waiting`] where the failure left its warning in the chat; it says nothing
+    /// beside another status. Kept in `unknown` like
     /// [`Self::added_dirs`], so an older app carries it through and the row survives a restart.
     pub fn turn_failed(&self) -> bool {
-        self.status == TabStatus::Completed && self.unknown.get("turnFailed").is_some_and(|failed| failed == true)
+        matches!(self.status, TabStatus::Completed | TabStatus::Waiting) && self.unknown.get("turnFailed").is_some_and(|failed| failed == true)
     }
 
     /// Record how the turn ended, with the status it left the tab in.
     pub fn set_turn_failed(&mut self, failed: bool) {
-        if failed && self.status == TabStatus::Completed {
+        if failed && matches!(self.status, TabStatus::Completed | TabStatus::Waiting) {
             self.unknown.insert("turnFailed".into(), true.into());
         } else {
             self.unknown.remove("turnFailed");
@@ -1448,9 +1449,10 @@ pub fn set_tabs_unread(tabs: &[UnreadTab], unread: bool) -> Result<Vec<SessionEn
             let mut dirty = false;
             for tab in &mut session.tabs {
                 if !tab_ids.remove(tab.id.as_str()) { continue; }
-                if tab.marked_unread != unread || (!unread && tab.status == TabStatus::Completed) {
+                let ended = tab.status == TabStatus::Completed || tab.turn_failed();
+                if tab.marked_unread != unread || (!unread && ended) {
                     tab.marked_unread = unread;
-                    if !unread && tab.status == TabStatus::Completed {
+                    if !unread && ended {
                         tab.status = TabStatus::Idle;
                         tab.set_turn_failed(false);
                     }

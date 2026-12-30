@@ -192,3 +192,21 @@ it("reads a row nobody has told the facts of from its own tabs, a chat that goes
   expect(row(Date.now() + 10_000)).toBe("going_on");
   expect(row()).not.toBe("going_on");
 });
+
+it("says Failed as soon as a turn that left its warning is known as failed", async () => {
+  vi.useFakeTimers();
+  sessionsStore.sessions = [{ id: "failed-row", tabs: [{ id: "t1", status: "in_progress" }] }];
+  rows.read.mockResolvedValueOnce({ "failed-row": { tabs: [{ status: "in_progress", activity: null }] } });
+  const { result } = renderHook(() => useSessionRowStatus([{ id: "failed-row", tabs: [{ status: "in_progress" }] } as never]));
+  await flush();
+  rows.read.mockReturnValue(new Promise(() => {}));
+  // The warning comes first, the end of the turn just after it, both as `waiting`.
+  act(() => setTabStatus("failed-row", "t1", "waiting"));
+  act(() => setTabStatus("failed-row", "t1", "waiting", true));
+  expect(result.current.id).toBe("turn_failed");
+  // The warning told once more says nothing about the turn.
+  act(() => setTabStatus("failed-row", "t1", "waiting"));
+  expect(result.current.id).toBe("turn_failed");
+  act(() => setTabStatus("failed-row", "t1", "waiting", false));
+  expect(result.current.id).toBe("needs_attention");
+});

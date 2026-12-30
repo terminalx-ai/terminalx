@@ -305,12 +305,39 @@ describe("a chat that goes on by itself", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("takes the mark off once, and leaves no timer, where a later runtime tells it with a failed turn", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await show([home()]);
+      const quiet = vi.getTimerCount();
+      const entry = cutOff(Date.now() - 60_000);
+      await act(async () => { store.upsertSession({ ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, turnFailed: true })) }); });
+      const armed = vi.spyOn(globalThis, "setTimeout");
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      expect(armed.mock.calls.filter(([run]) => run.name === "dropRunOut")).toEqual([]);
+      armed.mockRestore();
+      expect(store.getSessionStore().sessions.find((session) => session.id === "cut")!.tabs[0]).toMatchObject({ goesOnAt: undefined, turnFailed: true });
+      expect(vi.getTimerCount()).toBeLessThanOrEqual(quiet + 1); // the rows' own next look
+    } finally { vi.useRealTimers(); }
+  });
+
   it("says Working on its own row as soon as the time is known, without waiting for the next look", async () => {
     await show([home(), chat("cut", 3, {}, "waiting")]);
     expect(within(rowOf("Title cut")).getByTestId("row-status-dot").dataset.statusTone).toBe("waiting");
     await act(async () => { store.upsertSession(cutOff(Date.now() + 10_000)); });
     expect(within(rowOf("Title cut")).getByTestId("row-status-dot").dataset.statusTone).toBe("working");
     expect(within(rowOf("Title cut")).getByRole("button", { description: /Working/ })).toBeTruthy();
+  });
+});
+
+describe("a chat whose turn failed and left its warning", () => {
+  it("is told as failed on its row and on its folded bot, not as one that asks", async () => {
+    const entry = chat("broke", 3, {}, "waiting");
+    const broke = { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, turnFailed: true })) } as SessionEntry;
+    await show([home(), broke]);
+    expect(within(rowOf("Title broke")).getByTestId("row-status-dot").textContent).toBe("Failed");
+    fireEvent.click(screen.getByTestId("bot-fold"));
+    expect(screen.queryAllByTestId("bot-row-folded-mark").map((mark) => mark.dataset.state)).toEqual(["failed"]);
   });
 });
 

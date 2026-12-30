@@ -50,7 +50,7 @@ export interface TabEntry {
    */
   transport?: "experimentalCodexStdio" | "structuredStdio";
   status: TabStatus;
-  /** Its last turn ended in an error and nobody has looked since: said only while `status` is `completed`. */
+  /** Its last turn ended in an error and nobody has looked since: beside `completed`, or `waiting` where its warning stands. */
   turnFailed?: boolean;
   /** The usage limit its agent stopped at, until a turn starts: read or not, it can do nothing before it resets. */
   usageLimit?: { resetsAtMs?: number };

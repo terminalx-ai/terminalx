@@ -1,4 +1,4 @@
-import { GOES_ON_GRACE_MS, goesOnByItself } from "@terminalx/portable/goesOn";
+import { GOES_ON_GRACE_MS, goesOnByItself, tabEndUnread } from "@terminalx/portable/goesOn";
 import { dropEditors, isReviewEditor, pruneReviewTabs } from "@/lib/editors";
 import { forgetClosedTabViews } from "@/lib/tabViews";
 import { isSwarmWorkerTab } from "@/lib/tabFront";
@@ -573,9 +573,9 @@ export function patchSession(id: string, patch: Partial<SessionEntry>) {
   set({ sessions: state.sessions.map((s) => (s.id === id ? { ...s, ...patch } : s)) });
 }
 
-/** Whether a row drawn from these tabs may read otherwise now: another status, or another time to go on by itself. */
+/** Whether a row drawn from these tabs may read otherwise now: another status, a failed turn, or another time to go on by itself. */
 const tabStatusesDiffer = (before: readonly TabEntry[], after: readonly TabEntry[]) =>
-  before.length !== after.length || before.some((tab, idx) => after[idx]?.status !== tab.status || (after[idx]?.goesOnAt ?? null) !== (tab.goesOnAt ?? null));
+  before.length !== after.length || before.some((tab, idx) => after[idx]?.status !== tab.status || (after[idx]?.goesOnAt ?? null) !== (tab.goesOnAt ?? null) || !!after[idx]?.turnFailed !== !!tab.turnFailed);
 
 let goesOnTimer: ReturnType<typeof setTimeout> | undefined;
 let goesOnDue: number | null = null;
@@ -1177,7 +1177,7 @@ export async function setSessionUnread(ids: string[], unread: boolean) {
     if (!selected.has(session.id)) continue;
     const tabs = unread ? [session.tabs.find((tab) => tab.id === session.activeTab) ?? session.tabs[0]].filter((tab): tab is TabEntry => !!tab) : session.tabs;
     for (const tab of tabs) {
-      if (!!tab.markedUnread !== unread || (!unread && tab.status === "completed")) {
+      if (!!tab.markedUnread !== unread || (!unread && tabEndUnread(tab))) {
         targets.push({ sessionId: session.id, tabId: tab.id });
       }
     }

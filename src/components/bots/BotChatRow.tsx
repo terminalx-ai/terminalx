@@ -1,3 +1,4 @@
+import { goesOnByItself, tabTurnFailed } from "@terminalx/portable/goesOn";
 import { EllipsisVertical, Github, Hash, Home, MessageSquare, Send, SquareKanban } from "@/icons";
 import { RowActions, actionRow } from "@/components/layout/RowActions";
 import { ConversationMenuItems, RowContextMenu, rowMenuKeys } from "@/components/layout/SessionSidebar";
@@ -40,8 +41,8 @@ export function ChatRow({ chat, selected, home, onOpen, sub, place }: {
   /** The place the chat works in, by name (PRO-483): shown only while the bot works in more than one. */
   place?: string;
 }) {
-  const working = chat.tabs.some((tab) => tab.status === "in_progress");
-  const failed = !working && chat.tabs.some((tab) => tab.status === "completed" && tab.turnFailed === true);
+  const working = chat.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
+  const failed = !working && chat.tabs.some((tab) => tabTurnFailed(tab));
   const source = home ? null : chatSource(chat);
   const kind = chat.botChannel?.kind;
   const Icon = home ? Home : kind === "github" ? Github : kind === "linear" ? SquareKanban : kind === "slack" ? Hash : kind === "telegram" ? Send : MessageSquare;

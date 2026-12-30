@@ -1034,10 +1034,10 @@ function mayGoOn(events: readonly AgentEvent[]): boolean {
 }
 
 /**
- * `turnFailed`: it is `completed` because its turn ended in an error. `goesOnAt`: it goes on by itself then. A change of
+ * `turnFailed`: its turn ended in an error. `goesOnAt`: it goes on by itself then. Left out, they stay as they are. A change of
  * status ends the one before, so it is gone unless this one brings it.
  */
-export function setTabStatus(sessionId: string, tabId: string, status: TabStatus, turnFailed = false, goesOnAt?: number | null) {
+export function setTabStatus(sessionId: string, tabId: string, status: TabStatus, failed?: boolean, goesOnAt?: number | null) {
   const k = key(sessionId, tabId);
   const log = getLog(k);
   log.status = status;
@@ -1046,8 +1046,9 @@ export function setTabStatus(sessionId: string, tabId: string, status: TabStatus
   const session = getSessions().sessions.find((s) => s.id === sessionId);
   const tab = session?.tabs.find((t) => t.id === tabId);
   const prev = tab?.status ?? "idle";
+  const turnFailed = failed ?? (prev === status && tab?.turnFailed === true);
   const goesOn = prev !== status || goesOnAt !== undefined ? goesOnAt ?? undefined : tab?.goesOnAt;
-  const rowChanged = prev !== status || goesOn !== (tab?.goesOnAt ?? undefined);
+  const rowChanged = prev !== status || goesOn !== (tab?.goesOnAt ?? undefined) || turnFailed !== (tab?.turnFailed === true);
   patchTab(sessionId, tabId, { status, turnFailed, goesOnAt: goesOn });
   touch(k, true);
   if (rowChanged) {
@@ -1189,7 +1190,7 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
             patchTab(session.id, tab.id, { resetLogId: tab.resetLogId, resetBackupId: tab.resetBackupId, resetTurn: tab.resetTurn, resetFilesRestored: tab.resetFilesRestored });
             await reloadTabHistory(session.id, tab.id, tab.resetLogId);
           }
-          if (old && old === current && old.status !== tab.status) setTabStatus(session.id, tab.id, tab.status, tab.turnFailed, tab.goesOnAt);
+          if (old && old === current && old.status !== tab.status) setTabStatus(session.id, tab.id, tab.status, tab.turnFailed === true, tab.goesOnAt);
         }
       }
     } catch { /* Keep the last verified state when the backend is unavailable. */ }
@@ -1229,8 +1230,8 @@ export async function subscribeAgentEvents() {
       listen<AgentEvent>("agent_event", ({ payload }) => {
         if (liveTab(payload.sessionId, payload.tabId)) applyEvent(payload);
       }),
-      listen<{ sessionId: string; tabId: string; status: TabStatus; turnFailed?: boolean }>("tab_status", ({ payload }) => {
-        if (liveTab(payload.sessionId, payload.tabId)) setTabStatus(payload.sessionId, payload.tabId, payload.status, payload.turnFailed);
+      listen<{ sessionId: string; tabId: string; status: TabStatus; turnFailed?: boolean; goesOnAt?: number }>("tab_status", ({ payload }) => {
+        if (liveTab(payload.sessionId, payload.tabId)) setTabStatus(payload.sessionId, payload.tabId, payload.status, payload.turnFailed === true, payload.goesOnAt);
       }),
       listen<{ sessionId: string; tabId: string; generation: string }>("tab_history_reset", ({ payload }) => {
         if (liveTab(payload.sessionId, payload.tabId)) void reloadTabHistory(payload.sessionId, payload.tabId, payload.generation).catch(() => undefined);

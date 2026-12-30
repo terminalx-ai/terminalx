@@ -41,17 +41,19 @@ const fixture = (state) => `
   backend.answers.bots_needs_you = () => ({ entries: [], counts: [] });
   // As the runtime tells it: the facts of each row, with why its tab is as it is.
   backend.answers.session_row_statuses = ({ ids }) => Object.fromEntries(sessions.filter((session) => ids.includes(session.id)).map((session) => [session.id, {
-    tabs: session.tabs.map((tab) => (tab.goesOnAt ? { status: "in_progress", activity: "going_on" } : { status: tab.status, activity: tab.status === "completed" && tab.turnFailed ? "turn_failed" : null })), branch: session.branch ?? null, branchStatus: null, work: null, started: true, sharedBranch: false }]));
+    tabs: session.tabs.map((tab) => (tab.goesOnAt ? { status: "in_progress", activity: "going_on" } : tab.turnFailed ? { status: "completed", activity: "turn_failed" } : { status: tab.status, activity: null })), branch: session.branch ?? null, branchStatus: null, work: null, started: true, sharedBranch: false }]));
   localStorage.setItem("raccoon.prefs", JSON.stringify({ ...JSON.parse(localStorage.getItem("raccoon.prefs") ?? "{}"), ...prefs, sidebarWidth: innerWidth < 1000 ? 220 : 300 }));
 `;
 
 const FAILED = `{ status: "completed", turnFailed: true }`;
+/** As an agent leaves it whose failure put a warning, with Retry, in the chat. */
+const FAILED_WITH_WARNING = `{ status: "waiting", turnFailed: true }`;
 /** Each case: its fixture, what is done once the sidebar is drawn, and what must hold then. */
 const cases = [
   { name: "a failed turn", state: `
       sessions.push(chat("b1", "c1", "Move the nightly build to the new machine", 4, ${FAILED}), chat("b1", "c2", "Read the release notes", 9, { status: "completed" }),
         entry("s1", "Sort the settings by how often they are used", 6, ${FAILED}, { branch: "settings-order" }), entry("s2", "Shorten the first page", 12, { status: "completed" }, { branch: "first-page" }), entry("s3", "Check the links", 40, {}, { branch: "links" }));
-      sessions.push(chat("b2", "c3", "Try the installer on a clean system", 5, ${FAILED}));
+      sessions.push(chat("b2", "c3", "Try the installer on a clean system", 5, ${FAILED_WITH_WARNING}));
       prefs.sidebarSections = { "bot:b1": "expanded", "bot:b2": "collapsed" };`,
     ready: (rail) => rail.getByTestId("row-status-dot").first().waitFor(),
     checks: async (rail) => {

@@ -525,6 +525,77 @@ fn a_failed_turn_is_told_on_the_row_until_it_is_read_or_the_next_one_starts() {
     assert_ne!(row(&rig.manager), "turn_failed");
 }
 
+/// The road an agent's own end takes: the warning it raises leaves the tab `Waiting`, with Retry in the chat. The row says
+/// that the turn failed all the same, until it is read, and after the runtime ended too.
+#[test]
+fn a_turn_that_ended_in_an_error_is_told_as_failed_the_way_agents_end_it() {
+    let rig = Rig::new(json!({}));
+    let rt = rig.rt();
+    let ends = |said: &str| {
+        let mut rt = rt.lock().unwrap();
+        rig.manager.apply(&mut rt, Payload::TurnStarted { model: None, provider_session_id: None, prompt_seq: None, started_by: None, initiating_prompt: None }, None);
+        rt.turn_open = true;
+        rig.manager.set_status(&mut rt, TabStatus::InProgress);
+        assert!(!index::get(SESSION).unwrap().tab(TAB).unwrap().turn_failed(), "a new turn takes it off");
+        rig.manager.apply(&mut rt, Payload::TurnCompleted { status: TurnStatus::Error, final_text: Some(said.into()), usage: None, duration_ms: None, head: None, auth_failed: false, detail: None }, None);
+    };
+    let row = |manager: &SessionManager| {
+        let sessions = [index::get(SESSION).unwrap()];
+        row_status::select(&manager.row_statuses_among(&sessions, &sessions)[SESSION])["id"].clone()
+    };
+    let tab = || { let tab = index::get(SESSION).unwrap().tab(TAB).unwrap().clone(); (tab.status, tab.turn_failed()) };
+
+    ends("The request was refused.");
+    assert_eq!(tab(), (TabStatus::Waiting, true));
+    assert_eq!(row(&rig.manager), "turn_failed");
+    assert_eq!(rt.lock().unwrap().recovery, Some(RecoveryKind::Failed), "Retry stays in the chat");
+
+    // Reading it takes it off the row, and the warning stays; an agent let go afterwards does not call the reader back.
+    rig.manager.mark_read(SESSION, TAB).unwrap();
+    assert_eq!(tab(), (TabStatus::Idle, false));
+    assert_ne!(row(&rig.manager), "turn_failed");
+    assert_ne!(row(&rig.manager), "needs_attention");
+    {
+        let mut rt = rt.lock().unwrap();
+        assert_eq!(rt.recovery, Some(RecoveryKind::Failed));
+        rig.manager.set_status(&mut rt, TabStatus::Waiting);
+        assert_eq!((rt.status, rt.recovery), (TabStatus::Idle, Some(RecoveryKind::Failed)));
+    }
+
+    // What the reader can mend is asked of them, not told as failed.
+    for said in ["Please run /login", "prompt is too long"] {
+        ends(said);
+        assert_eq!(tab(), (TabStatus::Waiting, false), "{said}");
+        assert_ne!(row(&rig.manager), "turn_failed", "{said}");
+    }
+
+    // One that ends without a word: the next start finds the tab as it was left.
+    ends("The request was refused.");
+    idle_orphaned_tabs();
+    assert_eq!(tab(), (TabStatus::Completed, true));
+
+    // An orderly end of the runtime is no reading of it.
+    ends("The request was refused.");
+    rig.manager.shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.manager.set_stopped_status(&mut rt.lock().unwrap());
+    assert_eq!(tab(), (TabStatus::Completed, true));
+    idle_orphaned_tabs();
+    let later = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+    );
+    assert_eq!(row(&later), "turn_failed");
+    later.mark_read(SESSION, TAB).unwrap();
+    assert_ne!(row(&later), "turn_failed");
+
+    // A person's Stop says that they have seen it.
+    rig.manager.shutting_down.store(false, std::sync::atomic::Ordering::SeqCst);
+    ends("The request was refused.");
+    rig.manager.set_stopped_status(&mut rt.lock().unwrap());
+    assert_eq!(tab(), (TabStatus::Idle, false));
+}
+
 #[test]
 fn a_usage_limit_stands_on_the_tab_until_a_turn_starts_and_reading_does_not_take_it_off() {
     let rig = Rig::new(json!({}));

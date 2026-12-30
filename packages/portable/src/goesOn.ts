@@ -8,6 +8,8 @@ export interface WaitingTab {
   status: StatusTab["status"];
   /** When the chat goes on by itself, in ms. The runtime sets it with the timer, and takes it away with it. */
   goesOnAt?: number | null;
+  /** Its last turn ended in an error and nobody has looked since. Beside `waiting` where the failure left its warning, with Retry, in the chat. */
+  turnFailed?: boolean;
 }
 
 /**
@@ -21,10 +23,21 @@ export function goesOnByItself(tab: WaitingTab, now = Date.now()): boolean {
   return tab.status === "waiting" && typeof tab.goesOnAt === "number" && now < tab.goesOnAt + GOES_ON_GRACE_MS;
 }
 
+/** Whether to say that the chat's last turn failed: until somebody looks at it, or it goes on. */
+export function tabTurnFailed(tab: WaitingTab, now = Date.now()): boolean {
+  return tab.turnFailed === true && (tab.status === "completed" || (tab.status === "waiting" && !goesOnByItself(tab, now)));
+}
+
+/** Whether the chat's last turn ended, well or not, and nobody has looked at it yet. */
+export function tabEndUnread(tab: WaitingTab, now = Date.now()): boolean {
+  return tab.status === "completed" || tabTurnFailed(tab, now);
+}
+
 /**
- * Whether the chat waits for a person. For what calls or counts somebody. What
- * asks whether a turn is live (stopping, closing, clean-up) asks for `waiting`.
+ * Whether the chat waits for a person. For what calls or counts somebody: a
+ * failed turn is news, and asks nothing. What asks whether a turn is live
+ * (stopping, closing, clean-up) asks for `waiting`.
  */
 export function tabNeedsPerson(tab: WaitingTab, now = Date.now()): boolean {
-  return tab.status === "waiting" && !goesOnByItself(tab, now);
+  return tab.status === "waiting" && !goesOnByItself(tab, now) && !tabTurnFailed(tab, now);
 }

@@ -56,3 +56,17 @@ describe("a chat that goes on by itself", () => {
     expect(peerIsLive(peer(soon()))).toBe(true);
   });
 });
+
+describe("a chat whose turn failed and left its warning", () => {
+  const failed = () => session({ turnFailed: true }, { hasMessages: true } as Partial<SessionEntry>);
+  it("says so in every list, and calls nobody", () => {
+    expect(sidebarStatusOf(failed())).toBe("unread");
+    expect(sidebarStatusOf(failed(), { tabs: [{ status: "completed", activity: "turn_failed" }] })).toBe("unread");
+    expect(botDoing([failed()], "b1")?.state).not.toBe("waiting");
+    expect(startedStateLine(failed())).not.toBe("waits for you");
+    expect(askingFor(failed())).toBeNull();
+    const peer = { kind: "agent", key: "agent:t", id: "t", sessionId: "s", tab: failed().tabs[0] } as unknown as PeerTab;
+    expect([peerShownStatus(peer), peerStateWords(peer, true)]).toEqual(["completed", "failed"]);
+    expect(buildPaletteIndex([failed()], [], {}, []).tabs![0]).toMatchObject({ status: "completed", turnFailed: true });
+  });
+});

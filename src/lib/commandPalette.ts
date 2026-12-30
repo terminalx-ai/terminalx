@@ -1,4 +1,4 @@
-import { goesOnByItself } from "@terminalx/portable/goesOn";
+import { goesOnByItself, tabTurnFailed } from "@terminalx/portable/goesOn";
 import { basename } from "@/lib/paths";
 import type { HarnessInfo, Project, SessionEntry, TabStatus, Workspace } from "@/types/session";
 import { workspaceName } from "@terminalx/portable/dashboard";
@@ -48,6 +48,8 @@ export interface PaletteSessionTabItem extends PaletteEntityBase {
   harnessName: string;
   model?: string;
   status: TabStatus;
+  /** Its last turn failed and nobody has looked since. */
+  turnFailed?: boolean;
   modified: string;
   projectPath: string;
   /** Cloud session key when this tab belongs to a cloud session. */
@@ -223,7 +225,8 @@ export function buildPaletteIndex(
         harness: tab.harness,
         harnessName,
         ...(tab.model ? { model: tab.model } : {}),
-        status: goesOnByItself(tab) ? "in_progress" : tab.status,
+        status: goesOnByItself(tab) ? "in_progress" : tabTurnFailed(tab) ? "completed" : tab.status,
+        ...(tabTurnFailed(tab) ? { turnFailed: true } : {}),
         modified: tab.modified || session.modified,
         projectPath: session.projectPath,
         primary,

@@ -116,8 +116,7 @@ fn parse_refs(text: &str) -> LocalRefs {
 /// A tab's row activity. Asks and setup states come first; then an idle tab
 /// with background tasks the chat lists (`listed`, read live on every listing)
 /// or that the off-path scan found (`scanned`) is working in the background.
-/// Last, a turn that `failed` says so until it is read: an end nobody has
-/// looked at is `Completed`, and only such a tab is told as failed.
+/// Last, a turn that `failed` says so until it is read.
 fn tab_activity(status: TabStatus, asked: Option<&'static str>, listed: bool, failed: bool, scanned: impl FnOnce() -> bool) -> Option<&'static str> {
     asked
         .or_else(|| (!matches!(status, TabStatus::InProgress | TabStatus::Waiting) && (listed || scanned())).then_some("background"))
@@ -183,18 +182,23 @@ impl SessionManager {
                     // One loaded from disk begins idle, whatever its tab was left as: a failed turn nobody has read
                     // is still the tab's to tell, until this runtime knows of something newer.
                     let status = if rt.status == TabStatus::Idle && rt.turn_failed && tab.turn_failed() { tab.status } else { rt.status };
+                    let failed = told_failed(&rt) || (rt.status == TabStatus::Idle && rt.turn_failed && tab.turn_failed());
+                    // An agent let go after a failed turn is no failed start.
+                    let activity = activity(&rt).filter(|activity| !(failed && *activity == "setup_failed"));
                     (
                         status,
-                        activity(&rt),
+                        activity,
                         !rt.last_background_tasks.is_empty() || !rt.structured_active_subagents.is_empty(),
-                        rt.turn_failed,
+                        failed,
                     )
                 }).unwrap_or((tab.status, None, false, tab.turn_failed()));
                 let listed = listed || self.has_active_swarm_work(&session.id, &tab.id);
-                let activity = tab_activity(status, activity, listed, failed, || self.row_prs.background(&key));
                 if going_on(status, activity, self.auto_resume.goes_on_at(&session.id, &tab.id), now_ms) {
                     return json!({"status":TabStatus::InProgress,"activity":"going_on"});
                 }
+                // Told as an end, which it is: a version that knows the mark only beside `completed` says "Failed" too.
+                let status = if failed && status == TabStatus::Waiting && activity.is_none() { TabStatus::Completed } else { status };
+                let activity = tab_activity(status, activity, listed, failed, || self.row_prs.background(&key));
                 json!({"status":status,"activity":activity})
             }).collect();
             let carries = eligible(session, key) && !shared.contains(&session.id);

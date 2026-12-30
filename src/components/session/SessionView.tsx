@@ -1,4 +1,4 @@
-import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
+import { goesOnByItself, tabNeedsPerson, tabTurnFailed } from "@terminalx/portable/goesOn";
 import { FolderCodeNotice } from "@/components/session/FolderCodeNotice";
 import { OutsideCodeNotice } from "@/components/session/OutsideCodeNotice";
 import { CloudWorkspaceTransfer } from "@/components/cloud/CloudWorkspaceTransfer";
@@ -2229,6 +2229,7 @@ function CloudChatTabMenu({
               <span className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="min-w-0 flex-1 truncate">{labelOf(tab)}</span>
                 {tabNeedsPerson(tab) && <span className="shrink-0 text-xs text-warning">Needs you</span>}
+                {tabTurnFailed(tab) && <span className="shrink-0 text-xs text-destructive">Failed</span>}
                 {(tab.status === "in_progress" || goesOnByItself(tab)) && <span className="shrink-0 text-xs text-muted-foreground">Working</span>}
                 {isActive && <Check aria-hidden className="size-3.5 shrink-0 text-foreground" />}
               </span>

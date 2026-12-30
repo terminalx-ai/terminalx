@@ -87,6 +87,8 @@ export interface SidebarStatusTab {
   status: DashboardTabStatus;
   /** When it goes on by itself, in ms (`@terminalx/portable/goesOn`). */
   goesOnAt?: number | null;
+  /** Its last turn failed and nobody has looked since. */
+  turnFailed?: boolean;
   title?: string | null;
   swarmWorker?: string | null;
   activity?: AgentActivity | null;
@@ -177,6 +179,7 @@ export function sidebarStatusOf(
       title: tab.title,
       swarmWorker: tab.swarmWorker,
       status: tab.unread === false && tab.status === "completed" ? "idle" : tab.status,
+      turnFailed: tab.unread === false ? false : tab.turnFailed,
       markedUnread: tab.markedUnread ?? tab.unread,
       hasMessages: tab.hasMessages,
       lastMessageAt: tab.lastMessageAt,

@@ -1,4 +1,4 @@
-import { goesOnByItself, tabNeedsPerson } from "@terminalx/portable/goesOn";
+import { goesOnByItself, tabNeedsPerson, tabTurnFailed } from "@terminalx/portable/goesOn";
 import { useMemo, useRef } from "react";
 import { PROJECT_VISIBLE_LIMIT, areRowsExpanded, isHiddenWorkerSession, orderConversations, useExpandedProjectRowsVersion } from "@/components/layout/SessionSidebar";
 import { passesSidebarViewFilters } from "@/components/layout/SidebarTitlebar";
@@ -67,7 +67,7 @@ const NO_WORKERS: Record<string, SessionEntry[]> = {};
 const atWork = (session: SessionEntry) => session.tabs.some((tab) => tab.status === "in_progress" || goesOnByItself(tab));
 const needsPerson = (session: SessionEntry) => session.tabs.some((tab) => tabNeedsPerson(tab));
 /** A turn that ended in an error, until it is read or the next one starts. */
-const turnFailed = (session: SessionEntry) => session.tabs.some((tab) => tab.status === "completed" && tab.turnFailed === true);
+const turnFailed = (session: SessionEntry) => session.tabs.some((tab) => tabTurnFailed(tab));
 const inTurn = (session: SessionEntry) => session.tabs.some((tab) => tab.status === "waiting" || tab.status === "in_progress");
 
 type DutyRecords = Pick<ReturnType<typeof useAutomationStore>, "automations" | "runs">;

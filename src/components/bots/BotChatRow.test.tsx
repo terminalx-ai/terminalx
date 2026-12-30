@@ -316,6 +316,19 @@ describe("a bot's chats have the app's session actions (PRO-521)", () => {
     expect(row("Chats with Atlas", "Calm chat").querySelector("[data-status-pinwheel]")).toBeNull();
   });
 
+  it("marks a chat that goes on by itself as working, and one whose turn failed and left its warning as failed", async () => {
+    const tab = { harness: "claude", model: "", permissionMode: "auto", status: "waiting", created: "", modified: "" } as const;
+    sessions = [
+      chat("home", "Home chat", { bot: { id: "b1", home: true } }),
+      { ...chat("cut", "Cut chat", { bot: { id: "b1" } }), tabs: [{ ...tab, id: "cut-tab", title: "Cut chat", goesOnAt: Date.now() + 60_000 }] },
+      { ...chat("broke", "Broken chat", { bot: { id: "b1" } }), tabs: [{ ...tab, id: "broke-tab", title: "Broken chat", turnFailed: true }] },
+    ];
+    await act(async () => { await store.refreshEverything(); });
+    showChats();
+    expect(row("Chats with Atlas", "Cut chat").querySelector('[data-status-pinwheel="working"]')).toBeTruthy();
+    expect(within(row("Chats with Atlas", "Broken chat")).getByText("Failed")).toBeTruthy();
+  });
+
   it("shows Home chat in both the chat list and header even if its tab had a prompt title (PRO-585)", async () => {
     sessions = [
       { ...chat("home", "Home chat", { bot: { id: "b1", home: true } }), tabs: [{ id: "home-tab", title: "Old prompt title", harness: "claude", model: "", permissionMode: "auto", status: "idle", created: "", modified: "" }] },

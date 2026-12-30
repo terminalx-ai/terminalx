@@ -379,7 +379,7 @@ impl Rig {
             seq: 0,
             source_timestamp: None,
             message_times: HashMap::new(),
-            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: false, usage_limit: None, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(), stdio_retiring: None, codex_project_left_out: false,
+            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: false, failure_told: false, usage_limit: None, stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(), stdio_retiring: None, codex_project_left_out: false,
             status: TabStatus::Idle,
             child: None,
             child_pid: None,
@@ -2869,6 +2869,12 @@ fn a_turn_claude_code_gave_up_ends_as_failed_with_its_own_hook() {
     let gave_up = json!({ "hook_event_name": "StopFailure", "error": "unknown", "last_assistant_message": message });
     for written in ["before", "later", "never"] {
         let rig = Rig::working(CliKind::Claude);
+        let entry: index::SessionEntry = serde_json::from_value(json!({
+            "id": SESSION, "projectPath": rig._dir.path(), "cwd": rig._dir.path(),
+            "title": "gave up", "created": index::now(), "modified": index::now(),
+            "tabs": [{ "id": TAB, "harness": "claude", "status": "in_progress", "created": index::now() }]
+        })).unwrap();
+        index::save(&[entry]).unwrap();
         // A subagent's failure ends nothing: the agent it works for goes on.
         rig.hook("StopFailure", json!({ "agent_id": "worker", "error": "unknown", "last_assistant_message": message }));
         assert!(rig.turn_open(), "{written}");
@@ -2884,9 +2890,23 @@ fn a_turn_claude_code_gave_up_ends_as_failed_with_its_own_hook() {
         }).collect();
         assert_eq!(ends, [(TurnStatus::Error, Some(RecoveryKind::Failed.message().to_string()))], "{written}");
         assert_eq!((rig.turn_open(), rig.status(), rig.banner()), (false, TabStatus::Waiting, Some(RecoveryKind::Failed)), "{written}");
+        // Its row says Failed, now and after the runtime ended and a fresh one looks at the chat.
+        let row = |manager: &SessionManager| {
+            let sessions = [index::get(SESSION).unwrap()];
+            row_status::select(&manager.row_statuses_among(&sessions, &sessions)[SESSION])["id"].clone()
+        };
+        assert_eq!(row(&rig.manager), "turn_failed", "{written}");
         assert!(rig.events().iter().all(|ev| !matches!(&ev.payload, Payload::AssistantText { text, .. } if text == message)), "{written}: an error is no answer");
         assert!(rig.observer.completed.lock().unwrap().is_empty(), "{written}");
         assert_eq!(*rig.observer.failed.lock().unwrap(), [RecoveryKind::Failed.message()], "{written}");
+        rig.manager.stop_all_confirmed().unwrap();
+        idle_orphaned_tabs();
+        let later = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+            Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+        );
+        assert_eq!(row(&later), "turn_failed", "{written}: after a restart");
     }
 }
 

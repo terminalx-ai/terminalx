@@ -1,4 +1,4 @@
-import { goesOnByItself } from "@terminalx/portable/goesOn";
+import { goesOnByItself, tabTurnFailed } from "@terminalx/portable/goesOn";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { SESSION_STATUSES, combinedSessionStatus, sessionStatus, type SessionStatusInput, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { api } from "./api";
@@ -46,12 +46,14 @@ const CLEARED_ON_IDLE = new Set([
   "review_plan",
 ]);
 const GOING_ON = { status: "in_progress", activity: "going_on" } as const;
+const FAILED = { status: "completed", activity: "turn_failed" } as const;
 
 /** What a row is drawn from: the runtime's facts, else the session's own tabs. */
 function factsOf(session: StatusSession): SessionStatusInput {
   const facts = snapshot[session.id] ?? session.rowStatus;
   if (facts) return facts;
-  return session.tabs.some((tab) => goesOnByItself(tab)) ? { ...session, tabs: session.tabs.map((tab) => (goesOnByItself(tab) ? GOING_ON : tab)) } : session;
+  if (!session.tabs.some((tab) => goesOnByItself(tab) || tabTurnFailed(tab))) return session;
+  return { ...session, tabs: session.tabs.map((tab) => (goesOnByItself(tab) ? GOING_ON : tabTurnFailed(tab) ? FAILED : tab)) };
 }
 
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
@@ -134,12 +136,12 @@ export function syncSessionTabStatus(
       let activity = prevTab?.activity ?? null;
       // As the runtime tells it: a chat that goes on by itself is at work.
       if (goesOnByItself(tab)) return GOING_ON;
-      if (tab.status === "waiting" && activity === "going_on") activity = null;
+      if (tabTurnFailed(tab)) return FAILED;
+      if (tab.status === "waiting" && (activity === "going_on" || activity === "turn_failed")) activity = null;
       if (tab.status === "idle") {
         if (activity && CLEARED_ON_IDLE.has(activity)) activity = null;
       } else if (tab.status === "completed") {
         if (activity && CLEARED_ON_COMPLETED.has(activity)) activity = null;
-        if (tab.turnFailed) activity ??= "turn_failed";
       } else if (tab.status === "in_progress") {
         if (activity && CLEARED_ON_IN_PROGRESS.has(activity)) activity = null;
       }

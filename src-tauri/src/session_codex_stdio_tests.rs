@@ -218,7 +218,7 @@ fn owned_stdio_lifecycle_is_process_bounded() {
         "phone-input", "phone-compact", "phone-revoked", "phone-reconcile-race", "share-input", "share-slow-start", "share-ended", "host-while-shared",
         "continuation-delivered", "continuation-undelivered", "continuation-stopped", "resend-after-restart", "resend-no-helper-tools",
         "native-fallback-send", "native-fallback-start", "native-supported-start", "cloud-launch", "local-launch", "outside-project-approved", "outside-project-unapproved", "outside-project-changes", "outside-project-cloud", "outside-project-terminal", "outside-project-terminal-unapproved", "outside-project-terminal-ordinary", "outside-project-terminal-ordinary-unapproved", "streamed-reply", "streamed-stopped",
-        "mailbox-after-refusal", "mailbox-route-gone", "mailbox-route-sign-in", "mailbox-route-outage", "mailbox-route-start-fails", "mailbox-cli-waiting", "busy-while-working", "queued-while-working", "queued-stop", "queued-interrupt", "queued-share-ended", "queued-overflow", "handover-stop", "handover-exit", "handover-descendant"] {
+        "mailbox-after-refusal", "mailbox-turn-failed", "mailbox-route-gone", "mailbox-route-sign-in", "mailbox-route-outage", "mailbox-route-start-fails", "mailbox-cli-waiting", "busy-while-working", "queued-while-working", "queued-stop", "queued-interrupt", "queued-share-ended", "queued-overflow", "handover-stop", "handover-exit", "handover-descendant"] {
         let dir = tempfile::tempdir().unwrap();
         let log = std::fs::File::create(dir.path().join("child.log")).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -1714,7 +1714,7 @@ fn first_launch_fixture(case: &str) {
 /// Stands in for native Codex whose provider refuses its sign-in for a turn:
 /// while a `refuse` file exists, the next turn fails with an `unauthorized`
 /// error, as on a revoked login, and the file goes; a `limit` file fails it
-/// on a usage limit instead. An `ask` file makes the next turn ask to run a
+/// on a usage limit instead, and a `fail` file on an error of no known kind. An `ask` file makes the next turn ask to run a
 /// command first, and goes too. While a `hold` file exists, a turn that has
 /// started does not end. Each app server it starts is counted in `launches`.
 #[cfg(unix)]
@@ -1742,6 +1742,9 @@ while read -r line; do
       elif [ -f "$here/limit" ]; then
         rm "$here/limit"
         printf '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-%s","status":"failed","error":{"message":"You have hit your usage limit."}}}}\n' "$id"
+      elif [ -f "$here/fail" ]; then
+        rm "$here/fail"
+        printf '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-%s","status":"failed","error":{"message":"The model could not finish the request."}}}}\n' "$id"
       else
         printf '{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","turnId":"turn-%s","itemId":"m%s","delta":"done"}}\n' "$id" "$id"
         printf '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-%s","status":"completed"}}}\n' "$id"
@@ -1749,6 +1752,52 @@ while read -r line; do
   esac
 done
 "#;
+
+/// A turn that Codex itself ends as failed: its row says so and calls nobody, over the end of the runtime and in a
+/// fresh one, until the chat is read or the next turn starts.
+#[cfg(unix)]
+fn turn_failed(manager: &SessionManager, agents: &crate::cloud_agents::CloudAgents, rt: &Arc<Mutex<TabRuntime>>, bin: &Path, settled: &dyn Fn(usize)) {
+    let row = |manager: &SessionManager| {
+        let sessions = [index::get("stdio-owner").unwrap()];
+        super::row_status::select(&manager.row_statuses_among(&sessions, &sessions)["stdio-owner"])["id"].clone()
+    };
+    let tab = || { let tab = index::get("stdio-owner").unwrap().tab("tab").unwrap().clone(); (tab.status, tab.turn_failed()) };
+    let fails = |id: &str, turns: usize| {
+        std::fs::write(bin.join("fail"), "").unwrap();
+        mailbox_send(agents, id, "fix the build");
+        settled(turns);
+    };
+    fails("c1", 1);
+    assert_eq!(rt.lock().unwrap().recovery, Some(RecoveryKind::Failed), "Retry is in the chat");
+    assert_eq!((tab(), row(manager)), ((TabStatus::Waiting, true), json!("turn_failed")));
+    // Read: nothing on the row, and the warning still in the chat.
+    manager.mark_read("stdio-owner", "tab").unwrap();
+    assert_eq!((tab(), rt.lock().unwrap().recovery), ((TabStatus::Idle, false), Some(RecoveryKind::Failed)));
+    assert!(!["turn_failed", "needs_attention"].contains(&row(manager).as_str().unwrap()), "{}", row(manager));
+    // Opening the chat again is no new failure.
+    manager.load_events("stdio-owner", "tab").unwrap();
+    manager.reconcile_history("stdio-owner", "tab").unwrap();
+    assert_eq!((tab(), rt.lock().unwrap().recovery), ((TabStatus::Idle, false), Some(RecoveryKind::Failed)));
+    // The next message goes in, and its turn takes the last one's end away.
+    mailbox_send(agents, "c2", "try once more");
+    settled(2);
+    assert_eq!((tab(), rt.lock().unwrap().recovery), ((TabStatus::Completed, false), None));
+    fails("c3", 3);
+    assert_eq!(row(manager), "turn_failed");
+
+    manager.stop_all_confirmed().unwrap();
+    idle_orphaned_tabs();
+    assert_eq!(tab(), (TabStatus::Completed, true));
+    let later = SessionManager::new(Arc::new(crate::sink::BroadcastSink::new(256)),
+        Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap());
+    assert_eq!(row(&later), "turn_failed");
+    // Its conversation is read from disk without anybody looking at it, as for a phone's list.
+    later.reconcile_history("stdio-owner", "tab").unwrap();
+    assert_eq!(row(&later), "turn_failed");
+    later.mark_read("stdio-owner", "tab").unwrap();
+    assert_ne!(row(&later), "turn_failed");
+}
 
 /// Stands in for Codex replying in pieces: answers the handshake, then for a
 /// `turn/start` plays the frames written to `streamed` and, if there is one,
@@ -1822,7 +1871,7 @@ fn mailbox_fixture(case: &str) {
     std::env::set_var("CODEX_HOME", root.join("user-codex"));
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let native = case == "mailbox-after-refusal" || case.starts_with("mailbox-route-");
+    let native = matches!(case, "mailbox-after-refusal" | "mailbox-turn-failed") || case.starts_with("mailbox-route-");
     std::fs::write(bin.join("codex"), if native { SIGNED_OUT_CODEX } else { FIRST_LAUNCH_CODEX }).unwrap();
     std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(bin.join("version"), "codex-cli 0.166.0\n").unwrap();
@@ -1876,6 +1925,9 @@ fn mailbox_fixture(case: &str) {
     let launches = || std::fs::read_to_string(bin.join("launches")).unwrap_or_default().lines().count();
     let threads = || frames().iter().filter(|frame| matches!(frame["method"].as_str(), Some("thread/start" | "thread/resume")))
         .map(|frame| format!("{} {}", frame["method"].as_str().unwrap(), frame["params"]["threadId"].as_str().unwrap_or("-"))).collect::<Vec<_>>();
+    if case == "mailbox-turn-failed" {
+        return turn_failed(&manager, &agents, &rt, &bin, &settled);
+    }
     if case.starts_with("mailbox-route-") {
         return route_gone(case, &manager, &agents, &rt, &bin, &starts, &settled, &launches, &threads);
     }
@@ -2500,7 +2552,7 @@ fn child_fixture() {
     if case.starts_with("tried-codex-") { return tried_codex_fixture(&case); }
     #[cfg(unix)]
     if case.starts_with("silent-codex-") { return silent_codex_fixture(&case); }
-    if matches!(case.as_str(), "mailbox-after-refusal" | "mailbox-route-gone" | "mailbox-route-sign-in" | "mailbox-route-outage" | "mailbox-route-start-fails" | "mailbox-cli-waiting") { return mailbox_fixture(&case); }
+    if matches!(case.as_str(), "mailbox-after-refusal" | "mailbox-turn-failed" | "mailbox-route-gone" | "mailbox-route-sign-in" | "mailbox-route-outage" | "mailbox-route-start-fails" | "mailbox-cli-waiting") { return mailbox_fixture(&case); }
     if matches!(case.as_str(), "streamed-reply" | "streamed-stopped") { return streamed_fixture(&case); }
     if matches!(case.as_str(), "busy-while-working" | "queued-while-working" | "queued-stop" | "queued-interrupt" | "queued-share-ended" | "queued-overflow") { return busy_fixture(); }
     let _home = store::temp_home();

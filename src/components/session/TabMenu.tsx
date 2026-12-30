@@ -1,3 +1,4 @@
+import { tabEndUnread } from "@terminalx/portable/goesOn";
 import { basename } from "@/lib/paths";
 import type { ReactNode } from "react";
 import { archiveWithUndo } from "@/lib/archiveNotices";
@@ -440,7 +441,7 @@ export function TabMenuItems({
     }))) return;
     await restartTab(row, tab);
   };
-  const unread = !!agentTab && (!!agentTab.markedUnread || agentTab.status === "completed");
+  const unread = !!agentTab && (!!agentTab.markedUnread || tabEndUnread(agentTab));
   const markUnread = () => void agentApi.setUnread(session.id, tab.id, true).catch(failed("marking the tab unread"));
 
   return (

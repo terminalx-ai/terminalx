@@ -907,6 +907,7 @@ impl SessionManager {
         rt.last_activity = back(record.last_activity_ms);
         rt.recovery = record.recovery;
         rt.recovery_since = record.recovery.map(|_| Instant::now());
+        rt.failure_told = told_failed(&rt);
         rt.stalled_at = record.stalled_ms.map(back);
         rt.agent_worked_in_turn = record.agent_worked_in_turn;
         let handed = record.incidents.clone();

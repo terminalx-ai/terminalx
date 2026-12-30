@@ -6335,6 +6335,8 @@ fn wait_end(view: &WaitView) -> Option<WaitEnd> {
     }
     match view.status {
         TabStatus::Completed => Some(WaitEnd::Stop),
+        // A failed turn somebody looked at: the tab rests, and the error it stopped on stands.
+        TabStatus::Idle if view.recovery.is_some() => view.recovery.map(WaitEnd::Recovery),
         TabStatus::Idle if !view.running => Some(WaitEnd::Stopped),
         _ => None,
     }
@@ -10312,6 +10314,8 @@ mod tests {
             (view(TabStatus::Waiting, false, Some(RecoveryKind::SignedOut), false, true), Some(WaitEnd::Recovery(RecoveryKind::SignedOut))),
             // A prompt behind the error goes nowhere until it is dealt with.
             (view(TabStatus::Waiting, false, failed, true, true), Some(WaitEnd::Recovery(RecoveryKind::Failed))),
+            // Looked at since: the chat rests, and its error still stands.
+            (view(TabStatus::Idle, false, failed, false, true), Some(WaitEnd::Recovery(RecoveryKind::Failed))),
             // Waiting on the agent's own terminal prompt: said, without a request to look for.
             (view(TabStatus::Waiting, false, None, false, true), Some(WaitEnd::Terminal)),
             (view(TabStatus::Waiting, false, None, true, true), Some(WaitEnd::Terminal)),

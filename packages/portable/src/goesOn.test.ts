@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { GOES_ON_GRACE_MS, goesOnByItself, tabNeedsPerson } from "./goesOn";
+import { GOES_ON_GRACE_MS, goesOnByItself, tabEndUnread, tabNeedsPerson, tabTurnFailed } from "./goesOn";
+import { isUnread, sessionColumn } from "./dashboard";
 import { sessionStatus, type StatusTab } from "./sessionStatus";
 
 const AT = 1_800_000_000_000;
@@ -20,5 +21,27 @@ describe("a chat that goes on by itself", () => {
   it("reads as work in a version that does not know the word", () => {
     const later = { tabs: [{ status: "in_progress", activity: "a word of a later version" as StatusTab["activity"] }] } as const;
     expect(sessionStatus(later)).toMatchObject({ id: "working", label: "Working" });
+  });
+});
+
+describe("a chat whose turn failed", () => {
+  // The warning with Retry keeps the tab waiting: what is said of it is that it failed, not that it asks something.
+  it.each([
+    ["its failure left a warning", { status: "waiting", turnFailed: true }, true, false, true],
+    ["its failure left none", { status: "completed", turnFailed: true }, true, false, true],
+    ["it goes on by itself, which comes first", { status: "waiting", turnFailed: true, goesOnAt: AT }, false, false, false],
+    ["it asks something", { status: "waiting" }, false, true, false],
+    ["it answered", { status: "completed" }, false, false, true],
+    ["it works again and the mark is a leftover", { status: "in_progress", turnFailed: true }, false, false, false],
+    ["somebody looked at it", { status: "idle", turnFailed: true }, false, false, false],
+  ] as const)("%s", (_what, tab, failed, needsPerson, unread) => {
+    expect([tabTurnFailed(tab, AT), tabNeedsPerson(tab, AT), tabEndUnread(tab, AT)]).toEqual([failed, needsPerson, unread]);
+  });
+
+  it("is news on the Overview, and calls nobody", () => {
+    const failed = { hasMessages: true, tabs: [{ harness: "codex", status: "waiting" as const, turnFailed: true }] };
+    expect([sessionColumn(failed), isUnread(failed)]).toEqual(["done", true]);
+    const asks = { ...failed, tabs: [...failed.tabs, { harness: "codex", status: "waiting" as const }] };
+    expect([sessionColumn(asks), isUnread(asks)]).toEqual(["needs", false]);
   });
 });

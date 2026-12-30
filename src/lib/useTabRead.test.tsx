@@ -35,5 +35,16 @@ describe("tab read state", () => {
     rerender({ tab: { ...first, markedUnread: true, status: "completed" } });
     expect(read).not.toHaveBeenCalled();
   });
-
+  it("reads a failed turn as it reads an answer, though its warning keeps the tab waiting", () => {
+    const read = vi.fn(async () => {});
+    type Read = Pick<TabEntry, "id" | "status" | "markedUnread" | "turnFailed">;
+    const { rerender } = renderHook(({ active, tab }: { active: boolean; tab: Read }) => useTabRead(active, "local", tab, read), { initialProps: { active: true, tab: { id: "one", status: "in_progress" } as Read } });
+    rerender({ active: true, tab: { id: "one", status: "waiting" } });
+    expect(read).not.toHaveBeenCalled();
+    rerender({ active: true, tab: { id: "one", status: "waiting", turnFailed: true } });
+    expect(read).toHaveBeenCalledTimes(1);
+    rerender({ active: false, tab: { id: "one", status: "waiting", turnFailed: true } });
+    rerender({ active: true, tab: { id: "one", status: "waiting", turnFailed: true } });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
 });

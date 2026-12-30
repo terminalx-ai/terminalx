@@ -3041,8 +3041,10 @@ pub struct TabRuntime {
     stdio_starting: bool,
     setup_failed: bool,
     /// The last turn of the conversation ended in an error. Told only while that end is unread
-    /// (`TabStatus::Completed`): the next turn and a look at the chat both take it off the row.
+    /// ([`told_failed`]): the next turn and a look at the chat both take it off the row.
     turn_failed: bool,
+    /// Whether the windows and the index were last told that it failed.
+    failure_told: bool,
     /// The usage limit the agent stopped at, as the tab's entry has it (`TabEntry::usage_limit`).
     usage_limit: Option<index::UsageLimit>,
     /// Each frame with the phone or share a prompt came from, if any.
@@ -3460,7 +3462,8 @@ pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, Strin
         for s in sessions.iter_mut() {
             for t in s.tabs.iter_mut() {
                 if !tabs.contains(&(s.id.clone(), t.id.clone())) && matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) {
-                    t.status = TabStatus::Idle;
+                    // A failed turn nobody has looked at is still news.
+                    t.status = if t.turn_failed() { TabStatus::Completed } else { TabStatus::Idle };
                 }
                 // Nor does any pane.
                 if !panes.contains(&t.pane_id()) {
@@ -3642,6 +3645,17 @@ pub struct TabStatusEvent {
     pub session_id: String,
     pub tab_id: String,
     pub status: TabStatus,
+}
+
+/// Whether the tab is told as failed: its last turn ended in an error nobody has looked at. Where the failure left a
+/// warning, only a general one counts: a sign-in, a limit, a full context or a lost connection asks something of the
+/// reader, as a request does, and a start that failed is told as that.
+fn told_failed(rt: &TabRuntime) -> bool {
+    rt.turn_failed && match rt.status {
+        TabStatus::Completed => true,
+        TabStatus::Waiting => rt.recovery == Some(RecoveryKind::Failed) && rt.pending.is_empty() && !rt.turn_open && !rt.setup_failed,
+        _ => false,
+    }
 }
 
 /// A tab's status with how its turn ended, which is said only when it failed.
@@ -7996,7 +8010,7 @@ impl SessionManager {
             compact_boundary_at: None,
             source_timestamp: None,
             message_times: HashMap::new(),
-            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: tab.turn_failed(), usage_limit: tab.usage_limit(), stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
+            compaction: compaction::Admission::default(), stdio_compaction: None, stdio_starting: false, setup_failed: false, turn_failed: tab.turn_failed(), failure_told: false, usage_limit: tab.usage_limit(), stdio_writer: None, stdio_authority: None, stdio_launch_permit: None, stdio_receipt: None, stdio_followups: Default::default(),
             stdio_retiring: None,
             codex_project_left_out: false,
             turn_started_at: None,
@@ -8438,7 +8452,7 @@ impl SessionManager {
         let event = self.publish(rt, Payload::Recovery { kind: Some(kind) }, None);
         rt.incident_agent();
         rt.incident(|incidents, ctx| incidents.raised(ctx, kind, source, event.seq));
-        self.set_status(rt, TabStatus::Waiting);
+        self.settle_status(rt, TabStatus::Waiting);
         self.schedule_held(rt);
     }
 
@@ -8577,6 +8591,16 @@ impl SessionManager {
     }
 
     fn set_status(&self, rt: &mut TabRuntime, status: TabStatus) {
+        // A general failure somebody has looked at: its warning stays in the chat, and nothing that settles the tab
+        // afterwards, such as its agent being let go, calls them back.
+        if status == TabStatus::Waiting && rt.status == TabStatus::Idle && rt.recovery == Some(RecoveryKind::Failed)
+            && !rt.turn_failed && !rt.turn_open && rt.pending.is_empty() { return; }
+        self.settle_status(rt, status);
+    }
+
+    fn settle_status(&self, rt: &mut TabRuntime, status: TabStatus) {
+        // The end of the runtime is no look at the chat: a failure nobody has read is still there after it.
+        let status = if status == TabStatus::Idle && rt.failure_told && self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { TabStatus::Completed } else { status };
         // A failed launch also completes a turn and settles to idle. Keep its
         // reason until work actually starts again or completes cleanly.
         if matches!(status, TabStatus::InProgress | TabStatus::Completed) { rt.setup_failed = false; }
@@ -8631,12 +8655,15 @@ impl SessionManager {
     }
 
     fn announce_display_status(&self, rt: &mut TabRuntime, status: TabStatus) -> bool {
-        if rt.status == status { return false; }
-        rt.status = status;
-        self.observer.tab_status(rt.key(), status);
+        // A failed turn is `Waiting` from its warning on, and known as failed only once it has ended: that is told too.
+        let changed = std::mem::replace(&mut rt.status, status) != status;
+        let failed = told_failed(rt);
+        if !changed && rt.failure_told == failed { return false; }
+        rt.failure_told = failed;
+        if changed { self.observer.tab_status(rt.key(), status); }
         let event = TabStatusEvent { session_id: rt.session_id.clone(), tab_id: rt.tab_id.clone(), status };
         let goes_on_at = (status == TabStatus::Waiting).then(|| self.auto_resume.goes_on_at(&rt.session_id, &rt.tab_id)).flatten();
-        self.sink.emit("tab_status", &TabStatusTold { event, turn_failed: status == TabStatus::Completed && rt.turn_failed, goes_on_at });
+        self.sink.emit("tab_status", &TabStatusTold { event, turn_failed: failed, goes_on_at });
         self.notify_waiters();
         true
     }
@@ -8646,7 +8673,7 @@ impl SessionManager {
         let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
         // Serialize status writes under the runtime lock so an old running
         // write cannot overwrite a newer waiting/idle state.
-        let failed = rt.turn_failed;
+        let failed = rt.failure_told;
         let _ = index::update_tab(&sid, &tid, |t| {
             t.status = status;
             t.set_turn_failed(failed);
@@ -8727,7 +8754,8 @@ impl SessionManager {
         // A tab that is a terminal has no agent to recover.
         let tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
         let terminal = tab.as_ref().is_some_and(TabEntry::is_terminal);
-        if rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && !terminal {
+        // A general failure that stands beside an idle tab was looked at: opening the chat again is no new one.
+        if rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && !terminal && rt.recovery != Some(RecoveryKind::Failed) {
             if let Some(kind) = recovery::from_history(&events) {
                 let kind = match &tab {
                     Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
@@ -8788,7 +8816,8 @@ impl SessionManager {
         self.reconcile_compactions(&mut rt, &mut events)?;
         let tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
         let terminal = tab.as_ref().is_some_and(TabEntry::is_terminal);
-        if rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && !terminal {
+        // A general failure that stands beside an idle tab was looked at: opening the chat again is no new one.
+        if rt.status == TabStatus::Idle && !rt.turn_open && !rt.stopping && !terminal && rt.recovery != Some(RecoveryKind::Failed) {
             if let Some(kind) = recovery::from_history(&events) {
                 let kind = match &tab {
                     Some(tab) if codex_stdio::selected(tab) => codex_stdio::recovery_on_open(tab, &path, kind),
@@ -15295,9 +15324,11 @@ impl SessionManager {
         // Save before publishing; a failed write must not acknowledge a read.
         if !unread {
             for rt in &mut guards {
+                let ended = rt.status == TabStatus::Completed || told_failed(rt);
                 rt.turn_failed = false;
-                if rt.status == TabStatus::Completed {
-                    // A read is not agent activity and must not reorder the dashboard.
+                if ended {
+                    // A read is not agent activity and must not reorder the dashboard. The warning of a failed turn
+                    // stays with the chat (`rt.recovery`): only a new turn or the reader's own step takes it down.
                     self.announce_display_status(rt, TabStatus::Idle);
                 }
             }
