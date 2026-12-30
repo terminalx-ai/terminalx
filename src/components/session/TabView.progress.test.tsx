@@ -20,6 +20,8 @@ vi.mock("@/components/chat/Composer", () => ({ Composer: () => <div data-testid=
 import { TabView } from "./TabView";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { applyEvent } from "@/lib/agentEvents";
+import type { ExperimentalSettings } from "@/lib/api";
+import { noteExperimentalSettings, resetExperimentalSettingsForTests } from "@/lib/experimentalSettings";
 import { noteRun, resetRunsForTests } from "@/lib/orchestration";
 import { refreshHarnesses, upsertSession } from "@/lib/sessions";
 import type { Run } from "@/types/orchestration";
@@ -52,7 +54,7 @@ beforeEach(async () => {
   upsertSession(session);
   await refreshHarnesses();
 });
-afterEach(() => { cleanup(); resetRunsForTests(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); resetRunsForTests(); resetExperimentalSettingsForTests(); vi.unstubAllGlobals(); });
 
 describe("the standing line over the message box", () => {
   it("says what is done and what the agent is on, once, and unfolds to the steps", async () => {
@@ -123,14 +125,33 @@ describe("the standing line over the message box", () => {
     expect(within(line()!).queryByRole("button")).toBeNull();
   });
 
+  const run = (state: string, ...states: string[]) => act(() => noteRun({
+    id: "r1", lead: { sessionId: session.id, tabId: session.tabs[0].id }, state, created: "2026-01-05T14:00:00Z", modified: new Date().toISOString(), inTurn: 1, ready: [], waiting: [],
+    pieces: ["Parser", "Screens", "Guide"].map((title, at) => ({ id: title, title, state: states[at] })),
+  } as unknown as Run));
+
   it("shows the whole run in the chat that leads it, not only the main agent's own steps", async () => {
+    noteExperimentalSettings({ orchestratorRuns: true } as ExperimentalSettings);
     render(view());
     await act(async () => {});
     emit(says("Mend it"), ...steps(...PLAN));
-    act(() => noteRun({
-      id: "r1", lead: { sessionId: session.id, tabId: session.tabs[0].id }, state: "running", created: "2026-01-05T14:00:00Z", modified: new Date().toISOString(), inTurn: 1, ready: [], waiting: [],
-      pieces: [{ id: "a", title: "Parser", state: "done" }, { id: "b", title: "Screens", state: "running" }, { id: "c", title: "Guide", state: "blocked" }],
-    } as unknown as Run));
+    run("running", "done", "running", "blocked");
     expect(spoken()).toBe("Needs you · Run: 1 of 3 done, 1 needs you, 1 under way · Needs you: Guide · 1 agent working");
+  });
+
+  // With runs off the window has no view of one and no way to approve its plan: only a bot's own chat has.
+  it("asks for nothing about a run the window does not show", async () => {
+    session.tabs[0].status = "completed";
+    render(view());
+    await act(async () => {});
+    emit(says("Mend it"), ...steps(...PLAN), ended);
+    run("awaitingApproval", "queued", "queued", "queued");
+    expect(spoken()).toBe("Ended · 1 of 3 done, 2 open · Next: Mend it");
+    cleanup();
+    session = { ...session, bot: { id: "kestrel" } as SessionEntry["bot"] };
+    render(view());
+    await act(async () => {});
+    run("awaitingApproval", "queued", "queued", "queued");
+    expect(spoken()).toMatch(/^Needs you · Run: 0 of 3 done/);
   });
 });

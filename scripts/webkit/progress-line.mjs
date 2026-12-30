@@ -53,6 +53,7 @@ function setup({ mode, state }) {
   if (!working) add(4, { type: "turn_completed", status: "ok", durationMs: 90_000 });
   answers.load_tab_events = () => events;
   if (state === "run") {
+    answers.experimental_settings = { ...answers.experimental_settings, orchestratorRuns: true };
     const piece = (id, title, state) => ({ id, title, brief: {}, owns: [], dependsOn: [], doneChecks: [], agent: "claude", model: "", readsUntrusted: false, attempts: 1, state });
     answers.orchestration_run_for_session = {
       id: "run-1", lead: { sessionId: "progress", tabId: "progress-tab" }, projectPath: "/repos/example", goal: "Mend the dates", state: "running", budget: {}, workerMode: "default",

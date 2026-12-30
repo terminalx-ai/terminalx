@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { withRun, withTeam } from "@terminalx/portable/groupProgress";
 import { progressInput, progressOf, type Progress } from "@terminalx/portable/progress";
 import type { Transcript } from "@/lib/transcript";
+import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useRun } from "@/lib/orchestration";
 import { useSessionSwarmInfo } from "@/lib/swarmCommand";
 import { useLiveSwarmBoard, type SwarmRpcClient } from "@/lib/swarmClient";
@@ -38,7 +39,9 @@ export function useSessionProgress({ transcript, session, tab, working, local, e
   const remote = useMemo(() => !local && client?.hasCapability("swarm/1") ? { client } : undefined, [client, local]);
   const { swarmId } = useSessionSwarmInfo(enabled && (local || remote) ? session.id : undefined, undefined, remote);
   const { snapshot: team } = useLiveSwarmBoard(enabled ? swarmId : null, "coordinator", remote);
-  const found = useRun(session.id, enabled && local);
+  // Only a run this window has a view of (as in SessionView): nobody could approve what the line asks for otherwise.
+  const runsOn = useExperimentalSettings(enabled && local)?.orchestratorRuns === true;
+  const found = useRun(session.id, enabled && local && (!!session.bot || runsOn));
   const run = found?.lead && (!found.lead.tabId || found.lead.tabId === tab.id) ? found : null;
   const now = useMinute(enabled && (working || tab.status === "waiting"));
 
