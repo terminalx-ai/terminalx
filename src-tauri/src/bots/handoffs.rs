@@ -88,9 +88,9 @@ const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const BOT_WRITE_BYTES: usize = 4 * 1024 * 1024;
 /// The owner's acts, and what makes the file smaller, still go in up to this.
 const OWNER_WRITE_BYTES: usize = 6 * 1024 * 1024;
-const TITLE_CHARS: usize = 200;
+pub(crate) const TITLE_CHARS: usize = 200;
 const DUE_CHARS: usize = 200;
-const TEXT_CHARS: usize = 4000;
+pub(crate) const TEXT_CHARS: usize = 4000;
 /// Open hand-offs named in a launch.
 const LAUNCH_HANDOFFS: usize = 20;
 
@@ -2261,7 +2261,7 @@ pub fn launch_note(bot: &Bot, in_plan: bool) -> Option<String> {
     if in_plan {
         rules.push("You run in plan mode, so you cannot hand work on or message another bot from here: tell your owner in the chat what you would hand off. A hand-off you were given has a chat of its own: answer it with `terminalx bots tell` there, and if you cannot run that, end your turn with the whole answer, which TerminalX passes on.".into());
     } else {
-        rules.push("Hand a scoped piece of work to a bot that reports to you, or to one your owner lets you hand work to, with `terminalx bots handoff --to BOT --title \"…\" --scope \"…\" [--due \"…\"]`. Work is not handed up: to your lead you send only messages and answers. Tell a bot something with `terminalx bots tell --to BOT --text \"…\"` (`--to lead` is your lead); you send messages only to your lead and to the bots that report to you.".into());
+        rules.push(format!("Hand a scoped piece of work to a bot that reports to you, or to one your owner lets you hand work to, with `terminalx bots handoff --to BOT --title \"…\" --scope \"…\" [--due \"…\"]` (at most {TITLE_CHARS} characters for the title, {TEXT_CHARS} for the scope, {DUE_CHARS} for when it is due). Work is not handed up: to your lead you send only messages and answers. Tell a bot something with `terminalx bots tell --to BOT --text \"…\"` (`--to lead` is your lead; at most {TEXT_CHARS} characters, an answer to a hand-off too); you send messages only to your lead and to the bots that report to you."));
         rules.push(format!("Answer a hand-off with `terminalx bots tell --to BOT --about N --text \"…\"`, adding `--failed` when you could not do it. A failed hand-off you sent may be handed again with `terminalx bots handoff --retry N`, at most {MAX_RETRIES} times."));
         rules.push(match lead {
             Some(lead) => format!("A failure, or a question you cannot settle yourself, goes to your lead: tell {} with `terminalx bots tell --to lead`. They decide, or ask your owner.", lead.name),

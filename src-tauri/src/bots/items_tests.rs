@@ -433,3 +433,20 @@ fn links_are_checked_and_parsed() {
     .unwrap();
     assert!(refusal(set(&sink, &bot, 1, patch("session:owners-own")).unwrap_err()).contains("does not work for Atlas"));
 }
+
+/// A refusal that only names the limit is answered with another guess: it says how long the text was and how much
+/// must go, for a line and for a longer text alike, and nothing of it is kept.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_text_that_is_too_long_is_refused_with_its_length_the_limit_and_what_to_do() {
+    let (_home, sink, bot) = bots_on();
+    add(&sink, &bot, &as_bot(), new("Merge main", &[])).unwrap();
+    let before = read(&bot.id).unwrap().items[0].activity.len();
+    let long = refusal(comment(&sink, &bot, &as_bot(), 1, &"é".repeat(TEXT_CHARS + 12)).unwrap_err());
+    assert!(long.contains(&format!("is at most {TEXT_CHARS} characters, and this has {}.", TEXT_CHARS + 12)), "{long}");
+    assert!(long.contains("Nothing was saved or sent: take out at least 12 characters, or keep the details in a file or a link"), "{long}");
+    let title = refusal(add(&sink, &bot, &as_bot(), new(&"x".repeat(TITLE_CHARS + 1), &[])).unwrap_err());
+    assert!(title.contains(&format!("at most {TITLE_CHARS} characters, and this has {}.", TITLE_CHARS + 1)) && title.contains("take out at least 1 character,"), "{title}");
+    assert_eq!(read(&bot.id).unwrap().items[0].activity.len(), before);
+    comment(&sink, &bot, &as_bot(), 1, &"é".repeat(TEXT_CHARS)).unwrap();
+}

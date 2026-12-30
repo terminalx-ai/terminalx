@@ -152,7 +152,8 @@ fn every_post_says_which_bot_wrote_it_and_on_whose_behalf() {
     let text = signed_text("linear", &bot, &me(), "Done.").unwrap();
     assert!(text.ends_with("*Written by **Sentry**, a TerminalX bot, on behalf of Paresh D.*"), "{text}");
     assert!(signed_text("github", &bot, &me(), "  ").is_err());
-    assert!(signed_text("github", &bot, &me(), &"x".repeat(POST_CHARS + 1)).is_err());
+    let long = signed_text("github", &bot, &me(), &"x".repeat(POST_CHARS + 1)).unwrap_err().to_string();
+    assert!(long.contains(&format!("at most {POST_CHARS} characters, and this has {}", POST_CHARS + 1)), "{long}");
 }
 
 #[test]

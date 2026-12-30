@@ -391,8 +391,9 @@ fn clean_note(text: &str) -> Result<String> {
     if note.chars().any(breaks_a_line) {
         return Err(refused("A note is one line of plain text: no line or paragraph separators and no direction marks."));
     }
-    if note.chars().count() > MAX_NOTE_CHARS {
-        return Err(refused(format!("A note is at most {MAX_NOTE_CHARS} characters. Put longer notes in a topic file under memory/.")));
+    let count = note.chars().count();
+    if count > MAX_NOTE_CHARS {
+        return Err(refused(format!("A note is at most {MAX_NOTE_CHARS} characters, and this has {count}. Nothing was kept: say it shorter, or put it in a topic file under memory/.")));
     }
     if looks_secret(note) {
         return Err(refused("That looks like a secret (a key or a token). Memory never keeps secrets."));

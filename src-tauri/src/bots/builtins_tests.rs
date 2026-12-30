@@ -149,6 +149,7 @@ fn a_built_ins_run_is_marked_held_to_read_only_mode_without_hooks_and_told_its_r
     // Its prompt: what it may do, how to suggest, what still waits, and no duty note to write.
     super::super::suggestions::suggest(rig.sink.as_ref(), &atlas, "Close PR #1247", "#1198 covers it.", Default::default()).unwrap();
     let prompt = duties::prompt(&look, &run, look.prompt.clone()).unwrap();
+    assert!(prompt.contains(&format!("The title is at most {} characters, the why at most {}.", suggestions::TITLE_CHARS, suggestions::WHY_CHARS)), "{prompt}");
     assert!(prompt.contains("you only read") && prompt.contains("terminalx bots suggest --title"), "{prompt}");
     assert!(prompt.contains("Close PR #1247") && prompt.contains("<suggestions>"), "what still waits, fenced: {prompt}");
     assert!(!prompt.contains(&duties::note_file(&look.id)), "{prompt}");

@@ -894,6 +894,11 @@ pub fn post(sink: &dyn crate::sink::EventSink, from: &Bot, to: &Bot, kind: Messa
     if from.id == to.id {
         return Err(refused("A bot does not leave itself a message."));
     }
+    // Refused, never cut: the other bot would act on half of it, and the sender would not know.
+    let count = text.trim().chars().count();
+    if count > BODY_CHARS {
+        return Err(refused(super::items::too_long("A message", count, BODY_CHARS)));
+    }
     let text = capped(text, BODY_CHARS);
     if text.is_empty() {
         return Err(refused("Say what the message is."));

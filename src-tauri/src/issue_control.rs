@@ -117,21 +117,21 @@ impl Write {
     }
 
     /// The CLI text size limit, also retained for creation without a question.
-    fn too_long(&self) -> Option<&'static str> {
+    fn too_long(&self) -> Option<(&'static str, &str)> {
         let long = |text: &str| text.chars().count() > SHOWN_CHARS || text.trim().lines().count() > SHOWN_LINES;
         match self {
-            Self::Comment { body } if long(body) => Some("comment"),
-            Self::Create { title, .. } if long(title) => Some("title"),
-            Self::Create { body: Some(body), .. } if long(body) => Some("description"),
+            Self::Comment { body } if long(body) => Some(("comment", body)),
+            Self::Create { title, .. } if long(title) => Some(("title", title)),
+            Self::Create { body: Some(body), .. } if long(body) => Some(("description", body)),
             _ => None,
         }
     }
 }
 
 /// The CLI text size limit originally set for the confirmation dialog.
-const SHOWN_CHARS: usize = 4000;
+pub(crate) const SHOWN_CHARS: usize = 4000;
 /// Keep the existing review size limit even though the details now scroll.
-const SHOWN_LINES: usize = 40;
+pub(crate) const SHOWN_LINES: usize = 40;
 
 /// A character that changes how the text around it reads without showing
 /// itself: bidirectional overrides and isolates, zero-width characters and
@@ -220,10 +220,10 @@ pub fn question(write: &Write, subject: &Subject) -> Question {
 
 /// Validate every write; only deletion enters the human confirmation queue.
 pub fn authorize(write: &Write, subject: &Subject, ask: Option<&Ask>) -> Result<(), ControlError> {
-    if let Some(what) = write.too_long() {
+    if let Some((what, text)) = write.too_long() {
         return Err(ControlError::new(
             "invalid_arguments",
-            format!("The {what} is longer than {SHOWN_CHARS} characters or {SHOWN_LINES} lines. Nothing was changed."),
+            format!("The {what} is longer than {SHOWN_CHARS} characters or {SHOWN_LINES} lines: it has {} characters and {} lines. Nothing was changed.", text.chars().count(), text.trim().lines().count()),
             Some(format!("Shorten the {what} to at most {SHOWN_CHARS} characters and {SHOWN_LINES} lines, link to the details instead, or ask the person to post it in the app.")),
         ));
     }
@@ -703,7 +703,7 @@ mod tests {
         let lines = vec!["ok"; SHOWN_LINES].join("\n");
         authorize(&Write::Comment { body: lines.clone() }, &subject(), Some(&ask)).unwrap();
         let error = authorize(&Write::Comment { body: format!("{lines}\nok") }, &subject(), Some(&ask)).unwrap_err();
-        assert!(error.message.contains(&format!("{SHOWN_LINES} lines")), "{}", error.message);
+        assert!(error.message.contains(&format!("{SHOWN_LINES} lines: it has {} characters and {} lines", lines.chars().count() + 3, SHOWN_LINES + 1)), "{}", error.message);
         assert!(asked.lock().unwrap().is_empty(), "validation never queues a question");
     }
 

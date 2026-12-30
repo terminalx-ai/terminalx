@@ -64,10 +64,11 @@ const MAX_UNDELIVERED: usize = 10;
 /// How many adds, questions and withdrawals a bot may make in [`RATE_WINDOW`].
 pub const RATE_LIMIT: usize = 200;
 const RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-const TITLE_CHARS: usize = 200;
-const LINE_CHARS: usize = 400;
-const ANSWER_CHARS: usize = 200;
-const TEXT_CHARS: usize = 4000;
+// What a bot is told before it writes (`chat::instructions`) names these too.
+pub(crate) const TITLE_CHARS: usize = 200;
+pub(crate) const LINE_CHARS: usize = 400;
+pub(crate) const ANSWER_CHARS: usize = 200;
+pub(crate) const TEXT_CHARS: usize = 4000;
 /// Open items given to a launch of the bot's chat.
 const LAUNCH_ITEMS: usize = 30;
 
@@ -524,6 +525,14 @@ pub fn trash(id: &str) -> Result<()> {
 
 // ---------------------------------------------------------------- text
 
+/// Why a text of `count` characters is not taken where `max` fit, and what to do: how much must go, so the next try
+/// is not another guess.
+pub(crate) fn too_long(what: &str, count: usize, max: usize) -> String {
+    let over = count.saturating_sub(max);
+    let characters = if over == 1 { "character" } else { "characters" };
+    format!("{what} is at most {max} characters, and this has {count}. Nothing was saved or sent: take out at least {over} {characters}, or keep the details in a file or a link and name that, and try again.")
+}
+
 /// One line: trimmed, at most `max` characters, nothing that is not printed.
 pub(crate) fn one_line(what: &str, value: &str, max: usize) -> Result<String> {
     let value = value.trim();
@@ -535,8 +544,9 @@ pub(crate) fn one_line(what: &str, value: &str, max: usize) -> Result<String> {
     if value.chars().any(super::chat::breaks_line) {
         return Err(refused(format!("{what} is one line.")));
     }
-    if value.chars().count() > max {
-        return Err(refused(format!("{what} is at most {max} characters.")));
+    let count = value.chars().count();
+    if count > max {
+        return Err(refused(too_long(what, count, max)));
     }
     Ok(value.into())
 }
@@ -544,8 +554,9 @@ pub(crate) fn one_line(what: &str, value: &str, max: usize) -> Result<String> {
 /// Several lines: trimmed, at most `max` characters, tabs and newlines the only control characters kept.
 pub(crate) fn text(what: &str, value: &str, max: usize) -> Result<String> {
     let value: String = value.trim().chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
-    if value.chars().count() > max {
-        return Err(refused(format!("{what} is at most {max} characters.")));
+    let count = value.chars().count();
+    if count > max {
+        return Err(refused(too_long(what, count, max)));
     }
     Ok(value)
 }

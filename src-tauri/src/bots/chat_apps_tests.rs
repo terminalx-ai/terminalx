@@ -441,7 +441,8 @@ fn tokens_stay_in_the_logins_file_owner_only_and_out_of_every_answer() {
     }
     let shown = view(&bot).unwrap().to_string();
     assert!(!shown.contains(token) && shown.contains("@atlas_bot") && shown.contains("\"connected\":true"), "{shown}");
-    assert!(launch_note(&bot).unwrap().contains("Telegram"));
+    let note = launch_note(&bot).unwrap();
+    assert!(note.contains("Telegram") && note.contains(&format!("at most {OUT_CHARS} characters, the rest is cut off")), "{note}");
 
     // A token of the wrong shape is refused without being repeated.
     let refused = connect(&bot.id, TELEGRAM, &json!({"token": "not-a-token-secret"})).unwrap_err().to_string();
