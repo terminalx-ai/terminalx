@@ -9,8 +9,10 @@
 import { listen } from "@tauri-apps/api/event";
 import type { WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { runtimeResources } from "@terminalx/portable/workspaceGit";
-import { invoke } from "@/lib/api";
-import { connectedCloudClient, subscribeCloudConnections } from "@/lib/cloudConnections";
+import { invoke, type CloudWorkspaceListItem } from "@/lib/api";
+import { findCloudWorkspace, getCloudCatalog } from "@/lib/cloudCatalog";
+import { connectedCloudClient, retainCloudConnection, subscribeCloudConnections, waitCloudConnected, type CloudLease, type CloudTarget } from "@/lib/cloudConnections";
+import { isArchived } from "@/lib/cloudLifecycle";
 import { buildClientFallbackPreview } from "@/lib/fleetPlacement";
 import { getMachineConnections, subscribeMachineConnections } from "@/lib/machineConnections";
 import type { SwarmMachineTarget } from "@/lib/swarmBoard";
@@ -98,10 +100,37 @@ function resumeRemoteWorkers(): Promise<unknown> {
   return invoke("swarm_resume_remote_workers").catch(() => undefined);
 }
 
-function resolveTargetClient(targetToken: string): {
+interface Reached {
   client: WorkspaceRpcClient;
   kind: "machine" | "cloud";
-} {
+}
+
+/** The part of a VM's token after `cloud:`; null for any other token. */
+function vmPart(targetToken: string): string | null {
+  const token = targetToken.trim();
+  return token.startsWith("cloud:") ? token.slice("cloud:".length).trim() || null : null;
+}
+
+/**
+ * The cloud VM a token names: `cloud:<org>:<id>`, or `cloud:<name>`, which is how the runtime writes the
+ * `cloud-vm:<name>` a person or an agent types. A name must be that of one VM only. Null for any other token.
+ */
+function vmOf(targetToken: string): { target: CloudTarget; item: CloudWorkspaceListItem | null } | null {
+  const part = vmPart(targetToken);
+  if (!part) return null;
+  const catalog = getCloudCatalog();
+  const [orgId, workspaceId] = part.split(":");
+  if (orgId && workspaceId) return { target: { orgId, workspaceId }, item: findCloudWorkspace(catalog, orgId, workspaceId) };
+  const open = Object.values(catalog.orgs).flatMap((org) => org.workspaces).filter(({ workspace }) => !isArchived(workspace) && workspace.state !== "destroyed");
+  const byId = open.filter(({ workspace }) => workspace.id === part);
+  const named = byId.length ? byId : open.filter(({ workspace }) => workspace.name.trim().toLowerCase() === part.toLowerCase());
+  if (named.length > 1) throw new Error(`Several cloud VMs are called "${part}". Rename one on the Cloud VMs page, then add the worker again.`);
+  const item = named[0];
+  if (!item) throw new Error(`There is no cloud VM called "${part}". The Cloud VMs page lists their names.`);
+  return { target: { orgId: item.workspace.orgId, workspaceId: item.workspace.id }, item };
+}
+
+function resolveTargetClient(targetToken: string): Reached {
   const trimmed = targetToken.trim();
   const machineStore = getMachineConnections();
 
@@ -121,23 +150,117 @@ function resolveTargetClient(targetToken: string): {
       if (conn && conn.connection.state === "connected") {
         return { client: conn, kind: "machine" };
       }
+      throw new Error(`${matched.name} is not connected. Check that it is on and that TerminalX runs there.`);
     }
-    throw new Error(`Target host '${trimmed}' is not connected.`);
+    throw new Error(`No machine called "${hostId}" is paired with this computer.`);
   }
 
-  if (trimmed.startsWith("cloud:")) {
-    const rest = trimmed.slice("cloud:".length);
-    const [orgId, workspaceId] = rest.split(":");
-    if (orgId && workspaceId) {
-      const client = connectedCloudClient(cloudWorkspaceKey(orgId, workspaceId));
-      if (client && client.connection.state === "connected") {
-        return { client, kind: "cloud" };
-      }
+  const vm = vmOf(trimmed);
+  if (vm) {
+    const client = connectedCloudClient(cloudWorkspaceKey(vm.target.orgId, vm.target.workspaceId));
+    if (client && client.connection.state === "connected") {
+      return { client, kind: "cloud" };
     }
-    throw new Error(`Target Cloud VM '${trimmed}' is not connected.`);
+    throw new Error(`${deviceName(trimmed)} is not connected.`);
   }
 
   throw new Error(`Unsupported remote fleet target '${trimmed}'.`);
+}
+
+/** The VM is stopped: only somebody who starts it, and with that its bill, can change that. */
+class VmAsleep extends Error {}
+
+/** How long a running VM has to answer when no page has it open. */
+const VM_CONNECT_MS = 15_000;
+
+/**
+ * [`resolveTargetClient`], which also opens a connection to a running VM no page has open. It never wakes one that
+ * sleeps: that starts its bill. `done` gives the connection back.
+ */
+async function reachTarget(targetToken: string): Promise<Reached & { done(): void }> {
+  const vm = vmOf(targetToken);
+  if (!vm || connectedCloudClient(cloudWorkspaceKey(vm.target.orgId, vm.target.workspaceId))?.connection.state === "connected") {
+    return { ...resolveTargetClient(targetToken), done: () => undefined };
+  }
+  const name = deviceName(targetToken);
+  let lease: CloudLease | null = null;
+  try {
+    lease = await retainCloudConnection(vm.target, "connect");
+    return { client: await waitCloudConnected(lease, VM_CONNECT_MS, { stoppedIsError: true }), kind: "cloud", done: lease.release };
+  } catch (error) {
+    lease?.release();
+    const why = error instanceof Error ? error.message : "";
+    if (why === "cloud_workspace_stopped") throw new VmAsleep(`${name} is asleep. Wake it on the Cloud VMs page, then try again.`);
+    if (why === "cloud_runtime_update_required") throw new Error(`TerminalX on ${name} is too old for this computer. Update it on the Cloud VMs page.`);
+    throw new Error(`${name} does not answer. Try again in a moment.`);
+  }
+}
+
+/**
+ * A page that shows a VM holds its connection, and it closes soon after the page does. A paired machine stays
+ * connected. So while a worker on a VM owes its swarm a report, this window holds the VM's connection itself, or the
+ * report, a cut-off turn or a question there would reach nobody. Only so long: a held connection keeps the VM awake,
+ * which costs compute, as its running turn does anyway.
+ */
+interface Hold {
+  lease: CloudLease | null;
+  quiet: ReturnType<typeof setTimeout> | undefined;
+}
+const holds = new Map<string, Hold>();
+/** A VM lets go of a turn that is silent for an hour, so that one that hangs does not keep it awake for ever. So does this window. */
+const HOLD_QUIET_MS = 60 * 60 * 1000;
+
+function letVmGo(key: string) {
+  const hold = holds.get(key);
+  if (!hold) return;
+  holds.delete(key);
+  clearTimeout(hold.quiet);
+  hold.lease?.release();
+}
+
+/** Something was heard of the worker: its hour begins again. */
+function stillHolding(key: string) {
+  const hold = holds.get(key);
+  if (!hold) return;
+  clearTimeout(hold.quiet);
+  hold.quiet = setTimeout(() => {
+    // Of a VM that sleeps, a hold costs nothing, and hears when somebody starts it.
+    if (hold.lease?.state().state === "suspended") stillHolding(key);
+    else letVmGo(key);
+  }, HOLD_QUIET_MS);
+}
+
+function holdVm(key: string, targetToken: string) {
+  if (!vmPart(targetToken)) return;
+  // Signed out, or closed for good, since: that one brings nothing back.
+  if (holds.get(key)?.lease?.ended()) letVmGo(key);
+  if (holds.has(key)) {
+    stillHolding(key);
+    return;
+  }
+  let vm: ReturnType<typeof vmOf>;
+  try {
+    vm = vmOf(targetToken);
+  } catch {
+    // Its name is not in the list, or not yet: the list may still be on its way.
+    followSoon();
+    return;
+  }
+  if (!vm) return;
+  const hold: Hold = { lease: null, quiet: undefined };
+  holds.set(key, hold);
+  stillHolding(key);
+  void retainCloudConnection(vm.target, "connect").then(
+    (lease) => {
+      if (holds.get(key) === hold) hold.lease = lease;
+      else lease.release();
+    },
+    () => {
+      if (holds.get(key) !== hold) return;
+      letVmGo(key);
+      followSoon();
+    },
+  );
 }
 
 interface TurnEnd {
@@ -266,6 +389,8 @@ function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, ses
         if (answer?.relayed === false) throw new Error("not relayed");
         if (seq >= 0) keepReportedSeq(key, seq);
         followFailures = 0;
+        // Told, and at nothing new: the VM may sleep again.
+        if (!turnOpen) letVmGo(key);
       } catch {
         // The runtime did not take it. Let go, and follow again soon: that replays it.
         if (followed.get(key) !== entry) return;
@@ -284,9 +409,12 @@ function followRemoteWorker(client: WorkspaceRpcClient, targetToken: string, ses
         const payload = event?.payload;
         if (typeof event?.seq === "number") newest = Math.max(newest, event.seq);
         if (!payload || typeof payload !== "object") return;
+        stillHolding(key);
         if (payload.type === "turn_started") {
           text = "";
           missed = null;
+          // Also one a person started there: its end is reported as well. Not one of the past, in a replay.
+          if (reported !== undefined && typeof event?.seq === "number" && event.seq > reported) holdVm(key, targetToken);
         }
         if (payload.type === "turn_started" || (payload.type === "user_message" && !payload.queued)) turnOpen = true;
         // Taken back, or another turn begins: the worker is at work, so nobody waits for it in vain. A wrong "I was cut
@@ -391,12 +519,17 @@ export async function followRemoteWorkers(): Promise<void> {
       if (!token) continue;
       remote = true;
       workerDevices.add(token);
-      if (worker.state === "killed") continue;
+      if (worker.state === "killed") {
+        if (worker.sessionId && worker.tabId) letVmGo(workerKey(token, worker.sessionId, worker.tabId));
+        continue;
+      }
       if (!worker.sessionId || !worker.tabId) {
         // Being started: its first turn can end before its swarm has its tab.
         followSoon();
         continue;
       }
+      // At work when this window last knew: its report is still to come, or came while nobody listened.
+      if (worker.state === "working") holdVm(workerKey(token, worker.sessionId, worker.tabId), token);
       try {
         followRemoteWorker(resolveTargetClient(token).client, token, worker.sessionId, worker.tabId, { owesReport: worker.state === "working" });
       } catch {
@@ -411,7 +544,13 @@ export async function followRemoteWorkers(): Promise<void> {
 /** The name a person knows a device by. */
 function deviceName(targetToken: string): string {
   const host = /^(?:machine|ssh):(.+)$/.exec(targetToken.trim())?.[1];
-  if (!host) return "The cloud VM";
+  if (!host) {
+    try {
+      return vmOf(targetToken)?.item?.workspace.name.trim() || "The cloud VM";
+    } catch {
+      return "The cloud VM";
+    }
+  }
   return getMachineConnections().machines.find((machine) => machine.machineId === host)?.name ?? host;
 }
 
@@ -509,6 +648,39 @@ async function resolveMachineProjectId(
   return undefined;
 }
 
+/** The last part of a path, or of `owner/name`. */
+const lastPart = (path: string) => path.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop()!.replace(/\.git$/i, "").toLowerCase();
+
+/**
+ * The checkout on a VM that a worker's project names. A VM has no list of projects as a machine has, only the
+ * repositories it was made from. Without this the project was dropped, and the worker began in the VM's own folder
+ * with nobody told. Undefined: that folder is the right one, or the server does not say what the VM holds.
+ */
+function vmCheckout(client: WorkspaceRpcClient, targetToken: string, project: string): { identity: string; directory: string } | undefined {
+  const workspace = vmOf(targetToken)?.item?.workspace;
+  const repositories = workspace?.repositories;
+  if (!project || !workspace || !repositories) return undefined;
+  if (project.toLowerCase() === workspace.name.trim().toLowerCase()) return undefined;
+  const nameOf = (repository: (typeof repositories)[number]) => repository.fullName ?? repository.identity ?? "";
+  const known = repositories.filter((repository) => nameOf(repository));
+  const same = (a: string | null) => !!a && a.toLowerCase() === project.toLowerCase();
+  const exact = known.filter((repository) => same(repository.fullName) || same(repository.identity));
+  const matches = exact.length ? exact : known.filter((repository) => lastPart(nameOf(repository)) === lastPart(project));
+  const name = deviceName(targetToken);
+  if (matches.length !== 1) {
+    const has = known.length ? `It has ${known.map(nameOf).join(", ")}.` : "It has no repository.";
+    throw new Error(`${name} ${matches.length ? "has several projects called" : "does not have the project"} "${project}". ${has}`);
+  }
+  // The only one is where a session on the VM starts anyway.
+  if (repositories.length === 1) return undefined;
+  const { identity, targetDirectory } = matches[0]!;
+  if (identity && targetDirectory && client.hasCapability("session-repository/1")) return { identity, directory: targetDirectory };
+  if (matches[0]!.primary) return undefined;
+  throw new Error(`${name} cannot start a worker in ${nameOf(matches[0]!)} from here. Start a chat for it on the VM instead.`);
+}
+
+const isStatus = (method: string) => method === "machine.tabs.status" || method === "cloud.tabs.status" || method === "session.get";
+
 async function handleFleetRpc(params: Params): Promise<unknown> {
   const targetToken = typeof params.targetToken === "string" ? params.targetToken : "";
   const method = typeof params.method === "string" ? params.method : "";
@@ -520,8 +692,30 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     throw new Error("targetToken and method are required for fleet RPC.");
   }
 
-  const { client, kind } = resolveTargetClient(targetToken);
+  const asked = Date.now();
+  let reached: Awaited<ReturnType<typeof reachTarget>>;
+  try {
+    reached = await reachTarget(targetToken);
+  } catch (error) {
+    if (!(error instanceof VmAsleep) || !isStatus(method)) throw error;
+    const sessionId = String(rpcParams.sessionId ?? "");
+    const tabId = String(rpcParams.tabId ?? "");
+    // Asked because a message waits for this worker. Held, the VM is heard when somebody starts it, and the message goes.
+    if (sessionId && tabId) {
+      workerDevices.add(targetToken);
+      holdVm(workerKey(targetToken, sessionId, tabId), targetToken);
+    }
+    return { sessionId, tabId, busy: true, gone: false, asleep: true, status: "idle" };
+  }
+  const { client, kind, done } = reached;
+  try {
+    return await runFleetRpc(client, kind, targetToken, method, rpcParams, asked);
+  } finally {
+    done();
+  }
+}
 
+async function runFleetRpc(client: WorkspaceRpcClient, kind: Reached["kind"], targetToken: string, method: string, rpcParams: Params, asked: number): Promise<unknown> {
   if (method === "lifecycle.resources") {
     const res = await runtimeResources(client);
     return res ?? {};
@@ -535,6 +729,8 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     const projectId = kind === "machine" ? await resolveMachineProjectId(client, targetToken, rpcParams) : undefined;
     const cwd = typeof rpcParams.cwd === "string" ? rpcParams.cwd.trim() : "";
     if (cwd) await refuseDroppedFolder(client, targetToken, cwd, projectId);
+    // A folder says where by itself.
+    const repository = kind === "cloud" && !cwd && typeof rpcParams.project === "string" ? vmCheckout(client, targetToken, rpcParams.project.trim()) : undefined;
     const workspaceMode = typeof rpcParams.workspaceMode === "string" ? rpcParams.workspaceMode : "";
     const useWorktree =
       typeof rpcParams.useWorktree === "boolean"
@@ -546,7 +742,6 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
         : typeof rpcParams.workerName === "string" && rpcParams.workerName.trim()
           ? `@${rpcParams.workerName.trim()}`
           : undefined;
-    const asked = Date.now();
     const created = await client.createAgentTab({
       agent: String(rpcParams.agent ?? "claude"),
       ...(typeof rpcParams.model === "string" && rpcParams.model ? { model: rpcParams.model } : {}),
@@ -557,6 +752,7 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
       ...(typeof rpcParams.prompt === "string" && rpcParams.prompt ? { prompt: rpcParams.prompt } : {}),
       useWorktree,
       ...(projectId ? { projectId } : {}),
+      ...(repository ? { repository } : {}),
       ...(typeof rpcParams.baseRef === "string" && rpcParams.baseRef ? { baseRef: rpcParams.baseRef } : {}),
       ...(cwd && client.hasCapability("session-cwd/1") ? { cwd } : {}),
     });
@@ -567,6 +763,7 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
       throw new Error(created.startError ? String(created.startError) : "The device took too long to start the worker, so it was stopped again.");
     }
     if (created.sessionId && created.tabId) {
+      holdVm(workerKey(targetToken, created.sessionId, created.tabId), targetToken);
       followRemoteWorker(client, targetToken, created.sessionId, created.tabId, { fresh: true });
     }
     return {
@@ -582,6 +779,8 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     const text = String(rpcParams.prompt ?? rpcParams.text ?? "");
     followRemoteWorker(client, targetToken, sessionId, tabId);
     await followed.get(workerKey(targetToken, sessionId, tabId))?.tellLost();
+    // From here its answer is owed.
+    holdVm(workerKey(targetToken, sessionId, tabId), targetToken);
     return sendToWorker(client, { sessionId, tabId, text }, typeof rpcParams.requestId === "string" && rpcParams.requestId ? rpcParams.requestId : newMessageId());
   }
 
@@ -591,6 +790,7 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     if (tabId) {
       const key = workerKey(targetToken, sessionId, tabId);
       unfollow(key);
+      letVmGo(key);
       keepReportedSeq(key, null);
     }
     return client.closeAgentTab(sessionId, tabId, Boolean(rpcParams.remove));
@@ -607,7 +807,7 @@ async function handleFleetRpc(params: Params): Promise<unknown> {
     });
   }
 
-  if (method === "machine.tabs.status" || method === "cloud.tabs.status" || method === "session.get") {
+  if (isStatus(method)) {
     const sessionId = String(rpcParams.sessionId ?? "");
     const tabId = String(rpcParams.tabId ?? "");
     const tabs = await client.listAgentTabs();
