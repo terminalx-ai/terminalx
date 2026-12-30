@@ -43,7 +43,7 @@ pub fn instructions(policy: ExternalMcpPolicy) -> String {
         text.push_str(
             "\n\nEach session gets its own copy of the project (a git worktree) unless `useWorktree` is false, so several can work side by side without touching each other's files. \
              Name `agent` only if the user did; without it TerminalX takes the one they use. An agent does not see this conversation: put everything it needs into the prompt, and what counts as done. \
-             workspace_diff shows what a session changed.\n\n\
+             workspace_diff shows what a session changed. TerminalX can push a session's branch and open its pull request by itself (Autopilot): when the user wants neither, start it with `noPipeline: true`.\n\n\
              When wait_session says reason \"permission\", the agent asks to do something: read it with permissions_list, tell the user, and use permissions_decide only with their answer. \
              Ask the user before you stop, archive or delete anything you did not start.",
         );
@@ -320,9 +320,9 @@ fn full_tool_definitions_raw() -> Vec<Value> {
                     "cwd": { "type": "string", "description": "Optional working directory (quick chats only)." },
                     "issue": { "type": "string", "description": "Issue number, key, or URL to start working on." },
                     "provider": { "type": "string", "enum": ["github", "linear", "jira"], "description": "Issue tracker provider." },
-                    "autoMerge": { "type": "boolean", "description": "Autopilot: merge when green. Turning it on is refused unless the project already starts sessions with it on." },
-                    "resolveConflicts": { "type": "boolean", "description": "Enable/disable Autopilot's automatic conflict resolution." },
-                    "noPipeline": { "type": "boolean", "description": "Start from an issue without Autopilot." },
+                    "autoMerge": { "type": "boolean", "description": "True starts Autopilot (push, pull request, review) and merges when green; refused unless the project already starts sessions with it on. False only keeps Autopilot from merging this session." },
+                    "resolveConflicts": { "type": "boolean", "description": "True starts Autopilot and lets it resolve conflicts. False only keeps it from doing so." },
+                    "noPipeline": { "type": "boolean", "description": "True when the user wants no push and no pull request: Autopilot does not start for this session, now or with a later message." },
                     "parent": { "type": "string", "description": "Optional parent session id." },
                     "noParent": { "type": "boolean", "description": "Record no parent session." },
                     "report": { "type": "boolean", "description": "Request a structured worker report on completion." },
@@ -2405,9 +2405,10 @@ mod tests {
         for needed in ["projects_list", "sessions_create", "wait_session", "timeout", "call it again", "send_prompt", "`targets`"] {
             assert!(start.contains(needed), "{needed} is not in the first 512 characters");
         }
+        assert!(work.contains("`noPipeline: true`"), "an app told to open no pull request has to know how to say so");
         assert!(!work.contains("machines_manage") && !work.contains("Cloud VMs"));
         let look = instructions(ExternalMcpPolicy::safe_default());
-        assert!(!look.contains("sessions_create") && !look.contains("send_prompt"), "it is not told of tools it does not have");
+        assert!(!look.contains("sessions_create") && !look.contains("send_prompt") && !look.contains("noPipeline"), "it is not told of tools it does not have");
         let all = instructions(ExternalMcpPolicy::cli_full(false, true, true));
         assert!(all.contains("machines_manage") && all.contains("Cloud VMs"));
     }

@@ -2809,7 +2809,10 @@ impl ControlService {
             p.agent = usual_agent(&crate::store::settings::load_arc().preferences, &crate::harness::offered())
                 .ok_or_else(|| ControlError::new("agent_unavailable", "No agent is installed on this computer.", Some("Set one up in TerminalX first, then start the session again.".into())))?;
         }
-        if p.report && (p.issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some()) {
+        // Only a switch turned on asks for a run. One turned off is how an app says "do not merge", and a run
+        // started for that would push the branch and open a pull request nobody wanted.
+        let asks_for_run = p.auto_merge == Some(true) || p.resolve_conflicts == Some(true);
+        if p.report && (p.issue.is_some() || asks_for_run) {
             return Err(ControlError::invalid("--report is for a worker that answers the session that started it; a session with a pipeline (--issue, --auto-merge, --resolve-conflicts) reports to its pipeline instead."));
         }
         // A worker is reminded of its report where a turn's end is heard: the terminal engine, as for a pipeline's sessions.
@@ -2824,7 +2827,7 @@ impl ControlService {
         if p.issue.is_none() && p.provider.is_some() {
             return Err(ControlError::invalid("--provider applies to a session started with --issue."));
         }
-        if (p.auto_merge.is_some() || p.resolve_conflicts.is_some()) && (p.no_pipeline || p.on_main || p.quick) {
+        if asks_for_run && (p.no_pipeline || p.on_main || p.quick) {
             return Err(ControlError::invalid("Pipeline switches need a project pipeline and a worktree: they cannot be combined with --no-pipeline, --on-main or --quick."));
         }
         if p.quick {
@@ -2916,7 +2919,7 @@ impl ControlService {
                         return Err(ControlError::new("unsupported", "This runtime cannot start a local issue session.", Some("Start it from the Issues page, or update TerminalX.".into())));
                     }
                     issue = Some(issue_for_session(&project.path, reference, p.provider.as_deref())?);
-                    if issue.as_ref().is_some_and(|issue| issue.reference.provider == "jira") && (p.auto_merge.is_some() || p.resolve_conflicts.is_some()) {
+                    if issue.as_ref().is_some_and(|issue| issue.reference.provider == "jira") && asks_for_run {
                         return Err(ControlError::invalid(format!("{JIRA_NO_PIPELINE} Drop the pipeline switches.")));
                     }
                 }
@@ -2960,10 +2963,16 @@ impl ControlService {
             })
             .map_err(ControlError::internal)?;
         }
-        // Kept with the session: a later message starts none by default either.
-        if p.no_pipeline {
+        // What was turned off is kept with the session: a later message starts no run by default,
+        // and a run a person starts later does not merge or resolve either.
+        let turned_off = crate::issue_pipeline::auto_pr::Choice {
+            on: p.no_pipeline.then_some(false),
+            auto_merge: p.auto_merge.filter(|on| !on),
+            resolve_conflicts: p.resolve_conflicts.filter(|on| !on),
+        };
+        if !turned_off.is_empty() {
             entry = index::update_session(&entry.id, |session| {
-                session.auto_pr.on = Some(false);
+                session.auto_pr = session.auto_pr.with(turned_off);
                 Ok(session.clone())
             })
             .map_err(ControlError::internal)?;
@@ -2994,7 +3003,7 @@ impl ControlService {
         let trial = settings.as_ref().filter(|settings| settings.in_trial()).map(|settings| settings.trial_at_start(issue.is_some()));
         let switches = crate::issue_pipeline::Switches { auto_merge: p.auto_merge, resolve_conflicts: p.resolve_conflicts, trial, fix_checks: None, standby: false };
         // A worker hands its result to its lead, not to a pipeline of its own.
-        if (issue.is_some() || p.auto_merge.is_some() || p.resolve_conflicts.is_some() || pipeline_default) && !p.no_pipeline && !p.report && !jira_issue {
+        if (issue.is_some() || asks_for_run || pipeline_default) && !p.no_pipeline && !p.report && !jira_issue {
             match self.start_pipeline(&entry.id, &tab.id, switches, issue.as_ref().and_then(|issue| issue.body.as_deref()), &pipeline_actor(&caller_params["caller"])) {
                 Ok((started, brief)) => {
                     prompt = format!("{prompt}\n\n{brief}");
@@ -6637,7 +6646,7 @@ mod tests {
         crate::worker_report::expect(&session.id, "another-tab").unwrap();
         assert!(!crate::worker_report::expected("a-session-that-is-gone", "t"), "a deleted session's tabs are dropped");
         // Nor an agent or engine whose turn ends nobody hears, which could never be reminded.
-        for switch in [json!({"issue": "433"}), json!({"autoMerge": true}), json!({"resolveConflicts": false}), json!({"experimentalCodexStdio": true}), json!({"agent": "opencode"}), json!({"agent": "cursor"})] {
+        for switch in [json!({"issue": "433"}), json!({"autoMerge": true}), json!({"resolveConflicts": true}), json!({"experimentalCodexStdio": true}), json!({"agent": "opencode"}), json!({"agent": "cursor"})] {
             let mut params = json!({"project": project.path, "agent": "codex", "prompt": "go", "useWorktree": true, "report": true});
             params.as_object_mut().unwrap().extend(switch.as_object().unwrap().clone());
             let refused = service.execute("sessions.create", params, "r6").unwrap_err();
