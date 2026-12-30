@@ -22,7 +22,7 @@ import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
 import { useConversationView } from "@/lib/conversationView";
 import { cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, hasArrived, useComposerSend } from "@/lib/composerSends";
-import { getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
+import { appendToDraftAndFocus, getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
 import { runTerminalOpen, showError } from "@/lib/errorToasts";
 import { useSessionIsGit } from "@/lib/quickChats";
 import { hasEscapeOverlay, useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
@@ -56,7 +56,7 @@ import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
 import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
 import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
-import { useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
+import { sayNoFavourite, useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
 import {
   buildUnifiedModelChoices,
   getModelLoadoutSlot,
@@ -96,7 +96,7 @@ import { RecoveryBanner } from "./RecoveryBanner";
 import { otherCodeNotice } from "@/lib/recovery";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
 import { CodexProjectNotice } from "./CodexProjectNotice";
-import { DEFAULT_AUTO_RESUME_SNOOZE_MS, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
+import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, resumeClock, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
 import { cloudSessionWebUrl } from "@/lib/cloudWorkspaceLinks";
@@ -713,6 +713,8 @@ export function TabView({
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
   const remoteFollowUps = backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS;
   const remoteFollowUpsPaused = backend.outbox?.followUpsPaused?.(tab.id) ?? false;
+  /** While the chat waits for its limit, only a chosen "Send now" goes past the wait, not the usual way of sending. */
+  const waitsForLimit = useRef(false);
   const heldQueue = useMemo(
     () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : heldQueueFrom(events)),
     [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, events],
@@ -797,7 +799,7 @@ export function TabView({
         const out = steerNow
           ? await backend.steer(tab.id, text).then(() => ({ events: [], queued: true }))
           : held
-          ? await backend.changeHeldQueue!(tab.id, { type: "enqueue", text, images, ...(stored?.length ? { files: stored } : {}), sendNow: route === "interrupt" })
+          ? await backend.changeHeldQueue!(tab.id, { type: "enqueue", text, images, ...(stored?.length ? { files: stored } : {}), sendNow: route === "interrupt" && !waitsForLimit.current })
           : await (files?.length
             ? backend.send(tab.id, text, images, { pressedAt, files, ...(carriesHandoff ? { handoff: true } : {}) })
             : local
@@ -1638,6 +1640,7 @@ export function TabView({
     ],
   );
 
+  const addToChat = useCallback((text: string) => { appendToDraftAndFocus(tab.id, text); }, [tab.id]);
   const applyFavouriteByIndex = useCallback(
     (index: number) => {
       const fav = getFavourites()[index];
@@ -1653,7 +1656,10 @@ export function TabView({
       }
       const slotNumber = (index + 1) as LoadoutSlotIndex;
       const loadout = getModelLoadoutSlot(slotNumber);
-      if (!loadout) return false;
+      if (!loadout) {
+        sayNoFavourite(index);
+        return true;
+      }
       void switchModel({
         provider: loadout.provider,
         model: loadout.model,
@@ -2181,8 +2187,12 @@ export function TabView({
         switchAccountLabel: autoResumeSwitchTarget
           ? `Switch to ${autoResumeSwitchTarget.label}`
           : undefined,
+        queued: heldQueue.waitsForLimit?.until !== undefined && !heldQueue.paused ? heldQueue.items.length : 0,
       }
     : null;
+  // A message written while the chat waits for its limit joins the queue, and goes out when the limit resets.
+  const limitResetsAt = local && !working && isAutoResumePending(localAutoResumeState.entry) && !localAutoResumeState.entry?.cutOff ? localAutoResumeState.entry!.resumeAtMs : null;
+  waitsForLimit.current = limitResetsAt !== null;
   const remoteMachineId = !local ? parseMachineKey(backend.key)?.machineId : undefined;
   const cloudWorkspaceName = cloudParsed
     ? (findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace.name ?? session.title ?? "Cloud VM")
@@ -2766,6 +2776,7 @@ export function TabView({
       onEnsureAllLoaded={local && !terminalTab ? handleEnsureAllLoaded : undefined}
       progressing={live && tab.status === "in_progress" && !recovery && !transcript.pendingAsks.length}
       answering={answering || deciding || recovering || !backend.caps.write}
+      onAddToChat={readOnly ? undefined : addToChat}
       onAnswerPermission={answerPermission}
       onAnswerQuestions={answerQuestions}
       onCancelAsk={interrupts ? interrupt : undefined}
@@ -2926,6 +2937,7 @@ export function TabView({
             busy: working,
             canSteer: composerCanSteer,
             queuedCount: heldQueue.items.length,
+            sendsAt: limitResetsAt !== null && backend.changeHeldQueue && !heldQueue.paused ? resumeClock(limitResetsAt) : undefined,
             onSendWithTrack: sendWithTrack,
             onAskSideQuestion: askSideQuestionResponder,
             onCancelSideQuestion: canAskSideQuestion ? cancelActiveSideQuestion : undefined,

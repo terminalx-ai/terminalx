@@ -4,6 +4,7 @@ import { cloneElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { expectNoAutocorrect } from "@/test/autocorrect";
 import type { HarnessInfo, Project, SessionEntry } from "@/types/session";
+import { dismissErrorKey, getErrorToasts } from "@/lib/errorToasts";
 
 const { dragDropListener, invoke, openDialog } = vi.hoisted(() => ({ dragDropListener: vi.fn(), invoke: vi.fn(), openDialog: vi.fn() }));
 
@@ -57,7 +58,7 @@ const store = {
   harnesses: [harness], newSessionChat: false,
   newSessionSectionId: null as string | null,
   newSessionPreset: null as { projectPath: string; cwd: string | null; fromBranch?: string } | null,
-  newSessionPrompt: null as { text: string; nonce: number } | null,
+  newSessionPrompt: null as { text: string; nonce: number; team?: true } | null,
 };
 const { createChat, createQuickChat, selectSession, takeNewSessionPrompt } = vi.hoisted(() => ({
   createChat: vi.fn(),
@@ -1080,7 +1081,7 @@ describe("what the new-session view says about the project and the agents (PRO-2
     expect(invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
   });
 
-  it("picks a favourite with its keys while the model menu is closed, and leaves the keys of an empty place alone", async () => {
+  it("picks a favourite with its keys while the model menu is closed, and says so when the place is empty", async () => {
     store.harnesses = [harness, { ...harness, id: "codex", name: "Codex" }];
     savedAgent.favourites = [{ provider: "claude", model: "opus", effort: null, fast: false }, { provider: "codex", model: "gpt-5.4", effort: null, fast: false }];
     renderView();
@@ -1089,7 +1090,10 @@ describe("what the new-session view says about the project and the agents (PRO-2
     expect(second.enabled).toBe(true);
     act(() => { second.handler(); });
     await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass"));
-    expect(shortcuts.get("composer.favouriteModel3")!.handler()).toBe(false);
+    act(() => { shortcuts.get("composer.favouriteModel3")!.handler(); });
+    expect(getErrorToasts().map((toast) => toast.title)).toEqual(["No favourite 3 yet"]);
+    dismissErrorKey("no-favourite");
+    expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass");
   });
 
   it.each(["inert", "aria-hidden"])("leaves the favourites' keys without effect while something covers the form (%s)", async (attribute) => {
@@ -1422,6 +1426,31 @@ describe("full-screen Home / New Session layout", () => {
     render(<NewSessionView modal onCreated={vi.fn()} useWorktree={false} onUseWorktreeChange={vi.fn()} />);
     expect(screen.queryByTestId("home-radial-glow")).toBeNull();
     expect(screen.queryByTestId("new-session-heading")).toBeNull();
+  });
+
+  it("opens for a new team with Team mode on over what the box holds, asks what it should do, and starts nothing without a task", async () => {
+    store.newSessionPrompt = { text: "/swarm ", nonce: 7, team: true };
+    renderView();
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Prompt" });
+    await waitFor(() => expect(box.value).toBe("/swarm "));
+    expect(document.activeElement).toBe(box);
+    expect(screen.getByTestId("new-team-question").textContent).toContain("What should the team do?");
+    expect(screen.getByTestId("new-team-hint").textContent).toBe("A main agent splits the task and starts the others.");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("swarm-problem")).toBeTruthy());
+    expect(createChat).not.toHaveBeenCalled();
+    fireEvent.change(box, { target: { value: "/swarm Tidy the price list" } });
+    expect(screen.queryByTestId("new-team-question")).toBeNull();
+    expect(screen.queryByTestId("new-team-hint")).toBeNull();
+  });
+
+  it("keeps the words already in the box when a team is asked for", async () => {
+    const view = renderView();
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Prompt" });
+    fireEvent.change(box, { target: { value: "Tidy the price list" } });
+    store.newSessionPrompt = { text: "/swarm ", nonce: 8, team: true };
+    view.rerender(<NewSessionView />);
+    await waitFor(() => expect(box.value).toBe("/swarm Tidy the price list"));
   });
 
   it("pre-seeds and focuses the composer from a one-shot newSessionPrompt without overwriting later edits", async () => {

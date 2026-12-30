@@ -479,13 +479,25 @@ describe("a settled turn's header and footer", () => {
     expect(screen.getByTestId("turn-fold").textContent).toBe("Thought for 9s");
   });
 
-  it("says a stopped or failed turn plainly in the footer", () => {
+  it.each([["aborted", "Stopped after 14s"], ["failed", "Failed after 14s"]])("says once, in the head, that a turn %s, and leaves the time in the footer", (status, words) => {
     setPrefs({ foldToolCalls: true });
-    render(<TurnBlock turn={worked("aborted")} sessionId="s" stream={[]} working={false} />);
-    expect(screen.getByTestId("turn-footer").textContent).toContain("Stopped after 14s");
-    cleanup();
-    render(<TurnBlock turn={worked("failed")} sessionId="s" stream={[]} working={false} />);
-    expect(screen.getByTestId("turn-footer").textContent).toContain("Failed after 14s");
+    const { container } = render(<TurnBlock turn={worked(status)} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByTestId("turn-fold").textContent).toContain(words);
+    expect(container.textContent!.split(words)).toHaveLength(2);
+    const footer = screen.getByTestId("turn-footer");
+    expect(within(footer).getByRole("button", { name: /^Turn details: \d{1,2}:\d{2}/ })).toBeDefined();
+    expect(footer.querySelector("[data-status-pinwheel]")).toBeNull();
+  });
+
+  it("still says in the footer that a turn stopped when its head only says how long it thought", () => {
+    setPrefs({ foldToolCalls: true });
+    const value = { ...turn([]), completed: { status: "aborted", ts: "2026-10-03T00:01:00Z", durationMs: 9_000 }, toolCount: 0, editedFiles: 0, work: [
+      { kind: "reasoning", key: "r1", seq: 2, text: "Check edge cases first.", durationMs: 9_000 },
+      { kind: "text", key: "a2", seq: 3, text: "Half of it." },
+    ] } as unknown as Turn;
+    render(<TurnBlock turn={value} sessionId="s" stream={[]} working={false} />);
+    expect(screen.getByTestId("turn-fold").textContent).toBe("Thought for 9s");
+    expect(screen.getByTestId("turn-footer").textContent).toContain("Stopped after 9s");
   });
 
   it("says a /clear that ran cleared the conversation, not how long it worked (#1498)", () => {
@@ -2345,7 +2357,7 @@ describe("mid-turn inline re-auth recovery and usage-limit auto-resume chip on F
     );
 
     const chip = screen.getByTestId("turn-failure-auto-resume");
-    expect(chip.textContent).toContain("Auto-resuming in");
+    expect(chip.textContent).toMatch(/Goes on at \d{1,2}:\d{2}/);
     fireEvent.click(screen.getByTestId("turn-auto-resume-snooze"));
     expect(onSnooze).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByTestId("turn-auto-resume-cancel"));

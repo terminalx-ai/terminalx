@@ -3,6 +3,7 @@ import { ArrowRight, ChevronDown, ChevronUp, FileText, GripVertical, Image, Paus
 import { Button } from "@/components/ui/button";
 import type { HeldFollowUp, HeldQueue } from "@/types/events";
 import type { HeldQueueChange } from "@/lib/heldQueue";
+import { limitWaitText } from "@terminalx/portable/heldQueue";
 import { usePromptTextProps } from "@/lib/autocorrect";
 import { ariaKeyShortcut, bindingText, chordOf } from "@/lib/shortcuts";
 import { cn } from "@/lib/cn";
@@ -174,6 +175,10 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
   const pauseOff = unavailable?.pause ?? null;
   const move = (id: string, beforeId: string | null) => { if (!moveOff) void change({ type: "move", id, beforeId }); };
   const count = queue.items.length;
+  // At the plan's limit: with a time the queue goes out by itself then; without one it is paused until somebody tries.
+  const limitWait = limitWaitText(queue);
+  const goesAtReset = limitWait !== null && !queue.paused && queue.waitsForLimit?.until !== undefined;
+  const limitPaused = limitWait !== null && queue.paused && queue.waitsForLimit?.until === undefined;
   const headerButton = "flex h-6 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-2xs font-medium text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50";
   return <>
     <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
@@ -189,25 +194,28 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
         </span>
         {queue.paused ? (
           <span
-            className="inline-flex h-5 shrink-0 items-center gap-1 text-xs text-warning"
+            className={cn("inline-flex items-center gap-1 text-xs text-warning", limitPaused ? "min-w-0 [&_svg]:shrink-0" : "h-5 shrink-0")}
             data-testid="held-paused"
           >
-            <Pause aria-hidden className="size-3" />Paused
+            <Pause aria-hidden className="size-3" />{limitPaused ? limitWait : "Paused"}
           </span>
         ) : (
-          <span className="min-w-0 truncate text-xs text-muted-foreground/80">
-            Sends after agent finishes working
+          <span className={cn("min-w-0 text-xs text-muted-foreground/80", !goesAtReset && "truncate")} data-testid={goesAtReset ? "held-waits-for-limit" : undefined}>
+            {goesAtReset ? (count === 1 ? limitWait : limitWait.replace(/^Goes/, "Go")) : "Sends after agent finishes working"}
           </span>
         )}
       </div>
       <span className="ml-auto flex shrink-0 items-center gap-1">
-        {!busy && !queue.paused && !pauseOff && count > 0 && <button type="button" className={headerButton} disabled={locked || !!editing} onClick={() => void change({ type: "pause", paused: false })}>
+        {goesAtReset && count > 0 && <button type="button" className={headerButton} disabled={locked || !!editing} title="Send the first message now, for example on another model" onClick={() => void change({ type: "sendNow", id: queue.items[0].id })}>
+          <Send aria-hidden className="size-3" />Send now
+        </button>}
+        {!busy && !goesAtReset && !queue.paused && !pauseOff && count > 0 && <button type="button" className={headerButton} disabled={locked || !!editing} onClick={() => void change({ type: "pause", paused: false })}>
           <Send aria-hidden className="size-3" />Send next
         </button>}
         {queue.paused
           ? <button type="button" disabled={locked} onClick={() => void change({ type: "pause", paused: false })}
               className={cn(headerButton, "px-2 text-foreground ring-1 ring-accent/45 hover:ring-accent")}>
-              <Play aria-hidden className="size-3" />Resume
+              <Play aria-hidden className="size-3" />{limitPaused ? "Try now" : "Resume"}
             </button>
           : <button
               type="button"
@@ -216,10 +224,10 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
               onClick={() => void change({ type: "pause", paused: true })}
               className={cn(
                 headerButton,
-                count <= 1 && "opacity-0 transition-opacity group-hover/tray:opacity-100 focus-visible:opacity-100",
+                count <= 1 && !goesAtReset && "opacity-0 transition-opacity group-hover/tray:opacity-100 focus-visible:opacity-100",
               )}
             >
-              <Pause aria-hidden className="size-3" />Pause queue
+              <Pause aria-hidden className="size-3" />{goesAtReset ? "Hold" : "Pause queue"}
             </button>}
         <button type="button" aria-expanded={expanded} aria-label={expanded ? "Hide held follow-ups" : "Show held follow-ups"}
           onClick={() => setExpanded(!expanded)} className="grid size-6 place-items-center rounded-control text-muted-foreground transition-colors outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
@@ -296,7 +304,8 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
       })}
       <li aria-hidden className="-mt-1 h-1" onDragOver={e => { if (dragging && !locked) e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (dragging) move(dragging, null); setDragging(null); }} />
     </ol>}
-    {queue.error && (
+    {/* Without a known time the line above says the same already. */}
+    {queue.error && !limitPaused && (
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <p role="alert" className="min-w-0 flex-1 text-xs text-destructive">{queue.error}</p>
         {onOpenTerminal && /\bterminal\b/i.test(queue.error) && (

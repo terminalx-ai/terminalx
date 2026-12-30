@@ -1711,6 +1711,73 @@ describe("review comment delivery", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0][1]).toMatchObject({ workspace: "workspace", action: { type: "sent", comments: [{ id: "note", revision: 7 }] } });
   });
+
+  it("shows each waiting comment as a chip that selects its text, and takes out only the one whose × is pressed", async () => {
+    const { addReviewsToChat } = await import("@/lib/reviewComments");
+    const { getDraft, setDraft, useDraft } = await import("@/lib/drafts");
+    const id = "review-chips";
+    function Field({ onSend }: { onSend: () => Promise<void> }) {
+      return <Composer tab={{ ...tab, id }} busy={false} draft={useDraft(id)} onDraftChange={(text) => setDraft(id, text)} onSend={onSend} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+    }
+    invoke.mockResolvedValue([]);
+    setDraft(id, "Please look at these.");
+    addReviewsToChat("workspace", id, ["a", "b", "c"].map((name, i) => ({ id: name, revision: 1, path: `src/${name}.ts`, side: "after" as const, startLine: i + 1, endLine: i + 1, lineText: "code", note: `Rename ${name}`, sent: false, outdated: false })));
+    render(<Field onSend={async () => {}} />);
+    expect(screen.getAllByTestId("review-chip").map((chip) => chip.textContent)).toEqual(["a.ts:1", "b.ts:2", "c.ts:3"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show the comment on src/b.ts:2 in the message" }));
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(box);
+    expect(box.value.slice(box.selectionStart, box.selectionEnd)).toBe("src/b.ts:2 (after)\n> code\n\nRename b");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove the comment on src/b.ts:2" }));
+    expect(screen.getAllByTestId("review-chip").map((chip) => chip.textContent)).toEqual(["a.ts:1", "c.ts:3"]);
+    expect(getDraft(id)).toContain("Please look at these.");
+    expect(getDraft(id)).not.toContain("Rename b");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(invoke.mock.calls.filter(([cmd]) => cmd === "review_comments")).toHaveLength(1));
+    expect(invoke.mock.calls.find(([cmd]) => cmd === "review_comments")![1]).toMatchObject({ action: { type: "sent", comments: [{ id: "a", revision: 1 }, { id: "c", revision: 1 }] } });
+  });
+
+  it("folds away what is more than six comments", async () => {
+    const { addReviewsToChat } = await import("@/lib/reviewComments");
+    const { getDraft, setDraft } = await import("@/lib/drafts");
+    const id = "review-many";
+    invoke.mockResolvedValue([]);
+    setDraft(id, "");
+    addReviewsToChat("workspace", id, Array.from({ length: 10 }, (_, i) => ({ id: `n${i}`, revision: 1, path: "src/a.ts", side: "after" as const, startLine: i + 1, endLine: i + 1, lineText: "code", note: "Rename", sent: false, outdated: false })));
+    render(<Composer tab={{ ...tab, id }} busy={false} draft={getDraft(id)} onDraftChange={vi.fn()} onSend={vi.fn()} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />);
+    expect(screen.getAllByTestId("review-chip")).toHaveLength(6);
+    fireEvent.click(screen.getByRole("button", { name: "+4 more" }));
+    expect(screen.getAllByTestId("review-chip")).toHaveLength(10);
+  });
+});
+
+describe("while the chat waits for its usage limit", () => {
+  const waiting = (onSend = vi.fn(async () => {}), onSendWithTrack = vi.fn(async () => {})) => {
+    function Field() {
+      const [draft, setDraft] = useState("Then add the tests");
+      return <Composer tab={tab} busy={false} sendsAt="2:10 AM" draft={draft} onDraftChange={setDraft} onSend={onSend} onSendWithTrack={onSendWithTrack} onStop={vi.fn()} onSetModel={vi.fn()} onSetEffort={vi.fn()} onSetMode={vi.fn()} />;
+    }
+    render(<Field />);
+    return { onSend, onSendWithTrack };
+  };
+
+  it("says on the send button when the message goes out, and sends it the usual way", async () => {
+    const { onSend, onSendWithTrack } = waiting();
+    fireEvent.click(screen.getByRole("button", { name: "Send at 2:10 AM", description: "" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("Then add the tests", []));
+    expect(onSendWithTrack).not.toHaveBeenCalled();
+  });
+
+  it("sends past the wait only when that is chosen", async () => {
+    const { onSend, onSendWithTrack } = waiting();
+    openMenuByKey(screen.getByTestId("sends-at-chip"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Send now/ }));
+    await waitFor(() => expect(onSendWithTrack).toHaveBeenCalledExactlyOnceWith("interrupt", "Then add the tests", [], undefined));
+    expect(onSend).not.toHaveBeenCalled();
+  });
 });
 
 describe.each([

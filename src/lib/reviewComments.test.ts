@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn(async () => []) }));
 vi.mock("@/lib/api", () => ({ invoke }));
-import { addReviewsToChat, captureReviewSend, markReviewsSent, moveReviewRanges, pendingReviewCount, restoreReviewSend, reviewDraft, reviewEntry, type ReviewComment } from "./reviewComments";
+import { addReviewsToChat, captureReviewSend, markReviewsSent, moveReviewRanges, pendingReviewCount, pendingReviews, removeReviewFromChat, restoreReviewSend, reviewDraft, reviewEntry, type ReviewComment } from "./reviewComments";
 import { getDraft, setDraft } from "./drafts";
 const comment = (props: Partial<ReviewComment> = {}): ReviewComment => ({ id: "c1", revision: 1, path: "src/a.ts", side: "after", startLine: 2, endLine: 3, lineText: "const old = 1;\nold++;", note: "Rename old.\nKeep the increment.", sent: false, outdated: false, ...props });
 beforeEach(() => { invoke.mockClear(); setDraft("tab", ""); });
@@ -101,5 +101,41 @@ describe("ready to send (PRO-392)", () => {
     expect(pendingReviewCount("ready", getDraft("ready"))).toBe(1);
     setDraft("ready", "");
     expect(pendingReviewCount("ready", "")).toBe(0);
+  });
+
+  const three = () => {
+    setDraft("tab", "Before.");
+    addReviewsToChat("w", "tab", [comment({ id: "a" }), comment({ id: "b", path: "src/b.ts" }), comment({ id: "c", path: "src/c.ts" })]);
+  };
+
+  it("takes one comment out and leaves the others and every typed word", () => {
+    three();
+    const [, , last] = pendingReviews("tab", getDraft("tab"));
+    setDraft("tab", `${getDraft("tab").slice(0, last.from)}Between.\n\n${getDraft("tab").slice(last.from)}`);
+    setDraft("tab", `${getDraft("tab")}\n\nAfter.`);
+    const second = pendingReviews("tab", getDraft("tab"))[1];
+    expect(second.id).toBe("b");
+    removeReviewFromChat("tab", second);
+    const text = getDraft("tab");
+    expect(text).toBe(`Before.\n\n${reviewEntry(comment())}\n\nBetween.\n\n${reviewEntry(comment({ path: "src/c.ts" }))}\n\nAfter.`);
+    expect(captureReviewSend("tab", text).map((c) => c.id)).toEqual(["a", "c"]);
+    for (const e of pendingReviews("tab", text)) expect(text.slice(e.from, e.to)).toBe(reviewEntry(comment({ path: `src/${e.id}.ts` })));
+  });
+
+  it("empties the draft with its last comment, and leaves no blank lines behind", () => {
+    addReviewsToChat("w", "tab", [comment()]);
+    removeReviewFromChat("tab", pendingReviews("tab", getDraft("tab"))[0]);
+    expect(getDraft("tab")).toBe("");
+    three();
+    removeReviewFromChat("tab", pendingReviews("tab", getDraft("tab"))[2]);
+    expect(getDraft("tab").endsWith("Keep the increment.")).toBe(true);
+  });
+
+  it("knows which comment was deleted by hand when its neighbour begins alike", () => {
+    three();
+    const text = getDraft("tab");
+    const [, b, c] = pendingReviews("tab", text);
+    setDraft("tab", text.slice(0, b.from) + text.slice(c.from));
+    expect(captureReviewSend("tab", getDraft("tab")).map((e) => e.id)).toEqual(["a", "c"]);
   });
 });

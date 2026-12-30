@@ -14,7 +14,7 @@ import type { ModelInfo } from "@/lib/api";
 import { modelOptionText } from "@/lib/models";
 import { formatResetCountdown, useCountdownNow } from "@/lib/statusTime";
 import {
-  formatAutoResumeCountdown,
+  autoResumeText,
   isAutoResumePending,
   type AutoResumeControls,
 } from "@/lib/sessionAutoResume";
@@ -131,10 +131,6 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     (isAutoResumePending(autoResume.entry) ||
       autoResume.entry.status === "dispatching" ||
       autoResume.entry.status === "exhausted");
-  const autoResumeCountdown =
-    showAutoResumeChip && isAutoResumePending(autoResume!.entry)
-      ? formatAutoResumeCountdown(autoResume!.entry.resumeAtMs, autoResumeNow)
-      : null;
   const offer = recoveryOffer(kind, { asks: asks.length, limitReset, canResend: !!onResend, canSendContinue: !!onSendContinue, canSignIn: !!onSignIn, native });
   const org = kind === "usage_limit" && orgLimit ? orgLimit : null;
   const orgText = org ? usageLimitCardText({
@@ -183,13 +179,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
       >
         <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
           <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          {autoResume.entry.status === "dispatching"
-            ? "Auto-resuming now…"
-            : autoResume.entry.status === "exhausted"
-              ? `Auto-resume limit reached (${autoResume.entry.attemptsUsed}/${autoResume.entry.maxAttempts})`
-              : autoResume.entry.status === "snoozed"
-                ? `Snoozed · auto-resuming in ${autoResumeCountdown}`
-                : `Auto-resuming in ${autoResumeCountdown}`}
+          {autoResumeText(autoResume, autoResumeNow)}
         </span>
         {autoResume.entry.capped && isAutoResumePending(autoResume.entry) && (
           <span className="text-2xs text-muted-foreground">(capped at 24h)</span>
@@ -217,7 +207,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
                 data-testid="auto-resume-cancel"
                 onClick={pressed(() => void autoResume.onCancel?.())}
               >
-                Cancel
+                Not now
               </Button>
             )}
             {autoResume.onSwitchAccount && (

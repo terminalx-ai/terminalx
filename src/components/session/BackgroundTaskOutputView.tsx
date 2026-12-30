@@ -258,7 +258,7 @@ export function useBackgroundTaskLiveOutput({
   };
 }
 
-/** Full-height Right Panel tab showing a background task's command, continuously updating output, and Kill button. */
+/** Full-height Right Panel tab showing a background task's command, continuously updating output, and Stop button. */
 export function RightPanelBackgroundTaskTab({
   sessionId,
   tabId,
@@ -382,8 +382,8 @@ export function RightPanelBackgroundTaskTab({
               variant="ghost"
               size="xs"
               data-testid={`panel-task-kill-${task.id}`}
-              aria-label={`Kill ${task.label}`}
-              title="Kill background task"
+              aria-label={`Stop ${task.label}`}
+              title="Stop background task"
               disabled={killing}
               onClick={() => void handleKill()}
               className="h-6 gap-1 rounded-md px-2 text-2xs text-destructive hover:bg-destructive/10 hover:text-destructive"
@@ -393,7 +393,7 @@ export function RightPanelBackgroundTaskTab({
               ) : (
                 <Square className="size-2.5 fill-current" aria-hidden />
               )}
-              <span>{killing ? "Stopping…" : "Kill"}</span>
+              <span>{killing ? "Stopping…" : "Stop"}</span>
             </Button>
           )}
         </div>
@@ -533,8 +533,8 @@ export function InlineBackgroundTaskOutput({
             <button
               type="button"
               data-testid={`chat-background-task-inline-kill-${task.id}`}
-              aria-label={`Cancel ${task.label}`}
-              title="Cancel running task"
+              aria-label={`Stop ${task.label}`}
+              title="Stop background task"
               disabled={killing}
               onClick={onKill}
               className="inline-flex h-5 items-center gap-1 rounded px-1.5 font-sans text-2xs font-medium text-destructive/90 transition-colors hover:bg-destructive/15 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
@@ -544,7 +544,7 @@ export function InlineBackgroundTaskOutput({
               ) : (
                 <Square aria-hidden className="size-2.5 fill-current" />
               )}
-              <span>{killing ? "Cancelling…" : "Cancel"}</span>
+              <span>{killing ? "Stopping…" : "Stop"}</span>
             </button>
           )}
           <button

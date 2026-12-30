@@ -41,6 +41,8 @@ import { resetModelLoadoutsForTest, setModelLoadoutSlot } from "@/lib/modelLoado
 import { getPrefs, setPrefs } from "@/lib/prefs";
 import { addFavourite } from "@/lib/favourites";
 import { getDraft, setDraft } from "@/lib/drafts";
+import { getErrorToasts, dismissError } from "@/lib/errorToasts";
+import { onOpenSettingRow } from "@/lib/settingsLinks";
 import { continuationPrompt } from "@/lib/continuation";
 import { holdHandoff, pendingHandoff, resetPendingHandoffs } from "@/lib/pendingHandoffs";
 import { applyLiveTab, resetCloudAgents } from "@/lib/cloudAgents";
@@ -182,6 +184,31 @@ describe("TabView cross-provider ModelLoadoutsPicker wiring (PRO-611)", () => {
       });
     });
     expect(mocks.invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
+  });
+
+  it("says that no favourite is saved under a key, once, and changes no model", async () => {
+    addFavourite({ provider: "claude", model: "claude-sonnet-5-5", effort: "medium", fast: false });
+    render(<Harness />);
+    const composer = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-composer]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    const opened = vi.fn();
+    const off = onOpenSettingRow(opened);
+    fireEvent.keyDown(composer, { key: "3", code: "Digit3", altKey: true });
+    fireEvent.keyDown(composer, { key: "3", code: "Digit3", altKey: true });
+    const notices = getErrorToasts().filter((toast) => toast.key === "no-favourite");
+    expect(notices.map((toast) => toast.title)).toEqual(["No favourite 3 yet"]);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("set_tab_model", expect.anything());
+    await notices[0].actions![0].run();
+    expect(opened).toHaveBeenCalledWith("defaultModels.slots");
+    off();
+    dismissError(notices[0].id);
+
+    fireEvent.keyDown(composer, { key: "1", code: "Digit1", altKey: true });
+    await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("set_tab_model", expect.objectContaining({ model: "claude-sonnet-5-5" })));
+    expect(getErrorToasts().filter((toast) => toast.key === "no-favourite")).toEqual([]);
   });
 
   it("opens a new agent tab when applying a cross-provider loadout slot via Alt+2 and Alt+3", async () => {

@@ -493,7 +493,8 @@ describe("continuing on another account", () => {
     );
 
     const chip = screen.getByTestId("auto-resume-countdown-chip");
-    expect(chip.textContent).toContain("Auto-resuming in");
+    expect(chip.textContent).toMatch(/Goes on at \d{1,2}:\d{2}/);
+    expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(chip.textContent).toContain("capped at 24h");
 
     fireEvent.click(screen.getByTestId("auto-resume-snooze"));
@@ -506,7 +507,7 @@ describe("continuing on another account", () => {
     // A lost connection has the same timer; one left from a limit says nothing of it, nor the other way round.
     const lost = { ...baseEntry, capped: false, cutOff: { cause: "disconnected" as const } };
     rerender(<RecoveryBanner {...props()} kind="disconnected" autoResume={{ entry: lost, onCancel }} />);
-    expect(screen.getByTestId("auto-resume-countdown-chip").textContent).toContain("Auto-resuming in");
+    expect(screen.getByTestId("auto-resume-countdown-chip").textContent).toContain("Goes on in 1");
     rerender(<RecoveryBanner {...props()} kind="disconnected" autoResume={{ entry: baseEntry, onCancel }} />);
     expect(screen.queryByTestId("auto-resume-countdown-chip")).toBeNull();
     rerender(<RecoveryBanner {...props()} kind="usage_limit" autoResume={{ entry: lost, onCancel }} />);
@@ -524,7 +525,7 @@ describe("continuing on another account", () => {
         }}
       />,
     );
-    expect(screen.getByTestId("auto-resume-countdown-chip").textContent).toContain("Auto-resume limit reached (3/3)");
+    expect(screen.getByTestId("auto-resume-countdown-chip").textContent).toContain("It tried 3 times and does not go on by itself any more");
     expect(screen.queryByTestId("auto-resume-snooze")).toBeNull();
   });
 });

@@ -66,7 +66,7 @@ import {
   type RemoteAuthRelayResult,
 } from "@/lib/recovery";
 import {
-  formatAutoResumeCountdown,
+  autoResumeText,
   isAutoResumePending,
   type AutoResumeControls,
 } from "@/lib/sessionAutoResume";
@@ -200,8 +200,6 @@ interface TurnProps {
   webLinksOnly?: boolean;
   /** Briefly highlights this turn after jumping to it from the prompt rail or prompt shortcuts. */
   highlighted?: boolean;
-  /** Tightens bottom padding when an inline status strip (e.g. running background tasks) immediately follows. */
-  compactBottom?: boolean;
 }
 
 function TurnBody({
@@ -256,7 +254,6 @@ function TurnBody({
   remote = false,
   webLinksOnly = false,
   highlighted = false,
-  compactBottom = false,
 }: TurnProps) {
   const prefs = usePrefs();
   const [expanded, setExpanded] = useDisclosure("fold");
@@ -707,7 +704,7 @@ function TurnBody({
     <div
       className={cn(
         "transcript-turn group/turn relative flow-root transition-opacity",
-        isStandaloneCancelledTaskTurn ? "pb-3" : compactBottom ? "pb-5" : "pb-9",
+        isStandaloneCancelledTaskTurn ? "pb-3" : "pb-9",
         highlighted && "turn-jump-highlight",
         undoPreviewAfter && "opacity-55",
       )}
@@ -741,6 +738,7 @@ function TurnBody({
       <div
         className={cn("transition-opacity", undoPreviewSelf && "opacity-55")}
         data-testid="turn-reply-content"
+        data-turn-reply
       >
 
       {liveFoldable ? (
@@ -915,7 +913,7 @@ function TurnBody({
 
       {prefs.turnChanges && turn.completed && <TurnChanges key={`${sessionId}:${checkpointTabId ?? ""}:${turn.checkpointSeq ?? turn.seq}`} changes={changes} cwd={cwd} linkContext={linkContext} turnPrompt={turn.prompt?.text} checkpoint={checkpointTabId ? { sessionId, tabId: checkpointTabId, seq: turn.checkpointSeq ?? turn.seq, api: checkpoints } : undefined} range={turn.prompt?.baseline && turn.completed.head ? { base: turn.prompt.baseline, head: turn.completed.head } : null} />}
 
-      {!isStandaloneCancelledTaskTurn && (turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} hasWorkedHeader={foldable} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
+      {!isStandaloneCancelledTaskTurn && (turn.completed || !turn.live) && <TurnFooter showSecondOpinionButton={prefs.secondOpinionButton} headLine={foldable ? summarize(turn) : null} turn={turn} sessionId={sessionId} tabId={tabId} outcome={outcome} fallback={turnFallback} onSecondOpinion={turn.completed && !turn.live ? onSecondOpinion : undefined} secondOpinionAgent={secondOpinionAgent} onReset={effectiveOnReset} onFork={onFork} onSaveSnippet={onSaveSnippet}
         unavailable={{ fork: forkUnavailable, reset: resetUnavailable, secondOpinion: turn.completed && !turn.live ? secondOpinionUnavailable : undefined }} />}
       </div>
     </div>
@@ -1313,10 +1311,6 @@ function FailureCard({
     (isAutoResumePending(autoResume.entry) ||
       autoResume.entry.status === "dispatching" ||
       autoResume.entry.status === "exhausted");
-  const autoResumeCountdown =
-    showAutoResumeChip && isAutoResumePending(autoResume!.entry)
-      ? formatAutoResumeCountdown(autoResume!.entry.resumeAtMs, autoResumeNow)
-      : null;
   const hasActions = contextLimit || invalidRequest
     ? !!(onCompact || continueFresh || continueFreshOff || retry || backToOriginalAgent)
     : !!(canInvokeSignIn || retry || fresh || freshOff || backToOriginalAgent);
@@ -1436,13 +1430,7 @@ function FailureCard({
             >
               <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
                 <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                {autoResume.entry.status === "dispatching"
-                  ? "Auto-resuming now…"
-                  : autoResume.entry.status === "exhausted"
-                    ? `Auto-resume limit reached (${autoResume.entry.attemptsUsed}/${autoResume.entry.maxAttempts})`
-                    : autoResume.entry.status === "snoozed"
-                      ? `Snoozed · auto-resuming in ${autoResumeCountdown}`
-                      : `Auto-resuming in ${autoResumeCountdown}`}
+                {autoResumeText(autoResume, autoResumeNow)}
               </span>
               {autoResume.entry.capped && isAutoResumePending(autoResume.entry) && (
                 <span className="text-2xs text-muted-foreground">(capped at 24h)</span>
@@ -1470,7 +1458,7 @@ function FailureCard({
                       data-testid="turn-auto-resume-cancel"
                       onClick={() => void autoResume.onCancel?.()}
                     >
-                      Cancel
+                      Not now
                     </Button>
                   )}
                   {autoResume.onSwitchAccount && (
@@ -1638,9 +1626,10 @@ function OutcomeIcon({ tone }: { tone: Outcome["tone"] }) {
  * and output speed (PRO-378), a copy of the answer, read aloud on hover, a "…" menu with what can be done from this
  * turn (PRO-379), and a second opinion.
  */
-function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
+function TurnFooter({ showSecondOpinionButton, headLine, turn, sessionId, tabId, outcome, fallback, onSecondOpinion, secondOpinionAgent, onReset, onFork, onSaveSnippet, unavailable }: {
   showSecondOpinionButton: boolean;
-  hasWorkedHeader: boolean;
+  /** What the line above the reply says of the turn; null for a turn with no such line. */
+  headLine: string | null;
   turn: Turn;
   sessionId: string;
   tabId?: string;
@@ -1680,9 +1669,10 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
   const ended = messageTime(turn.completed?.ts ?? ts);
   if (!messageTime(ts) && !outcome && !text && !turn.completed && !onSecondOpinion && !onReset) return null;
   const quiet = outcome?.tone === "ok";
-  const suppressWorkedLabel = hasWorkedHeader && quiet;
+  // The head has said how it ended, so the foot does not say it again. A head that counts or thought ("Thought for 4s") has not.
+  const saidInHead = headLine !== null && !!outcome && (quiet || headLine.includes(outcome.label));
   const outcomePart = outcome
-    ? suppressWorkedLabel
+    ? saidInHead
       ? null
       : quiet
         ? outcome.word === "Conversation cleared"
@@ -1692,15 +1682,15 @@ function TurnFooter({ showSecondOpinionButton, hasWorkedHeader, turn, sessionId,
     : null;
   // The card above has said that it failed, when and why; here it is only the way to the details.
   const saidAbove = outcome?.tone === "failed" && failureOf(turn) !== null;
-  const label = saidAbove ? "Details" : [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled && quiet ? "Details" : "");
+  const label = saidAbove ? "Details" : [outcomePart, ended ? ended.short : null].filter(Boolean).join(" · ") || (settled ? "Details" : "");
   const icon = "-my-1 flex size-6 items-center justify-center rounded-control text-faint transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40";
   const hover = "opacity-0 transition-opacity duration-150 focus-visible:opacity-100 group-hover/turn:opacity-100";
   return (
     <div className="mt-1 flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-faint" data-testid="turn-footer">
       {settled ? (
         <TurnDetailsPopover turn={turn} fallback={fallback} label={label}>
-          {outcome && !quiet && !saidAbove && <OutcomeIcon tone={outcome.tone} />}
-          <span className={cn("tabular-nums", outcome?.tone === "failed" && !saidAbove && "text-destructive")}>{label}</span>
+          {outcome && !quiet && !saidAbove && !saidInHead && <OutcomeIcon tone={outcome.tone} />}
+          <span className={cn("tabular-nums", outcome?.tone === "failed" && !saidAbove && !saidInHead && "text-destructive")}>{label}</span>
         </TurnDetailsPopover>
       ) : (
         <MessageTime ts={ts} inline />
@@ -2089,7 +2079,7 @@ export function QueuedCard({
         {(onSendNow || onCancel) && (
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {onSendNow && (
-              <WithTooltip label="Interrupt the agent and send this now">
+              <WithTooltip label="Stop the agent and send this now">
                 <Button size="xs" variant="outline" className="shrink-0" onClick={onSendNow}>
                   <Send /> Send now
                 </Button>

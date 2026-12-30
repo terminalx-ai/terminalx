@@ -157,7 +157,7 @@ export function LinkDirectoryDialog({
                     <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 truncate font-medium text-foreground">{s.title}</span>
                     {s.branch && <span className="shrink-0 font-mono text-2xs text-muted-foreground">{s.branch}</span>}
-                    <span className="ml-auto max-w-[40%] truncate font-mono text-2xs text-faint">
+                    <span className="ml-auto max-w-[40%] truncate font-mono text-2xs text-faint" title={s.cwd}>
                       {shortFolderPath(s.cwd)}
                     </span>
                   </button>
@@ -182,7 +182,7 @@ export function LinkDirectoryDialog({
                   >
                     <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 truncate font-medium text-foreground">{project.name}</span>
-                    <span className="ml-auto max-w-[50%] truncate font-mono text-2xs text-faint">
+                    <span className="ml-auto max-w-[50%] truncate font-mono text-2xs text-faint" title={project.path}>
                       {shortFolderPath(project.path)}
                     </span>
                   </button>

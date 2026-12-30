@@ -55,6 +55,14 @@ export function moveReviewRanges(before: string, after: string, entries: DraftRe
   while (from < before.length && from < after.length && before[from] === after[from]) from++;
   let oldEnd = before.length, newEnd = after.length;
   while (oldEnd > from && newEnd > from && before[oldEnd - 1] === after[newEnd - 1]) { oldEnd--; newEnd--; }
+  // A note cut out next to one that begins alike ("src/…") can be read as cut a few characters further on. Of the
+  // readings that give the same text, take the one that takes a whole note away.
+  if (newEnd === from) {
+    for (let back = 0; ; back++) {
+      if (entries.some((entry) => from - back <= entry.from && oldEnd - back >= entry.to)) { from -= back; oldEnd -= back; newEnd -= back; break; }
+      if (from - back === 0 || before[from - back - 1] !== before[oldEnd - back - 1]) break;
+    }
+  }
   const delta = newEnd - oldEnd;
   return entries.flatMap((entry) => {
     if (oldEnd <= entry.from) return [{ ...entry, from: entry.from + delta, to: entry.to + delta }];
@@ -87,10 +95,37 @@ export function addReviewsToChat(workspace: string, tabId: string, comments: Rev
   pending.set(tabId, { text, entries });
 }
 
-/** How many review comments `text`, a tab's composer draft, still carries (PRO-392's "ready to send" strip). */
-export function pendingReviewCount(tabId: string, text: string): number {
+/** A note whose own first line is gone from the text is no longer that note. */
+function stillHolds(text: string, e: DraftReview): boolean {
+  const entry = text.slice(e.from, e.to);
+  return !e.location || entry.startsWith(e.location) || entry.includes(`\n${e.location}`);
+}
+
+/** The review comments `text`, a tab's composer draft, still carries, in the order they stand there. */
+export function pendingReviews(tabId: string, text: string): DraftReview[] {
   const held = pending.get(tabId);
-  return held ? moveReviewRanges(held.text, text, held.entries).length : 0;
+  if (!held) return [];
+  return moveReviewRanges(held.text, text, held.entries).filter((e) => stillHolds(text, e)).sort((a, b) => a.from - b.from);
+}
+export function pendingReviewCount(tabId: string, text: string): number {
+  return pendingReviews(tabId, text).length;
+}
+
+/** Take one comment out of a tab's draft, with the empty line that set it apart. What was typed around it stays. */
+export function removeReviewFromChat(tabId: string, review: ReviewRevision & { workspace: string }): void {
+  const text = getDraft(tabId);
+  const entries = pendingReviews(tabId, text);
+  const gone = entries.find((e) => e.workspace === review.workspace && e.id === review.id && e.revision === review.revision);
+  if (!gone) return;
+  let { from, to } = gone;
+  if (text.startsWith("\n\n", to)) to += 2;
+  else if (to === text.length && text.slice(0, from).endsWith("\n\n")) from -= 2;
+  const next = text.slice(0, from) + text.slice(to);
+  const rest = entries.filter((e) => e !== gone).map((e) => (e.from >= to ? { ...e, from: e.from - (to - from), to: e.to - (to - from) } : e));
+  // Said before the draft changes, so that nothing has to be worked out from the two texts.
+  if (rest.length) pending.set(tabId, { text: next, entries: rest });
+  else pending.delete(tabId);
+  setDraft(tabId, next);
 }
 
 /** Capture before the composer clears the draft; failure leaves comments unsent. */
@@ -103,10 +138,7 @@ export function captureReviewSend(tabId: string, text: string): DraftReview[] {
   const entries = held.text.trim() === text
     ? held.entries.map((e) => ({ ...e, from: Math.max(0, e.from - leading), to: Math.min(text.length, e.to - leading) }))
     : moveReviewRanges(held.text, text, held.entries);
-  return entries.filter((e) => {
-    const entry = text.slice(e.from, e.to);
-    return !e.location || entry.startsWith(e.location) || entry.includes(`\n${e.location}`);
-  });
+  return entries.filter((e) => stillHolds(text, e));
 }
 const listeners = new Set<(workspace?: string) => void>();
 export function onReviewsChanged(listener: (workspace?: string) => void): () => void { listeners.add(listener); return () => { listeners.delete(listener); }; }
