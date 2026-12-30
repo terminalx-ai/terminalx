@@ -4140,6 +4140,8 @@ pub fn structured_event_to_payloads(event: &StructuredEvent) -> Vec<crate::event
                 handoff: None,
             }]
         }
+        // Whose they are is said where they are published.
+        StructuredEvent::OfSubagent { event, .. } => structured_event_to_payloads(event),
         StructuredEvent::ConfigOptionsUpdated { .. }
         | StructuredEvent::SlashCommandsUpdated { .. } => Vec::new(),
         StructuredEvent::RetryNotice { cause } => vec![Payload::Status {

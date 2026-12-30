@@ -818,6 +818,12 @@ pub enum StructuredEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// What a sub-agent did that the call `parent` of the turn started: a tool it
+    /// called, or that tool's result. The main agent's chat takes neither for its own.
+    OfSubagent {
+        parent: String,
+        event: Box<StructuredEvent>,
+    },
     /// Dynamically advertised models, thinking levels, and session modes from the provider.
     ConfigOptionsUpdated {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

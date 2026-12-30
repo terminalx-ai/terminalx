@@ -5371,6 +5371,58 @@ fn handover_protects_work_for_every_structured_provider() {
     }
 }
 
+/// Recorded from Claude Code 2.1.358 (`claude_subagent_2_1_358.provenance.json`): in one turn the main agent makes two
+/// tasks and starts a sub-agent, which makes two of its own, changes the first two and lists the files.
+#[test]
+fn a_sub_agents_work_over_pipes_is_not_the_main_agents() {
+    use crate::structured_chat::claude_stdio::ClaudeStreamParser;
+    let rig = Rig::new();
+    let streamed = Mutex::new(String::new());
+    let mut parser = ClaudeStreamParser::new("chat");
+    rig.rt.lock().unwrap().open_turn();
+    for line in include_str!("structured_chat/fixtures/claude_subagent_2_1_358.jsonl").lines() {
+        for event in parser.parse_line(line, 0).events {
+            rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+        }
+    }
+    let calls = |whose: Option<&str>| -> Vec<String> {
+        rig.events().into_iter().filter(|event| event.subagent.as_ref().map(|agent| agent.id.as_str()) == whose).filter_map(|event| match event.payload {
+            Payload::ToolCallStarted { name, input, .. } => Some(format!("{name} {}", input["subject"].as_str().or(input["taskId"].as_str()).unwrap_or_default()).trim_end().to_owned()),
+            _ => None,
+        }).collect()
+    };
+    assert_eq!(calls(None), ["ToolSearch", "TaskCreate Main one", "TaskCreate Main two", "TaskUpdate 1", "Agent"]);
+    assert_eq!(calls(Some("toolu_5")), ["ToolSearch", "TaskCreate Sub one", "TaskCreate Sub two", "TaskUpdate 1", "TaskUpdate 2", "Bash"]);
+    // Each result stands with the call it answers.
+    let results = |whose: Option<&str>| rig.events().into_iter().filter(|event| event.subagent.as_ref().map(|agent| agent.id.as_str()) == whose
+        && matches!(event.payload, Payload::ToolCallCompleted { .. })).count();
+    assert_eq!((results(None), results(Some("toolu_5"))), (5, 6));
+    let said: Vec<String> = rig.events().into_iter().filter_map(|event| match event.payload { Payload::AssistantText { text, .. } => Some(text), _ => None }).collect();
+    assert_eq!(said, ["Main ends."]);
+    assert!(!rig.turn_open());
+}
+
+/// A sub-agent can go on after the turn that started it: that is no new turn of the main agent's, and its failure ends none.
+#[test]
+fn a_sub_agent_over_pipes_neither_opens_nor_ends_a_turn() {
+    use crate::structured_chat::claude_stdio::ClaudeStreamParser;
+    let rig = Rig::new();
+    let streamed = Mutex::new(String::new());
+    let mut parser = ClaudeStreamParser::new("chat");
+    let mut read = |line: Value| for event in parser.parse_line(&line.to_string(), 0).events {
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &event, &streamed);
+    };
+    let of_sub_agent = |message: Value, error: Option<&str>| json!({ "type": "assistant", "parent_tool_use_id": "toolu_1", "message": message, "error": error });
+    let call = json!({ "content": [{ "type": "tool_use", "id": "toolu_2", "name": "Read", "input": { "file_path": "README.md" } }] });
+    rig.rt.lock().unwrap().open_turn();
+    read(of_sub_agent(json!({ "content": [{ "type": "text", "text": "API Error: 500" }] }), Some("server_error")));
+    assert!(rig.turn_open(), "its failure is its call's result");
+    read(json!({ "type": "result", "subtype": "success", "is_error": false, "num_turns": 1, "result": "Started it." }));
+    assert!(!rig.turn_open());
+    read(of_sub_agent(call, None));
+    assert!(!rig.turn_open(), "nobody asked the main agent anything");
+}
+
 #[test]
 fn structured_task_reports_require_a_matching_launch_and_keep_the_command() {
     use crate::structured_chat::provider::{StructuredEvent, ToolCallStatus};

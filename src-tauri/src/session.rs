@@ -5426,6 +5426,22 @@ impl SessionManager {
             }
         }
 
+        // A sub-agent's work, under the call that started it as in a terminal: it opens no turn of the main agent's,
+        // answers no message, and its commands and step list are its own.
+        if let StructuredEvent::OfSubagent { parent, .. } = event {
+            let mut rt = rt_arc.lock().unwrap();
+            if cb_token.is_some_and(|token| rt.stopping || rt.structured_callback_token != Some(token)) {
+                return;
+            }
+            rt.last_activity = Instant::now();
+            self.stall_disproved(&mut rt);
+            let whose = SubagentRef { id: parent.clone(), label: None };
+            for payload in structured_event_to_payloads(event) {
+                self.agent_progress(&mut rt, &payload, false);
+                self.publish(&mut rt, payload, Some(whose.clone()));
+            }
+            return;
+        }
         if let StructuredEvent::BackgroundTask { task_id, tool_use_id, running, label, output_file } = event {
             let mut rt = rt_arc.lock().unwrap();
             let provisional = tool_use_id.as_ref().and_then(|id| rt.structured_bg_tasks.remove(id));

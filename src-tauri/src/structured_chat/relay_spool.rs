@@ -375,6 +375,9 @@ fn approx_structured_event_bytes(event: &StructuredEvent) -> usize {
             .len()
             .saturating_add(label.as_ref().map_or(0, String::len))
             .saturating_add(error.as_ref().map_or(0, String::len)),
+        StructuredEvent::OfSubagent { parent, event } => {
+            parent.len().saturating_add(approx_structured_event_bytes(event))
+        }
         StructuredEvent::ConfigOptionsUpdated { models, thinking_levels, modes, .. } => models
             .len()
             .saturating_mul(64)
@@ -698,6 +701,14 @@ mod tests {
         let stale = spool.replay_since(0);
         assert!(stale.gap_detected);
         assert_eq!(stale.oldest_available_seq, Some(3));
+    }
+
+    #[test]
+    fn a_sub_agents_event_counts_with_what_it_carries() {
+        let result = StructuredEvent::ToolResult { call_id: "call-1".into(), output: "x".repeat(4096), is_error: false, exit_code: None };
+        let own = approx_structured_event_bytes(&result);
+        let of_subagent = StructuredEvent::OfSubagent { parent: "call-0".into(), event: Box::new(result) };
+        assert!(approx_structured_event_bytes(&of_subagent) > own);
     }
 
     #[test]

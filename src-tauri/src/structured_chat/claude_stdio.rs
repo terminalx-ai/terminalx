@@ -593,6 +593,14 @@ impl ClaudeStreamParser {
         }
 
         let frame_type = v["type"].as_str().unwrap_or("");
+        // A sub-agent's messages come between the main agent's, under the id of the call that started it. Its failure
+        // is that call's result, not the turn's end.
+        if let Some(parent) = v["parent_tool_use_id"].as_str().filter(|id| !id.is_empty()) {
+            if matches!(frame_type, "assistant" | "user" | "stream_event") {
+                out.events = subagent_events(parent, v);
+                return out;
+            }
+        }
         match frame_type {
             "system" => {
                 let subtype = v["subtype"].as_str().unwrap_or("");
@@ -781,17 +789,7 @@ impl ClaudeStreamParser {
                                 full_text.push_str(t);
                             }
                         }
-                        "tool_use" => {
-                            let call_id = block["id"].as_str().unwrap_or("").to_string();
-                            let name = block["name"].as_str().unwrap_or("Tool").to_string();
-                            let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
-                            out.events.push(StructuredEvent::ToolUse {
-                                call_id,
-                                name,
-                                input,
-                                status: ToolCallStatus::Running,
-                            });
-                        }
+                        "tool_use" => out.events.push(tool_use(block)),
                         _ => {}
                     }
                 }
@@ -812,26 +810,7 @@ impl ClaudeStreamParser {
             "user" => {
                 for block in v["message"]["content"].as_array().into_iter().flatten() {
                     if block["type"] == "tool_result" {
-                        let call_id = block["tool_use_id"].as_str().unwrap_or("").to_string();
-                        let output = block["content"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| {
-                                block["content"]
-                                    .as_array()
-                                    .into_iter()
-                                    .flatten()
-                                    .filter_map(|b| b["text"].as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            });
-                        let is_error = block["is_error"] == true;
-                        out.events.push(StructuredEvent::ToolResult {
-                            call_id,
-                            output,
-                            is_error,
-                            exit_code: None,
-                        });
+                        out.events.push(tool_result(block));
                     }
                 }
             }
@@ -1003,6 +982,39 @@ impl ClaudeStreamParser {
 
         out
     }
+}
+
+/// The call a `tool_use` block of a whole message makes.
+fn tool_use(block: &Value) -> StructuredEvent {
+    StructuredEvent::ToolUse {
+        call_id: block["id"].as_str().unwrap_or("").to_string(),
+        name: block["name"].as_str().unwrap_or("Tool").to_string(),
+        input: block.get("input").cloned().unwrap_or_else(|| json!({})),
+        status: ToolCallStatus::Running,
+    }
+}
+
+/// What a `tool_result` block says its call gave.
+fn tool_result(block: &Value) -> StructuredEvent {
+    let output = block["content"].as_str().map(str::to_owned).unwrap_or_else(|| {
+        block["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")
+    });
+    StructuredEvent::ToolResult {
+        call_id: block["tool_use_id"].as_str().unwrap_or("").to_string(),
+        output,
+        is_error: block["is_error"] == true,
+        exit_code: None,
+    }
+}
+
+/// What a sub-agent's message holds for the chat: its calls and their results.
+/// Its words are for the main agent, which gets them as its call's result.
+fn subagent_events(parent: &str, v: &Value) -> Vec<StructuredEvent> {
+    v["message"]["content"].as_array().into_iter().flatten().filter_map(|block| match block["type"].as_str() {
+        Some("tool_use") => Some(tool_use(block)),
+        Some("tool_result") => Some(tool_result(block)),
+        _ => None,
+    }).map(|event| StructuredEvent::OfSubagent { parent: parent.to_owned(), event: Box::new(event) }).collect()
 }
 
 /// How loudly a stopped turn is logged: a stop the user asked for is routine; one

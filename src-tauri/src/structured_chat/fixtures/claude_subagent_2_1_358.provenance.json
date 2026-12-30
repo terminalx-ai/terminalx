@@ -1,0 +1,10 @@
+{
+  "claudeVersion": "2.1.358",
+  "capturedAt": "2026-12-30",
+  "source": "claude -p with stream-json both ways, --include-partial-messages, --permission-prompt-tool stdio and CLAUDE_CODE_ENABLE_TODO_TOOLS=1, in an isolated HOME without a sign-in, and a model service on localhost that made the calls.",
+  "selection": "One turn: the main agent makes two tasks, then starts a sub-agent in the foreground that makes two of its own, changes #1 and #2, and lists the files. Partial messages (none was the sub-agent's), status and progress lines are left out; of the rest, only the fields a reader of the chat uses. Ids, the session and the sub-agent's order were replaced.",
+  "notes": [
+    "Every line of the sub-agent carries parent_tool_use_id, the id of the Agent call that started it. The main agent's lines have none.",
+    "The tasks of one session are numbered together: the sub-agent's first is #3."
+  ]
+}

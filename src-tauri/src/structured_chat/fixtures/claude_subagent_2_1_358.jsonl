@@ -1,0 +1,28 @@
+{"type":"system","subtype":"init","session_id":"session","model":"claude-opus-5-6"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"ToolSearch","input":{"query":"select:TaskCreate,TaskUpdate","max_results":2}}]},"session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"tool_reference","tool_name":"TaskCreate"},{"type":"tool_reference","tool_name":"TaskUpdate"}]}]},"session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"TaskCreate","input":{"subject":"Main one","description":"Main one","activeForm":"Main one"}}]},"session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_2","type":"tool_result","content":"Task #1 created successfully: Main one"}]},"session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_3","name":"TaskCreate","input":{"subject":"Main two","description":"Main two","activeForm":"Main two"}}]},"session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_3","type":"tool_result","content":"Task #2 created successfully: Main two"}]},"session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_4","name":"TaskUpdate","input":{"taskId":"1","status":"in_progress"}}]},"session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_4","type":"tool_result","content":"Updated task #1 status"}]},"session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_5","name":"Agent","input":{"description":"Look around","subagent_type":"general-purpose","run_in_background":false,"prompt":"Look around and report."}}]},"session_id":"session"}
+{"type":"system","subtype":"task_started","task_id":"task","tool_use_id":"toolu_5","description":"Look around","is_backgrounded":false,"session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Look around and report."}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_6","name":"ToolSearch","input":{"query":"select:TaskCreate,TaskUpdate","max_results":2}}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_6","content":[{"type":"tool_reference","tool_name":"TaskCreate"},{"type":"tool_reference","tool_name":"TaskUpdate"}]}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_7","name":"TaskCreate","input":{"subject":"Sub one","description":"Sub one","activeForm":"Sub one"}}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_7","type":"tool_result","content":"Task #3 created successfully: Sub one"}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_8","name":"TaskCreate","input":{"subject":"Sub two","description":"Sub two","activeForm":"Sub two"}}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_8","type":"tool_result","content":"Task #4 created successfully: Sub two"}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_9","name":"TaskUpdate","input":{"taskId":"1","status":"completed"}}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_9","type":"tool_result","content":"Updated task #1 status"}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_10","name":"TaskUpdate","input":{"taskId":"2","status":"in_progress"}}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_10","type":"tool_result","content":"Updated task #2 status"}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_11","name":"Bash","input":{"command":"ls","description":"List the files"}}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_11","type":"tool_result","content":"README.md","is_error":false}]},"parent_tool_use_id":"toolu_5","session_id":"session"}
+{"type":"system","subtype":"task_notification","task_id":"task","tool_use_id":"toolu_5","status":"completed","summary":"Sub says so.","session_id":"session"}
+{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_5","type":"tool_result","content":[{"type":"text","text":"Sub says so."}]}]},"session_id":"session"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Main ends."}]},"session_id":"session"}
+{"session_id":"session","terminal_reason":"completed","is_error":false,"num_turns":6,"subtype":"success","result":"Main ends.","type":"result"}
