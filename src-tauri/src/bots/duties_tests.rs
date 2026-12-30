@@ -822,6 +822,64 @@ fn a_run_whose_session_is_gone_times_out_once() {
     assert_eq!(runs(&duty).into_iter().find(|value| value.run_id == run.run_id).unwrap().ended_at, once, "not timed out again");
 }
 
+/// A run that asked its owner something is not stopped for the time they take to answer: its question would go with
+/// it, and the next run would only ask again. What it works itself still counts, before the question and after it.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_run_that_waits_for_its_owner_is_not_timed_out_and_the_wait_does_not_count() {
+    let rig = rig();
+    let (_dir, _claude) = stand_in_claude();
+    let _ready = AgentReady::on();
+    let bot = rig.hire("cto", "Atlas");
+    let duty = rig.add(&bot, Some("echo found"), true);
+    run_now(&rig, &bot, &duty);
+    let run = wait_run(&duty, |run| run.session_id.is_some());
+    let (session, tab) = (run.session_id.clone().unwrap(), run.tab_id.clone().unwrap());
+    wait_sent(&session);
+    // Its agent's question open, or answered.
+    let asks = |open: bool| {
+        if open {
+            rig.manager.put_question_for_tests(&session, &tab, "AskUserQuestion", json!({"questions": [{"question": "Rerun it?"}]}));
+        } else {
+            rig.manager.set_wait_state_for_tests(&session, &tab, index::TabStatus::InProgress, false);
+        }
+    };
+    let began = |minutes: i64| {
+        automation_store::replace_run(&duty.id, &run.run_id, |run| {
+            run.started_at = Some((Utc::now() - chrono::TimeDelta::minutes(minutes)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+    };
+    let now = || runs(&duty).into_iter().find(|value| value.run_id == run.run_id).unwrap();
+    let limit = i64::from(RUN_TIMEOUT_MINUTES);
+
+    // It asked before its time was up, and nobody has answered for hours.
+    asks(true);
+    crate::automations::evaluate(&rig.host()).unwrap();
+    began(limit * 10);
+    due_now(&duty);
+    crate::automations::evaluate(&rig.host()).unwrap();
+    assert!(!now().status.is_terminal(), "still waiting for its owner: {:?}", now());
+    let skipped = runs(&duty).into_iter().next().unwrap();
+    assert_eq!(skipped.error.as_deref(), Some("Skipped: its previous run waits for your answer."), "{skipped:?}");
+
+    // Answered: the hours it waited are not its own time, so it goes on.
+    automation_store::replace_run(&duty.id, &run.run_id, |run| {
+        run.unknown.insert("waitingSince".into(), json!((Utc::now() - chrono::TimeDelta::minutes(limit * 10 - 5)).to_rfc3339()));
+        Ok(())
+    })
+    .unwrap();
+    asks(false);
+    crate::automations::evaluate(&rig.host()).unwrap();
+    assert!(!now().status.is_terminal(), "five minutes of its own: {:?}", now());
+
+    // Past its own time it is stopped, as any run.
+    began(limit * 11);
+    crate::automations::evaluate(&rig.host()).unwrap();
+    assert_eq!(now().status, AutomationRunStatus::TimedOut);
+}
+
 /// PRO-492: a run that ends with no reply is reported as such, never taken for "nothing new".
 #[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
@@ -920,4 +978,68 @@ fn the_time_zone_of_a_windows_computer_is_its_own() {
     if std::env::var_os("TZ").is_none() {
         assert_eq!(local_timezone(), name);
     }
+}
+
+/// A duty whose bot cannot be read does not run, and its history says why: silence would look like a quiet bot.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_duty_whose_bot_cannot_be_read_says_so_in_its_history() {
+    let rig = rig();
+    let bot = rig.hire("cto", "Atlas");
+    let duty = rig.add(&bot, None, true);
+    due_now(&duty);
+    std::fs::write(crate::store::root().unwrap().join("bots.json"), "{broken").unwrap();
+    crate::automations::evaluate(&rig.host()).unwrap();
+    let run = runs(&duty).into_iter().next().expect("the skipped run");
+    assert_eq!(run.status, AutomationRunStatus::Cancelled);
+    assert!(run.error.as_deref().unwrap().starts_with("Skipped: its bot could not be read"), "{run:?}");
+    assert!(run.session_id.is_none());
+}
+
+/// A bot hired while its duties could not be saved gets them later by itself, each once.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn duties_that_could_not_be_made_at_hire_are_made_later() {
+    let rig = rig();
+    let names = |bot: &Bot| {
+        let mut names: Vec<String> = duties_of(&bot.id).unwrap().into_iter().map(|duty| duty.name).collect();
+        names.sort();
+        names
+    };
+    let whole = names(&rig.hire("cto", "Atlas"));
+    assert!(whole.len() > 2, "{whole:?}");
+    let file = crate::store::root().unwrap().join("automations.json");
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "{broken").unwrap();
+    let iris = rig.hire("cto", "Iris");
+    std::fs::write(&file, kept).unwrap();
+    assert!(names(&iris).is_empty());
+    for _ in 0..2 {
+        crate::automations::evaluate(&rig.host()).unwrap();
+        assert_eq!(names(&iris), whole);
+        assert!(!super::super::get(&iris.id).unwrap().unknown.contains_key("dutiesMissing"));
+    }
+    // One its owner removed does not come back.
+    let role = duties_of(&iris.id).unwrap().into_iter().find(|duty| super::super::builtins::of(duty).is_none()).unwrap();
+    rig.bots("dutyDelete", json!({"id": iris.id, "dutyId": role.id})).unwrap();
+    crate::automations::evaluate(&rig.host()).unwrap();
+    assert_eq!(names(&iris).len(), whole.len() - 1);
+}
+
+/// A duty of a bot on Codex runs in a terminal, whatever its chats use: the hooks there are where the bot's gate meets
+/// every call, also at full access, where nothing is asked for.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_codex_duty_runs_where_the_bots_gate_meets_every_call() {
+    let rig = rig();
+    let bot = rig.hire("cto", "Atlas");
+    let bot = super::super::update(rig.sink.as_ref(), &bot.id, serde_json::from_value(json!({"harness": "codex"})).unwrap()).unwrap();
+    let mut settings = crate::store::settings::load();
+    settings.experimental.native_codex = true;
+    crate::store::settings::save(&settings).unwrap();
+    let duty = rig.add(&bot, None, false);
+    let run: AutomationRun = serde_json::from_value(json!({"runId": "r1", "automationId": duty.id, "runNumber": 1, "trigger": "manual", "status": "running"})).unwrap();
+    let entry = open_session(rig.sink.as_ref(), &duty, &run).unwrap();
+    assert_eq!((entry.tabs[0].harness.as_str(), entry.tabs[0].transport), ("codex", index::AgentTransport::Pty));
+    assert_eq!(entry.tabs[0].permission_mode, chat::permission_mode(&bot.access));
 }

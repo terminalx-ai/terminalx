@@ -14,6 +14,7 @@ vi.mock("@/lib/api", () => ({ pty: { busy: mocks.busy, listeningSessions: mocks.
 vi.mock("@/lib/terminal", () => ({ useTerminals: () => ({ panes: mocks.panes }) }));
 vi.mock("@/lib/sessions", () => ({
   useSessionStore: () => ({ workspaces: mocks.workspaces, sessions: mocks.sessions }),
+  useSessionSelector: <T,>(select: (store: { workspaces: typeof mocks.workspaces; sessions: typeof mocks.sessions }) => T) => select({ workspaces: mocks.workspaces, sessions: mocks.sessions }),
   conversationTitle: (session: SessionEntry) => session.tabs[0]?.title ?? session.title,
   refreshWorkspaces: mocks.refresh,
   archiveSession: vi.fn(),

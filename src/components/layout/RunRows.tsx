@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { isUnread } from "@/lib/dashboard";
 import { PIECE_STATE_LABEL, numberList, pieceNumbers } from "@/lib/orchestration";
 import { useSessionRowStatuses } from "@/lib/sessionRowStatus";
-import { useSessionStore } from "@/lib/sessions";
+import { useSessionSelector } from "@/lib/sessions";
 import { familyNeeds, familyRows, modelTier, needsMark, orderWorkers, runningWorkers, runProgress, runSpend, tryOf, workerModel, workerTitle, type FamilyRow, type Need, type WorkerTry } from "@/lib/runFamily";
 import { SESSION_STATUSES, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import type { Run, RunPiece } from "@/types/orchestration";
@@ -71,13 +71,15 @@ export function TryMark({ found }: { found: WorkerTry | null }) {
   );
 }
 
+const NO_SESSIONS: SessionEntry[] = [];
 const fallback = SESSION_STATUSES.find((status) => status.id === "no_changes")!;
 
 export type LeadSummary = NonNullable<ReturnType<typeof useLeadSummary>>;
 
 /** What a lead row shows of its family: what waits on the person, what runs, and how far the run is. `null` for any other row. */
 export function useLeadSummary(family: LeadFamily | null) {
-  const { sessions } = useSessionStore();
+  // Only a lead adds its workers up: any other row is not drawn again for a change to some session.
+  const sessions = useSessionSelector((store) => (family ? store.sessions : NO_SESSIONS));
   const statuses = useSessionRowStatuses(useMemo(() => (family ? [family.lead, ...family.workers] : []), [family]));
   return useMemo(() => {
     if (!family) return null;

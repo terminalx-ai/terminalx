@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
-import { openBot, openBots, openWelcome, useSessionStore } from "@/lib/sessions";
+import { botOf } from "@/lib/botChats";
+import { getSessionStore, openBot, openBots, openWelcome, selectSession, useSessionStore } from "@/lib/sessions";
 
 /**
  * Which Bots screen the main slot shows while the view is `bots` (PRO-467): the team (23.02, or 23.11 with no bots),
@@ -9,14 +10,14 @@ import { openBot, openBots, openWelcome, useSessionStore } from "@/lib/sessions"
  */
 export type BotsPage = { page: "team"; focus?: boolean } | { page: "settings"; botId: string } | { page: "roleMemory"; botId: string } | { page: "duties" } | { page: "brief" } | { page: "handoffs"; number?: number };
 
-/** Contextual Right Inspector tabs on `BotView` (4-tab layout + legacy aliases). */
+/** The pages of the right panel's Bot tab (four, and the names older callers use for them). */
 export type BotInspectorTab = "home" | "connectors" | "chats" | "files" | "work" | "duties" | "setup";
 
 export interface BotInspectorRequest {
   botId: string;
   tab: BotInspectorTab;
   subSection?: string;
-  /** Monotonic sequence so repeated requests for the same tab still trigger the inspector. */
+  /** Monotonic sequence so asking for the same page again shows it again. */
   seq: number;
 }
 
@@ -34,13 +35,17 @@ function notifyInspector() {
 }
 
 /**
- * Open a bot's `BotView` directly with its contextual Right Inspector on `tab` (and optional `subSection`).
+ * Open a bot with the right panel's Bot tab on `tab` (and optional `subSection`): beside the chat of the bot that is
+ * open already, else beside its home chat.
  */
 export function openBotInspector(botId: string, tab: BotInspectorTab, subSection?: string) {
   inspectorSeq += 1;
   inspectorRequest = subSection !== undefined ? { botId, tab, subSection, seq: inspectorSeq } : { botId, tab, seq: inspectorSeq };
   notifyInspector();
-  openBot(botId);
+  const { sessions, selectedSessionId } = getSessionStore();
+  const shown = selectedSessionId ? sessions.find((session) => session.id === selectedSessionId) : undefined;
+  if (shown && botOf(shown) === botId) selectSession(shown.id);
+  else openBot(botId);
 }
 
 /** Subscribe to the latest contextual inspector navigation request. */

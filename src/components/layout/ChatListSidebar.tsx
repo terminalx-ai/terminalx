@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
+import { botFoldsHolding, placeBotSessions, useBotSidebarGroups } from "@/components/bots/botSidebarGroups";
 import { LocalSidebarSections, sectionRows } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
 import { SquarePen } from "@/icons";
@@ -13,14 +14,14 @@ import { legacyReviewerSessions, sessionPipelines, useIssuePipelines } from "@/l
 import type { SessionEntry } from "@/types/session";
 import { isLocalKey } from "@/types/target";
 import { AppDestinations, SidebarVisibilityContext, useResolvedSidebarVisibility, type RailProps } from "./ProjectRail";
-import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, sessionsUnderBots, useAutoPin, useMetaHeld, useSidebarQuickJump, useSidebarScrollRestore } from "./SessionSidebar";
+import { ArchivedFooterEntry, ArchivedSidebarView, ConversationRow, FilteredEmpty, ListHeading, PinnedGroup, QuickJumpContext, RemovedWorkspaces, SidebarFooter, archivedConversations, conversationLink, handleSidebarListKeyDown, isHiddenWorkerSession, locationOf, orderConversations, useAutoPin, useMetaHeld, useRevealSelected, useSidebarQuickJump, useSidebarScrollRestore, useStableSlots } from "./SessionSidebar";
 import { SidebarBulkBar } from "./SidebarBulkBar";
 import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
 import { MachinesSection } from "@/components/machines/MachinesSection";
 import { CloudOrganizations } from "./CloudOrganizations";
 import { useSidebarOrder, customSessionOrder } from "@/lib/sidebarOrder";
 import { SortableActivityList, SortableStatusGroups, SidebarDragScope, SidebarSortList, SidebarOrderError } from "./SidebarSort";
-import { listedUnderBot } from "@/lib/botChats";
+import { splitBotSessions } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
 import { groupSessionsByStatus } from "@/lib/sidebarView";
 import { useSessionRowFacts } from "@/lib/sessionRowStatus";
@@ -54,18 +55,22 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   // One row per session: a pipeline's reviewer that was opened as a session of its own folds under its author's (PRO-331).
   const pipelines = useIssuePipelines();
   const folded = useMemo(() => legacyReviewerSessions(pipelines, store.sessions), [pipelines, store.sessions]);
-  // A bot's chats stay under BotsSidebarSection in both flat list and by-status modes so they never duplicate.
+  // A bot's chats stay under BotsSidebarSection in both flat list and by-status modes so they never duplicate. What a
+  // bot started is listed here like any other session.
   const { bots } = useBotStore();
+  const botsShown = visibility.showBots && showLocal;
+  const underBots = useMemo(() => splitBotSessions(store.sessions, visibility.showBots ? bots : []).under, [store.sessions, bots, visibility.showBots]);
+  const botGroups = useBotSidebarGroups(visibility.showWorkerSessions);
   const rows = useMemo(
     () =>
       store.sessions.filter(
         (session) =>
           !folded.has(session.id) &&
-          !listedUnderBot(session, bots) &&
+          !underBots.has(session.id) &&
           (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
           passesSidebarViewFilters(session, prefs, store.selectedSessionId),
       ),
-    [folded, bots, store.sessions, store.selectedSessionId, visibility.showWorkerSessions, prefs],
+    [folded, underBots, store.sessions, store.selectedSessionId, visibility.showWorkerSessions, prefs],
   );
   const selectedRow = store.selectedSessionId ? (folded.get(store.selectedSessionId) ?? store.selectedSessionId) : null;
   const conversations = useMemo(
@@ -140,7 +145,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
           for (const s of group.sessions) push(s.id, drawn && (open || s.id === store.selectedSessionId));
         }
       };
-      for (const id of sessionsUnderBots(store.sessions, bots, sidebarSort, order)) list.add(id);
+      if (botsShown) placeBotSessions(botGroups, isFoldOpen(prefs.sidebarSections, "list:bots", true), push);
       if (!byStatus) {
         const pinnedOpen = !visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true);
         for (const s of orderConversations(pinned, selectedRow, false, sidebarSort, order)) push(s.id, pinnedOpen);
@@ -172,8 +177,8 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
   }, [
     showLocal,
     showArchived,
-    bots,
-    store.sessions,
+    botsShown,
+    botGroups,
     byStatus,
     pinned,
     visibility.showPinnedHeader,
@@ -191,8 +196,18 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
     removed,
     store.selectedSessionId,
   ]);
-  const quickJumpValue = useMemo(() => ({ held: metaHeld, slots }), [metaHeld, slots]);
-  useSidebarQuickJump(slots, sidebarList, folded);
+  const shownSlots = useStableSlots(slots);
+  const quickJumpValue = useMemo(() => ({ held: metaHeld, slots: shownSlots }), [metaHeld, shownSlots]);
+  useSidebarQuickJump(shownSlots, sidebarList, folded);
+  // A folded status group keeps the open session's row in view by itself; the other folds are opened for it.
+  useRevealSelected(navRef, selectedRow, (id) => {
+    if (!showLocal || showArchived) return [];
+    const underBot = botsShown ? botFoldsHolding(botGroups, id) : [];
+    if (underBot.length) return underBot;
+    if (pinnedIds.has(id)) return visibility.showPinnedHeader ? ["pinned"] : [];
+    const section = sectioned.sections.find(({ items }) => items.some((session) => session.id === id));
+    return section ? [`local-section:${section.section.id}`] : [];
+  });
 
   const openArchivedSubView = () => {
     if (filter.filter !== "all") setSidebarFilter("all");
@@ -259,7 +274,7 @@ export function ChatListSidebar({ onHide, onOpenSettings, onOpenAccount, onSearc
         {showArchived ? null : (
         <>
         {/* Bots (SuperDesign 45.01): expandable per-bot session tree above Sessions in both flat list and by-status modes. */}
-        {visibility.showBots && showLocal && <BotsSidebarSection />}
+        {botsShown && <BotsSidebarSection groups={botGroups} />}
         <ListHeading label="Sessions" note={byStatus ? "by status" : hasSections ? "sections" : undefined} actions={<ViewMenu />} />
         {/* One drag scope: sessions move between the sections and the main list (PRO-174). */}
         {showLocal && (

@@ -34,7 +34,7 @@ pub fn call(manager: &SessionManager, operation: &str, params: &Value) -> Result
     super::require_enabled()?;
     let id = || params["id"].as_str().ok_or_else(|| super::refused("id must be a string"));
     match operation {
-        "list" => list(manager),
+        "list" => list(manager, None),
         "home" => home(manager, id()?),
         "items" => items::listing(&super::get(id()?)?.id),
         "answer" => {
@@ -70,15 +70,15 @@ pub fn workspace_call(manager: &SessionManager, operation: &str, params: &Value,
     let mine: BTreeSet<String> = super::listing()?.bots.into_iter().filter(|bot| bot.runs_on.here() && super::moving::belongs_to(bot, user)).map(|bot| bot.id).collect();
     match operation {
         "list" => {
-            let mut answer = list(manager)?;
+            let mut answer = list(manager, Some(&mine))?;
             let keep = |value: &Value| value["botId"].as_str().or_else(|| value["id"].as_str()).is_some_and(|id| mine.contains(id));
-            for path in [&["bots", "bots"][..], &["team"], &["needsYou", "entries"], &["needsYou", "counts"], &["needsYou", "undelivered"]] {
-                let mut at = &mut answer;
-                for key in path {
-                    at = &mut at[*key];
-                }
-                if let Some(entries) = at.as_array_mut() {
-                    entries.retain(keep);
+            // Only these bots were read. Held once more, for every list there is: one that names no bot goes.
+            for list in answer["needsYou"].as_object_mut().into_iter().flat_map(|part| part.values_mut()).filter_map(Value::as_array_mut) {
+                list.retain(keep);
+            }
+            for path in ["/bots/bots", "/team"] {
+                if let Some(list) = answer.pointer_mut(path).and_then(Value::as_array_mut) {
+                    list.retain(keep);
                 }
             }
             answer["bots"]["unreadable"] = json!(0);
@@ -99,10 +99,12 @@ pub fn workspace_call(manager: &SessionManager, operation: &str, params: &Value,
 ///
 /// `working` is its most recently changed item in progress; with none, what its
 /// sessions in a turn are on (PRO-515: a bot whose chat, duty or worker runs
-/// is never sent as doing nothing). Sessions that cannot be read leave the item's line alone.
-fn list(manager: &SessionManager) -> Result<Value> {
-    let listing = super::listing()?;
-    let needs_you = items::needs_you(manager)?;
+/// is never sent as doing nothing). Sessions that cannot be read leave the item's line alone. `only`: the bots the
+/// caller may see, by id; every bot when `None`.
+fn list(manager: &SessionManager, only: Option<&BTreeSet<String>>) -> Result<Value> {
+    let mut listing = super::listing()?;
+    listing.bots.retain(|bot| only.is_none_or(|only| only.contains(&bot.id)));
+    let needs_you = items::needs_you(manager, only)?;
     let duties = next_checks();
     let sessions = index::load().unwrap_or_else(|error| {
         log::warn!("read the sessions to say what each bot is doing: {error:#}");

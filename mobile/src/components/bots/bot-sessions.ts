@@ -99,6 +99,10 @@ function summaryState(summary: SessionSummary | undefined): {
   return { running, unread, failed };
 }
 
+/** What an agent asks in one of the bot's sessions: a question, or whether it may do something. */
+type SessionAsk = Exclude<NeedsYouEntry, { kind: "item" }>;
+const askPreview = (entry: SessionAsk): string | undefined => (entry.kind === "permission" ? entry.what : entry.questions[0]?.question);
+
 /**
  * Combines a bot's `BotChat[]` (from `bots.home`), cross-bot `NeedsYouEntry[]`,
  * `BotTeamLine`, and live `SessionSummary[]` into normalized, sorted session rows.
@@ -120,15 +124,15 @@ export function buildBotSessions({
 }): BotSessionRowItem[] {
   const sessionsById = new Map(appSessions.map((s) => [s.id, s]));
   const botEntries = needsYouEntries.filter((e) => e.botId === bot.id);
-  const agentQuestionBySession = new Map<string, Extract<NeedsYouEntry, { kind: "agentQuestion" }>>();
+  const askingBySession = new Map<string, SessionAsk>();
   let hasItemQuestion = false;
   let firstItemQuestionText: string | undefined;
   let firstItemQuestionAt = "";
 
   for (const entry of botEntries) {
-    if (entry.kind === "agentQuestion") {
-      agentQuestionBySession.set(entry.sessionId, entry);
-    } else if (entry.kind === "item") {
+    if (entry.kind !== "item") {
+      askingBySession.set(entry.sessionId, entry);
+    } else {
       hasItemQuestion = true;
       if (!firstItemQuestionText) {
         firstItemQuestionText = entry.item.question?.text ?? entry.item.title;
@@ -143,7 +147,7 @@ export function buildBotSessions({
   for (const chat of chats) {
     seenSessionIds.add(chat.sessionId);
     const live = summaryState(sessionsById.get(chat.sessionId));
-    const agentQ = agentQuestionBySession.get(chat.sessionId);
+    const agentQ = askingBySession.get(chat.sessionId);
     const needsHere = Boolean(agentQ) || (chat.home && (hasItemQuestion || needsYouCount > 0));
     const origin = deriveSessionOrigin(chat);
     const status: BotSessionState = needsHere
@@ -169,13 +173,13 @@ export function buildBotSessions({
       home: chat.home,
       duty: chat.duty,
       unread: live.unread,
-      questionPreview: agentQ?.questions[0]?.question ?? (chat.home ? firstItemQuestionText : undefined),
+      questionPreview: (agentQ && askPreview(agentQ)) ?? (chat.home ? firstItemQuestionText : undefined),
     });
   }
 
-  // Surface any live agentQuestion sessions that weren't yet returned in `chats`.
+  // Surface any session that asks something and wasn't yet returned in `chats`.
   for (const entry of botEntries) {
-    if (entry.kind !== "agentQuestion" || seenSessionIds.has(entry.sessionId)) continue;
+    if (entry.kind === "item" || seenSessionIds.has(entry.sessionId)) continue;
     seenSessionIds.add(entry.sessionId);
     const origin = deriveSessionOrigin({ home: false, duty: false, title: entry.sessionTitle });
     rows.push({
@@ -191,7 +195,7 @@ export function buildBotSessions({
       home: false,
       duty: false,
       unread: false,
-      questionPreview: entry.questions[0]?.question,
+      questionPreview: askPreview(entry),
     });
   }
 
@@ -235,6 +239,33 @@ export function buildBotSessions({
   });
 
   return rows;
+}
+
+export interface BotListedRows {
+  /** What has a row under the bot: its chats, and whatever of its asks for the person. */
+  rows: BotSessionRowItem[];
+  /** Its duties' runs that ended and ask for nothing: one line that opens. */
+  quietRuns: BotSessionRowItem[];
+  /** How many sessions it started in projects: they are in the session list, under their project. */
+  started: number;
+}
+
+/**
+ * What the Bots tab lists of a bot's sessions, as the desktop's sidebar does. The computer answers with all that work
+ * for the bot; those it started in a project are in the session list like any other, so here they are only counted. An
+ * older computer does not say what kind a session is, and then all stay listed.
+ */
+export function listedBotRows(sessions: readonly BotSessionRowItem[], appSessions: readonly SessionSummary[]): BotListedRows {
+  const inProject = new Set(appSessions.filter((session) => session.kind === "project").map((session) => session.id));
+  const rows: BotSessionRowItem[] = [];
+  const quietRuns: BotSessionRowItem[] = [];
+  let started = 0;
+  for (const session of sessions) {
+    if (session.sessionId && inProject.has(session.sessionId) && session.status !== "needsYou") started += 1;
+    else if (session.duty && (session.status === "idle" || session.status === "unread")) quietRuns.push(session);
+    else rows.push(session);
+  }
+  return { rows, quietRuns, started };
 }
 
 /** Groups sessions across all bots into desktop's 4 live status buckets for `By status` mode. */

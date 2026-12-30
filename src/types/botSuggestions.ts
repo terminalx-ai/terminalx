@@ -14,8 +14,8 @@ export interface BotSuggestion {
   number: number;
   title: string;
   why: string;
-  /** `open`, `started` or `dismissed`; another state a newer app wrote counts as closed. */
-  state: "open" | "started" | "dismissed" | (string & {});
+  /** `open`, `started`, `dismissed` or `expired` (nobody answered it for a week); another state a newer app wrote counts as closed. */
+  state: "open" | "started" | "dismissed" | "expired" | (string & {});
   created: string;
   closed?: string | null;
   from: SuggestionFrom;

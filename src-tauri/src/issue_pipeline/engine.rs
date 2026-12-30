@@ -89,6 +89,21 @@ const HEAD_CATCH_UP_TRIES: u32 = 5;
 /// How often the pull requests pipelines wait on are looked at.
 pub const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long GitHub is left alone before it is asked again, in seconds, after an
+/// answer that broke off or a gateway of its that failed. A person is asked
+/// once these are used up.
+const ASK_AGAIN_AFTER: [u64; 4] = [2, 6, 15, 35];
+
+/// Whether an error is GitHub's answer breaking off, or a server of its that
+/// was not there for a moment, and says nothing about what was asked. The first
+/// is `gh`'s own word for an answer that ends in the middle, the second this
+/// app's for an empty one.
+fn answer_broke_off(error: &anyhow::Error) -> bool {
+    let words = format!("{error:#}").to_ascii_lowercase();
+    ["unexpected end of json input", "eof while parsing", "unexpected eof", "http 502", "http 503", "http 504", "connection reset by peer", "error connecting to"]
+        .iter().any(|sign| words.contains(sign))
+}
+
 /// The step a push of the pipeline's branch is reported under.
 const PUSHING_BRANCH: &str = "Pushing the branch";
 
@@ -175,6 +190,12 @@ pub trait Host: Send + Sync {
     fn settings(&self, project_path: &str) -> Result<IssuePipelineSettings>;
     /// Give GitHub a moment to catch up with a push.
     fn pause(&self) {}
+    /// Wait before GitHub is asked again after an answer that broke off.
+    fn pause_for(&self, _wait: std::time::Duration) {}
+    /// Whether a checkout on no branch shows somebody else's work and nothing
+    /// of the session's: `branch` has no commit its base does not, and no
+    /// commit made here since `since` is on the commit checked out alone.
+    fn only_visits(&self, _cwd: &Path, _branch: &str, _since: &str) -> Result<bool> { Ok(false) }
     /// Type a prompt into a session's tab.
     fn send(&self, to: &SessionRef, prompt: &str) -> Result<()>;
     /// Whether a conversation's agent would start signed in. A prompt typed at
@@ -562,13 +583,14 @@ pub(crate) fn landed(pipeline: &Pipeline) -> Option<bool> {
 }
 
 /// Whether a pipeline no longer keeps the issue it carries from being started
-/// anew: it has no pull request, and a person stopped it, it is parked on one
+/// anew: it has no pull request, and a person stopped it, its author finished
+/// without a commit and it only waits for one, it is parked on a person
 /// (its author asked something, or had nothing to change), or its author's
 /// first turn was `cut_off`, which may leave it at work for ever. Nobody may
 /// come back to it. With a pull request there, a second start would only open
 /// a second one.
 pub(crate) fn leaves_its_issue(pipeline: &Pipeline, cut_off: bool) -> bool {
-    pipeline.pr.is_none() && (pipeline.stopped || matches!(pipeline.state, State::Stopped | State::NeedsYou) || (cut_off && pipeline.stage == Stage::Work))
+    pipeline.pr.is_none() && (pipeline.stopped || pipeline.standby || matches!(pipeline.state, State::Stopped | State::NeedsYou) || (cut_off && pipeline.stage == Stage::Work))
 }
 
 /// The pull request a person took over by stopping the pipeline: [`poll`] looks at it no more.
@@ -999,7 +1021,7 @@ impl Step<'_> {
         // ever pushed: never the project's default branch because a session
         // happens to sit on it.
         if workspace.branch.as_deref() != Some(self.p.branch.as_str()) {
-            self.needs_you(StopReason::WorkspaceMoved { expected: self.p.branch.clone(), found: workspace.branch.clone().unwrap_or_else(|| "no branch".into()) });
+            self.needs_you(StopReason::WorkspaceMoved { expected: self.p.branch.clone(), found: workspace.branch.clone().unwrap_or_else(|| super::gate::NO_BRANCH.into()) });
             return Ok(None);
         }
         if !workspace.dirty.is_empty() {
@@ -1059,8 +1081,10 @@ impl Step<'_> {
         // that is usually the turn in which it put the cause right, often
         // one a person's answer started.
         if self.p.stage == Stage::PullRequest && (self.p.state == State::NeedsYou || self.p.answered.is_some()) {
+            let empty = matches!(self.p.reason.as_ref().or(self.p.answered.as_ref()), Some(StopReason::NothingToReview));
             return match report {
-                AuthorReport::Done { checks, .. } if checks != LocalChecks::Failed => self.open_pull_request(),
+                AuthorReport::Done { checks, .. } if checks != LocalChecks::Failed => if self.came_up_empty()? { Ok(()) } else { self.open_pull_request() },
+                _ if empty => self.came_up_empty().map(drop),
                 _ => Ok(()),
             };
         }
@@ -1080,7 +1104,7 @@ impl Step<'_> {
                     let checked = if checks == LocalChecks::None { "the project has no checks to run" } else { "its checks pass" };
                     let author = self.p.author.session_id.clone();
                     self.record("workDone", format!("The author session reports the work done; {checked}.")).session_id = Some(author);
-                    self.open_pull_request()?;
+                    if !self.came_up_empty()? { self.open_pull_request()?; }
                 } else {
                     let author = self.p.author.session_id.clone();
                     self.record("workDone", "The author session reports the findings addressed.").session_id = Some(author);
@@ -1099,6 +1123,60 @@ impl Step<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the author finished without a commit, as a session does that was
+    /// asked something, looked at other people's work or found nothing to
+    /// change. There is nothing to open a pull request for and nothing for a
+    /// person to decide, so the run goes back to waiting, and takes up the next
+    /// commit. One that nobody sits in front of stops instead: whoever started
+    /// it is to hear that its ticket got no change.
+    fn came_up_empty(&mut self) -> Result<bool> {
+        if self.p.pr.is_some() || self.nobody_watches() || self.p.ticket_run.is_some() || self.author.is_none() { return Ok(false); }
+        self.doing = "Reading the workspace";
+        let workspace = self.host.workspace(&self.cwd)?;
+        if !workspace.dirty.is_empty() || !workspace.merging.is_empty() { return Ok(false); }
+        let empty = match workspace.branch.as_deref() {
+            Some(branch) => branch == self.p.branch && workspace.ahead_of_base == 0,
+            None => self.host.only_visits(&self.cwd, &self.p.branch, &self.p.created)?,
+        };
+        if !empty { return Ok(false); }
+        let stage = std::mem::replace(&mut self.p.stage, Stage::Work);
+        // It had a reviewer or a resolver: too much has happened for it to look untouched.
+        if self.p.has_left_standby() || self.halted() {
+            self.p.stage = stage;
+            return Ok(false);
+        }
+        self.settle(State::Working, None, "The session finished without a commit. The pull request opens after one, when the agent says the work is done.");
+        self.record("note", "The author session finished without a commit, so there is no pull request to open. A later commit is still taken up.");
+        // The stage first: the switch below is refused to a run past its work.
+        self.save()?;
+        store::set_switches(&self.p.id, |pipeline| pipeline.rest_empty(&workspace.head))?;
+        self.p.rest_empty(&workspace.head);
+        Ok(true)
+    }
+
+    /// Ask GitHub, and again after a while where its answer broke off. Only for
+    /// what may be asked twice. A look does not wait: it comes around again.
+    fn ask_github<T>(&mut self, mut ask: impl FnMut(&mut Self) -> Result<T>) -> Result<T> {
+        let mut waits = ASK_AGAIN_AFTER.iter();
+        loop {
+            let error = match ask(self) {
+                Ok(answer) => return Ok(answer),
+                Err(error) => error,
+            };
+            if self.looking || !answer_broke_off(&error) { return Err(error); }
+            let Some(wait) = waits.next() else {
+                return Err(error.context(format!("GitHub's answer broke off, and it was tried {} more times over {} seconds. Press Try again; if it goes on, GitHub's status page says whether it has a problem", ASK_AGAIN_AFTER.len(), ASK_AGAIN_AFTER.iter().sum::<u64>())));
+            };
+            log::info!("issue pipeline {}: GitHub's answer broke off, asked again in {wait} s", self.p.id);
+            self.host.pause_for(std::time::Duration::from_secs(*wait));
+            if self.switches().1 { return Err(error); }
+        }
+    }
+
+    fn read_pull_request(&mut self, number: u64) -> Result<PrSnapshot> {
+        self.ask_github(|step| step.host.pull_request(&step.cwd, number))
     }
 
     /// Whether a run that is only on by default has nothing to carry yet, so
@@ -1154,7 +1232,10 @@ impl Step<'_> {
     fn still_on(&mut self) -> Option<&'static str> {
         if self.settings_error.is_some() { return Some("The project's Autopilot settings could not be read, so nothing is opened."); }
         if !self.settings.enabled { return Some("Autopilot is off for this project, so nothing is opened."); }
-        if !super::auto_pr::launch(self.author.as_ref()?, &self.settings).on { return Some("Auto PR is off here now, so nothing is opened."); }
+        // Asked for by name, it is held by what a person chose for this session and not by what is on by default.
+        let author = self.author.as_ref()?;
+        let on = if self.p.came_up_empty { author.auto_pr.on != Some(false) } else { super::auto_pr::launch(author, &self.settings).on };
+        if !on { return Some("Auto PR is off here now, so nothing is opened."); }
         // Asked again: it may have started while this one waited.
         match carried_by_another(self.host, Some(&self.p.id), self.author.as_ref()?, &self.p.branch) {
             Ok(false) => {}
@@ -1692,7 +1773,7 @@ impl Step<'_> {
         self.doing = "Reading the workspace";
         let workspace = self.host.workspace(&self.cwd)?;
         if workspace.branch.as_deref() != Some(self.p.branch.as_str()) {
-            self.needs_you(StopReason::WorkspaceMoved { expected: self.p.branch.clone(), found: workspace.branch.clone().unwrap_or_else(|| "no branch".into()) });
+            self.needs_you(StopReason::WorkspaceMoved { expected: self.p.branch.clone(), found: workspace.branch.clone().unwrap_or_else(|| super::gate::NO_BRANCH.into()) });
             return Ok(());
         }
         if !same_commit(&workspace.head, &wait.head) {
@@ -2134,7 +2215,7 @@ impl Step<'_> {
         }
         self.doing = "Opening the pull request";
         // Looked for before the push: the branch may be another run's to push.
-        let found = self.host.open_pull_request(&self.cwd, &branch)?;
+        let found = self.ask_github(|step| step.host.open_pull_request(&step.cwd, &branch))?;
         let lock = found.as_ref().map(|pr| pull_request_lock(&pr.url));
         let _taking = lock.as_ref().map(|lock| lock.lock().unwrap_or_else(|error| error.into_inner()));
         if let Some(pr) = found.as_ref().filter(|pr| self.p.pr.as_ref().is_none_or(|own| pull_request_key(&own.url) != pull_request_key(&pr.url))) {
@@ -2163,8 +2244,18 @@ impl Step<'_> {
                 let (mut title, mut body) = (title.to_string(), prompts::session_pull_request_body(issue.as_ref(), title, self.p.summary.as_deref()));
                 // Nobody reads a ticket's before it is merged.
                 if self.p.ticket_run.is_some() { (title, body) = (prompts::without_skipped_checks(&title), prompts::without_skipped_checks(&body)); }
-                let number = self.host.create_pull_request(&self.cwd, &title, &body)?;
-                let pr = self.host.pull_request(&self.cwd, number)?;
+                let mut asked = false;
+                let number = self.ask_github(|step| {
+                    // The request before this one may have gone through, and only its answer been lost.
+                    if std::mem::replace(&mut asked, true) {
+                        if let Some(opened) = step.host.open_pull_request(&step.cwd, &branch)? {
+                            refuse_taken(step.host, &opened.url, Some(&step.p.id))?;
+                            return Ok(opened.number);
+                        }
+                    }
+                    step.host.create_pull_request(&step.cwd, &title, &body)
+                })?;
+                let pr = self.read_pull_request(number)?;
                 self.record("pullRequest", format!("Opened pull request #{number}.")).url = Some(pr.url.clone());
                 pr
             }
@@ -2215,7 +2306,7 @@ impl Step<'_> {
         if self.p.stage != Stage::Resolve && self.watch_conflicts()? { return Ok(()); }
         let link = self.p.pr.clone().context("There is no pull request to review yet.")?;
         self.doing = "Reading the pull request";
-        let mut pr = self.host.pull_request(&self.cwd, link.number)?;
+        let mut pr = self.read_pull_request(link.number)?;
         if pr.state != "OPEN" {
             // Merged or closed while nobody was looking: the gate says which.
             return self.evaluate_snapshot(pr, Merger::Pipeline);
@@ -2619,7 +2710,7 @@ impl Step<'_> {
     fn evaluate(&mut self, merger: Merger) -> Result<()> {
         let link = self.p.pr.clone().context("There is no pull request yet.")?;
         self.doing = "Reading the pull request";
-        let pr = self.host.pull_request(&self.cwd, link.number)?;
+        let pr = self.read_pull_request(link.number)?;
         self.evaluate_snapshot(pr, merger)
     }
 
@@ -3354,7 +3445,12 @@ pub fn continue_launch(host: &dyn Host, session_id: &str, tab_id: &str, options:
 /// has it go ahead: it can only lose a switch by it. What someone names in
 /// asking for it is applied after this ([`asked_for`]).
 fn hold_to_now(host: &dyn Host, run: &Pipeline, author: &SessionEntry, settings: &IssuePipelineSettings) -> Result<Pipeline> {
-    let now = super::auto_pr::launch(author, settings);
+    let mut now = super::auto_pr::launch(author, settings);
+    // Asked for by name before it waited: its switches were chosen, so only what somebody says is off takes one away.
+    if run.came_up_empty {
+        now.auto_merge = !settings.require_person && author.auto_pr.auto_merge != Some(false);
+        now.resolve_conflicts = author.auto_pr.resolve_conflicts != Some(false);
+    }
     // A person took this run out of Trial, and the project being in it does not put it back.
     let left = run.trial.is_some() && !in_trial(run);
     let trial = now.trial && !left;
@@ -3603,6 +3699,7 @@ fn new_pipeline(host: &dyn Host, session: &SessionEntry, tab_id: &str, switches:
         ci_fix: None,
         standby: switches.standby,
         standby_from: switches.standby.then(|| workspace.head.clone()),
+        came_up_empty: false,
         told: if switches.standby { vec![tab_id.to_string()] } else { Vec::new() },
         resolve_conflicts: switches.resolve_conflicts.unwrap_or_else(|| settings.resolve_conflicts_at_start(from_issue)),
         resolutions: 0,

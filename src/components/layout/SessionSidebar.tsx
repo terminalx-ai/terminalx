@@ -3,13 +3,15 @@ import { NO_AUTOCORRECT_INPUT_PROPS } from "@/lib/autocorrect";
 import { ArchiveRowButton, DraftPreview, SessionRowExtras, useSessionDraft } from "./SessionRowExtras";
 import { pinwheelForStatus, StatusPinwheel, WorkingIndicator, type PinwheelState } from "@/components/ui/StatusPinwheel";
 import { BotsSidebarSection } from "@/components/bots/BotsSidebarSection";
+import { BotOriginMark, StartedByBotMark, botOriginLabel, useStartedByBot } from "@/components/bots/BotRowMarks";
+import { botFoldsHolding, placeBotSessions, useBotSidebarGroups } from "@/components/bots/botSidebarGroups";
 import { botChatTitle } from "@/components/bots/BotChatRow";
 import { ThisComputer, fileManager, isMac } from "@/lib/platform";
 import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems, sectionRows } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
-import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
 import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X, PanelsTopLeft } from "@/icons";
 import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -52,7 +54,7 @@ import { SIDEBAR_MENU_PLACEMENT } from "./sidebarMenu";
 import { openSessionShare } from "@/lib/localSharing";
 import { showFloatingWindow } from "@/lib/floating";
 import { isQuickChat, quickChatPlace } from "@/lib/quickChats";
-import { actingBotOf, listedUnderBot } from "@/lib/botChats";
+import { splitBotSessions } from "@/lib/botChats";
 import { useBotStore } from "@/lib/bots";
 import { hasEscapeOverlay, registerHotkey, useShortcutKeys } from "@/lib/hotkeys";
 import { archiveWithUndo } from "@/lib/archiveNotices";
@@ -72,7 +74,7 @@ import { branchMerged, checkoutLabel, conversationBranch } from "@/lib/checkout"
 import { showDetachedRename } from "@/lib/branchToasts";
 import { START_ACTIONS, type StartAction } from "@/lib/projectStart";
 import { isLocalKey } from "@/types/target";
-import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionStore } from "@/lib/sessions";
+import { addProject, archiveSession, archiveSessions, conversationTitle, forkSession, openProjectOverview, pinSession, removeProject, selectSession, setSessionUnread, setShowArchived, startChat, startFromIn, startSessionIn, updateProject, useSessionSelector, useSessionStore } from "@/lib/sessions";
 import { ProviderIconStack, uniqueProviderStack } from "./SidebarRows";
 import { useVisibleSessionTab } from "@/lib/visibleTab";
 import { requestProjectSettings } from "@/lib/projectAdded";
@@ -410,9 +412,55 @@ export const QuickJumpContext = createContext<{ held: boolean; slots: ReadonlyMa
   slots: new Map(),
 });
 
-/** The sessions listed under their bots rather than in the list, bot by bot, each bot's in the list's order. */
-export function sessionsUnderBots(sessions: readonly SessionEntry[], bots: readonly { id: string }[], sort: Parameters<typeof orderConversations>[3], order: Parameters<typeof orderConversations>[4]): string[] {
-  return bots.flatMap((bot) => orderConversations(sessions.filter((session) => !session.archived && actingBotOf(session) === bot.id), null, false, sort, order).map((session) => session.id));
+const sameItems = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((value, index) => value === b[index]);
+
+/** The same map as before while it says the same: rows read their number from it, and would all be drawn again for a new one. */
+export function useStableSlots(slots: ReadonlyMap<string, number>): ReadonlyMap<string, number> {
+  const kept = useRef(slots);
+  if (kept.current !== slots && !sameItems([...kept.current].flat(), [...slots].flat())) kept.current = slots;
+  return kept.current;
+}
+
+/** Each project's group as the object it was before, unless something in it changed, so only a touched project is drawn again. */
+function useStableGroups(groups: ConversationGroup[]): ConversationGroup[] {
+  const kept = useRef(new Map<string, ConversationGroup>());
+  return useMemo(() => {
+    const next = groups.map((group) => {
+      const last = kept.current.get(group.path);
+      const same = !!last && last.name === group.name && last.project === group.project && sameItems(last.sessions, group.sessions) && sameItems(last.archived, group.archived)
+        && sameItems(Object.entries(last.branches).flat(), Object.entries(group.branches).flat());
+      return same ? last : group;
+    });
+    kept.current = new Map(next.map((group) => [group.path, group]));
+    return next;
+  }, [groups]);
+}
+
+/**
+ * Bring the open session's row into view when it was opened from somewhere else: a link, a notification, the palette,
+ * the keyboard. `foldsHolding` names the folds over it, which are unfolded first. The session that is open when the
+ * list appears is left as it is, so a relaunch does not undo what the reader folded.
+ */
+export function useRevealSelected(ref: RefObject<HTMLElement | null>, selectedId: string | null, foldsHolding: (id: string) => string[]) {
+  const latest = useRef(foldsHolding);
+  latest.current = foldsHolding;
+  const shown = useRef(selectedId);
+  useEffect(() => {
+    if (shown.current === selectedId) return;
+    shown.current = selectedId;
+    if (!selectedId) return;
+    const sections = getPrefs().sidebarSections;
+    const folded = latest.current(selectedId).filter((key) => sections[key] === "collapsed");
+    if (folded.length) setPrefs({ sidebarSections: { ...sections, ...Object.fromEntries(folded.map((key) => [key, "expanded" as const])) } });
+    const show = () => ref.current?.querySelector<HTMLElement>('[data-row-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+    const frame = requestAnimationFrame(show);
+    // A fold slides open, so its rows are only where they stay once it has.
+    const settled = folded.length ? window.setTimeout(show, 260) : undefined;
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(settled);
+    };
+  }, [ref, selectedId]);
 }
 
 /** Tracks whether the primary command modifier (Meta on macOS, Control elsewhere) is currently held. */
@@ -526,6 +574,16 @@ export function useAutoPin(sessions: readonly SessionEntry[], enabled: boolean) 
 
 export const PROJECT_VISIBLE_LIMIT = 6;
 
+/**
+ * A project's rows the sidebar draws: the first few, and of the older ones only that of the open session. Opening an
+ * older session neither leaves its row out nor unfolds the whole list, to fold it again at the next one.
+ */
+export function visibleProjectRows<Row>(rows: Row[], all: boolean, isOpen: (row: Row) => boolean): Row[] {
+  if (all || rows.length <= PROJECT_VISIBLE_LIMIT) return rows;
+  return rows.filter((row, index) => index < PROJECT_VISIBLE_LIMIT || isOpen(row));
+}
+const NO_WORKSPACES: Workspace[] = [];
+
 /** Persisted scroll offset and expanded "Show N More" projects across sidebar collapse/expand toggles. */
 let savedConversationListScrollTop = 0;
 const expandedProjectRows = new Set<string>();
@@ -542,13 +600,18 @@ function notifyExpandedProjectRows() {
   for (const listener of expandedProjectRowsListeners) listener();
 }
 
-function markProjectRowsExpanded(projectKey: string) {
+/** Whether "Show N more" was pressed in a group, a project's or a bot's. */
+export function areRowsExpanded(key: string): boolean {
+  return expandedProjectRows.has(key);
+}
+
+export function markProjectRowsExpanded(projectKey: string) {
   if (expandedProjectRows.has(projectKey)) return;
   expandedProjectRows.add(projectKey);
   notifyExpandedProjectRows();
 }
 
-function useExpandedProjectRowsVersion(): number {
+export function useExpandedProjectRowsVersion(): number {
   return useSyncExternalStore(
     subscribeExpandedProjectRows,
     () => expandedProjectRowsVersion,
@@ -691,9 +754,13 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const pipelines = useIssuePipelines();
   const reviewers = useMemo(() => legacyReviewerSessions(pipelines, store.sessions), [pipelines, store.sessions]);
   // Unread or Needs you: only the conversations that pass (and the open one), and so only their projects.
-  // A bot's chats are listed under the bot (PRO-468), while Bots is on and the bot is there to list them.
+  // A bot's chats are listed under the bot (PRO-468), while Bots is on, its section is shown and the bot is there to
+  // list them. What a bot started is listed here, in its project, like any other session.
   // Swarm/run child worker sessions stay hidden from the top-level sidebar list (accessible via the Swarm panel).
   const { bots } = useBotStore();
+  const botsShown = visibility.showBots && envFilter !== "remote";
+  const underBots = useMemo(() => splitBotSessions(store.sessions, visibility.showBots ? bots : []).under, [store.sessions, bots, visibility.showBots]);
+  const botGroups = useBotSidebarGroups(visibility.showWorkerSessions);
   const hasViewFilter =
     prefs.sidebarLastActivity !== "any" ||
     !prefs.sidebarShowAutomations ||
@@ -703,12 +770,12 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       store.sessions.filter(
         (session) =>
           !reviewers.has(session.id) &&
-          !listedUnderBot(session, bots) &&
+          !underBots.has(session.id) &&
           (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
           (!filter.active || filter.shows(session.id)) &&
           passesSidebarViewFilters(session, prefs, store.selectedSessionId),
       ),
-    [filter, store.sessions, store.selectedSessionId, reviewers, bots, visibility.showWorkerSessions, prefs],
+    [filter, store.sessions, store.selectedSessionId, reviewers, underBots, visibility.showWorkerSessions, prefs],
   );
   const archivedList = useMemo(
     () =>
@@ -716,14 +783,14 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         store.sessions.filter(
           (session) =>
             !reviewers.has(session.id) &&
-            !listedUnderBot(session, bots) &&
+            !underBots.has(session.id) &&
             (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
             (filter.filter !== "all" || !filter.active || filter.shows(session.id)),
         ),
         sidebarSort,
         order,
       ),
-    [store.sessions, reviewers, bots, visibility.showWorkerSessions, filter, sidebarSort, order],
+    [store.sessions, reviewers, underBots, visibility.showWorkerSessions, filter, sidebarSort, order],
   );
   const onNavView = !store.selectedSessionId && !store.selectedCloudWorkspace;
   const activeNavView = onNavView ? store.view : null;
@@ -766,7 +833,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
 
   // Hide project (02.14): out of the sidebar, its sessions still running. A filter that a hidden project's session
   // passes still shows it, and the open session keeps its project there.
-  const groups = useMemo(() => allGroups.filter((group) => !group.project?.hidden || filter.active || group.sessions.some((session) => session.id === store.selectedSessionId)), [allGroups, filter.active, store.selectedSessionId]);
+  const groups = useStableGroups(useMemo(() => allGroups.filter((group) => !group.project?.hidden || filter.active || group.sessions.some((session) => session.id === store.selectedSessionId)), [allGroups, filter.active, store.selectedSessionId]));
   const hiddenProjects = useMemo(() => projects.filter((project) => project.hidden && !groups.some((group) => canon(group.path) === canon(project.path))), [projects, groups]);
   const showLocal = envFilter !== "remote";
   const showRemote = envFilter !== "local";
@@ -794,7 +861,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       if (!drawn || slots.size >= 9 || slots.has(id)) return;
       slots.set(id, slots.size + 1);
     };
-    for (const id of sessionsUnderBots(store.sessions, bots, sidebarSort, order)) list.add(id);
+    if (botsShown) placeBotSessions(botGroups, isFoldOpen(prefs.sidebarSections, "list:bots", true), push);
     const pinnedOpen = !visibility.showPinnedHeader || isFoldOpen(prefs.sidebarSections, "pinned", true);
     for (const s of orderConversations(pinned, store.selectedSessionId, false, sidebarSort, order)) push(s.id, pinnedOpen);
     for (const { section, items } of sectionedGroups) {
@@ -823,13 +890,12 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       };
       const branchRows = projectBranchRows(group, nested.top, workspaces);
       const live = branchRows.filter((entry) => !entry.key.startsWith("removed:"));
-      const selectedInOverflow = live
-        .slice(PROJECT_VISIBLE_LIMIT)
-        .some((entry) => entry.sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId)));
-      const collapsedOverflow = !projectFiltered && !expandedProjectRows.has(projectKey) && !selectedInOverflow && live.length > PROJECT_VISIBLE_LIMIT;
-      for (const [index, { key, branch, sessions }] of live.entries()) {
+      const holdsOpen = (entry: (typeof live)[number]) => entry.sessions.some((s) => s.id === store.selectedSessionId || familyHolds(nested.workersOf, s.id, store.selectedSessionId));
+      const visible = new Set(visibleProjectRows(live, projectFiltered || expandedProjectRows.has(projectKey), holdsOpen));
+      for (const entry of live) {
+        const { key, branch, sessions } = entry;
         place(sessions);
-        if (!groupOpen || (collapsedOverflow && index >= PROJECT_VISIBLE_LIMIT)) continue;
+        if (!groupOpen || !visible.has(entry)) continue;
         if (key.startsWith("quick:")) {
           push(sessions[0].id);
         } else if (sessions.length === 1 || asTabs) {
@@ -860,8 +926,8 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     for (const s of chats) push(s.id, chatsOpen);
     return { slots, list: [...list] };
   }, [
-    bots,
-    store.sessions,
+    botsShown,
+    botGroups,
     showLocal,
     showArchived,
     pinned,
@@ -885,8 +951,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     chats,
     expandedRowsVersion,
   ]);
-  const quickJumpValue = useMemo(() => ({ held: metaHeld, slots: quickJumpSlots }), [metaHeld, quickJumpSlots]);
-  useSidebarQuickJump(quickJumpSlots, sidebarList, reviewers);
+  const shownSlots = useStableSlots(quickJumpSlots);
+  const quickJumpValue = useMemo(() => ({ held: metaHeld, slots: shownSlots }), [metaHeld, shownSlots]);
+  useSidebarQuickJump(shownSlots, sidebarList, reviewers);
   const run = (action: () => Promise<unknown>) => () => {
     action().then(() => setError(null), (cause) => setError(errorMessage(cause)));
   };
@@ -897,24 +964,20 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     setError(null);
     setMoving({ session, source, project, worktree: worktree && project.kind !== "folder" });
   };
+  const startInProject = useCallback((projectPath: string, place: { cwd: string } | { fromBranch: string }) => {
+    startChat({ projectPath, ...place }).then(() => setError(null), (cause) => setError(errorMessage(cause)));
+  }, []);
+  const linkChat = useRef<LinkChat>(null!);
+  linkChat.current = {
+    move: (session, project, worktree) => run(async () => move(session, project, worktree))(),
+    addProject: (session, worktree) => run(async () => {
+      const dir = await openDialog({ directory: true, multiple: false, title: "Link this chat to a project" });
+      if (typeof dir !== "string") return;
+      move(session, await addProject(dir), worktree);
+    })(),
+  };
   // A chat linked to nothing, archived or not: it may still be linked to a project.
-  const chatRow = (session: SessionEntry) => (
-    <ConversationRow
-      key={session.id}
-      session={session}
-      selected={store.selectedSessionId === session.id}
-      branch={null}
-      linkTo={{
-        projects,
-        onMove: (project, worktree) => run(async () => move(session, project, worktree))(),
-        onAddProject: (worktree) => run(async () => {
-          const dir = await openDialog({ directory: true, multiple: false, title: "Link this chat to a project" });
-          if (typeof dir !== "string") return;
-          move(session, await addProject(dir), worktree);
-        })(),
-      }}
-    />
-  );
+  const chatRow = (session: SessionEntry) => <LinkableChatRow key={session.id} session={session} selected={store.selectedSessionId === session.id} projects={projects} link={linkChat} />;
 
   // A session in a section or the Pinned group names its project in its tooltip; its row is its title (02.14).
   const sectionRow = (session: SessionEntry, inPinned = false) => {
@@ -924,6 +987,17 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
   const addProjectMenu = <AddProjectMenu run={(action) => run(async () => action.run())()} onConnectSsh={() => setSshHostOpen(true)} />;
   const navRef = useRef<HTMLElement | null>(null);
   const scrollRestore = useSidebarScrollRestore(navRef);
+  useRevealSelected(navRef, store.selectedSessionId, (id) => {
+    if (!showLocal || showArchived) return [];
+    const underBot = botsShown ? botFoldsHolding(botGroups, id) : [];
+    if (underBot.length) return underBot;
+    if (pinned.some((session) => session.id === id)) return visibility.showPinnedHeader ? ["pinned"] : [];
+    const section = sectionedGroups.find(({ items }) => items.some((session) => session.id === id));
+    if (section) return [`local-section:${section.section.id}`];
+    const group = groups.find(({ sessions }) => sessions.some((session) => session.id === id));
+    if (group) return ["list:projects", `project:${canon(group.path)}`];
+    return chats.some((session) => session.id === id) ? ["list:chats"] : [];
+  });
   const openArchivedSubView = () => {
     if (filter.filter !== "all") setSidebarFilter("all");
     setShowArchived(true);
@@ -990,7 +1064,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         <>
         <NeedsYouLine />
         {/* Bots (SuperDesign 45.01): expandable per-bot session tree when experimental Bots is enabled. */}
-        {visibility.showBots && showLocal && <BotsSidebarSection />}
+        {botsShown && <BotsSidebarSection groups={botGroups} />}
         <ListHeading
           label={hasSections ? "Sections" : groupBy === "repo" ? "Repos" : groupBy === "environment" ? "Environments" : "Projects"}
           actions={<><ViewMenu />{showLocal && !sectioned && addProjectMenu}</>}
@@ -1035,9 +1109,9 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
                         hasSections={hasSections}
                         filtered={filter.active || hasViewFilter}
                         selectedId={store.selectedSessionId}
-                        workspaces={store.workspaces[group.path] ?? []}
+                        workspaces={store.workspaces[group.path] ?? NO_WORKSPACES}
                         openOverviewOnClick={visibility.projectHeaderOpensOverview}
-                        onNewSession={(place) => run(() => startChat({ projectPath: group.path, ...place }))()}
+                        onNewSession={startInProject}
                       />
                     ))}
                     </SidebarSortList>
@@ -1639,7 +1713,7 @@ export function PinnedGroup({ sessions, selectedId, showArchived, children }: { 
 }
 
 /** A project, then all its conversations under it. */
-function ProjectGroup({
+const ProjectGroup = memo(function ProjectGroup({
   group,
   hasSections = false,
   filtered = false,
@@ -1658,7 +1732,7 @@ function ProjectGroup({
   /** When enabled, clicking the project name opens Project Overview; by default it toggles expand/collapse. */
   openOverviewOnClick?: boolean;
   /** Start a session in a checkout (`cwd`), or in a new workspace branched from `fromBranch`. */
-  onNewSession: (place: { cwd: string } | { fromBranch: string }) => void;
+  onNewSession: (projectPath: string, place: { cwd: string } | { fromBranch: string }) => void;
 }) {
   // Another session on a branch runs where that branch is checked out: the
   // project's checkout on it, else the worktree a conversation on it has
@@ -1668,9 +1742,9 @@ function ProjectGroup({
   const newSessionOn = (branch: string, sessions: SessionEntry[]): NewSessionAction | null => {
     if (sessions.every((session) => session.worktreeRemoved)) return null;
     const checkout = workspaces.find((workspace) => workspace.branch === branch)?.path ?? sessions.find((session) => session.worktreeName && !session.worktreeRemoved)?.cwd;
-    if (checkout) return { label: `New session on ${branch || "this branch"}`, run: () => onNewSession({ cwd: checkout }) };
+    if (checkout) return { label: `New session on ${branch || "this branch"}`, run: () => onNewSession(group.path, { cwd: checkout }) };
     if (!branch) return null;
-    return { label: `New workspace from ${branch}`, run: () => onNewSession({ fromBranch: branch }) };
+    return { label: `New workspace from ${branch}`, run: () => onNewSession(group.path, { fromBranch: branch }) };
   };
   // Branches whose checkout has its commits in the default branch, as git knows it here without a fetch.
   const merged = useMemo(() => new Set(workspaces.flatMap((workspace) => (branchMerged(workspace, group.sessions) ? [workspace.branch!] : []))), [workspaces, group.sessions]);
@@ -1707,9 +1781,8 @@ function ProjectGroup({
     if (detached) return () => void showDetachedRename({ projectPath: group.path, ...detached });
     return branch ? () => setRenaming(branch) : null;
   };
-  const nav = useSessionStore();
   const sort = useSidebarSortable(canon(group.path));
-  const overviewOpen = nav.view === "project" && !!nav.selectedProject && canon(nav.selectedProject) === canon(group.path);
+  const overviewOpen = useSessionSelector((nav) => nav.view === "project" && !!nav.selectedProject && canon(nav.selectedProject) === canon(group.path));
   // The project folds its branches away by the chevron at its row's end, shown on hover and always while folded.
   const [expanded, toggle] = useFold(`project:${canon(group.path)}`, true);
   const open = expanded || filtered;
@@ -1739,15 +1812,7 @@ function ProjectGroup({
     markProjectRowsExpanded(projectKey);
     setShowAllRows(true);
   };
-  const selectedInOverflow = useMemo(
-    () =>
-      live
-        .slice(PROJECT_VISIBLE_LIMIT)
-        .some((entry) => entry.sessions.some((s) => s.id === selectedId || familyHolds(nested.workersOf, s.id, selectedId))),
-    [live, selectedId, nested.workersOf],
-  );
-  const collapsedOverflow = !filtered && !showAllRows && !selectedInOverflow && live.length > PROJECT_VISIBLE_LIMIT;
-  const shown = collapsedOverflow ? live.slice(0, PROJECT_VISIBLE_LIMIT) : live;
+  const shown = visibleProjectRows(live, filtered || showAllRows, (entry) => entry.sessions.some((s) => s.id === selectedId || familyHolds(nested.workersOf, s.id, selectedId)));
   const hiddenRowCount = live.length - shown.length;
   const sortBranch = ({ key, branch, sessions }: { key: string; branch: string; sessions: SessionEntry[] }) => {
     if (key.startsWith("quick:")) return { id: `branch:${key}`, name: conversationTitle(sessions[0]), members: [sessions[0].id] };
@@ -2011,7 +2076,7 @@ function ProjectGroup({
       )}
     </div>
   );
-}
+});
 
 /**
  * The conversations of workspaces that were removed (#696): kept, and read and resumed from here (a message resumes
@@ -2562,7 +2627,7 @@ export function RowContextMenu(props: ConversationMenuProps) {
  * A session's row (02.04): its status mark, its title in the UI font, then its PR, line counts or age. A row
  * standing for a branch is still named by its session's title; the branch is in its tooltip and menu.
  */
-export function ConversationRow({
+export const ConversationRow = memo(function ConversationRow({
   session,
   sortId = session.id,
   peers = [session],
@@ -2578,6 +2643,8 @@ export function ConversationRow({
   linkTo,
   inArchive = false,
   worker = false,
+  underBot = false,
+  runFailed = false,
 }: {
   session: SessionEntry;
   sortId?: string;
@@ -2606,12 +2673,21 @@ export function ConversationRow({
   inArchive?: boolean;
   /** Drawn under its lead (PRO-281): named by its piece, marked by its piece's state, with its model's tier. */
   worker?: boolean;
+  /** Drawn in its bot's group: it says where the chat came from, not whose it is. */
+  underBot?: boolean;
+  /** A duty's run that failed: its mark says so. */
+  runFailed?: boolean;
 }) {
   const sort = useSidebarSortable(sortId);
   const visibility = useSidebarVisibility();
   const prefs = usePrefs();
   const quickJump = useContext(QuickJumpContext);
-  const { selectedSessionId, workspaces, projects, chatsPath, harnesses } = useSessionStore();
+  // Each read on its own: a change to another session leaves this row as it is.
+  const selectedSessionId = useSessionSelector((store) => store.selectedSessionId);
+  const workspaces = useSessionSelector((store) => store.workspaces);
+  const projects = useSessionSelector((store) => store.projects);
+  const chatsPath = useSessionSelector((store) => store.chatsPath);
+  const harnesses = useSessionSelector((store) => store.harnesses);
   // A lead (PRO-281): its workers nest under it and fold with it; folded, their marks come up to its row. A lead
   // its coordinator started is one of its coordinator's rows and a lead too, with its own workers (PRO-364).
   const { workersOf } = useContext(RunFamiliesContext);
@@ -2635,6 +2711,10 @@ export function ConversationRow({
     : session.bot
       ? botChatTitle(session, !!session.bot.home)
       : conversationTitle(session);
+  // Whose work it is, where its bot's group does not say it already, and in that group where the chat came from.
+  const startedBy = useStartedByBot(session);
+  const botMark = !underBot && !worker ? startedBy : null;
+  const origin = underBot && !worker ? botOriginLabel(session, runFailed) : null;
   const draft = useSessionDraft(peers);
   const unread = peers.some(isUnread) || (folded && !!summary?.unread);
   // The sessions the row stands for, picked as one for the bulk bar (#718).
@@ -2824,12 +2904,14 @@ export function ConversationRow({
             <span className="flex w-full min-w-0 items-center gap-2">
               {/* Leading status icons stay behind visibility.showStatusMarks; multi-provider sessions show overlapping brand icons inline instead of nested child rows. */}
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks && !repeatsGroup ? <StatusMarkIcon status={rowStatus} decorative /> : null}
-              <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{statusText(rowStatus)}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
+              <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{statusText(rowStatus)}{origin ? `. ${origin}` : ""}{botMark ? `. ${botMark.label}` : ""}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1", shape || worker ? "truncate" : "line-clamp-2 leading-[1.35]", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground", unread && "text-foreground")}>{title}</span>
               {/* An idle row stays one line, so what a second line would say follows its title, giving way to it. */}
               {suffix && <span data-testid="row-suffix" className="flex max-w-[45%] shrink-0 items-center text-xs text-faint">{suffix}</span>}
               {!shape && unreadDot}
+              {botMark && <StartedByBotMark by={botMark} />}
+              {origin && <BotOriginMark session={session} failed={runFailed} />}
               {worker && <TryMark found={found} />}
               {family && !runLead && <StarterMark />}
               {statusPill && (
@@ -2927,9 +3009,26 @@ export function ConversationRow({
       status: rowStatus.label,
       unread,
     });
-    return <SessionHoverCard title={title} facts={facts} notes={[location, helper].filter((note): note is string => !!note)}>{button}</SessionHoverCard>;
+    return <SessionHoverCard title={title} facts={facts} notes={[origin, botMark?.label, location, helper].filter((note): note is string => !!note)}>{button}</SessionHoverCard>;
   }
+});
+
+/** What a chat's menu does to link it to a project, as the sidebar that draws it does it now. */
+interface LinkChat {
+  move: (session: SessionEntry, project: Project, worktree: boolean) => void;
+  addProject: (session: SessionEntry, worktree: boolean) => void;
 }
+
+/** A chat linked to nothing, with the projects it may be linked to. */
+const LinkableChatRow = memo(function LinkableChatRow({ session, selected, projects, link }: { session: SessionEntry; selected: boolean; projects: Project[]; link: RefObject<LinkChat> }) {
+  const linkTo = useMemo<ConversationLinkActions>(() => ({
+    projects,
+    onMove: (project, worktree) => link.current.move(session, project, worktree),
+    onAddProject: (worktree) => link.current.addProject(session, worktree),
+  }), [projects, link, session]);
+  return <ConversationRow session={session} selected={selected} branch={null} linkTo={linkTo} />;
+});
+
 const NO_PEERS: SessionEntry[] = [];
 
 const TONE_PINWHEEL = { working: "working", waiting: "needs-you", error: "failed" } as const satisfies Record<string, PinwheelState>;

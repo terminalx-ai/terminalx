@@ -828,6 +828,31 @@ describe("the Run view shortcut (PRO-362)", () => {
     expect(runShortcut.showRunView).toHaveBeenCalledWith("lead", true);
   });
 
+  it("opens the run a bot's chat leads with that switch off, and nothing on a chat that leads none", () => {
+    const chat = { ...lead, id: "bot-lead", kind: "quick", bot: { id: "b1" } };
+    runShortcut.bots = true;
+    botStore.listed = [{ id: "b1" }];
+    const press = (run: unknown) => {
+      sessionStore.sessions = [chat as never];
+      sessionStore.selectedSessionId = "bot-lead" as never;
+      sessionStore.view = "welcome";
+      runShortcut.runs = { "bot-lead": run };
+      runShortcut.showRunView.mockReset();
+      render(<AppShell />);
+      act(() => shortcuts.get("app.runView")!());
+      cleanup();
+    };
+    try {
+      press({ id: "run-1", state: "running" });
+      expect(runShortcut.showRunView).toHaveBeenCalledWith("bot-lead", true);
+      press(null);
+      expect(runShortcut.showRunView).not.toHaveBeenCalled();
+    } finally {
+      runShortcut.bots = false;
+      botStore.listed = [];
+    }
+  });
+
   it("does nothing while runs are off", () => {
     show("lead", false, { id: "run-1", state: "running" });
     expect(runShortcut.showRunView).not.toHaveBeenCalled();

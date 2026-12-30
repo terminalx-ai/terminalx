@@ -200,6 +200,7 @@ fn after_merge(p: Pipeline, pr: PrLink, merged: MergeRecord, max_rounds: u32) ->
         reviewer: None,
         standby: false,
         standby_from: None,
+        came_up_empty: false,
         told: Vec::new(),
         ci_fix: None,
         resolutions: 0,

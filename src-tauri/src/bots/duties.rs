@@ -87,6 +87,11 @@ pub const PAUSED_SKIP: &str = "Skipped: its bot was paused, so this scheduled ru
 const MAX_SETTINGS: usize = 1000;
 /// A due run skipped because the duty's previous run had not finished: a duty never overlaps itself.
 pub const BUSY_SKIP: &str = "Skipped: its previous run had not finished.";
+/// A due run skipped because the duty's previous run asked its owner something they have not answered.
+pub const WAITING_SKIP: &str = "Skipped: its previous run waits for your answer.";
+/// Keys of a run's record: since when it waits for its owner, and how many seconds it waited before that.
+const WAITING_SINCE: &str = "waitingSince";
+const WAITED_SECONDS: &str = "waitedSeconds";
 /// How long a duty's run may take, unless its definition says otherwise.
 pub const RUN_TIMEOUT_MINUTES: u32 = 30;
 /// How many of a duty's newest finished runs keep their sessions in the bot's list; older ones are archived.
@@ -416,7 +421,12 @@ pub fn may_wake(app: &impl AutomationHost, automation: &Automation, now: DateTim
     let Some(owner) = owner(automation) else { return false };
     let bot = match bot_store::get(&owner.id) {
         Ok(Some(bot)) => bot,
-        _ => return false,
+        Ok(None) => return false,
+        // Not known: nothing wakes, and its history says why, so a bot that stopped is not taken for a quiet one.
+        Err(error) => {
+            skip_due(app, automation, now, &format!("Skipped: its bot could not be read ({error:#})."), AutomationRunStatus::Cancelled);
+            return false;
+        }
     };
     // A bot that moved away (PRO-482) wakes where it lives; nothing is recorded here.
     if !bot.runs_on.here() {
@@ -425,8 +435,9 @@ pub fn may_wake(app: &impl AutomationHost, automation: &Automation, now: DateTim
     // A run still going: stopped once past its time, and no second one meanwhile.
     let runs = automation_store::list_runs(&automation.id).unwrap_or_default();
     if let Some(running) = runs.iter().find(|run| matches!(run.status, AutomationRunStatus::Pending | AutomationRunStatus::Running)) {
-        if !time_out(app, automation, running, now) {
-            skip_due(app, automation, now, BUSY_SKIP, AutomationRunStatus::Cancelled);
+        let (waiting, waited) = waits_for_owner(app, automation, running, now);
+        if waiting || !time_out(app, automation, running, now, waited) {
+            skip_due(app, automation, now, if waiting { WAITING_SKIP } else { BUSY_SKIP }, AutomationRunStatus::Cancelled);
             return false;
         }
     }
@@ -471,14 +482,41 @@ fn skip_due(app: &impl AutomationHost, automation: &Automation, now: DateTime<Ut
     }
 }
 
+/// Whether `run` waits for its owner now (its agent asked them a question, or for a permission), and how long it has
+/// waited in all, which is not time it worked. Kept on the run's record as the wait begins and ends, so a run is
+/// never stopped with its question still open, nor right after the answer for the time the answer took.
+fn waits_for_owner(app: &impl AutomationHost, automation: &Automation, run: &AutomationRun, now: DateTime<Utc>) -> (bool, chrono::TimeDelta) {
+    let waited = chrono::TimeDelta::seconds(run.unknown.get(WAITED_SECONDS).and_then(Value::as_i64).unwrap_or(0).max(0));
+    let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) else { return (false, waited) };
+    let Ok(sessions) = app.sessions() else { return (false, waited) };
+    let waiting = sessions.pending_permissions_now().iter().any(|ask| ask.session_id == session && ask.tab_id == tab);
+    let since = run.unknown.get(WAITING_SINCE).and_then(Value::as_str).and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc));
+    let total = waited + since.map_or(chrono::TimeDelta::zero(), |since| now.signed_duration_since(since).max(chrono::TimeDelta::zero()));
+    if waiting != since.is_some() {
+        let kept = automation_store::replace_run(&automation.id, &run.run_id, |run| {
+            if waiting {
+                run.unknown.insert(WAITING_SINCE.into(), json!(now.to_rfc3339()));
+            } else {
+                run.unknown.remove(WAITING_SINCE);
+                run.unknown.insert(WAITED_SECONDS.into(), json!(total.num_seconds()));
+            }
+            Ok(())
+        });
+        if let Err(error) = kept {
+            log::warn!("duty {}: note that its run waits for its owner: {error:#}", automation.id);
+        }
+    }
+    (waiting, total)
+}
+
 /// End `run` as timed out, and stop its agent, once it has gone on longer
-/// than the duty allows. Whether it ended. A run still in its first check
+/// than the duty allows, the time it `waited` for its owner aside. Whether it ended. A run still in its first check
 /// (no session yet) is left to the check's own timeout.
-fn time_out(app: &impl AutomationHost, automation: &Automation, run: &AutomationRun, now: DateTime<Utc>) -> bool {
+fn time_out(app: &impl AutomationHost, automation: &Automation, run: &AutomationRun, now: DateTime<Utc>, waited: chrono::TimeDelta) -> bool {
     let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) else { return false };
     let Some(started) = run.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else { return false };
     let limit = automation.run_timeout_minutes.unwrap_or(RUN_TIMEOUT_MINUTES).max(1);
-    if now.signed_duration_since(started) < chrono::TimeDelta::minutes(i64::from(limit)) {
+    if now.signed_duration_since(started) - waited < chrono::TimeDelta::minutes(i64::from(limit)) {
         return false;
     }
     // By the run's own id: a session deleted meanwhile still lets the run end, once (PRO-492).
@@ -1228,7 +1266,9 @@ pub fn from_template(sink: &dyn EventSink, bot: &Bot) -> Result<()> {
     use super::templates::DutyWake;
     let Some(template) = super::templates::find(&bot.role_template_id) else { return Ok(()) };
     let timezone = local_timezone();
-    for duty in template.duties {
+    // Those an earlier try made, before the one that failed.
+    let have: Vec<String> = duties_of(&bot.id)?.iter().filter_map(|duty| owner(duty)?.template).collect();
+    for duty in template.duties.iter().filter(|duty| !have.iter().any(|made| made == duty.id)) {
         // One that wakes on a pull request or a Linear issue needs its repository or team, which the owner names
         // on the Duties tab; one that wakes on a person's message comes with the channels (PRO-480, PRO-481).
         let (cron, wake) = match duty.wake {

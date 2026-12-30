@@ -155,8 +155,31 @@ function SessionFileDialogs({ sessionId, root, source, branch }: { sessionId: st
   );
 }
 
-/** Why a quick chat's panel has no Changes, Repo or PR. */
-const NO_REPOSITORY = "No repository here: Changes, Repo and PR need one. Point this chat at a repository, or move it to a project, to use them.";
+/** Why a quick chat's panel has no Changes or Checks. */
+const NO_REPOSITORY = "No repository here: Changes and Checks need one. Point this chat at a repository, or move it to a project, to use them.";
+
+/** Why a bot's chat has none either: it runs in the bot's own folder, which cannot be pointed elsewhere. */
+const BOT_NO_REPOSITORY = "No repository here: Changes and Checks need one. This chat runs in the bot's own folder. Work it starts in a project has them, in a session of its own.";
+
+function noRepositoryNote(session: SessionEntry): string {
+  return session.bot ? BOT_NO_REPOSITORY : NO_REPOSITORY;
+}
+
+/** What a bot's chat adds to the ordinary session view, each in its place there. */
+export interface BotChrome {
+  /** In place of the project's name: whose chat it is. */
+  place: ReactNode;
+  /** After the chat's name: how the bot stands. */
+  state?: ReactNode;
+  /** First among the header's actions. */
+  actions?: ReactNode;
+  /** Beside Show panel, while the panel is closed: what needs the person. */
+  badge?: ReactNode;
+  /** Between the header and the chat: what needs the person, a pause, hand-offs, a run's plan, an error. */
+  notices?: ReactNode;
+  /** The right panel's Bot tab. */
+  page: ReactNode;
+}
 
 /**
  * What a window draws around a session. The session itself (its tabs, their
@@ -180,8 +203,8 @@ export interface SessionChrome {
    * the bot starts from its list of chats. Its tabs still switch and close by key.
    */
   noNewTab?: boolean;
-  /** Omit the inner session header when the host shell (e.g. BotView) renders the top bar itself. */
-  hideHeader?: boolean;
+  /** A bot's chat. */
+  bot?: BotChrome;
   /** Custom empty-state content shown inside the chat canvas before any messages exist. */
   emptyState?: ReactNode;
 }
@@ -192,7 +215,7 @@ function managedWorkspaceFor(session: SessionEntry) {
 }
 
 /** The right panel reads the active tab's committed events for the changes range (ignoring 60fps stream deltas). */
-function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: TabEntry; checkFix: ReturnType<typeof useFixCheckErrors> }) {
+function PanelHost({ session, tab, checkFix, botPage }: { session: SessionEntry; tab: TabEntry; checkFix: ReturnType<typeof useFixCheckErrors>; botPage?: ReactNode }) {
   const isGit = useSessionIsGit(session);
   const log = useTabLogEvents(session.id, tab.id);
   const live = tab.status === "in_progress" || tab.status === "waiting";
@@ -218,7 +241,7 @@ function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: Tab
       <RightPanel
         cwd={session.cwd}
         isGit={isGit}
-        gitNote={isQuickChat(session) && !isGit ? NO_REPOSITORY : undefined}
+        gitNote={isQuickChat(session) && !isGit ? noRepositoryNote(session) : undefined}
         branch={session.branch ?? null}
         baseRef={session.baseRef}
         from={session.worktreeBase?.from}
@@ -233,8 +256,11 @@ function PanelHost({ session, tab, checkFix }: { session: SessionEntry; tab: Tab
         onFixErrors={!isTerminalTab(tab) ? checkFix.fix : undefined}
         fixBusy={checkFix.busy}
         statusKey={session.tabs.map((item) => item.status).join(",")}
+        // A quick chat's folder is called by an id, which names nothing to a reader; a bot's goes by the bot.
+        rootName={isQuickChat(session) ? quickChatPlace(session) : undefined}
         settleSessionId={workspace ? session.id : undefined}
         workspace={workspace}
+        botPage={botPage}
         terminals
         agentPanes={agentPanes}
         computer
@@ -997,13 +1023,16 @@ export const SessionView = memo(function SessionView({
   const quick = isQuickChat(session);
   const pipelineRole = pipelineForSession(useIssuePipelines(), session.id);
   // Orchestration runs (PRO-274), behind Settings → Experimental: a session of a git project on this computer can lead one.
-  const canLead = local && !cloud && !compact && !quick && !optimistic;
+  // A bot leads runs from its own chats, which have no project, whether or not that switch is on.
+  const canLead = local && !cloud && !compact && (!quick || !!session.bot) && !optimistic;
   // One rule for the bottom terminal drawer, its header toggle and its Ctrl+`: a local session in a full window.
-  // A compact window (a floating one, a bot's chat) and a cloud or machine session have none.
+  // A compact window (a floating one) and a cloud or machine session have none.
   const hasTerminalDrawer = local && !cloud && !compact;
-  const runOffered = useExperimentalSettings(canLead)?.orchestratorRuns === true && canLead && isGit;
+  const runsOn = useExperimentalSettings(canLead)?.orchestratorRuns === true;
+  const runOffered = canLead && (session.bot ? true : runsOn && isGit);
   const run = useRun(session.id, runOffered);
-  const runShown = useRunViewShown(session.id) && runOffered;
+  // A bot is asked for a run in words, so a chat of its that leads none has no page that says how to start one.
+  const runShown = useRunViewShown(session.id) && runOffered && (!session.bot || !!run);
   // The window's right column an open piece of the run is shown in, beside the title bar (PRO-383).
   const [pieceColumn, setPieceColumn] = useState<HTMLDivElement | null>(null);
   const prefs = usePrefs();
@@ -1064,7 +1093,7 @@ export const SessionView = memo(function SessionView({
   const restored = !cloud && !compact ? savedPanes.flatMap((pane) => candidates.filter((tab) => tabKey(tab.kind, tab.id) === pane.active))[0] : undefined;
   const requested = followedSelection(session, terminals.selected[session.id] ?? restored);
   // Terminals, browser pages and files live in the Right Sidebar — never in the center Chat pane.
-  // The floating window and a bot's chat have no sidebar: shells and pages show here, and files in the editor pane.
+  // The floating window has no sidebar: shells and pages show here, and files in the editor pane.
   const terminalIds: string[] = compact ? shellPanes.map((pane) => pane.id) : [];
   const shownTab = useRef<{ sessionId: string; tab: SelectedSessionTab } | null>(null);
   const lastShown = shownTab.current?.sessionId === session.id ? shownTab.current.tab : null;
@@ -1331,7 +1360,7 @@ export const SessionView = memo(function SessionView({
       <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-conversation-column>
         {zenMode ? (
           <ZenModeBar />
-        ) : chrome?.hideHeader ? null : (
+        ) : (
         <header
           data-tauri-drag-region="deep"
           className={cn(
@@ -1359,7 +1388,7 @@ export const SessionView = memo(function SessionView({
             {/* A machine session names its machine first, with how it is reached (21.08); the sidebar names its project. */}
             {machine && cloud && <MachineSessionChip cloud={cloud} />}
             {/* A cloud session that goes by its project's name (untitled, or locked with nothing else to name) has one title, not the same one twice. */}
-            {calmHeader && !cloud ? (
+            {chrome?.bot ? chrome.bot.place : calmHeader && !cloud ? (
               <span className={cn("flex max-w-[30%]", HEADER_PLACE_YIELDS)} data-testid="session-place">
                 {/* Leads the line, so a name with no room for a few letters wraps below it with its slash, out of sight. */}
                 <span aria-hidden className="h-5 w-0" />
@@ -1405,6 +1434,7 @@ export const SessionView = memo(function SessionView({
                     noNewTab={chrome?.noNewTab}
                   />
                 )}
+                {chrome?.bot?.state}
                 {session.worktreeRemoved && <span className="min-w-0 shrink-[200] truncate text-2xs text-faint">· workspace removed</span>}
                 {local && session.worktreeRemoved && <Button variant="ghost" size="sm" onClick={() => openWorkspaceRestore(session.id)}>Restore workspace…</Button>}
                 {costChip}
@@ -1523,7 +1553,7 @@ export const SessionView = memo(function SessionView({
                 </button>
               </WithTooltip>
             )}
-            {quick && (
+            {quick && !chrome?.bot && (
               // Where a quick chat runs: it has no project to say so.
               <span className="ml-1 flex h-6 min-w-6 max-w-[35%] shrink-[1000] items-center gap-1 overflow-hidden rounded-md bg-veil-raised px-1.5 text-2xs text-muted-foreground hairline" title={session.cwd} data-testid="session-quick-place">
                 <FolderOpen className="size-3 shrink-0" />
@@ -1615,6 +1645,7 @@ export const SessionView = memo(function SessionView({
                   ),
             )}
           >
+            {chrome?.bot?.actions}
             {/* ⋮ opens the group, a divider after it (design: header icon order). */}
             {calmLocalHeader && !session.worktreeRemoved && (
               <SessionMenu
@@ -1746,7 +1777,7 @@ export const SessionView = memo(function SessionView({
             {/* PRO-247: open workspace in default or recently used external editor/IDE/terminal (tucked behind showLegacyHeaderActions). */}
             {/* The calm header keeps Open In as one quiet icon, so ⇧⌘O still has its menu to open. */}
             {local && !cloud && !compact && !session.worktreeRemoved && (
-              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant={calmHeader ? "icon" : "header"} enableMenuShortcut={!runOffered} className={calmHeader ? cn(HEADER_ICON_BUTTON, HEADER_OPEN_IN_YIELDS) : "@max-[600px]/session-header:hidden"} />
+              <OpenInSplitButton key={`open-in:${session.id}`} path={session.cwd} title={session.title} variant={calmHeader ? "icon" : "header"} enableMenuShortcut={session.bot ? !run : !runOffered} className={calmHeader ? cn(HEADER_ICON_BUTTON, HEADER_OPEN_IN_YIELDS) : "@max-[600px]/session-header:hidden"} />
             )}
             {/* Context handoff: carry the open tab's context into a new session, agent, or workspace. */}
             {!calmHeader && continueTab && !start && (
@@ -1875,12 +1906,14 @@ export const SessionView = memo(function SessionView({
                 className={cn(calmHeader && HEADER_ICON_BUTTON, cloud && HEADER_TIGHT, calmLocalHeader && prefs.panelOpen && HEADER_NARROWEST_YIELDS)}
               />
             )}
+            {!prefs.panelOpen && chrome?.bot?.badge}
             {/* Last, and only while the panel is closed: an open panel's own header ends with Hide panel. */}
             {!compact && <HeaderPanelToggle panelOpen={prefs.panelOpen} legacy={!calmHeader} onToggle={() => setPrefs({ panelOpen: !prefs.panelOpen })} />}
           </div>
           {!(!compact && !zenMode && prefs.panelOpen) && <WindowControls />}
         </header>
         )}
+        {chrome?.bot?.notices}
         <StarReminderSlot />
         {local && !cloud && <OutsideCodeNotice session={session} />}
         {local && !cloud && !quick && !session.outsideCodeHeld && <FolderCodeNotice sessionId={session.id} moved={`${session.cwd} ${session.branch ?? ""} ${session.tabs.map((tab) => tab.status).join()}`} />}
@@ -1964,6 +1997,7 @@ export const SessionView = memo(function SessionView({
                   layout={paneLayout}
                   selectionRequested={selectionShown}
                   continuationOpen={!!continuationSource}
+                  emptyState={chrome?.emptyState}
                   remote={remotePanes && cloud ? {
                     cloud,
                     empty: <CloudSessionEmpty cloud={cloud} start={workspaceStart} />,
@@ -2093,13 +2127,13 @@ export const SessionView = memo(function SessionView({
       ) : <CloudPanelHost session={session} cloud={cloud} tab={activeTab} checkFix={canFixMachineChecks ? checkFix : undefined} cloudDesktop={renderSideBySideDesktop} />)}
       {!compact && !zenMode && prefs.panelOpen && !cloud &&
         (panelTab ? (
-          <PanelHost session={session} tab={panelTab} checkFix={checkFix} />
+          <PanelHost session={session} tab={panelTab} checkFix={checkFix} botPage={chrome?.bot?.page} />
         ) : (
           <Suspense fallback={null}>
             <RightPanel
               cwd={session.cwd}
               isGit={isGit}
-              gitNote={quick && !isGit ? NO_REPOSITORY : undefined}
+              gitNote={quick && !isGit ? noRepositoryNote(session) : undefined}
               branch={session.branch ?? null}
               from={session.worktreeBase?.from}
               workingTree
@@ -2111,6 +2145,7 @@ export const SessionView = memo(function SessionView({
               rootName={quick ? quickChatPlace(session) : (project?.name ?? "project")}
               settleSessionId={workspace ? session.id : undefined}
               workspace={workspace}
+              botPage={chrome?.bot?.page}
               terminals
               computer
               browser

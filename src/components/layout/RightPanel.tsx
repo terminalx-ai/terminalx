@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  Bot,
   FileCode2,
   FileDiff,
   FolderTree,
@@ -249,6 +250,7 @@ type NonHubPanelTab =
   | { kind: "aux"; tab: Exclude<AuxPanelTab, "hub"> };
 
 const TABS: { id: PanelTab; label: string; icon: typeof FileDiff; shortcut?: ShortcutId }[] = [
+  { id: "bot", label: "Bot", icon: Bot },
   { id: "artifacts", label: "Artifacts", icon: Sparkles },
   { id: "changes", label: "Changes", icon: FileDiff, shortcut: "panel.changes" },
   { id: "branch", label: "Checks", icon: GitPullRequest, shortcut: "panel.repository" },
@@ -331,6 +333,7 @@ export const RightPanel = memo(function RightPanel({
   repositoriesError,
   onRetryRepositories,
   readOnlyReason,
+  botPage,
   ports,
   portsCount = 0,
   terminals = false,
@@ -348,7 +351,7 @@ export const RightPanel = memo(function RightPanel({
 }: {
   cwd: string;
   isGit?: boolean;
-  /** Why there is no Branch or Changes, shown above Files when `isGit` is false and the reason is worth saying. */
+  /** Why there is no Changes or Checks when `isGit` is false: said in the launcher, where the two are missing. */
   gitNote?: string;
   /** Undefined asks the panel to resolve the checkout branch itself. */
   branch?: string | null;
@@ -390,6 +393,12 @@ export const RightPanel = memo(function RightPanel({
   onRetryRepositories?: () => void;
   /** Shown above the panels when this attachment may read but not change the workspace. */
   readOnlyReason?: string | null;
+  /**
+   * A bot's chat: the Bot tab, with what the bot works on, its chats, its apps and how it is set up. The first tab,
+   * and the one a chat opens on. An element, not a function: the panel is drawn again for each event of the open turn,
+   * and the page only when it changed. Absent for every other session.
+   */
+  botPage?: ReactNode;
   /** A cloud workspace's Ports tab (PRO-28), drawn only while it is the tab shown; absent for anyone who may not use previews. */
   ports?: () => ReactNode;
   /** Ports forwarded to this Mac now, shown on the tab ("Ports 3", 14.11); none shown at 0. */
@@ -467,9 +476,11 @@ export const RightPanel = memo(function RightPanel({
   const artifactsOrg = privacy.enabled || readOnlyReason ? null : teamArtifactOrg(account);
   const hasLocalArtifacts = !!sessionId && !isRemote && !readOnlyReason;
   const hasArtifactsTab = hasLocalArtifacts || !!artifactsOrg;
+  const hasBotPage = !!botPage;
 
   const isCoreTabAvailable = useCallback(
     (candidate: PanelTab): boolean => {
+      if (candidate === "bot") return hasBotPage;
       if (candidate === "swarm") return !isRemote || hasRemoteSwarm;
       if (candidate === "artifacts") return hasArtifactsTab;
       if (candidate === "ports") return !!ports;
@@ -478,7 +489,7 @@ export const RightPanel = memo(function RightPanel({
       if (candidate === "simulator") return !isRemote;
       return isGit || candidate === "files";
     },
-    [hasArtifactsTab, ports, computer, cloudDesktop, browser, sessionId, isGit, isRemote, hasRemoteSwarm],
+    [hasBotPage, hasArtifactsTab, ports, computer, cloudDesktop, browser, sessionId, isGit, isRemote, hasRemoteSwarm],
   );
 
   // Open core tabs and active core tab of sessions this panel showed before, so going back
@@ -567,7 +578,7 @@ export const RightPanel = memo(function RightPanel({
         return saved;
       }
     }
-    return "hub";
+    return hasBotPage ? null : "hub";
   });
   useEffect(() => { shownScopes.add(editorScopeId); }, [editorScopeId]);
   const openDockTabs = useMemo(() => {
@@ -663,7 +674,7 @@ export const RightPanel = memo(function RightPanel({
 
   const [choice, setChoice] = useState<{ sessionId: string | undefined; tab: PanelTab | null }>(() => ({
     sessionId,
-    tab: initialCoreTab,
+    tab: initialCoreTab ?? (hasBotPage ? "bot" : null),
   }));
   const current = useRef(sessionId);
   current.current = sessionId;
@@ -683,9 +694,10 @@ export const RightPanel = memo(function RightPanel({
   const branchPicture = !gitSource?.cloud;
 
   // Dynamic open-tabs-only state scoped per session when switching between real sessions.
-  const [openCoreTabs, setOpenCoreTabs] = useState<PanelTab[]>(() =>
-    initialCoreTab ? [initialCoreTab] : [],
-  );
+  const [openCoreTabs, setOpenCoreTabs] = useState<PanelTab[]>(() => {
+    const first: PanelTab[] = hasBotPage ? ["bot"] : [];
+    return initialCoreTab && initialCoreTab !== "bot" ? [...first, initialCoreTab] : first;
+  });
   const prevSessionIdRef = useRef<string | undefined>(sessionId);
   const prevStableId = prevSessionIdRef.current ? stableSessionKey(prevSessionIdRef.current) : undefined;
   const isSwitchingSession =
@@ -748,8 +760,9 @@ export const RightPanel = memo(function RightPanel({
       persistedActiveAuxTabBySession.set(prevId, activeAuxTab);
     }
 
+    // A chat of a bot shown for the first time has the Bot tab open, as a panel drawn for it would.
     const restoredCore = sessionId
-      ? (openCoreTabsBySessionRef.current.get(sessionId) ?? []).filter((id) =>
+      ? (openCoreTabsBySessionRef.current.get(sessionId) ?? (hasBotPage ? (["bot"] as PanelTab[]) : [])).filter((id) =>
           isCoreTabAvailable(id),
         )
       : [];
@@ -1729,6 +1742,9 @@ export const RightPanel = memo(function RightPanel({
     !isSwitchingSession && activeAuxTab === null && tab !== null && visibleOpenCoreTabs.includes(tab)
       ? tab
       : null;
+  // From one chat of a bot to the next the page stays on screen: it is the same bot's.
+  const showsBotPage =
+    effectiveCoreTab === "bot" || (isSwitchingSession && activeAuxTab === null && choice.tab === "bot" && visibleOpenCoreTabs.includes("bot"));
   const hasAnySelectedTab =
     effectiveCoreTab !== null ||
     (activeAuxTab !== null && activeAuxTab !== "hub");
@@ -2583,7 +2599,7 @@ export const RightPanel = memo(function RightPanel({
             )}
           </div>
         )}
-        {!isGit && gitNote && (
+        {!isGit && gitNote && activeAuxTab === "hub" && (
           <p className="shrink-0 border-b border-hairline px-3 py-1.5 text-xs text-muted-foreground" role="note" data-testid="panel-no-repository">
             {gitNote}
           </p>
@@ -2601,6 +2617,7 @@ export const RightPanel = memo(function RightPanel({
               changesCount={changesCount}
               checksFailing={checksMark === "failed"}
               activeSwarmId={effectiveSwarmId}
+              hasBot={hasBotPage}
               hasArtifacts={hasArtifactsTab}
               hasBrowser={(browser && !!sessionId) || !!cloudDesktop}
               hasPorts={!!ports}
@@ -2856,6 +2873,12 @@ export const RightPanel = memo(function RightPanel({
                 </div>
               )}
             </>
+          )}
+          {/* Kept while its tab is open, so a task half typed there outlives a look at another tab. */}
+          {botPage && visibleOpenCoreTabs.includes("bot") && (
+            <div className={cn("h-full", !showsBotPage && "hidden")} data-testid="panel-bot">
+              {botPage}
+            </div>
           )}
           {/* Local session artifacts (PRO-245) + Team org artifacts toggle when both exist. */}
           {effectiveCoreTab === "artifacts" && hasLocalArtifacts && sessionId && artifactsOrg && (

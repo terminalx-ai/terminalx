@@ -1,0 +1,224 @@
+//! Turns that were cut off through nobody's choice: the connection to the
+//! provider was lost, or the runtime ended under the agent. The session goes
+//! on by itself, on the same timer, with the same limit and the same way to
+//! stop it as one that waits for a usage limit to reset ([`super`]).
+//!
+//! What keeps that safe:
+//! - Only a turn the owner of this computer started goes on. While it runs it
+//!   has a mark on disk ([`AutoResumeWorker::note_own_turn`]). Its end, a stop,
+//!   another account and anybody else's input take the mark away; the end of
+//!   the runtime does not.
+//! - Work that an automation, a run or a bot's own duty reports on does not:
+//!   it counts as failed by then. Nor does a paused bot's.
+//! - After a restart the mark is not enough: the transcript must show that the
+//!   turn never ended ([`left_open`]).
+//! - The agent is told what happened, and which calls had started without a
+//!   result ([`prompt`]). Nothing is run again on its behalf.
+//! - A turn that ends well starts the count anew. After three tries in a row
+//!   that did not, it is a person's.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
+
+use serde::{Deserialize, Serialize};
+
+use super::{entry_key, now_epoch_ms, ArmAutoResumeRequest, AutoResumeEntry, AutoResumeWorker, AUTO_RESUME_PROMPT, RESET_SKEW_BUFFER_MS};
+use crate::events::{AgentEvent, Payload, TurnStatus};
+use crate::recovery::RecoveryKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Cause {
+    /// The agent lost its provider.
+    Disconnected,
+    /// TerminalX, or the computer, ended while the agent worked.
+    Restarted,
+}
+
+/// A turn that was cut off, as its session is asked to go on with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutOff {
+    pub cause: Cause,
+    /// The calls that had started and whose result nobody has seen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfinished: Vec<String>,
+}
+
+/// How long the session is left alone before it goes on, by how many tries
+/// did not help: a lost network is often back in seconds, or not for a while.
+const WAITS_MS: [i64; 3] = [10_000, 60_000, 300_000];
+/// Between the sessions a restart cut off, so that they do not all start at once.
+const APART_MS: i64 = 5_000;
+/// What was cut off longer ago is not taken up by itself: the person has moved on, or the checkout has.
+pub const TAKEN_UP_WITHIN_MS: i64 = 12 * 60 * 60 * 1000;
+/// How many unfinished calls the agent is told of, and how much of each.
+const NAMED: usize = 8;
+const NAME_CHARS: usize = 200;
+
+/// Whether a turn ended because the agent lost its provider. Only what an
+/// agent says of its own request counts, in the few words it has for it: a
+/// limit, a refused sign-in and a full context are errors that asking again
+/// does not mend, and a reply that is about a connection is no lost one.
+pub fn connection_lost(payload: &Payload) -> bool {
+    const SIGNS: &[&str] = &[
+        "connection error", "connection lost", "connection was lost", "connection closed", "connection reset", "connection refused", "lost connection",
+        "network error", "network is unreachable", "network connection", "fetch failed", "stream disconnected", "disconnected before", "socket hang up", "socket connection was closed",
+        "econnreset", "econnrefused", "enotfound", "enetunreach", "unable to connect", "could not connect", "error sending request", "broken pipe",
+    ];
+    const MOST: usize = 400;
+    let Payload::TurnCompleted { status: TurnStatus::Error, final_text, detail, auth_failed: false, .. } = payload else { return false };
+    [detail, final_text].into_iter().flatten().any(|text| {
+        let words = text.to_ascii_lowercase();
+        text.chars().count() <= MOST
+            && SIGNS.iter().any(|sign| words.contains(sign))
+            && !matches!(RecoveryKind::classify(text), RecoveryKind::SignedOut | RecoveryKind::UsageLimit | RecoveryKind::ContextLimit | RecoveryKind::Capacity)
+    })
+}
+
+fn named(name: &str, title: Option<&str>) -> String {
+    let said = title.map(str::trim).filter(|title| !title.is_empty()).unwrap_or(name);
+    let line = crate::recovery::redact(said.lines().next().unwrap_or(name));
+    if line.chars().count() <= NAME_CHARS { return line; }
+    line.chars().take(NAME_CHARS - 1).chain(std::iter::once('…')).collect()
+}
+
+/// The calls of the last turn that have no result, the first one first.
+pub fn unfinished(events: &[AgentEvent]) -> Vec<String> {
+    let mut open: Vec<(&str, String)> = Vec::new();
+    for event in events {
+        match &event.payload {
+            Payload::UserMessage { queued: false, .. } if event.subagent.is_none() => open.clear(),
+            Payload::ToolCallStarted { call_id, name, title, .. } => open.push((call_id, named(name, title.as_deref()))),
+            Payload::ToolCallCompleted { call_id, .. } => open.retain(|(id, _)| id != call_id),
+            _ => {}
+        }
+    }
+    open.into_iter().map(|(_, name)| name).collect()
+}
+
+/// What the end of a transcript says of the turn that began with the message
+/// `since`: its unfinished calls when nothing ended it, `None` when it ended,
+/// waits for the person's own answer, or was cut off too long ago. An end as
+/// stopped is the runtime's own on its way out: one a person asked for took
+/// the mark away.
+pub fn left_open(events: &[AgentEvent], since: u64, now_ms: i64) -> Option<Vec<String>> {
+    let own = || events.iter().filter(|event| event.subagent.is_none() && event.seq >= since);
+    if own().any(|event| matches!(event.payload, Payload::TurnCompleted { status: TurnStatus::Ok | TurnStatus::Error, .. })) { return None; }
+    let last = events.last().filter(|event| event.seq >= since)?;
+    let at = chrono::DateTime::parse_from_rfc3339(&last.ts).ok()?.timestamp_millis();
+    if now_ms.saturating_sub(at) > TAKEN_UP_WITHIN_MS { return None; }
+    // A question nobody answered: the answer goes on with the work, and it can still be given.
+    let mut asked: Vec<&str> = Vec::new();
+    for event in own() {
+        match &event.payload {
+            Payload::QuestionsAsked { request_id, .. } => asked.push(request_id),
+            Payload::PermissionDecided { request_id, label, .. } if label != "Lapsed" && label != "Cancelled" => asked.retain(|id| id != request_id),
+            Payload::AssistantText { .. } | Payload::ToolCallStarted { .. } => asked.clear(),
+            _ => {}
+        }
+    }
+    asked.is_empty().then(|| unfinished(events))
+}
+
+/// What the agent is sent: that it was cut off, by what, and what may have
+/// happened without it hearing of it.
+pub fn prompt(entry: &AutoResumeEntry) -> String {
+    let Some(cut_off) = &entry.cut_off else { return AUTO_RESUME_PROMPT.to_string() };
+    let what = match cut_off.cause {
+        Cause::Disconnected => "The connection was lost in the middle of your last turn, and TerminalX sends this by itself.",
+        Cause::Restarted => "TerminalX was restarted in the middle of your last turn, and sends this by itself.",
+    };
+    if cut_off.unfinished.is_empty() {
+        return format!("{what} {AUTO_RESUME_PROMPT} If you had started something whose result you have not seen, look at what it did before you do it again.");
+    }
+    let mut calls: Vec<String> = cut_off.unfinished.iter().take(NAMED).map(|call| format!("- {call}")).collect();
+    if cut_off.unfinished.len() > NAMED { calls.push(format!("- and {} more", cut_off.unfinished.len() - NAMED)); }
+    format!("{what} {AUTO_RESUME_PROMPT}\n\nThese had started, and how they ended is not known. They may have run to the end. Look at what each one did before you run it again:\n{}", calls.join("\n"))
+}
+
+impl AutoResumeWorker {
+    /// Have a session go on with a turn that was cut off, after a pause that
+    /// grows with each try that did not help. `place` keeps the sessions of
+    /// one restart apart. Fenced like [`Self::arm_if_revision`].
+    pub fn continue_cut_off(&self, mut req: ArmAutoResumeRequest, cut_off: CutOff, place: usize, expected_rev: u64, now_ms: i64) -> Result<Option<AutoResumeEntry>, String> {
+        let tried = self.get(&req.session_id, &req.tab_id).map_or(0, |entry| entry.attempts_used) as usize;
+        let wait = WAITS_MS[tried.min(WAITS_MS.len() - 1)] + APART_MS * i64::try_from(place).unwrap_or(i64::MAX / APART_MS);
+        req.resets_at_ms = now_ms.saturating_add(wait).saturating_sub(RESET_SKEW_BUFFER_MS);
+        self.arm_at_inner(req, Some(expected_rev), now_ms, Some(cut_off))
+    }
+
+    /// The agent began another turn without being asked: it goes on, and
+    /// needs no word from here. Only for a turn that was cut off: a limit
+    /// stands whatever the agent tries.
+    pub fn on_turn_started(&self, session_id: &str, tab_id: &str) {
+        if self.get(session_id, tab_id).is_some_and(|entry| entry.status.is_pending() && entry.cut_off.is_some()) {
+            let _ = self.cancel(session_id, tab_id, "superseded");
+        }
+    }
+
+    // ---- the mark of a turn that runs ------------------------------------
+
+    /// A turn the owner of this computer started, with the message `seq`, runs
+    /// in this tab. Written by the background loop: the send does not wait.
+    pub fn note_own_turn(&self, session_id: &str, tab_id: &str, seq: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.own_turns.insert(entry_key(session_id, tab_id), seq);
+        state.marks_unsaved = true;
+        drop(state);
+        self.wake.notify_all();
+    }
+
+    /// The turn is over, or no longer only the owner's. `at_once`: somebody
+    /// stopped it, which must be on disk before anything else can end.
+    pub(crate) fn forget_own_turn(&self, session_id: &str, tab_id: &str, at_once: bool) {
+        if self.ending.load(Ordering::SeqCst) { return; }
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.own_turns.remove(&entry_key(session_id, tab_id)).is_none() { return; }
+            state.marks_unsaved = true;
+        }
+        if at_once { self.save_marks(); }
+        self.wake.notify_all();
+    }
+
+    /// A turn ended on an error, or was stopped.
+    pub fn on_turn_over(&self, session_id: &str, tab_id: &str) { self.forget_own_turn(session_id, tab_id, true); }
+
+    /// The runtime ends, and its agents with it. From here on their ends say
+    /// nothing about what anybody wanted: the marks stay as they are.
+    pub fn runtime_ends(&self) {
+        self.save_marks();
+        self.ending.store(true, Ordering::SeqCst);
+    }
+
+    /// Write the marks when they changed. Tried again by the next round of the loop when it fails.
+    pub(super) fn save_marks(&self) {
+        let (rev, snapshot) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !state.marks_unsaved { return; }
+            state.marks_unsaved = false;
+            state.next_snapshot_persisted()
+        };
+        if let Err(error) = self.persist_snapshot_durable(rev, &snapshot) {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).marks_unsaved = true;
+            log::warn!("session_recovery: which turns run could not be written down: {error:#}");
+        }
+    }
+
+    /// The turns that ran when the runtime before this one ended, and that
+    /// are none of `kept`, which it handed over: each once, so that one that
+    /// ends this runtime as well is not taken up for ever.
+    pub fn take_cut_off_turns(&self, kept: impl Fn(&str, &str) -> bool) -> Vec<(String, String, u64)> {
+        let taken: BTreeMap<String, u64> = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let gone: Vec<String> = state.own_turns.keys().filter(|key| key.split_once('\0').is_none_or(|(session, tab)| !kept(session, tab))).cloned().collect();
+            state.marks_unsaved |= !gone.is_empty();
+            gone.into_iter().filter_map(|key| state.own_turns.remove(&key).map(|seq| (key, seq))).collect()
+        };
+        self.save_marks();
+        taken.into_iter().filter_map(|(key, seq)| key.split_once('\0').map(|(session, tab)| (session.to_string(), tab.to_string(), seq))).collect()
+    }
+
+    pub(crate) fn now() -> i64 { now_epoch_ms() }
+}

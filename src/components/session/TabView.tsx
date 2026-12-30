@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps 
 import { agent as agentApi, errorMessage, experimental, fs, pty, type FileInput, type ImageInput, type ResetBoundary, type ResetChatPreview } from "@/lib/api";
 import { noteComposerTyping } from "@/lib/typingNote";
 import { applyEvent, getTabLog, lastSeq, loadAllOlderTabEvents, loadOlderTabEvents, loadTab, respondPermissionOnce, retryLoadTab, useTabLog, type PermissionAnswerOutcome } from "@/lib/agentEvents";
-import { buildTranscript, cutOffByRestart, type Transcript } from "@/lib/transcript";
+import { buildTranscript, cutOffByRestart, lateAnswer, type Transcript } from "@/lib/transcript";
 import type { OutboxEntry } from "@/lib/cloudAgentApi";
 import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
@@ -72,7 +72,7 @@ import { sentMessages } from "@/components/chat/useComposerHistory";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { Button } from "@/components/ui/button";
 import { failureOf } from "@/components/chat/TurnBlock";
-import { TerminalPromptCard } from "@/components/chat/AskCards";
+import { QuestionCard, TerminalPromptCard } from "@/components/chat/AskCards";
 import { terminalPromptError } from "@/lib/terminalPrompt";
 import { History, MessageSquare, Play, X } from "@/icons";
 import { forkNotice, showForkError, showForkSuccess } from "@/lib/forkNotices";
@@ -669,6 +669,9 @@ export function TabView({
   // A cloud chat has no recovery card, and its runtime marks a turn its restart cut off as waiting: this is what it waits for.
   const mayContinueCutOff = !local && !readOnly && !recovery && tab.status !== "in_progress" && !transcript.pendingAsks.length
     && backend.caps.write && !gate?.blocked && cutOffByRestart(lastTurn);
+  // The agent went on without this answer. A person who comes back can still give it: it goes as a message.
+  const [putAway, setPutAway] = useState<string | null>(null);
+  const lateQuestion = !readOnly && backend.caps.write && !gate?.blocked && !transcript.pendingAsks.length && transcript.lateQuestion?.requestId !== putAway ? transcript.lateQuestion : undefined;
   const warningUp = !failureCardHandlesRecovery && (!!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length));
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
   const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
@@ -2159,7 +2162,8 @@ export function TabView({
   }, [local, recovery, remoteAutoResumeCanFire, tab.id, lastTurn?.key, remoteAutoResumeState]);
   const autoResumeState = local ? localAutoResumeState : remoteAutoResumeState;
   // Security invariant (D5): NEVER auto-switch org-owned accounts on cloud workspaces.
-  const autoResumeSwitchTarget = local && tab.providerSessionId ? accountSwitch.withRoom[0] ?? null : null;
+  // Another account helps against a limit, not against a connection that was lost.
+  const autoResumeSwitchTarget = local && !autoResumeState.entry?.cutOff && tab.providerSessionId ? accountSwitch.withRoom[0] ?? null : null;
   const autoResumeControl: AutoResumeControls | null = autoResumeState.entry
     ? {
         entry: autoResumeState.entry,
@@ -2219,6 +2223,12 @@ export function TabView({
             note: "Ask an admin to sign in to Antigravity",
           }
       : undefined;
+  // A restart cut the turn off here, and the session goes on with it by itself, or no longer does.
+  const restartedTurn = local && !readOnly && !recovery && tab.status === "idle" && !transcript.pendingAsks.length && backend.caps.write
+    && autoResumeControl?.entry.cutOff?.cause === "restarted" && !!lastTurn && Date.parse(lastTurn.ts) <= autoResumeControl.entry.armedAtMs // Not one that somebody began since.
+    && (["armed", "snoozed", "dispatching", "exhausted"].includes(autoResumeControl.entry.status)
+      // Restarted once more before it went on: only the person says whether it still should.
+      || autoResumeControl.entry.cancelReason === "restart_requires_confirmation");
   const failureSignIn = signInAgent
     ? {
         label: "Sign in & retry",
@@ -2260,9 +2270,18 @@ export function TabView({
         onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
-  ) : placement === "composer" && mayContinueCutOff ? (
+  ) : placement === "composer" && lateQuestion ? (
     <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
-      <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} />
+      <QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
+        expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
+        onAnswer={async (answers) => {
+          if (Object.keys(answers).length) await send(lateAnswer(answers), []);
+          setPutAway(lateQuestion.requestId);
+        }} />
+    </div>
+  ) : placement === "composer" && (mayContinueCutOff || restartedTurn) ? (
+    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
+      <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} automatic={restartedTurn ? autoResumeControl : null} />
     </div>
   ) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
     <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}

@@ -422,8 +422,9 @@ try {
     page.setDefaultTimeout(30_000);
     const rail = await sidebar(page);
     const footer = rail.getByTestId(accountRow ? "sidebar-account-row" : "sidebar-footer");
-    await rail.locator('[data-row-sessions~="s24"] button[data-row-trigger]').first().click();
+    // Before the session opens: that one waits for an answer, and the card steps aside for it.
     await page.getByTestId("agent-updates-card").getByRole("button", { name: "Later" }).click();
+    await rail.locator('[data-row-sessions~="s24"] button[data-row-trigger]').first().click();
     for (const id of ["sidebar-update", "sidebar-agent-updates"]) await footer.getByTestId(id).waitFor();
     await page.locator("[data-status-bar]").getByRole("button", { name: /^12 live agents/ }).waitFor();
     const widths = {};

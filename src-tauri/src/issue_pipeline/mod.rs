@@ -216,6 +216,12 @@ pub struct Pipeline {
     /// there before is nobody's finished work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standby_from: Option<String>,
+    /// This run was asked for, and its author finished without a commit, so it
+    /// waits on standby since ([`Self::rest_empty`]). Unlike one that is only
+    /// on by default it goes ahead with the switches it was started with, and
+    /// a default that is off since does not hold it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub came_up_empty: bool,
     /// The tabs that have the instructions of a run on standby. One whose
     /// reply shows that it does not (they were lost with a message, a
     /// `/clear` or a restart) is taken out, and the next message a person
@@ -597,6 +603,16 @@ impl Pipeline {
     pub fn stand_up(&mut self) {
         self.standby = false;
         self.standby_from = None;
+        self.came_up_empty = false;
+        self.told.clear();
+    }
+
+    /// The work a run was asked for ended without a commit: it waits for one
+    /// quietly, from the commit `head`, as a run on standby does.
+    pub fn rest_empty(&mut self, head: &str) {
+        self.standby = true;
+        self.standby_from = Some(head.to_string());
+        self.came_up_empty = true;
         self.told.clear();
     }
 

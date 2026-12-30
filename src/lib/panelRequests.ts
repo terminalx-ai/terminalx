@@ -6,8 +6,8 @@ import { getPrefs, setPrefs } from "@/lib/prefs";
  * imports none of them.
  */
 
-/** The tabs of a session's right panel. Ports is a cloud session's only, for someone who may use previews; Browser, Simulator and Computer a local session's. */
-export type PanelTab = "artifacts" | "branch" | "changes" | "files" | "browser" | "simulator" | "ports" | "computer" | "swarm";
+/** The tabs of a session's right panel. Bot is a bot's chat's only; Ports a cloud session's, for someone who may use previews; Browser, Simulator and Computer a local session's. */
+export type PanelTab = "bot" | "artifacts" | "branch" | "changes" | "files" | "browser" | "simulator" | "ports" | "computer" | "swarm";
 
 let pending: PanelTab | null = null;
 let pendingFile: string | null = null;
@@ -19,7 +19,7 @@ const terminalListeners = new Set<(id: string) => void>();
 const overviewListeners = new Set<() => void>();
 const backgroundTaskListeners = new Set<(taskId: string) => void>();
 
-/** Views on screen that have no right panel: the floating window's session and a bot's chat. */
+/** Views on screen that have no right panel: the floating window's session. */
 let withoutPanel = 0;
 /** What Zen mode was left to show, and whether the panel was open under it. */
 let leftZenFor: { key: string; panelOpen: boolean } | null = null;
@@ -74,6 +74,15 @@ export function showPanelTab(tab: PanelTab) {
   pendingBackgroundTask = null;
   if (!withoutPanel && !getPrefs().panelOpen) setPrefs({ panelOpen: true });
   for (const listener of listeners) listener(tab);
+}
+
+/**
+ * Opens the right panel on a bot's own tab, for something about the bot the reader opened: one of its pages, or what
+ * it asks of them. Zen mode hides the panel, so that ends too.
+ */
+export function showBotPanel() {
+  if (!withoutPanel && getPrefs().zenMode) setPrefs({ zenMode: false });
+  showPanelTab("bot");
 }
 
 /** Opens the right panel directly on its Overview / New Tab Hub. */

@@ -178,7 +178,8 @@ function computerCard(place: TicketPlace, run: ComputerRun | null, pipeline: Com
   // A run whose first turn goes on, or that failed in it, is not told by a pipeline that has nothing to carry yet.
   const carried = pipeline && !pipeline.standby ? pipeline : null;
   if (!carried && !run) return null;
-  const at = carried ? pipelineColumn(carried) : runColumn(run!);
+  // One that waits for a commit has nothing of its first turn to carry on: that turn was all there was to do.
+  const at = carried ? pipelineColumn(carried) : runColumn(pipeline?.standby ? { ...run!, awaitsPipeline: null } : run!);
   const merged = carried?.state === "merged" ? carried.merged : null;
   const fails = !carried && Object.hasOwn(RUN_FAILS, run!.status) ? RUN_FAILS[run!.status]! : null;
   const id = `${placeKey(place)}:${run?.runId ?? pipeline!.id}`;
