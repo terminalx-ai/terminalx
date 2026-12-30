@@ -281,6 +281,7 @@ pub(crate) fn privacy_resolution(cwd: &Path) -> Result<Option<super::Resolution>
 
 /// Push the checkout's branch, setting its upstream the first time. Never
 /// forced, and with a deadline: a push that hangs must not hold the pipeline.
+#[cfg(test)]
 fn push(cwd: &Path) -> Result<()> {
     push_with_options(cwd, crate::github::api_commit::PushOptions::default())
 }
@@ -302,6 +303,7 @@ pub fn push_with_options(cwd: &Path, options: crate::github::api_commit::PushOpt
 /// [`push`] for one commit that was read: an agent may leave a process behind
 /// that commits again, and the branch's name would send that too. To where
 /// `git push` sends the branch.
+#[cfg(test)]
 fn push_commit(cwd: &Path, branch: &str, to: &str, commit: &str) -> Result<()> {
     push_commit_with_options(cwd, branch, to, commit, crate::github::api_commit::PushOptions::default())
 }
