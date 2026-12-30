@@ -882,7 +882,7 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         true => crate::automations::taken_up::after_restart(),
         false => Vec::new(),
     };
-    crate::session::idle_orphaned_tabs_except(&kept_tabs, &kept_panes);
+    let mut left_waiting = crate::session::idle_orphaned_tabs_except(&kept_tabs, &kept_panes);
     // The runtime is the one writer of activity history (#767). Recover
     // local history before hooks can publish live activity.
     crate::store::activity::claim();
@@ -1010,12 +1010,14 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
         manager.enable_cloud_auto_resume();
         let (manager, kept) = (manager.clone(), kept_tabs.clone());
         let turns_taken_up = turns_taken_up.take();
+        let left_waiting = std::mem::take(&mut left_waiting);
         // Whose turns they were may only be judged once the workspace has said who may write.
         let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || {
             let until = std::time::Instant::now() + crate::swarm_host::MEMBERS_KNOWN_WITHIN;
             while !manager.members_known() && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(500)); }
             manager.continue_cut_off_turns(&kept, &Default::default());
             drop(turns_taken_up);
+            manager.settle_left_waiting(&left_waiting);
         });
         if let Err(error) = spawned { log::error!("continue the turns that were cut off: {error}"); }
     }
@@ -1036,9 +1038,11 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
             // Their transcripts are read for it, which nothing here waits for.
             let (manager, kept) = (manager.clone(), kept_tabs.clone());
             let turns_taken_up = turns_taken_up.take();
+            let left_waiting = std::mem::take(&mut left_waiting);
             let spawned = std::thread::Builder::new().name("continue-cut-off-turns".into()).spawn(move || {
                 manager.continue_cut_off_turns(&kept, &automated);
                 drop(turns_taken_up);
+                manager.settle_left_waiting(&left_waiting);
                 // Last, once it is known who goes on.
                 manager.close_orphaned_turns(started, &kept, &automated);
             });
@@ -1068,6 +1072,12 @@ fn start(options: &Options, guest_mode: bool, adopted: Inherited, owner: Option<
                 }
             });
 
+    }
+    // Where no cut-off turn is taken up.
+    if !left_waiting.is_empty() {
+        let manager = manager.clone();
+        let spawned = std::thread::Builder::new().name("settle-left-waiting".into()).spawn(move || manager.settle_left_waiting(&left_waiting));
+        if let Err(error) = spawned { log::error!("look at the chats that waited for a person: {error}"); }
     }
     if let Some(lifetime) = &lifetime {
         #[cfg(all(target_os = "macos", feature = "local-ui"))]

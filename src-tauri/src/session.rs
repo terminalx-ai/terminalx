@@ -3465,13 +3465,28 @@ pub fn idle_orphaned_tabs() {
 /// now, whatever the index says, and no tab has a pane. What the runtime
 /// this one replaced handed over is the exception (#765): `tabs` keep their
 /// turns and `panes` their terminals, which go on running.
-pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, String)>, panes: &std::collections::HashSet<String>) {
-    let _ = index::update(|sessions| {
+///
+/// Nor does a chat that needed a person go quiet: it is returned, and still says that it waits until
+/// [`SessionManager::settle_left_waiting`] has looked at what it waited for.
+pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, String)>, panes: &std::collections::HashSet<String>) -> Vec<(String, String)> {
+    // Before the index is held: this asks other stores.
+    let waiting: std::collections::HashSet<(String, String)> = index::load().unwrap_or_default().iter()
+        .filter(|entry| entry.tabs.iter().any(|tab| tab.status == TabStatus::Waiting) && !entry.archived && !others_say_how_it_went(entry))
+        .flat_map(|entry| entry.tabs.iter().filter(|tab| tab.status == TabStatus::Waiting && !tab.turn_failed() && !tab.is_terminal())
+            .map(|tab| (entry.id.clone(), tab.id.clone())))
+        .filter(|tab| !tabs.contains(tab))
+        .collect();
+    let saved = index::update(|sessions| {
         for s in sessions.iter_mut() {
             for t in s.tabs.iter_mut() {
-                if !tabs.contains(&(s.id.clone(), t.id.clone())) && matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) {
-                    // A failed turn nobody has looked at is still news.
-                    t.status = if t.turn_failed() { TabStatus::Completed } else { TabStatus::Idle };
+                let key = (s.id.clone(), t.id.clone());
+                if !tabs.contains(&key) && matches!(t.status, TabStatus::InProgress | TabStatus::Waiting) {
+                    // Its timer ended with the runtime.
+                    t.set_goes_on_at(None);
+                    if !waiting.contains(&key) {
+                        // A failed turn nobody has looked at is still news.
+                        t.status = if t.turn_failed() { TabStatus::Completed } else { TabStatus::Idle };
+                    }
                 }
                 // Nor does any pane.
                 if !panes.contains(&t.pane_id()) {
@@ -3481,6 +3496,30 @@ pub fn idle_orphaned_tabs_except(tabs: &std::collections::HashSet<(String, Strin
         }
         Ok(())
     });
+    if let Err(error) = saved { log::warn!("put the chats the last runtime left right: {error:#}"); }
+    waiting.into_iter().collect()
+}
+
+/// Whether the log ends with a question or a request for approval that nobody answered.
+fn asks_left_open(events: &[AgentEvent]) -> bool {
+    let mut open = std::collections::HashSet::new();
+    for event in events {
+        match &event.payload {
+            Payload::PermissionRequested { request_id, .. } | Payload::QuestionsAsked { request_id, .. } => { open.insert(request_id.as_str()); }
+            Payload::PermissionDecided { request_id, .. } => { open.remove(request_id.as_str()); }
+            Payload::TurnCompleted { .. } | Payload::UserMessage { queued: false, .. } | Payload::TurnStarted { .. } | Payload::Conversation { .. }
+                if event.subagent.is_none() => open.clear(),
+            _ => {}
+        }
+    }
+    !open.is_empty()
+}
+
+/// Whether an automation, a run, a bot's duty or a pipeline says what becomes of the session's work.
+/// They take a chat that waits for one that is at work, and would wait for it.
+fn others_say_how_it_went(entry: &index::SessionEntry) -> bool {
+    entry.automation.is_some() || crate::orchestration::guard::limited(entry) || crate::bots::builtins::of_session(entry).is_some()
+        || crate::issue_pipeline::store::for_session(&entry.id).is_ok_and(|run| run.is_some())
 }
 
 #[derive(Clone)]
@@ -13249,6 +13288,39 @@ impl SessionManager {
         if entry.automation.is_some() || crate::orchestration::guard::limited(&entry) || crate::bots::builtins::of_session(&entry).is_some() || crate::bots::enforce::rests(&entry) { return Ok(false); }
         let role = crate::issue_pipeline::store::for_session(session_id)?.and_then(|run| run.role_of(session_id, tab_id));
         Ok(role.is_none_or(|role| role == crate::issue_pipeline::Role::Author))
+    }
+
+    /// After the runtime started, and once it is known which turns go on: the chats [`idle_orphaned_tabs_except`] left
+    /// waiting. What such a chat needs a person for stands in its log, and is raised from there as when the chat is
+    /// opened. One that needs nobody is idle, and so is one that asked something: whoever asked is gone.
+    pub fn settle_left_waiting(&self, left: &[(String, String)]) {
+        for (session_id, tab_id) in left {
+            if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { return; }
+            if let Err(error) = self.settle_left_waiting_tab(session_id, tab_id) { log::warn!("settle a chat that waited: {error:#}"); }
+        }
+    }
+
+    fn settle_left_waiting_tab(&self, session_id: &str, tab_id: &str) -> Result<()> {
+        let before = index::get(session_id)?;
+        let looked = store::log_path(session_id, tab_id).and_then(|path| scan_reconciliation_events(&path))
+            .and_then(|(_, events)| if asks_left_open(&events) { Ok(()) } else { self.reconcile_history(session_id, tab_id).map(drop) });
+        if let Err(error) = looked { log::warn!("look at what a chat waited for: {error:#}"); }
+        let rt_arc = self.runtime(session_id, tab_id)?;
+        // Held while it is written: a message sent meanwhile says what the chat does.
+        let rt = rt_arc.lock().unwrap();
+        if rt.turn_open || !matches!(rt.status, TabStatus::Idle | TabStatus::Waiting) { return Ok(()); }
+        index::update(|sessions| {
+            let Some(session) = sessions.iter_mut().find(|session| session.id == session_id) else { return Ok(()) };
+            if let (Some(tab), Some(was)) = (session.tab_mut(tab_id), before.tab(tab_id)) {
+                if rt.status == TabStatus::Idle && tab.status == TabStatus::Waiting { tab.status = TabStatus::Idle; }
+                // Nobody did anything in it: it keeps its place among the chats.
+                tab.modified = was.modified.clone();
+            }
+            session.modified = session.tabs.iter().filter(|tab| tab.id != tab_id).map(|tab| &tab.modified).chain([&before.modified]).max().cloned().unwrap_or_default();
+            Ok(())
+        })?;
+        self.sink.emit("session_updated", &index::get(session_id)?);
+        Ok(())
     }
 
     /// After the runtime started: the turns that ran when the one before it

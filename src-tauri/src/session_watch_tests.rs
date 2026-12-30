@@ -8415,6 +8415,50 @@ fn the_row_of_a_chat_over_pipes_says_how_its_turn_ended() {
     }
 }
 
+/// Whatever a person is needed for is still said by the next runtime, though nobody opens the chat, and once only: the
+/// windows knew of it. A failed turn is told as failed, as before.
+#[test]
+fn a_chat_over_pipes_that_needs_a_person_still_says_so_in_the_next_runtime() {
+    use crate::structured_chat::provider::StructuredEvent;
+    let refused = StructuredEvent::AuthRequired { provider: "claude".into(), message: "Not logged in · Please run /login".into(), retry_attempts: 1 };
+    for (end, put_off, warning) in [
+        (failed("You've hit your session limit · resets 8pm"), false, RecoveryKind::UsageLimit),
+        (failed(LOST), true, RecoveryKind::Disconnected),
+        (failed(LOST), false, RecoveryKind::Disconnected),
+        (failed("Prompt is too long"), false, RecoveryKind::ContextLimit),
+        (refused, false, RecoveryKind::SignedOut),
+    ] {
+        let (rig, engine) = Rig::asked_over_pipes();
+        rig.manager.handle_structured_stdio_event(&rig.rt, SESSION, TAB, &end, &Mutex::new(String::new()));
+        let timer = rig.timer();
+        assert!(timer.is_some() || warning != RecoveryKind::Disconnected, "it goes on by itself");
+        if put_off { rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap(); }
+        // What the timer says of itself is on the tab before the runtime ends.
+        let until = Instant::now() + Duration::from_secs(5);
+        while rig.tab().goes_on_at() != rig.manager.auto_resume().goes_on_at(SESSION, TAB) && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        assert_eq!((rig.tab().status, rig.recovery()), (TabStatus::Waiting, Some(warning)), "{end:?}");
+        let limit = rig.tab().usage_limit();
+        assert_eq!(limit.is_some(), warning == RecoveryKind::UsageLimit, "{end:?}");
+        let _ = engine.stop_session(SESSION, TAB);
+
+        // The runtime is killed: nothing settles the tab.
+        let left = idle_orphaned_tabs_except(&Default::default(), &Default::default());
+        let later = SessionManager::new(
+            Arc::new(crate::sink::BroadcastSink::new(16)), Arc::new(crate::sink::NoObserver),
+            Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+            Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap(),
+        );
+        assert_eq!(rig.tab().status, TabStatus::Waiting, "{end:?}, before anybody has looked");
+        later.settle_left_waiting(&left);
+        let rt = later.runtime(SESSION, TAB).unwrap();
+        assert_eq!(rt.lock().unwrap().recovery, Some(warning), "{end:?}, after a restart");
+        assert_eq!((rig.tab().status, rig.tab().goes_on_at(), rig.tab().usage_limit()), (TabStatus::Waiting, None, limit), "{end:?}, after a restart");
+        let sessions = [index::get(SESSION).unwrap()];
+        let said = if warning == RecoveryKind::SignedOut { "setup_failed" } else { "needs_attention" };
+        assert_eq!(row_status::select(&later.row_statuses_among(&sessions, &sessions)[SESSION])["id"], said, "{end:?}, after a restart");
+    }
+}
+
 /// An agent that dies in a quiet chat failed no turn: the chat stays as it was, read or not, and sends nothing, whatever
 /// the agent's last words were. In a turn, the same exit is a failure.
 #[test]
