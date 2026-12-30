@@ -300,10 +300,10 @@ pub(crate) fn apply_described(machine: &mut super::store::PairedMachine, describ
     if let Some(has_window) = described["hasWindow"].as_bool() {
         machine.other.insert("hasWindow".into(), Value::Bool(has_window));
     }
-    // Who the machine's runtime runs as (`runsAs` in `PairedMachine`): kept so
-    // session compositors can hint when Claude Code refuses Full access as root.
-    if described["runsAs"].is_object() && described["runsAs"]["user"].as_str().is_some_and(|user| !user.is_empty()) {
-        machine.other.insert("runsAs".into(), described["runsAs"].clone());
+    // Who the machine's runtime runs as (`runsAs` in `PairedMachine`): sanitized
+    // to bounded known fields so untrusted peers cannot persist arbitrary JSON.
+    if let Some(runs_as) = crate::listen::RunsAs::sanitize_json(&described["runsAs"]) {
+        machine.other.insert("runsAs".into(), runs_as);
     }
     machine.last_seen_at = Some(now);
     machine.last_route = Some(route.clone());
@@ -482,6 +482,41 @@ mod tests {
         assert_eq!(machine.other["runsAs"]["root"], json!(true));
         assert_eq!(machine.other["runsAs"]["claudeRootFallback"], json!("auto"));
         assert_eq!(machine.last_seen_at, Some(99));
+    }
+
+    #[test]
+    fn apply_described_sanitizes_untrusted_runs_as_fields() {
+        let mut machine = crate::machines::store::tests_support::machine("peer-untrusted");
+        let route = RouteUsed { kind: RouteKind::Lan, endpoint: Some("ws://192.168.1.30:6768/machine/1".into()) };
+        let long_user = "a".repeat(200);
+        let described = json!({
+            "machineId": "peer-untrusted",
+            "runsAs": {
+                "user": long_user,
+                "root": true,
+                "passwordlessSudo": "not-a-bool",
+                "claudeRootFallback": "bogus-mode",
+                "extra": { "huge": [1, 2, 3] }
+            }
+        });
+        apply_described(&mut machine, &described, &route, 101);
+        assert_eq!(
+            machine.other["runsAs"],
+            json!({
+                "user": "a".repeat(64),
+                "root": true,
+                "passwordlessSudo": null
+            }),
+            "unknown keys, invalid types, and overlong usernames must be stripped or bounded"
+        );
+
+        // Invalid `runsAs` (missing boolean `root` or control chars in `user`) must not overwrite a valid record.
+        let malformed = json!({
+            "machineId": "peer-untrusted",
+            "runsAs": { "user": "root\nnewline", "root": "yes" }
+        });
+        apply_described(&mut machine, &malformed, &route, 102);
+        assert_eq!(machine.other["runsAs"]["user"], json!("a".repeat(64)));
     }
 
     #[test]

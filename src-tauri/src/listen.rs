@@ -280,6 +280,37 @@ pub struct RunsAs {
     pub claude_root_fallback: Option<String>,
 }
 
+impl RunsAs {
+    /// Validate and bound an untrusted `runsAs` object from `machine.describe`
+    /// before persisting it into `machines.json`. Unknown keys, control characters,
+    /// invalid field types, and unrecognized fallback values are dropped.
+    pub fn sanitize_json(value: &serde_json::Value) -> Option<serde_json::Value> {
+        let obj = value.as_object()?;
+        let raw_user = obj.get("user")?.as_str()?.trim();
+        if raw_user.is_empty() || raw_user.chars().any(char::is_control) {
+            return None;
+        }
+        let user: String = raw_user.chars().take(64).collect();
+        let root = obj.get("root")?.as_bool()?;
+        let passwordless_sudo = obj.get("passwordlessSudo").and_then(serde_json::Value::as_bool);
+        let claude_root_fallback = if root {
+            obj.get("claudeRootFallback")
+                .and_then(serde_json::Value::as_str)
+                .filter(|mode| matches!(*mode, "auto" | "manual" | "allowed"))
+                .map(str::to_string)
+        } else {
+            None
+        };
+        serde_json::to_value(Self {
+            user,
+            root,
+            passwordless_sudo,
+            claude_root_fallback,
+        })
+        .ok()
+    }
+}
+
 static RUNS_AS: OnceLock<RunsAs> = OnceLock::new();
 static RUNS_AS_PROBE: std::sync::Once = std::sync::Once::new();
 

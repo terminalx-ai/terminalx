@@ -101,13 +101,20 @@ fn settings_declare_sandbox() -> bool {
     }))
 }
 
-fn json_disables_auto(settings: &serde_json::Value) -> bool {
+fn object_disables_auto(settings: &serde_json::Value) -> bool {
     settings.get("disableAutoMode").and_then(serde_json::Value::as_str) == Some("disable")
         || settings
             .get("permissions")
             .and_then(|permissions| permissions.get("disableAutoMode"))
             .and_then(serde_json::Value::as_str)
             == Some("disable")
+}
+
+/// Checks both direct settings objects and the `{"settings": {...}}` wrapper
+/// format used by Claude Code's cached `remote-settings.json`.
+fn json_disables_auto(settings: &serde_json::Value) -> bool {
+    object_disables_auto(settings)
+        || settings.get("settings").is_some_and(object_disables_auto)
 }
 
 fn file_disables_auto(path: &Path) -> bool {
@@ -117,23 +124,58 @@ fn file_disables_auto(path: &Path) -> bool {
         .is_some_and(|settings| json_disables_auto(&settings))
 }
 
+fn json_files_in(dir: &Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect()
+}
+
+/// Root under which system managed Claude policy directories live (`/` in
+/// production, isolated per temp home in unit tests).
+fn system_policy_root() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    {
+        crate::store::state_home_env().map(|home| std::path::PathBuf::from(home).join("test-system-root"))
+    }
+    #[cfg(not(test))]
+    {
+        Some(std::path::PathBuf::from("/"))
+    }
+}
+
 /// Whether Claude Code's settings disable Auto mode (`disableAutoMode: "disable"`).
-/// Unlike sandbox declaration, project settings can only narrow permissions here, so
-/// user, managed-remote, and project/local settings files are all checked.
+/// Unlike sandbox declaration, project and policy settings can only narrow
+/// permissions here, so user, local, wrapped remote, system managed policy, and
+/// project settings files are all checked.
 pub fn auto_mode_disabled(cwd: &Path) -> bool {
     if let Some(user_settings) = super::trust::settings_file() {
-        if file_disables_auto(&user_settings)
-            || file_disables_auto(&user_settings.with_file_name("remote-settings.json"))
-        {
-            return true;
+        for name in ["settings.json", "settings.local.json", "remote-settings.json"] {
+            if file_disables_auto(&user_settings.with_file_name(name)) {
+                return true;
+            }
+        }
+    }
+    if let Some(system_root) = system_policy_root() {
+        for managed in ["etc/claude-code", "Library/Application Support/ClaudeCode"] {
+            let dir = system_root.join(managed);
+            if file_disables_auto(&dir.join("managed-settings.json"))
+                || json_files_in(&dir.join("managed-settings.d")).iter().any(|path| file_disables_auto(path))
+            {
+                return true;
+            }
         }
     }
     if !cwd.as_os_str().is_empty() {
-        let claude_dir = cwd.join(".claude");
-        if file_disables_auto(&claude_dir.join("settings.json"))
-            || file_disables_auto(&claude_dir.join("settings.local.json"))
-        {
-            return true;
+        for dir in cwd.ancestors() {
+            let claude_dir = dir.join(".claude");
+            if file_disables_auto(&claude_dir.join("settings.json"))
+                || file_disables_auto(&claude_dir.join("settings.local.json"))
+            {
+                return true;
+            }
         }
     }
     false
@@ -309,17 +351,43 @@ mod tests {
         assert_eq!(notice("auto"), NOTICE);
         assert_eq!(host_fallback_status(true).as_deref(), Some("auto"));
 
-        // Managed remote-settings.json also narrows the fallback.
+        // User settings.local.json also narrows the fallback.
+        let user_local = user_settings.with_file_name("settings.local.json");
+        std::fs::write(&user_local, r#"{"disableAutoMode":"disable"}"#).unwrap();
+        assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), Some("manual"));
+        std::fs::remove_file(&user_local).unwrap();
+
+        // Wrapped remote-settings.json (`{"settings": {...}}`) also narrows the fallback.
         let remote_settings = user_settings.with_file_name("remote-settings.json");
-        std::fs::write(&remote_settings, r#"{"permissions":{"disableAutoMode":"disable"}}"#).unwrap();
+        std::fs::write(&remote_settings, r#"{"settings":{"permissions":{"disableAutoMode":"disable"}}}"#).unwrap();
+        assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), Some("manual"));
+        std::fs::write(&remote_settings, r#"{"settings":{"disableAutoMode":"disable"}}"#).unwrap();
         assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), Some("manual"));
         std::fs::remove_file(&remote_settings).unwrap();
 
-        // Project .claude/settings.local.json narrows the fallback for that folder.
+        // System managed policy files (`managed-settings.json` and `managed-settings.d/*.json`) also narrow the fallback.
+        let system_root = system_policy_root().unwrap();
+        for managed_file in [
+            system_root.join("etc/claude-code/managed-settings.json"),
+            system_root.join("etc/claude-code/managed-settings.d/10-policy.json"),
+            system_root.join("Library/Application Support/ClaudeCode/managed-settings.json"),
+            system_root.join("Library/Application Support/ClaudeCode/managed-settings.d/20-org.json"),
+        ] {
+            std::fs::create_dir_all(managed_file.parent().unwrap()).unwrap();
+            std::fs::write(&managed_file, r#"{"permissions":{"disableAutoMode":"disable"}}"#).unwrap();
+            assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), Some("manual"), "{managed_file:?}");
+            std::fs::remove_file(&managed_file).unwrap();
+        }
+        assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), Some("auto"));
+
+        // Project .claude/settings.local.json narrows the fallback for that folder and nested subdirectories.
         let project_claude = root.path().join(".claude");
         std::fs::create_dir_all(&project_claude).unwrap();
         std::fs::write(project_claude.join("settings.local.json"), r#"{"disableAutoMode":"disable"}"#).unwrap();
-        assert_eq!(instead_of("bypassPermissions", root.path(), Start::Pipes), Some("manual"));
+        let nested = root.path().join("packages/sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        stand_in::as_root(&nested, false);
+        assert_eq!(instead_of("bypassPermissions", &nested, Start::Pipes), Some("manual"));
 
         // Owner-declared IS_SANDBOX=1 still allows Full access even when Auto is disabled.
         std::fs::write(&user_settings, r#"{"disableAutoMode":"disable","env":{"IS_SANDBOX":"1"}}"#).unwrap();

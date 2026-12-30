@@ -6,6 +6,7 @@ import { CREATE_NON_ROOT_USER_COMMAND, SANDBOX_CLAUDE_SETTINGS_SNIPPET, claudeRo
 import type { MachineListenStatus, MachineRunsAs } from "@/types/machines";
 import { MachineHosting } from "./MachineHosting";
 import { MachinePageHosting } from "./MachinePageHosting";
+import { sshExampleHost } from "./RootClaudeNotice";
 
 afterEach(cleanup);
 
@@ -106,6 +107,29 @@ describe("where a machine listens (PRO-487)", () => {
     // Non-root hosts never show the root notice.
     rerender(<MachineHosting name="prod-vps" status={status()} runsAs={DEV} busy={false} />);
     expect(screen.queryByTestId("machine-root-claude-notice")).toBeNull();
+  });
+
+  it("falls back to dev@your-server for display labels with spaces and extracts hosts from SSH targets", () => {
+    expect(sshExampleHost("This Mac")).toBe("your-server");
+    expect(sshExampleHost("Build Server")).toBe("your-server");
+    expect(sshExampleHost(null)).toBe("your-server");
+    expect(sshExampleHost("-oProxyCommand=evil")).toBe("your-server");
+    expect(sshExampleHost("root@203.0.113.10:2222")).toBe("203.0.113.10");
+    expect(sshExampleHost("prod-box")).toBe("prod-box");
+
+    render(
+      <MachineHosting
+        name="This Mac"
+        sshHost={null}
+        status={status()}
+        runsAs={{ user: "root", root: true, passwordlessSudo: null, claudeRootFallback: "auto" }}
+        busy={false}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("machine-root-claude-notice-toggle"));
+    const guide = screen.getByTestId("machine-root-claude-notice-guide");
+    expect(guide.textContent).toContain("dev@your-server");
+    expect(guide.textContent).not.toContain("dev@This Mac");
   });
 
   it("derives Claude mode-picker hints only for Claude on root servers without a declared sandbox", () => {

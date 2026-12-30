@@ -850,7 +850,7 @@ function DeployStatusLine({
       {isOk && (result.remoteIsRoot || machine?.runsAs?.root) && (
         <RootClaudeNotice
           fallback={machine?.runsAs?.claudeRootFallback}
-          host={machine?.name ?? host}
+          host={result.target || host || machine?.name}
           compact
           testId="ssh-deploy-root-notice"
         />

@@ -16,8 +16,10 @@ const OPTIONS = LISTEN_CHOICES.map((choice) => ({ value: choice.value, label: ch
  * No Superdesign screen draws this; it is built from the Machines board's
  * parts (a row with a segmented choice, a hairline card, an outlined button).
  */
-export function MachineHosting({ name, status, runsAs, busy, onChange }: {
+export function MachineHosting({ name, sshHost, status, runsAs, busy, onChange }: {
   name: string;
+  /** Optional SSH host or target for the root setup example; pass `null` for this local computer. */
+  sshHost?: string | null;
   status: MachineListenStatus;
   runsAs: MachineRunsAs | null;
   busy: boolean;
@@ -80,7 +82,7 @@ export function MachineHosting({ name, status, runsAs, busy, onChange }: {
         </p>
       )}
       {runsAs?.root && (
-        <RootClaudeNotice fallback={runsAs.claudeRootFallback} host={name} testId="machine-root-claude-notice" />
+        <RootClaudeNotice fallback={runsAs.claudeRootFallback} host={sshHost === undefined ? name : sshHost} testId="machine-root-claude-notice" />
       )}
     </div>
   );

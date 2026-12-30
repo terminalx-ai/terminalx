@@ -44,6 +44,22 @@ function CopyCommandRow({ command, label }: { command: string; label: string }) 
 }
 
 /**
+ * Extract a valid single-token SSH host/alias for the `dev@<host>` example.
+ * Falls back to `"your-server"` when the input is empty, starts with `-`, or
+ * contains whitespace (such as local or display names like "This Mac").
+ */
+export function sshExampleHost(host?: string | null): string {
+  const trimmed = host?.trim() ?? "";
+  if (!trimmed || /\s/.test(trimmed)) return "your-server";
+  const withoutUser = trimmed.includes("@") ? trimmed.slice(trimmed.lastIndexOf("@") + 1) : trimmed;
+  const withoutPort = withoutUser.startsWith("[")
+    ? withoutUser.replace(/^\[([^\]]+)\](?::\d+)?$/, "$1")
+    : withoutUser.replace(/:\d+$/, "");
+  if (!withoutPort || /\s/.test(withoutPort) || withoutPort.startsWith("-")) return "your-server";
+  return withoutPort;
+}
+
+/**
  * Compact upfront notice explaining that Claude Code refuses Full access as root,
  * with a collapsible, copyable setup snippet for creating a non-root user and
  * the disposable-sandbox `IS_SANDBOX=1` opt-in documented in `docs/HEADLESS-SERVER.md`.
@@ -56,7 +72,7 @@ export function RootClaudeNotice({
   testId = "root-claude-notice",
 }: {
   fallback?: MachineRunsAs["claudeRootFallback"];
-  /** Optional host name or IP shown in the reconnect example (`dev@<host>`). */
+  /** Optional SSH host, alias, or target shown in the reconnect example (`dev@<host>`). */
   host?: string | null;
   compact?: boolean;
   className?: string;
@@ -64,7 +80,7 @@ export function RootClaudeNotice({
 }) {
   const [expanded, setExpanded] = useState(false);
   if (fallback === "allowed") return null;
-  const targetHost = host?.trim() || "your-server";
+  const targetHost = sshExampleHost(host);
 
   return (
     <div
