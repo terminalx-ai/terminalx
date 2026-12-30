@@ -298,6 +298,8 @@ pub struct Lifetime {
     /// Proactive FD headroom monitor for logging pressure warnings before
     /// the process hits `RLIMIT_NOFILE`.
     fd_guard: Mutex<fd_limit::FdHeadroomGuard>,
+    /// Event connections to this runtime's socket open now (`stream::desktop_attached`).
+    pub(crate) event_connections: std::sync::atomic::AtomicUsize,
 }
 
 pub struct RequestGuard(Arc<Lifetime>);
@@ -327,6 +329,7 @@ impl Lifetime {
             stream_socket: std::sync::OnceLock::new(),
             turned: Mutex::new(None),
             fd_guard: Mutex::new(fd_limit::FdHeadroomGuard::default()),
+            event_connections: std::sync::atomic::AtomicUsize::new(0),
             state: Mutex::new(State {
                 starting: false,
                 leases: HashMap::new(), requests: 0, idle,

@@ -1187,6 +1187,18 @@ fn when_no_device_can_take_a_worker_each_one_says_why() {
 }
 
 #[test]
+fn a_worker_on_a_vm_that_sleeps_is_told_from_one_that_does_not_answer() {
+    let transport = Arc::new(crate::fleet::ProductionHostRpcTransport::new(PathBuf::from("."), "This computer", vec![]));
+    let relay = FleetSwarmRelay::new(transport.clone());
+    let target = SwarmMachineTarget { kind: SwarmMachineKind::CloudVm, host_id: "acme:ws-1".into(), label: None };
+    transport.set_remote_rpc_handler(|_, _, _| Ok(serde_json::json!({ "busy": true, "gone": false, "asleep": true })));
+    assert_eq!(relay.remote_tab_state(&target, "s", "t"), crate::swarm_host::RemoteTabState::Asleep);
+    assert!(relay.is_remote_busy(&target, "s", "t"), "nothing is sent to it");
+    transport.set_remote_rpc_handler(|_, _, _| anyhow::bail!("no answer"));
+    assert_eq!(relay.remote_tab_state(&target, "s", "t"), crate::swarm_host::RemoteTabState::Away);
+}
+
+#[test]
 fn a_resent_message_has_the_id_it_had_and_another_one_has_its_own() {
     let bed = ThreeHostTestbed::new();
     let target = SwarmMachineTarget { kind: SwarmMachineKind::Machine, host_id: "machine:linux-box".into(), label: None };

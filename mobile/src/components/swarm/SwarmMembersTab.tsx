@@ -35,7 +35,8 @@ import type {
 import { keyboardAvoidingBehavior } from "@mobile/ui/keyboard";
 import { Button, EmptyState } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
-import { openable, useMemberPlace } from "./member-place";
+import { useApp } from "@mobile/state/AppProvider";
+import { openable, useMemberPlace, worksElsewhere } from "./member-place";
 import { initialsOf, memberStateMeta, shortModelName, toneColors } from "./swarm-format";
 
 const MONO = Platform.OS === "ios" ? "Menlo" : "monospace";
@@ -99,6 +100,12 @@ export function SwarmMembersTab({
   const [killError, setKillError] = useState<string | null>(null);
 
   const placeOf = useMemberPlace(members);
+  const { sessions } = useApp();
+  // A chat that waits for an answer or an approval, by the desktop's rule. Of one on another machine the computer tells the phone nothing.
+  const needsYou = (member: SanitizedSwarmMember) =>
+    member.state !== "killed" && member.state !== "stopped" && !worksElsewhere(member) && !!member.tabId &&
+    !!sessions.find((session) => session.id === member.sessionId)?.tabs.some((tab) => tab.id === member.tabId && tab.status === "waiting");
+  const stateOf = (member: SanitizedSwarmMember) => needsYou(member) ? { label: "Needs you", tone: "warning" as const } : memberStateMeta(member.state);
   const { coordinators, workers } = useMemo(() => {
     const coords: SanitizedSwarmMember[] = [];
     const rest: SanitizedSwarmMember[] = [];
@@ -193,7 +200,7 @@ export function SwarmMembersTab({
   };
 
   const renderStateBadge = (member: SanitizedSwarmMember) => {
-    const meta = memberStateMeta(member.state);
+    const meta = stateOf(member);
     const tone = toneColors(palette, meta.tone);
     return (
       <View
@@ -201,7 +208,7 @@ export function SwarmMembersTab({
           styles.stateBadge,
         ]}
       >
-        {member.state === "working" ? (
+        {member.state === "working" && !needsYou(member) ? (
           <View style={[styles.stateDot, { backgroundColor: tone.fg }]} />
         ) : null}
         <Text style={[styles.stateBadgeText, { color: tone.fg }]}>{meta.label}</Text>
@@ -314,7 +321,7 @@ export function SwarmMembersTab({
               {workers.map((worker, idx) => {
                 const isKilled = worker.state === "killed";
                 const isExpanded = expandedName === worker.name && !isKilled;
-                const meta = memberStateMeta(worker.state);
+                const meta = stateOf(worker);
                 const tone = toneColors(palette, meta.tone);
                 const subline = [
                   shortModelName(worker.model),

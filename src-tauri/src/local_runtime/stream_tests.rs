@@ -483,3 +483,34 @@ fn a_connection_end_says_which_connection_it_was_and_why() {
     let probe = Account::default();
     assert_eq!(ended(&probe, Duration::ZERO, &anyhow::Error::new(Closed)).0, log::Level::Debug, "a probe of the socket is not news");
 }
+
+/// A team's agents on other machines are asked for only while an app is there to answer.
+#[test]
+fn an_app_counts_as_attached_from_its_connection_to_its_end_however_it_ends() {
+    let rig = Rig::new(16);
+    // This socket's own count: other tests of the process may have an app connected right now.
+    let count = || rig.lifetime.event_connections.load(std::sync::atomic::Ordering::SeqCst);
+    let left = |many: usize, how: &str| wait(how, || count() == many);
+
+    // What a window's terminals print is no app that answers.
+    let _terminals = rig.connect(rig.hello(Some("terminals"), Some("main")));
+    assert_eq!(count(), 0);
+
+    // `ready` is sent after it is counted.
+    let first = rig.connect(rig.hello(Some("events"), None));
+    let older = rig.connect(rig.hello(None, None));
+    assert_eq!(count(), 2);
+    assert!(desktop_attached());
+    drop(first);
+    left(1, "an app that closes its connection is no longer counted, and the other still is");
+    assert!(desktop_attached());
+    drop(older);
+    left(0, "the last app closes its connection");
+
+    // Cut off in the middle of a frame.
+    let mut cut = rig.connect(rig.hello(Some("events"), None));
+    assert_eq!(count(), 1);
+    cut.socket.write_all(b"{\"type\":").unwrap();
+    drop(cut);
+    left(0, "a connection that broke is no longer counted");
+}

@@ -33,6 +33,23 @@ it("shows the checkpoint's files even when no tool reported an edit, and persist
   expect(screen.getByRole("status").textContent).toBe("Kept");
 });
 
+it("says why a turn without a saved checkpoint can't be undone, beside the files its tools reported", async () => {
+  const reason = "This turn can't be undone. Its files couldn't be saved when it ended.";
+  vi.mocked(api.turnCheckpoint).mockResolvedValue({ number: 0, reviewed: false, undone: false, files: [], unavailableReason: reason, unrecorded: true } as never);
+  render(<TurnChanges changes={[{ path: "/repo/edited.ts", kind: "update", added: 2, removed: 1 }]} cwd="/repo" checkpoint={checkpoint} />);
+  expect((await screen.findByText(reason)).getAttribute("role")).toBe("status");
+  await expand();
+  expect(screen.getByText("edited.ts")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Undo turn" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Keep" })).toBeNull();
+  cleanup();
+  // A turn that changed no file says nothing.
+  const { container } = card();
+  await waitFor(() => expect(api.turnCheckpoint).toHaveBeenCalledTimes(2));
+  await Promise.resolve();
+  expect(container.textContent).toBe("");
+});
+
 it("loads reviewed state after remounting", async () => {
   vi.mocked(api.turnCheckpoint).mockResolvedValue({ ...saved, reviewed: true } as never);
   card();

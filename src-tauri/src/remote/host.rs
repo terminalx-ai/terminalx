@@ -108,6 +108,8 @@ const SLOW_METHODS: &[&str] = &[
     "session.create",
     "session.send",
     "session.close",
+    // Waits until the snapshots of every finished turn are taken.
+    "session.turnCheckpoint",
     // A step of an issue's pipeline pushes and asks GitHub, or starts a review.
     "pipeline.act",
     "pipeline.resolveConflicts",
@@ -2400,6 +2402,18 @@ mod tests {
         assert!(SLOW_METHODS.contains(&"session.commands"));
         // Terminal calls stay in order: that is what keeps keystrokes ordered.
         assert!(!SLOW_METHODS.iter().any(|method| method.starts_with("pty.")));
+    }
+
+    #[test]
+    fn a_finished_turns_card_never_holds_up_the_next_message() {
+        // The card asks for its turn's snapshot as soon as the turn ends, and the snapshot can take seconds. Answered
+        // in order, it kept the person's next message, every answer and every approval of the connection waiting.
+        assert!(SLOW_METHODS.contains(&"session.turnCheckpoint"));
+        // Keeping and undoing a turn stay in order: a message sent after an undo must not overtake it.
+        for method in ["session.keepTurn", "session.undoTurn", "session.restoreUndo"] {
+            assert!(protocol::find_method(method).is_some(), "{method}");
+            assert!(!SLOW_METHODS.contains(&method), "{method}");
+        }
     }
 
     #[tokio::test]

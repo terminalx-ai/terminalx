@@ -95,7 +95,7 @@ impl Step<'_> {
         }
         // A turn from before the findings reached it, a person's chat for one.
         if !self.p.person_spoke && !self.host.turn_for(&author, &self.p.id) { return Ok(true); }
-        let background = self.host.background_work(&author);
+        let background = self.wakes_the_author();
         match report {
             AuthorReport::Done { .. } if verdict::says_checks_failed(message) => return Ok(false),
             AuthorReport::Done { checks, .. } => {

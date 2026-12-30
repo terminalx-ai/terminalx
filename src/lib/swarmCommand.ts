@@ -379,7 +379,10 @@ function ensureBoardEventSubscription(): void {
       event.kind === "memberStateChanged"
     ) {
       const cacheKey = `local\u0000${event.swarmId}`;
-      snapshotCache.delete(cacheKey);
+      // Read again, but known until then: dropped, the session had no team for a moment whenever a second change came
+      // during the read, and its board was closed and opened anew.
+      const known = snapshotCache.get(cacheKey);
+      if (known) snapshotCache.set(cacheKey, { ...known, signature: "" });
       invalidationEpochs.set(cacheKey, (invalidationEpochs.get(cacheKey) ?? 0) + 1);
       void refreshSessionSwarms(undefined, undefined, undefined, { force: true });
     }

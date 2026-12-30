@@ -30,6 +30,28 @@ export interface BlockRef {
   index: number;
 }
 
+/**
+ * The text of an answer still being written, for a window that joins in the
+ * middle of it. A runtime that knows it always sends it, also with no blocks;
+ * missing means an older runtime.
+ */
+export interface LiveText {
+  /** Every piece up to this seq is in `blocks` or, finished, in the log. Only pieces with a higher seq are to be added. */
+  seq: number;
+  /** Unfinished text and thinking of the main agent, in the order they began. */
+  blocks: LiveBlock[];
+}
+
+export interface LiveBlock {
+  block: BlockRef;
+  kind: "text" | "thinking";
+  text: string;
+  /** As on the pieces: when the block began. */
+  messageTs?: string;
+  /** The beginning was left out, since the text is very long. */
+  cut?: boolean;
+}
+
 export interface ImageRef {
   url: string;
   mediaType?: string;

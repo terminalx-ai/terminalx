@@ -134,6 +134,12 @@ pub(crate) fn pr_number(url: &str) -> Option<u64> {
     (parts.next()? == "pull").then_some(number)
 }
 
+/// See [`Host::takes_a_message`]: an agent stopped for sitting idle marks its tab, one that a
+/// person stopped does not. An archived chat's is marked too, and stays as it is.
+pub(super) fn takes_a_message(running: bool, session: Option<&SessionEntry>, tab_id: &str) -> bool {
+    running || session.is_some_and(|session| !session.archived && !session.worktree_removed && session.tab(tab_id).is_some_and(|tab| tab.parked))
+}
+
 /// A transcript's last finished turn: when it ended, and its reply (the
 /// turn's final text, else its last message). A subagent's turns are not the tab's.
 pub(crate) fn last_reply(events: &[crate::events::AgentEvent]) -> Option<(DateTime<Utc>, String)> {
@@ -603,6 +609,14 @@ impl Host for LocalHost {
 
     fn background_work(&self, who: &SessionRef) -> Option<String> {
         self.manager.background_work(&who.session_id, &who.tab_id)
+    }
+
+    fn team_message_waits(&self, who: &SessionRef) -> bool {
+        self.manager.has_pending_swarm_wake(&who.session_id, &who.tab_id)
+    }
+
+    fn takes_a_message(&self, who: &SessionRef) -> bool {
+        takes_a_message(self.manager.is_running(&who.session_id, &who.tab_id), index::get(&who.session_id).ok().as_ref(), &who.tab_id)
     }
 
     /// A terminal, or an agent a person started in one by hand, is theirs and

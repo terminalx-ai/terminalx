@@ -87,6 +87,7 @@ beforeEach(() => {
   let attemptSeq = 0;
   mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
     if (command === "load_tab_events" || command === "list_workspaces") return [];
+    if (command === "load_tab_events_tail") return { events: [], hasMoreOlder: false, oldestSeq: null };
     if (command === "check_agent_readiness") return { state: "signed_out", checkedAt: null, version: null };
     if (command === "list_models") return [{ id: "available", harness: "codex", label: "Available model", efforts: [] }];
     if (command === "agent_accounts_sign_in_again") {
@@ -161,11 +162,11 @@ describe("a question the agent went on without, in a chat that needs recovery", 
     expect(banner()).toBe(before);
   });
 
-  it("still says that the terminal asks for something, and how to stop, above the question", () => {
+  it("still says that the terminal asks for something, and how to stop, above the question", async () => {
     lapse();
     // The agent went on, and its CLI now asks in its own terminal: the tab waits, and nothing else says on what.
     act(() => setTabStatus(session.id, session.tabs[0].id, "waiting"));
-    const banner = screen.getByRole("region", { name: "Session recovery" });
+    const banner = await screen.findByRole("region", { name: "Session recovery" });
     expect(banner.textContent).toContain("Check the terminal for a pending decision");
     expect(within(banner).getByRole("button", { name: "Stop session" })).toBeTruthy();
     expect(banner.compareDocumentPosition(screen.getByText(/went on without an answer/)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

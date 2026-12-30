@@ -14,6 +14,7 @@ const {
   liveSwarmMounted,
   setActiveTabMock,
   openTargetMock,
+  openWorkerChatMock,
   openBrowserPageMock,
   terminalDockMounted,
   prefsState,
@@ -30,6 +31,7 @@ const {
   liveSwarmMounted: vi.fn(),
   setActiveTabMock: vi.fn(async () => {}),
   openTargetMock: vi.fn(),
+  openWorkerChatMock: vi.fn(),
   openBrowserPageMock: vi.fn(async () => "page-1"),
   terminalDockMounted: vi.fn(),
 }));
@@ -62,6 +64,7 @@ vi.mock("@/lib/prefs", () => ({
 vi.mock("@/lib/hotkeys", () => ({ useHotkey: vi.fn(), keycaps: () => [], useShortcut: vi.fn(), useShortcutKeys: () => [], useShortcutKeycaps: () => () => [] }));
 vi.mock("@/lib/dialogs", () => ({ openSettle: vi.fn(), openWorkspaceDelete: vi.fn(), openWorkspaceRemove: vi.fn() }));
 vi.mock("@/lib/sessions", () => ({ setActiveTab: setActiveTabMock, openTarget: openTargetMock }));
+vi.mock("@/lib/workerChat", () => ({ openWorkerChat: openWorkerChatMock }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/components/changes/ChangesPanel", () => ({
   ChangesPanel: (props: Record<string, unknown>) => {
@@ -156,6 +159,7 @@ vi.mock("@/components/orchestration/LiveSwarmBoard", () => ({
 const { computerPanel } = vi.hoisted(() => ({ computerPanel: vi.fn() }));
 vi.mock("@/components/computer/ComputerPanel", () => ({ ComputerPanel: (props: unknown) => { computerPanel(props); return <div>Computer panel</div>; } }));
 const { resetSwarmSessionCache, setActiveSwarmId } = await import("@/lib/swarmCommand");
+const { shownSwarmTab } = await import("@/lib/swarmBoardMemory");
 const { rememberPanelTab, resetPanelTabs, showPanelFile, showPanelTab } = await import("@/lib/panelTab");
 const { dropEditors, getEditors, isPanelEditor, isTabEditor, openPanelFile, setEditorDirty } = await import("@/lib/editors");
 const { answerConfirm, pendingConfirm } = await import("@/lib/confirm");
@@ -565,8 +569,7 @@ it("renders the first-class Swarm tab synced with activeSwarmId and inspects wor
   expect(screen.getByTestId("panel-swarm-active")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "Jump worker" }));
-  expect(setActiveTabMock).not.toHaveBeenCalled();
-  expect(openTargetMock).not.toHaveBeenCalled();
+  expect(openWorkerChatMock).not.toHaveBeenCalled();
   // Clicking a worker opens a switchable closeable Subagent tab right inside the RightPanel.
   expect(screen.getByTestId("panel-subagent-tab-worker-1")).toBeTruthy();
   expect(screen.getByTestId("panel-hub-subagent-worker-1")).toBeTruthy();
@@ -574,14 +577,19 @@ it("renders the first-class Swarm tab synced with activeSwarmId and inspects wor
   // Cross-session worker selection also stays inside the right panel without switching workspace tabs.
   fireEvent.click(screen.getByTestId("panel-core-tab-swarm"));
   fireEvent.click(screen.getByRole("button", { name: "Jump remote worker" }));
-  expect(setActiveTabMock).not.toHaveBeenCalled();
-  expect(openTargetMock).not.toHaveBeenCalled();
+  expect(openWorkerChatMock).not.toHaveBeenCalled();
   expect(screen.getByTestId("panel-subagent-tab-worker-2")).toBeTruthy();
   expect(screen.getByTestId("panel-hub-subagent-worker-2")).toBeTruthy();
 
+  // An agent's page leads to where its model is switched and it is stopped, on the team's own tab.
+  fireEvent.click(screen.getByRole("button", { name: "Switch model or stop" }));
+  expect(screen.getByTestId("panel-swarm")).toBeTruthy();
+  expect(shownSwarmTab("swarm-live-77")).toBe("members");
+  fireEvent.click(screen.getByTestId("panel-subagent-tab-worker-2"));
+
   // Explicit "Focus session tab" action inside the subagent inspector still jumps on demand.
   fireEvent.click(screen.getByRole("button", { name: "Focus session tab" }));
-  expect(openTargetMock).toHaveBeenCalledWith({ sessionId: "session-other", tabId: "tab-worker-2" });
+  expect(openWorkerChatMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "session-other", tabId: "tab-worker-2" }), "session-1");
 
   fireEvent.click(screen.getByTestId("panel-subagent-tab-close-worker-2"));
   expect(screen.queryByTestId("panel-subagent-tab-worker-2")).toBeNull();

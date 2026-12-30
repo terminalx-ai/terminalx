@@ -1384,6 +1384,7 @@ mod tests {
             last_post_seq: 0,
             brief: None,
             stop_pending: false,
+            held_wake: None,
         };
         let sanitized = sanitize_swarm_member(&member).unwrap();
         assert!(!sanitized.to_string().contains("/Users/dev"));

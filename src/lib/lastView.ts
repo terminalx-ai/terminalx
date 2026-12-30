@@ -9,17 +9,20 @@
  * localStorage, the main window's alone: a chat window neither saves nor
  * restores it. A session archived or deleted while the app was closed falls
  * back to its project's overview, and to the welcome screen when the project
- * is gone too, without a word: there is nothing to fix.
+ * is gone too, without a word: there is nothing to fix. A paired machine's
+ * session opens once the paired machines are read, and not at all when its
+ * machine was removed.
  */
 import { appWindow } from "@/lib/appWindow";
 import type { PanelTab } from "@/lib/panelTab";
 import {
   getSessionStore, openAgents, openAutomations, openBots, openHome, openIssues, openProjectOverview, openProjectSetup, openSkills,
-  selectSession, subscribeSessionStore,
+  selectCloudSession, selectSession, subscribeSessionStore,
 } from "@/lib/sessions";
 import { whenSessionsLoaded } from "@/lib/tabDeepLink";
 import { hasRememberedCloudSelection } from "@/lib/cloudSelection";
-import { isLocalKey } from "@/types/target";
+import { getMachineConnections, subscribeMachineConnections } from "@/lib/machineConnections";
+import { isLocalKey, parseMachineKey } from "@/types/target";
 
 const KEY = "raccoon.lastView";
 /** Panel tabs kept for this many sessions at most; the ones shown longest ago go first. */
@@ -34,7 +37,7 @@ const RETIRED_PAGES: Readonly<Record<string, LastPage>> = { stats: "home" };
 export type LastPage = (typeof PAGES)[number];
 
 export interface LastView {
-  /** The session on screen, this Mac's; null for a page. */
+  /** The session on screen, this computer's or a paired machine's (its key); null for a page. */
   sessionId: string | null;
   /** The page on screen when no session is: `welcome` while one is. */
   view: LastPage;
@@ -87,14 +90,41 @@ export function savePanelTab(sessionId: string, tab: PanelTab): void {
   write({ ...saved, panelTabs: Object.fromEntries(entries.slice(-MAX_PANEL_TABS)) });
 }
 
+/** The paired machine a session key is on, or null when it is no machine session's key. */
+function machineOf(key: string | null): string | null {
+  const parsed = key ? parseMachineKey(key) : null;
+  return parsed?.sessionId ? parsed.machineId : null;
+}
+
+/**
+ * Whether `machineId` is still paired, once the paired machines are read.
+ * False as soon as the person goes somewhere; a list that could not be read
+ * says nothing about the machine, so it is waited for again.
+ */
+function whenPaired(machineId: string, untouched: () => boolean): Promise<boolean> {
+  return new Promise((resolve) => {
+    const stops: (() => void)[] = [];
+    const look = () => {
+      const { ready, error, machines } = getMachineConnections();
+      const paired = machines.some((machine) => machine.machineId === machineId);
+      if (untouched() && !paired && (!ready || error)) return;
+      for (const stop of stops) stop();
+      resolve(paired && untouched());
+    };
+    stops.push(subscribeSessionStore(look), subscribeMachineConnections(look));
+    look();
+  });
+}
+
 /**
  * What the store shows, as a launch would reopen it, or null to keep what
- * was saved: a new-session draft, a cloud or machine session, a cloud
- * workspace, or a session not listed yet.
+ * was saved: a new-session draft, a cloud session (kept by
+ * `@/lib/cloudSelection`), a cloud workspace, or a session not listed yet.
  */
 export function viewOf(store: ReturnType<typeof getSessionStore>): Omit<LastView, "panelTabs"> | null {
   if (store.selectedCloudWorkspace) return null;
   if (store.selectedSessionId) {
+    if (machineOf(store.selectedSessionId)) return { sessionId: store.selectedSessionId, view: "welcome", projectPath: null };
     if (!isLocalKey(store.selectedSessionId)) return null;
     const session = store.sessions.find((candidate) => candidate.id === store.selectedSessionId);
     if (!session) return null;
@@ -157,11 +187,20 @@ export function bootLastView(): void {
   if (booted || !mainWindow()) return;
   booted = true;
   const atLaunch = getSessionStore().navigationVersion;
-  void whenSessionsLoaded().then(() => {
+  const untouched = () => {
     const store = getSessionStore();
-    const untouched = store.navigationVersion === atLaunch && store.view === "welcome" && !store.selectedSessionId && !store.selectedCloudWorkspace;
-    if (untouched && !hasRememberedCloudSelection()) {
-      try { restoreLastView(); } catch (error) { console.error("reopen the last view", error); }
+    return store.navigationVersion === atLaunch && store.view === "welcome" && !store.selectedSessionId && !store.selectedCloudWorkspace;
+  };
+  void whenSessionsLoaded().then(async () => {
+    if (untouched() && !hasRememberedCloudSelection()) {
+      const { sessionId } = readLastView();
+      const machineId = machineOf(sessionId);
+      if (sessionId && machineId) {
+        // Nothing is saved while this waits, so closing the app meanwhile keeps the session for the next launch.
+        if ((await whenPaired(machineId, untouched)) && untouched()) selectCloudSession(sessionId);
+      } else {
+        try { restoreLastView(); } catch (error) { console.error("reopen the last view", error); }
+      }
     }
     // Written once now (what was reopened, or where a gone session fell back to), then on each move.
     let last: ReturnType<typeof viewOf> = null;

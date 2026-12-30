@@ -243,6 +243,7 @@ mod configuration_watch;
 #[cfg(feature = "desktop")]
 mod secret_clipboard;
 mod landed;
+mod live_text;
 mod local_sharing;
 pub mod local_runtime;
 mod container_vm;

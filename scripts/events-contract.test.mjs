@@ -131,6 +131,13 @@ describe("AgentEvent Rust ↔ TypeScript contract", () => {
     expect(tsFields).toEqual(rustFields);
   });
 
+  it("keeps the running text of an answer in 1:1 sync", () => {
+    for (const name of ["LiveText", "LiveBlock"]) {
+      const rustFields = extractRustStructFields(extractRustBlock(rustSource, new RegExp(`pub struct ${name}\\s*\\{`))).map(toCamelCase).sort();
+      expect(extractTsInterfaceFields(tsAst, name).sort(), `${name} mismatch`).toEqual(rustFields);
+    }
+  });
+
   it("keeps every wire-facing Payload variant in 1:1 sync between Rust and TypeScript", () => {
     // Internal-only Rust signals that are consumed by SessionManager and never serialized to the window/log.
     const RUST_INTERNAL_ONLY = new Set(["provider_settings"]);

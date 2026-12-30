@@ -19,6 +19,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -137,7 +138,50 @@ pub fn prompt(entry: &AutoResumeEntry) -> String {
     format!("{what} {AUTO_RESUME_PROMPT}\n\nThese had started, and how they ended is not known. They may have run to the end. Look at what each one did before you run it again:\n{}", calls.join("\n"))
 }
 
+/// Whether a turn that was cut off goes on is being looked at, until this is dropped.
+pub struct Deciding {
+    worker: Arc<AutoResumeWorker>,
+    key: String,
+}
+
+impl Drop for Deciding {
+    fn drop(&mut self) {
+        let mut state = self.worker.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = state.deciding.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 { state.deciding.remove(&self.key); }
+        }
+        drop(state);
+        self.worker.wake.notify_all();
+    }
+}
+
 impl AutoResumeWorker {
+    /// Taken where a turn is seen to be cut off, before anybody hears of its end: whether it goes
+    /// on is found out elsewhere, and whoever reports the end waits for that.
+    pub fn deciding(self: &Arc<Self>, session_id: &str, tab_id: &str) -> Deciding {
+        let key = entry_key(session_id, tab_id);
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()).deciding.entry(key.clone()).or_insert(0) += 1;
+        Deciding { worker: Arc::clone(self), key }
+    }
+
+    /// Wait until nobody is [`Self::deciding`] on this tab. Never with a tab's lock held: the decision needs it.
+    pub fn wait_until_decided(&self, session_id: &str, tab_id: &str) {
+        let key = entry_key(session_id, tab_id);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        drop(self.wake.wait_while(state, |state| state.deciding.contains_key(&key)).unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// Whether this tab waits to go on by itself with a turn that was cut off, or may yet turn out to.
+    /// Unlike [`Self::goes_on`], a usage-limit timer does not count: its end is not reported through
+    /// [`super::AutoResumeDispatcher::cut_off_timer`].
+    pub fn cut_off_goes_on(&self, session_id: &str, tab_id: &str) -> bool {
+        let key = entry_key(session_id, tab_id);
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.deciding.contains_key(&key)
+            || state.entries.get(&key).is_some_and(|entry| entry.cut_off.is_some() && (entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching))
+    }
+
     /// Have a session go on with a turn that was cut off, after a pause that
     /// grows with each try that did not help. `place` keeps the sessions of
     /// one restart apart. Fenced like [`Self::arm_if_revision`].
@@ -238,7 +282,9 @@ impl AutoResumeWorker {
     pub fn goes_on(&self, session_id: &str, tab_id: &str) -> bool {
         let key = entry_key(session_id, tab_id);
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.left_over.contains(&key) || state.entries.get(&key).is_some_and(|entry| entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching)
+        state.left_over.contains(&key)
+            || state.deciding.contains_key(&key)
+            || state.entries.get(&key).is_some_and(|entry| entry.status.is_pending() || entry.status == AutoResumeStatus::Dispatching)
     }
 
     /// The mark of a turn as the runtime before this one left it, for tests of

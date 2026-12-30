@@ -6,13 +6,17 @@ use std::process::Stdio;
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_GROUPS: usize = 50;
+/// How many groups above the limit one checkpoint lets go. A turn adds one, so
+/// this keeps up; many at once are for [`trim_in_steps`], since the next
+/// message waits for the lock this runs under.
+const EVICT_WITH_A_PIN: usize = 4;
+/// How many [`trim_in_steps`] lets go under one lock, with a single Git start.
+const EVICT_IN_A_STEP: usize = 20;
+const BETWEEN_STEPS: std::time::Duration = std::time::Duration::from_millis(500);
 /// Run expensive `git rev-list --objects --disk-usage` periodically in the
 /// background rather than synchronously on every turn start/end.
 const BYTE_TRIM_EVERY_PINS: u64 = 10;
 const BYTE_TRIM_INTERVAL_SECS: i64 = 300;
-
-static IN_FLIGHT_BYTE_TRIMS: std::sync::LazyLock<std::sync::Mutex<BTreeSet<PathBuf>>> =
-    std::sync::LazyLock::new(Default::default);
 
 #[cfg(test)]
 thread_local! {
@@ -37,6 +41,7 @@ struct Group {
 }
 
 fn run_input(cwd: &Path, args: &[&str], input: &str) -> Result<String> {
+    let _permit = crate::git_limiter::acquire_current();
     let mut child = git()
         .current_dir(cwd)
         .args(args)
@@ -80,11 +85,34 @@ fn root_and_ledger_path(cwd: &Path) -> Result<(String, PathBuf)> {
     Ok((root, Path::new(git_dir).join("raccoon-checkpoint-retention.json")))
 }
 
+/// The ledger, to be written again: only under the workspace lock. It is saved
+/// without a flush, so a computer that stops can leave it empty, full of zeros
+/// or cut off. It only repeats what the refs and the turns say, so such a one
+/// is set aside and [`pin`] builds it anew: an error here would end every later
+/// checkpoint in this checkout, and with it Undo.
 fn load(path: &Path) -> Result<Ledger> {
+    crate::store::read_json_or_quarantine(path)
+}
+
+/// The ledger only to look at, without the lock: one that cannot be read tells
+/// nothing, and stays where it is for [`load`].
+fn peek(path: &Path) -> Result<Ledger> {
     match std::fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Ledger::default()),
         Err(error) => Err(error.into()),
+    }
+}
+
+/// Give the groups of a ledger that is built anew their age back, from when
+/// their turns began: the next eviction takes the oldest, not just any. One no
+/// turn is known for counts as the newest, so that it does not go first.
+fn date_groups(ledger: &mut Ledger, began: &BTreeMap<String, i64>) {
+    let mut by_age: Vec<_> = ledger.groups.iter_mut().map(|(name, group)| (began.get(name).copied().unwrap_or(i64::MAX), group)).collect();
+    by_age.sort_by_key(|(began, _)| *began);
+    for (_, group) in by_age {
+        ledger.clock += 1;
+        group.touched = ledger.clock;
     }
 }
 
@@ -105,65 +133,6 @@ fn byte_trim_due(ledger: &Ledger, now_secs: i64) -> bool {
         return true;
     }
     ledger.last_byte_trim_at > 0 && now_secs.saturating_sub(ledger.last_byte_trim_at) >= BYTE_TRIM_INTERVAL_SECS
-}
-
-fn run_byte_trim_locked(cwd: &Path, max_bytes: u64) -> Result<bool> {
-    if !cwd.exists() {
-        return Ok(false);
-    }
-    let (root, path) = root_and_ledger_path(cwd)?;
-    let mut ledger = load(&path)?;
-    if ledger.groups.is_empty() {
-        return Ok(false);
-    }
-    let state = crate::checkpoints::retention_state(&root)?;
-    let protected = protected_groups(&ledger, &state);
-    let evicted = trim_bytes(cwd, &mut ledger, &protected, max_bytes)?;
-    ledger.last_byte_trim_clock = ledger.clock;
-    ledger.last_byte_trim_at = chrono::Utc::now().timestamp();
-    crate::store::write_json_nosync(&path, &ledger)?;
-    Ok(evicted)
-}
-
-fn schedule_async_byte_trim(root: PathBuf) {
-    {
-        let mut inflight = IN_FLIGHT_BYTE_TRIMS.lock().unwrap_or_else(|e| e.into_inner());
-        if !inflight.insert(root.clone()) {
-            return;
-        }
-    }
-    let root_for_thread = root.clone();
-    let spawn = std::thread::Builder::new()
-        .name("checkpoint-byte-trim".into())
-        .spawn(move || {
-            struct Guard(PathBuf);
-            impl Drop for Guard {
-                fn drop(&mut self) {
-                    IN_FLIGHT_BYTE_TRIMS
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&self.0);
-                }
-            }
-            let _guard = Guard(root_for_thread.clone());
-            let Some(root_str) = root_for_thread.to_str() else { return };
-            if !root_for_thread.exists() {
-                return;
-            }
-            if let Err(error) = crate::checkpoints::workspace_locked(root_str, || {
-                run_byte_trim_locked(&root_for_thread, MAX_BYTES).map(|_| ())
-            }) {
-                if root_for_thread.exists() {
-                    log::debug!("async checkpoint byte trim skipped for {}: {error:#}", root_for_thread.display());
-                }
-            }
-        });
-    if spawn.is_err() {
-        IN_FLIGHT_BYTE_TRIMS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&root);
-    }
 }
 
 pub fn pin(cwd: &Path, updates: &[(String, &str)]) -> Result<()> {
@@ -193,6 +162,10 @@ pub fn pin(cwd: &Path, updates: &[(String, &str)]) -> Result<()> {
             ledger.groups.entry(parent.to_string()).or_default().refs.insert(name.to_string(), 0);
         }
     }
+    // Every pin moves the clock, so only a new ledger stands at 0.
+    if ledger.clock == 0 {
+        date_groups(&mut ledger, &state.began);
+    }
     ledger.clock = ledger.clock.saturating_add(1);
     let mut input = String::from("start\n");
     for (name, tree) in updates {
@@ -207,11 +180,16 @@ pub fn pin(cwd: &Path, updates: &[(String, &str)]) -> Result<()> {
     run_input(cwd, &["update-ref", "--stdin"], &input)?;
     let mut protected = protected_groups(&ledger, &state);
     protected.extend(current);
-    if trim_groups(cwd, &mut ledger, &protected, MAX_GROUPS)? {
+    let excess = ledger.groups.len().saturating_sub(MAX_GROUPS);
+    let evicted = evict_oldest(cwd, &mut ledger, &protected, excess.min(EVICT_WITH_A_PIN))?;
+    if evicted > 0 {
         crate::store::write_json_nosync(&path, &ledger)?;
     }
+    if evicted < excess && evicted == EVICT_WITH_A_PIN {
+        schedule_trim(PathBuf::from(&root));
+    }
     if byte_trim_due(&ledger, chrono::Utc::now().timestamp()) {
-        schedule_async_byte_trim(PathBuf::from(root));
+        schedule(PathBuf::from(root), true);
     }
     Ok(())
 }
@@ -223,7 +201,7 @@ pub fn pin(cwd: &Path, updates: &[(String, &str)]) -> Result<()> {
 /// or when it outlived the limit already, which only a protected group does.
 /// The size limit cannot be foreseen without asking Git, so it is not counted.
 pub fn remaining(cwd: &Path, group: &str) -> Result<Option<usize>> {
-    let ledger = load(&ledger_path(cwd)?)?;
+    let ledger = peek(&ledger_path(cwd)?)?;
     Ok(remaining_in(&ledger, group, MAX_GROUPS))
 }
 
@@ -233,42 +211,134 @@ fn remaining_in(ledger: &Ledger, group: &str, max_groups: usize) -> Option<usize
     max_groups.checked_sub(newer).filter(|left| *left > 0)
 }
 
-fn evict_oldest(cwd: &Path, ledger: &mut Ledger, protected: &BTreeSet<String>) -> Result<bool> {
-    let Some(oldest) = ledger
-        .groups
-        .iter()
-        .filter(|(name, _)| !protected.contains(*name))
-        .min_by_key(|(_, group)| group.touched)
-        .map(|(name, _)| name.clone())
-    else {
-        return Ok(false);
-    };
-    let group = &ledger.groups[&oldest];
+/// Let go of the `most` oldest groups that are not protected, with one Git
+/// start for all of them. Says how many there were.
+fn evict_oldest(cwd: &Path, ledger: &mut Ledger, protected: &BTreeSet<String>, most: usize) -> Result<usize> {
+    let mut oldest: Vec<_> = ledger.groups.iter().filter(|(name, _)| !protected.contains(*name)).map(|(name, group)| (group.touched, name.clone())).collect();
+    oldest.sort();
+    oldest.truncate(most);
+    if oldest.is_empty() {
+        return Ok(0);
+    }
     let mut input = String::from("start\n");
-    for name in group.refs.keys() {
+    for name in oldest.iter().flat_map(|(_, group)| ledger.groups[group].refs.keys()) {
         input.push_str(&format!("delete {name}\n"));
     }
     input.push_str("prepare\ncommit\n");
     run_input(cwd, &["update-ref", "--stdin"], &input)?;
-    ledger.groups.remove(&oldest);
-    Ok(true)
+    for (_, group) in &oldest {
+        ledger.groups.remove(group);
+    }
+    Ok(oldest.len())
 }
 
-fn trim_groups(cwd: &Path, ledger: &mut Ledger, protected: &BTreeSet<String>, max_groups: usize) -> Result<bool> {
-    let mut evicted = false;
-    while ledger.groups.len() > max_groups {
-        if !evict_oldest(cwd, ledger, protected)? {
-            break;
-        }
-        evicted = true;
+/// One step of [`trim_in_steps`], under the workspace lock. Says whether there is more to do.
+fn trim_step(cwd: &Path) -> Result<bool> {
+    let (root, path) = root_and_ledger_path(cwd)?;
+    let mut ledger = load(&path)?;
+    let excess = ledger.groups.len().saturating_sub(MAX_GROUPS);
+    if excess == 0 {
+        return Ok(false);
     }
+    let protected = protected_groups(&ledger, &crate::checkpoints::retention_state(&root)?);
+    let evicted = evict_oldest(cwd, &mut ledger, &protected, excess.min(EVICT_IN_A_STEP))?;
+    if evicted > 0 {
+        crate::store::write_json_nosync(&path, &ledger)?;
+    }
+    Ok(evicted == EVICT_IN_A_STEP && excess > evicted)
+}
+
+/// Bring a checkout with far more checkpoints than the limit back to it, a few
+/// at a time and with a pause between. A message that waits goes first, so one
+/// waits for a single step at most.
+fn trim_in_steps(root: &str, pause: &dyn Fn(), waits: &dyn Fn() -> bool) -> Result<()> {
+    loop {
+        while waits() {
+            pause();
+        }
+        if !crate::checkpoints::workspace_locked(root, || trim_step(Path::new(root)))? {
+            return Ok(());
+        }
+        pause();
+    }
+}
+
+/// Bring a checkout whose checkpoints take more than `max_bytes` back to it, by
+/// way of the count, which is cheaper. Measuring takes seconds in a checkout
+/// with many, so it is done without the lock; under it one goes at a time.
+fn trim_bytes_in_steps(root: &str, max_bytes: u64, pause: &dyn Fn(), waits: &dyn Fn() -> bool) -> Result<()> {
+    trim_in_steps(root, pause, waits)?;
+    let cwd = Path::new(root);
+    let path = ledger_path(cwd)?;
+    loop {
+        // One that goes meanwhile fails the measuring. It is due again with the next checkpoint.
+        let fits = disk_bytes(cwd, &peek(&path)?)? <= max_bytes;
+        while waits() {
+            pause();
+        }
+        if !crate::checkpoints::workspace_locked(root, || bytes_step(cwd, fits))? {
+            return Ok(());
+        }
+        pause();
+    }
+}
+
+/// One step of [`trim_bytes_in_steps`], under the workspace lock. Says whether there may be more to do.
+fn bytes_step(cwd: &Path, fits: bool) -> Result<bool> {
+    let (root, path) = root_and_ledger_path(cwd)?;
+    let mut ledger = load(&path)?;
+    let evicted = !fits && {
+        let protected = protected_groups(&ledger, &crate::checkpoints::retention_state(&root)?);
+        evict_oldest(cwd, &mut ledger, &protected, 1)? > 0
+    };
+    if !evicted {
+        ledger.last_byte_trim_clock = ledger.clock;
+        ledger.last_byte_trim_at = chrono::Utc::now().timestamp();
+    }
+    crate::store::write_json_nosync(&path, &ledger)?;
     Ok(evicted)
 }
 
+static TRIMMING: std::sync::LazyLock<std::sync::Mutex<BTreeSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+
+/// [`trim_in_steps`] in the background, once at a time for each checkout.
+pub(crate) fn schedule_trim(root: PathBuf) {
+    schedule(root, false);
+}
+
+/// The same, and with `bytes` [`trim_bytes_in_steps`] after it.
+fn schedule(root: PathBuf, bytes: bool) {
+    // A test's home is its own thread's; it takes the steps itself.
+    if cfg!(test) || !TRIMMING.lock().unwrap_or_else(|e| e.into_inner()).insert(root.clone()) {
+        return;
+    }
+    struct Done(PathBuf);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            TRIMMING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        }
+    }
+    let done = Done(root);
+    let spawned = std::thread::Builder::new().name("checkpoint-trim".into()).spawn(move || {
+        let Some(root) = done.0.to_str().filter(|_| done.0.exists()) else { return };
+        let trimmed = crate::git_limiter::with_lane(crate::git_limiter::GitLane::Checkpoint, || {
+            let (pause, waits) = (|| std::thread::sleep(BETWEEN_STEPS), crate::checkpoints::message_waits);
+            if bytes { trim_bytes_in_steps(root, MAX_BYTES, &pause, &waits) } else { trim_in_steps(root, &pause, &waits) }
+        });
+        if let Err(error) = trimmed {
+            log::warn!("let old checkpoints of {root} go: {error:#}");
+        }
+    });
+    if let Err(error) = spawned {
+        log::warn!("start letting old checkpoints go: {error}");
+    }
+}
+
+#[cfg(test)]
 fn trim_bytes(cwd: &Path, ledger: &mut Ledger, protected: &BTreeSet<String>, max_bytes: u64) -> Result<bool> {
     let mut evicted = false;
     while disk_bytes(cwd, ledger)? > max_bytes {
-        if !evict_oldest(cwd, ledger, protected)? {
+        if evict_oldest(cwd, ledger, protected, 1)? == 0 {
             break;
         }
         evicted = true;
@@ -281,7 +351,8 @@ fn trim(cwd: &Path, ledger: &mut Ledger, protected: &BTreeSet<String>, max_group
     // These are soft limits while a turn runs. Never sacrifice overlap evidence
     // or the current operation's backup to meet a storage target. A later pin
     // resumes eviction once the running window closes.
-    trim_groups(cwd, ledger, protected, max_groups)?;
+    let excess = ledger.groups.len().saturating_sub(max_groups);
+    evict_oldest(cwd, ledger, protected, excess)?;
     trim_bytes(cwd, ledger, protected, max_bytes)?;
     Ok(())
 }
@@ -360,6 +431,49 @@ mod tests {
     }
 
     #[test]
+    fn far_too_many_checkpoints_go_in_small_steps_and_a_message_goes_first() {
+        let _home = crate::store::temp_home();
+        let repo = super::super::super::tests::repo();
+        let cwd = repo.path();
+        let tree = snapshot_tree(cwd).unwrap();
+        let group = |i: usize| format!("refs/raccoon-checkpoints/session/tab-{i}");
+        let mut ledger = Ledger { clock: 1000, ..Ledger::default() };
+        let mut input = String::from("start\n");
+        // By name another order than by age.
+        for i in 0..MAX_GROUPS + 45 {
+            input.push_str(&format!("create {}/start {tree}\n", group(i)));
+            ledger.groups.insert(group(i), Group { touched: i as u64, refs: BTreeMap::from([(format!("{}/start", group(i)), 0)]) });
+        }
+        run_input(cwd, &["update-ref", "--stdin"], &(input + "prepare\ncommit\n")).unwrap();
+        let path = ledger_path(cwd).unwrap();
+        crate::store::write_json(&path, &ledger).unwrap();
+        let kept = || load(&path).unwrap().groups.len();
+
+        pin(cwd, &[("refs/raccoon-checkpoints/session/new/start".into(), &tree)]).unwrap();
+        assert_eq!(kept(), MAX_GROUPS + 46 - EVICT_WITH_A_PIN, "the next message does not wait for all of them");
+
+        let root = run(cwd, &["rev-parse", "--show-toplevel"]).unwrap();
+        let (asked, seen) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
+        crate::git::take_starts_for_test();
+        trim_in_steps(
+            crate::git::path_line(&root),
+            &|| seen.borrow_mut().push(kept()),
+            // A message stands there before the second step, for two looks.
+            &|| { asked.set(asked.get() + 1); matches!(asked.get(), 2 | 3) },
+        )
+        .unwrap();
+        let first = MAX_GROUPS + 42 - EVICT_IN_A_STEP;
+        assert_eq!(*seen.borrow(), [first, first, first, first - EVICT_IN_A_STEP], "nothing goes while a message waits");
+        assert_eq!(kept(), MAX_GROUPS);
+        // [`run_input`] gives its commands no name there: only these are written with it.
+        let updates = crate::git::take_starts_for_test().into_iter().filter(String::is_empty).count();
+        assert_eq!(updates, 3, "one start for each step");
+        let there = |name: &str| run_ok(cwd, &["show-ref", "--verify", "--quiet", &format!("{name}/start")]);
+        assert!(!there(&group(45)) && there(&group(46)), "the oldest went");
+        assert!(there("refs/raccoon-checkpoints/session/new"));
+    }
+
+    #[test]
     fn retention_evicts_whole_oldest_groups_for_count_and_unique_bytes() {
         let _home = crate::store::temp_home();
         let repo = super::super::super::tests::repo();
@@ -428,7 +542,12 @@ mod tests {
         assert!(byte_trim_due(&ledger, 1_000 + BYTE_TRIM_INTERVAL_SECS), "due after interval elapses");
 
         // Explicit byte trim runs disk_bytes and updates ledger timestamps.
-        assert!(run_byte_trim_locked(cwd, 0).unwrap());
+        let root = run(cwd, &["rev-parse", "--show-toplevel"]).unwrap();
+        let (asked, seen) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
+        let kept = || load(&ledger_path(cwd).unwrap()).unwrap().groups.len();
+        // The count is asked for once first. Then a message stands there before the second one goes.
+        trim_bytes_in_steps(crate::git::path_line(&root), 0, &|| seen.borrow_mut().push(kept()), &|| { asked.set(asked.get() + 1); asked.get() == 3 }).unwrap();
+        assert_eq!(*seen.borrow(), [3, 3, 2, 1, 0], "one under each lock, and none while a message waits");
         assert!(TEST_DISK_BYTES_CALLS.with(|c| c.get()) >= 1);
         let after = load(&ledger_path(cwd).unwrap()).unwrap();
         assert_eq!(after.last_byte_trim_clock, after.clock);

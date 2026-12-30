@@ -664,6 +664,10 @@ export function TabView({
     () => (local && backend.caps.recovery && !readOnly ? reporterFor(backend.logSessionId, tab.id, active) : null),
     [local, backend.caps.recovery, readOnly, backend.logSessionId, tab.id, active],
   );
+  // Until the saved conversation is read, an empty chat is one still loading, not one with nothing in it.
+  const stillLoading = !readOnly && !(local ? log.loadError : backend.historyError?.(tab.id)) && (!!tab.loadingHistory || (local && !log.loaded));
+  // What a waiting tab waits for is in its conversation: while that loads, only a question already read is shown.
+  const waitingShown = tab.status === "waiting" && (transcript.pendingAsks.length > 0 || !stillLoading);
   const lastTurn = transcript.turns.at(-1);
   // A settled failed turn already renders a single inline FailureCard in chat
   // (with its error text, agent detail, Retry, and Retry in a new chat / Compact).
@@ -696,7 +700,7 @@ export function TabView({
   const lateKey = transcript.lateQuestion ? lateQuestionKey(tab.id, transcript.lateQuestion.requestId) : null;
   const wasPutAway = useMemo(() => lateKey !== null && isLateQuestionPutAway(lateKey), [lateKey]);
   const lateQuestion = !readOnly && backend.caps.write && !gate?.blocked && !transcript.pendingAsks.length && !wasPutAway && lateKey !== putAway ? transcript.lateQuestion : undefined;
-  const warningUp = !failureCardHandlesRecovery && (!!recovery || (tab.status === "waiting" && !transcript.pendingAsks.length));
+  const warningUp = !failureCardHandlesRecovery && (!!recovery || (waitingShown && !transcript.pendingAsks.length));
   const bannerShown = useExposure({ reporter, surface: "banner", present: warningUp, reason: recovery, placement: terminalMode ? "top" : "composer" });
   const actionError = error ?? (local && viewError && !viewRefusal ? safeError(viewError) : null);
   // The folder holds other code by now: refused with what to do, whatever the turn is doing, and wherever it was sent
@@ -2304,7 +2308,7 @@ export function TabView({
       <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} automatic={restartedTurn ? autoResumeControl : null} />
     </div>
   ) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
-    <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={tab.status === "waiting"} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
+    <RecoveryBanner placement={placement} transcriptFailure={placement === "composer" ? failureInChat : undefined} kind={recovery} limit={transcript.rateLimit ?? null} waiting={waitingShown} native={tab.transport === "experimentalCodexStdio" || tab.transport === "structuredStdio"} asks={transcript.pendingAsks} busy={recovering || !backend.caps.write} answering={answering || deciding} answerBlockedReason={backend.approveBlockedReason ?? null}
         models={models.filter(m => m.id !== tab.model && !m.upgrade)} onOpenModels={refreshPickerModels} onPermission={answerPermission} onQuestions={answerQuestions}
         onPressed={actions.pressedWith}
         accounts={tab.providerSessionId ? { choices: recovery === "signed_out" ? accountSwitch.targets : accountSwitch.withRoom, switching: accountSwitch.switching, error: accountSwitch.error, onSwitch: (account) => void accountSwitch.switchTo(account) } : null}
@@ -2861,8 +2865,7 @@ export function TabView({
       cwd={local ? session.cwd : backend.checkoutPath ?? undefined}
       remote={!local}
       live={live}
-      // Until the saved conversation is read, an empty chat is one still loading, not one with nothing in it.
-      loading={!readOnly && !(local ? log.loadError : backend.historyError?.(tab.id)) && (!!tab.loadingHistory || (local && !log.loaded))}
+      loading={stillLoading}
       // A local or cloud tab whose conversation could not be read says so, and can read it again.
       loadError={!readOnly ? (local ? (log.loadError ?? null) : (backend.historyError?.(tab.id) ?? null)) : null}
       onRetryLoad={!readOnly && (local || backend.retryLoad) ? handleRetryLoad : undefined}
