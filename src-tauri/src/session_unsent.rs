@@ -61,7 +61,8 @@ pub(super) enum Restart {
 /// ever had the conversation; anything else there came from its agent.
 fn the_apps_own(payload: &Value) -> bool {
     match payload["type"].as_str() {
-        Some("status" | "recovery" | "error" | "settings_changed" | "prompt_withdrawn") => true,
+        // The size of the model's context and its settings are told by the CLI's status line before any prompt.
+        Some("status" | "recovery" | "error" | "settings_changed" | "context_window_changed" | "prompt_withdrawn") => true,
         // A CLI that exits with a turn open has the turn closed for it.
         Some("turn_completed") => payload["status"].as_str() != Some("ok"),
         _ => false,
@@ -342,6 +343,21 @@ mod tests {
         let path = dir.path().join("tab.jsonl");
         std::fs::write(&path, lines.concat()).unwrap();
         (dir, path)
+    }
+
+    /// What a new bot's home chat holds: its agent started, and nobody has written to it.
+    #[test]
+    fn a_chat_nobody_wrote_in_lost_no_conversation() {
+        let started = [
+            line(1, serde_json::json!({ "type": "context_window_changed", "contextMax": 1_000_000 })),
+            line(2, serde_json::json!({ "type": "settings_changed", "model": "opus", "effort": "medium" })),
+        ];
+        let (_dir, path) = log(&started);
+        assert_eq!(restart(said_in(&path, None), None, true), None);
+        // Once its agent has answered, a file that is gone took something with it.
+        let answered = [prompt(3, "Hello"), line(4, serde_json::json!({ "type": "assistant_text", "text": "Hello." }))];
+        let (_dir, path) = log(&[&started[..], &answered[..]].concat());
+        assert_eq!(restart(said_in(&path, None), None, true), Some(Restart::Lost));
     }
 
     /// The tab #663 was found on, as its log had it: a handoff written and
