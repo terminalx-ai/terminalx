@@ -191,12 +191,14 @@ const measure = (rail) => rail.evaluate((root) => {
   return { rows: rows.length, problems };
 });
 
+// Two in the afternoon for the page, whenever this runs: the limit below holds until half past eleven of the same day.
+const now = new Date(new Date().setHours(14, 0, 0, 0));
 const server = await serve();
 const browser = await launch();
 let failed = 0;
 
 async function look({ name, state, ready, checks, act }, { width, height, colorScheme }) {
-  const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width, height }, { extra: `{${fixture(state)}}`, colorScheme });
+  const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width, height }, { extra: `{${fixture(state)}}`, colorScheme, now });
   page.setDefaultTimeout(15_000);
   try {
     const errors = [];
