@@ -8,6 +8,8 @@
 //!   has a mark on disk ([`AutoResumeWorker::note_own_turn`]). Its end, a stop,
 //!   another account and anybody else's input take the mark away; the end of
 //!   the runtime does not.
+//! - Work that an automation, a run or a bot's own duty reports on does not:
+//!   it counts as failed by then. Nor does a paused bot's.
 //! - After a restart the mark is not enough: the transcript must show that the
 //!   turn never ended ([`left_open`]).
 //! - The agent is told what happened, and which calls had started without a
