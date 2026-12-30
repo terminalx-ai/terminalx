@@ -61,6 +61,8 @@ import { fetchWorkStatus, peekWorkStatus } from "@/lib/startupCache";
 import { useCloudModelClient, useRuntimeModels } from "@/lib/cloudModels";
 import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { chooseMode } from "@/lib/dialogs";
+import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
+import { useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, runningModelName, useModels } from "@/lib/models";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
@@ -1997,6 +1999,17 @@ export function NewSessionView({
       currentModelLabel: menuSelection.model?.label ?? null,
     });
   }, [allCatalogModels, menuSelection.harness?.id, menuSelection.harnesses, menuSelection.here, menuSelection.model?.label, menuSelection.modelId, menuSelection.models, menuSelection.readiness]);
+  const pickModelChoice = (choice: ModelSwitchRequest) => {
+    setSetupPick(null);
+    menuSelection.selectChoice(choice);
+  };
+  // The keys the model menu shows beside the favourites work with it closed too, as they do in a chat. As a dialog it
+  // stands over a chat that takes the same keys, and comes first.
+  useFavouriteModelShortcuts((index) => {
+    const favourite = getFavourites()[index];
+    if (!favourite) return false;
+    pickModelChoice({ provider: favourite.provider, model: favourite.model, effort: favourite.effort, fast: favourite.fast, source: "shortcut" });
+  }, { enabled: !busy && !launchProgress, priority: modal ? 1 : undefined });
   const modelText = menuSelection.unavailableModel
     ? `Unavailable: ${menuSelection.unavailableModel}`
     : menuSelection.model
@@ -2515,10 +2528,7 @@ export function NewSessionView({
                       }}
                       onPickModel={menuSelection.selectModel}
                       onPickEffort={(v) => menuSelection.selectEffort(v ?? "")}
-                      onSwitch={(choice) => {
-                        setSetupPick(null);
-                        menuSelection.selectChoice(choice);
-                      }}
+                      onSwitch={pickModelChoice}
                       onClose={() => modelMenu.root.onOpenChange(false)}
                     />
                   </ComposerModelMenuContent>

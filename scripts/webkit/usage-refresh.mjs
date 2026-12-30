@@ -82,7 +82,7 @@ try {
   page.on("pageerror", (error) => console.error(error.message));
   await page.clock.install({ time: new Date("2026-10-01T12:00:00Z") });
   await page.addInitScript(`window.__PW_FIXTURE__ = { cloud: false, localProjects: 1, localSession: true };\n${STATUS_BAR_SCRIPT}\n${stub}\n(${setup})();`);
-  // The bar along the window's edge is there while the sidebar is closed; open, its footer has the usage (below).
+  // First with the sidebar closed; the bar is the same with it open (below).
   await page.addInitScript(`localStorage.setItem("raccoon.prefs", JSON.stringify({ ...JSON.parse(localStorage.getItem("raccoon.prefs") ?? "{}"), sidebarOpen: false }));`);
   await page.goto(server.url);
   const refreshes = () => page.evaluate(() => window.__USAGE_FIXTURE__.refreshes.length);
@@ -216,20 +216,20 @@ try {
   assert.equal(await claudeSession.getByText("5% used", { exact: true }).count(), 0);
   console.log("ok  #772: a replacing runtime's reattachment, events and timer show though it counts from 1 again");
 
-  // With the sidebar open its footer has the usage in place of the bar: the tightest window, the same details, and the
-  // same timer behind it.
+  // Opening the sidebar changes nothing here: the bar stays along the window's edge, with its details and its timer.
   await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
-  const footerUsage = page.getByTestId("sidebar-footer").getByTestId("sidebar-footer-usage");
-  await footerUsage.getByText("81%", { exact: true }).waitFor();
-  await bar.waitFor({ state: "detached" });
-  await footerUsage.click();
+  await page.getByTestId("sidebar-footer").waitFor();
+  await bar.getByText("81% used", { exact: true }).waitFor();
+  const barBox = await bar.boundingBox();
+  assert.ok(barBox.y + barBox.height >= 800 - 8 && barBox.x < 40 && barBox.width > 1200, `the bar runs along the window's bottom edge: ${JSON.stringify(barBox)}`);
+  await bar.getByRole("button", { name: /Claude 5h/ }).click();
   await popover.getByRole("button", { name: /^Codex, / }).waitFor();
   await page.keyboard.press("Escape");
   await popover.waitFor({ state: "detached" });
   await page.clock.runFor(MINUTE);
   await page.waitForFunction((n) => window.__USAGE_FIXTURE__.refreshes.length === n, ++replaced);
-  await footerUsage.getByText("82%", { exact: true }).waitFor();
-  console.log("ok  the sidebar's footer: usage, its details and the timer, in place of the bar");
+  await bar.getByText("82% used", { exact: true }).waitFor();
+  console.log("ok  the status bar stays with the sidebar open: usage, its details and the timer");
 
   // Settings → Appearance (PRO-377): the control, laid out at a wide and a narrow window.
   await page.locator('[data-testid="sidebar-rail"]').getByRole("button", { name: "Settings", exact: true }).click();

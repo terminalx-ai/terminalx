@@ -133,7 +133,7 @@ import { useNavigationShortcuts } from "@/lib/useNavigationShortcuts";
 import { isMac } from "@/lib/platform";
 // Loaded with the shell, not lazily: a lazy bar would hold its row while it loads, then drop it when it has nothing to show,
 // moving the sidebar footer and every column's bottom edge.
-import { SidebarStatus, StatusBar } from "@/components/layout/StatusBar";
+import { StatusBar } from "@/components/layout/StatusBar";
 
 const CloudWorkspaceMain = lazy(() => import("@/components/cloud/CloudWorkspaceMain").then((module) => ({ default: module.CloudWorkspaceMain })));
 const CloudVmsView = lazy(() => import("@/components/cloud/CloudVmsView").then((module) => ({ default: module.CloudVmsView })));
@@ -652,8 +652,6 @@ export function AppShell() {
                   onOpenPortfolio={showPortfolio}
                   onOpenAutomations={showAutomations}
                   onOpenSkills={showSkills}
-                  // Usage and resources live in the sidebar's foot; the bar along the window's edge is for when it is closed.
-                  footerStatus={statusBarVisible || runtimeSwitch ? <Suspense fallback={null}><SidebarStatus onOpenAgentSettings={openAgentSettings} onOpenUsageDetails={showStats} /></Suspense> : null}
                   onSearch={openPalette}
                 />
               </ErrorBoundary>
@@ -790,7 +788,7 @@ export function AppShell() {
       </div>
 
       <div className="flex shrink-0 items-center justify-end px-2 pb-1 empty:hidden">
-        {((statusBarVisible && !zenMode && !sidebarOpen) || (runtimeSwitch && !sidebarOpen)) && !(settingsOpen && cloudSetup) ? (
+        {((statusBarVisible && !zenMode) || runtimeSwitch) && !(settingsOpen && cloudSetup) ? (
           <div className="min-w-0 flex-1">
             <ErrorBoundary label="the status bar" fallback={null}>
               <Suspense fallback={statusBarFallback}>

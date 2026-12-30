@@ -24,7 +24,8 @@ vi.mock("@/components/chat/Dictation", () => ({
   useDictationShortcuts: vi.fn(),
 }));
 vi.mock("@/lib/dictation", () => ({ stopDictation: vi.fn() }));
-vi.mock("@/lib/hotkeys", () => ({ keycaps: () => [], useHotkey: vi.fn(), useShortcut: vi.fn(), useShortcutKeys: () => [], useShortcutKeycaps: () => () => [] }));
+const shortcuts = vi.hoisted(() => new Map<string, { handler: () => void | boolean; enabled: boolean }>());
+vi.mock("@/lib/hotkeys", () => ({ keycaps: () => [], useHotkey: vi.fn(), useShortcut: (id: string, handler: () => void | boolean, options?: { enabled?: boolean }) => void shortcuts.set(id, { handler, enabled: options?.enabled !== false }), useShortcutKeys: () => [], useShortcutKeycaps: () => () => [] }));
 vi.mock("@/lib/models", async (original) => ({
   // The pure helpers stay real; only the list and its loading are stubbed.
   ...(await original<typeof import("@/lib/models")>()),
@@ -1077,6 +1078,18 @@ describe("what the new-session view says about the project and the agents (PRO-2
     fireEvent.click(within(favourites).getByTestId("model-picker-favorite-codex-gpt-5.4"));
     await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass"));
     expect(invoke).not.toHaveBeenCalledWith("add_tab", expect.anything());
+  });
+
+  it("picks a favourite with its keys while the model menu is closed, and leaves the keys of an empty place alone", async () => {
+    store.harnesses = [harness, { ...harness, id: "codex", name: "Codex" }];
+    savedAgent.favourites = [{ provider: "claude", model: "opus", effort: null, fast: false }, { provider: "codex", model: "gpt-5.4", effort: null, fast: false }];
+    renderView();
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Claude · Bypass"));
+    const second = shortcuts.get("composer.favouriteModel2")!;
+    expect(second.enabled).toBe(true);
+    act(() => { second.handler(); });
+    await waitFor(() => expect(screen.getByTestId("agent-menu").getAttribute("title")).toBe("Codex · Bypass"));
+    expect(shortcuts.get("composer.favouriteModel3")!.handler()).toBe(false);
   });
 
   it("keeps the notice and its open details through a re-check when no agent can start (#1064 review)", async () => {

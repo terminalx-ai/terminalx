@@ -349,6 +349,22 @@ describe("TabView unified remote slash commands and model loadouts", () => {
     await waitFor(() => expect(setEffort).toHaveBeenCalledWith(tabId, "high"));
   });
 
+  it("takes a favourite's keys in the open model menu too: the model changes once and the menu closes", async () => {
+    const tabId = `remote-fav-menu-${Math.random().toString(36).slice(2)}`;
+    const session = makeSession(tabId);
+    const { backend, setModel } = makeRemoteBackend();
+    setPrefs({ favourites: [{ provider: "claude", model: "sonnet", effort: null, fast: false }, { provider: "claude", model: "haiku", effort: null, fast: false }], favouritesMigrated: true });
+    render(<TooltipProvider><TabView session={session} tab={session.tabs[0]} active backend={backend} /></TooltipProvider>);
+    const modelPicker = screen.getByTestId("model-picker");
+    fireEvent.pointerDown(modelPicker, { button: 0, ctrlKey: false });
+    fireEvent.click(modelPicker);
+    await screen.findByTestId("model-picker-favourites");
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "2", code: "Digit2", ...(isMac ? { metaKey: true, ctrlKey: true } : { altKey: true }) });
+    await waitFor(() => expect(setModel).toHaveBeenCalledWith(tabId, "haiku"));
+    await waitFor(() => expect(screen.queryByTestId("model-picker-favourites")).toBeNull());
+    expect(setModel).toHaveBeenCalledTimes(1);
+  });
+
   it("hides app slash commands for view-only remote tabs", () => {
     const tabId = `remote-ro-${Math.random().toString(36).slice(2)}`;
     const session = makeSession(tabId);

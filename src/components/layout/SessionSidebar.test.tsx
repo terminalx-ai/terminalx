@@ -25,8 +25,6 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: ({ compact }: { compact?: boolean }) => (compact ? <span data-testid="sidebar-account-compact" /> : null) }));
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
-// A stand-in usage trigger that always renders, so a footer that still mounts one is caught whatever the quota data.
-vi.mock("./StatusBar", async (importOriginal) => ({ ...(await importOriginal<typeof import("./StatusBar")>()), SidebarUsageButton: () => <button type="button" aria-label="Usage" data-testid="sidebar-footer-usage" /> }));
 
 const { ProjectRail } = await import("./ProjectRail");
 const { orderConversations, rowStatusPill } = await import("./SessionSidebar");
@@ -638,7 +636,7 @@ describe("the conversation list", () => {
     expect(within(footer).getAllByRole("button").map((button) => button.textContent)).toEqual([""]);
     expect([...footer.children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.textContent).join("")).toBe("");
     expect(within(footer).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Settings"]);
-    // The shell hands usage over; without it the footer draws none.
+    // Usage is the status bar's.
     expect(within(footer).queryByTestId("sidebar-footer-usage")).toBeNull();
     expect(screen.queryByTestId("sidebar-account-row")).toBeNull();
     expect(within(footer).getByTestId("sidebar-account-compact")).toBeTruthy();
@@ -1358,15 +1356,6 @@ describe("sidebar footer icon row", () => {
     mount({ showAccountFooter: true });
     expect(screen.queryByTestId("sidebar-footer")).toBeNull();
     expect(within(screen.getByTestId("sidebar-account-row")).getByRole("button", { name: "Settings" })).toBeTruthy();
-  });
-
-  it.each([[false, "sidebar-footer"], [true, "sidebar-account-row"]] as const)("shows usage and resources in the footer with the account row %s", async (showAccountFooter, row) => {
-    const { SidebarFooter } = await import("./SessionSidebar");
-    await boot([]);
-    render(<TooltipProvider><SidebarFooter showAccountFooter={showAccountFooter} onOpenAccount={() => {}} onOpenSettings={() => {}} status={<button type="button">Usage</button>} /></TooltipProvider>);
-    const status = within(screen.getByTestId(row)).getByRole("button", { name: "Usage" });
-    // What tightens in a narrow sidebar measures itself against this container.
-    expect(status.closest('[class*="@container/sidebar-footer"]')).not.toBeNull();
   });
 });
 

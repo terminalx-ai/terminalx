@@ -213,7 +213,6 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
       />,
     );
 
-    expect(screen.getAllByTestId("prompt-relative-time")[0].textContent).toBe("just now");
     const undoBtns = screen.getAllByTestId("prompt-undo");
     expect(undoBtns).toHaveLength(2);
     const undoBtn = undoBtns[0];
@@ -299,15 +298,9 @@ describe("message actions, context-limit retry, read aloud, and expand-all (PRO-
       );
 
       expect(screen.getByTestId("prompt-hover-actions")).toBeTruthy();
-      expect(screen.getByTestId("prompt-relative-time").textContent).toBe("just now");
       expect(screen.queryByRole("button", { name: "Copy prompt" })).toBeNull();
       expect(screen.getByTestId("prompt-undo")).toBeTruthy();
       expect(screen.getByTestId("prompt-edit-resend")).toBeTruthy();
-
-      act(() => {
-        vi.advanceTimersByTime(65_000);
-      });
-      expect(screen.getByTestId("prompt-relative-time").textContent).toBe("1m ago");
     } finally {
       vi.useRealTimers();
     }

@@ -28,6 +28,7 @@ import {
   type FavouriteModel,
   type ModelSwitchRequest,
 } from "@/lib/favourites";
+import { useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
 import { useShortcutKeycaps } from "@/lib/hotkeys";
 import { EFFORT_LABEL, foldedModels, modelNote, prettyModelId } from "@/lib/models";
 import { providerDisplayName, type UnifiedModelChoice } from "@/lib/modelLoadouts";
@@ -354,6 +355,12 @@ export function AgentModelMenu({
     },
     [onSwitch, onClose],
   );
+  // The keys each favourite shows are the menu's while it is open: they pick it as a press on its row does, and close the menu.
+  useFavouriteModelShortcuts((index) => {
+    const fav = favourites[index];
+    if (!fav) return false;
+    if (!disabled && canPick(fav.provider)) handlePickFavourite(fav);
+  }, { enabled: context !== "settings", priority: 1 });
 
   const handlePickSearchChoice = useCallback(
     (choice: UnifiedModelChoice) => {

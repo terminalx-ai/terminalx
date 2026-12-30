@@ -476,12 +476,17 @@ function TurnBody({
     [work, turnSteps, turnFocus, todoState.latestKey, progressState.latestKey],
   );
   const hasActiveTool = hasVisibleRunningTool || !!effectiveStreamingTool;
+  const hideOpener = prefs.hideSycophanticOpener;
+  const shownText = useCallback((w: Extract<WorkItem, { kind: "text" }>) => {
+    const update = swarmUpdate(withoutStatusBlock(w.text)).text;
+    return hideOpener && w.key === firstTextKey ? stripSycophanticOpener(update) : update;
+  }, [hideOpener, firstTextKey]);
+  const timedTexts = useMemo(() => repliesWithTime(turn, (w) => !!shownText(w)), [turn, shownText]);
   const renderWorkItem = (w: WorkItem, compact = false) => {
     if (!isVisibleWorkItem(w)) return null;
     let item = w;
     if (w.kind === "text") {
-      const update = swarmUpdate(withoutStatusBlock(w.text)).text;
-      const text = prefs.hideSycophanticOpener && w.key === firstTextKey ? stripSycophanticOpener(update) : update;
+      const text = shownText(w);
       if (!text) return null;
       if (text !== w.text) item = { ...w, text };
     }
@@ -507,6 +512,7 @@ function TurnBody({
         webLinksOnly={webLinksOnly}
         compactReasoning={compact}
         paused={turn.live && !isActivelyProgressing}
+        showTime={timedTexts.has(w.key)}
       />
     );
     return w === latestSteering
@@ -1889,11 +1895,11 @@ export function previewFromPartialJson(partial: string): string {
   return "";
 }
 
-const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, heldReplacedSeqs, agent, steeringState, webLinksOnly = false, compactReasoning = false, paused = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; heldReplacedSeqs?: ReadonlySet<number>; agent?: { id: string; name: string }; steeringState?: SteeringNoteState; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean }) {
+const WorkRow = memo(function WorkRow({ item, cwd, sessionId, tabId, todoUpdateCount, progressUpdateCount, linkContext, onSendQueuedNow, onSendAgain, heldReplacedSeqs, agent, steeringState, webLinksOnly = false, compactReasoning = false, paused = false, showTime = false }: { item: WorkItem; cwd?: string; sessionId?: string; tabId?: string; todoUpdateCount?: number; progressUpdateCount?: number; linkContext?: { sessionId: string; cwd: string }; onSendQueuedNow?: (seq: number) => void; onSendAgain?: (seq: number) => void; heldReplacedSeqs?: ReadonlySet<number>; agent?: { id: string; name: string }; steeringState?: SteeringNoteState; webLinksOnly?: boolean; compactReasoning?: boolean; paused?: boolean; showTime?: boolean }) {
   const section = useSearchSection(item.kind === "queued" ? `message:${item.seq}` : item.key);
   switch (item.kind) {
     case "text":
-      return <div className="mb-3.5"><div {...section}><Markdown text={item.text} linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>{!webLinksOnly && linkContext && <MentionedMedia text={item.text} linkContext={linkContext} />}</div>;
+      return <div className={showTime ? "mb-5" : "mb-3.5"}><div {...section}><Markdown text={item.text} linkContext={linkContext} webLinksOnly={webLinksOnly} remoteImages={false} /></div>{!webLinksOnly && linkContext && <MentionedMedia text={item.text} linkContext={linkContext} />}{showTime && <BubbleTime ts={item.messageTs} side="start" />}</div>;
     case "reasoning":
       return <ReasoningRow name={item.key} text={item.text} durationMs={item.durationMs} linkContext={linkContext} compact={compactReasoning} />;
     case "tool":
@@ -2520,7 +2526,7 @@ function ReaderMessageBody({
           media={mediaNode}
           files={filesNode}
           author={authorNode}
-          footerNotes={deliveryNotes}
+          footerNotes={<>{deliveryNotes}<BubbleTime ts={message.messageTs} /></>}
           section={message.seq == null ? undefined : section}
           dimmed={Boolean(message.replaced || message.withdrawn)}
           steered={Boolean(steered)}
@@ -2586,6 +2592,7 @@ function ReaderMessageBody({
             {pastedFilesNode}
           </div>
           {deliveryNotes}
+          <BubbleTime ts={message.messageTs} />
         </div>
       )}
       {!editing && !handoff && (turnKey || speechKey || onEditMessage || onEditPrompt || onSaveSnippet || onUndo) && (() => {
@@ -2612,7 +2619,6 @@ function ReaderMessageBody({
             files={message.files}
             onCopy={copyPromptWithPasted}
             hasAttachments={hasAttachments}
-            ts={message.messageTs}
             turnKey={turnKey}
             speechKey={speechKey}
             onEditPrompt={onEditMessage ? startEditing : onEditPrompt}
@@ -2628,8 +2634,30 @@ function ReaderMessageBody({
   );
 }
 
-/** The reader's message time, in the bubble's bottom-right corner: the time today, with the day before that. */
-function BubbleTime({ ts, inline = false }: { ts?: string; inline?: boolean }) {
+/**
+ * Which of the agent's messages say when they were written. Of several within one minute the last says it for all, and
+ * the footer says it for the answer of a turn that ended well.
+ */
+function repliesWithTime(turn: Turn, shown: (item: Extract<WorkItem, { kind: "text" }>) => boolean): ReadonlySet<string> {
+  const timed = new Set<string>();
+  const footerSaysIt = turn.completed ? turn.completed.status === "ok" : !turn.live;
+  let nextMinute: string | null = null;
+  let last = true;
+  for (let i = turn.work.length - 1; i >= 0; i--) {
+    const item = turn.work[i];
+    // The reader's own message has a time of its own, so the minute is said again before it.
+    if (item.kind === "message") nextMinute = null;
+    if (item.kind !== "text" || !shown(item)) continue;
+    const minute = messageTime(item.messageTs)?.iso.slice(0, 16) ?? null;
+    if (minute && minute !== nextMinute && !(last && footerSaysIt)) timed.add(item.key);
+    nextMinute = minute;
+    last = false;
+  }
+  return timed;
+}
+
+/** A message's time, always there: under the reader's words at the right, under the agent's at the left. The time today, with the day before that. */
+function BubbleTime({ ts, inline = false, side = "end" }: { ts?: string; inline?: boolean; side?: "start" | "end" }) {
   const time = messageTime(ts);
   if (!time) return null;
   const at = new Date(time.iso);
@@ -2642,7 +2670,8 @@ function BubbleTime({ ts, inline = false }: { ts?: string; inline?: boolean }) {
   );
   if (inline) return el;
   return (
-    <div className="mt-1 flex justify-end whitespace-normal">
+    // What the agent says ends in its last block's own margin: the time goes up into it, to stand with its message.
+    <div className={cn("flex whitespace-normal", side === "end" ? "mt-1 justify-end" : "-mt-1.5")}>
       {el}
     </div>
   );

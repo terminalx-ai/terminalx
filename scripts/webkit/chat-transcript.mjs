@@ -107,19 +107,18 @@ try {
     assert.equal((await fold.innerText()).replace(/\s+/g, ' ').trim(), 'Worked for 1m 12s 2 files edited, 1 command', 'calm Worked for <duration> label, then what it did');
     assert.equal(await fold.locator('svg').last().evaluate((el) => el === el.parentElement.lastElementChild), true, 'chevron trails the label');
 
-    // The reader's bubble: hairline border, right-aligned, about 560 wide at most; its time comes under it with the pointer.
+    // The reader's bubble: hairline border, right-aligned, about 560 wide at most, its time inside.
     const bubble = chat.getByTestId('reader-message').first().locator('> div').first();
     const box = await bubble.boundingBox();
     const column = await chat.locator('> div').boundingBox();
     assert.ok(box.width <= 561 && Math.abs(box.x + box.width - (column.x + column.width - 24)) < 2, `bubble right-aligned and ≤ 560: ${JSON.stringify(box)}`);
     assert.notEqual(await bubble.evaluate((el) => getComputedStyle(el).borderTopWidth), '0px');
-    assert.equal(await bubble.locator('time').count(), 0, 'no time inside the bubble');
-    await bubble.hover();
-    const sentAt = chat.getByTestId('reader-message').first().getByTestId('prompt-relative-time');
-    await page.waitForFunction((el) => getComputedStyle(el.closest('[data-testid=prompt-hover-actions]')).opacity === '1', await sentAt.elementHandle());
-    assert.ok((await sentAt.innerText()).trim() && /\d{1,2}:\d{2}/.test(await sentAt.getAttribute('title')), 'the time under the bubble, in full in its tooltip');
+    const sentAt = bubble.locator('time');
+    assert.equal(await sentAt.count(), 1, 'one time inside the bubble');
+    assert.ok(await sentAt.isVisible() && await sentAt.evaluate((el) => !el.closest('[data-testid=prompt-hover-actions]')), 'the time is there without the pointer');
+    assert.ok((await sentAt.innerText()).trim() && /\d{1,2}:\d{2}/.test(await sentAt.getAttribute('title')), 'the time, in full in its tooltip');
     const timeBox = await sentAt.boundingBox();
-    assert.ok(timeBox.y >= box.y + box.height - 1 && timeBox.x + timeBox.width <= box.x + box.width + 1, `the time stands under the bubble: ${JSON.stringify({ timeBox, box })}`);
+    assert.ok(timeBox.y + timeBox.height <= box.y + box.height && Math.abs(timeBox.x + timeBox.width - (box.x + box.width)) < 24, `the time ends the bubble at its right: ${JSON.stringify({ timeBox, box })}`);
     assert.equal(await chat.getByTestId('turn-divider').count(), 0, 'no day divider');
 
     // The footer: quiet timestamp (without repeating Worked/duration), copy and Second opinion. Cache hit and speed are a press on the time away.
