@@ -544,6 +544,7 @@ pub fn decode_value(v: &Value, skip: &HashSet<String>, out: &mut Vec<Payload>) -
             };
             out.push(Payload::Error { message, fatal: false, detail: None });
         }
+        "assistant" if fills_a_cut_off_turn(v) => {}
         "assistant" => decode_assistant(v, out),
         "system" if matches!(v["subtype"].as_str(), Some("api_error" | "api_retry")) => {
             let status = v["error_status"]
@@ -764,6 +765,15 @@ fn decode_queued_prompt(v: &Value, out: &mut Vec<Payload>) {
     out.push(Payload::UserMessage { author: None, bot: None, text, images: Vec::new(), files, baseline: None, queued: false, cwd: v["cwd"].as_str().map(String::from) });
 }
 
+/// The line the CLI writes itself in place of the answer a cut-off turn never
+/// got, when it takes the conversation up again. Nobody said it. Whatever else
+/// the CLI says for itself (`<synthetic>`) tells the reader something and stays.
+fn fills_a_cut_off_turn(v: &Value) -> bool {
+    let message = &v["message"];
+    message["model"] == "<synthetic>"
+        && message["content"].as_array().is_some_and(|parts| matches!(parts.as_slice(), [only] if only["type"] == "text" && only["text"] == "No response requested."))
+}
+
 fn decode_assistant(v: &Value, out: &mut Vec<Payload>) {
     for p in v["message"]["content"].as_array().into_iter().flatten() {
         match p["type"].as_str().unwrap_or("") {
@@ -851,6 +861,27 @@ mod tests {
                 _ => "other",
             })
             .collect()
+    }
+
+    /// As the CLI 2.1 wrote it when it resumed a conversation whose turn a restart had cut off.
+    fn the_line_that_fills_a_cut_off_turn_is_nobodys_answer() {
+        let read = |model: &str, text: &str, more: &str| {
+            let line = format!(
+                r#"{{"parentUuid":"u1","isSidechain":false,"type":"assistant","uuid":"a1","timestamp":"2026-09-02T02:41:23.156Z","cwd":"/tmp/x","sessionId":"s","message":{{"id":"m1","model":"{model}","role":"assistant","stop_reason":"stop_sequence","stop_sequence":"","type":"message","usage":{{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}},"content":[{{"type":"text","text":"{text}"}}]}}{more}}}"#
+            );
+            let mut out = Vec::new();
+            decode_line(&line, &Default::default(), &mut out);
+            out
+        };
+        let filler = "No response requested.";
+        assert_eq!(kinds(&read("<synthetic>", filler, r#","isApiErrorMessage":false"#)), Vec::<&str>::new());
+        // The same words from a model are its answer.
+        assert!(matches!(&read("claude-opus-5-5", filler, "")[0], Payload::AssistantText { text, .. } if text == filler));
+        // Every other line the CLI says for itself is still shown.
+        for said in ["No response requested. Try again.", "The conversation could not be compacted.", "Login expired"] {
+            assert!(matches!(&read("<synthetic>", said, "")[0], Payload::AssistantText { text, .. } if text == said), "{said}");
+        }
+        assert!(matches!(&read("<synthetic>", "API Error: 500", r#","isApiErrorMessage":true"#)[0], Payload::Error { message, .. } if message == "API Error: 500"));
     }
 
     /// The whole file at once and the same file in awkward chunks — one of
@@ -1763,5 +1794,6 @@ mod tests {
         encodes_the_project_folder_like_the_cli();
         a_command_terminalx_ran_shows_its_own_result();
         a_result_says_which_of_claudes_checks_held_the_call();
+        the_line_that_fills_a_cut_off_turn_is_nobodys_answer();
     }
 }
