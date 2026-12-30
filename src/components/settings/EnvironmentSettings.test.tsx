@@ -9,18 +9,60 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
 vi.mock("@/lib/sessions", () => ({ useSessionStore: () => ({ projects: [{ name: "App", path: "/repo", kind: "git" }, { name: "Remote", path: "cloud:org:repo", kind: "git" }] }) }));
 import { EnvironmentSettings } from "./EnvironmentSettings";
 import { RepositoryEnvironmentSettings } from "./RepositoryEnvironmentSettings";
+import { SETTINGS_SECTIONS } from "./settingsRegistry";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { ProxiedSecretRule } from "@/lib/localEnvironment";
 
 const render = (ui: Parameters<typeof baseRender>[0], options?: Parameters<typeof baseRender>[1]) => baseRender(ui, { wrapper: TooltipProvider, ...options });
 let values: Record<string, Record<string, string>>;
 let plain: Set<string>;
+let proxied: ProxiedSecretRule[];
 beforeEach(() => {
   values = { user: { API_KEY: "private-value" }, "/repo": { REPO_KEY: "repo-secret" } };
   plain = new Set();
+  proxied = [
+    {
+      id: "rule-stripe",
+      envName: "STRIPE_SECRET_KEY",
+      source: { kind: "onePassword", opUri: "op://Engineering/Stripe/api_key" },
+      hosts: ["api.stripe.com"],
+      headerName: "authorization",
+      headerPrefix: "Bearer ",
+      valuePrefixes: ["rk_test_"],
+      projects: ["/repo"],
+    },
+  ];
   vi.clearAllMocks();
-  invoke.mockImplementation(async (command: string, args: Record<string, any>) => {
-    const scope = args.projectPath || "user";
+  invoke.mockImplementation(async (command: string, args: Record<string, any> = {}) => {
+    const scope = args?.projectPath || "user";
     switch (command) {
+      case "secret_proxy_list":
+        return proxied.map((rule) => ({ ...rule }));
+      case "secret_proxy_save": {
+        const input = args.input;
+        const id = input.id ?? `rule-${proxied.length + 1}`;
+        const saved: ProxiedSecretRule = {
+          id,
+          envName: input.envName,
+          source: input.source.kind === "onePassword"
+            ? { kind: "onePassword", opUri: input.source.opUri }
+            : { kind: "keychain", keyId: `kc-${id}` },
+          hosts: input.hosts,
+          headerName: (input.headerName || "authorization").toLowerCase(),
+          headerPrefix: input.headerPrefix ?? "Bearer ",
+          valuePrefixes: input.valuePrefixes ?? [],
+          projects: input.projects ?? [],
+        };
+        const idx = proxied.findIndex((r) => r.id === id);
+        if (idx >= 0) proxied[idx] = saved;
+        else proxied.push(saved);
+        return saved;
+      }
+      case "secret_proxy_delete": {
+        const before = proxied.length;
+        proxied = proxied.filter((r) => r.id !== args.id);
+        return proxied.length < before;
+      }
       case "environment_list": {
         const row = (s: string, name: string, overridden: boolean) => plain.has(`${s}:${name}`) ? { name, scope: s === "user" ? "user" : "repository", overridden, secret: false, value: values[s][name] } : { name, scope: s === "user" ? "user" : "repository", overridden };
         return [
@@ -48,7 +90,7 @@ describe("environment settings", () => {
   it("lists names without fetching secrets, reveals on demand, copies and deletes", async () => {
     await ready();
     expect(screen.queryByText("private-value")).toBeNull();
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["environment_list"]);
+    expect(invoke.mock.calls.map(([command]) => command).sort()).toEqual(["environment_list", "secret_proxy_list"]);
     fireEvent.click(screen.getByRole("button", { name: "Reveal API_KEY" }));
     await screen.findByText("private-value");
     fireEvent.click(screen.getByRole("button", { name: "Hide API_KEY" }));
@@ -191,12 +233,66 @@ describe("environment settings", () => {
     await waitFor(() => expect(values["/repo"].NEW_ONE).toBe("x"));
     expect(values.user.NEW_ONE).toBeUndefined();
   });
-  it("lists what TerminalX sets itself, including the workspace port block", async () => {
+  it("lists what TerminalX sets itself, including the workspace port block and GITHUB_TOKEN", async () => {
     await ready();
     const own = screen.getByText(/Variables TerminalX sets itself/).closest("details")!;
     expect(own.textContent).toContain("TERMINALX_PORT");
     expect(own.textContent).toContain("TERMINALX_PORTS");
+    expect(own.textContent).toContain("GITHUB_TOKEN");
     expect(own.textContent).not.toContain("do not allocate an environment variable");
+  });
+  it("renders Secrets agents can use but not see and Variables with clean copy and borderless rows", async () => {
+    await ready();
+    expect(SETTINGS_SECTIONS.environment.subtitle).toBe("Keys and settings your agents and terminals can use.");
+    expect(screen.getByRole("heading", { name: "Secrets agents can use but not see" })).toBeTruthy();
+    expect(screen.getByText("TerminalX adds the real key only when a request goes to a site you chose.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Variables" })).toBeTruthy();
+    expect(screen.getByText("Agents can read these.")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/in process|non-HTTP|Proxy only/i);
+
+    const secretRow = await screen.findByText("STRIPE_SECRET_KEY");
+    const rowItem = secretRow.closest("li")!;
+    expect(rowItem.textContent).toContain("Sent only to api.stripe.com · App");
+    expect(rowItem.textContent).toContain("1Password");
+    expect(within(rowItem).queryByRole("switch")).toBeNull();
+    expect(rowItem.querySelector(".tx-row-actions")).toBeTruthy();
+    expect(within(rowItem).getByRole("button", { name: "Edit STRIPE_SECRET_KEY" })).toBeTruthy();
+    expect(within(rowItem).getByRole("button", { name: "Remove STRIPE_SECRET_KEY" })).toBeTruthy();
+  });
+  it("validates, adds, edits, and removes host-scoped proxied secrets", async () => {
+    await ready();
+    fireEvent.click(screen.getByRole("button", { name: "Add secret" }));
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.change(dialog.getByLabelText("Environment variable name"), { target: { value: "OPENAI_API_KEY" } });
+    fireEvent.change(dialog.getByLabelText("Allowed sites"), { target: { value: "*.openai.com" } });
+    expect(dialog.getByRole("alert").textContent).toMatch(/wildcard|exact/i);
+
+    fireEvent.change(dialog.getByLabelText("Allowed sites"), { target: { value: "api.openai.com" } });
+    fireEvent.change(dialog.getByLabelText("Secret value"), { target: { value: "sk_test_never_shown_in_row" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save secret" }));
+    await screen.findByText("OPENAI_API_KEY");
+    expect(screen.queryByText("sk_test_never_shown_in_row")).toBeNull();
+    expect(screen.getByText("Sent only to api.openai.com · All projects")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit STRIPE_SECRET_KEY" }));
+    const editDialog = within(await screen.findByRole("dialog"));
+    fireEvent.change(editDialog.getByLabelText("Allowed sites"), { target: { value: "api.stripe.com, files.stripe.com" } });
+    fireEvent.click(editDialog.getByRole("button", { name: "Save secret" }));
+    await screen.findByText("Sent only to api.stripe.com, files.stripe.com · App");
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove STRIPE_SECRET_KEY" }));
+    await waitFor(() => expect(screen.queryByText("STRIPE_SECRET_KEY")).toBeNull());
+  });
+  it("masks sensitive-looking values like credentialed DATABASE_URL in Variables by default with an eye toggle", async () => {
+    values.user.DATABASE_URL = "postgres://admin:s3cret@db.internal:5432/app";
+    plain.add("user:DATABASE_URL");
+    await ready();
+    expect(screen.queryByText("postgres://admin:s3cret@db.internal:5432/app")).toBeNull();
+    const revealBtn = screen.getByRole("button", { name: "Reveal DATABASE_URL" });
+    fireEvent.click(revealBtn);
+    await screen.findByText("postgres://admin:s3cret@db.internal:5432/app");
+    fireEvent.click(screen.getByRole("button", { name: "Hide DATABASE_URL" }));
+    expect(screen.queryByText("postgres://admin:s3cret@db.internal:5432/app")).toBeNull();
   });
   it("keeps the sheet open and reports failed writes", async () => {
     await ready();

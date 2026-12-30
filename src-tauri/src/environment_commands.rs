@@ -1,4 +1,5 @@
 //! Environment editing is a local desktop capability, never a remote RPC.
+use crate::secret_proxy;
 use crate::store::environment;
 type CmdResult<T> = Result<T, String>;
 
@@ -65,4 +66,21 @@ pub async fn environment_changed(
         .runtime()
         .ok_or_else(|| state.runtime_error.lock().unwrap().clone())?;
     blocking(move || runtime.terminals()?.environment_changed(&id)).await
+}
+
+#[tauri::command]
+pub async fn secret_proxy_list() -> CmdResult<Vec<secret_proxy::ProxiedSecretRule>> {
+    blocking(|| secret_proxy::list_rules().map_err(|err| anyhow::anyhow!("{err}"))).await
+}
+
+#[tauri::command]
+pub async fn secret_proxy_save(
+    input: secret_proxy::ProxiedSecretInput,
+) -> CmdResult<secret_proxy::ProxiedSecretRule> {
+    blocking(move || secret_proxy::save_rule(input).map_err(|err| anyhow::anyhow!("{err}"))).await
+}
+
+#[tauri::command]
+pub async fn secret_proxy_delete(id: String) -> CmdResult<bool> {
+    blocking(move || secret_proxy::delete_rule(&id).map_err(|err| anyhow::anyhow!("{err}"))).await
 }

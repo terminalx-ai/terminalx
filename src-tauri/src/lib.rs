@@ -167,6 +167,7 @@ pub mod artifact_preview;
 pub mod session_recovery;
 pub mod environment_recipes;
 pub mod enterprise_secrets;
+pub mod secret_proxy;
 pub mod os_sandbox;
 pub mod remote_dev_proxy;
 #[cfg(feature = "desktop")]
@@ -883,6 +884,9 @@ pub fn run() {
             environment_commands::environment_delete,
             environment_commands::environment_read_file,
             environment_commands::environment_changed,
+            environment_commands::secret_proxy_list,
+            environment_commands::secret_proxy_save,
+            environment_commands::secret_proxy_delete,
             local_runtime::ui::local_runtime_status,
             local_runtime::ui::local_runtime_log,
             local_runtime::ui::local_runtime_reconnect,
