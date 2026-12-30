@@ -1683,14 +1683,14 @@ const ChatComposer = memo(function ChatComposer({ hostId, sessionId, tabId, stat
       if (!active || draftEdited.current || !raw) return;
       const value = isSealedLocalEnvelope(raw) ? await openLocalString(raw, cacheKey) : raw;
       if (active && !draftEdited.current && value) setDraft((current) => current || value);
-    });
+    }).catch(() => undefined);
     // A draft whose send failed goes again under the same id after the app
     // was closed (#675). Not once the person has typed or sent: a send that
     // succeeded retired the id.
     void AsyncStorage.getItem(draftIdKey).then((value) => {
       const saved = readDraftId(value);
       if (active && !draftEdited.current && saved) setDraftId((current) => current ?? saved);
-    });
+    }).catch(() => undefined);
     return () => { active = false; };
   }, [cacheKey, draftIdKey, setDraft, setDraftId]);
 
