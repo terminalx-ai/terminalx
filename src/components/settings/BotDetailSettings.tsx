@@ -93,6 +93,8 @@ const CONNECTOR_POST_KIND: Record<string, string> = {
   changesRequested: "Asked for changes",
   comment: "Commented",
   reply: "Replied",
+  waitNotice: "Said it has to wait",
+  failedNotice: "Said it was not reached",
 };
 
 const CONNECTOR_MENTION_STATE: Record<string, string> = {

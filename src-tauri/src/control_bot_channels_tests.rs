@@ -41,6 +41,9 @@ fn mention(bot: &str, id: &str, by: &str, from: &str) -> Mention {
         session: None,
         delivered: None,
         tries: 0, tried: None,
+        asker: String::new(),
+        tell: None,
+        told: Vec::new(),
         org: None,
         unknown: Default::default(),
     }
@@ -212,4 +215,204 @@ fn a_mention_that_failed_waits_before_it_is_tried_again() {
     assert_eq!(channels::deliver(&service.manager), 0, "a minute after its third try");
     put(Mention { tries: 3, tried: failed(30), ..mention(&sentry, "github:acme/app:12", "@ada", "owner") });
     assert_eq!(channels::deliver(&service.manager), 1, "half an hour after it");
+}
+
+/// A mention written now, by the owner's account or by Ann, who may ask.
+fn written_now(bot: &str, id: &str, from: &str) -> Mention {
+    let by = if from == "owner" { "@ada" } else { "@ann-k" };
+    Mention { at: chrono::Utc::now().to_rfc3339(), asker: if from == "owner" { String::new() } else { "u-ann".into() }, ..mention(bot, id, by, from) }
+}
+
+type Posted = std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>;
+
+/// GitHub and Linear as they take a comment, or as they cannot be reached; and the owner on both.
+fn services_answer(reached: bool) -> Posted {
+    channels::TEST_ME.with(|slot| *slot.borrow_mut() = Some(channels::Me { github: Some("ada".into()), linear_id: Some("u-ada".into()), linear_name: Some("Ada L".into()) }));
+    let posts: Posted = Default::default();
+    let log = posts.clone();
+    channels::TEST_POSTS.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |path: &str, fields: &[(&str, &str)]| {
+            log.borrow_mut().push((path.to_owned(), fields[0].1.to_owned()));
+            anyhow::ensure!(reached, "the connection was lost");
+            Ok(if path.starts_with("mutation") {
+                json!({"commentCreate": {"success": true, "comment": {"id": "c9", "url": "https://linear.app/acme/issue/PRO-9#comment-c9"}}})
+            } else {
+                json!({"html_url": "https://github.com/acme/app/pull/7#issuecomment-99"})
+            })
+        }));
+    });
+    posts
+}
+
+fn kept(id: &str) -> Mention {
+    channels::read().unwrap().mentions.into_iter().filter_map(|kept| match kept { Kept::Known(mention) => Some(mention), Kept::Other(_) => None }).find(|mention| mention.id == id).unwrap()
+}
+
+fn sentry_with_ann(service: &ControlService) -> String {
+    let sentry = service.execute("bots.create", json!({"role": "security-auditor", "name": "Sentry"}), "r").unwrap()["bot"]["id"].as_str().unwrap().to_owned();
+    ann_may(service, &sentry, "ask");
+    sentry
+}
+
+fn ann_may(service: &ControlService, bot: &str, may: &str) {
+    let askers = if may.is_empty() { json!([]) } else { json!([{"kind": "person", "id": "u-ann", "name": "Ann", "may": may, "github": "ann-k"}]) };
+    crate::bots::update(service.manager.sink().as_ref(), bot, serde_json::from_value(json!({"whoCanAsk": askers})).unwrap()).unwrap();
+}
+
+/// A mention of a paused bot waits, and its thread hears so: once, whatever happens after, and in words anyone may read.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_mention_of_a_paused_bot_is_told_once_in_its_thread_that_it_waits() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    bots_on();
+    let (service, _sink) = headless_service();
+    let sentry = sentry_with_ann(&service);
+    service.execute("bots.pause", json!({"bot": sentry}), "r").unwrap();
+    let posts = services_answer(true);
+    put(written_now(&sentry, "github:acme/app:11", "person"));
+    put(written_now(&sentry, "github:acme/app:12", "owner"));
+
+    assert_eq!(channels::deliver(&service.manager), 0);
+    assert_eq!(channels::tell(), 1, "both were written in one conversation: it is said there once");
+    {
+        let posts = posts.borrow();
+        assert_eq!(posts[0].0, "repos/acme/app/issues/7/comments");
+        assert!(posts[0].1.starts_with("@ann-k Sentry is paused. It reads this once its owner resumes it"), "{}", posts[0].1);
+        assert!(posts[0].1.ends_with("Written by TerminalX for **Sentry**, a TerminalX bot, on behalf of @ada.</sub>"), "{}", posts[0].1);
+        // No bot takes it for a mention: not this one, nor another person's.
+        assert!(channels::signed(&posts[0].1) && !channels::mentions(&posts[0].1, "sentry"), "{}", posts[0].1);
+    }
+    // Every later look, also after a restart (the store is read again each time), says nothing more.
+    for _ in 0..3 {
+        channels::deliver(&service.manager);
+        assert_eq!(channels::tell(), 0);
+    }
+    let view = channels::view(&crate::bots::get(&sentry).unwrap()).unwrap();
+    assert_eq!(view["posts"][0]["kind"], channels::WAIT_NOTICE, "the owner sees what went out with their login");
+
+    // Resumed, both reach it, and neither is told anything else.
+    crate::bots::resume(service.manager.sink().as_ref(), &sentry).unwrap();
+    channels::deliver(&service.manager);
+    assert_eq!((kept("github:acme/app:11").state, kept("github:acme/app:12").state), (channels::DELIVERED.to_string(), channels::DELIVERED.to_string()));
+    assert_eq!((channels::tell(), posts.borrow().len()), (0, 1));
+}
+
+/// The eleventh mention in an hour waits its turn, and hears so in the thread of the comment on the code.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_mention_past_the_hours_limit_is_told_once_that_it_waits() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    bots_on();
+    let (service, _sink) = headless_service();
+    let sentry = sentry_with_ann(&service);
+    let posts = services_answer(true);
+    for number in 0..channels::PER_HOUR {
+        put(written_now(&sentry, &format!("github:acme/app:{number}"), "owner"));
+    }
+    let mut last = written_now(&sentry, "githubReview:acme/app:51", "person");
+    last.thread = Thread { review: true, reply_to: "50".into(), number: Some(8), ..last.thread };
+    put(last);
+    assert_eq!(channels::deliver(&service.manager), channels::PER_HOUR);
+    assert_eq!(channels::tell(), 1);
+    assert_eq!(posts.borrow()[0].0, "repos/acme/app/pulls/8/comments/50/replies");
+    assert!(posts.borrow()[0].1.starts_with(&format!("@ann-k Sentry takes at most {} mentions an hour. It reads this one a little later", channels::PER_HOUR)), "{}", posts.borrow()[0].1);
+    channels::deliver(&service.manager);
+    assert_eq!((channels::tell(), posts.borrow().len()), (0, 1));
+}
+
+/// After the last try the thread hears that the bot was not reached, never why: the cause names what is on the
+/// owner's computer. A post that may or may not have arrived is not sent again.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_mention_given_up_after_the_last_try_is_told_once_and_without_the_cause() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    bots_on();
+    let (service, _sink) = headless_service();
+    let sentry = sentry_with_ann(&service);
+    let folder = crate::bots::home(&crate::bots::get(&sentry).unwrap()).unwrap();
+    std::fs::rename(&folder, folder.with_extension("away")).unwrap();
+    let long_ago = || Some((chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339());
+    let linear = |id: &str| Mention {
+        thread: Thread { kind: "linear".into(), issue: "PRO-9".into(), issue_id: "i-9".into(), reply_to: id.into(), url: format!("https://linear.app/acme/issue/PRO-9#comment-{id}"), ..Thread::default() },
+        login: String::new(),
+        ..written_now(&sentry, &format!("linear:{id}"), "person")
+    };
+    let mut settings = crate::store::settings::load();
+    settings.linear_api_key = Some("lin_api_test".into());
+    crate::store::settings::save(&settings).unwrap();
+    let posts = services_answer(true);
+
+    put(Mention { tries: 4, tried: long_ago(), ..linear("c1") });
+    channels::deliver(&service.manager);
+    assert_eq!((kept("linear:c1").state.as_str(), channels::tell()), (channels::WAITING, 0), "one try is left");
+    channels::change(|store| {
+        let Some(Kept::Known(mention)) = store.mentions.last_mut() else { panic!() };
+        mention.tried = long_ago();
+        Ok(())
+    })
+    .unwrap();
+    channels::deliver(&service.manager);
+    let failed = kept("linear:c1");
+    assert_eq!(failed.state, channels::FAILED);
+    assert!(failed.why.contains("home folder is missing"), "the owner reads the cause in the bot's settings: {}", failed.why);
+    assert_eq!(channels::tell(), 1);
+    let sent: Value = serde_json::from_str(&posts.borrow()[0].1).unwrap();
+    assert_eq!((sent["input"]["issueId"].as_str(), sent["input"]["parentId"].as_str()), (Some("i-9"), Some("c1")));
+    let body = sent["input"]["body"].as_str().unwrap();
+    assert!(body.starts_with("This did not reach Sentry, though it was tried several times."), "{body}");
+    assert!(!body.contains("folder") && !body.contains(folder.to_str().unwrap()), "{body}");
+    assert_eq!((channels::tell(), posts.borrow().len()), (0, 1));
+
+    // The connection breaks while it is posted: whether it arrived is not known, so it is not posted again.
+    let posts = services_answer(false);
+    put(Mention { tries: 5, tried: long_ago(), ..written_now(&sentry, "github:acme/app:21", "person") });
+    channels::deliver(&service.manager);
+    assert_eq!((kept("github:acme/app:21").state.as_str(), channels::tell(), posts.borrow().len()), (channels::FAILED, 0, 1));
+    assert_eq!((channels::tell(), posts.borrow().len()), (0, 1));
+}
+
+/// Nothing is said to someone who may not ask the bot any more, about a mention nobody waits on, or by a computer the
+/// bot does not live on; and what no longer holds when it would be said goes unsaid.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_thread_is_told_nothing_that_is_not_its_askers_to_hear() {
+    let _home = crate::store::temp_home();
+    let _switches = Switches;
+    bots_on();
+    let (service, _sink) = headless_service();
+    let sentry = sentry_with_ann(&service);
+    let posts = services_answer(true);
+    service.execute("bots.pause", json!({"bot": sentry}), "r").unwrap();
+
+    put(Mention { state: channels::NOT_ACCEPTED.into(), from: String::new(), ..written_now(&sentry, "github:acme/app:31", "person") });
+    put(Mention { at: (chrono::Utc::now() - chrono::Duration::days(3)).to_rfc3339(), ..written_now(&sentry, "github:acme/app:32", "person") });
+    channels::deliver(&service.manager);
+    assert_eq!(channels::tell(), 0, "one was never accepted, one has waited since before anyone was told");
+
+    // Noted while Ann may ask; taken off the list before it is said.
+    put(written_now(&sentry, "github:acme/app:33", "person"));
+    channels::deliver(&service.manager);
+    assert_eq!(kept("github:acme/app:33").tell.as_deref(), Some(channels::PAUSED));
+    ann_may(&service, &sentry, "");
+    assert_eq!((channels::tell(), kept("github:acme/app:33").told.len()), (0, 0));
+
+    // On the list again; the bot is resumed before it is said.
+    ann_may(&service, &sentry, "ask");
+    channels::deliver(&service.manager);
+    crate::bots::resume(service.manager.sink().as_ref(), &sentry).unwrap();
+    assert_eq!(channels::tell(), 0);
+
+    // The bot lives on another computer now: that one speaks for it.
+    service.execute("bots.pause", json!({"bot": sentry}), "r").unwrap();
+    crate::store::bots::change(|bots| {
+        bots.iter_mut().find(|bot| bot.id == sentry).unwrap().runs_on = serde_json::from_value(json!("machine:m1")).unwrap();
+        Ok(())
+    }, |_| ())
+    .unwrap();
+    put(written_now(&sentry, "github:acme/app:34", "owner"));
+    channels::deliver(&service.manager);
+    assert_eq!((channels::tell(), posts.borrow().len()), (0, 0));
 }

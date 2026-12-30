@@ -34,7 +34,7 @@ export interface BotMention {
 
 export interface BotPost {
   bot: string;
-  kind: "review" | "changesRequested" | "comment" | "reply" | (string & {});
+  kind: "review" | "changesRequested" | "comment" | "reply" | "waitNotice" | "failedNotice" | (string & {});
   thread: BotChannelThread;
   at: string;
   url: string;

@@ -487,7 +487,7 @@ function Channels({ bot }: { bot: Bot }) {
 }
 
 const MENTION_STATE: Record<string, string> = { waiting: "Waiting", delivered: "In a chat", notAccepted: "Not accepted", failed: "Didn't reach it" };
-const POST_KIND: Record<string, string> = { review: "Posted a review", changesRequested: "Asked for changes", comment: "Commented", reply: "Answered" };
+const POST_KIND: Record<string, string> = { review: "Posted a review", changesRequested: "Asked for changes", comment: "Commented", reply: "Answered", waitNotice: "Said it has to wait", failedNotice: "Said it was not reached" };
 
 function threadName(thread: BotMention["thread"]): string {
   const label = thread.kind === "linear" ? thread.issue ?? "" : `${thread.repo ?? ""}#${thread.number ?? ""}`;

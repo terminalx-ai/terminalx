@@ -1819,26 +1819,28 @@ fn slack_client_for(bot: &str, login: &Login) -> Arc<super::slack::Client> {
 /// Send one message with `login`; the id of what was sent.
 fn send_one(login: &Login, out: &Outgoing) -> std::result::Result<String, SendError> {
     match out.service.as_str() {
-        TELEGRAM => {
-            let client = super::telegram::Client::new(super::telegram::API, &login.token);
-            if out.kind == "settle" {
-                client.clear_buttons(&out.chat, &out.target)?;
-                return Ok(client.send(&out.chat, &out.note, Some(&out.target), &[], true)?);
-            }
-            let reply_to = (!out.reply_to.is_empty()).then_some(out.reply_to.as_str());
-            Ok(client.send(&out.chat, &out.text, reply_to, &out.buttons, out.silent)?)
-        }
-        SLACK => {
-            let client = slack_client_for(&out.bot, login);
-            if out.kind == "settle" {
-                client.settle(&out.chat, &out.target, &out.text, &out.note)?;
-                return Ok(out.target.clone());
-            }
-            let thread = (!out.thread.is_empty()).then_some(out.thread.as_str());
-            Ok(client.send(&out.chat, &out.text, thread, &out.buttons)?)
-        }
+        TELEGRAM => send_telegram(&super::telegram::Client::new(super::telegram::API, &login.token), out),
+        SLACK => send_slack(&slack_client_for(&out.bot, login), out),
         other => Err(SendError { why: format!("This build cannot send to {other}."), retry_after: None, lasting: true }),
     }
+}
+
+fn send_telegram(client: &super::telegram::Client, out: &Outgoing) -> std::result::Result<String, SendError> {
+    if out.kind == "settle" {
+        client.clear_buttons(&out.chat, &out.target)?;
+        return Ok(client.send(&out.chat, &out.note, Some(&out.target), &[], true)?);
+    }
+    let reply_to = (!out.reply_to.is_empty()).then_some(out.reply_to.as_str());
+    Ok(client.send(&out.chat, &out.text, reply_to, &out.buttons, out.silent)?)
+}
+
+fn send_slack(client: &super::slack::Client, out: &Outgoing) -> std::result::Result<String, SendError> {
+    if out.kind == "settle" {
+        client.settle(&out.chat, &out.target, &out.text, &out.note)?;
+        return Ok(out.target.clone());
+    }
+    let thread = (!out.thread.is_empty()).then_some(out.thread.as_str());
+    Ok(client.send(&out.chat, &out.text, thread, &out.buttons)?)
 }
 
 /// Record how sending a batch of outbox messages went in one atomic write (P-38).

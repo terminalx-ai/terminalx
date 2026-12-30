@@ -2219,6 +2219,9 @@ terminalx bots reply --text "<answer>" --json
   acting outside or may only Read and report asks the owner first, and a paused bot posts
   nothing (`bot_paused`). At most 20 posts per bot an hour; at most 10 mentions reach one bot
   an hour, and the rest wait.
+- TerminalX itself says in the thread, once, that a mention waits (the bot is paused, or has had
+  its 10) or that it could not be handed over after the last try. It says no cause: the owner reads
+  that in the bot's settings. These notices do not count as the bot's posts.
 - The channels are read every two minutes while Bots is on; only what is written after a
   source is first read counts. Kept in `$TERMINALX_HOME/bot-channels.json`.
 
