@@ -114,8 +114,6 @@ exports[`settings registry > keeps a reviewable inventory of stable, unique row 
   "mcp.servers",
   "experimental.nativeCodex",
   "experimental.sessionCost",
-  "experimental.opencode",
-  "experimental.cursor",
   "experimental.customAgents",
   "experimental.jira",
   "experimental.gitlab",

@@ -224,7 +224,7 @@ async function refresh(sessionId: string): Promise<SessionUsageReport | null> {
  */
 export function SessionCost({ session, className, machine }: { session: SessionEntry; className?: string; machine?: MachineUsage }) {
   const settings = useExperimentalSettings();
-  const enabled = settings?.sessionCost === true;
+  const enabled = settings?.showSessionCost === true;
   const [open, setOpen] = useState(false);
   const [answer, setAnswer] = useState<{ sessionId: string; usage: RuntimeSessionUsage } | null>(null);
   const read = machine?.read ?? null;

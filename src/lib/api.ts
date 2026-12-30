@@ -4737,15 +4737,11 @@ export interface ExperimentalSettings {
   /** New Codex sessions connect to Codex's app server instead of its terminal, where it can serve them (#644). */
   nativeCodex: boolean;
   /** The session header shows the session's estimated cost and its tokens by model (PRO-273). */
-  sessionCost?: boolean;
+  showSessionCost?: boolean;
   /** Show orchestration runs: a session's Run view and Settings → Runs (PRO-274). */
   orchestratorRuns?: boolean;
   /** Show Local VM tasks and chosen computers: Settings → Local VMs, a tab's computer choice, its task cards (PRO-114). */
   localVmTasks?: boolean;
-  /** Offer OpenCode: Settings → Agents with its providers and models, the agent pickers and the model picker (PRO-157). */
-  opencode?: boolean;
-  /** Offer Cursor's agent (cursor-agent): Settings → Agents, the agent pickers and the model picker. */
-  cursor?: boolean;
   /** ACP agents the person adds in Settings → Agents, each run from a program they approve. */
   customAgents?: boolean;
   /** Jira Cloud as a read-only issue tracker on the Issues page. */
@@ -4815,11 +4811,9 @@ export const experimental = {
   /** Why a switch cannot be on here, by switch; absent where it can. */
   unsupported: () => invoke<{ localVmTasks?: string; bots?: string }>("experimental_unsupported"),
   setNativeCodex: (nativeCodex: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { nativeCodex }),
-  setSessionCost: (sessionCost: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { sessionCost }),
+  setSessionCost: (showSessionCost: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { showSessionCost }),
   setOrchestratorRuns: (orchestratorRuns: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { orchestratorRuns }),
   setLocalVmTasks: (localVmTasks: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { localVmTasks }),
-  setOpenCode: (opencode: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { opencode }),
-  setCursor: (cursor: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { cursor }),
   setCustomAgents: (customAgents: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { customAgents }),
   setJira: (jira: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { jira }),
   setGitlab: (gitlab: boolean) => invoke<ExperimentalSettings>("set_experimental_settings", { gitlab }),

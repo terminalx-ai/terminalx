@@ -5589,7 +5589,7 @@ pub async fn generate_commit_message(cwd: String, agent: String) -> CmdResult<St
         let p = Path::new(&cwd);
         let diff = git::staged_diff(p, 48 * 1024).map_err(err)?;
         let prompt = format!("Write one concise conventional commit subject for these staged changes. Return only the subject, with no quotes or markdown.\n\n{diff}");
-        let mut command = std::process::Command::new(crate::binpath::resolve(&agent).unwrap_or_else(|| std::path::PathBuf::from(&agent)));
+        let mut command = crate::binpath::command_for(crate::binpath::resolve(&agent).unwrap_or_else(|| std::path::PathBuf::from(&agent)));
         // Keep repository instructions and hooks out of this one-shot request;
         // the only repository content provided to the model is the staged diff.
         command.env("PATH", crate::binpath::login_path()).current_dir(std::env::temp_dir());
@@ -9048,11 +9048,9 @@ pub async fn set_experimental_settings(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     native_codex: Option<bool>,
-    session_cost: Option<bool>,
+    show_session_cost: Option<bool>,
     orchestrator_runs: Option<bool>,
     local_vm_tasks: Option<bool>,
-    opencode: Option<bool>,
-    cursor: Option<bool>,
     custom_agents: Option<bool>,
     jira: Option<bool>,
     gitlab: Option<bool>,
@@ -9079,12 +9077,6 @@ pub async fn set_experimental_settings(
     if let Some(on) = bots {
         settings.experimental.bots = on;
     }
-    if let Some(on) = opencode {
-        settings.experimental.opencode = on;
-    }
-    if let Some(on) = cursor {
-        settings.experimental.cursor = on;
-    }
     if let Some(on) = custom_agents {
         settings.experimental.custom_agents = on;
     }
@@ -9097,7 +9089,7 @@ pub async fn set_experimental_settings(
     if let Some(on) = native_codex {
         settings.experimental.native_codex = on;
     }
-    if let Some(on) = session_cost {
+    if let Some(on) = show_session_cost {
         settings.experimental.session_cost = on;
     }
     let _ = orchestrator_runs;

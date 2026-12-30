@@ -131,10 +131,9 @@ impl HarnessId {
 /// offered directly in the picker and Settings → Agents.
 pub const HIDDEN_HARNESSES: &[&str] = &[];
 
-/// Whether the UI offers this harness at all. OpenCode is offered again
-/// while Settings → Experimental → OpenCode is on (PRO-157), Cursor while
-/// Settings → Experimental → Cursor is, and the person's own ACP agents
-/// while Settings → Experimental → Custom ACP agents is.
+/// Whether the UI offers this harness at all: every built-in one, and the
+/// person's own ACP agents while Settings → Experimental → Custom ACP agents
+/// is on.
 pub fn visible(harness: &str) -> bool {
     visible_with(harness, &crate::store::settings::load_arc().experimental)
 }
@@ -145,8 +144,6 @@ pub fn visible_with(harness: &str, experimental: &crate::store::settings::Experi
         return experimental.custom_agents;
     }
     !HIDDEN_HARNESSES.contains(&harness)
-        || (harness == "opencode" && experimental.opencode)
-        || (harness == "cursor" && experimental.cursor)
 }
 
 /// The harness whose CLI is called `binary`.
