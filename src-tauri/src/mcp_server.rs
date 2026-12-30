@@ -2003,6 +2003,11 @@ pub fn running_inside_tab_env(
         || non_empty(control_socket)
 }
 
+/// Whether these are the arguments of a server that may do everything (`mcp --full`), under whatever name it is listed.
+pub(crate) fn starts_full_server<'a>(args: impl IntoIterator<Item = &'a str>) -> bool {
+    args.into_iter().skip_while(|arg| *arg != "mcp").any(|arg| arg == "--full")
+}
+
 /// Extract the arguments following `mcp` if invoked as `raccoon mcp ...`,
 /// `terminalx mcp ...`, `tnx mcp ...`, or `raccoon terminalx mcp ...`
 /// (the Windows `terminalx.cmd` shim invokes `"{target}" terminalx %*`).
@@ -2196,7 +2201,7 @@ pub fn run_mcp_cli() -> Option<i32> {
         hook_token.as_deref(),
         hook_socket.as_deref(),
         control_socket.as_deref(),
-    );
+    ) || (matches!(cmd, McpCliCommand::FullStdio { .. } | McpCliCommand::Http { .. }) && crate::stray_processes::below_a_tab());
     match cmd {
         McpCliCommand::Help => {
             let _ = write!(io::stdout(), "{MCP_HELP}");
@@ -2250,7 +2255,7 @@ pub fn run_mcp_cli() -> Option<i32> {
             if inside_tab {
                 let _ = writeln!(
                     io::stderr(),
-                    "terminalx mcp --full cannot be started from inside a TerminalX agent tab; use the tab's built-in MCP server."
+                    "terminalx mcp --full cannot be started from inside a TerminalX agent tab; use the tab's built-in MCP server. An app opened from a tab counts too: open it from the Dock or your own terminal."
                 );
                 return Some(1);
             }

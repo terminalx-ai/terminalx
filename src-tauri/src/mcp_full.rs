@@ -35,7 +35,7 @@ pub fn instructions(policy: ExternalMcpPolicy) -> String {
     let mut text = String::from(if policy.read_only {
         "TerminalX runs coding agents (Claude Code, Codex and others) in sessions on the user's computer. You may look, not change anything. projects_list and sessions_list show what there is, sessions_show one session, read_transcript with `tail` what its agent said, workspace_diff what it changed. wait_session answers within 50 seconds: with the agent's reply when its turn ends, or with reason \"timeout\", which means it is still working, so call it again."
     } else {
-        "TerminalX runs coding agents (Claude Code, Codex and others) in sessions on the user's computer. To give one work: projects_list, then sessions_create with `project` and `prompt`. Then wait_session with the session id: it answers within 50 seconds, with the agent's `reply` when its turn ends, or with reason \"timeout\", which means still working: call it again. send_prompt continues a session. Split big work into several sessions and wait for all of them with `targets`."
+        "TerminalX runs coding agents (Claude Code, Codex and others) in sessions on the user's computer. To give one work: projects_list, then sessions_create with `project` and `prompt`. Then wait_session with the session id: it answers within 50 seconds, with the agent's `reply` when its turn ends, or with reason \"timeout\", which means still working: call it again. send_prompt continues a session. Split big work into several sessions and wait for all with `targets` and `mode: \"all\"`."
     });
     if policy.read_only {
         text.push_str("\n\nThe user can allow more in TerminalX, under Settings → MCP servers. Say so when they ask for something you may not do.");
@@ -308,7 +308,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
                 "properties": {
                     "project": { "type": "string", "description": "Project id, name, folder, `cloud:...`, or `machine:...` key. Omit when `quick` is true." },
                     "quick": { "type": "boolean", "description": "When true, start a quick chat with no project." },
-                    "agent": { "type": "string", "description": "Agent to run (e.g. `claude`, `codex`, `opencode`, `gemini`). Leave it out unless the user named one: TerminalX then takes the agent they use." },
+                    "agent": { "type": "string", "description": "Agent to run (e.g. `claude`, `codex`, `opencode`, `gemini`). Leave it out unless the user named one: TerminalX then takes the agent they use, or on another computer without it the first that is ready there." },
                     "prompt": { "type": "string", "description": "Initial prompt for the agent. Required unless `issue` is provided." },
                     "title": { "type": "string", "description": "Optional session title." },
                     "name": { "type": "string", "description": "Optional worktree/branch name when using a new worktree." },
@@ -490,7 +490,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
         }),
         json!({
             "name": "wait_session",
-            "description": "Wait until one or more TerminalX sessions finish their turn or need an answer. Answers within 50 seconds by default: with the agent's last message as `reply` once its turn has ended, or with reason `timeout` (`timedOut` for several) while it still works. Then call it again; nothing is lost in between.",
+            "description": "Wait until one or more TerminalX sessions finish their turn or need an answer. Answers within 50 seconds by default: with the agent's last message as `reply` once its turn has ended (read_transcript has it where `reply` is missing), or with reason `timeout` (`timedOut` for several) while it still works. Then call it again; nothing is lost in between.",
             "annotations": { "readOnlyHint": true },
             "inputSchema": {
                 "type": "object",
@@ -498,7 +498,7 @@ fn full_tool_definitions_raw() -> Vec<Value> {
                     "target": { "type": "string", "description": "Single session/tab id, `cloud:...` key, or `machine:...` key." },
                     "targets": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Multiple local session/tab ids to wait on." },
                     "childrenOf": { "type": "string", "description": "Wait on all child sessions of this parent session." },
-                    "mode": { "type": "string", "enum": ["any", "all"], "description": "Wait mode when waiting on multiple targets or childrenOf (default `any`)." },
+                    "mode": { "type": "string", "enum": ["any", "all"], "description": "For `targets` and `childrenOf`. `all` answers when every session has ended its turn or needs an answer; at the timeout it says how far each one is. `any` (the default) answers as soon as one has, and at once every time after that, so leave a session out of `targets` when it is done." },
                     "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Maximum seconds to wait (default 50). An app connected over the internet gets an answer after 50 at the latest." },
                     "tab": { "type": "string", "description": "Optional tab id for cloud/machine targets." },
                     "machine": { "type": "string", "description": "Optional paired machine name or id." }
@@ -1520,14 +1520,14 @@ pub fn full_control_request(
             if let Some(machine) = machine_name_for(&given, Some(target)) {
                 return Ok((
                     "machine.wait".into(),
-                    json!({ "machine": machine, "target": target, "timeoutSeconds": seconds, "tab": opt_str(&given, "tab") }),
+                    json!({ "machine": machine, "target": target, "timeoutSeconds": seconds, "tab": opt_str(&given, "tab"), "withReply": true }),
                     wait_timeout,
                 ));
             }
             if is_cloud_key(target) {
                 return Ok((
                     "cloud.wait".into(),
-                    json!({ "target": target, "timeoutSeconds": seconds, "tab": opt_str(&given, "tab") }),
+                    json!({ "target": target, "timeoutSeconds": seconds, "tab": opt_str(&given, "tab"), "withReply": true }),
                     wait_timeout,
                 ));
             }
@@ -2227,6 +2227,19 @@ mod tests {
         assert_eq!(params["timeoutSeconds"], 3600);
         assert!(timeout >= Duration::from_secs(3600));
 
+        // Wherever the session runs, the answer brings what its agent said.
+        for (arguments, command) in [
+            (json!({"target": "s1"}), "wait"),
+            (json!({"targets": ["s1", "s2"]}), "wait"),
+            (json!({"childrenOf": "s1"}), "wait"),
+            (json!({"target": "machine:m1:p1:s1"}), "machine.wait"),
+            (json!({"target": "s1", "machine": "Studio"}), "machine.wait"),
+            (json!({"target": "cloud:org-a:ws-1:s1"}), "cloud.wait"),
+        ] {
+            let (cmd, params, _) = full_control_request("wait_session", arguments.clone(), caller.clone()).unwrap();
+            assert_eq!((cmd.as_str(), &params["withReply"]), (command, &json!(true)), "{arguments}");
+        }
+
         // Permissions decide maps to allow/deny.
         let (cmd, params, _) = full_control_request(
             "permissions_decide",
@@ -2428,7 +2441,7 @@ mod tests {
     fn an_app_that_reads_only_the_start_of_the_instructions_can_still_give_an_agent_work() {
         let work = instructions(ExternalMcpPolicy::cli_full(false, false, false));
         let start: String = work.chars().take(512).collect();
-        for needed in ["projects_list", "sessions_create", "wait_session", "timeout", "call it again", "send_prompt", "`targets`"] {
+        for needed in ["projects_list", "sessions_create", "wait_session", "timeout", "call it again", "send_prompt", "`targets`", "`mode: \"all\"`"] {
             assert!(start.contains(needed), "{needed} is not in the first 512 characters");
         }
         assert!(work.contains("`noPipeline: true`"), "an app told to open no pull request has to know how to say so");

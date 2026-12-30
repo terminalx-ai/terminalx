@@ -247,8 +247,13 @@ impl ExternalMcpServerState {
         *self.bind_url.write().unwrap_or_else(|e| e.into_inner()) = format!("http://{addr}");
     }
 
+    /// The `https` address in effect: a running tunnel's, or else the person's own.
+    pub fn public_base_url(&self) -> Option<String> {
+        self.public_url.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     pub fn effective_base_url(&self) -> String {
-        if let Some(public) = self.public_url.read().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(public) = self.public_base_url() {
             return public;
         }
         self.bind_url.read().unwrap_or_else(|e| e.into_inner()).clone()

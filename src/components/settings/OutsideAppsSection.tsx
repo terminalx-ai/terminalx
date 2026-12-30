@@ -6,7 +6,7 @@ import { Notice, Row, Rows, StateWord } from "@/components/ui/page";
 import { errorMessage } from "@/lib/api";
 import { externalMcp } from "@/lib/externalMcp";
 import { setExternalMcpStatus, useExternalMcpStatus } from "@/lib/externalMcpStatus";
-import { accessOfScopes, accessWords, baseOf, destinationName, lostItsAddress, openConnectDialog, outsideAppInfo, outsideApps, useConnectDialog, webAppOf, type LocalAppView } from "@/lib/outsideApps";
+import { accessOfScopes, accessWords, destinationName, lostItsAddress, openConnectDialog, outsideAppInfo, outsideApps, useConnectDialog, webAppOf, type LocalAppView } from "@/lib/outsideApps";
 import { RegisteredSetting } from "./settingsRegistry";
 
 /** Settings → MCP servers: the apps that may use TerminalX, and the way to connect one more. */
@@ -28,7 +28,6 @@ export function OutsideAppsSection() {
     setError(null);
     try { await work(); } catch (e) { setError(errorMessage(e)); } finally { setBusy(null); }
   };
-  const base = status?.running ? baseOf(status.effectiveUrl) : null;
   const local = apps.filter((app) => app.connection === "connected" || app.connection === "outdated");
   const clients = status?.authorizedClients ?? [];
   return (
@@ -41,7 +40,7 @@ export function OutsideAppsSection() {
             const info = outsideAppInfo(view.app);
             return (
               <Row key={view.app} lead={<AgentMark id={info.mark} decorative />} title={info.name} note={`${accessWords(view.access)} · ${view.file}`}
-                state={view.connection === "outdated" ? <StateWord tone="attention">Starts another TerminalX</StateWord> : <StateWord tone="done">Connected</StateWord>}
+                state={view.connection === "outdated" ? <StateWord tone="attention">Out of date</StateWord> : <StateWord tone="done">Connected</StateWord>}
                 keepActions={view.connection === "outdated"}
                 actions={<>
                   <Button size="sm" variant="ghost" onClick={() => openConnectDialog(view.app)}>{view.connection === "outdated" ? "Connect again" : "Change"}</Button>
@@ -51,7 +50,7 @@ export function OutsideAppsSection() {
           })}
           {clients.map((client) => {
             const app = webAppOf(client.goesTo);
-            const lost = lostItsAddress(client, base);
+            const lost = !!status && lostItsAddress(client, status);
             const place = destinationName(client.goesTo);
             return (
               <Row key={client.clientId} lead={<AgentMark id={outsideAppInfo(app).mark} decorative />} title={client.clientName} note={[accessWords(accessOfScopes(client.scopes)), place].filter(Boolean).join(" · ")}

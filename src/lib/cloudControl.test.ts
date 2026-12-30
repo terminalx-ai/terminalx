@@ -96,6 +96,8 @@ const {
   SEND_LOOKUP_WITHIN_MS,
   WAIT_CHUNK_SECONDS,
   settledReason,
+  endedReply,
+  REPLY_WAIT_MS,
 } = await import("./cloudControl");
 // The lifecycle refusal is the app's own sentence, whatever it currently says (PRO-73 rewords it).
 const { LIFECYCLE_ADMIN_REASON, NEW_SESSION_ADMIN_REASON } = await import("@/lib/cloudCollab");
@@ -547,6 +549,61 @@ describe("wait", () => {
     const { now, sleep } = fakeSleep();
     expect(await waitForCloudTab({ target: `cloud:${ORG}:ws-1:s1`, timeoutSeconds: 30 }, sleep, now)).toMatchObject({ reason: "recovery", recovery: "signed_out" });
     expect(checkpoints).toBe(3);
+  });
+
+  it("brings what the agent said when its turn ended to a caller that asked for it", () => {
+    const asked = { withReply: true };
+    const stop = { reason: "stop" } as const;
+    const turn = [said(1, { type: "user_message", text: "fix the login" }), said(2, { type: "turn_started" }), said(3, { type: "assistant_text", text: "Looking." }), said(4, { type: "assistant_text", text: "It is fixed." })];
+    const ended = [...turn, said(5, { type: "turn_completed", status: "ok" })] as never[];
+    expect(endedReply(asked, stop, { lastSeq: 5 }, ended)).toEqual({ reply: "It is fixed." });
+    expect(endedReply(asked, stop, { lastSeq: 5 }, [...turn, said(5, { type: "turn_completed", status: "ok", finalText: "Fixed, with a test." })] as never[])).toEqual({ reply: "Fixed, with a test." });
+    // Nobody asked, or the agent still waits for someone: no reply.
+    expect(endedReply({}, stop, { lastSeq: 5 }, ended)).toEqual({});
+    expect(endedReply(asked, { reason: "permission" }, { lastSeq: 5 }, ended)).toEqual({});
+    // The next turn has ended by the tab's status, but the transcript here has not got there: this is the reply before it.
+    expect(endedReply(asked, stop, { lastSeq: 9 }, ended)).toBe("behind");
+    // A subagent's words are not the agent's, and a turn it started itself does not unsay the one that was asked for.
+    const later = [{ ...said(6, { type: "assistant_text", text: "sub" }), subagent: { id: "a" } }, said(7, { type: "turn_started", startedBy: "task" }), said(8, { type: "turn_completed", status: "ok", finalText: "The background task finished." })];
+    expect(endedReply(asked, stop, { lastSeq: 8 }, [...ended, ...later] as never[])).toEqual({ reply: "It is fixed." });
+    expect(endedReply(asked, stop, { lastSeq: 8 }, later as never[])).toEqual({ reply: "The background task finished." });
+    // A turn that ended without a word has none; the one before it is not its answer.
+    expect(endedReply(asked, stop, { lastSeq: 8 }, [...ended, said(6, { type: "user_message", text: "again" }), said(7, { type: "turn_started" }), said(8, { type: "turn_completed", status: "aborted" })] as never[])).toEqual({});
+    const long = endedReply(asked, stop, { lastSeq: 1 }, [said(1, { type: "turn_completed", status: "ok", finalText: "🦝".repeat(12_001) })] as never[]);
+    expect(long).toEqual({ reply: "🦝".repeat(12_000), replyShortened: true });
+  });
+
+  it("waits for a transcript behind a finished turn, so that the reply is not the one before", async () => {
+    const first = [said(1, { type: "user_message", text: "one" }), said(2, { type: "turn_completed", status: "ok", finalText: "The first answer." })];
+    const second = [said(3, { type: "user_message", text: "two" }), said(4, { type: "turn_completed", status: "ok", finalText: "The second answer." })];
+    const target = { target: `cloud:${ORG}:ws-1:s1`, timeoutSeconds: 30 };
+    cached["ws-1"]["s1-tab"] = { ...(cached["ws-1"]["s1-tab"] as object), tab: { ...tabInfo("s1", "completed"), lastSeq: 4 }, events: first };
+    resetCloudAgents();
+    let checkpoints = 0;
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown> = {}) => {
+      if (command !== "cloud_agent_checkpoint") return base(command, args);
+      if (++checkpoints < 2) return null;
+      const projection = { v: 1, sessionId: "s1", tabId: "s1-tab", title: null, harness: "claude", model: "opus", effort: null, permissionMode: "default", status: "completed", process: "exited", truncated: false, followUps: [], updatedAt: 5 };
+      return { epoch: 1, version: 1, projection: { ...projection, events: [...first, ...second] } };
+    });
+    const clock = fakeSleep();
+    expect(await waitForCloudTab({ ...target, withReply: true }, clock.sleep, clock.now)).toMatchObject({ reason: "stop", reply: "The second answer." });
+
+    // One that never catches up ends the wait without a reply, soon, rather than with the wrong one.
+    cached["ws-1"]["s1-tab"] = { ...(cached["ws-1"]["s1-tab"] as object), tab: { ...tabInfo("s1", "completed"), lastSeq: 9 }, events: first };
+    resetCloudAgents();
+    mocks.invoke.mockImplementation(base);
+    const late = fakeSleep();
+    const answer = await waitForCloudTab({ ...target, withReply: true }, late.sleep, late.now);
+    expect(answer).toMatchObject({ reason: "stop" });
+    expect(answer).not.toHaveProperty("reply");
+    expect(late.now()).toBeLessThanOrEqual(REPLY_WAIT_MS);
+    // The command line asks for no reply and is not held up.
+    resetCloudAgents();
+    const cli = fakeSleep();
+    expect(await waitForCloudTab(target, cli.sleep, cli.now)).toEqual({ session: target.target, tabId: "s1-tab", reason: "stop", status: "completed" });
+    expect(cli.now()).toBe(0);
   });
 
   it("says a tab whose agent failed to start stopped on an error, and which one", async () => {

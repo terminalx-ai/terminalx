@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { hostFamily } from "@/lib/platform";
 import type { PlatformFamily } from "@terminalx/portable/platformProfiles";
-import type { AuthorizedClientView, ExternalMcpSettings, GoesTo, OutsideAccess, SignInRequest } from "@/lib/externalMcp";
+import type { AuthorizedClientView, ExternalMcpSettings, ExternalMcpStatusView, GoesTo, OutsideAccess, SignInRequest } from "@/lib/externalMcp";
 
 /** Apps on this computer. They start TerminalX's MCP server themselves, so they need no address and no sign-in. */
 export type LocalAppId = "chatgpt" | "claudeDesktop" | "claudeCode" | "cursor";
@@ -139,13 +139,17 @@ export function accessWords(access: OutsideAccess | null | undefined): string {
   return `${access.work ? "Starts and steers work" : "Only looks"}${also ? `, also on ${also}` : ""}`;
 }
 
-/** An app that signed in at an address that is gone: it has to be given the new one. */
-export function lostItsAddress(client: AuthorizedClientView, base: string | null): boolean {
+/**
+ * An app that signed in at an address that is gone: it has to be given the
+ * new one. Only a temporary address goes. This computer's own and the
+ * person's own keep leading here beside whichever is in effect, and come back
+ * with the server while it is off.
+ */
+export function lostItsAddress(client: AuthorizedClientView, { settings, effectiveUrl }: Pick<ExternalMcpStatusView, "settings" | "effectiveUrl">): boolean {
   if (!client.address || client.goesTo?.kind === "thisComputer") return false;
-  return client.address.replace(/\/$/, "") !== base;
+  const base = (address: string | null | undefined) => address?.replace(/\/mcp$/, "").replace(/\/+$/, "");
+  return ![`http://127.0.0.1:${settings.port}`, settings.publicUrl, effectiveUrl].some((kept) => base(kept) === base(client.address));
 }
-
-export const baseOf = (effectiveUrl: string | null | undefined): string | null => effectiveUrl?.replace(/\/mcp$/, "") ?? null;
 
 // ---- the dialog, opened from the command palette and from Settings
 

@@ -155,6 +155,15 @@ fn mirrored_config_for(user_toml: &str, previous: &str, cwd: &str, trust: &BTree
         }
     }
 
+    // A server with full control (`terminalx mcp --full`) is for an app outside. A tab has its own below, with the
+    // tab's limits, or none while Agent tools over MCP is off.
+    if let Some(servers) = out.get_mut("mcp_servers").and_then(toml::Value::as_table_mut) {
+        servers.retain(|_, server| {
+            let args = server.get("args").and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_str);
+            !crate::mcp_server::starts_full_server(args)
+        });
+    }
+
     if let Some(exe) = mcp_exe {
         let mut servers = out
             .get("mcp_servers")
@@ -966,6 +975,18 @@ url = "https://example.test/mcp"
         assert!(t["projects"].get("/Users/x/secret").is_none());
         assert_eq!(t["projects"]["/w/one"]["trust_level"].as_str(), Some("trusted"));
         assert_eq!(t["hooks"]["state"]["/h/hooks.json:stop:0:0"]["trusted_hash"].as_str(), Some("sha256:abc"));
+    }
+
+    #[test]
+    fn a_server_with_full_control_for_an_app_outside_does_not_reach_a_tab() {
+        let user = "[mcp_servers.terminalx]\ncommand = \"/Applications/TerminalX.app/Contents/MacOS/raccoon\"\nargs = [\"mcp\", \"--full\", \"--allow-cloud\"]\n\n[mcp_servers.by-hand]\ncommand = \"terminalx\"\nargs = [\"mcp\", \"--read-only\", \"--full\"]\n\n[mcp_servers.docs]\ncommand = \"npx\"\nargs = [\"docs\", \"--full\"]\n";
+        for exe in [None, Some(Path::new("/opt/terminalx/raccoon"))] {
+            let out = mirrored_config_with_mcp(user, "", "/w/one", &trust(), exe).unwrap();
+            let t: toml::Table = toml::from_str(&out).unwrap();
+            let servers = t["mcp_servers"].as_table().unwrap();
+            assert!(!servers.contains_key("by-hand") && servers.contains_key("docs"), "{out}");
+            assert_eq!(servers.get("terminalx").map(|server| server["args"].as_array().unwrap().len()), exe.map(|_| 1), "the tab's own, or none: {out}");
+        }
     }
 
     #[test]

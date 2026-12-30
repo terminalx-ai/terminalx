@@ -143,7 +143,7 @@ async function check(colorScheme, viewport, name) {
     "it is the first result for “mcp”": firstResult.startsWith("MCP: use TerminalX"),
     "a sign-in takes no press at first": heldAtFirst,
     "the pressed number is what is sent": answered === 42,
-    "Settings lists what is connected, and what starts another TerminalX": viewport.width <= 1000 || ["Use TerminalX in another app", "ChatGPT app and Codex", "Starts and steers work", "Starts another TerminalX", "claude.ai"].every((text) => listed.includes(text)),
+    "Settings lists what is connected, and what is out of date": viewport.width <= 1000 || ["Use TerminalX in another app", "ChatGPT app and Codex", "Starts and steers work", "Out of date", "claude.ai"].every((text) => listed.includes(text)),
     "no browser errors": errors.length === 0,
   }, { places: Object.fromEntries(Object.entries(places).filter(([, at]) => !sound(at))), listed, errors });
   await page.close();

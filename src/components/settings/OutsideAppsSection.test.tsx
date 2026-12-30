@@ -44,7 +44,7 @@ it("lists what is connected, where from, and what it may do", async () => {
   await screen.findByText("ChatGPT app and Codex");
   expect(row("ChatGPT app and Codex").textContent).toContain("Starts and steers work · ~/.codex/config.toml");
   expect(row("Cursor").textContent).toContain("Only looks");
-  expect(row("Cursor").textContent).toContain("Starts another TerminalX");
+  expect(row("Cursor").textContent).toContain("Out of date");
   expect(screen.queryByText("Claude app")).toBeNull();
   expect(row("Claude").textContent).toContain("claude.ai");
   expect(row("Claude").textContent).toContain("Connected");
@@ -57,6 +57,25 @@ it("says when an app's address is gone and offers to connect it again", async ()
   fireEvent.click(within(row("ChatGPT")).getByRole("button", { name: "Connect again" }));
   const dialog = await screen.findByTestId("connect-app");
   await waitFor(() => expect(within(dialog).getByRole("radio", { name: "ChatGPT" }).getAttribute("aria-checked")).toBe("true"));
+});
+
+it("does not call an address gone that still leads here, or comes back with the server", async () => {
+  const web = (name: string, address: string) => client(name, `${name.toLowerCase()}.example`, address);
+  const kept = [web("Loopback", "http://127.0.0.1:7742"), web("Own", "https://mcp.example.com/")];
+  const settings = { enabled: true, port: 7742, readOnly: false, allowPairedMachines: false, allowCloud: false, publicUrl: "https://mcp.example.com" };
+  status = { ...status, settings, effectiveUrl: "https://quiet-river.trycloudflare.com/mcp", authorizedClients: [...kept, web("Tunnel", "https://quiet-river.trycloudflare.com"), web("Earlier", "https://old-river.trycloudflare.com")] };
+  const { unmount } = render(<OutsideAppsSection />);
+  await screen.findByText("Its address is gone");
+  expect(within(row("Earlier")).getByText("Its address is gone")).toBeTruthy();
+  for (const name of ["Loopback", "Own", "Tunnel"]) expect(within(row(name)).getByText("Connected"), name).toBeTruthy();
+  unmount();
+
+  // Off, a tunnel's address is gone for good. The other two are only off.
+  setExternalMcpStatus(null);
+  status = { ...status, running: false, tunnelRunning: false, effectiveUrl: null };
+  render(<OutsideAppsSection />);
+  await waitFor(() => expect(screen.getAllByText("Its address is gone")).toHaveLength(2));
+  for (const name of ["Loopback", "Own"]) expect(within(row(name)).getByText("Off"), name).toBeTruthy();
 });
 
 it("disconnects an app on this computer and one on the web", async () => {

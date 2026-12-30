@@ -15,7 +15,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::agent_configs::{self, FoundTarget, Homes, Managed};
-use crate::mcp_server::SERVER_NAME;
+use crate::mcp_server::{SERVER_NAME, TAB_ENV_VARS};
 
 /// ChatGPT's desktop app and Codex read the same file, so they are one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +71,8 @@ impl Access {
 pub enum Connection {
     None,
     Connected,
-    /// It starts a TerminalX that is no longer there, or another copy of it. Connecting again puts that right.
+    /// It starts a TerminalX that is no longer there, or another copy of it, or lacks what this one writes. Connecting
+    /// again puts that right.
     Outdated,
     /// The app has a server of this name that TerminalX did not add.
     TheirOwn,
@@ -140,12 +141,20 @@ impl Places {
         folder.is_dir() || self.file(app).is_file() || (cfg!(target_os = "macos") && self.applications.iter().any(|apps| bundles.iter().any(|bundle| apps.join(bundle).is_dir())))
     }
 
-    fn entry(&self, access: Access) -> Managed {
+    /// The variables that tell a server which tab it was started in. Codex passes on only those an entry names, and a
+    /// server that does not know of the tab would not refuse to work there, past the tab's own limits. Where this copy
+    /// keeps its files is not among them: that the arguments say.
+    fn told_of_the_tab(app: OutsideApp) -> Vec<String> {
+        let names = TAB_ENV_VARS.iter().filter(|name| **name != "TERMINALX_HOME" && app == OutsideApp::Chatgpt);
+        names.map(|name| name.to_string()).collect()
+    }
+
+    fn entry(&self, app: OutsideApp, access: Access) -> Managed {
         let mut args = access.args();
         if let Some(dir) = &self.data_dir {
             args.extend(["--data-dir".to_string(), dir.clone()]);
         }
-        Managed::Command { command: self.program.to_string_lossy().into_owned(), args, env: BTreeMap::new() }
+        Managed::Command { command: self.program.to_string_lossy().into_owned(), args, env: BTreeMap::new(), passed: Self::told_of_the_tab(app) }
     }
 
     /// Whether an entry of ours starts this copy of TerminalX, on the files this copy uses.
@@ -162,7 +171,7 @@ impl Places {
             Ok(Some(FoundTarget::Url { .. })) => (Connection::TheirOwn, None),
             Ok(Some(FoundTarget::Command { command, args, env })) => match Access::of_args(&args) {
                 None => (Connection::TheirOwn, None),
-                Some(access) if self.starts_this_one(&command, &args, &env) => (Connection::Connected, Some(access)),
+                Some(access) if self.starts_this_one(&command, &args, &env) && Self::told_of_the_tab(app).iter().all(|name| env.contains_key(name)) => (Connection::Connected, Some(access)),
                 Some(access) => (Connection::Outdated, Some(access)),
             },
         };
@@ -185,7 +194,7 @@ impl Places {
 
     fn connect(&self, app: OutsideApp, access: Access) -> Result<OutsideAppView> {
         self.may_change(app)?;
-        agent_configs::sync_servers(&self.file(app), app == OutsideApp::Chatgpt, &[(SERVER_NAME.to_string(), self.entry(access))], &BTreeSet::new())
+        agent_configs::sync_servers(&self.file(app), app == OutsideApp::Chatgpt, &[(SERVER_NAME.to_string(), self.entry(app, access))], &BTreeSet::new())
             .with_context(|| format!("{} could not be changed", self.homes.pretty(&self.file(app))))?;
         Ok(self.look(app))
     }
@@ -319,8 +328,27 @@ mod tests {
             assert_eq!((view.connection, view.access), (Connection::Connected, Some(WORK)), "{app:?}");
             let Some(FoundTarget::Command { args, env, .. }) = places.found(app).unwrap() else { panic!("{app:?}") };
             assert_eq!(args, ["mcp", "--full", "--data-dir", "/somewhere else"], "{app:?}");
-            assert!(env.is_empty(), "{app:?}");
+            assert!(!env.contains_key("TERMINALX_HOME"), "{app:?}");
         }
+    }
+
+    #[test]
+    fn codex_is_told_to_pass_on_which_tab_it_runs_in_and_an_entry_without_that_is_outdated() {
+        let home = tempfile::tempdir().unwrap();
+        let places = places(home.path());
+        let file = places.file(OutsideApp::Chatgpt);
+        put(&file, &format!("[mcp_servers.terminalx]\ncommand = \"{}\"\nargs = [\"mcp\", \"--full\"]\n", places.program.display()));
+        let view = places.look(OutsideApp::Chatgpt);
+        assert_eq!((view.connection, view.access), (Connection::Outdated, Some(WORK)));
+
+        assert_eq!(places.connect(OutsideApp::Chatgpt, WORK).unwrap().connection, Connection::Connected);
+        let written: toml::Table = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        let named: Vec<&str> = written["mcp_servers"]["terminalx"]["env_vars"].as_array().unwrap().iter().filter_map(toml::Value::as_str).collect();
+        for name in ["RACCOON_SESSION_ID", "RACCOON_TAB_ID", crate::hooks::CONTROL_SOCKET_ENV, crate::hooks::CONTROL_TOKEN_ENV] {
+            assert!(named.contains(&name), "{name} is not passed on: {named:?}");
+        }
+        assert!(!named.contains(&"TERMINALX_HOME"), "the entry itself says where the files are");
+        assert!(written["mcp_servers"]["terminalx"].get("env").is_none());
     }
 
     #[test]

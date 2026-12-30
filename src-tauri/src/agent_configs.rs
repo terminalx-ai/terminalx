@@ -1784,7 +1784,8 @@ pub(crate) fn install_skill(homes: &Homes, source: &Path, name: &str, side: Dire
 /// environment of the agents it starts, and the agents read it from there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Managed {
-    Command { command: String, args: Vec<String>, env: BTreeMap<String, String> },
+    /// `passed`: variables the server gets from the agent's own environment, where Codex passes only those named.
+    Command { command: String, args: Vec<String>, env: BTreeMap<String, String>, passed: Vec<String> },
     /// `bearer`: the variable holding the token sent as `Authorization: Bearer`.
     /// `headers`: header name → the variable holding its value.
     Url { url: String, bearer: Option<String>, headers: BTreeMap<String, String> },
@@ -1793,10 +1794,10 @@ pub(crate) enum Managed {
 impl Managed {
     fn transport(&self) -> Transport {
         match self {
-            Managed::Command { command, args, env } => Transport::Stdio {
+            Managed::Command { command, args, env, passed } => Transport::Stdio {
                 command: command.clone(),
                 args: args.clone(),
-                env: env.iter().map(|(k, v)| (k.clone(), Val::Literal(v.clone()))).collect(),
+                env: passed.iter().map(|name| (name.clone(), Val::Env(name.clone()))).chain(env.iter().map(|(k, v)| (k.clone(), Val::Literal(v.clone())))).collect(),
             },
             Managed::Url { url, bearer, headers } => {
                 let mut map: BTreeMap<String, Val> = headers.iter().map(|(k, var)| (k.clone(), Val::Env(var.clone()))).collect();

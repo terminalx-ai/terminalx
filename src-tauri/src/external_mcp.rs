@@ -179,8 +179,10 @@ impl ExternalMcpManager {
         save(&cfg)?;
         self.sync_from_settings(&cfg).await?;
         self.oauth.changed();
-        let base = match cfg.public_url.clone() {
-            Some(own) => own,
+        // The address in effect, not the saved one: a tunnel that runs beside an own address stays, since apps are
+        // connected through it, and the new app is given that one too.
+        let base = match self.public_base() {
+            Some(in_effect) => in_effect,
             None => {
                 let manager = Arc::clone(&self);
                 tokio::task::spawn_blocking(move || manager.start_tunnel()).await.context("start the address")??
@@ -191,6 +193,10 @@ impl ExternalMcpManager {
         tokio::task::spawn_blocking(move || manager.wait_for_address(&base)).await.context("wait for the address")??;
         self.oauth.changed();
         Ok(cfg)
+    }
+
+    fn public_base(&self) -> Option<String> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).running.as_ref().and_then(|running| running.handle.state.public_base_url())
     }
 
     fn wait_for_address(&self, base: &str) -> Result<()> {
@@ -1034,6 +1040,32 @@ mod tests {
         let taken = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = taken.local_addr().unwrap().port();
         assert_ne!(free_port(port), port);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_app_gets_the_running_tunnels_address_even_beside_an_own_one() {
+        let manager = ExternalMcpManager { oauth: Arc::new(McpOAuthState::in_memory()), audit: Arc::new(McpAuditLog::new()), inner: Mutex::new(ManagerInner::default()) };
+        assert_eq!(manager.public_base(), None, "nothing runs yet");
+        let own = "https://mcp.example.com";
+        let cfg = HttpMcpConfig {
+            host: IpAddr::V4(Ipv4Addr::LOCALHOST), port: 0, allow_remote: false, policy: ExternalMcpSettings::default().policy(), public_url: Some(format!("{own}/")),
+            token: zeroize::Zeroizing::new("txmcp_test_token_with_enough_entropy_0123456789".into()), token_access: McpScopes::all(), token_file: None,
+        };
+        let handle = spawn_http_server(Arc::new(ControlExecutor::full_over_http()), cfg, Arc::clone(&manager.oauth), Arc::clone(&manager.audit)).await.unwrap();
+        let state = Arc::clone(&handle.state);
+        manager.inner.lock().unwrap().running = Some(RunningServer { port: handle.bound_addr.port(), handle, token_file: None });
+        assert_eq!(manager.public_base().as_deref(), Some(own));
+
+        // The tunnel is the address in effect. Waiting for the own one would end at once, every time.
+        let tunnel = "https://quiet-raccoon-42.trycloudflare.com";
+        state.set_public_url(Some(tunnel.into()));
+        assert_eq!(manager.public_base().as_deref(), Some(tunnel));
+        assert!(manager.wait_for_address(own).unwrap_err().to_string().contains("turned off"));
+
+        // With no public address one is made, not waited for on this computer.
+        state.set_public_url(None);
+        assert_eq!(manager.public_base(), None);
+        manager.stop_all();
     }
 
     #[test]

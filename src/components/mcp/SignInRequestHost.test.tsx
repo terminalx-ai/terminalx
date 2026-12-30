@@ -36,10 +36,16 @@ const ask = async (over: Partial<SignInRequest> = {}) => {
 const ready = (number: string) => waitFor(() => expect((screen.getByRole("button", { name: number }) as HTMLButtonElement).disabled).toBe(false), { timeout: 2000 });
 
 it("asks as soon as an app signs in, and lets it in with the number pressed", async () => {
+  // The half second in which it takes no answer is held, so that a busy computer does not run past it.
+  const real = window.setTimeout;
+  let arm: (() => void) | null = null;
+  const held = vi.spyOn(window, "setTimeout").mockImplementation(((run: () => void, ms?: number) => (ms === 500 ? ((arm = run), 0) : real(run, ms))) as typeof window.setTimeout);
   await ask();
   expect(screen.getByText("chatgpt.com")).toBeTruthy();
   // A click meant for what was there before does not answer.
   expect((screen.getByRole("button", { name: "42" }) as HTMLButtonElement).disabled).toBe(true);
+  act(() => arm!());
+  held.mockRestore();
   await ready("42");
   fireEvent.click(screen.getByRole("radio", { name: "Start and steer work" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Also on my cloud VMs" }));

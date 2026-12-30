@@ -4,8 +4,9 @@ import { sessionStatus } from "@terminalx/portable/sessionStatus";
 import { WorkspaceRpcError, type CleanupCandidate, type CleanupProject, type MachineProject, type RuntimeSession, type WorkspaceCapability, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { getTabLog, lastSeq } from "@/lib/agentEvents";
 import { attachCloudAgentTab, decideCloudAgent, getCloudAgents, sendToCloudAgent, syncLiveTabs, type CloudAgentTab } from "@/lib/cloudAgents";
-import { settledReason } from "@/lib/cloudControl";
+import { endedReply, REPLY_WAIT_MS, settledReason } from "@/lib/cloudControl";
 import { allMachineSessions, getMachineCatalog, liveMachineClient, machineAgentScope, machineSessionStatus, updateMachineSession, type MachineSessionRow } from "@/lib/machineCatalog";
+import { readMachineAgents } from "@/lib/machineAgents";
 import { getMachineConnections, isMachineDisconnected, reconnectMachine } from "@/lib/machineConnections";
 import { createMachineSession, type MachineSessionRequest } from "@/lib/machineNewSession";
 import {
@@ -16,6 +17,7 @@ import {
 } from "@/lib/remoteAuthRelay";
 import { FIRST_RUN_PERMISSION_MODE, pickerMode } from "@/lib/models";
 import { getPrefs } from "@/lib/prefs";
+import { launchDefaults } from "@/lib/useSessionAgent";
 import { machineProjectKey, machineSessionKey, parseMachineKey } from "@/types/target";
 import type { MachineConnectionState } from "@/types/machines";
 
@@ -283,13 +285,24 @@ function sessionsListAll(params: Params) {
 const createIds = new Map<string, string>();
 const KEPT_IDS = 500;
 
+/**
+ * The agent for a session nobody named one for: the one this person starts
+ * sessions with if that machine can run it, or else the first it can. A
+ * machine that does not say, or has none ready, is asked for the usual one
+ * and answers with its own reason.
+ */
+async function usualAgentThere(client: WorkspaceRpcClient, usual: string): Promise<string> {
+  const ready = (await readMachineAgents(client))?.agents.filter((agent) => agent.signIn !== "signedOut") ?? [];
+  return (ready.find((agent) => agent.id === usual) ?? ready[0])?.id ?? usual;
+}
+
 async function sessionsCreate(params: Params) {
   const machine = machineOf(params);
   const client = await connectedClient(machine);
   const project = pickProject(machine, await projectsOf(client), required(params, "project"));
   const prompt = required(params, "prompt");
   const prefs = getPrefs();
-  const agent = text(params, "agent") ?? "claude";
+  const agent = text(params, "agent") ?? (await usualAgentThere(client, launchDefaults(prefs).harness));
   const explicitMode = typeof params.mode === "string";
   const mode = pickerMode(explicitMode ? (text(params, "mode") ?? "") : prefs.lastMode)?.id;
   if (explicitMode && !mode) throw invalid(`Unknown permission mode ${String(params.mode)}.`);
@@ -573,6 +586,7 @@ export async function waitForMachineTab(params: Params, sleep: Sleep = pause, no
   const tab = requireTab(target);
   const scope = machineAgentScope(machine.machineId);
   return following(machine, client, tab, async () => {
+    let endedAt: number | null = null;
     for (;;) {
       if (client.connection.state !== "connected") {
         throw new MachineControlError("machine_offline", `${machine.name} went away during the wait.`, TRY_AGAIN(machine.name));
@@ -583,7 +597,11 @@ export async function waitForMachineTab(params: Params, sleep: Sleep = pause, no
       // A message the CLI sent that the machine has not written down yet: its turn has not begun.
       const onItsWay = sentAt !== undefined && current.info.lastSeq <= sentAt;
       const settled = settledReason(current.info, events, onItsWay);
-      if (settled) return { session: target.key, tabId: tab.tabId, ...settled, status: current.info.status };
+      if (settled) {
+        const reply = endedReply(params, settled, current.info, events);
+        endedAt ??= now();
+        if (reply !== "behind" || now() >= Math.min(deadline, endedAt + REPLY_WAIT_MS)) return { session: target.key, tabId: tab.tabId, ...settled, status: current.info.status, ...(reply === "behind" ? {} : reply) };
+      } else endedAt = null;
       if (now() >= deadline) return { session: target.key, tabId: tab.tabId, reason: "timeout", status: current.info.status };
       await sleep(Math.min(WAIT_POLL_MS, Math.max(0, deadline - now())));
     }
