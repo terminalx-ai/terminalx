@@ -201,6 +201,46 @@ it("supports By bot expandable multi-session rows, + quick new session, and By s
   expect(container.querySelector("[data-testid='status-group-idle']")?.textContent).toContain("Iris");
 });
 
+it("lists a bot's own chats under it, counts what it started in projects, and folds the duty runs that ended", async () => {
+  const summary = (id: string, kind: "quick" | "project") => ({ id, kind, title: id, project: "p", worktree: "w", modified: "2026-11-21T09:50:00Z", tabs: [{ id: `t-${id}`, harness: "claude", status: "idle" }] });
+  mocks.app.sessions = [summary("s-home", "quick"), summary("s-cart", "project"), summary("s-asks", "project"), summary("s-run", "quick"), summary("s-run-now", "quick")];
+  const chat = (sessionId: string, title: string, extra = {}) => ({ sessionId, tabId: `t-${sessionId}`, title, modified: "2026-11-21T09:50:00Z", home: false, duty: false, running: false, ...extra });
+  mocks.app.api.botHome = vi.fn(async (botId: string) => ({
+    bot: bot(botId, "Atlas"),
+    items: { botId, revision: 1, unreadable: 0, items: [] },
+    chats: botId === "b1" ? [chat("s-home", "Home chat", { home: true }), chat("s-cart", "Cover the cart"), chat("s-run", "Morning review", { duty: true }), chat("s-run-now", "Evening review", { duty: true, running: true })] : [],
+    duties: [],
+    role: { text: "", cut: false },
+  }));
+  await show();
+  await act(async () => { (container.querySelector("[data-testid='bot-expand-b1']") as HTMLButtonElement).click(); });
+  const rows = () => container.querySelector("[data-testid='bot-sessions-b1']")?.textContent ?? "";
+  expect(rows()).toContain("Home chat");
+  expect(rows()).toContain("Evening review");
+  expect(rows()).not.toContain("Cover the cart");
+  expect(rows()).not.toContain("Morning review");
+  const line = container.querySelector("[data-testid='bot-quiet-runs-b1']") as HTMLButtonElement;
+  expect(line.textContent).toContain("1 earlier duty run");
+  await act(async () => { line.click(); });
+  expect(rows()).toContain("Morning review");
+  const started = container.querySelector("[data-testid='bot-started-b1']") as HTMLButtonElement;
+  expect(started.textContent).toContain("Started 1 session");
+  await act(async () => { started.click(); });
+  expect(mocks.navigate).toHaveBeenCalledWith("/(tabs)/sessions");
+});
+
+it("keeps a session the bot started in a project under it while that session asks for a permission", async () => {
+  const { buildBotSessions, listedBotRows } = await import("./components/bots/bot-sessions");
+  const appSessions = [{ id: "s-cart", kind: "project" as const, title: "Cover the cart", project: "p", worktree: "w", modified: "", tabs: [] }];
+  const chats = [{ sessionId: "s-cart", tabId: "t", title: "Cover the cart", modified: "", home: false, duty: false, running: true }];
+  const build = (needsYouEntries: Parameters<typeof buildBotSessions>[0]["needsYouEntries"]) =>
+    listedBotRows(buildBotSessions({ bot: bot("b1", "Atlas"), chats, needsYouEntries, needsYouCount: 0, teamLine: undefined, appSessions }), appSessions);
+  expect(build([])).toMatchObject({ rows: [], started: 1 });
+  const asks = build([{ kind: "permission", botId: "b1", at: "", sessionId: "s-cart", tabId: "t", requestId: "r", sessionTitle: "Cover the cart", tool: "Bash", what: "Run pnpm install", detail: "pnpm install", cut: false, options: [] }]);
+  expect(asks.rows).toMatchObject([{ sessionId: "s-cart", status: "needsYou", questionPreview: "Run pnpm install" }]);
+  expect(asks.started).toBe(0);
+});
+
 it("uses the 5 canonical bot status colors in ui/bots.tsx", async () => {
   const { botStatusColor } = await import("@mobile/ui/bots");
   const samplePalette = {

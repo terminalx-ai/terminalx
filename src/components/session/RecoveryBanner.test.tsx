@@ -503,6 +503,15 @@ describe("continuing on another account", () => {
     fireEvent.click(screen.getByTestId("auto-resume-switch-account"));
     expect(onSwitchAccount).toHaveBeenCalledOnce();
 
+    // A lost connection has the same timer; one left from a limit says nothing of it, nor the other way round.
+    const lost = { ...baseEntry, capped: false, cutOff: { cause: "disconnected" as const } };
+    rerender(<RecoveryBanner {...props()} kind="disconnected" autoResume={{ entry: lost, onCancel }} />);
+    expect(screen.getByTestId("auto-resume-countdown-chip").textContent).toContain("Auto-resuming in");
+    rerender(<RecoveryBanner {...props()} kind="disconnected" autoResume={{ entry: baseEntry, onCancel }} />);
+    expect(screen.queryByTestId("auto-resume-countdown-chip")).toBeNull();
+    rerender(<RecoveryBanner {...props()} kind="usage_limit" autoResume={{ entry: lost, onCancel }} />);
+    expect(screen.queryByTestId("auto-resume-countdown-chip")).toBeNull();
+
     // Exhausted budget removes Cancel/Snooze and shows budget limit reached.
     rerender(
       <RecoveryBanner

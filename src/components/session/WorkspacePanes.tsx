@@ -624,7 +624,7 @@ export function LazyTabBody({ active, children }: { active: boolean; children: R
   return <>{children}</>;
 }
 
-export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, layout, selectionRequested, continuationOpen, remote }: {
+export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, layout, selectionRequested, continuationOpen, remote, emptyState }: {
   session: SessionEntry;
   selected: SelectedSessionTab | null;
   strip?: boolean;
@@ -632,6 +632,8 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
   selectionRequested: boolean;
   continuationOpen: boolean;
   remote?: RemotePaneParts;
+  /** What a chat of `session` shows before its first message, in place of the usual line. */
+  emptyState?: ReactNode;
 }) {
   const { row, keys, selectedKey, panes, split } = layout;
   const focused = panes.find((pane) => pane.tabs.includes(selectedKey ?? "")) ?? panes.find((pane) => pane.id === row.layout.focusedPane) ?? panes[0];
@@ -1102,6 +1104,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     focused={ctx.isFocused}
                     continuationOpen={continuationOpen}
                     workspace={localRemovableWorkspace(leafOwner)}
+                    emptyState={leafOwner.id === session.id ? emptyState : undefined}
                   />
                 </>
               )
@@ -1222,7 +1225,8 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
           ) : (
             <LazyTabBody active={active}>
               <EnvironmentNotice id={tab.tab.pane ?? `tab:${tab.id}`} active={active && tabViewIn(views.views, tab.tab) !== "terminal"} />
-              <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen} workspace={localRemovableWorkspace(owner)} />
+              <TabView session={owner} tab={tab.tab} active={active} focused={active && pane.id === focused.id} continuationOpen={continuationOpen} workspace={localRemovableWorkspace(owner)}
+                emptyState={owner.id === session.id ? emptyState : undefined} />
             </LazyTabBody>
           )}
         </div>;

@@ -93,15 +93,15 @@ describe("a bot's chats (PRO-468)", () => {
     expect(usageKey(before)).toBe(usageKey([...before]));
   });
 
-  it("list every session that works for the bot under it, however far from its chat, and keep them out of the project lists", () => {
+  it("name every session that works for the bot, however far from its chat, and leave those it started to the project lists", () => {
     const chat = session("chat", { bot: { id: "b1" } });
     const child = session("child", { kind: undefined, projectPath: "/repo", parent: { sessionId: "chat" }, botStarted: { id: "b1" } });
     const grandchild = session("grandchild", { kind: undefined, projectPath: "/repo", parent: { sessionId: "child" }, botStarted: { id: "b1" }, modified: "2026-11-20T10:00:00Z" });
     const other = session("other", { kind: undefined, projectPath: "/repo", botStarted: { id: "b2" } });
     expect(botChats([chat, child, grandchild, other], "b1").startedBy.map((entry) => entry.id)).toEqual(["grandchild", "child"]);
     expect(actingBotOf(grandchild)).toBe("b1");
-    expect(listedUnderBot(grandchild, [{ id: "b1" }])).toBe(true);
-    expect(listedUnderBot(grandchild, [])).toBe(false);
+    // It works for the bot, and is listed in its project.
+    expect(listedUnderBot(grandchild, [{ id: "b1" }])).toBe(false);
     // A session the bot started opens as itself, not in the bot's view.
     expect(botViewFor(true, [{ id: "b1" }], grandchild, { view: "welcome", selectedBotId: null })).toBeNull();
   });

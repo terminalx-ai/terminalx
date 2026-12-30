@@ -295,3 +295,48 @@ fn bots_home_includes_active_bot_started_sessions_without_displacing_home_chat()
     assert_eq!(chats[1]["tabId"], "started-tab");
     assert_eq!(home_chat_of(&atlas.id).unwrap().0, atlas_home.id);
 }
+
+/// In a workspace of several people each sees their own bots and nothing of the others': not what they do, not what
+/// they ask or propose, not that they are there. That holds for every list there is, also one added later.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_member_of_a_workspace_sees_nothing_of_another_members_bots() {
+    let _home = bots_on();
+    let (manager, sink) = manager();
+    let hire = |name: &str, owner: &str| {
+        let bot = crate::bots::chat::hire(&*sink, "cto", name).unwrap();
+        crate::store::bots::change(
+            |bots| {
+                bots.iter_mut().find(|other| other.id == bot.id).unwrap().unknown.insert(crate::bots::moving::OWNER_USER_KEY.into(), json!(owner));
+                Ok(())
+            },
+            |_| {},
+        )
+        .unwrap();
+        crate::bots::suggestions::suggest(&*sink, &bot, &format!("{name} proposes"), "Worth it.", Default::default()).unwrap();
+        let new = crate::bots::items::NewItem { title: format!("{name} works"), summary: String::new(), done_means: Vec::new(), start: true, asked_by: None, added_by: None };
+        crate::bots::items::add(&*sink, &bot, &crate::bots::items::By::Bot { session: None }, new).unwrap();
+        crate::bots::items::ask(&*sink, &bot, 1, &format!("{name} asks"), &["Yes".into(), "No".into()], None).unwrap();
+        let chat = crate::bots::chat::home_chat(&*sink, &bot.id).unwrap();
+        manager.put_question_for_tests(&chat.id, &chat.tabs[0].id, "Bash", json!({"command": format!("echo {name} runs")}));
+        manager.hold_start_for_tests(&chat.id, &chat.tabs[0].id, &format!("{name} waits"));
+        bot
+    };
+    let (atlas, iris) = (hire("Atlas", "user-a"), hire("Iris", "user-b"));
+    for (user, own, other) in [("user-a", &atlas, &iris), ("user-b", &iris, &atlas)] {
+        let seen = workspace_call(&manager, "list", &json!({}), Some(user)).unwrap();
+        let text = seen.to_string();
+        for word in ["proposes", "works", "asks", "runs", "waits"] {
+            assert!(text.contains(&format!("{} {word}", own.name)), "{user} misses {word}: {text}");
+            assert!(!text.contains(&format!("{} {word}", other.name)), "{user} is shown the other's: {word}");
+        }
+        assert!(!text.contains(&other.id) && !text.contains(&other.name), "{text}");
+        for (name, list) in seen["needsYou"].as_object().unwrap() {
+            for entry in list.as_array().unwrap() {
+                assert_eq!(entry["botId"].as_str(), Some(own.id.as_str()), "{name}");
+            }
+        }
+    }
+    let nobody = workspace_call(&manager, "list", &json!({}), None).unwrap().to_string();
+    assert!(!nobody.contains("Atlas") && !nobody.contains("Iris"), "{nobody}");
+}

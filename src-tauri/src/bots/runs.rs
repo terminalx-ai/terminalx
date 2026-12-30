@@ -541,10 +541,10 @@ pub(super) fn spent(item: &Item, _sessions: &[SessionEntry]) -> (f64, BTreeSet<S
 pub(super) fn check_back(value: &str, session: Option<String>) -> Result<Option<CheckBack>> {
     match value.trim() {
         "" | "off" => Ok(None),
-        "report" => Ok(Some(CheckBack { at: None, on_report: true, session, unknown: Default::default() })),
+        "report" => Ok(Some(CheckBack { at: None, on_report: true, session, missed: None, unknown: Default::default() })),
         at => {
             let at = DateTime::parse_from_rfc3339(at).map_err(|_| refused("--check-back takes a time like 2026-11-22T09:00:00Z, `report` (when a worker of a run it links reports), or off."))?.with_timezone(&Utc);
-            Ok(Some(CheckBack { at: Some(at.to_rfc3339()), on_report: true, session, unknown: Default::default() }))
+            Ok(Some(CheckBack { at: Some(at.to_rfc3339()), on_report: true, session, missed: None, unknown: Default::default() }))
         }
     }
 }
@@ -564,6 +564,10 @@ enum Why<'a> {
     Time(DateTime<Utc>),
     /// Run `run`, led from session `lead`, told its lead something new.
     Report { run: &'a str, lead: &'a str },
+    /// Something reported while the bot was paused.
+    Missed,
+    /// It waits for a report, and nothing that could give one is at work any more.
+    Nothing,
     /// Session `session` ended a turn with its report (`status`; `None` when it gave none it could be held to).
     Reported { session: &'a str, status: Option<Status>, by: Reporter<'a> },
 }
@@ -590,7 +594,7 @@ fn status_words(status: Option<Status>) -> &'static str {
 }
 
 fn due(check_back: &CheckBack, now: DateTime<Utc>) -> bool {
-    check_back.at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).is_some_and(|at| at.with_timezone(&Utc) <= now)
+    check_back.missed.is_some() || check_back.at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).is_some_and(|at| at.with_timezone(&Utc) <= now)
 }
 
 /// The note a woken chat is given: TerminalX's own words, the item's number and the run's id, nothing a bot or a
@@ -599,6 +603,12 @@ fn wake_text(number: u64, why: &Why<'_>) -> String {
     match why {
         Why::Time(_) => format!(
             "It is the time you set to check back on item #{number}. Look at it (`terminalx bots items show {number} --json`) and at each run it links (`terminalx runs show RUN --json`), then go on: set the next check-back, ask your owner, or close the item once every line of its done means is met."
+        ),
+        Why::Missed => format!(
+            "A report you asked to check back on for item #{number} came while you were paused. Look at the item (`terminalx bots items show {number} --json`) and at the runs and sessions it links, then go on, and set the next check-back when you wait again."
+        ),
+        Why::Nothing => format!(
+            "Nothing you wait for on item #{number} is running any more: its sessions ended, were stopped, or were cut off when TerminalX quit or was updated, so no report will come. Look at where the work stands (`terminalx bots items show {number} --json`, `terminalx sessions list --json`), then go on: start it again, do it another way, ask your owner, or close the item."
         ),
         Why::Report { run, .. } => format!(
             "Run {run} told its lead something new: a worker reported, or the run moved on. You asked to check back on item #{number} then. `terminalx runs show {run} --json` says where it stands; set the next check-back when you have looked."
@@ -629,10 +639,29 @@ pub fn check_backs_due(manager: &SessionManager, now: DateTime<Utc>) {
     let Ok(bots) = super::listing().map(|listing| listing.bots) else { return };
     for bot in bots.iter().filter(|bot| bot.paused.is_none()) {
         let Ok(list) = items::read(&bot.id) else { continue };
-        let numbers: Vec<u64> = list.items.iter().filter(|item| !item.state.closed() && item.check_back.as_ref().is_some_and(|check_back| due(check_back, now))).map(|item| item.number).collect();
-        for number in numbers {
-            fire(manager, bot, number, &Why::Time(now));
+        let ready: Vec<(u64, bool)> = list.items.iter().filter(|item| !item.state.closed()).filter_map(|item| item.check_back.as_ref().filter(|check_back| due(check_back, now)).map(|check_back| (item.number, check_back.missed.is_some()))).collect();
+        for (number, missed) in ready {
+            fire(manager, bot, number, &if missed { Why::Missed } else { Why::Time(now) });
         }
+    }
+}
+
+/// `what` reported for items `numbers` of paused bot `bot`: kept on their check-backs, so the bot is woken for it at
+/// the first tick after its owner resumes it.
+fn keep_for_resume(manager: &SessionManager, bot: &Bot, numbers: &[u64], what: &str) {
+    if numbers.is_empty() {
+        return;
+    }
+    let kept = items::change(manager.sink().as_ref(), &bot.id, |items, _| {
+        for item in items.iter_mut().filter(|item| numbers.contains(&item.number)) {
+            if let Some(check_back) = item.check_back.as_mut() {
+                check_back.missed = Some(what.to_owned());
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = kept {
+        log::warn!("keep a report for paused bot {}: {error:#}", bot.id);
     }
 }
 
@@ -645,11 +674,13 @@ pub fn lead_told(manager: &SessionManager, run: &Run) {
     let (manager, run, lead) = (manager.clone(), run.id.clone(), run.lead.session_id.clone());
     let spawned = std::thread::Builder::new().name("bot-check-back".into()).spawn(move || {
         let Some(bot) = index::get(&lead).ok().as_ref().and_then(chat::acting_bot).and_then(|id| super::get(&id).ok()) else { return };
-        if bot.paused.is_some() {
-            return;
-        }
         let Ok(list) = items::read(&bot.id) else { return };
-        let numbers: Vec<u64> = list.items.iter().filter(|item| !item.state.closed() && item.check_back.as_ref().is_some_and(|check_back| check_back.on_report) && run_ids(item).contains(&run)).map(|item| item.number).collect();
+        // One set from the lead's own chat is not woken by its run, which tells that chat itself.
+        let waits = |check_back: &CheckBack| check_back.on_report && (bot.paused.is_none() || check_back.session.as_deref() != Some(lead.as_str()));
+        let numbers: Vec<u64> = list.items.iter().filter(|item| !item.state.closed() && item.check_back.as_ref().is_some_and(waits) && run_ids(item).contains(&run)).map(|item| item.number).collect();
+        if bot.paused.is_some() {
+            return keep_for_resume(&manager, &bot, &numbers, &format!("run {run}"));
+        }
         for number in numbers {
             fire(&manager, &bot, number, &Why::Report { run: &run, lead: &lead });
         }
@@ -659,7 +690,7 @@ pub fn lead_told(manager: &SessionManager, run: &Run) {
     }
 }
 
-/// A turn ended in `session_id` with `final_message`, in a session that is not a bot's own chat: when it is a run's
+/// A turn ended in tab `tab_id` of `session_id` with `final_message`, in a session that is not a bot's own chat: when it is a run's
 /// lead or worker, or a session a bot's chat started with `--report`, and its bot asked to check back when a worker
 /// reports, that check-back is woken (#1545). The run's own messages to its lead wake it too ([`lead_told`]); a
 /// piece's worker reports to no one but the lead's `terminalx wait`, and a lead or a `--report` session to no one
@@ -668,7 +699,7 @@ pub fn lead_told(manager: &SessionManager, run: &Run) {
 /// `owed` is whether the tab owes a report (`sessions create --report`, a run's worker): its turn end comes here once
 /// it is not asked again for one, with or without a report. A tab that owes none comes here only for a reply that
 /// ends with a readable report: a lead's turn ends for many other reasons (it waits on its owner's approval, say).
-pub fn reported(manager: &SessionManager, session_id: &str, final_message: Option<&str>, owed: bool) {
+pub fn reported(manager: &SessionManager, session_id: &str, tab_id: Option<&str>, final_message: Option<&str>, owed: bool) {
     if !super::enabled_cached() {
         return;
     }
@@ -681,6 +712,17 @@ pub fn reported(manager: &SessionManager, session_id: &str, final_message: Optio
     if chat::session_bot(&entry).is_some() {
         return;
     }
+    // A report followed by a closing line is not in the turn's last message, and is a report all the same: read as
+    // `sessions report` reads it, so the bot is never told there is none.
+    let status = status.or_else(|| {
+        match worker_report::of_tab(&manager.load_events(session_id, tab_id?).ok()?, None, false)["status"].as_str()? {
+            "done" => Some(Status::Done),
+            "partial" => Some(Status::Partial),
+            "blocked" => Some(Status::Blocked),
+            "failed" => Some(Status::Failed),
+            _ => None,
+        }
+    });
     let runs = runs_store::list().unwrap_or_default();
     let in_run = runs.iter().rev().find_map(|run| {
         if run.lead.session_id == session_id {
@@ -698,9 +740,6 @@ pub fn reported(manager: &SessionManager, session_id: &str, final_message: Optio
     };
     let bot_entry = if bot_of == session_id { Some(entry.clone()) } else { index::get(bot_of).ok() };
     let Some(bot) = bot_entry.as_ref().and_then(chat::acting_bot).and_then(|id| super::get(&id).ok()) else { return };
-    if bot.paused.is_some() {
-        return;
-    }
     let Ok(list) = items::read(&bot.id) else { return };
     let parent = entry.parent.as_ref().map(|parent| parent.session_id.as_str());
     let numbers: Vec<u64> = list
@@ -717,6 +756,9 @@ pub fn reported(manager: &SessionManager, session_id: &str, final_message: Optio
         })
         .map(|item| item.number)
         .collect();
+    if bot.paused.is_some() {
+        return keep_for_resume(manager, &bot, &numbers, &format!("session {session_id}"));
+    }
     for number in numbers {
         fire(manager, &bot, number, &Why::Reported { session: session_id, status, by });
     }
@@ -729,7 +771,7 @@ pub fn reported_later(manager: &SessionManager, session_id: &str, final_message:
         return;
     }
     let (manager, session, message) = (manager.clone(), session_id.to_string(), final_message.map(str::to_owned));
-    let spawned = std::thread::Builder::new().name("bot-check-back".into()).spawn(move || reported(&manager, &session, message.as_deref(), false));
+    let spawned = std::thread::Builder::new().name("bot-check-back".into()).spawn(move || reported(&manager, &session, None, message.as_deref(), false));
     if let Err(error) = spawned {
         log::warn!("look for bots' check-backs on a report: {error:#}");
     }
@@ -746,6 +788,8 @@ fn fire(manager: &SessionManager, bot: &Bot, number: u64, why: &Why<'_>) {
         }
         let still = match (&item.check_back, why) {
             (Some(check_back), Why::Time(now)) => due(check_back, *now),
+            (Some(check_back), Why::Missed) => check_back.missed.is_some(),
+            (Some(check_back), Why::Nothing) => check_back.on_report && check_back.at.is_none(),
             // The lead that set it was told by the run itself: nothing to wake, and its time, if any, still stands.
             (Some(check_back), Why::Report { lead, .. }) => check_back.on_report && check_back.session.as_deref() != Some(*lead),
             // A session is not woken by its own report.
@@ -758,6 +802,8 @@ fn fire(manager: &SessionManager, bot: &Bot, number: u64, why: &Why<'_>) {
         let check_back = item.check_back.take();
         let said = match why {
             Why::Time(_) => format!("TerminalX woke {} to check back, at the time it set", bot.name),
+            Why::Missed => format!("TerminalX woke {} to check back: {} reported while it was paused", bot.name, check_back.as_ref().and_then(|check_back| check_back.missed.as_deref()).unwrap_or("something")),
+            Why::Nothing => format!("TerminalX woke {} to check back: nothing it waits for is running any more", bot.name),
             Why::Report { run, .. } => format!("TerminalX woke {} to check back: run {run} reported", bot.name),
             Why::Reported { by: Reporter::Lead { run }, .. } => format!("TerminalX woke {} to check back: the lead of run {run} reported", bot.name),
             Why::Reported { by: Reporter::Worker { run, piece }, .. } => format!("TerminalX woke {} to check back: the worker of piece {piece} of run {run} reported", bot.name),
@@ -780,13 +826,116 @@ fn fire(manager: &SessionManager, bot: &Bot, number: u64, why: &Why<'_>) {
         let restored = items::change(sink.as_ref(), &bot.id, |items, _| {
             let item = items::find(items, number)?;
             if item.check_back.is_none() && !item.state.closed() {
-                item.check_back = Some(CheckBack { at: Some(again.clone()), ..check_back.clone() });
+                item.check_back = Some(CheckBack { at: Some(again.clone()), missed: None, ..check_back.clone() });
                 items::log(item, BY_TERMINALX, "checkBack", format!("TerminalX could not reach {}'s chat; it tries again at {again}", bot.name), format!("{error:#}"));
             }
             Ok(())
         });
         if let Err(error) = restored {
             log::warn!("keep bot {}'s check-back on item #{number}: {error:#}", bot.id);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- what would wait for ever
+
+/// How long nothing must have been at work for a check-back on a report before it counts as one that cannot come: a
+/// bot sets it before or just after it starts the worker.
+const NOTHING_FOR: chrono::TimeDelta = chrono::TimeDelta::minutes(10);
+/// How long a started session must have been quiet before the chat that started it is told.
+const ENDED_FOR: chrono::TimeDelta = chrono::TimeDelta::minutes(1);
+/// A turn that ended longer ago is not told any more.
+const ENDED_WITHIN: chrono::TimeDelta = chrono::TimeDelta::hours(12);
+/// How often a chat is told of one session in an hour: a bot and a session that keep answering each other stop here.
+const TOLD_PER_HOUR: usize = 10;
+/// The key of a started session's entry that says what the chat that started it was told: the turn's end and when.
+const TOLD_KEY: &str = "botTold";
+
+/// The scheduler's look (`upkeep`) for `bots`, which are here and not paused.
+pub(super) fn upkeep(manager: &SessionManager, bots: &[Bot], now: DateTime<Utc>) {
+    let Ok(sessions) = index::load() else { return };
+    for bot in bots {
+        let Ok(list) = items::read(&bot.id) else { continue };
+        let lost: Vec<u64> = list.items.iter().filter(|item| !item.state.closed() && nothing_will_report(manager, item, &sessions, now)).map(|item| item.number).collect();
+        for number in lost {
+            fire(manager, bot, number, &Why::Nothing);
+        }
+    }
+    tell_starters(manager, bots, &sessions, now);
+}
+
+fn long_ago(at: &str, long: chrono::TimeDelta, now: DateTime<Utc>) -> bool {
+    DateTime::parse_from_rfc3339(at).is_ok_and(|at| now.signed_duration_since(at) >= long)
+}
+
+/// Whether `item` waits for a report alone, with no time set, and no run it links goes on nor any session it could
+/// come from is at work.
+fn nothing_will_report(manager: &SessionManager, item: &Item, sessions: &[SessionEntry], now: DateTime<Utc>) -> bool {
+    let Some(check_back) = item.check_back.as_ref().filter(|check_back| check_back.on_report && check_back.at.is_none() && check_back.missed.is_none()) else { return false };
+    if !long_ago(&item.modified, NOTHING_FOR, now) || open_run(item).is_some() {
+        return false;
+    }
+    let could = |entry: &&SessionEntry| {
+        (check_back.session.is_some() && entry.parent.as_ref().map(|parent| parent.session_id.as_str()) == check_back.session.as_deref()) || item.links.iter().any(|link| link.kind == "session" && link.target == entry.id)
+    };
+    !sessions.iter().filter(could).any(|entry| entry.tabs.iter().any(|tab| super::pause::in_turn(tab) && manager.is_running(&entry.id, &tab.id)))
+}
+
+/// Tell each bot's chat that a session it started ended its turn, when it has had no turn of its own since: it said it
+/// would go on once that is done, and nothing else would bring it back. Not for a run's workers or its lead, whose
+/// run tells what happens. The note is TerminalX's, with none of the session's words.
+fn tell_starters(manager: &SessionManager, bots: &[Bot], sessions: &[SessionEntry], now: DateTime<Utc>) {
+    let runs = std::cell::OnceCell::new();
+    for entry in sessions.iter().filter(|entry| !entry.archived && entry.unknown.contains_key(chat::STARTED_KEY) && !entry.run_worker()) {
+        let Some(tab) = entry.tabs.iter().find(|tab| !tab.is_terminal()) else { continue };
+        if super::pause::in_turn(tab) || !long_ago(&tab.modified, ENDED_FOR, now) || long_ago(&tab.modified, ENDED_WITHIN, now) {
+            continue;
+        }
+        let Some(starter) = entry.parent.as_ref().and_then(|parent| sessions.iter().find(|other| other.id == parent.session_id)) else { continue };
+        let Some(bot) = chat::session_bot(starter).and_then(|own| bots.iter().find(|bot| bot.id == own.id)) else { continue };
+        let Some(own) = starter.tabs.iter().find(|tab| !tab.is_terminal()) else { continue };
+        let (ended, last) = (DateTime::parse_from_rfc3339(&tab.modified), DateTime::parse_from_rfc3339(&own.modified));
+        if super::pause::in_turn(own) || manager.is_tab_busy(&starter.id, &own.id) || last.ok() >= ended.ok() {
+            continue;
+        }
+        let leads = runs.get_or_init(|| runs_store::list().unwrap_or_default()).iter().any(|run| run.lead.session_id == entry.id && !settled(run.state));
+        if leads || manager.is_tab_busy(&entry.id, &tab.id) || manager.background_work(&entry.id, &tab.id).is_some() {
+            continue;
+        }
+        let Ok(events) = manager.load_events(&entry.id, &tab.id) else { continue };
+        let Some(end) = events.iter().rfind(|event| event.subagent.is_none() && matches!(event.payload, crate::events::Payload::TurnCompleted { .. })) else { continue };
+        let told = entry.unknown.get(TOLD_KEY);
+        let lately: Vec<String> = told.and_then(|told| told["at"].as_array()).into_iter().flatten().filter_map(Value::as_str).filter(|at| !long_ago(at, chrono::TimeDelta::hours(1), now)).map(str::to_owned).collect();
+        if told.and_then(|told| told["seq"].as_u64()).is_some_and(|seq| seq >= end.seq) || lately.len() >= TOLD_PER_HOUR {
+            continue;
+        }
+        let how = if matches!(end.payload, crate::events::Payload::TurnCompleted { status: crate::events::TurnStatus::Ok, .. }) { "ended its turn" } else { "stopped before it finished its turn" };
+        let text = format!(
+            "Session {id}, which you started, {how}, and you have had no turn since. `terminalx read {id}` shows what it said, and `terminalx sessions show {id} --json` where it stands. Go on with the work it was for: check the result, send it the next step with `terminalx send {id} \"…\"`, or tell your owner it is done.",
+            id = entry.id
+        );
+        // A duty's run is over: its bot is told in the home chat.
+        let target = (!starter.archived && !starter.unknown.contains_key(super::duties::SESSION_KEY)).then_some(starter.id.as_str());
+        // Marked first, so it is told once; a wake that failed is marked as not told and goes at a later tick.
+        let mark = |seq: u64, at: Vec<String>| {
+            index::update(|sessions| {
+                if let Some(stored) = sessions.iter_mut().find(|stored| stored.id == entry.id) {
+                    stored.unknown.insert(TOLD_KEY.into(), json!({"seq": seq, "at": at}));
+                }
+                Ok(())
+            })
+        };
+        let mut at = lately;
+        at.push(now.to_rfc3339());
+        if let Err(error) = mark(end.seq, at.clone()) {
+            log::warn!("note that a bot was told of session {}: {error:#}", entry.id);
+            continue;
+        }
+        if let Err(error) = wake(manager, bot, target, text) {
+            log::warn!("tell bot {} that session {} ended its turn: {error:#}", bot.id, entry.id);
+            if let Err(error) = mark(end.seq.saturating_sub(1), at) {
+                log::warn!("note that a bot was not told of session {}: {error:#}", entry.id);
+            }
         }
     }
 }

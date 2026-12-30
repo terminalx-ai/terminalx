@@ -112,7 +112,9 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
     setSelectedModel("");
   }, [kind]);
   const now = useCountdownNow([kind === "usage_limit" ? limit?.resetsAt ?? null : null]);
-  const autoResumePending = kind === "usage_limit" && isAutoResumePending(autoResume?.entry);
+  // A limit's timer under a limit, and a lost connection's under that: one left from before says nothing of this.
+  const autoResumeHere = kind === "usage_limit" ? !autoResume?.entry.cutOff : kind === "disconnected" && autoResume?.entry.cutOff?.cause === "disconnected";
+  const autoResumePending = autoResumeHere && isAutoResumePending(autoResume?.entry);
   const [autoResumeNow, setAutoResumeNow] = useState(() => Date.now());
   useEffect(() => {
     if (!autoResumePending) return;
@@ -124,7 +126,7 @@ export function RecoveryBanner({ placement = "top", transcriptFailure, kind, lim
   const reset = kind === "usage_limit" && limit ? usageLimitText(limit, now) : null;
   const limitReset = kind === "usage_limit" && limit?.resetsAt != null && limit.resetsAt <= now;
   const showAutoResumeChip =
-    kind === "usage_limit" &&
+    autoResumeHere &&
     !!autoResume &&
     (isAutoResumePending(autoResume.entry) ||
       autoResume.entry.status === "dispatching" ||

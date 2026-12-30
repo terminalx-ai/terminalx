@@ -110,7 +110,7 @@ function ReadError({ what, error, onRetry }: { what: string; error: string; onRe
   );
 }
 
-const KIND_WORD: Record<string, string> = { answer: "An answer", tell: "A message", handoff: "The hand-off", stopped: "A note", failed: "A note" };
+const KIND_WORD: Record<string, string> = { answer: "An answer", tell: "A message", handoff: "The hand-off", stopped: "A note", failed: "A note", reminder: "A reminder" };
 
 /** Messages between bots that did not reach their chat: why, and a Resend. Never their text. */
 function Undelivered({ messages, onResent }: { messages: UndeliveredMessage[]; onResent: () => void }) {

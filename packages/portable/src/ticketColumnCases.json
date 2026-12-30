@@ -14,6 +14,7 @@
   { "name": "computer, stopped by a person", "run": { "status": "completed" }, "pipeline": { "state": "stopped", "stage": "review" }, "column": "done", "label": "Stopped" },
   { "name": "computer, waiting for checks", "run": { "status": "completed", "awaitsPipeline": "p" }, "pipeline": { "state": "waiting", "stage": "merge", "note": "Waiting for 2 required checks." }, "column": "working", "label": "Waiting for checks" },
   { "name": "computer, on by default with nothing to carry yet", "run": { "status": "running" }, "pipeline": { "state": "working", "stage": "work", "standby": true }, "column": "working", "label": "Working" },
+  { "name": "computer, finished without a commit", "run": { "status": "completed", "awaitsPipeline": "p" }, "pipeline": { "state": "working", "stage": "work", "standby": true }, "column": "done", "label": "Finished" },
   { "name": "computer, a pipeline state of a newer build", "run": { "status": "completed", "awaitsPipeline": "p" }, "pipeline": { "state": "rehearsingMerge" }, "column": "working", "label": "Rehearsing merge" },
   { "name": "computer, its pipeline not heard from", "run": { "status": "completed", "awaitsPipeline": "gone" }, "column": "working", "label": "On Autopilot" },
   { "name": "computer, without Autopilot", "run": { "status": "completed" }, "column": "done", "label": "Finished" },

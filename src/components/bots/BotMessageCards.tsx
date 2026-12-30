@@ -480,7 +480,7 @@ export function HandoffNoteRow({ note, text, ts, name, className }: { note: Hand
   return <TerminalLine className={className} right={<At ts={ts} />}>{text}</TerminalLine>;
 }
 
-const KIND_WORD: Record<string, string> = { answer: "An answer", tell: "A message", handoff: "The hand-off", stopped: "A note", failed: "A note" };
+const KIND_WORD: Record<string, string> = { answer: "An answer", tell: "A message", handoff: "The hand-off", stopped: "A note", failed: "A note", reminder: "A reminder" };
 
 /**
  * "Handed to Sentry" (23.15): the card in the sender's chat where it handed the work on, with the hand-off's state as

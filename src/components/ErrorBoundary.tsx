@@ -5,8 +5,9 @@ import { invoke } from "@tauri-apps/api/core";
  * A render crash inside one pane must not blank the window. The boundary
  * draws the error where the pane was, with the stack for a bug report.
  * `fallback` replaces that drawing; as a function it is given the error.
+ * A new `resetKey` tries again: the pane shows something else now, and is not drawn anew when nothing failed.
  */
-export class ErrorBoundary extends Component<{ children: ReactNode; label?: string; fallback?: ReactNode | ((error: Error) => ReactNode) }, { error: Error | null }> {
+export class ErrorBoundary extends Component<{ children: ReactNode; label?: string; fallback?: ReactNode | ((error: Error) => ReactNode); resetKey?: string }, { error: Error | null }> {
   state = { error: null as Error | null };
 
   static getDerivedStateFromError(error: Error) {
@@ -16,6 +17,10 @@ export class ErrorBoundary extends Component<{ children: ReactNode; label?: stri
   componentDidCatch(error: Error, info: { componentStack?: string }) {
     console.error(`[${this.props.label ?? "pane"}] render failed`, error, info.componentStack);
     void invoke("frontend_log", { level: "error", message: `render failed in ${this.props.label}: ${error.message} ${String(error.stack ?? "").split("\n").slice(0, 3).join(" | ")}` }).catch(() => {});
+  }
+
+  componentDidUpdate(before: { resetKey?: string }) {
+    if (this.state.error && before.resetKey !== this.props.resetKey) this.setState({ error: null });
   }
 
   render() {

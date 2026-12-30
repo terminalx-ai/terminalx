@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactElement } from "react";
 import { CalendarClock, Cpu, EllipsisVertical, FileText, Pause, Pencil, Play, Settings2, Trash2 } from "@/icons";
 import { MachineHostError } from "@/components/machines/MachineHostError";
 import { Button } from "@/components/ui/button";
@@ -18,9 +18,10 @@ type Open = "agent" | "rename" | "delete" | null;
 /**
  * What can be done with a bot now and then (PRO-478): pause it, its agent and model, a rename and a delete. On the
  * team page `places` adds the parts of the bot that are a press away once it is open. `onDeleted` is told once the bot
- * is gone, so the view showing it can leave.
+ * is gone, so the view showing it can leave. `trigger` opens it in place of ⋮: in a chat of the bot's that is its name,
+ * since ⋮ there is the chat's own menu.
  */
-export function BotMenu({ bot, onDeleted, places = false, onError }: { bot: Bot; onDeleted: () => void; places?: boolean; onError?: (error: string | null) => void }) {
+export function BotMenu({ bot, onDeleted, places = false, trigger, onError }: { bot: Bot; onDeleted: () => void; places?: boolean; trigger?: ReactElement; onError?: (error: string | null) => void }) {
   const [open, setOpen] = useState<Open>(null);
   const turn = () => {
     (bot.paused ? resumeBot(bot.id) : pauseBot(bot.id)).then(() => onError?.(null), (cause) => onError?.(errorMessage(cause)));
@@ -30,11 +31,13 @@ export function BotMenu({ bot, onDeleted, places = false, onError }: { bot: Bot;
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon-sm" aria-label={`More for ${bot.name}`} data-testid="bot-menu">
-            <EllipsisVertical />
-          </Button>
+          {trigger ?? (
+            <Button variant="ghost" size="icon-sm" aria-label={`More for ${bot.name}`} data-testid="bot-menu">
+              <EllipsisVertical />
+            </Button>
+          )}
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent align={trigger ? "start" : "end"}>
           {places && (
             <>
               <DropdownMenuItem onSelect={() => openBotInspector(bot.id, "duties", "duties")} data-testid="bot-menu-duties"><CalendarClock /> Duties</DropdownMenuItem>

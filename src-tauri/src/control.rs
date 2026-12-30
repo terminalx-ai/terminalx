@@ -5181,6 +5181,11 @@ impl Caller {
         )
     }
 
+    /// [`Self::forbidden`] where the bot may reach the same end another way: the hint names it, so it goes on.
+    fn forbidden_but(&self, what: &str, way: &str) -> ControlError {
+        ControlError { recovery: Some(way.into()), ..self.forbidden(what) }
+    }
+
     /// Enforce least privilege for a scoped per-tab capability token (S-01).
     /// Runs BEFORE every command handler (`local_vm.request`, `window::supported`,
     /// `runtime.*`, and mutating session/project/worktree/permission RPCs).
@@ -5512,7 +5517,7 @@ impl Caller {
                     if crate::bots::chat::acting_bot(&target.session).as_deref() == Some(bot) {
                         Ok(())
                     } else {
-                        Err(self.forbidden("prompt a session that does not work for the same bot"))
+                        Err(self.forbidden_but("prompt a session that does not work for the same bot", "To reach another bot, use `terminalx bots tell --to BOT --text \"…\"` or hand it the work with `terminalx bots handoff`. For work of your own, start a session (`terminalx sessions create`). A session of your owner's is theirs: tell them in this chat."))
                     }
                 }
                 // Non-prompt-injecting session lifecycle management (archiving,
@@ -5551,7 +5556,7 @@ impl Caller {
                 }
                 "runs.create" => match optional_string(params, "lead") {
                     Some(lead) if resolve_session(&lead).ok().map(|lead| lead.id) != self.session => {
-                        Err(self.forbidden("lead a run from another session"))
+                        Err(self.forbidden_but("lead a run from another session", "Run `terminalx runs create` from the session that is to lead it, without --lead."))
                     }
                     _ => Ok(()),
                 },
@@ -5587,7 +5592,7 @@ impl Caller {
                 | "simulator.install" | "simulator.launch" | "simulator.terminate"
                 | "simulator.appearance" | "simulator.logs" => Ok(()),
                 "vm.start" | "vm.stop" | "vm.call" | "vm.tools" | "vm.screenshot" => Ok(()),
-                "pipelines.start" => Err(self.forbidden("start an Autopilot run: its sessions could not be held to the bot's access")),
+                "pipelines.start" => Err(self.forbidden_but("start an Autopilot run: its sessions could not be held to the bot's access", "Start a session for the work yourself with `terminalx sessions create --project PROJECT --worktree --prompt \"…\"`, or ask your owner to start Autopilot.")),
                 _ if command.starts_with("machine.") => {
                     Err(self.forbidden("act on another computer: it could not be held to the bot's access"))
                 }
@@ -5603,7 +5608,7 @@ impl Caller {
                 self.refuse_while_paused("start runs")?;
                 match optional_string(params, "lead") {
                     Some(lead) if resolve_session(&lead).ok().map(|lead| lead.id) != self.session => {
-                        Err(self.forbidden("lead a run from another session"))
+                        Err(self.forbidden_but("lead a run from another session", "Run `terminalx runs create` from the session that is to lead it, without --lead."))
                     }
                     _ => Ok(()),
                 }
@@ -5630,22 +5635,22 @@ impl Caller {
                 if crate::bots::chat::acting_bot(&target.session).as_deref() == Some(bot) {
                     Ok(())
                 } else {
-                    Err(self.forbidden("prompt a session that does not work for the same bot"))
+                    Err(self.forbidden_but("prompt a session that does not work for the same bot", "To reach another bot, use `terminalx bots tell --to BOT --text \"…\"` or hand it the work with `terminalx bots handoff`. For work of your own, start a session (`terminalx sessions create`). A session of your owner's is theirs: tell them in this chat."))
                 }
             }
             "review.comment" => {
                 self.refuse_while_paused("post review comments")?;
-                Err(self.forbidden("post review comments without full access"))
+                Err(self.forbidden_but("post review comments without full access", "Say the comments in this chat, with file and line, for your owner to post."))
             }
             "mcp.memory_write" | "mcp.memory_delete" => {
                 self.refuse_while_paused("modify shared project memory")?;
-                Err(self.forbidden("modify shared project memory without full access"))
+                Err(self.forbidden_but("modify shared project memory without full access", "Keep it in your own notes with `terminalx bots memory add`, or tell your owner what the project should remember."))
             }
             "workstreams.report.publish" | "workstreams.changelog.append" => {
                 self.refuse_while_paused("update workstream reports or changelog")?;
                 Err(self.forbidden("update workstream reports or changelog without full access"))
             }
-            "pipelines.start" => Err(self.forbidden("start an Autopilot run: its sessions could not be held to the bot's access")),
+            "pipelines.start" => Err(self.forbidden_but("start an Autopilot run: its sessions could not be held to the bot's access", "Start a session for the work yourself with `terminalx sessions create --project PROJECT --worktree --prompt \"…\"`, or ask your owner to start Autopilot.")),
             _ if command.starts_with("machine.") => {
                 Err(self.forbidden("act on another computer: it could not be held to the bot's access"))
             }

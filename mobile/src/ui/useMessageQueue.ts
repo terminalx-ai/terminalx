@@ -40,7 +40,7 @@ export function useMessageQueue(sessionId: string, tabId: string, events: AgentE
     const held = heldQueueFrom(events, current);
     const phone = current?.phone ?? [];
     const delivered = phone.length ? new Set(events.filter((event) => !event.subagent && event.payload.type === "user_message").map((event) => event.promptRequestId)) : null;
-    const waiting = phone.filter((item) => !delivered?.has(item.id));
+    const waiting = phone.filter((item) => !delivered?.has(item.id)).map((item) => ({ ...item, fromPhone: true }));
     // Both queues use time-ordered runtime UUIDs. Interleave them without undoing a desktop reorder.
     const rows: QueuedMessage[] = [];
     let index = 0;

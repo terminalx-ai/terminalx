@@ -173,6 +173,8 @@ export interface HeldQueue {
   resumeToken?: string | null;
   /** Item id whose send was interrupted before confirmation; never auto-replayed. */
   uncertain?: string | null;
+  /** Paused only until the question in the agent's terminal is answered; sent by itself then. */
+  awaitsAnswer?: boolean;
 }
 
 /** Reported by Codex; tokensUsed is goal usage, not context-window occupancy. */

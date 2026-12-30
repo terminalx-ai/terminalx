@@ -121,6 +121,9 @@ pub enum StopReason {
     Failed { step: String, message: String },
 }
 
+/// What a checkout on no branch is found on.
+pub const NO_BRANCH: &str = "no branch";
+
 fn short(commit: &str) -> &str {
     &commit[..commit.len().min(10)]
 }
@@ -197,6 +200,7 @@ impl StopReason {
             Self::NothingToReview => "The branch has no commits of its own, so there is nothing to open a pull request for.".into(),
             Self::NoChangesMade => "The author session ended its turn without changing anything in response to the review.".into(),
             Self::ReviewerChangedWorkspace { detail } => format!("The workspace changed while it was being reviewed, so the verdict does not count: {detail}"),
+            Self::WorkspaceMoved { expected, found } if found == NO_BRANCH => format!("The session's checkout is on no branch: a commit is checked out by itself, and it has work that no branch holds. Nothing was pushed. Put the work on {expected} (`git switch {expected}`, then `git cherry-pick` what was committed), or ask the session to, then press Try again."),
             Self::WorkspaceMoved { expected, found } => format!("The session's checkout is on {found}, not on {expected}, the branch this pull request is opened from. Nothing was pushed."),
             Self::SessionStopped { role, detail } => format!("The {role} session stopped before it finished. {detail}"),
             Self::RoundLimit { rounds, count: n, worst } => match worst {

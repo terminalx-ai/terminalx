@@ -373,7 +373,8 @@ export type PromoteNotesResult =
   | { sent: true; queued: boolean }
   | { sent: false; message: string; code?: string };
 /** `code`: the Mac's refusal code, when it refused (for the connection log). */
-export interface QueuedMessage { id: string; text: string }
+/** `fromPhone`: it waits in the phones' own queue, which holds a message only while the agent is in a turn or asks something. */
+export interface QueuedMessage { id: string; text: string; fromPhone?: boolean }
 export interface MessageQueue { seq: number; held: HeldQueue; phone: QueuedMessage[] }
 export type SendResult = { sent: true; queued: boolean } | { sent: false; message: string; code?: string };
 export interface AttachmentInput { mediaType: string; data: string; name?: string }

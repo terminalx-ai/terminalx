@@ -6,10 +6,11 @@ import type { Bot } from "@/types/bots";
 import type { BotItem, NeedsYou } from "@/types/botItems";
 import type { Run } from "@/types/orchestration";
 import type { SessionEntry } from "@/types/session";
+import type { SessionChrome } from "@/components/session/SessionView";
 
 const mocks = vi.hoisted(() => ({
   bots: { loaded: true, bots: [] as Bot[], revision: 1, unreadable: 0, error: null as string | null, templates: null },
-  sessions: { sessions: [] as SessionEntry[], harnesses: [{ id: "claude", name: "Claude Code" }] },
+  sessions: { selectedSessionId: null as string | null, sessions: [] as SessionEntry[], harnesses: [{ id: "claude", name: "Claude Code" }] },
   automations: { loaded: true, automations: [] as Automation[], runs: {} as Record<string, AutomationRun[]>, loadingRuns: {}, issueStates: {} },
   runsByLead: {} as Record<string, Run | null>,
   needs: null as NeedsYou | null,
@@ -18,6 +19,12 @@ const mocks = vi.hoisted(() => ({
   itemsByBot: {} as Record<string, { items: BotItem[]; unreadable: number }>,
   selectSession: vi.fn(),
   upsertSession: vi.fn(),
+  openBot: vi.fn(),
+  openTarget: vi.fn(),
+  reloadBots: vi.fn(async () => undefined),
+  reloadBotItems: vi.fn(async () => undefined),
+  itemsError: null as string | null,
+  checkForUpdate: vi.fn(async () => undefined),
   pauseBot: vi.fn(async () => undefined),
   resumeBot: vi.fn(async () => undefined),
   dismissResume: vi.fn(async () => undefined),
@@ -52,13 +59,17 @@ vi.mock("@/lib/bots", async (original) => ({
   pauseBot: mocks.pauseBot,
   resumeBot: mocks.resumeBot,
   dismissResume: mocks.dismissResume,
+  reloadBots: mocks.reloadBots,
 }));
+vi.mock("@/lib/updates", async (original) => ({ ...(await original<typeof import("@/lib/updates")>()), checkForUpdate: mocks.checkForUpdate }));
 vi.mock("@/lib/sessions", async (original) => ({
   ...(await original<typeof import("@/lib/sessions")>()),
   useSessionStore: () => mocks.sessions,
+  getSessionStore: () => mocks.sessions,
+  openTarget: mocks.openTarget,
   selectSession: mocks.selectSession,
   upsertSession: mocks.upsertSession,
-  openBot: vi.fn(),
+  openBot: mocks.openBot,
   conversationTitle: (session: SessionEntry) => session.title,
 }));
 vi.mock("@/lib/automations", () => ({
@@ -82,7 +93,8 @@ vi.mock("@/lib/botItems", async (original) => ({
   useNeedsYouError: () => mocks.needsError,
   useOpeningItem: () => mocks.openingItem,
   tookOpening: mocks.tookOpening,
-  useBotItems: (botId: string) => ({ list: mocks.itemsByBot[botId] ? { botId, revision: 1, ...mocks.itemsByBot[botId] } : null, error: null }),
+  useBotItems: (botId: string) => ({ list: mocks.itemsByBot[botId] ? { botId, revision: 1, ...mocks.itemsByBot[botId] } : null, error: mocks.itemsError }),
+  reloadBotItems: mocks.reloadBotItems,
   giveBotWork: mocks.giveBotWork,
   answerBotItem: mocks.answerBotItem,
 }));
@@ -108,21 +120,44 @@ vi.mock("@/lib/botsPage", async (original) => ({
   showBotsTeam: mocks.showBotsTeam,
   showBotsDuties: mocks.showBotsDuties,
 }));
-vi.mock("@/components/session/SessionView", () => ({
-  SessionView: ({ session, chrome }: { session: SessionEntry; chrome?: { noNewTab?: boolean; hideHeader?: boolean; emptyState?: ReactNode } }) => (
-    <div data-testid="session-view" data-no-new-tab={String(!!chrome?.noNewTab)} data-hide-header={String(!!chrome?.hideHeader)}>
-      {session.id}
-      {chrome?.emptyState}
-    </div>
-  ),
-}));
+// The session view's own tests, and BotView.panel.test.tsx, draw the real one. This one puts what the bot gives it in its
+// places: the header, the strips over the chat, and the page in the right panel while that is open.
+vi.mock("@/components/session/SessionView", async () => {
+  const { usePrefs } = await import("@/lib/prefs");
+  const { useRef } = await import("react");
+  let drawn = 0;
+  return {
+    SessionView: ({ session, chrome, sidebarOpen }: { session: SessionEntry; sidebarOpen: boolean; chrome?: SessionChrome }) => {
+      const { panelOpen } = usePrefs();
+      const mount = useRef(0);
+      if (!mount.current) mount.current = ++drawn;
+      return (
+        <div data-sidebar-open={String(sidebarOpen)}>
+          <header data-testid="session-header">
+            {chrome?.bot?.place}
+            <span data-testid="session-title">{session.title}</span>
+            {chrome?.bot?.state}
+            {chrome?.bot?.actions}
+            {!panelOpen && chrome?.bot?.badge}
+          </header>
+          {chrome?.bot?.notices}
+          <div data-testid="session-view" data-mount={mount.current} data-compact={String(!!chrome?.compact)} data-no-new-tab={String(!!chrome?.noNewTab)}>
+            {session.id}
+            {chrome?.emptyState}
+          </div>
+          {panelOpen && chrome?.bot?.page}
+        </div>
+      );
+    },
+  };
+});
 vi.mock("@/components/bots/BotDuties", () => ({ BotDuties: ({ bot }: { bot: Bot }) => <div data-testid="bot-duties">{bot.name}'s duties</div> }));
 vi.mock("@/components/ui/tooltip", () => ({ WithTooltip: ({ children }: { children: ReactNode }) => children }));
 vi.mock("./BotSettings", () => ({ BotSettings: ({ bot }: { bot: Bot }) => <div data-testid="bot-settings">{bot.id}</div> }));
 vi.mock("@/components/settings/BotDetailSettings", () => ({
   BotDetailSettings: ({ bot, part }: { bot: Bot; part?: string | null }) => <div data-testid="bot-settings" data-part={part ?? ""}>{bot.id}</div>,
 }));
-vi.mock("./BotMenu", () => ({ BotMenu: ({ bot }: { bot: Bot }) => <button type="button" data-testid="bot-menu">{bot.name}'s menu</button> }));
+vi.mock("./BotMenu", () => ({ BotMenu: ({ trigger }: { trigger?: ReactNode }) => trigger }));
 vi.mock("./BotItemPage", () => ({
   BotItemPage: ({ bot, number, onBack }: { bot: Bot; number: number; onBack: () => void }) => (
     <div data-testid="bot-item-page">
@@ -140,6 +175,8 @@ vi.mock("@/components/bots/BotRoleMemory", () => ({
 const { BotView } = await import("./BotView");
 const { roleMark } = await import("./BotAvatar");
 const { openBotInspector, resetBotsPageForTests } = await import("@/lib/botsPage");
+const { resetPanelTabs, takePanelTab } = await import("@/lib/panelTab");
+const { getPrefs, setPrefs } = await import("@/lib/prefs");
 const { resetBotChannelsForTests } = await import("@/lib/botChannels");
 const { resetChatAppsForTests } = await import("@/lib/botChatApps");
 
@@ -159,40 +196,41 @@ const view = (chatId: string | null = null) => render(<BotView botId="b1" chatId
 
 beforeEach(() => {
   mocks.bots = { loaded: true, bots: [atlas], revision: 1, unreadable: 0, error: null, templates: null };
-  mocks.sessions = { sessions: [home, other, started], harnesses: [{ id: "claude", name: "Claude Code" }] };
+  mocks.sessions = { selectedSessionId: null, sessions: [home, other, started], harnesses: [{ id: "claude", name: "Claude Code" }] };
   mocks.automations = { loaded: true, automations: [], runs: {}, loadingRuns: {}, issueStates: {} };
   mocks.runsByLead = {};
   mocks.needs = null;
   mocks.needsError = null;
   mocks.openingItem = null;
   mocks.itemsByBot = {};
+  mocks.itemsError = null;
   resetBotsPageForTests();
+  resetPanelTabs();
+  setPrefs({ panelOpen: true, zenMode: false });
   resetBotChannelsForTests();
   resetChatAppsForTests();
   for (const mock of [
     mocks.selectSession, mocks.upsertSession, mocks.pauseBot, mocks.resumeBot, mocks.dismissResume,
     mocks.homeChat, mocks.newChat, mocks.giveBotWork, mocks.answerBotItem, mocks.tookOpening,
-    mocks.showBotsTeam, mocks.showBotsDuties, mocks.dutySwitch, mocks.dutyRun,
+    mocks.showBotsTeam, mocks.showBotsDuties, mocks.dutySwitch, mocks.dutyRun, mocks.openBot, mocks.openTarget,
+    mocks.reloadBots, mocks.reloadBotItems, mocks.checkForUpdate,
   ]) mock.mockClear();
 });
 afterEach(cleanup);
 
-describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
-  it("has the bot's name, menu and new chat in one row, something to begin with in an empty chat, and a panel that repeats none of it", async () => {
+describe("a bot's page", () => {
+  it("draws its chat as any session, with the bot's name, menu and new chat in the session's header, and a page in the panel that repeats none of it", async () => {
     mocks.sessions = { ...mocks.sessions, sessions: [{ ...home, tabs: [{ id: "home-t" }], activeTab: "home-t" } as SessionEntry, other, started] };
     view();
-    const header = screen.getByTestId("bot-header");
-    expect(within(header).getByRole("heading", { name: "Atlas" })).toBeTruthy();
-    // A top-level pane header sits on the titlebar row, at the titlebar's height.
-    expect(header.className).toContain("h-(--titlebar-h)");
-    expect(header.className).not.toMatch(/\bh-(9|10|12)\b/);
+    // One header, the session's: the bot has none of its own, and the chat is not the narrow form of a session.
+    expect(screen.getAllByRole("banner")).toHaveLength(1);
+    expect(screen.getByTestId("session-view").dataset.compact).toBe("false");
+    const header = screen.getByTestId("session-header");
     expect(within(header).getByTestId("bot-avatar").dataset.role).toBe("cto");
-    // The home chat is the bot itself: only another chat is named beside it.
-    expect(within(header).queryByTestId("bot-header-session")).toBeNull();
-    expect(within(header).getByTestId("bot-menu").textContent).toBe("Atlas's menu");
-
-    // Inner SessionView header is hidden so there is no stacked double header.
-    expect(screen.getByTestId("session-view").dataset.hideHeader).toBe("true");
+    expect(within(header).getByTestId("bot-menu").textContent).toBe("Atlas");
+    expect(within(header).getByTestId("session-title").textContent).toBe("Home chat");
+    // The home chat came from nowhere else.
+    expect(within(header).queryByTestId("bot-header-source")).toBeNull();
     const emptyState = screen.getByTestId("bot-home-empty-state");
     expect(emptyState.textContent).toContain("Tell Atlas what you need");
     expect(emptyState.textContent).toContain("CTO, running on Claude Code");
@@ -203,27 +241,60 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
 
     const panel = screen.getByTestId("bot-inspector-panel");
     expect(within(panel).queryByTestId("bot-menu")).toBeNull();
-    expect(within(panel).getAllByRole("tab").map((tab) => tab.textContent?.trim())).toEqual(["Work", "Chats", "Apps", "Setup"]);
+    expect(within(panel).getAllByRole("tab").map((tab) => tab.textContent?.trim())).toEqual(["Work", "Chats", "Apps", "Settings"]);
     expect(within(panel).getByTestId("inspector-no-items").textContent).toContain("Nothing in hand");
     act(() => within(panel).getByTestId("inspector-tab-home").focus());
     fireEvent.keyDown(within(panel).getByTestId("inspector-tab-home"), { key: "ArrowRight" });
     expect(within(panel).getByTestId("inspector-tab-chats").getAttribute("aria-selected")).toBe("true");
-
-    fireEvent.click(within(header).getByTestId("bot-back-team"));
-    expect(mocks.showBotsTeam).toHaveBeenCalled();
   });
 
-  it("toggles the right Inspector open and closed, and responds to openBotInspector requests", async () => {
+  it("opens the right panel on the Bot tab, leaving Zen mode, when a page of the bot is asked for elsewhere", async () => {
+    setPrefs({ panelOpen: false, zenMode: true });
     view();
-    expect(screen.getByTestId("bot-inspector-panel")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("bot-inspector-toggle"));
     expect(screen.queryByTestId("bot-inspector-panel")).toBeNull();
 
-    // Legacy "setup" request maps cleanly to the Setup tab.
     act(() => openBotInspector("b1", "setup"));
     expect(await screen.findByTestId("bot-inspector-panel")).toBeTruthy();
+    expect(getPrefs()).toMatchObject({ panelOpen: true, zenMode: false });
+    expect(takePanelTab()).toBe("bot");
     expect(screen.getByTestId("inspector-tab-files").getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("inspector-setup")).toBeTruthy();
+  });
+
+  it("keeps the chat that is open when one of its bot's pages is asked for, and opens the bot from anywhere else", () => {
+    mocks.sessions = { ...mocks.sessions, selectedSessionId: "other" };
+    act(() => openBotInspector("b1", "duties"));
+    expect(mocks.selectSession).toHaveBeenCalledWith("other");
+    expect(mocks.openBot).not.toHaveBeenCalled();
+    mocks.sessions = { ...mocks.sessions, selectedSessionId: "started" };
+    act(() => openBotInspector("b1", "duties"));
+    expect(mocks.openBot).toHaveBeenCalledWith("b1");
+  });
+
+  it("opens an item asked for elsewhere, with the Bot tab beside it", async () => {
+    setPrefs({ panelOpen: false });
+    mocks.openingItem = 3;
+    view();
+    expect((await screen.findByTestId("bot-item-page")).textContent).toContain("Atlas item #3");
+    expect(mocks.tookOpening).toHaveBeenCalled();
+    expect(getPrefs().panelOpen).toBe(true);
+    expect(takePanelTab()).toBe("bot");
+  });
+
+  it("does not draw the session view and the bot's page anew for another chat of the bot", () => {
+    const rendered = view("home");
+    const mount = screen.getByTestId("session-view").dataset.mount;
+    fireEvent.change(screen.getByPlaceholderText("Give Atlas a task…"), { target: { value: "Half a tas" } });
+    rendered.rerender(<BotView botId="b1" chatId="other" sidebarOpen onToggleSidebar={() => {}} titlebarInset={78} />);
+    expect(screen.getByTestId("session-view").textContent).toContain("other");
+    expect(screen.getByTestId("session-view").dataset.mount).toBe(mount);
+    expect((screen.getByPlaceholderText("Give Atlas a task…") as HTMLInputElement).value).toBe("Half a tas");
+  });
+
+  it("shows a chat opened from the archive, not the home chat in its place", () => {
+    mocks.sessions = { ...mocks.sessions, sessions: [home, { ...other, archived: true }] };
+    view("other");
+    expect(screen.getByTestId("session-view").textContent).toContain("other");
   });
 
   it("shows every waiting question where it is asked", () => {
@@ -256,9 +327,15 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     mocks.itemsByBot = { b1: { items: [askingItem], unreadable: 0 } };
     view();
 
-    // Amber badge on Inspector toggle
-    expect(screen.getByTestId("bot-inspector-count").textContent).toBe("1");
-    expect(screen.getByTestId("bot-inspector-count").className).toContain("text-warning");
+    // Closed, the panel cannot say what waits: the header counts it, and leads there.
+    act(() => setPrefs({ panelOpen: false }));
+    const count = screen.getByRole("button", { name: "1 needs you" });
+    expect(count.textContent).toBe("1");
+    expect(count.className).toContain("text-warning");
+    fireEvent.click(count);
+    expect(getPrefs().panelOpen).toBe(true);
+    expect(takePanelTab()).toBe("bot");
+    expect(screen.queryByTestId("bot-inspector-count")).toBeNull();
 
     // Top Needs you bar: 1-click recommended answer
     const bar = screen.getByTestId("bot-needs-you-bar");
@@ -413,26 +490,123 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
     mocks.sessions = { ...mocks.sessions, sessions: [home, other, mentioned] };
     view("mentioned");
     expect(screen.getByTestId("bot-header-source").dataset.source).toBe("github");
-    expect(screen.getByTestId("bot-header-session").textContent).toBe("acme/app#7: Move CI");
+    expect(screen.getByRole("img", { name: "From GitHub" })).toBeTruthy();
+    expect(screen.getByTestId("session-title").textContent).toBe("acme/app#7: Move CI");
     fireEvent.click(screen.getByTestId("inspector-tab-chats"));
     const chats = within(screen.getByRole("region", { name: "Chats with Atlas" }));
     const source = chats.getByTestId("bot-chat-source");
     expect(source.textContent).toMatch(/^GitHub · acme\/app#7 · /);
   });
 
-  it("makes the home chat when there is none, and handles failure cleanly", async () => {
+  it("makes the home chat when there is none and selects it, and offers to try again when that fails", async () => {
     mocks.sessions = { ...mocks.sessions, sessions: [] };
     mocks.homeChat.mockResolvedValue(home);
     view();
     expect(screen.getByText(/Opening the home chat/)).toBeTruthy();
     await waitFor(() => expect(mocks.upsertSession).toHaveBeenCalledWith(home));
     expect(mocks.homeChat).toHaveBeenCalledWith("b1");
+    expect(mocks.openBot).toHaveBeenCalledWith("b1");
 
     cleanup();
+    mocks.homeChat.mockClear();
     mocks.homeChat.mockRejectedValue("The bot's home folder cannot be read.");
     view();
     expect(await screen.findByText(/home folder cannot be read/)).toBeTruthy();
     expect(screen.getByText(/The home chat could not be opened/)).toBeTruthy();
+    // The bot's work and setup are there meanwhile, with its menu and New chat.
+    expect(screen.getByTestId("bot-inspector-panel")).toBeTruthy();
+    expect(screen.getByTestId("bot-menu")).toBeTruthy();
+    expect(screen.getByTestId("bot-new-chat")).toBeTruthy();
+    mocks.homeChat.mockResolvedValue(home);
+    mocks.upsertSession.mockClear();
+    fireEvent.click(screen.getByTestId("bot-home-retry"));
+    await waitFor(() => expect(mocks.upsertSession).toHaveBeenCalledWith(home));
+    expect(mocks.homeChat).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers a way on when the home chat never comes", () => {
+    vi.useFakeTimers();
+    try {
+      mocks.sessions = { ...mocks.sessions, sessions: [] };
+      mocks.homeChat.mockReturnValue(new Promise(() => {}));
+      view();
+      expect(screen.queryByTestId("bot-home-retry")).toBeNull();
+      act(() => void vi.advanceTimersByTime(8_000));
+      expect(screen.getByText("Opening the home chat takes longer than usual")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("bot-home-retry"));
+      expect(mocks.homeChat).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(/Opening the home chat…/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers to try again what failed, and to put the message away", async () => {
+    mocks.newChat.mockRejectedValueOnce("The disk is full.").mockResolvedValue(other);
+    view();
+    fireEvent.click(screen.getByTestId("bot-new-chat"));
+    expect(await screen.findByText("The disk is full.")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("bot-failure-retry"));
+    await waitFor(() => expect(mocks.selectSession).toHaveBeenCalledWith("other"));
+    expect(screen.queryByTestId("bot-failure")).toBeNull();
+
+    mocks.newChat.mockRejectedValueOnce("The disk is full.");
+    fireEvent.click(screen.getByTestId("bot-new-chat"));
+    await screen.findByText("The disk is full.");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("bot-failure")).toBeNull();
+  });
+
+  it("reads its work and what needs the person again when that could not be read", async () => {
+    mocks.itemsError = "The list is locked.";
+    view();
+    expect(screen.queryByTestId("inspector-no-items")).toBeNull();
+    fireEvent.click(within(screen.getByTestId("inspector-items-error")).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(mocks.reloadBotItems).toHaveBeenCalledWith("b1"));
+    cleanup();
+
+    mocks.itemsError = null;
+    mocks.needsError = "The runtime did not answer.";
+    view();
+    expect(screen.getByTestId("inspector-needs-error").textContent).toContain("The runtime did not answer.");
+    act(() => setPrefs({ panelOpen: false }));
+    expect(screen.getByRole("button", { name: "Couldn't read what needs you" })).toBeTruthy();
+  });
+
+  it("says what a session of the bot's wants to run, and leads there to answer: nothing is allowed from the band", () => {
+    mocks.needs = {
+      entries: [{ kind: "permission", botId: "b1", at: "2026-11-20T09:10:00Z", sessionId: "other", tabId: "other-t", requestId: "p1", sessionTitle: "Chat", tool: "Bash", what: "Run git push", detail: "git push origin main", cut: false, options: ["allow", "deny"] }],
+      counts: [{ botId: "b1", needsYou: 1, inProgress: 0 }],
+    } as unknown as NeedsYou;
+    view("home");
+    const bar = within(screen.getByTestId("bot-needs-you-bar"));
+    expect(bar.getByText(/Run git push/)).toBeTruthy();
+    expect(bar.queryByRole("button", { name: /allow/i })).toBeNull();
+    fireEvent.click(bar.getByRole("button", { name: "Answer" }));
+    expect(mocks.openTarget).toHaveBeenCalledWith({ sessionId: "other", tabId: "other-t" });
+    // Folded, it still says what waits.
+    fireEvent.click(bar.getByTestId("bot-needs-you-collapse"));
+    expect(bar.getByText(/Run git push/)).toBeTruthy();
+  });
+
+  it("offers to read Slack and Telegram again when they could not be read", async () => {
+    mocks.chatApps.mockRejectedValueOnce("The runtime did not answer.");
+    view();
+    fireEvent.click(screen.getByTestId("inspector-tab-connectors"));
+    fireEvent.click(within(await screen.findByTestId("inspector-chat-apps-error")).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByTestId("inspector-chat-apps-error")).toBeNull());
+    expect((screen.getByRole("button", { name: "Connect Slack" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("leads to a question another session of the bot's asks, on the tab that asks it, and not to the one on screen", () => {
+    const question = (sessionId: string, tabId: string) => ({ kind: "agentQuestion" as const, botId: "b1", at: "2026-11-20T09:10:00Z", sessionId, tabId, requestId: `${sessionId}-q`, sessionTitle: sessionId, questions: [{ question: `Asked in ${sessionId}?`, options: [] }] });
+    mocks.sessions = { ...mocks.sessions, sessions: [{ ...home, tabs: [{ id: "home-t" }], activeTab: "home-t" } as SessionEntry, other] };
+    mocks.needs = { entries: [question("home", "home-t"), question("other", "other-t")], counts: [{ botId: "b1", needsYou: 2, inProgress: 0 }] } as unknown as NeedsYou;
+    view("home");
+    const bar = within(screen.getByTestId("bot-needs-you-bar"));
+    expect(bar.queryByText("Asked in home?")).toBeNull();
+    fireEvent.click(bar.getByRole("button", { name: "Answer" }));
+    expect(mocks.openTarget).toHaveBeenCalledWith({ sessionId: "other", tabId: "other-t" });
   });
 
   it("starts another chat from header button and selects it", async () => {
@@ -446,7 +620,7 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
   it("uses store dismissResume on CLI resume request and pauses/resumes from header", async () => {
     mocks.bots = { ...mocks.bots, bots: [{ ...atlas, paused: { at: new Date().toISOString(), by: "owner" }, resumeRequest: { at: new Date().toISOString(), by: "cli" } }] };
     view();
-    const banner = screen.getByRole("status");
+    const banner = screen.getByText(/Resume Atlas\?/).closest<HTMLElement>("[role=status]")!;
     expect(banner.textContent).toContain("Resume Atlas? The terminalx command line asked to resume it. Only you can, here.");
     fireEvent.click(within(banner).getByRole("button", { name: "Not now" }));
     await waitFor(() => expect(mocks.dismissResume).toHaveBeenCalledWith("b1"));
@@ -465,7 +639,9 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
   it("never says a bot is gone when unreadable bots exist, and clears error when switching bots", async () => {
     mocks.bots = { ...mocks.bots, bots: [], unreadable: 1 };
     view();
-    expect(screen.getByText("This bot cannot be read by this version of TerminalX.")).toBeTruthy();
+    expect(screen.getByText("This bot cannot be read by this version of TerminalX")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("bot-check-update"));
+    expect(mocks.checkForUpdate).toHaveBeenCalled();
     cleanup();
 
     const iris: Bot = { ...atlas, id: "b2", slug: "iris", name: "Iris", roleTitle: "QA" };
@@ -479,11 +655,48 @@ describe("Chat-First BotView + Contextual Right Inspector (V2.1)", () => {
   });
 });
 
-describe("BotView panel toggles", () => {
+describe("a bot that is not in the list", () => {
+  it("says the bots could not be read, reads them again, and leads to all bots", async () => {
+    mocks.bots = { ...mocks.bots, bots: [], error: "bots.json is locked." };
+    view();
+    expect(screen.getByText("bots.json is locked.")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("bots-read-again"));
+    expect(mocks.reloadBots).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect((screen.getByTestId("bots-read-again") as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByTestId("bot-all-bots"));
+    expect(mocks.showBotsTeam).toHaveBeenCalled();
+  });
+
+  it("offers to read the bots again when reading them takes long", () => {
+    vi.useFakeTimers();
+    try {
+      mocks.bots = { ...mocks.bots, bots: [], loaded: false };
+      view();
+      expect(screen.getByText("Reading the bots…")).toBeTruthy();
+      act(() => void vi.advanceTimersByTime(8_000));
+      fireEvent.click(screen.getByTestId("bots-read-again"));
+      expect(mocks.reloadBots).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("leads from a bot that is gone to the bots that are here", () => {
+    mocks.bots = { ...mocks.bots, bots: [] };
+    view();
+    expect(screen.getByText("This bot is no longer here")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("bot-all-bots"));
+    expect(mocks.showBotsTeam).toHaveBeenCalled();
+  });
+});
+
+describe("the title row while a bot has no chat to show", () => {
   const icon = (button: HTMLElement) => button.querySelector("svg")?.getAttribute("data-icon");
   const sidebarToggles = () => screen.queryAllByRole("button", { name: /sidebar/i });
 
   it("draws one Show sidebar toggle while the sidebar is closed, none while it is open, with or without the bot", () => {
+    mocks.sessions = { ...mocks.sessions, sessions: [] };
+    mocks.homeChat.mockReturnValue(new Promise(() => {}));
     const rendered = render(<BotView botId="b1" chatId={null} sidebarOpen={false} onToggleSidebar={() => {}} titlebarInset={0} />);
     expect(sidebarToggles()).toHaveLength(1);
     const show = screen.getByRole("button", { name: "Show sidebar" });
@@ -500,18 +713,9 @@ describe("BotView panel toggles", () => {
     expect(icon(screen.getByRole("button", { name: "Show sidebar" }))).toBe("panel-left");
   });
 
-  it("ends the header with one right-panel toggle whose icon and label follow the inspector", () => {
-    view();
-    const header = screen.getByTestId("bot-header");
-    const toggle = screen.getByTestId("bot-inspector-toggle");
-    expect(screen.getAllByRole("button", { name: /right panel/i })).toHaveLength(1);
-    expect(toggle.getAttribute("aria-label")).toBe("Hide right panel");
-    expect(icon(toggle)).toBe("panel-right-filled");
-    expect(within(header).getAllByRole("button").at(-1)).toBe(toggle);
-
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-label")).toBe("Show right panel");
-    expect(icon(toggle)).toBe("panel-right");
-    expect(within(header).getAllByRole("button").at(-1)).toBe(toggle);
+  it("tells the session view whether the sidebar is open, so its header has the one toggle", () => {
+    const { container } = render(<BotView botId="b1" chatId="home" sidebarOpen={false} onToggleSidebar={() => {}} titlebarInset={0} />);
+    expect(container.querySelector("[data-sidebar-open]")!.getAttribute("data-sidebar-open")).toBe("false");
+    expect(sidebarToggles()).toHaveLength(0);
   });
 });

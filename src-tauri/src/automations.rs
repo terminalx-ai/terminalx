@@ -2855,6 +2855,8 @@ pub(crate) fn evaluate(app: &impl AutomationHost) -> Result<()> {
     if crate::bots::enabled_cached() {
         if let Ok(manager) = app.sessions() {
             crate::bots::runs::check_backs_due(&manager, now);
+            // What a restart, a pause or a chat that could not start left waiting.
+            crate::bots::upkeep::tick(&manager, now);
         }
     }
     for automation in automation_store::list()? {

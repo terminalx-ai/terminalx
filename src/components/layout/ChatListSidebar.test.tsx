@@ -303,11 +303,13 @@ describe("a bot's chats (PRO-468)", () => {
     prefs.setPrefs({ sidebarLayout: "list" });
     mount();
     expect(screen.getByTestId("bots-sidebar-section")).toBeTruthy();
-    const listTitles = [...document.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
+    // Every row outside the Bots section: a bot's chats have their one row in it.
+    const titlesOutside = () => [...document.querySelectorAll("[data-row-title]")].filter((title) => !title.closest("[data-testid=bots-sidebar-section]")).map((title) => title.textContent);
+    const listTitles = titlesOutside();
     expect(listTitles).toContain("Talk plain");
-    expect(listTitles, "a chat whose bot is gone stays where it can be found").toContain("Talk orphan");
+    expect(listTitles, "a chat whose bot is gone stays where it can be found").toContain("Session orphan");
     expect(listTitles).not.toContain("Home chat");
-    expect(listTitles).not.toContain("Talk slack-run");
+    expect(listTitles).not.toContain("Deploy check");
     cleanup();
 
     // By-status layout: BotsSidebarSection stays visible above Sessions and bot sessions stay under their bot
@@ -317,13 +319,10 @@ describe("a bot's chats (PRO-468)", () => {
     const botsSection = screen.getByTestId("bots-sidebar-section");
     expect(botsSection).toBeTruthy();
     expect(within(botsSection).getByTestId("bot-row").textContent).toContain("Atlas");
-    const botSessionRows = within(botsSection).getAllByTestId("bot-session-row");
-    expect(botSessionRows.map((row) => row.getAttribute("data-session"))).toEqual([
-      "gh-ask",
-      "slack-run",
-      "home",
-      "duty-unread",
-    ]);
+    // The home chat first, then the others in the list's own order; the duty's finished run is behind its line.
+    const underBot = () => [...botsSection.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
+    expect(underBot()).toEqual(["Home chat", "Approve PR #42", "Deploy check"]);
+    expect(within(botsSection).getByTestId("bot-quiet-runs").textContent).toBe("1 earlier duty run");
 
     // Only non-bot sessions (and orphaned bot sessions whose bot is gone) appear in the status groups.
     expect(screen.queryByRole("button", { name: /^Needs attention / })).toBeNull();
@@ -331,19 +330,19 @@ describe("a bot's chats (PRO-468)", () => {
     expect(screen.queryByRole("button", { name: /^Unread / })).toBeNull();
     expect(screen.getByRole("button", { name: "Idle 2" })).toBeTruthy();
 
-    const statusTitles = [...document.querySelectorAll("[data-row-title]")].map((title) => title.textContent);
+    const statusTitles = titlesOutside();
     expect(statusTitles).toContain("Talk plain");
-    expect(statusTitles, "a chat whose bot is gone stays where it can be found").toContain("Talk orphan");
+    expect(statusTitles, "a chat whose bot is gone stays where it can be found").toContain("Session orphan");
     expect(statusTitles).not.toContain("Home chat");
-    expect(statusTitles).not.toContain("Talk slack-run");
-    expect(statusTitles).not.toContain("Talk bot-archived");
+    expect(statusTitles).not.toContain("Deploy check");
+    expect(statusTitles).not.toContain("Old bot chat");
 
     // Clicking a bot session inside the Bots panel in status layout selects that exact session.
-    fireEvent.click(within(botsSection).getByRole("button", { name: "Talk slack-run, Slack" }));
+    fireEvent.click(within(botsSection).getByRole("button", { name: "Deploy check" }));
     expect(store.getSessionStore().selectedSessionId).toBe("slack-run");
 
-    // Next/Previous session navigation uses the mounted sidebar's published list and steps through
-    // bot sessions and into the status-grouped sessions in both directions.
+    // Next/Previous session goes by the rows as they are drawn: through the bot's chats, its duty runs, and into the
+    // status-grouped sessions, in both directions.
     const { stepVisibleSession } = await import("@/lib/sessionNavigation");
     const step = (direction: 1 | -1) => {
       act(() => {
@@ -352,13 +351,15 @@ describe("a bot's chats (PRO-468)", () => {
       return store.getSessionStore().selectedSessionId;
     };
     expect(step(-1)).toBe("gh-ask");
+    expect(step(-1)).toBe("home");
+    expect(step(1)).toBe("gh-ask");
     expect(step(1)).toBe("slack-run");
     expect(step(1)).toBe("duty-unread");
-    expect(step(1)).toBe("home");
+    // Open, a duty's run has a row though its line is closed.
+    expect(underBot()).toContain("Nightly audit");
     expect(step(1)).toBe("plain");
     expect(step(1)).toBe("orphan");
     expect(step(-1)).toBe("plain");
-    expect(step(-1)).toBe("home");
   });
 });
 

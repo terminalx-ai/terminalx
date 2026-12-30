@@ -43,6 +43,7 @@ const MAIN_LIST = "the main list";
 const dataOf = (node: Active | Over | null | undefined) => node?.data.current as DragData | undefined;
 const sectionSortId = (id: string) => `section:${id}`;
 const noSorting: SortingStrategy = () => null;
+const POINTER = { activationConstraint: { distance: 5 } };
 
 /**
  * The simple layout draws its project tree beside the sections, not inside a
@@ -143,21 +144,24 @@ export function SidebarDragScope({ children, main = true, mainTarget = false, mo
   };
   // Move by row, not pixels: handles variable-height project groups and gives
   // every arrow press exactly one step, including Left/Right for VoiceOver.
-  const coordinates: KeyboardCoordinateGetter = (event, { currentCoordinates, context }) => {
-    const step = ["ArrowDown", "ArrowRight"].includes(event.code) ? 1 : ["ArrowUp", "ArrowLeft"].includes(event.code) ? -1 : 0;
-    if (!step || !context.active) return;
+  const step = useRef<KeyboardCoordinateGetter>(null!);
+  step.current = (event, { currentCoordinates, context }) => {
+    const by = ["ArrowDown", "ArrowRight"].includes(event.code) ? 1 : ["ArrowUp", "ArrowLeft"].includes(event.code) ? -1 : 0;
+    if (!by || !context.active) return;
     event.preventDefault();
     const data = dataOf(context.active);
     const ids = data?.type === "section" ? latestSections.current.map((section) => sectionSortId(section.id)) : rowsOf(data?.type === "row" ? data : undefined).map((item) => item.id);
     const at = ids.findIndex((id) => id === (context.over?.id ?? context.active!.id));
-    const next = ids[at + step];
+    const next = ids[at + by];
     if (!next) return currentCoordinates;
     const rect = context.droppableRects.get(next);
     const current = context.collisionRect;
     if (!rect || !current) return currentCoordinates;
     return { x: currentCoordinates.x, y: currentCoordinates.y + rect.top + rect.height / 2 - current.top - current.height / 2 };
   };
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }), useSensor(KeyboardSensor, { coordinateGetter: coordinates, keyboardCodes: { start: ["Space"], end: ["Space"], cancel: ["Escape", "Tab"] }, scrollBehavior: "auto" }));
+  // The same options each time: every row reads the drag context, which is a new one whenever a sensor's options are.
+  const keyboard = useMemo(() => ({ coordinateGetter: ((event, args) => step.current(event, args)) as KeyboardCoordinateGetter, keyboardCodes: { start: ["Space"], end: ["Space"], cancel: ["Escape", "Tab"] }, scrollBehavior: "auto" as const }), []);
+  const sensors = useSensors(useSensor(PointerSensor, POINTER), useSensor(KeyboardSensor, keyboard));
   const collisions: CollisionDetection = (args) => {
     const data = dataOf(args.active);
     const among = (keep: (target: DragData) => boolean) => args.droppableContainers.filter((container) => { const target = container.data.current as DragData | undefined; return !!target && keep(target); });

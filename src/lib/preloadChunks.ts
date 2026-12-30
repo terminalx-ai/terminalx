@@ -1,3 +1,10 @@
+import { lazyView } from "@/lib/lazyView";
+
+/** The views a chat opens with, as the app shows them. Loaded ahead, they are drawn in the pass that asks for them. */
+export const SessionView = lazyView(() => import("@/components/session/SessionView").then((module) => ({ default: module.SessionView })));
+export const RightPanel = lazyView(() => import("@/components/layout/RightPanel").then((module) => ({ default: module.RightPanel })));
+export const NewSessionDialog = lazyView(() => import("@/components/session/NewSessionDialog").then((module) => ({ default: module.NewSessionDialog })));
+
 let started = false;
 let preloadPromise: Promise<void> | null = null;
 let cancelScheduled: (() => void) | null = null;
@@ -14,10 +21,10 @@ export function preloadChatChunksNow(): Promise<void> {
     cancelScheduled = null;
   }
   preloadPromise = Promise.allSettled([
-    import("@/components/session/SessionView"),
+    SessionView.preload(),
     import("@/components/chat/TurnBlock"),
-    import("@/components/layout/RightPanel"),
-    import("@/components/session/NewSessionDialog"),
+    RightPanel.preload(),
+    NewSessionDialog.preload(),
   ]).then(() => undefined);
   return preloadPromise;
 }

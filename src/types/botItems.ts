@@ -164,7 +164,36 @@ export interface AgentQuestion {
 
 export type NeedsYouEntry =
   | { kind: "item"; botId: string; at: string; item: BotItem }
-  | { kind: "agentQuestion"; botId: string; at: string; sessionId: string; tabId: string; requestId: string; sessionTitle: string; questions: AgentQuestion[] };
+  | { kind: "agentQuestion"; botId: string; at: string; sessionId: string; tabId: string; requestId: string; sessionTitle: string; questions: AgentQuestion[] }
+  | NeedsYouPermission;
+
+/** Whether an agent working for a bot may do something, asked in one of its sessions. */
+export interface NeedsYouPermission {
+  kind: "permission";
+  botId: string;
+  at: string;
+  sessionId: string;
+  tabId: string;
+  requestId: string;
+  sessionTitle: string;
+  tool: string;
+  /** What it wants to do, in one short line. */
+  what: string;
+  /** All of it: the command, or the call's input. */
+  detail: string;
+  /** `detail` is not all of it: then it is answered in the session, never from here. */
+  cut: boolean;
+  options: string[];
+}
+
+/** Something a bot proposes, waiting for a yes or a no. It holds nothing up, so it is in no count. */
+export interface NeedsYouSuggestion {
+  botId: string;
+  number: number;
+  title: string;
+  why: string;
+  at: string;
+}
 
 export interface NeedsYouCount {
   botId: string;
@@ -190,6 +219,8 @@ export interface NeedsYou {
   counts: NeedsYouCount[];
   /** Absent from an older runtime. */
   undelivered?: NeedsYouUndelivered[];
+  /** Absent from an older runtime. */
+  suggestions?: NeedsYouSuggestion[];
 }
 
 /** What an owner's act answers: the item as saved, and whether its message reached the bot's home chat. */

@@ -10,7 +10,7 @@ import { cn } from "@/lib/cn";
 import { relativeTime } from "@/lib/time";
 import type { Bot } from "@/types/bots";
 import type { BotItem } from "@/types/botItems";
-import { AgentQuestionCard, ItemQuestionCard, UndeliveredNotes } from "./NeedsYou";
+import { AgentQuestionCard, ItemQuestionCard, PermissionCard, UndeliveredNotes } from "./NeedsYou";
 import { BotHomeAside } from "./BotSuggestions";
 
 /**
@@ -50,6 +50,8 @@ export function BotHome({ bot, onOpenItem }: { bot: Bot; onOpenItem: (number: nu
                 {asking.map((entry) =>
                   entry.kind === "item" ? (
                     <ItemQuestionCard key={`item-${entry.item.number}`} bot={bot} item={entry.item} onOpen={() => onOpenItem(entry.item.number)} />
+                  ) : entry.kind === "permission" ? (
+                    <PermissionCard key={entry.requestId} bot={bot} entry={entry} />
                   ) : (
                     <AgentQuestionCard key={entry.requestId} bot={bot} entry={entry} />
                   ),

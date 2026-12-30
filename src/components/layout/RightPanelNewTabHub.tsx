@@ -15,6 +15,7 @@
 import { isMac } from "@/lib/platform";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  Bot,
   AlertCircle,
   ArrowDownToLine,
   Check,
@@ -239,6 +240,8 @@ export interface RightPanelNewTabHubProps {
   changesCount: number | null;
   checksFailing: boolean;
   activeSwarmId: string | null;
+  /** A bot's chat: its Bot tab can be opened again from here. */
+  hasBot?: boolean;
   hasArtifacts: boolean;
   hasBrowser: boolean;
   hasPorts: boolean;
@@ -348,6 +351,7 @@ export function RightPanelNewTabHub({
   changesCount,
   checksFailing,
   activeSwarmId,
+  hasBot = false,
   hasArtifacts,
   hasBrowser,
   hasPorts,
@@ -406,6 +410,16 @@ export function RightPanelNewTabHub({
   const primaryActions = useMemo<LauncherActionRow[]>(
     () => {
       const items: LauncherActionRow[] = [
+        ...(hasBot
+          ? [{
+              id: "bot",
+              testId: "hub-open-bot",
+              label: "Bot",
+              keywords: "bot work duties chats apps setup role memory",
+              icon: Bot,
+              onSelect: () => onOpenCoreTab("bot"),
+            }]
+          : []),
         {
           id: "changes",
           testId: "hub-open-changes",
@@ -498,7 +512,7 @@ export function RightPanelNewTabHub({
       ];
       return items;
     },
-    [isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, hasComputer, hasSwarm, isCloudDesktop, isRemote, activeSwarmId, onOpenCoreTab, onOpenHubTab],
+    [hasBot, isGit, changesCount, canOpenLocalShell, onOpenTerminal, hasBrowser, hasComputer, hasSwarm, isCloudDesktop, isRemote, activeSwarmId, onOpenCoreTab, onOpenHubTab],
   );
 
   const secondaryActions = useMemo<LauncherActionRow[]>(() => {
