@@ -790,22 +790,55 @@ pub fn keep(session: &str, tab: &str, seq: u64) -> Result<()> {
     })
 }
 
-fn in_workspace(candidate: &str, cwd: &str) -> bool {
-    crate::paths::canonicalize(candidate).is_ok_and(|p| p.starts_with(cwd)) && root(candidate).ok().as_deref() == Some(cwd)
+/// Whether the folder `candidate` belongs to the checkout `cwd`. None when Git
+/// did not answer, which is no word about the folder.
+fn stands_in(candidate: &str, cwd: &str) -> Option<bool> {
+    let Ok(folder) = crate::paths::canonicalize(candidate) else { return Some(false) };
+    if !folder.starts_with(cwd) {
+        return Some(false);
+    }
+    // A repository of its own below the checkout, as the worktrees the app
+    // makes inside a project are: a no that needs no Git, and there can be many.
+    // Only a no is told this way, since Git decides what a `.git` is worth.
+    let own = folder.ancestors().take_while(|above| *above != Path::new(cwd)).find(|above| above.join(".git").exists());
+    if own.is_some_and(is_repository_top) {
+        return Some(false);
+    }
+    root(candidate).ok().map(|root| root == cwd)
 }
 
-/// [`in_workspace`] for a walk over many chats: Git is asked once for each
-/// folder, not for each chat in it. Only for one walk: a folder can get a
-/// repository of its own later.
+/// Whether the `.git` in `folder` is one Git would take: a file that points to
+/// a Git directory that is there, or a directory with a HEAD. Git walks past
+/// anything else, and the folder then belongs to the checkout above.
+fn is_repository_top(folder: &Path) -> bool {
+    let git = folder.join(".git");
+    if git.is_dir() {
+        return git.join("HEAD").is_file() && git.join("objects").is_dir() && git.join("refs").is_dir();
+    }
+    std::fs::read_to_string(&git).is_ok_and(|text| {
+        text.strip_prefix("gitdir: ").is_some_and(|target| folder.join(crate::git::path_line(target)).join("HEAD").is_file())
+    })
+}
+
+/// [`stands_in`] for a walk over many chats: Git is asked once for each
+/// folder, not for each chat in it. Only what Git said is remembered: where it
+/// did not answer, the next chat there asks again. And only for one walk: a
+/// folder can get a repository of its own later.
 fn workspace_folders(cwd: &str) -> impl FnMut(&str) -> bool + '_ {
+    remembered(move |candidate| stands_in(candidate, cwd))
+}
+
+fn remembered(mut ask: impl FnMut(&str) -> Option<bool>) -> impl FnMut(&str) -> bool {
     let mut known = std::collections::HashMap::<String, bool>::new();
-    move |candidate| match known.get(candidate) {
-        Some(inside) => *inside,
-        None => {
-            let inside = in_workspace(candidate, cwd);
-            known.insert(candidate.to_string(), inside);
-            inside
+    move |candidate| {
+        if let Some(inside) = known.get(candidate) {
+            return *inside;
         }
+        let said = ask(candidate);
+        if let Some(inside) = said {
+            known.insert(candidate.to_string(), inside);
+        }
+        said == Some(true)
     }
 }
 fn idle(cwd: &str, allow_waiting: bool) -> Result<()> {
@@ -2758,6 +2791,38 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_starts_git_as_often_with_many_worktrees_in_the_project_as_with_one() {
+        let _home = store::temp_home();
+        let starts = |worktrees: usize| {
+            let (repo, session) = fixture();
+            for i in 0..worktrees {
+                let folder = repo.path().join(".raccoon/worktrees").join(format!("wt-{i}"));
+                git::run(repo.path(), &["worktree", "add", "-q", "-b", &format!("wt-{i}"), folder.to_str().unwrap()]).unwrap();
+                std::fs::create_dir(folder.join("below")).unwrap();
+                chat_in(&session, &folder);
+                chat_in(&session, &folder.join("below"));
+            }
+            git::take_starts_for_test();
+            observe_at(&session, 1, prompt(false));
+            git::take_starts_for_test()
+        };
+        // What Git is asked once for the whole process is asked here.
+        starts(1);
+        assert_eq!(starts(5), starts(1));
+    }
+
+    #[test]
+    fn where_git_gave_no_answer_the_next_chat_there_asks_again() {
+        let mut answers = [None, Some(true), Some(false)].into_iter();
+        let mut inside = remembered(|_| answers.next().unwrap());
+        assert!(!inside("here"), "no answer is no yes");
+        assert!(inside("here"), "asked again");
+        assert!(inside("here"), "and remembered");
+        assert!(!inside("there"));
+        assert!(!inside("there"), "a no is remembered too");
+    }
+
+    #[test]
     fn a_chat_belongs_to_the_checkout_its_folder_is_in() {
         let _home = store::temp_home();
         let (repo, session) = fixture();
@@ -2766,6 +2831,10 @@ mod tests {
             std::fs::create_dir(folder).unwrap();
         }
         git::run(&nested, &["init", "-q", "-b", "main"]).unwrap();
+        // Git walks past a `.git` that is none, and so does this.
+        let odd = repo.path().join("odd");
+        std::fs::create_dir_all(odd.join(".git")).unwrap();
+        let odd = chat_in(&session, &odd);
         let [below, nested, gone_chat] = [&below, &nested, &gone].map(|folder| chat_in(&session, folder));
         std::fs::remove_dir(&gone).unwrap();
 
@@ -2775,12 +2844,13 @@ mod tests {
         for _ in 0..2 {
             assert!(inside(&session.cwd));
             assert!(inside(&below.cwd));
+            assert!(inside(&odd.cwd));
             assert!(!inside(&nested.cwd), "a repository of its own");
             assert!(!inside(&gone_chat.cwd));
         }
         let prefix = |chat: &index::SessionEntry| format!("refs/raccoon-checkpoints/{}/discard-", chat.id);
         let discards: BTreeSet<_> = retention_state(&here).unwrap().discard_prefixes.into_iter().collect();
-        assert_eq!(discards, BTreeSet::from([prefix(&session), prefix(&below)]));
+        assert_eq!(discards, BTreeSet::from([prefix(&session), prefix(&below), prefix(&odd)]));
         observe_at(&session, 1, prompt(false));
     }
 
