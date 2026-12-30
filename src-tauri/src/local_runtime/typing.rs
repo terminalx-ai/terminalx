@@ -105,7 +105,7 @@ fn deliver_all(queue: &Mutex<HashMap<String, Waiting>>, mobile: &Registry, termi
             }
         };
         let outcome = mobile.desktop_input(id, || match manager {
-            Some(manager) => manager.with_raw_terminal_input(id, || terminals.write_for_process(id, pid, &chunk)),
+            Some(manager) => manager.with_raw_terminal_input(id, &chunk, || terminals.write_for_process(id, pid, &chunk)),
             None => terminals.write_for_process(id, pid, &chunk),
         });
         let (written, failure) = match outcome {

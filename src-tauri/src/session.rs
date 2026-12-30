@@ -21632,11 +21632,25 @@ impl SessionManager {
     }
 }
 
+/// Whether `bytes` are nothing but what a terminal says by itself, and nobody typed: focus in or out, or the answer to
+/// a cursor, device, mode or window query. Stricter than `isTerminalReport` in src/lib/cloudTerminals.ts: a program takes
+/// these whole or drops them whole. The answer to a colour query and the like carries free text, which one that does not
+/// expect it reads as keys, and a key may answer what the agent asks. The cursor's place without `?` is Shift+F3 too.
+/// Those count as typed: the turn does not go on by itself, and the person is asked.
+fn is_terminal_report(bytes: &[u8]) -> bool {
+    static REPORTS: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(r"\A(?:\x1b\[[IO]|\x1b\[\?[0-9;]*R|\x1b\[[?>]?[0-9;]*c|\x1b\[\??[0-9;]*\$y|\x1b\[[0-9;]*t)+\z").unwrap()
+    });
+    REPORTS.is_match(bytes)
+}
+
 impl SessionManager {
     /// Raw terminal input can change stance without a reliable report. Latch
     /// this launch unknown for Everyone until a managed replacement; a delayed
     /// provider report from before the raw write cannot make it safe again.
-    pub(crate) fn with_raw_terminal_input<T>(&self, pane: &str, write: impl FnOnce() -> Result<T>) -> Result<T> {
+    /// So does what the terminal says by itself ([`is_terminal_report`]). But
+    /// showing or leaving it is no typing: the turn is still its owner's.
+    pub(crate) fn with_raw_terminal_input<T>(&self, pane: &str, bytes: &[u8], write: impl FnOnce() -> Result<T>) -> Result<T> {
         let entries: Vec<(String, Arc<Mutex<TabRuntime>>)> = self
             .tabs
             .lock()
@@ -21649,6 +21663,10 @@ impl SessionManager {
             if let Engine::Cli(cli) = &rt.engine {
                 if cli.pane_id == pane {
                     rt.collaboration_raw = Some(cli.tail.clone());
+                    if is_terminal_report(bytes) {
+                        drop(rt);
+                        return write();
+                    }
                     rt.non_local_input_rev = rt.non_local_input_rev.wrapping_add(1);
                     rt.turn_local_owner_generation = None;
                     drop(rt);

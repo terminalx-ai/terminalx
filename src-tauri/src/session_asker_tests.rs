@@ -542,6 +542,48 @@ fn a_tab_says_when_it_goes_on_by_itself_and_only_while_it_does() {
     assert_ne!(row(&asked), at_work);
 }
 
+/// Showing or leaving the terminal makes it say something by itself. Nobody typed: the turn is still its owner's, and
+/// its timer still runs. A key that was typed takes both away.
+#[test]
+#[cfg(unix)]
+fn what_a_terminal_says_by_itself_does_not_keep_a_turn_from_going_on() {
+    let reports = ["\x1b[I", "\x1b[O", "\x1b[O\x1b[I", "\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[?2026;2$y", "\x1b[?24;80R", "\x1b[8;24;80t"];
+    let typed = ["", "a", "\r", "\x1b", "\x1b[A", "\x1bOP", "\x1b[1;2R", "\x1b[Ix", "\x1b[I\r", "\x1b[200~pasted\x1b[201~", "\x1b[<0;10;5M",
+        // Free text between two ends: keys, to a program that expects no answer.
+        "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\", "\x1b]1\x07", "\x1b]y\x07", "\x1bP>|xterm.js(5.5.0)\x1b\\", "\x1bPy\x1b\\", "\x1b[I\x1b]1\x07"];
+    for bytes in reports { assert!(is_terminal_report(bytes.as_bytes()), "{bytes:?}"); }
+    for bytes in typed { assert!(!is_terminal_report(bytes.as_bytes()), "{bytes:?}"); }
+
+    let input = |asked: &Asked, bytes: &str| {
+        let pane = asked.rig.manager.pane_of(SESSION, TAB).unwrap().pane_id;
+        asked.rig.rt().lock().unwrap().collaboration_raw = None;
+        asked.rig.manager.with_raw_terminal_input(&pane, bytes.as_bytes(), || Ok(())).unwrap();
+        // For a shared chat its mode is unknown after anything at all.
+        assert!(asked.rig.rt().lock().unwrap().collaboration_raw.is_some(), "{bytes:?}");
+    };
+    for (bytes, goes_on) in [("\x1b[I", true), ("a", false)] {
+        // In the turn, before it is cut off.
+        let asked = Asked::new();
+        asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap();
+        asked.rig.up();
+        asked.takes(TEXT);
+        input(&asked, bytes);
+        loses_its_connection(&asked);
+        assert_eq!(timer(&asked).is_some(), goes_on, "{bytes:?} in the turn");
+        drop(asked);
+
+        // While it waits to go on.
+        let asked = Asked::new();
+        asked.rig.manager.send_from_person(SESSION, TAB, TEXT.into(), Vec::new(), None, Vec::new(), None).unwrap();
+        asked.rig.up();
+        asked.takes(TEXT);
+        loses_its_connection(&asked);
+        timer(&asked).expect("it goes on by itself");
+        input(&asked, bytes);
+        assert_eq!(asked.rig.manager.auto_resume().get(SESSION, TAB).is_some_and(|entry| entry.status.is_pending()), goes_on, "{bytes:?} while it waits");
+    }
+}
+
 /// A phone asked for the turn. It goes on, though the phone is out of reach by then, and only while it is paired.
 #[test]
 #[cfg(unix)]
