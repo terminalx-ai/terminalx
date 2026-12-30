@@ -25,6 +25,13 @@ async function reachable(locator, why) {
   });
   check(geometry.fits && geometry.hit, `${why}: ${JSON.stringify(geometry)}`);
 }
+/** Both ends of a drag in sight and away from the list's edges, where dnd-kit scrolls the list under the pointer. */
+async function dragBetween(handle, target, why) {
+  await target.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await reachable(handle, `${why}: the handle`);
+  await reachable(target.getByTestId("cloud-section-row"), `${why}: the section`);
+  return { from: await handle.boundingBox(), to: await target.boundingBox() };
+}
 async function menu(page, name) {
   const trigger = page.getByRole("button", { name: `Menu for section ${name}`, exact: true });
   await trigger.locator("..").locator("..").hover();
@@ -121,8 +128,7 @@ try {
           .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => {}))));
       };
       await dropEnded();
-      await handle.scrollIntoViewIfNeeded();
-      const from = await handle.boundingBox(), to = await target.boundingBox();
+      const { from, to } = await dragBetween(handle, target, `${width}px drag into a section`);
       await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
       await page.mouse.down(); await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
       // dnd-kit drops on the section it last found under the pointer, found in a render after a move. Released before
@@ -134,7 +140,7 @@ try {
       check(await page.getByRole("group", { name: "Empty section", exact: true }).getByTestId("cloud-workspace-group").count() === 0, `${width}px pointer moves a workspace into an empty section`);
       const beforeOutside = await target.getByTestId("cloud-workspace-group").count();
       await dropEnded();
-      const start = await handle.boundingBox();
+      const { from: start } = await dragBetween(handle, target, `${width}px drag out of all sections`);
       await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2); await page.mouse.down();
       await page.mouse.move(900, 100, { steps: 12 });
       // Let go once the workspace is held and dnd-kit's last word puts it over no section: it drops on that word's section.

@@ -68,10 +68,13 @@ export function rowStatusText(status: StatusDescription): string {
   return wants && status.id !== "needs_permission" ? statusText({ label: wants.label, pr: status.pr }) : statusText(status);
 }
 
-/** The word where a row's mark and time would be; it gives way to the row's actions as they do. */
+/**
+ * The word where a row's mark and time would be; it gives way to the row's actions as they do. A flex box: as text it
+ * stood in a line box of its own, which made its row one pixel taller than the others.
+ */
 export function RowStatusWord({ pill, ...rest }: { pill: RowPill } & Record<`data-${string}`, string>) {
   return (
-    <span aria-hidden data-testid="row-status-pill" data-status-tone={pill.tone} {...rest} className={cn("shrink-0 whitespace-nowrap", yieldsToRowActions)}>
+    <span aria-hidden data-testid="row-status-pill" data-status-tone={pill.tone} {...rest} className={cn("flex shrink-0 items-center whitespace-nowrap", yieldsToRowActions)}>
       <StateWord tone={PILL_TONE[pill.tone]}>{pill.label}</StateWord>
     </span>
   );

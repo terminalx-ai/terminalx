@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // PRO-384: the sidebar as 02.01, 02.04, 02.13, 02.14, 02.18 and 02.19 draw it, at 1440 wide in dark and light.
-// Grouped by project and by status: rows named by their session's title in the UI font at 14px, 32px for a title of one
-// line and whole over two when it is longer, with no gap between rows, every session of a project listed, pinned ones in a Pinned group, sections headed by their icon,
+// Grouped by project and by status: rows named by their session's title in the UI font at 14px, by project each 48px
+// with its branch on a second line, or without that line 32px and a longer title whole over two, with no gap between rows, every session of a project listed, pinned ones in a Pinned group, sections headed by their icon,
 // name and count under Sections with Projects below, the designed destinations with their shortcuts, an inset
 // rounded selection, 13px list headings, row meta of 12px or more, status headers chevron first with a +, a "View" text
 // button with Group by and Sort by, and the cloud organization as one row of its own with no "no repo" folders.
@@ -15,9 +15,10 @@ import { FOCUS_NEXT, launch, open, report, serve, sidebar } from "./harness.mjs"
 const shots = process.env.SCREENSHOTS;
 if (shots) await mkdir(shots, { recursive: true });
 
-function setup({ layout }) {
+function setup({ layout, secondLine }) {
   const { answers } = window.__PW_STUB__;
   localStorage.setItem("raccoon.prefs", JSON.stringify({ panelOpen: false, lastAgent: "claude", sidebarLayout: layout, sidebarWidth: 268, branchSessions: "sidebar", animations: false }));
+  if (!secondLine) localStorage.setItem("raccoon.prefs.sidebar.main", JSON.stringify({ sidebarLayout: layout, sidebarSecondLine: false }));
   const now = Date.now();
   const at = (minutes) => new Date(now - minutes * 60_000).toISOString();
   const session = (id, title, projectPath, branch, minutes, extra = {}, tabStatus = "idle") => ({
@@ -50,12 +51,12 @@ const server = await serve();
 const browser = await launch();
 let failed = 0;
 const runs = shots
-  ? ["simple", "status"].flatMap((layout) => ["dark", "light"].map((colorScheme) => ({ layout, colorScheme })))
-  : [{ layout: "simple", colorScheme: "dark" }, { layout: "status", colorScheme: "light" }];
+  ? ["simple", "status"].flatMap((layout) => ["dark", "light"].map((colorScheme) => ({ layout, colorScheme, secondLine: true })))
+  : [{ layout: "simple", colorScheme: "dark", secondLine: true }, { layout: "simple", colorScheme: "light", secondLine: false }, { layout: "status", colorScheme: "light", secondLine: true }];
 try {
-  for (const { layout, colorScheme } of runs) {
-    const name = `${layout === "simple" ? "by project" : "by status"}, ${colorScheme}, 1440`;
-    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ layout })});`, colorScheme });
+  for (const { layout, colorScheme, secondLine } of runs) {
+    const name = `${layout === "simple" ? "by project" : "by status"}${secondLine ? "" : " without the second line"}, ${colorScheme}, 1440`;
+    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ layout, secondLine })});`, colorScheme });
     page.setDefaultTimeout(30_000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -79,6 +80,21 @@ try {
         const lines = Math.round(box(title).height / Number.parseFloat(getComputedStyle(title).lineHeight));
         return title.scrollHeight <= title.clientHeight + 1 && (lines === 1 ? Math.round(box(row).height) === 32 : lines === 2 && box(row).height <= 54);
       };
+      // Whole, or cut only where the row's state and time begin: the agent's icon (f04a33859) takes the room of a few letters.
+      const reachesMeta = (title) => {
+        const row = title.closest("[data-row-sessions]");
+        // What the row draws after the title: a state's mark, then the time.
+        const after = [...row.querySelectorAll("[data-row-meta], [data-testid^='row-']")].map((node) => box(node)).filter((rect) => rect.width > 0 && rect.left >= box(title).right - 1).map((rect) => rect.left);
+        const reaches = after.length > 0 && Math.min(...after) - box(title).right <= 12;
+        return (title.scrollWidth <= title.clientWidth + 1 || reaches) && box(title).width >= box(row).width * 0.5;
+      };
+      // With the second line every row has one height, whatever it says or wants: a title of one line, and one line of 16px under it.
+      const twoLines = (row) => {
+        const title = row.querySelector("[data-row-title]");
+        const line = row.querySelector('[data-testid="row-second-line"]');
+        return !!line && Math.round(box(line).height) === 16 && box(line).top >= box(title).bottom - 1 && box(line).bottom <= box(row).bottom
+          && Math.round(box(title).height / Number.parseFloat(getComputedStyle(title).lineHeight)) === 1 && reachesMeta(title) && Math.round(box(row).height) === 48;
+      };
       const gaps = groupRows.slice(1).map((row, i) => Math.round(box(row).top - box(groupRows[i]).bottom));
       const section = nav.querySelector('[data-local-section="release"]');
       const sectionHeader = section?.querySelector('button[aria-expanded]');
@@ -97,6 +113,7 @@ try {
         branchText: titles.some((title) => /raccoon\/|approval diff/.test(title?.textContent ?? "")),
         monoInRows: local.some((row) => [...row.querySelectorAll("span")].some((span) => span.textContent && !span.closest("[data-row-meta]") && /mono/i.test(style(span).fontFamily))),
         titlesWhole: local.every((row) => whole(row) && !row.querySelector('[data-testid="row-second-line"]')),
+        twoLines: local.every(twoLines),
         // By status: two lines of one fixed height for a session that wants attention, one line for an idle one.
         shaped: local.every((row) => row.dataset.rowLines === "2" ? Math.round(box(row).height) === 46 && !!row.querySelector('[data-testid="row-second-line"]') : box(row).height <= 34 && !row.querySelector('[data-testid="row-second-line"]')),
         faces: document.querySelectorAll('[data-testid="bot-face"], [data-testid="chat-mark"], [data-testid="chat-preview"]').length,
@@ -107,14 +124,7 @@ try {
         sectionIcon: sectionHeader ? sectionHeader.firstElementChild?.textContent : null,
         sectionChevronFirst: !!sectionHeader?.firstElementChild?.querySelector("svg.lucide-chevron-down, [data-icon='ChevronDown']"),
         sectionLabel: sectionHeader?.getAttribute("aria-label"),
-        // Whole, or cut only where the row's state and time begin: the agent's icon (f04a33859) takes the room of a few letters.
-        sectionTitlesWhole: sectionTitles.length > 0 && sectionTitles.every((title) => {
-          const row = title.closest("[data-row-sessions]");
-          // What the row draws after the title: a state's mark, then the time.
-          const after = [...row.querySelectorAll("[data-row-meta], [data-testid^='row-']")].map((node) => box(node)).filter((rect) => rect.width > 0 && rect.left >= box(title).right - 1).map((rect) => rect.left);
-          const reaches = after.length > 0 && Math.min(...after) - box(title).right <= 12;
-          return (title.scrollWidth <= title.clientWidth + 1 || reaches) && box(title).width >= box(row).width * 0.5;
-        }),
+        sectionTitlesWhole: sectionTitles.length > 0 && sectionTitles.every(reachesMeta),
         sectionLocation: section ? /terminalx ·|raccoon\//.test(section.textContent) : null,
         headings: headings.map((heading) => heading.textContent),
         headingsStyled: headings.length > 0 && headings.every((heading) => style(heading).fontSize === "13px" && Number(style(heading).fontWeight) >= 500),
@@ -225,7 +235,7 @@ try {
       await page.screenshot({ path: join(shots, `sidebar-design-${layout}-${colorScheme}.png`), clip: { x: box.x, y: box.y, width: box.width, height: box.height } });
     }
 
-    // The View popover: compact 5-row default (Group by >, Sort by >, Archived only, Select sessions, Advanced), expanding to Filters, Subtitle, Decorations, Auto Pin, Mark All as Read.
+    // The View popover: compact 6-row default (Group by >, Sort by >, Archived only, Second line, Select sessions, Advanced), expanding to Filters, Pin automatically, Mark all as read.
     const view = rail.getByTestId("sidebar-filter");
     const viewLabel = ((await view.getAttribute("aria-label")) ?? "").trim();
     await view.click();
@@ -263,11 +273,13 @@ try {
     failed += report(name, {
       "rows are named by their session's title, not a branch": titles.every((title) => facts.titles.includes(title)) && !facts.branchText,
       "titles are in the UI font at 14px, with no mono label in the row": facts.fonts.every((font) => !/mono/i.test(font)) && facts.sizes.every((size) => size === "14px") && !facts.monoInRows,
-      [layout === "simple" ? "rows are their title, whole on one line or two, with no bot faces or location lines" : "rows are two lines when they want attention and one when idle, with no bot faces"]: (layout === "simple" ? facts.titlesWhole : facts.shaped) && facts.faces === 0,
+      [layout !== "simple" ? "rows are two lines when they want attention and one when idle, with no bot faces"
+        : secondLine ? "rows are their title on one line, cut only where its state or time begins, and one line under it, all 48px, with no bot faces"
+        : "rows are their title, whole on one line or two, with no bot faces or location lines"]: (layout !== "simple" ? facts.shaped : secondLine ? facts.twoLines : facts.titlesWhole) && facts.faces === 0,
       ...(layout === "simple" ? {
         "a section's titles take their row, with no project · branch label": facts.sectionTitlesWhole && facts.sectionLocation === false,
         "a project lists all its sessions, with no View all": facts.groupCount === 4 && !facts.viewAll,
-        "rows stand edge to edge, 32px for a title of one line": facts.gaps.length > 0 && facts.gaps.every((gap) => gap <= 1 && gap === facts.gaps[0]) && facts.rowHeights.includes(32),
+        [`rows stand edge to edge, ${secondLine ? "each 48px" : "32px for a title of one line"}`]: facts.gaps.length > 0 && facts.gaps.every((gap) => gap <= 1 && gap === facts.gaps[0]) && (secondLine ? facts.rowHeights.every((height) => height === 48) : facts.rowHeights.includes(32)),
         "pinned sessions are in the Pinned group, not their project": facts.pinned,
         "a section's header is its icon, name and count, with no leading chevron": facts.sectionIcon === "🚀" && !facts.sectionChevronFirst && facts.sectionLabel === "Release 0.9 2",
         "Sections heads the sections, and Projects (or Local, beside an organization) follows them": facts.headings[0] === "Sections" && facts.sectionsBeforeProjects,
@@ -299,17 +311,18 @@ try {
       "row meta is at least 12px": facts.metaSizes.length > 0 && facts.metaSizes.every((size) => size >= 12),
       "the organization is one row: its mark, name and cloud note": facts.orgMark && /cloud/.test(facts.orgNote ?? ""),
       "cloud sessions are compact single-line rows, with no no-repo chip or guide line": !facts.noRepo && !facts.cloudGuideLines && facts.cloudRowHeights.every((height) => height >= 30 && height <= 34),
-      "View is a compact 5-row popover with Group by / Sort by flyouts and expandable Advanced section, and Select sessions":
+      "View is a compact 6-row popover with Group by / Sort by flyouts and expandable Advanced section, and Select sessions":
         viewLabel.startsWith("View") &&
-        collapsedRows.length === 5 &&
+        collapsedRows.length === 6 &&
         collapsedRows[0].startsWith("Group by") &&
         collapsedRows[1].startsWith("Sort by") &&
         collapsedRows[2] === "Archived only" &&
-        collapsedRows[3] === "Select sessions" &&
-        collapsedRows[4] === "Advanced" &&
+        collapsedRows[3] === "Second line" &&
+        collapsedRows[4] === "Select sessions" &&
+        collapsedRows[5] === "Advanced" &&
         JSON.stringify(groupChoices) === JSON.stringify(["Project", "Repo", "Environment", "Status", "None"]) &&
         JSON.stringify(sortChoices) === JSON.stringify(["Last response", "Created", "Manual order"]) &&
-        JSON.stringify(expandedRows.slice(5)) === JSON.stringify(["Filters", "Subtitle", "Decorations", "Pin automatically", "Mark all as read"]),
+        JSON.stringify(expandedRows.slice(6)) === JSON.stringify(["Filters", "Pin automatically", "Mark all as read"]),
       "the sidebar does not scroll sideways": !facts.sideways,
       "no browser errors": errors.length === 0,
     }, { facts, names, chips, titlebarButtons, footerButtons, footerAtRest, footerNarrow, footerWithSession, prsWithoutSession, topChromeHeight, selected, archivedEntryVisible, archivedEntryCount, archivedViewOk, viewLabel, collapsedRows, groupChoices, sortChoices, expandedRows, errors });
@@ -336,7 +349,7 @@ try {
       // A found update, as the first background check reports it.
       answers.app_update_check = { id: "synthetic-update", version: "99.0.0" };
     };
-    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ layout: "simple" })});(${busy})();`, colorScheme });
+    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ layout: "simple", secondLine: true })});(${busy})();`, colorScheme });
     page.setDefaultTimeout(30_000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -418,7 +431,7 @@ try {
       answers.app_update_check = { id: "synthetic-update", version: "99.0.0" };
       answers.agent_updates_check = [{ harness: "claude", name: "Claude Code", installed: "2.1.341", latest: "2.1.358", behind: true, offer: { action: "run", command: "claude update", installedWith: null, inPlace: false } }];
     };
-    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ layout: "simple" })});(${everything})(${JSON.stringify({ accountRow })});`, colorScheme: "light" });
+    const page = await open(browser, server.url, { cloud: true, localProjects: 1 }, { width: 1440, height: 900 }, { extra: `(${setup})(${JSON.stringify({ layout: "simple", secondLine: true })});(${everything})(${JSON.stringify({ accountRow })});`, colorScheme: "light" });
     page.setDefaultTimeout(30_000);
     const rail = await sidebar(page);
     const footer = rail.getByTestId(accountRow ? "sidebar-account-row" : "sidebar-footer");
