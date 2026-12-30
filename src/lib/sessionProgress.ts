@@ -4,6 +4,7 @@ import { progressInput, progressOf, type Progress } from "@terminalx/portable/pr
 import type { Transcript } from "@/lib/transcript";
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { useRun } from "@/lib/orchestration";
+import { useGoesOnSoon } from "@/lib/sessionAutoResume";
 import { useSessionSwarmInfo } from "@/lib/swarmCommand";
 import { useLiveSwarmBoard, type SwarmRpcClient } from "@/lib/swarmClient";
 import type { SessionEntry, TabEntry } from "@/types/session";
@@ -44,12 +45,14 @@ export function useSessionProgress({ transcript, session, tab, working, local, e
   const found = useRun(session.id, enabled && local && (!!session.bot || runsOn));
   const run = found?.lead && (!found.lead.tabId || found.lead.tabId === tab.id) ? found : null;
   const now = useMinute(enabled && (working || tab.status === "waiting"));
+  // A chat that was cut off waits, but until it goes on by itself it needs nobody: at work, as its row says.
+  const goesOn = useGoesOnSoon(tab.status === "waiting" ? tab.goesOnAt : null);
 
   return useMemo(() => {
     if (!enabled) return null;
-    const own = progressInput(transcript, { working, now, ...(tab.status === "waiting" ? { phase: "waiting" as const } : {}) });
+    const own = progressInput(transcript, { working, now, ...(goesOn ? { phase: "working" as const } : tab.status === "waiting" ? { phase: "waiting" as const } : {}) });
     if (!own) return null;
     const input = { ...own, branch: session.rowStatus };
     return progressOf(run ? withRun(input, run, transcript.turns) : team && !team.supersededBy ? withTeam(input, team, transcript.turns, tab.id) : input);
-  }, [enabled, transcript, working, now, tab.status, tab.id, session.rowStatus, run, team]);
+  }, [enabled, transcript, working, now, goesOn, tab.status, tab.id, session.rowStatus, run, team]);
 }

@@ -106,6 +106,19 @@ describe("the standing line over the message box", () => {
     expect([line() !== null, offer()]).toEqual([true, null]);
   });
 
+  it("needs nobody while the chat is about to go on by itself, as its row says", async () => {
+    session.tabs[0] = { ...session.tabs[0], status: "waiting", goesOnAt: Date.now() + 10_000 };
+    const { rerender } = render(view());
+    await act(async () => {});
+    emit(says("Mend it"), ...steps(...PLAN), { type: "turn_completed", status: "error" } as Payload, { type: "recovery", kind: "disconnected" } as Payload);
+    expect(spoken()).toBe("Working · 1 of 3 done · Now: Mend it");
+    // Told not to go on, it waits for the person.
+    session = { ...session, tabs: [{ ...session.tabs[0], goesOnAt: null }] };
+    act(() => { upsertSession(session); });
+    rerender(view());
+    expect(spoken()).toBe("Needs you · 1 of 3 done · Now: Mend it");
+  });
+
   it("takes no room when nothing is known", async () => {
     session.tabs[0].status = "completed";
     render(view());
