@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TabEntry } from "@/types/session";
 import type { Turn } from "@/lib/transcript";
-import { ContextPopover, sessionEstimate, TurnDetailsPopover } from "./UsagePopovers";
+import { ContextPopover, sessionEstimate, TurnDetailsPopover, turnRange } from "./UsagePopovers";
 
 const { check, readiness, status } = vi.hoisted(() => ({
   check: vi.fn(async () => ({ state: "ready", loginMethod: "Claude account", plan: "max" })),
@@ -192,6 +192,30 @@ describe("turn details", () => {
     expect(dialog.querySelector("[class*='text-[11px]'], [class*='text-[10px]']")).toBeNull();
     fireEvent.keyDown(dialog, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("names the end's day only when the turn ran past midnight, and keeps the end apart from the start", () => {
+    const at = (day: number, hour: number, minute: number) => new Date(2026, 10, day, hour, minute, 5).toISOString();
+    const words = (day: number, hour: number, minute: number) => ({
+      day: new Date(2026, 10, day).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }),
+      time: new Date(2026, 10, day, hour, minute, 5).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" }),
+    });
+    const noon = words(20, 12, 17);
+    const later = words(20, 12, 18);
+    const next = words(21, 12, 18);
+    expect(turnRange(at(20, 12, 17), at(20, 12, 18))).toEqual({ began: `${noon.day} · ${noon.time}`, ended: `→ ${later.time}` });
+    expect(turnRange(at(20, 12, 17), at(21, 12, 18))).toEqual({ began: `${noon.day} · ${noon.time}`, ended: `→ ${next.day} · ${next.time}` });
+    expect(turnRange(at(20, 12, 17), "")).toEqual({ began: `${noon.day} · ${noon.time}`, ended: null });
+    expect(turnRange("", at(20, 12, 18))).toBeNull();
+  });
+
+  it("cuts neither end of the time range", async () => {
+    render(<TurnDetailsPopover turn={{ ...turn, ts: "2026-11-05T10:00:00Z" }}>Worked</TurnDetailsPopover>);
+    fireEvent.click(screen.getByRole("button", { name: "Turn details" }));
+    const line = await screen.findByTestId("turn-range");
+    expect(line.className).not.toContain("truncate");
+    const range = turnRange("2026-11-05T10:00:00Z", turn.completed!.ts)!;
+    expect([...line.children].map((part) => part.textContent)).toEqual([range.began, range.ended]);
   });
 
   it("takes the tab's settings for a turn without its own record, unless they changed since", async () => {
