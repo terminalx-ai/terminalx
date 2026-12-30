@@ -16,6 +16,16 @@ impl SessionManager {
         }
     }
 
+    /// The tab's agent runs over pipes, as in the chats a person opens, started with `token`.
+    pub(crate) fn install_review_test_pipes(&self, session: &str, tab: &str, token: &str) {
+        self.structured_chat.install_for_tests(session, tab, token);
+        self.runtime(session, tab).unwrap().lock().unwrap().engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
+            session_key: crate::structured_chat::tab_key(session, tab),
+            provider: crate::structured_chat::provider::ProviderKind::Claude,
+            provider_session_id: None,
+        });
+    }
+
     pub(crate) fn install_review_test_cli(&self, session: &str, tab: &str, token: &str) {
         self.runtime(session, tab).unwrap().lock().unwrap().engine = Engine::Cli(CliTab {
             usage_account: None,

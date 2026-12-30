@@ -725,3 +725,34 @@ fn an_agent_answers_only_the_notes_the_person_sent_to_its_own_tab() {
     assert_eq!(events.len(), 2);
     assert!(!serde_json::to_string(&(&events, &result)).unwrap().contains("secret-"));
 }
+
+#[test]
+fn a_chat_over_pipes_answers_a_note_with_the_secret_of_its_running_agent_only() {
+    let _home = crate::store::temp_home();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("foo.ts"), "first\nsecond").unwrap();
+    let session = session(root.path());
+    let (tab, other) = (&session.tabs[1].id, &session.tabs[0].id);
+    let (service, _) = headless_service();
+    let store = crate::store::root().unwrap();
+    let workspace = review_comments::workspace_key(Path::new(&session.cwd)).unwrap();
+    let anchor = Anchor { path: "foo.ts".into(), side: Side::After, start_line: 1, end_line: 1, line_text: "first".into(), base: Some("a".repeat(40)), original_path: None, context_before: vec![], context_after: vec![] };
+    let note = review_comments::apply(&store, &workspace, Action::Save { anchor: Box::new(anchor), note: "Why?".into(), expected: None, author: Author::default() }).unwrap().remove(0);
+    let to = review_comments::Recipient { session_id: session.id.clone(), tab_id: tab.clone() };
+    review_comments::apply(&store, &workspace, Action::Sent { comments: vec![review_comments::Revision { id: note.id.clone(), revision: note.revision }], to: Some(to) }).unwrap();
+    let ask = |token: &str| service.execute("review.answer", json!({"hookToken": token, "caller": {"session": session.id, "tab": tab}, "note": note.id[note.id.len() - 8..], "body": "It is the header."}), "one");
+
+    service.manager.install_review_test_pipes(&session.id, tab, "first-start");
+    service.manager.install_review_test_pipes(&session.id, other, "another-chat");
+    assert_eq!(ask("first-start").unwrap()["comment"]["answers"][0]["text"], "It is the header.");
+    for wrong in ["", "another-chat", "first-star"] {
+        assert_eq!(ask(wrong).unwrap_err().code, "unauthorized", "{wrong:?}");
+    }
+    // Started again, only the new agent is the chat's.
+    service.manager.install_review_test_pipes(&session.id, tab, "second-start");
+    assert_eq!(ask("first-start").unwrap_err().code, "unauthorized");
+    assert_eq!(ask("second-start").unwrap()["comment"]["answers"].as_array().unwrap().len(), 2);
+    // Stopped, none is.
+    service.manager.structured_chat().stop_session(&session.id, tab).unwrap();
+    assert_eq!(ask("second-start").unwrap_err().code, "unauthorized");
+}
