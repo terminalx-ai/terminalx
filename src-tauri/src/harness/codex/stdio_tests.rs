@@ -46,6 +46,8 @@ fn codex_stdio_handshake_resume_and_acceptance() {
 fn codex_stdio_compaction_exit_and_turn_lifecycle() {
     compact_command_is_never_a_user_input_or_a_model_turn();
     exit_closes_start_admission_but_preserves_buffered_completion();
+    what_codex_wrote_before_it_exited_counts_until_it_is_read_out();
+    a_prompt_is_never_written_until_its_first_byte_is_out();
     late_turn_start_response_cannot_reopen_a_completed_turn();
     errors_carry_evidence_without_fabricating_a_compaction_result();
     buffered_requests_after_exit_do_not_mask_positive_compaction_evidence();
@@ -185,6 +187,38 @@ fn exit_closes_start_admission_but_preserves_buffered_completion() {
     assert!(matches!(&client.handle(&item("item/completed", "thread")).unwrap()[..], [Action::Lifecycle(Observation::ItemCompleted { .. })]));
     assert!(client.handle(&item("item/completed", "another-thread")).unwrap().is_empty());
     assert!(client.prompt("never replay".into(), vec![]).is_err());
+}
+
+/// The process is seen to end before the last of its output is read.
+fn what_codex_wrote_before_it_exited_counts_until_it_is_read_out() {
+    let (mut client, actions) = ready("hello");
+    let request = wire(&actions).remove(0);
+    client.leave();
+    assert!(client.unaccepted());
+    let taken = client.handle(&json!({"id": request["id"], "result":{"turn":{"id":"turn"}}}).to_string()).unwrap();
+    assert!(matches!(&taken[..], [Action::Accepted]));
+    assert!(turn(&mut client).iter().any(|action| matches!(action, Action::Emit(Payload::TurnStarted { .. }))));
+    assert!(client.handle(&approval()).unwrap().is_empty(), "nobody is left to be answered");
+    let ended = client.handle(r#"{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}"#).unwrap();
+    assert!(ended.iter().any(|action| matches!(action, Action::Emit(Payload::TurnCompleted { status: TurnStatus::Ok, .. }))));
+    assert!(client.prompt("never replay".into(), vec![]).is_err());
+    client.read_out();
+    client.leave();
+    assert!(!client.unread() && turn(&mut client).is_empty());
+}
+
+/// Only a prompt of which nothing is out was certainly not received.
+fn a_prompt_is_never_written_until_its_first_byte_is_out() {
+    let (mut client, _) = ready("hello");
+    assert!(!client.never_written(), "not handed to the writer");
+    client.prompt_queued();
+    assert!(client.never_written());
+    client.prompt_begun();
+    assert!(!client.never_written());
+    client.prompt_queued();
+    assert!(client.never_written());
+    turn(&mut client);
+    assert!(!client.never_written(), "a turn of Codex's own is what is lost then");
 }
 
 fn late_turn_start_response_cannot_reopen_a_completed_turn() {

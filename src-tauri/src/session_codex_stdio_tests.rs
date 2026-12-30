@@ -14,6 +14,19 @@ pub(super) fn before_native_spawn() {
     if let Some(hook) = hook { hook(); }
 }
 
+type LineHook = Arc<dyn Fn(&str) + Send + Sync>;
+/// Called with each line of Codex's before it is taken in, and before its end is.
+static BEFORE_LINE: Mutex<Option<LineHook>> = Mutex::new(None);
+static BEFORE_END: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+pub(super) fn before_line(line: &str) {
+    let hook = BEFORE_LINE.lock().unwrap().clone();
+    if let Some(hook) = hook { hook(line); }
+}
+pub(super) fn before_end() {
+    let hook = BEFORE_END.lock().unwrap().clone();
+    if let Some(hook) = hook { hook(); }
+}
+
 thread_local! {
     static FULL_PIPE: std::cell::RefCell<Option<mpsc::Sender<()>>> = const { std::cell::RefCell::new(None) };
     static HANDOFF_FENCED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -575,7 +588,8 @@ while IFS= read -r line; do
       [ "$mode" = open ] && continue
       [ "$mode" = stubborn ] && { trap '' TERM; continue; }
       printf '{"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn","status":"completed"}}}\n'
-      [ "$mode" = leave ] && exit 0 ;;
+      [ "$mode" = leave ] && exit 0
+      [ "$mode" = linger ] && { trap - EXIT; exit 0; } ;;
   esac
 done
 "#;
@@ -592,6 +606,26 @@ fn tried_codex_case(case: &str) {
 #[cfg(unix)]
 #[test]
 fn a_codex_that_ends_while_idle_is_started_again_by_the_next_message() { tried_codex_case("tried-codex-leaves"); }
+
+/// Its process is seen to end before its last lines are read: the turn they end is finished, and not cut off.
+#[cfg(unix)]
+#[test]
+fn a_turn_codex_finished_before_it_ended_is_finished() { tried_codex_case("tried-codex-leaves-unread"); }
+
+/// Nobody has noticed that it ended when the next message is sent.
+#[cfg(unix)]
+#[test]
+fn a_message_to_a_codex_that_has_just_ended_starts_another() { tried_codex_case("tried-codex-leaves-unseen"); }
+
+/// What it left running keeps its output open: that is ended first, and no other session's message waits meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_message_that_waits_for_the_end_of_codex_holds_no_other_session_up() { tried_codex_case("tried-codex-lingers"); }
+
+/// It ends after the message was sent and before a byte of it was written: the message was certainly not received.
+#[cfg(unix)]
+#[test]
+fn a_message_that_was_never_written_is_not_called_unconfirmed() { tried_codex_case("tried-codex-unwritten"); }
 
 /// Codex may begin a turn of its own just as a message is on its way: the message waits for that turn, as any message
 /// sent while Codex works.
@@ -656,10 +690,98 @@ fn tried_codex_fixture(case: &str) {
     let ended = |turns: usize| events().iter().filter(|event| matches!(event.payload, Payload::TurnCompleted { .. })).count() == turns;
     let warned = || events().iter().filter(|event| matches!(event.payload, Payload::Error { .. } | Payload::Recovery { kind: Some(_) })).map(|event| format!("{:?}", event.payload)).collect::<Vec<_>>();
     let send = |text: &str| manager.send("stdio-owner", "tab", text.into(), Vec::new());
-    mode(match case { "tried-codex-leaves" => "leave", "tried-codex-breaks" | "tried-codex-agent" => "open", "tried-codex-stopped" => "stubborn", _ => "answer" });
+    let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    match case {
+        "tried-codex-leaves-unread" => {
+            let rt = Arc::downgrade(&rt);
+            let first = std::sync::atomic::AtomicBool::new(true);
+            *BEFORE_LINE.lock().unwrap() = Some(Arc::new(move |line| {
+                if !line.contains("turn/completed") || !first.swap(false, std::sync::atomic::Ordering::SeqCst) { return; }
+                let until = Instant::now() + Duration::from_secs(8);
+                let seen = || {
+                    let Some(rt) = rt.upgrade() else { return true };
+                    let rt = rt.lock().unwrap();
+                    matches!(&rt.engine, Engine::CodexStdio(engine) if engine.exited)
+                };
+                while !seen() {
+                    assert!(Instant::now() < until, "its exit was never seen");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }));
+        }
+        "tried-codex-leaves-unseen" => {
+            let over = over.clone();
+            *BEFORE_END.lock().unwrap() = Some(Arc::new(move || {
+                let until = Instant::now() + Duration::from_secs(8);
+                while !over.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+            }));
+        }
+        _ => {}
+    }
+    mode(match case { "tried-codex-leaves" | "tried-codex-leaves-unread" | "tried-codex-leaves-unseen" => "leave", "tried-codex-lingers" => "linger", "tried-codex-breaks" | "tried-codex-agent" => "open", "tried-codex-stopped" => "stubborn", _ => "answer" });
     send("first").unwrap();
     match case {
-        "tried-codex-leaves" => {
+        "tried-codex-leaves-unseen" => {
+            wait("the first turn ends", &|| ended(1));
+            let pid = rt.lock().unwrap().child_pid.unwrap();
+            wait("its process ends", &|| crate::harness::host::has_ended(pid));
+            assert!(matches!(&rt.lock().unwrap().engine, Engine::CodexStdio(engine) if !engine.exited), "nobody has noticed");
+            mode("answer");
+            let noticed = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                over.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            send("second").unwrap();
+            noticed.join().unwrap();
+            wait("the second turn ends", &|| ended(2));
+            assert_eq!((prompts(), launches()), (vec!["first".to_owned(), "second".into()], 2));
+            assert!(warned().is_empty(), "{:?}", warned());
+        }
+        "tried-codex-lingers" => {
+            wait("the first turn ends", &|| ended(1));
+            let pid = rt.lock().unwrap().child_pid.unwrap();
+            wait("its process ends", &|| crate::harness::host::has_ended(pid));
+            assert!(rt.lock().unwrap().child.as_ref().is_some_and(|child| child.terminal_receipt().is_none()), "its output is still open");
+            mode("answer");
+            let sending = std::thread::spawn({
+                let manager = manager.clone();
+                move || {
+                    let at = Instant::now();
+                    manager.send("stdio-owner", "tab", "second".into(), Vec::new()).map(|_| at.elapsed())
+                }
+            });
+            let mut longest = Duration::ZERO;
+            while !sending.is_finished() {
+                let at = Instant::now();
+                drop(crate::issue_pipeline::admission::lock_for("another", "tab"));
+                longest = longest.max(at.elapsed());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // First: a wait that held admission would refuse the message as well.
+            assert!(longest < Duration::from_secs(1), "another session waited {longest:?}");
+            let waited = sending.join().unwrap().unwrap();
+            assert!(waited >= ENDED_WITHIN, "it had nothing to wait for: {waited:?}");
+            wait("the second turn ends", &|| ended(2));
+            assert_eq!((prompts(), launches()), (vec!["first".to_owned(), "second".into()], 2));
+            assert!(warned().is_empty(), "{:?}", warned());
+        }
+        "tried-codex-unwritten" => {
+            wait("the first turn ends", &|| ended(1));
+            let pid = rt.lock().unwrap().child_pid.unwrap();
+            *PROMPT_QUEUED.lock().unwrap() = Some(Box::new(move || {
+                crate::harness::host::terminate(pid);
+                let until = Instant::now() + Duration::from_secs(8);
+                while !crate::harness::host::has_ended(pid) && Instant::now() < until { std::thread::sleep(Duration::from_millis(5)); }
+            }));
+            let sent = send("second").unwrap().events[0].seq;
+            wait("the message is offered again", &|| rt.lock().unwrap().recovery == Some(RecoveryKind::Unsent));
+            assert!(events().iter().any(|event| matches!(event.payload, Payload::PromptWithdrawn { prompt_seq, unconfirmed: false } if prompt_seq == sent)));
+            assert_eq!(prompts(), ["first"]);
+            wait("the next message is taken", &|| send("third").is_ok());
+            wait("its turn ends", &|| ended(3));
+            assert_eq!((prompts(), launches()), (vec!["first".to_owned(), "third".into()], 2));
+        }
+        "tried-codex-leaves" | "tried-codex-leaves-unread" => {
             wait("the first turn ends", &|| ended(1));
             wait("Codex is gone", &|| { let rt = rt.lock().unwrap(); rt.child.as_ref().is_none_or(|child| child.terminal_receipt().is_some()) });
             assert!(warned().is_empty(), "{:?}", warned());

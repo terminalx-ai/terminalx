@@ -77,6 +77,9 @@ pub struct Stdio {
     pub launch: Arc<()>,
     pub thread: Option<String>,
     pub exited: bool,
+    /// It has exited, and what it wrote before that may still be read
+    /// ([`Self::leave`]).
+    unread: bool,
     pub blocked: bool,
     pub ready: bool,
     pub lifecycle_lost: bool,
@@ -92,6 +95,8 @@ pub struct Stdio {
     /// The latest prompt stands in the writer's queue: a turn that begins now
     /// is one Codex began by itself.
     unwritten: bool,
+    /// Some of that prompt's bytes are out.
+    begun: bool,
     /// The turn's streamed items not yet committed, in the order they began.
     /// Each piece is only a preview; an item is committed once, whole, when
     /// it completes or, failing that, when its turn ends.
@@ -189,9 +194,9 @@ impl Stdio {
     }
 
     pub(crate) fn new(cwd: String, model: String, effort: Option<String>, mode: String, resume: Option<String>) -> Self {
-        Self { actual_stance: None, hook_token: String::new(), launch: Arc::new(()), thread: None, exited: false, blocked: false, ready: false, lifecycle_lost: false,
+        Self { actual_stance: None, hook_token: String::new(), launch: Arc::new(()), thread: None, exited: false, unread: false, blocked: false, ready: false, lifecycle_lost: false,
             usage: Default::default(), usage_model: None, prompt_model: None,
-            turn: None, manual_compact: false, next_id: 0, pending: HashMap::new(), asks: HashMap::new(), agents: HashMap::new(), unwritten: false, turn_epoch: 0, answers: HashMap::new(),
+            turn: None, manual_compact: false, next_id: 0, pending: HashMap::new(), asks: HashMap::new(), agents: HashMap::new(), unwritten: false, begun: false, turn_epoch: 0, answers: HashMap::new(),
             streams: Vec::new(), committed: HashSet::new(), cwd, model, effort, mode, first: None, resume, awaiting: false, failed: false, routed: false }
     }
 
@@ -291,7 +296,27 @@ impl Stdio {
     }
 
     /// The latest prompt's frame was handed to the writer.
-    pub(crate) fn prompt_queued(&mut self) { self.unwritten = true; }
+    pub(crate) fn prompt_queued(&mut self) { self.unwritten = true; self.begun = false; }
+
+    /// The first bytes of the latest prompt are out: from here on nobody
+    /// knows what Codex made of it until it says so.
+    pub(crate) fn prompt_begun(&mut self) { self.begun = true; }
+
+    /// Whether the latest prompt waits for its turn with nothing of it written.
+    pub(crate) fn never_written(&self) -> bool { self.unwritten && !self.begun && self.turn.is_none() && !self.is_manual_compact() }
+
+    /// Codex has exited. The process is seen to end before the last of its
+    /// output is read: that still counts, until [`Self::read_out`]. Nothing is
+    /// written to it any more.
+    pub(crate) fn leave(&mut self) {
+        if !self.exited { self.unread = true; }
+        self.exited = true;
+    }
+
+    /// Its output is read to the end.
+    pub(crate) fn read_out(&mut self) { self.exited = true; self.unread = false; }
+
+    pub(crate) fn unread(&self) -> bool { self.unread }
 
     /// What a prompt's frame asked, taken back with nothing of it written. A
     /// manual compaction asked nothing.
@@ -363,9 +388,16 @@ impl Stdio {
     }
 
     pub(crate) fn handle(&mut self, line: &str) -> Result<Vec<Action>> {
+        let mut actions = self.take(line)?;
+        // Nobody is left to read an answer.
+        if self.exited { actions.retain(|action| !matches!(action, Action::Write(_))); }
+        Ok(actions)
+    }
+
+    fn take(&mut self, line: &str) -> Result<Vec<Action>> {
         ensure!(line.len() <= 16 * 1024 * 1024, "Codex protocol frame exceeds limit");
         let v: Value = serde_json::from_str(line)?;
-        if self.blocked || self.exited {
+        if self.blocked || (self.exited && !self.unread) {
             // Closing input authority does not discard positive lifecycle
             // evidence buffered before the owned reader reached EOF. Ignore
             // other late frames, including approval requests, without turning
@@ -376,10 +408,12 @@ impl Stdio {
         }
         if let Some(id) = v.get("id") {
             if v.get("method").is_some() {
+                if self.exited { return Ok(Vec::new()); }
                 return self.server_request(&v, id);
             }
             let Some(pending) = id.as_u64().and_then(|id| self.pending.remove(&id)) else { return Ok(Vec::new()); };
-            if self.exited { return Ok(Vec::new()); }
+            // Of one that has exited, only what became of the prompt matters.
+            if self.exited && !matches!(pending.kind, Request::Turn) { return Ok(Vec::new()); }
             if let Some(error) = v.get("error") { bail!("Codex request failed: {}", error["message"].as_str().unwrap_or("unknown protocol error")); }
             let result = v.get("result").ok_or_else(|| anyhow::anyhow!("Codex response has no result"))?;
             return match pending.kind {

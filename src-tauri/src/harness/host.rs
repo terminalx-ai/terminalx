@@ -490,6 +490,26 @@ impl Host {
     }
 }
 
+/// Whether the child `pid` of this app has ended, also while nobody has taken
+/// note of it yet: until then it still counts as alive.
+pub(crate) fn has_ended(pid: u32) -> bool {
+    #[cfg(unix)]
+    loop {
+        // SAFETY: zero is valid siginfo storage, and WNOWAIT leaves the child
+        // to its own waiter.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // id_t is signed on some Unix targets and unsigned on others.
+        #[allow(clippy::unnecessary_cast)]
+        let seen = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+        // SAFETY: waitid initialized the siginfo union's child fields.
+        if seen == 0 { return unsafe { info.si_pid() } != 0; }
+        // Its waiter has it already, or it was never a child.
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted { return !is_alive(pid); }
+    }
+    #[cfg(not(unix))]
+    !is_alive(pid)
+}
+
 /// A child can exit before a descendant that ignored TERM. Its process group
 /// still belongs to this launch until its last member exits.
 pub(crate) fn group_or_process_alive(pid: u32) -> bool {

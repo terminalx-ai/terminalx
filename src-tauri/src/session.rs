@@ -11285,6 +11285,7 @@ impl SessionManager {
         let rt_arc = self.runtime(session_id, tab_id)?;
         let mut entry = index::get(session_id)?;
         let mut tab = entry.tab(tab_id).ok_or_else(|| anyhow!("tab not found"))?.clone();
+        if codex_stdio::selected(&tab) { self.settle_ended_codex(&rt_arc, false); }
         let mut rt = rt_arc.lock().unwrap();
         if require_live_portfolio_manager {
             crate::store::workstreams::verify_live_portfolio_manager_tab(session_id, tab_id)

@@ -312,7 +312,10 @@ pub(crate) fn drain_queue(
 ) -> Result<()> {
     let waiting: std::collections::BTreeSet<String> = sessions.sharing.lock().unwrap().sessions.get(session)
         .map(|share| share.queue.iter().map(|input| input.tab_id.clone()).collect()).unwrap_or_default();
-    for tab in &waiting { sessions.ask_codex_ahead(session, tab); }
+    for tab in &waiting {
+        sessions.ask_codex_ahead(session, tab);
+        sessions.settle_ended_codex_ahead(session, tab);
+    }
     // Never wait for checkout admission while holding sharing or a view lease.
     let admission = admission::lock();
     let mut sharing = sessions.sharing.lock().unwrap();
