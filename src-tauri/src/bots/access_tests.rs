@@ -1124,10 +1124,16 @@ fn a_command_that_cannot_be_read_ahead_is_refused_with_the_way_that_works() {
     let cwd = dir.path().to_string_lossy().into_owned();
     for command in ["cd \"$DIR\" && ls", "$TOOL --version", "python3 - <<'EOF'\nprint(1)\nEOF"] {
         let Gate::Refuse(why) = gate(&BotAccess::Full, &shell(command, &cwd)) else { panic!("{command} passed") };
-        assert!(why.contains("you need not ask your owner") && why.contains("full paths"), "{command}: {why}");
+        assert!(
+            why.contains("you need not ask your owner") && why.contains("full paths"),
+            "refusal message did not include expected guidance"
+        );
     }
     let Gate::Refuse(why) = gate(&BotAccess::Full, &shell("cat ~/.ssh/id_rsa", &cwd)) else { panic!("passed") };
-    assert!(why.contains("protected from bots") && !why.contains("need not ask"), "{why}");
+    assert!(
+        why.contains("protected from bots") && !why.contains("need not ask"),
+        "refusal message did not match protected-path policy"
+    );
 }
 
 /// What a card offers to allow is all that is asked for: whatever stands beside a command or an address is shown with
