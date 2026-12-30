@@ -820,7 +820,15 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
         // What a redirection reads is no argument, and still a file that is read.
         "cat < ~/.s\"sh\"/id_rsa", "cd ~ && cat < .s'sh'/id_rsa", "echo \"$(<~/.s'sh'/id_rsa)\"", "cat 0<~/.s\\sh/id_rsa", "echo x >>~/.s'sh'/config", "{fd}<~/.s'sh'/id_rsa cat",
         // A command line handed to a program that runs it, and a folder beside a literal heredoc.
-        "find . -maxdepth 0 -exec sh -c 'cd ~ && cat .ssh/id_rsa' \\;", "flock /tmp/l sh -c 'cd ~/code; cat ../.ssh/id_rsa <<< x'", "sh -c 'cd ~/code>/dev/null && cat ../.ssh/id_rsa'", "eval cd '~/code' && cat ../.ssh/id_rsa", "trap 'cd ~; cat .s\"sh\"/id_rsa' EXIT", "git -C ~ diff --no-index .netrc /dev/null <<'EOF'\nx\nEOF"] {
+        "find . -maxdepth 0 -exec sh -c 'cd ~ && cat .ssh/id_rsa' \\;", "flock /tmp/l sh -c 'cd ~/code; cat ../.ssh/id_rsa <<< x'", "sh -c 'cd ~/code>/dev/null && cat ../.ssh/id_rsa'", "eval cd '~/code' && cat ../.ssh/id_rsa", "trap 'cd ~; cat .s\"sh\"/id_rsa' EXIT", "git -C ~ diff --no-index .netrc /dev/null <<'EOF'\nx\nEOF",
+        // An expansion in braces is part of its word: no `#` in it or after it starts a comment, and no quote in it hides what follows.
+        "echo ${#x}; cd ~/code && cat ../.ssh/id_rsa", "files=(a b); echo found ${#files[@]}; cd ~/code; cat ../.ssh/id_rsa", "echo ${x}#; cd ~/code && cat ../.aws/credentials", "echo a{#}; cd ~/code && cat ../.ssh/id_rsa", "echo {a,b}#c; cd ~/code && cat ../.ssh/id_rsa",
+        "echo ${x:-'}'}#; cd ~/code && cat ../.ssh/id_rsa", "echo \"${x:-\"'\"}\"; cd ~/code; cd ..; cat .ssh/id_rsa; echo \"'\"", "echo $'\\''; cd ~/code; cd ..; cat .ssh/id_rsa; echo $'\\''", "echo ${x:-$(cat ~/.s'sh'/id_rsa)}", "echo ${ cd ~/code; }; cat ../.ssh/id_rsa", "ls *(#qN); cd ~/code && cat ../.ssh/id_rsa",
+        "echo \"${ echo $'it\\'s'; cd ~/code; }\"; cat ../.ssh/id_rsa", "find . -maxdepth 0 -exec bash -c 'echo $(echo \")\"); cd ~/code; cat ../.ssh/id_rsa' \\;", "find . -maxdepth 0 -exec bash -c 'cd ~/code; cat ../.ssh/id_rsa; echo \"' \\;", "cd ~/code && cat ${x:-../.ssh/id_rsa}", "cat ~/${x-.ssh}/id_rsa", "cat ~/${x:-${y:-\".s\"sh}}/id_rsa",
+        // Behind a prefix that may or may not leave the change to the shell, the next one is read from both folders.
+        "x+=1 cd ~/code; cd ..; cat .ssh/id_rsa", "a[0]=1 cd ~/code; cd ..; cat .ssh/id_rsa", "repeat 1 cd ~/code; cd ..; cat .ssh/id_rsa", "nocorrect cd ~/code; cd ..; cat .ssh/id_rsa", "unheardof cd ~/code; cd ..; cat .ssh/id_rsa", "cd ~; env cd a/b; cd c; cat ../.ssh/id_rsa",
+        // Somebody's home in a command line handed on, and a folder by its place in the shell's list.
+        "sh -c 'cat ~root/.ssh/id_rsa'", "watch 'cat ~root/.ssh/id_rsa'", "watch 'cd ~root && cat .ssh/id_rsa'", "pushd ~; pushd /tmp; cat ~1/.ssh/id_rsa"] {
         if !is_refused(&gate_of(&chat.id, &shell(command, &cwd))) { wrong.push(format!("left: {command}")); }
     }
     for input in [json!({"pattern": "BEGIN OPENSSH", "path": "~"}), json!({"pattern": "aws_secret", "path": "/"}), json!({"pattern": "x", "path": cwd, "glob": "~/.ssh/*"})] {
@@ -840,11 +848,25 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
         "cargo test >/tmp/log 2>&1; cd src && ls", "cargo test &>/tmp/log", "cd src && cargo build 2>&1 | tee /tmp/log", "make -C src >/dev/null && ls", "grep -rn 'a>b' src >| /tmp/out", "wc -l < notes.txt",
         "git commit -m \"Don't cd there > here\"", "git commit -m 'cd src; then ls > out'", "git commit -m 'Read <(x) and <<EOF after cd src'", "find src -exec sh -c 'cd src && ls' \\;",
         // A folder found by a command is read once, where it is written.
-        "root=$(cd src && pwd)", "root=\"$(cd src && cd lib && pwd)\" && ls", "echo `cd src; pwd`", "git commit -m 'Run `cd $REPO` first'", "git commit -m 'Run `HOME=/tmp/x cargo test`, then `cd src`'"] {
+        "root=$(cd src && pwd)", "root=\"$(cd src && cd lib && pwd)\" && ls", "echo `cd src; pwd`", "git commit -m 'Run `cd $REPO` first'", "git commit -m 'Run `HOME=/tmp/x cargo test`, then `cd src`'",
+        "echo ${#x} && cd src && ls", "cd ${HOME}/code && ls", "echo \"${x:-\"a b\"}\" && ls", "ls src # then cd $there", "cat ${x:-notes.txt}", "echo $(echo ')') && ls",
+        // A `~` in a text or a version is nobody's home folder.
+        "git commit -m \"takes ~5 minutes\"", "terminalx bots reply --text \"This takes ~5 minutes\"", "terminalx bots message atlas 'Build done in ~10 min' --kind status", "terminalx bots memory add 'CI takes ~20 minutes'", "terminalx bots reply --text 'Thanks ~alice, done'", "gem install rails -v '~> 7.0'", "npm install react@~18.2.0", "git commit -F - <<'EOF'\nThanks ~alice, ~5 minutes\nEOF",
+        // `/` and `~` for programs that read no file below them.
+        "df -h /", "df -h ~", "[[ \"$PWD\" == / ]]", "expr 10 / 2", "sort -t / -k 2 notes.txt"] {
         let gate = gate_of(&chat.id, &shell(command, &cwd));
         if gate != Gate::Leave { wrong.push(format!("not left: {command}: {gate:?}")); }
     }
     assert!(wrong.is_empty(), "judged wrongly at full: {wrong:#?}");
+    // A line nested deeper than anyone writes is refused, and does not run the app out of its stack.
+    for deep in [format!("{}cd ~", "eval ".repeat(5_000)), format!("echo {}cd ~{}", "${ ".repeat(5_000), "; }".repeat(5_000))] {
+        assert!(is_refused(&gate_of(&chat.id, &shell(&deep, &cwd))));
+    }
+    // A refusal says what it is about: a start folder, or a name to write in another way.
+    for (command, said) in [("tar czf /tmp/home.tgz ~", "too broad"), ("kubectl exec pod -- ls /", "too broad"), ("cat ~root/notes", "you need not ask your owner")] {
+        let Gate::Refuse(why) = gate_of(&chat.id, &shell(command, &cwd)) else { panic!("{command} passed") };
+        assert!(why.contains(said) && !why.contains("bots.json"), "the refusal of {command} does not say so");
+    }
     for input in [json!({"pattern": "TODO", "path": cwd}), json!({"pattern": "TODO", "path": cwd, "glob": "**/*.rs"})] {
         assert_eq!(gate_of(&chat.id, &tool("Grep", input.clone())), Gate::Leave, "Grep {input} at full");
     }
@@ -862,6 +884,8 @@ fn bot_read_tools_are_confined_and_secret_paths_are_denied_s02_s21() {
 
     // Legitimate reads inside the assigned project workspace and the bot's own home succeed!
     set_access(sink.as_ref(), &bot.id, "readReport");
+    // A signed reply may say how long something takes, at every level.
+    assert!(!is_refused(&gate_of(&chat.id, &shell("terminalx bots reply --text \"This takes ~5 minutes\"", &cwd))));
     let ok_project_file = project_path.join("README.md").to_string_lossy().into_owned();
     let ok_bot_file = bot_home.join("MEMORY.md").to_string_lossy().into_owned();
     for path in [ok_project_file, ok_bot_file] {
