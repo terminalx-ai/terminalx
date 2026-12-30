@@ -338,9 +338,12 @@ pub(crate) fn retention_state(cwd: &str) -> Result<RetentionState> {
 /// Missing refs are uncertain even if their objects have not been collected yet.
 /// Never interpret a lost/unfinished checkpoint's empty file list as no edits.
 fn uncertain(session: &str, tab: &str, turn: &Checkpoint) -> Result<bool> {
+    uncertain_by(tab, turn, |id, edge| trees::exists(Path::new(&turn.cwd), session, id, edge))
+}
+
+fn uncertain_by(tab: &str, turn: &Checkpoint, exists: impl Fn(&str, &str) -> Result<bool>) -> Result<bool> {
     let id = format!("{tab}-{}", turn.seq);
-    let cwd = Path::new(&turn.cwd);
-    Ok(turn.end.is_none() || turn.unavailable_reason.is_some() || !trees::exists(cwd, session, &id, "start")? || !trees::exists(cwd, session, &id, "end")?)
+    Ok(turn.end.is_none() || turn.unavailable_reason.is_some() || !exists(&id, "start")? || !exists(&id, "end")?)
 }
 
 fn not_before(peer: &Checkpoint, target: &Checkpoint) -> bool {
@@ -354,27 +357,38 @@ fn concurrent(peer: &Checkpoint, target: &Checkpoint) -> bool {
 }
 
 /// Save evidence on both sides before either conversation can be removed.
+///
+/// This runs under the workspace lock, which the next message waits for. So Git is asked once for
+/// all conversations, and one whose record already holds the evidence is not written again: a turn
+/// that never ended is concurrent with every later one, and there can be many.
 fn remember_concurrent(session: &str, tab: &str, turn: &mut Checkpoint) -> Result<()> {
     let own_paths = file_paths(turn);
     let target = turn.clone();
+    let cwd = Path::new(&target.cwd);
+    let listing = std::cell::OnceCell::new();
+    let uncertain = |owner: &str, tab: &str, turn: &Checkpoint| {
+        uncertain_by(tab, turn, |id, edge| listing.get_or_init(|| trees::pinned(cwd)).exists(cwd, owner, id, edge))
+    };
     let unknown = uncertain(session, tab, turn)?;
     for (owner, peer_tab, mut state) in workspace_states(&turn.cwd)? {
         if owner == session && peer_tab == tab {
             continue;
         }
+        // `state` is what the file holds.
         let mut changed = false;
         for peer in state.turns.iter_mut().filter(|p| p.cwd == target.cwd && concurrent(p, &target)) {
             if unknown {
-                peer.concurrent_unknown = true;
+                changed |= !std::mem::replace(&mut peer.concurrent_unknown, true);
             } else {
-                peer.concurrent_paths.extend(own_paths.iter().cloned());
+                for path in &own_paths {
+                    changed |= peer.concurrent_paths.insert(path.clone());
+                }
             }
             if uncertain(&owner, &peer_tab, peer)? {
                 turn.concurrent_unknown = true;
             } else {
                 turn.concurrent_paths.extend(file_paths(peer));
             }
-            changed = true;
         }
         if changed {
             save(&owner, &peer_tab, &state)?;
@@ -1965,6 +1979,72 @@ mod tests {
         assert!(!preview.undone);
         assert_eq!(preview.overlap, vec!["a.txt"]);
         assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap(), "target edit\n");
+    }
+
+    #[test]
+    fn another_chats_record_is_written_only_when_something_in_it_changes() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let peer = second_tab(&session, true);
+        let (tab, peer_tab) = (&session.tabs[0].id, &peer.tabs[0].id);
+        // It never ended: the app was closed in the middle of it.
+        observe_at(&peer, 1, prompt(false));
+        let record = file(&peer.id, peer_tab).unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        // Whether a turn of the first chat that edits `name` writes the other one's record.
+        let turn_writes = |seq: u64, name: &str| {
+            observe_at(&session, seq, prompt(false));
+            std::fs::write(repo.path().join(name), format!("turn {seq}\n")).unwrap();
+            std::fs::File::options().write(true).open(&record).unwrap().set_modified(long_ago).unwrap();
+            observe_at(&session, seq + 1, done());
+            std::fs::metadata(&record).unwrap().modified().unwrap() != long_ago
+        };
+        let known = || load(&peer.id, peer_tab).unwrap().turns[0].concurrent_paths.iter().cloned().collect::<Vec<_>>();
+        assert!(turn_writes(1, "a.txt"));
+        assert_eq!(known(), ["a.txt"]);
+        assert!(!turn_writes(3, "a.txt"), "it knows of that file already");
+        assert!(turn_writes(5, "b.txt"));
+        assert_eq!(known(), ["a.txt", "b.txt"]);
+        // Undo asks because of the open turn, whether its record was written or not.
+        let preview = undo(&session.id, tab, 5, None).unwrap();
+        assert!(!preview.undone);
+        assert_eq!(preview.overlap, ["b.txt"]);
+    }
+
+    #[test]
+    fn the_end_of_a_turn_starts_git_as_often_with_many_chats_as_with_one() {
+        let _home = store::temp_home();
+        let starts = |chats: usize| {
+            let (repo, session) = fixture();
+            observe_at(&session, 1, prompt(false));
+            for _ in 0..chats {
+                let peer = second_tab(&session, true);
+                observe_at(&peer, 1, prompt(false));
+                observe_at(&peer, 2, done());
+            }
+            std::fs::write(repo.path().join("a.txt"), "edited\n").unwrap();
+            let before = git::starts_for_test();
+            observe_at(&session, 2, done());
+            let starts = git::starts_for_test() - before;
+            let turn = load(&session.id, &session.tabs[0].id).unwrap().turns.remove(0);
+            assert!(!turn.concurrent_unknown, "every picture is there");
+            starts
+        };
+        assert_eq!(starts(5), starts(1));
+    }
+
+    #[test]
+    fn a_picture_whose_content_is_lost_is_no_evidence() {
+        let _home = store::temp_home();
+        let (repo, session) = fixture();
+        let peer = second_tab(&session, true);
+        observe_at(&session, 1, prompt(false));
+        observe_at(&peer, 1, prompt(false));
+        observe_at(&peer, 2, done());
+        let name = trees::reference(&peer.id, &format!("{}-1", peer.tabs[0].id), "end").unwrap();
+        std::fs::write(repo.path().join(".git").join(name), format!("{}\n", "1".repeat(40))).unwrap();
+        observe_at(&session, 2, done());
+        assert!(load(&session.id, &session.tabs[0].id).unwrap().turns[0].concurrent_unknown);
     }
 
     #[test]

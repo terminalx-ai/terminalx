@@ -163,7 +163,20 @@ fn is_only_git_lfs_hook_content(content: &str, hook_name: &str) -> bool {
     saw_lfs_exec
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_STARTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How often this thread has set out to run Git.
+#[cfg(test)]
+pub(crate) fn starts_for_test() -> u64 {
+    TEST_STARTS.with(|starts| starts.get())
+}
+
 pub(crate) fn git() -> Command {
+    #[cfg(test)]
+    TEST_STARTS.with(|starts| starts.set(starts.get() + 1));
     let mut c = Command::new(crate::binpath::resolve("git").unwrap_or_else(|| PathBuf::from("git")));
     c.env("PATH", crate::binpath::login_path());
     c.env("GIT_TERMINAL_PROMPT", "0");

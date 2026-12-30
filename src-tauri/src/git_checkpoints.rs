@@ -92,6 +92,27 @@ pub fn exists(cwd: &Path, session: &str, turn: &str, edge: &str) -> Result<bool>
     Ok(run_ok(cwd, &["show-ref", "--verify", "--quiet", &reference(session, turn, edge)?]))
 }
 
+/// The pictures pinned in a repository, asked for once: [`exists`] starts Git for each.
+pub struct Pinned(Option<BTreeSet<String>>);
+
+/// Read under the workspace lock, and only as good as it lasts.
+pub fn pinned(cwd: &Path) -> Pinned {
+    // The type has Git open each object, so one that is lost fails the listing instead of passing
+    // for a picture. A ref that is itself broken is left out.
+    let listing = run(cwd, &["for-each-ref", "--format=%(objecttype) %(refname)", "refs/raccoon-checkpoints/"]);
+    Pinned(listing.ok().map(|refs| refs.lines().filter_map(|line| line.split_once(' ')).map(|(_, name)| name.to_string()).collect()))
+}
+
+impl Pinned {
+    /// As [`exists`]. Without a whole listing each is asked for by itself.
+    pub fn exists(&self, cwd: &Path, session: &str, turn: &str, edge: &str) -> Result<bool> {
+        match &self.0 {
+            Some(names) => Ok(names.contains(&reference(session, turn, edge)?)),
+            None => exists(cwd, session, turn, edge),
+        }
+    }
+}
+
 fn delete_refs_with_prefix(cwd: &Path, prefix: &str) -> Result<()> {
     let listing = run(cwd, &["for-each-ref", "--format=%(refname)", prefix])?;
     let mut input = String::new();
