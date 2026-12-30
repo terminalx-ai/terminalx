@@ -1211,6 +1211,10 @@ export const api = {
   transferCommitApplyLocal: (transferId: string, createWorktree?: boolean) =>
     invoke<TransferLocalApplyResult>("transfer_commit_apply_local", createWorktree === undefined ? { transferId } : { transferId, createWorktree }),
   transferCancelLocal: (transferId: string) => invoke<{ ok: boolean }>("transfer_cancel_local", { transferId }),
+  secretProxyList: () => invoke<import("@/lib/localEnvironment").ProxiedSecretRule[]>("secret_proxy_list"),
+  secretProxySave: (input: import("@/lib/localEnvironment").ProxiedSecretInput) =>
+    invoke<import("@/lib/localEnvironment").ProxiedSecretRule>("secret_proxy_save", { input }),
+  secretProxyDelete: (id: string) => invoke<boolean>("secret_proxy_delete", { id }),
 };
 
 export interface TransferBeginApplyLocalRequest {
