@@ -13272,7 +13272,7 @@ impl SessionManager {
                         now_ms,
                     ),
                     None => {
-                        let unfinished = mgr.load_events_tail(&session_id, &tab_id, None, Some(1), true).map(|page| cut_off::unfinished(&page.events)).unwrap_or_default();
+                        let unfinished = mgr.load_events_tail(&session_id, &tab_id, None, Some(1), true).map(|page| cut_off::unfinished(&page.events, &Default::default())).unwrap_or_default();
                         mgr.auto_resume.continue_cut_off(req, cut_off::CutOff { cause: cut_off::Cause::Disconnected, unfinished }, 0, expected_rev, now_ms)
                     }
                 };
@@ -13402,8 +13402,11 @@ impl SessionManager {
         if !self.goes_on_by_itself(session_id, tab_id)? || !self.may_still_ask(session_id, tab_id, &owner)? || self.has_held_queue(session_id, tab_id)? { return Ok(false); }
         let Some(req) = self.auto_resume_request(session_id, tab_id) else { return Ok(false) };
         let now_ms = crate::session_recovery::AutoResumeWorker::now();
+        // As the last runtime left it: a card that still waited then is noted as lapsed below.
+        let log = store::log_path(session_id, tab_id)?;
+        let asking = cut_off::asking(&read_tail_page_from_disk(&log, None, 1, DEFAULT_TAIL_MAX_BYTES, None, false, false)?.events);
         let page = self.load_events_tail(session_id, tab_id, None, Some(1), true)?;
-        let Some(unfinished) = cut_off::left_open(&page.events, seq, now_ms) else { return Ok(false) };
+        let Some(unfinished) = cut_off::left_open(&page.events, seq, now_ms, &asking) else { return Ok(false) };
         {
             let rt_arc = self.runtime(session_id, tab_id)?;
             let mut rt = rt_arc.lock().unwrap();

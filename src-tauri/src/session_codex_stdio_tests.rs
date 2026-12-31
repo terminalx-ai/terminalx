@@ -671,6 +671,12 @@ fn an_orderly_end_leaves_a_codex_chat_as_nobody_had_looked_at_it() {
     for case in ["unread-signal", "unread-stopped", "warned-signal", "warned-stopped", "cut-signal", "cut-stopped"] { tried_codex_case(&format!("tried-codex-ends-{case}")); }
 }
 
+/// The runtime is killed while a card waits: the next one tells Codex of the command that ran, and not of the one that
+/// nobody had allowed.
+#[cfg(unix)]
+#[test]
+fn a_command_that_waited_for_its_permission_is_not_called_one_that_may_have_run() { tried_codex_case("tried-codex-killed-asking"); }
+
 /// An agent Codex started asks on the same connection: the person is shown its request, and the answer reaches it.
 #[cfg(unix)]
 #[test]
@@ -744,7 +750,7 @@ fn tried_codex_fixture(case: &str) {
         }
         _ => {}
     }
-    mode(match case { _ if case.starts_with("tried-codex-ends-") && !case.contains("unread") => "open", "tried-codex-leaves" | "tried-codex-leaves-unread" | "tried-codex-leaves-unseen" => "leave", "tried-codex-lingers" => "linger", "tried-codex-breaks" | "tried-codex-agent" | "tried-codex-stopped-ended" => "open", "tried-codex-stopped" | "tried-codex-stopped-ending" => "stubborn", _ => "answer" });
+    mode(match case { _ if case.starts_with("tried-codex-ends-") && !case.contains("unread") => "open", "tried-codex-leaves" | "tried-codex-leaves-unread" | "tried-codex-leaves-unseen" => "leave", "tried-codex-lingers" => "linger", "tried-codex-breaks" | "tried-codex-agent" | "tried-codex-stopped-ended" | "tried-codex-killed-asking" => "open", "tried-codex-stopped" | "tried-codex-stopped-ending" => "stubborn", _ => "answer" });
     let first = send("first").unwrap().events[0].seq;
     match case {
         _ if case.starts_with("tried-codex-ends-") => {
@@ -887,6 +893,23 @@ fn tried_codex_fixture(case: &str) {
             wait("the message is the next turn", &|| begun(Some(sent)));
             assert_eq!((prompts(), launches()), (vec!["first".to_owned(), "second".into()], 1), "sent once, over the same connection");
             assert!(warned().is_empty(), "{:?}", warned());
+        }
+        "tried-codex-killed-asking" => {
+            wait("the turn runs", &|| events().iter().any(|event| matches!(event.payload, Payload::TurnStarted { .. })));
+            for (id, command) in [("ran", "make release"), ("asked", "git push origin main")] {
+                say(&format!("{}\n", json!({"method":"item/started","params":{"threadId":"thread-1","turnId":"turn","item":{"id":id,"type":"commandExecution","command":command,"cwd":root,"status":"inProgress"}}})));
+                wait("the command is shown", &|| events().iter().any(|event| matches!(&event.payload, Payload::ToolCallStarted { call_id, .. } if call_id == id)));
+            }
+            say(&format!("{}\n", json!({"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn","itemId":"asked","command":"git push origin main","cwd":root}})));
+            wait("its card", &|| !rt.lock().unwrap().pending.is_empty());
+            // Killed: nothing settles the card.
+            idle_orphaned_tabs();
+            let later = SessionManager::new(Arc::new(crate::sink::BroadcastSink::new(256)), Arc::new(crate::sink::NoObserver), Arc::new(Host::new()), Arc::new(pty::Terminals::new()),
+                Arc::new(Default::default()), Arc::new(Default::default()), crate::hooks::prepare_control().unwrap());
+            later.auto_resume().leave_cut_off_for_tests("stdio-owner", "tab", first);
+            later.continue_cut_off_turns(&Default::default(), &Default::default());
+            let told = later.auto_resume().get("stdio-owner", "tab").and_then(|entry| entry.cut_off).expect("it goes on by itself");
+            assert_eq!(told.unfinished, ["make release"]);
         }
         "tried-codex-agent" => {
             wait("the turn runs", &|| events().iter().any(|event| matches!(event.payload, Payload::TurnStarted { .. })));

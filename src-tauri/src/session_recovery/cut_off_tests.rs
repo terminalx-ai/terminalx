@@ -23,6 +23,8 @@ fn asked() -> Vec<AgentEvent> {
     vec![event(5, json!({ "type": "user_message", "text": "Release it" })), event(6, json!({ "type": "turn_started" }))]
 }
 
+fn left_open(events: &[AgentEvent], since: u64, now_ms: i64) -> Option<Vec<String>> { super::cut_off::left_open(events, since, now_ms, &Default::default()) }
+
 fn request() -> ArmAutoResumeRequest {
     ArmAutoResumeRequest { session_id: "s".into(), tab_id: "t".into(), resets_at_ms: 0, window: None, is_swarm_worker: false, swarm_id: None, worker_name: None }
 }
@@ -81,6 +83,30 @@ fn a_turn_is_open_only_while_its_transcript_shows_no_end() {
     assert_eq!(left_open(&with(vec![event(7, question.clone())]), 5, NOW), None);
     assert_eq!(left_open(&with(vec![event(7, question.clone()), event(8, lapsed)]), 5, NOW), None);
     assert_eq!(left_open(&with(vec![event(7, question), event(8, answered)]), 5, NOW), Some(vec![]));
+}
+
+/// As the agents report them: a chat in the window tells one call three times, not always with its command.
+#[test]
+fn each_call_that_may_have_run_is_named_once_and_none_that_was_not_allowed() {
+    let call = |seq, id: &str, name: &str, input: serde_json::Value| event(seq, json!({ "type": "tool_call_started", "callId": id, "name": name, "toolType": "shell", "input": input }));
+    let card = |seq, request: &str, id: &str| event(seq, json!({ "type": "permission_requested", "requestId": request, "toolUseId": id, "toolName": "Bash", "input": {}, "options": [] }));
+    let decided = |seq, request: &str, allowed: bool, label: &str| event(seq, json!({ "type": "permission_decided", "requestId": request, "allowed": allowed, "label": label, "automatic": false }));
+    let push = json!({ "command": "git push", "description": "Push it" });
+    let told = |more: Vec<AgentEvent>| {
+        let calls = vec![call(7, "a", "Bash", json!({})), call(8, "a", "Bash", push.clone()), call(9, "a", "Bash", json!({})), call(10, "b", "commandExecution", json!({ "command": "make release", "cwd": "/w" })), card(11, "r", "a")];
+        let events = [asked(), calls, more].concat();
+        unfinished(&events, &asking(&events))
+    };
+    let (first, second) = ("Bash git push", "make release");
+    assert_eq!(told(vec![decided(12, "r", true, "Allow once")]), [first, second]);
+    assert_eq!(told(vec![]), [second], "its card still waited");
+    for label in ["Deny", "Cancelled"] { assert_eq!(told(vec![decided(12, "r", false, label)]), [second], "{label}"); }
+    // The agent's own terminal took the question over: it may have been allowed there.
+    assert_eq!(told(vec![decided(12, "r", false, "Lapsed")]), [first, second]);
+    let done = |seq, id: &str| event(seq, json!({ "type": "tool_call_completed", "callId": id, "result": { "text": "ok" } }));
+    assert_eq!(told(vec![decided(12, "r", true, "Allow once"), done(13, "a"), call(14, "a", "Bash", push.clone())]), [second], "told again after its end");
+    let next = event(14, json!({ "type": "user_message", "text": "Once more" }));
+    assert_eq!(told(vec![done(12, "a"), done(13, "b"), next, call(15, "b", "commandExecution", json!({ "command": "make release", "cwd": "/w" }))]), [second], "the same name in the next turn");
 }
 
 #[test]

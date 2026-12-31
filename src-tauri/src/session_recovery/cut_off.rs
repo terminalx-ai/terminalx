@@ -22,7 +22,7 @@
 //! - A turn that ends well starts the count anew. After three tries in a row
 //!   that did not, it is a person's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -83,23 +83,57 @@ pub fn connection_lost(payload: &Payload) -> bool {
     })
 }
 
-fn named(name: &str, title: Option<&str>) -> String {
-    let said = title.map(str::trim).filter(|title| !title.is_empty()).unwrap_or(name);
+fn named(name: &str, title: Option<&str>, input: &serde_json::Value) -> String {
+    let title = title.map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned);
+    // Native Codex's own word for a command says nothing beside the command.
+    let command = || input["command"].as_str().filter(|_| name == "commandExecution").map(str::to_owned);
+    let said = title.or_else(command).unwrap_or_else(|| crate::harness::claude::mapper::tool_title(name, input));
     let line = crate::recovery::redact(said.lines().next().unwrap_or(name));
     if line.chars().count() <= NAME_CHARS { return line; }
     line.chars().take(NAME_CHARS - 1).chain(std::iter::once('…')).collect()
 }
 
-/// The calls of the last turn that have no result, the first one first.
-pub fn unfinished(events: &[AgentEvent]) -> Vec<String> {
-    let mut open: Vec<(&str, String)> = Vec::new();
+/// The calls that wait for somebody's permission at the end of `events`. Read before the transcript is opened
+/// again: that notes such a card as lapsed, as is one that the agent's own terminal took over, where it may be given.
+pub fn asking(events: &[AgentEvent]) -> HashSet<String> {
+    let mut open: HashMap<&str, &str> = HashMap::new();
     for event in events {
         match &event.payload {
-            Payload::UserMessage { queued: false, .. } if event.subagent.is_none() => open.clear(),
-            Payload::ToolCallStarted { call_id, name, title, .. } => open.push((call_id, named(name, title.as_deref()))),
-            Payload::ToolCallCompleted { call_id, .. } => open.retain(|(id, _)| id != call_id),
+            Payload::PermissionRequested { request_id, tool_use_id, .. } => { open.insert(request_id, tool_use_id); }
+            Payload::PermissionDecided { request_id, .. } => { open.remove(request_id.as_str()); }
             _ => {}
         }
+    }
+    open.into_values().filter(|call| !call.is_empty()).map(str::to_owned).collect()
+}
+
+/// The calls of the last turn that have no result, the first one first, each once and as it was last told in full. Not those
+/// that certainly never ran: their permission was refused, or still waited for ([`asking`]) when the agent ended.
+pub fn unfinished(events: &[AgentEvent], asking: &HashSet<String>) -> Vec<String> {
+    let mut open: Vec<(&str, String)> = Vec::new();
+    let waiting = || asking.iter().map(String::as_str).collect::<HashSet<&str>>();
+    let mut over = waiting();
+    let mut cards: HashMap<&str, &str> = HashMap::new();
+    for event in events {
+        match &event.payload {
+            // An agent may count its calls anew in each turn.
+            Payload::UserMessage { queued: false, .. } if event.subagent.is_none() => (open, over) = (Vec::new(), waiting()),
+            Payload::ToolCallStarted { call_id, name, title, input, .. } if !over.contains(call_id.as_str()) => {
+                let name = named(name, title.as_deref(), input);
+                match open.iter_mut().find(|(id, _)| id == call_id) {
+                    Some(told) if input.as_object().is_none_or(|input| !input.is_empty()) => told.1 = name,
+                    Some(_) => {}
+                    None => open.push((call_id, name)),
+                }
+            }
+            Payload::ToolCallCompleted { call_id, .. } => { over.insert(call_id); }
+            Payload::PermissionRequested { request_id, tool_use_id, .. } => { cards.insert(request_id, tool_use_id); }
+            Payload::PermissionDecided { request_id, allowed: false, label, .. } if label != "Lapsed" => {
+                if let Some(call) = cards.get(request_id.as_str()).copied().filter(|call| !call.is_empty()) { over.insert(call); }
+            }
+            _ => {}
+        }
+        open.retain(|(id, _)| !over.contains(id));
     }
     open.into_iter().map(|(_, name)| name).collect()
 }
@@ -108,8 +142,8 @@ pub fn unfinished(events: &[AgentEvent]) -> Vec<String> {
 /// `since`: its unfinished calls when nothing ended it, `None` when it ended,
 /// waits for the person's own answer, or was cut off too long ago. An end as
 /// stopped is the runtime's own on its way out: one a person asked for took
-/// the mark away.
-pub fn left_open(events: &[AgentEvent], since: u64, now_ms: i64) -> Option<Vec<String>> {
+/// the mark away. `asking`: see [`unfinished`].
+pub fn left_open(events: &[AgentEvent], since: u64, now_ms: i64, asking: &HashSet<String>) -> Option<Vec<String>> {
     let own = || events.iter().filter(|event| event.subagent.is_none() && event.seq >= since);
     if own().any(|event| matches!(event.payload, Payload::TurnCompleted { status: TurnStatus::Ok | TurnStatus::Error, .. })) { return None; }
     let last = events.last().filter(|event| event.seq >= since)?;
@@ -125,7 +159,7 @@ pub fn left_open(events: &[AgentEvent], since: u64, now_ms: i64) -> Option<Vec<S
             _ => {}
         }
     }
-    asked.is_empty().then(|| unfinished(events))
+    asked.is_empty().then(|| unfinished(events, asking))
 }
 
 /// What the agent is sent: that it was cut off, by what, and what may have
@@ -141,7 +175,7 @@ pub fn prompt(entry: &AutoResumeEntry) -> String {
     }
     let mut calls: Vec<String> = cut_off.unfinished.iter().take(NAMED).map(|call| format!("- {call}")).collect();
     if cut_off.unfinished.len() > NAMED { calls.push(format!("- and {} more", cut_off.unfinished.len() - NAMED)); }
-    format!("{what} {AUTO_RESUME_PROMPT}\n\nThese had started, and how they ended is not known. They may have run to the end. Look at what each one did before you run it again:\n{}", calls.join("\n"))
+    format!("{what} {AUTO_RESUME_PROMPT}\n\nThese had started, and how they ended is not known. They may have run to the end, or not at all. Look at what each one did before you run it again:\n{}", calls.join("\n"))
 }
 
 /// Whether a turn that was cut off goes on is being looked at, until this is dropped.
