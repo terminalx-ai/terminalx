@@ -2878,6 +2878,9 @@ impl WorkspaceRpc {
                 if (has_images || has_files) && !peer.granted("composer/6") {
                     return Err(RpcError::new("capability_not_granted", "Pre-start attachments were not negotiated."));
                 }
+                if has_images && !peer.granted("composer/3") {
+                    return Err(RpcError::new("capability_not_granted", "Image attachments were not negotiated."));
+                }
                 if has_files && !peer.granted("composer/4") {
                     return Err(RpcError::new("capability_not_granted", "File attachments were not negotiated."));
                 }
@@ -4788,49 +4791,57 @@ impl WorkspaceRpc {
                 Err(error) => pipeline_note = json!(format!("{error:#}")),
             }
         }
+        let mut start_error = None;
         let files = if file_ids.is_empty() {
-            Vec::new()
+            Some(Vec::new())
         } else {
             use crate::cloud_agents::attachments::FilesError;
             match self.agents()?.attachments.take_files(&owner, &entry.id, &file_ids) {
-                Ok(files) => files,
+                Ok(files) => Some(files),
                 Err(error) => {
                     if !image_ids.is_empty() {
                         if let Ok(agents) = self.agents() {
-                            agents.attachments.remove(&image_ids);
+                            agents.attachments.remove_owned(&owner, &image_ids);
                         }
                     }
-                    return Err(match error {
-                        FilesError::Missing(_) => RpcError::invalid(crate::cloud_agents::mailbox::FILE_MISSING_MESSAGE)
-                            .with_data(json!({ "reason": "attachment-missing" })),
-                        FilesError::Failed(error) => RpcError::internal(error),
-                    });
-                }
-            }
-        };
-        let has_attachments = !images.is_empty() || !files.is_empty();
-        let mut start_error = None;
-        let outcome = if prompt.is_some() || has_attachments {
-            let text = prompt.unwrap_or_default();
-            let sent = if has_attachments {
-                manager.send_from_person(&entry.id, &tab.id, text, images, None, files, None)
-            } else {
-                manager.send(&entry.id, &tab.id, text, Vec::new())
-            };
-            if !image_ids.is_empty() {
-                if let Ok(agents) = self.agents() {
-                    agents.attachments.remove(&image_ids);
-                }
-            }
-            match sent {
-                Ok(outcome) => Some(outcome),
-                Err(error) => {
-                    start_error = Some(self.session_start_failed(manager, &entry.id, &tab.id, &mut pipeline, error));
+                    let failure = match error {
+                        FilesError::Missing(_) => anyhow::anyhow!("{}", crate::cloud_agents::mailbox::FILE_MISSING_MESSAGE),
+                        FilesError::Failed(error) => error,
+                    };
+                    // The session/worktree already exists, so report `startError` and return `Ok`
+                    // so the session stays discoverable and cached for idempotent retries.
+                    start_error = Some(self.session_start_failed(manager, &entry.id, &tab.id, &mut pipeline, failure));
                     None
                 }
             }
-        } else {
-            None
+        };
+        let outcome = match files {
+            Some(files) => {
+                let has_attachments = !images.is_empty() || !files.is_empty();
+                if prompt.is_some() || has_attachments {
+                    let text = prompt.unwrap_or_default();
+                    let sent = if has_attachments {
+                        manager.send_from_person(&entry.id, &tab.id, text, images, None, files, None)
+                    } else {
+                        manager.send(&entry.id, &tab.id, text, Vec::new())
+                    };
+                    if !image_ids.is_empty() {
+                        if let Ok(agents) = self.agents() {
+                            agents.attachments.remove_owned(&owner, &image_ids);
+                        }
+                    }
+                    match sent {
+                        Ok(outcome) => Some(outcome),
+                        Err(error) => {
+                            start_error = Some(self.session_start_failed(manager, &entry.id, &tab.id, &mut pipeline, error));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                }
+            }
+            None => None,
         };
         let info = self.agents.get().and_then(|agents| {
             agents.changed(Some(&tab.id), true);

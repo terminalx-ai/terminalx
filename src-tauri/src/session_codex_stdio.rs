@@ -690,18 +690,40 @@ impl SessionManager {
                 let prepare = || manager.prepare_codex_stdio(&rt_arc, &launch, &session, &tab, &cwd);
                 match &startup_policy { Some(permit) => permit.with(prepare), None => prepare() }
             })();
-            {
+            let startup_failure = {
                 let mut rt = rt_arc.lock().unwrap();
                 if !same_launch(&rt, &launch) { return; }
                 rt.stdio_starting = false;
                 if let Err(error) = result {
                     rt.stdio_writer = None;
+                    let was_open = rt.turn_open;
+                    let generation = rt.turn_generation;
+                    let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
                     manager.codex_stdio_failed(&mut rt, &error, None);
                     // Nothing runs, so nothing has to be stopped first: the
                     // next send chooses the engine again.
                     if error.is::<NotStarted>() { manager.reclaim_ended_codex_stdio(&mut rt); }
-                    return;
+                    if was_open && !rt.turn_open {
+                        rt.automation_completions_in_flight += 1;
+                        Some(CodexTurnCompletion {
+                            session,
+                            tab,
+                            status: TurnStatus::Error,
+                            final_text: None,
+                            detail: Some(format!("{error:#}")),
+                            auth_failed: false,
+                            generation,
+                        })
+                    } else {
+                        return;
+                    }
+                } else {
+                    None
                 }
+            };
+            if let Some(done) = startup_failure {
+                manager.notify_codex_turn_completed(&rt_arc, done);
+                return;
             }
             drop(rt_arc);
             // Only this worker writes. It may wait for admission, but reader
@@ -710,9 +732,33 @@ impl SessionManager {
                 if let Err(error) = manager.write_codex_frame(&runtime, &launch, line, sender, privacy, collaboration) {
                     if error.is::<PartialFrameRetired>() { return; }
                     if let Some(rt_arc) = runtime.upgrade() {
-                        let mut rt = rt_arc.lock().unwrap();
-                        if same_launch(&rt, &launch) && !rt.stopping {
-                            manager.codex_stdio_failed(&mut rt, &error, None);
+                        let notification = {
+                            let mut rt = rt_arc.lock().unwrap();
+                            if same_launch(&rt, &launch) && !rt.stopping {
+                                let was_open = rt.turn_open;
+                                let generation = rt.turn_generation;
+                                let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+                                manager.codex_stdio_failed(&mut rt, &error, None);
+                                if was_open && !rt.turn_open {
+                                    rt.automation_completions_in_flight += 1;
+                                    Some(CodexTurnCompletion {
+                                        session,
+                                        tab,
+                                        status: TurnStatus::Error,
+                                        final_text: None,
+                                        detail: Some(format!("{error:#}")),
+                                        auth_failed: false,
+                                        generation,
+                                    })
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(done) = notification {
+                            manager.notify_codex_turn_completed(&rt_arc, done);
                         }
                     }
                     return;
@@ -1147,22 +1193,49 @@ impl SessionManager {
                 // A JSON prefix cannot be withdrawn or completed under new
                 // authority. Poison only its original engine; never stop by
                 // tab key, reconnect, replay, or settle a replacement's work.
-                if let Some(rt_arc) = runtime.upgrade() {
-                    let mut rt = rt_arc.lock().unwrap();
-                    if same_launch(&rt, launch) && !rt.stopping
-                        && original_child.as_ref().is_some_and(|original| rt.child.as_ref().is_some_and(|child| Arc::ptr_eq(original, child))) {
-                        // Unsent successors keep their own identity and text.
-                        // Retiring this uncertain frame cannot settle them.
-                        let queued = std::mem::take(&mut rt.queued);
-                        let authorities = std::mem::take(&mut rt.stdio_followups.authorities);
-                        self.codex_stdio_failed(&mut rt, error, None);
-                        rt.queued = queued;
-                        rt.stdio_followups.authorities = authorities;
-                    }
-                }
+                let notification = if let Some(rt_arc) = runtime.upgrade() {
+                    let done = {
+                        let mut rt = rt_arc.lock().unwrap();
+                        if same_launch(&rt, launch) && !rt.stopping
+                            && original_child.as_ref().is_some_and(|original| rt.child.as_ref().is_some_and(|child| Arc::ptr_eq(original, child))) {
+                            let was_open = rt.turn_open;
+                            let generation = rt.turn_generation;
+                            let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+                            // Unsent successors keep their own identity and text.
+                            // Retiring this uncertain frame cannot settle them.
+                            let queued = std::mem::take(&mut rt.queued);
+                            let authorities = std::mem::take(&mut rt.stdio_followups.authorities);
+                            self.codex_stdio_failed(&mut rt, error, None);
+                            rt.queued = queued;
+                            rt.stdio_followups.authorities = authorities;
+                            if was_open && !rt.turn_open {
+                                rt.automation_completions_in_flight += 1;
+                                Some(CodexTurnCompletion {
+                                    session,
+                                    tab,
+                                    status: TurnStatus::Error,
+                                    final_text: None,
+                                    detail: Some(format!("{error:#}")),
+                                    auth_failed: false,
+                                    generation,
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    };
+                    done.map(|done| (rt_arc, done))
+                } else {
+                    None
+                };
                 if let Some(child) = original_child {
                     child.close_stdin();
                     crate::harness::host::terminate(child.pid);
+                }
+                if let Some((rt_arc, done)) = notification {
+                    self.notify_codex_turn_completed(&rt_arc, done);
                 }
             }
         }
@@ -1287,7 +1360,7 @@ impl SessionManager {
                                 status,
                                 final_text,
                                 detail: detail.clone(),
-                                auth_failed,
+                                auth_failed: auth_failed || rt.signed_out_in_turn,
                                 generation: rt.turn_generation,
                             })
                         } else {
@@ -1780,9 +1853,17 @@ impl Sink for StdioSink {
             self.manager.codex_stdio_loss(&mut rt, CompactionLoss::Disconnected);
             if !rt.stopping {
                 let was_open = rt.turn_open;
+                let starting = matches!(&rt.engine, Engine::CodexStdio(engine) if !engine.ready);
                 let generation = rt.turn_generation;
                 let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
                 let stderr = self.startup_stderr();
+                let detail = if starting && !stderr.trim().is_empty() {
+                    recovery::EarlyExit::said(&format!("Codex output connection closed\n{stderr}"))
+                        .detail
+                        .unwrap_or_else(|| "Codex output connection closed".to_string())
+                } else {
+                    "Codex output connection closed".to_string()
+                };
                 self.manager.codex_stdio_failed(&mut rt, &anyhow!("Codex output connection closed"), Some(&stderr));
                 if was_open && !rt.turn_open {
                     rt.automation_completions_in_flight += 1;
@@ -1791,7 +1872,7 @@ impl Sink for StdioSink {
                         tab,
                         status: TurnStatus::Error,
                         final_text: None,
-                        detail: Some("Codex output connection closed".to_string()),
+                        detail: Some(detail),
                         auth_failed: false,
                         generation,
                     })

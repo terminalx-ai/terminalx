@@ -90,6 +90,10 @@ export interface CloudAgentsSnapshot {
 
 interface PendingRead {
   sessionId: string;
+  /** Last known event sequence when the tab was read locally. */
+  readSeq: number;
+  /** Last known verified message timestamp when the tab was read locally. */
+  readAt: string | null;
   /** True while a `session.markRead` RPC is already in flight for this tab. */
   flushing: boolean;
 }
@@ -810,13 +814,28 @@ function followHistory(s: Store, tab: CloudAgentTab, history: string | null | un
   return true;
 }
 
+function isNewerThanPendingRead(info: Pick<AgentTabInfo, "lastSeq" | "lastMessageAt">, pending: PendingRead): boolean {
+  if (info.lastSeq > pending.readSeq) return true;
+  if (!info.lastMessageAt) return false;
+  const incomingMs = Date.parse(info.lastMessageAt);
+  if (!Number.isFinite(incomingMs)) return false;
+  if (!pending.readAt) return pending.readSeq === 0;
+  const readMs = Date.parse(pending.readAt);
+  return Number.isFinite(readMs) && incomingMs > readMs;
+}
+
 function mergeLiveTab(s: Store, reported: AgentTabInfo) {
   const info = { ...reported, status: settledStatus(reported, reported.status) };
   const pending = s.pendingReads.get(info.tabId);
   const viewedHere = isViewed(s.scope, info.tabId);
   if (pending) {
-    if (info.status === "in_progress" || info.status === "waiting" || info.status === "idle") {
-      // Either a new turn superseded the read or the runtime already reflects it.
+    if (
+      info.status === "in_progress" ||
+      info.status === "waiting" ||
+      info.status === "idle" ||
+      isNewerThanPendingRead(info, pending)
+    ) {
+      // Either a newer turn superseded the offline read or the runtime already reflects it.
       s.pendingReads.delete(info.tabId);
     } else if (!pending.sessionId && info.sessionId) {
       pending.sessionId = info.sessionId;
@@ -872,9 +891,10 @@ async function flushPendingReads(s: Store, client: WorkspaceRpcClient | null | u
             s.pendingReads.delete(tabId);
           }
         },
-        () => {
+        (error: unknown) => {
           if (stores.get(cloudAgentsKey(s.scope)) === s && s.pendingReads.get(tabId) === entry) {
-            entry.flushing = false;
+            if (isRetryableRpcError(error)) entry.flushing = false;
+            else s.pendingReads.delete(tabId);
           }
         },
       ),
@@ -1212,8 +1232,12 @@ export async function attachCloudAgentTab(scope: CloudAgentScope, tabId: string,
         const tab = s.tabs.get(tabId);
         if (!tab) return;
         const status = settledStatus(tab.info, change.status);
-        noteStatus(tab, status);
-        if (status === "completed" && isViewed(scope, tabId)) tab.unread = false;
+        if (status === "completed" && isViewed(scope, tabId)) {
+          // Keep an active viewer's tab read without overwriting an explicit manual unread mark.
+          tab.completed = true;
+        } else {
+          noteStatus(tab, status);
+        }
         // The runtime reports the process in `session.tabs`, not with a status.
         tab.info = { ...tab.info, status, process: change.process ?? tab.info.process };
         publish(s);
@@ -1512,8 +1536,21 @@ export async function markCloudAgentRead(scope: CloudAgentScope, tabId: string, 
   // Use the runtime session row ID and the message actually rendered, never the desktop tab ID or wall clock.
   if (!isDevScope(scope)) void writeCloudReadMarker(scope.organizationId, scope.workspaceId, tab.info.sessionId, tab.info.lastMessageAt);
   if (tab.info.status === "completed") tab.info = { ...tab.info, status: "idle" };
+  const readSeq = tab.info.lastSeq;
+  const readAt = tab.info.lastMessageAt ?? null;
   if (client && client.connection.state === "connected" && tab.info.sessionId) {
-    const entry: PendingRead = { sessionId: tab.info.sessionId, flushing: true };
+    const existingPending = s.pendingReads.get(tabId);
+    if (
+      existingPending &&
+      existingPending.flushing &&
+      existingPending.readSeq === readSeq &&
+      existingPending.readAt === readAt
+    ) {
+      publish(s);
+      scheduleSave(s, tabId);
+      return;
+    }
+    const entry: PendingRead = { sessionId: tab.info.sessionId, readSeq, readAt, flushing: true };
     s.pendingReads.set(tabId, entry);
     publish(s);
     scheduleSave(s, tabId);
@@ -1522,13 +1559,17 @@ export async function markCloudAgentRead(scope: CloudAgentScope, tabId: string, 
       if (stores.get(cloudAgentsKey(scope)) === s && s.pendingReads.get(tabId) === entry) {
         s.pendingReads.delete(tabId);
       }
-    } catch {
+    } catch (error) {
       if (stores.get(cloudAgentsKey(scope)) === s && s.pendingReads.get(tabId) === entry) {
-        entry.flushing = false;
+        if (isRetryableRpcError(error)) {
+          entry.flushing = false;
+          throw error;
+        }
+        s.pendingReads.delete(tabId);
       }
     }
   } else {
-    s.pendingReads.set(tabId, { sessionId: tab.info.sessionId, flushing: false });
+    s.pendingReads.set(tabId, { sessionId: tab.info.sessionId, readSeq, readAt, flushing: false });
     publish(s);
     scheduleSave(s, tabId);
   }

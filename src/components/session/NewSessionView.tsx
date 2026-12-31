@@ -599,10 +599,6 @@ export function NewSessionView({
     machineAttempt.reset();
   }, [machineKey, machine?.useWorktree, machineAttempt]);
   const cloudProjectKey = cloud?.project?.key ?? null;
-  useEffect(() => {
-    setCloudBase(null);
-    setCloudDefaultBranch(null);
-  }, [cloudProjectKey]);
   // An issue's start or a handoff opened the form on a machine with something in it: taken once.
   const seed = useNewSessionSeed();
   const pendingPrompt = store.newSessionPrompt ?? null;
@@ -791,6 +787,16 @@ export function NewSessionView({
     idleChoice,
   });
   const cloudPlan = placement.startsNew ? { kind: "create" as const } : defaultCloudPlan;
+  const cloudReuseWorkspaceId = cloudPlan?.kind === "reuse" ? cloudPlan.node.item.workspace.id : null;
+  useEffect(() => {
+    setCloudBase(null);
+    setCloudDefaultBranch(null);
+  }, [cloudProjectKey, cloudReuseWorkspaceId]);
+  const cloudFallbackBranch = cloudPlan?.kind === "reuse"
+    ? (cloudDefaultBranch?.trim()
+      || cloudPlan.node.item.workspace.repositories?.find((r) => r.targetDirectory === cloudPlan.repository?.directory)?.ref?.trim()
+      || "main")
+    : "main";
   // A reused or woken workspace keeps its own idle window.
   const legacyIdleOptions = useCloudIdleOptions(!placement.readyHere && cloudPlan?.kind === "create" ? cloud?.project?.orgId ?? null : null);
   const idleOptions = placement.startsNew ? placement.idleOptions : legacyIdleOptions;
@@ -1102,9 +1108,9 @@ export function NewSessionView({
     anyFile: attachAnyFile,
     disabledReason: attachDisabledReason,
   });
-  // Drop queued attachments that the newly chosen target cannot accept so Create is never silently blocked.
+  // Drop queued or refused attachments that the newly chosen target cannot accept so Create is never silently blocked.
   useEffect(() => {
-    if (!attachAllowed && (attach.images.length > 0 || attach.files.length > 0)) {
+    if (!attachAllowed && attach.attachments.length > 0) {
       attach.clear();
     } else if (attachAllowed && !attachAnyFile && attach.files.length > 0) {
       for (const item of attach.attachments) {
@@ -1315,9 +1321,13 @@ export function NewSessionView({
     let held = false;
     try {
       if (plan.kind === "create") {
+        const request = cloudRequest(promptOverride);
+        if (request.images?.length || request.files?.length) {
+          setError("Attachments can be added once the new cloud VM starts.");
+          return;
+        }
         // The limits are still checked first; the wait reads as one step, the create the person asked for.
         setStarting("Creating the VM…");
-        const request = cloudRequest(promptOverride);
         const prepared = pending && retryingCloudCreate ? pending
           : placement.startsNew && placement.quote && placement.idleOptions ? await prepareCloudCreate(project, request, {
             quote: placement.quote, defaultIdleSuspendMinutes: placement.idleOptions.defaultMinutes, accessMode,
@@ -1479,8 +1489,11 @@ export function NewSessionView({
     const images = attachAllowed ? [...attach.images] : [];
     const files = attachAllowed ? [...attach.files] : [];
     const pipelineActive = !issue && automates(pipelineLaunch.value);
-    const issuePipeline = issue ? (issue.provider !== "jira" && pipelineLaunch.value.on !== false) : false;
+    const issuePipeline = issue
+      ? (issue.provider !== "jira" && !pipelineLaunch.unavailable && pipelineLaunch.settings.enabled && pipelineLaunch.value.on !== false)
+      : false;
     const machinePipelineOptions = pipelineActive || (issuePipeline && pipelineLaunch.chosen) ? launchOptions(pipelineLaunch.value) : null;
+    const queuedAttachmentIds = attachAllowed ? attach.attachments.filter((item) => !item.refused).map((item) => item.id) : [];
     // The id follows what the person asked for, not the prompt read below: an issue's comments may change between tries.
     const id = machineAttempt.idFor({
       machine: machine.machineId,
@@ -1493,8 +1506,8 @@ export function NewSessionView({
       issue: issue?.id ?? null,
       baseRef,
       useWorktree,
-      pipeline: pipelineActive ? machinePipelineOptions : issue ? issuePipeline : false,
-      attachments: images.length || files.length ? [...images.map((i) => i.name ?? i.mediaType), ...files.map((f) => f.name)] : undefined,
+      pipeline: pipelineActive ? machinePipelineOptions : issuePipeline ? (machinePipelineOptions ?? true) : false,
+      attachments: queuedAttachmentIds.length ? queuedAttachmentIds : undefined,
     });
     setBusy(true);
     setError(null);
@@ -2265,7 +2278,7 @@ export function NewSessionView({
             data-composer-box
             {...attach.dropZoneProps}
           >
-            <DropHint dragging={attach.dragging} />
+            <DropHint dragging={attach.dragging} mentionFiles={attachAnyFile} />
 
             {/* Where: the computer, the project, the branch it starts from, and what was picked to start from. */}
             <div className="flex min-h-9 flex-wrap items-center gap-0.5 px-2 pt-2" data-testid="new-session-header">
@@ -2422,22 +2435,18 @@ export function NewSessionView({
                   onChange={(branch) => startSessionIn(project.path, null, branch)}
                   disabled={busy}
                 />
-              ) : localGit && (pullRequest || checkoutBranch) ? null : cloud && !projectless && isGit && useWorktree && cloudPlan?.kind === "reuse" && cloudReuseConnected && cloudModelClient?.hasCapability("git/1") && cloudModelClient?.hasCapability("session-base/1") ? (
+              ) : localGit && (pullRequest || checkoutBranch) ? null : cloud && !projectless && !cloud.project?.blank && isGit && useWorktree && cloudPlan?.kind === "reuse" && !!cloudPlan.repository && cloudReuseConnected && cloudModelClient?.hasCapability("git/1") && cloudModelClient?.hasCapability("session-base/1") ? (
                 <>
                   {branchInfo}
                   <BaseBranchMenu
                     projectPath=""
-                    value={cloudBase ?? cloudDefaultBranch ?? cloudPlan.node.item.workspace.repositories?.find((r) => r.targetDirectory === cloudPlan.repository?.directory)?.ref ?? "main"}
-                    defaultBranch={cloudDefaultBranch ?? cloudPlan.node.item.workspace.repositories?.find((r) => r.targetDirectory === cloudPlan.repository?.directory)?.ref ?? "main"}
-                    onChange={(branch) => {
-                      const def = cloudDefaultBranch ?? cloudPlan.node.item.workspace.repositories?.find((r) => r.targetDirectory === cloudPlan.repository?.directory)?.ref ?? "main";
-                      setCloudBase(branch === def ? null : branch);
-                    }}
+                    value={cloudBase ?? cloudFallbackBranch}
+                    defaultBranch={cloudFallbackBranch}
+                    onChange={(branch) => setCloudBase(branch === cloudFallbackBranch ? null : branch)}
                     disabled={busy}
                     loadBranches={async () => {
-                      const fallback = cloudDefaultBranch ?? cloudPlan.node.item.workspace.repositories?.find((r) => r.targetDirectory === cloudPlan.repository?.directory)?.ref ?? "main";
                       const only = (name: string): BranchInfo => ({ name, current: false, remote: false });
-                      if (!cloudModelClient) return [only(fallback)];
+                      if (!cloudModelClient) return [only(cloudFallbackBranch)];
                       const repo = cloudBranchesRepo(cloudPlan.repository?.directory);
                       let result: { branches: BranchInfo[]; current: string | null; defaultBranch: string | null };
                       try {
@@ -2446,8 +2455,9 @@ export function NewSessionView({
                         if (repo) result = await cloudModelClient.call("git.branches", {});
                         else throw err;
                       }
-                      const listed = result.defaultBranch ?? fallback;
-                      setCloudDefaultBranch(result.defaultBranch);
+                      const listedDefault = result.defaultBranch?.trim() || null;
+                      const listed = listedDefault ?? cloudFallbackBranch;
+                      setCloudDefaultBranch(listedDefault);
                       const localBranches = result.branches.filter((branch) => !branch.remote);
                       return localBranches.some((branch) => branch.name === listed) ? localBranches : [only(listed), ...localBranches];
                     }}

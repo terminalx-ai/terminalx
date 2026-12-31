@@ -129,9 +129,14 @@ struct Observer {
     failed: Mutex<Vec<String>>,
     /// What the terminal showed when a message for it was held.
     held: Mutex<Vec<String>>,
+    /// Tab status notifications emitted by SessionManager.
+    statuses: Mutex<Vec<(String, TabStatus)>>,
 }
 
 impl SessionObserver for Observer {
+    fn tab_status(&self, key: String, status: TabStatus) {
+        self.statuses.lock().unwrap().push((key, status));
+    }
     fn interrupted(&self, _key: &str) {
         self.interrupts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
@@ -8405,4 +8410,51 @@ fn duplicate_structured_tool_use_does_not_reinsert_completed_background_task_and
     assert!(rig.rt.lock().unwrap().structured_bg_tasks.is_empty());
     assert!(rig.rt.lock().unwrap().last_background_tasks.is_empty());
     let _ = engine.stop_session(SESSION, TAB);
+}
+
+#[test]
+fn clearing_deferred_status_reconciles_stale_in_progress_on_cold_and_warm_tabs() {
+    // 1. A cold tab already loaded into self.tabs (rt.status == Idle in memory,
+    //    stale TabStatus::InProgress on disk) must still clear disk to Completed.
+    let rig = Rig::in_mode(CliKind::Claude, "auto");
+    index::update_tab(SESSION, TAB, |tab| {
+        tab.status = TabStatus::InProgress;
+        Ok(())
+    })
+    .unwrap();
+    rig.manager.tabs.lock().unwrap().remove(&key_of(SESSION, TAB));
+    let loaded = rig.manager.runtime(SESSION, TAB).unwrap();
+    assert_eq!(loaded.lock().unwrap().status, TabStatus::Idle, "cold runtime starts Idle for stale InProgress");
+    assert_eq!(rig.tab().status, TabStatus::InProgress, "disk still holds stale InProgress before reconciliation");
+
+    rig.observer.statuses.lock().unwrap().clear();
+    rig.manager.automation_deferred_status(SESSION, TAB, false);
+    assert_eq!(rig.tab().status, TabStatus::Completed, "warm branch must clear stale disk InProgress");
+    assert_eq!(loaded.lock().unwrap().status, TabStatus::Completed);
+    assert_eq!(
+        *rig.observer.statuses.lock().unwrap(),
+        vec![(key_of(SESSION, TAB), TabStatus::Completed)],
+        "clearing stale InProgress emits tab_status once"
+    );
+
+    // 2. Cold branch (not in self.tabs) emits only when status actually changed on disk.
+    rig.manager.tabs.lock().unwrap().remove(&key_of(SESSION, TAB));
+    rig.observer.statuses.lock().unwrap().clear();
+    rig.manager.automation_deferred_status(SESSION, TAB, false);
+    assert!(
+        rig.observer.statuses.lock().unwrap().is_empty(),
+        "already-Completed cold tab must not emit a redundant tab_status"
+    );
+
+    index::update_tab(SESSION, TAB, |tab| {
+        tab.status = TabStatus::InProgress;
+        Ok(())
+    })
+    .unwrap();
+    rig.manager.automation_deferred_status(SESSION, TAB, false);
+    assert_eq!(rig.tab().status, TabStatus::Completed);
+    assert_eq!(
+        *rig.observer.statuses.lock().unwrap(),
+        vec![(key_of(SESSION, TAB), TabStatus::Completed)]
+    );
 }

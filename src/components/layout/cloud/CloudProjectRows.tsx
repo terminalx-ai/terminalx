@@ -777,10 +777,8 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
   const client = conn.state === "connected" ? connectedCloudClient(node.key) : null;
   const scope = useMemo(() => ({ organizationId: row.orgId, workspaceId: row.workspaceId }), [row.orgId, row.workspaceId]);
   const unreadTabIds = useMemo(() => {
-    const flagged = row.tabs.filter((tab) => tab.unread).map((tab) => tab.tabId);
-    if (flagged.length) return flagged;
-    const completed = row.tabs.filter((tab) => tab.status === "completed").map((tab) => tab.tabId);
-    if (completed.length) return completed;
+    const matched = row.tabs.filter((tab) => tab.unread || tab.status === "completed").map((tab) => tab.tabId);
+    if (matched.length) return matched;
     return unread && frontTabId ? [frontTabId] : [];
   }, [row.tabs, unread, frontTabId]);
   const hasUnread = unread || unreadTabIds.length > 0;

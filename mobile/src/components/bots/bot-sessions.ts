@@ -299,7 +299,9 @@ const CHATS_SETTLE_MS = 600;
 function sessionsStatusKey(sessions: readonly SessionSummary[] | null | undefined): string {
   if (!sessions?.length) return "";
   return sessions
+    .filter((s) => s.kind !== "project")
     .map((s) => `${s.id}:${s.tabs.map((t) => `${t.id}=${t.status}:${t.markedUnread ? 1 : 0}`).join(",")}`)
+    .sort()
     .join("|");
 }
 
@@ -330,13 +332,35 @@ export function useBotsSessionsByBot(
     }
   }, []);
 
+  const prevApiRef = useRef(api);
+  useEffect(() => {
+    if (prevApiRef.current !== api) {
+      prevApiRef.current = api;
+      clearPendingTimer();
+      genRef.current += 1;
+      setChatsByBot({});
+    }
+  }, [api, clearPendingTimer]);
+
+  useEffect(() => {
+    if (!enabled) {
+      clearPendingTimer();
+      genRef.current += 1;
+      setChatsByBot((prev) => (Object.keys(prev).length ? {} : prev));
+    }
+  }, [clearPendingTimer, enabled]);
+
   const refresh = useCallback(async () => {
     clearPendingTimer();
     const gen = ++genRef.current;
-    if (!enabled || !api || typeof api.botHome !== "function" || !botIdsKey) {
+    if (!enabled || !api || typeof api.botHome !== "function") {
       return;
     }
     const ids = botIdsKey.split(",").filter(Boolean);
+    if (!ids.length) {
+      setChatsByBot((prev) => (Object.keys(prev).length ? {} : prev));
+      return;
+    }
     const results = await Promise.all(
       ids.map(async (id) => {
         try {
@@ -349,16 +373,20 @@ export function useBotsSessionsByBot(
     );
     if (gen !== genRef.current) return;
     const next: Record<string, BotChat[]> = {};
-    let any = false;
     for (const entry of results) {
       if (entry) {
         next[entry[0]] = entry[1];
-        any = true;
       }
     }
-    if (any) {
-      setChatsByBot((prev) => ({ ...prev, ...next }));
-    }
+    const activeIds = new Set(ids);
+    setChatsByBot((prev) => {
+      const pruned: Record<string, BotChat[]> = {};
+      for (const id of activeIds) {
+        if (id in next) pruned[id] = next[id]!;
+        else if (id in prev) pruned[id] = prev[id]!;
+      }
+      return pruned;
+    });
   }, [api, botIdsKey, clearPendingTimer, enabled]);
 
   const scheduleRefresh = useCallback(() => {
@@ -386,7 +414,13 @@ export function useBotsSessionsByBot(
     scheduleRefresh();
   }, [statusKey, scheduleRefresh]);
 
-  useEffect(() => clearPendingTimer, [clearPendingTimer]);
+  useEffect(
+    () => () => {
+      genRef.current += 1;
+      clearPendingTimer();
+    },
+    [clearPendingTimer],
+  );
 
   return { chatsByBot, refresh };
 }

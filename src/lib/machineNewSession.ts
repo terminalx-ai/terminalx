@@ -148,7 +148,7 @@ export class CreateAttempt {
 
   /** The create ended: forget the id unless the answer was lost on the way. */
   settle(error: unknown | null) {
-    if (error === null || error instanceof WorkspaceRpcError) this.kept = null;
+    if (error === null || error instanceof WorkspaceRpcError || error instanceof CloudImageError) this.kept = null;
   }
 
   /** Back to This Mac, or another machine: nothing carries over. */

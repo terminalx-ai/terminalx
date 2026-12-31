@@ -13311,19 +13311,24 @@ impl SessionManager {
                     .and_then(|s| s.tab(tab_id).map(|t| t.status == TabStatus::InProgress))
                     .unwrap_or(false);
                 if needs_clear {
-                    let _ = index::update_tab(session_id, tab_id, |t| {
+                    let changed = index::update_tab(session_id, tab_id, |t| {
                         if t.status == TabStatus::InProgress {
                             t.status = TabStatus::Completed;
+                            Ok(true)
+                        } else {
+                            Ok(false)
                         }
-                        Ok(())
-                    });
-                    self.observer.tab_status(key_of(session_id, tab_id), TabStatus::Completed);
-                    self.sink.emit("tab_status", &TabStatusEvent {
-                        session_id: session_id.into(),
-                        tab_id: tab_id.into(),
-                        status: TabStatus::Completed,
-                    });
-                    self.notify_waiters();
+                    })
+                    .unwrap_or(false);
+                    if changed {
+                        self.observer.tab_status(key_of(session_id, tab_id), TabStatus::Completed);
+                        self.sink.emit("tab_status", &TabStatusEvent {
+                            session_id: session_id.into(),
+                            tab_id: tab_id.into(),
+                            status: TabStatus::Completed,
+                        });
+                        self.notify_waiters();
+                    }
                 }
             }
             return;
@@ -13341,6 +13346,36 @@ impl SessionManager {
             self.set_display_status(&mut rt, TabStatus::InProgress);
         } else if !active && rt.status == TabStatus::InProgress {
             self.set_display_status(&mut rt, TabStatus::Completed);
+        } else if !active {
+            // A cold-loaded runtime initializes to Idle in memory even when
+            // sessions.json still holds a stale deferred InProgress status.
+            let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
+            let persisted_in_progress = index::get(&sid)
+                .ok()
+                .and_then(|s| s.tab(&tid).map(|t| t.status == TabStatus::InProgress))
+                .unwrap_or(false);
+            if persisted_in_progress {
+                let target = if rt.status == TabStatus::Idle { TabStatus::Completed } else { rt.status };
+                let changed = index::update_tab(&sid, &tid, |t| {
+                    if t.status == TabStatus::InProgress {
+                        t.status = target;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                })
+                .unwrap_or(false);
+                if changed {
+                    rt.status = target;
+                    self.observer.tab_status(rt.key(), target);
+                    self.sink.emit("tab_status", &TabStatusEvent {
+                        session_id: sid,
+                        tab_id: tid,
+                        status: target,
+                    });
+                    self.notify_waiters();
+                }
+            }
         }
     }
 
@@ -17204,9 +17239,14 @@ impl SessionManager {
                 match status {
                     TurnStatus::Aborted => {
                         let (session, tab) = (rt.session_id.clone(), rt.tab_id.clone());
+                        let cli_tail = match &rt.engine { Engine::Cli(p) => Some(p.tail.clone()), _ => None };
                         rt.asker.pipeline_continuation = None;
+                        rt.automation_completions_in_flight += 1;
+                        let completion = AutomationCompletionGuard(rt_arc.clone());
                         drop(rt);
                         self.observer.automation_failed(&session, &tab, "The automation turn was interrupted.");
+                        drop(completion);
+                        self.restart_if_due(rt_arc, &session, &tab, cli_tail.as_deref());
                     }
                     TurnStatus::Error => {
                         if completed.result.is_ok() {

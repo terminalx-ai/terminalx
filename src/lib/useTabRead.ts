@@ -40,7 +40,10 @@ export function useTabRead(active: boolean, key: string, tab: Pick<TabEntry, "id
     retry.current = null;
   };
 
-  useEffect(() => clearRetry, []);
+  useEffect(() => () => {
+    clearRetry();
+    lastViewed.current = null;
+  }, []);
 
   useEffect(() => {
     const identity = `${key}/${tab.id}`;

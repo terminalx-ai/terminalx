@@ -104,7 +104,7 @@ describe("the machine draft's project and agent", () => {
 });
 
 describe("one create, once", () => {
-  it("keeps the id while the request is the same and only a lost answer keeps it after", () => {
+  it("keeps the id while the request is the same and only a lost answer keeps it after", async () => {
     let n = 0;
     const attempt = new CreateAttempt(() => `id-${++n}`);
     const request = { projectId: "p1", prompt: "Add read markers" };
@@ -117,10 +117,14 @@ describe("one create, once", () => {
     // The runtime answered (a refusal): the next press is new.
     attempt.settle(new WorkspaceRpcError("invalid_params", "bad", "session.create"));
     expect(attempt.idFor(request)).toBe("id-3");
-    attempt.settle(null);
+    // A pre-start attachment refusal (CloudImageError) also clears the kept id.
+    const { CloudImageError } = await import("@/lib/cloudComposer");
+    attempt.settle(new CloudImageError("shot.png was not sent: image too large."));
     expect(attempt.idFor(request)).toBe("id-4");
-    attempt.reset();
+    attempt.settle(null);
     expect(attempt.idFor(request)).toBe("id-5");
+    attempt.reset();
+    expect(attempt.idFor(request)).toBe("id-6");
   });
 });
 

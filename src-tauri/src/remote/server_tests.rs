@@ -5775,3 +5775,123 @@ async fn pre_start_attachments_upload_without_session_and_attach_on_session_crea
     assert_eq!(stored[0].file_name().unwrap(), "notes.md");
     assert_eq!(std::fs::read(&stored[0]).unwrap(), b"# Notes\n");
 }
+
+/// If `take_files` fails after `session.create` has already created the session,
+/// the server cleans up staged images, emits `session.tabs`, and returns `Ok` with
+/// `startError` so the response stays idempotently cached and the session is never orphaned.
+#[tokio::test(flavor = "multi_thread")]
+async fn session_create_take_files_failure_returns_start_error_and_stays_idempotent() {
+    let _home = crate::store::temp_home();
+    let mut f = fixture();
+    let manager = SessionManager::new(
+        f.sink.clone(),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(crate::harness::host::Host::new()),
+        f.terminals.clone(),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    f.rpc = WorkspaceRpc::new(&f.root, 7, f.sink.clone(), f.terminals.clone(), Some(manager.clone())).unwrap();
+    f.rpc.set_offered_for_tests(installed_agents());
+    let ops = crate::cloud_agents::ManagerOps { manager, root: Some(f.root.to_string_lossy().into_owned()) };
+    let agents = crate::cloud_agents::CloudAgents::open(
+        &f._dir.path().join("agents"),
+        Arc::new(ops),
+        Some(f.sink.clone()),
+        None,
+        7,
+    )
+    .unwrap();
+    f.rpc.set_agents(agents.clone());
+
+    // Symmetric capability gate: `composer/6` without `composer/3` refuses image creates.
+    let (no_img_cap, _ne) = Peer::for_user("desk-no-c3".into(), Authority::Manage, Some("alice".into()));
+    call(&f.rpc, &no_img_cap, "rpc.hello", json!({ "protocol": PROTOCOL, "want": ["session/1", "composer/6"] })).await.unwrap();
+    assert_eq!(
+        code(
+            call(
+                &f.rpc,
+                &no_img_cap,
+                "session.create",
+                json!({ "agent": "claude", "images": ["pre-img-fail-01"], "clientRequestId": "req-no-c3" }),
+            )
+            .await
+        ),
+        "capability_not_granted"
+    );
+
+    let (peer, mut events) = Peer::for_user("desk-take-fail".into(), Authority::Manage, Some("alice".into()));
+    call(
+        &f.rpc,
+        &peer,
+        "rpc.hello",
+        json!({ "protocol": PROTOCOL, "want": ["session/1", "composer/3", "composer/4", "composer/6"] }),
+    )
+    .await
+    .unwrap();
+
+    call(
+        &f.rpc,
+        &peer,
+        "session.attach",
+        json!({
+            "attachmentId": "pre-img-fail-01",
+            "mediaType": "image/png",
+            "name": "shot.png",
+            "offset": 0,
+            "data": STANDARD.encode(b"abc"),
+            "last": true,
+            "clientRequestId": "req-fail-img-1",
+        }),
+    )
+    .await
+    .unwrap();
+    call(
+        &f.rpc,
+        &peer,
+        "session.attach",
+        json!({
+            "attachmentId": "pre-file-fail-01",
+            "kind": "file",
+            "mediaType": "text/markdown",
+            "name": "notes.md",
+            "offset": 0,
+            "data": STANDARD.encode(b"# Notes\n"),
+            "last": true,
+            "clientRequestId": "req-fail-file-1",
+        }),
+    )
+    .await
+    .unwrap();
+
+    // Block `attachments_dir(session_id)` creation so `check_files` succeeds before
+    // `create_session_blocking`, while `take_files` fails afterward.
+    let attachments_blocker = crate::store::root().unwrap().join("attachments");
+    std::fs::write(&attachments_blocker, b"not-a-directory").unwrap();
+
+    let sessions_before = index::load().unwrap().len();
+    let create_params = json!({
+        "agent": "claude",
+        "prompt": "Look at these",
+        "images": ["pre-img-fail-01"],
+        "files": ["pre-file-fail-01"],
+        "clientRequestId": "req-take-files-fail-1",
+    });
+    let created = call(&f.rpc, &peer, "session.create", create_params.clone()).await.unwrap();
+    let session_id = created["sessionId"].as_str().unwrap();
+    let tab_id = created["tabId"].as_str().unwrap();
+    assert!(created["outcome"].is_null(), "no first send when take_files failed: {created}");
+    assert!(created["startError"].as_str().is_some(), "startError must explain the failure: {created}");
+    assert_eq!(index::load().unwrap().len(), sessions_before + 1);
+    assert!(agents.attachments.load(&attachment_owner(&peer), &["pre-img-fail-01".into()]).is_err());
+
+    // Connected clients receive `session.tabs` so the created session is discoverable.
+    let broadcast = next_event(&mut events, "session.tabs").await;
+    assert!(broadcast["tabs"].as_array().unwrap().iter().any(|tab| tab["tabId"] == tab_id && tab["sessionId"] == session_id));
+
+    // Retrying with the same clientRequestId replays the cached response without creating a second session.
+    let replayed = call(&f.rpc, &peer, "session.create", create_params).await.unwrap();
+    assert_eq!(replayed, created);
+    assert_eq!(index::load().unwrap().len(), sessions_before + 1);
+}

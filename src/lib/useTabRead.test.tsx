@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useTabRead } from "./useTabRead";
@@ -122,6 +123,32 @@ describe("tab read state", () => {
     rerender({ active: true, tab: { id: "two", status: "completed", markedUnread: false } });
     expect(read).toHaveBeenCalledTimes(3);
     unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("re-arms backoff and focus retries cleanly under React StrictMode double-effect on mount", async () => {
+    vi.useFakeTimers();
+    const read = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("pass-1"))
+      .mockRejectedValueOnce(new Error("pass-2"))
+      .mockResolvedValueOnce(undefined);
+
+    renderHook(
+      () => useTabRead(true, "local", { id: "one", status: "completed", markedUnread: false }, read),
+      { wrapper: StrictMode },
+    );
+
+    // StrictMode runs mount -> simulated unmount -> remount (2 initial calls).
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    // Backoff retry must still fire after StrictMode remount and clear once resolved.
+    expect(read).toHaveBeenCalledTimes(3);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });

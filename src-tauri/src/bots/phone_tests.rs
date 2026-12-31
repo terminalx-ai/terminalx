@@ -360,6 +360,20 @@ fn bots_home_reports_chat_running_only_while_a_tab_is_in_progress() {
     let atlas = crate::bots::chat::hire(sink.as_ref(), "cto", "Atlas").unwrap();
     let home = crate::bots::chat::home_chat(sink.as_ref(), &atlas.id).unwrap();
     let tab = home.tabs[0].id.clone();
+    let chat_running = || {
+        call(&manager, "home", &json!({"id": atlas.id})).unwrap()["chats"][0]["running"]
+            .as_bool()
+            .unwrap()
+    };
+
+    // Stale InProgress on disk with no live process must not report running=true.
+    index::update_tab(&home.id, &tab, |t| {
+        t.status = TabStatus::InProgress;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!manager.is_running(&home.id, &tab));
+    assert!(!chat_running(), "dead/restarted session with stale InProgress must not report running=true");
 
     // Keep a live warm pane running while the tab is Completed (finished its task).
     manager.install_review_test_cli(&home.id, &tab, "secret");
@@ -373,11 +387,6 @@ fn bots_home_reports_chat_running_only_while_a_tab_is_in_progress() {
         Ok(())
     })
     .unwrap();
-    let chat_running = || {
-        call(&manager, "home", &json!({"id": atlas.id})).unwrap()["chats"][0]["running"]
-            .as_bool()
-            .unwrap()
-    };
     assert!(!chat_running(), "warm idle/completed session must not report running=true");
 
     index::update_tab(&home.id, &tab, |t| {
@@ -385,7 +394,7 @@ fn bots_home_reports_chat_running_only_while_a_tab_is_in_progress() {
         Ok(())
     })
     .unwrap();
-    assert!(chat_running(), "tab actively in progress must report running=true");
+    assert!(chat_running(), "live tab actively in progress must report running=true");
 
     index::update_tab(&home.id, &tab, |t| {
         t.status = TabStatus::Idle;

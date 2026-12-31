@@ -168,4 +168,123 @@ describe("useBotsSessionsByBot live refresh", () => {
     expect(botHome).toHaveBeenCalledTimes(4);
     expect(latest!.chatsByBot["b1"]?.[0]?.title).toBe("Refreshed PR #418");
   });
+
+  it("clears chats on host switch or disable, prunes deleted bots, and ignores project sessions or reordering", async () => {
+    const bot2: Bot = { ...sampleBot, id: "b2", slug: "iris", name: "Iris" };
+    const botHomeA = vi.fn(async (id: string) => ({
+      bot: id === "b1" ? sampleBot : bot2,
+      items: { botId: id, revision: 1, unreadable: 0, items: [] },
+      chats: [makeChat({ sessionId: `a-${id}`, title: `Host A ${id}` })],
+      duties: [],
+      role: { text: "", cut: false },
+    }));
+    const botHomeB = vi.fn(async (id: string) => ({
+      bot: sampleBot,
+      items: { botId: id, revision: 1, unreadable: 0, items: [] },
+      chats: [makeChat({ sessionId: `b-${id}`, title: `Host B ${id}` })],
+      duties: [],
+      role: { text: "", cut: false },
+    }));
+    const apiA = { botHome: botHomeA, onBotsChanged: vi.fn(() => () => undefined) } as unknown as HostApi;
+    const apiB = { botHome: botHomeB, onBotsChanged: vi.fn(() => () => undefined) } as unknown as HostApi;
+
+    let latest: ReturnType<typeof useBotsSessionsByBot> | null = null;
+    function Harness({
+      api,
+      bots,
+      enabled,
+      sessions,
+    }: {
+      api: HostApi;
+      bots: Bot[];
+      enabled: boolean;
+      sessions: SessionSummary[];
+    }) {
+      latest = useBotsSessionsByBot(api, bots, enabled, 1, sessions);
+      return null;
+    }
+
+    const quickA: SessionSummary = { ...makeSummary("s-q1", "idle"), kind: "quick" };
+    const quickB: SessionSummary = { ...makeSummary("s-q2", "idle"), kind: "quick" };
+    const projectChat: SessionSummary = { ...makeSummary("s-proj", "in_progress"), kind: "project" };
+
+    await act(async () => {
+      root.render(<Harness api={apiA} bots={[sampleBot, bot2]} enabled sessions={[quickA, quickB, projectChat]} />);
+      await Promise.resolve();
+    });
+    expect(botHomeA).toHaveBeenCalledTimes(2);
+    expect(Object.keys(latest!.chatsByBot).sort()).toEqual(["b1", "b2"]);
+
+    // Updating a project session or reordering quick sessions must not refetch botHome.
+    await act(async () => {
+      root.render(
+        <Harness
+          api={apiA}
+          bots={[sampleBot, bot2]}
+          enabled
+          sessions={[quickB, { ...projectChat, tabs: [{ id: "t-1", harness: "claude", status: "completed" }] }, quickA]}
+        />,
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(700);
+    });
+    expect(botHomeA).toHaveBeenCalledTimes(2);
+
+    // Deleting b2 prunes its chats.
+    await act(async () => {
+      root.render(<Harness api={apiA} bots={[sampleBot]} enabled sessions={[quickA, quickB]} />);
+      await Promise.resolve();
+    });
+    expect(Object.keys(latest!.chatsByBot)).toEqual(["b1"]);
+
+    // Switching hosts clears Host A's chats immediately and loads Host B's.
+    await act(async () => {
+      root.render(<Harness api={apiB} bots={[sampleBot]} enabled sessions={[quickA, quickB]} />);
+      await Promise.resolve();
+    });
+    expect(latest!.chatsByBot["b1"]?.[0]?.sessionId).toBe("b-b1");
+    expect(latest!.chatsByBot["b2"]).toBeUndefined();
+
+    // Disabling clears chatsByBot.
+    await act(async () => {
+      root.render(<Harness api={apiB} bots={[sampleBot]} enabled={false} sessions={[]} />);
+    });
+    expect(latest!.chatsByBot).toEqual({});
+  });
+
+  it("ignores an in-flight botHome resolution after unmount", async () => {
+    let resolveHome!: (value: unknown) => void;
+    const botHome = vi.fn(() => new Promise((resolve) => { resolveHome = resolve; }));
+    const api = { botHome, onBotsChanged: vi.fn(() => () => undefined) } as unknown as HostApi;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    function Harness() {
+      useBotsSessionsByBot(api, [sampleBot], true, 1, []);
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+    expect(botHome).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.unmount();
+    });
+    await act(async () => {
+      resolveHome({
+        bot: sampleBot,
+        items: { botId: "b1", revision: 1, unreadable: 0, items: [] },
+        chats: [makeChat({ sessionId: "late" })],
+        duties: [],
+        role: { text: "", cut: false },
+      });
+      await Promise.resolve();
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+    // Re-create root for afterEach unmount.
+    root = createRoot(container);
+  });
 });

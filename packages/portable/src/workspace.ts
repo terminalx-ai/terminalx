@@ -2218,6 +2218,9 @@ export class WorkspaceRpcClient {
     if ((params.images?.length || params.files?.length) && !this.hasCapability("composer/6")) {
       throw new WorkspaceRpcError("capability_not_granted", "This runtime cannot attach files before a session starts.", "session.create");
     }
+    if (params.images?.length && !this.hasCapability("composer/3")) {
+      throw new WorkspaceRpcError("capability_not_granted", "This runtime does not support image attachments.", "session.create");
+    }
     if (params.files?.length && !this.hasCapability("composer/4")) {
       throw new WorkspaceRpcError("capability_not_granted", "This runtime takes image attachments only.", "session.create");
     }
@@ -2246,10 +2249,14 @@ export class WorkspaceRpcClient {
     data: string;
     last: boolean;
   }): Promise<{ attachmentId: string; size: number; complete: boolean }> {
-    if (params.kind === "file" && !this.hasCapability("composer/4")) {
-      throw new WorkspaceRpcError("capability_not_granted", "This runtime takes image attachments only.", "session.attach");
+    if (params.kind === "file") {
+      if (!this.hasCapability("composer/4")) {
+        throw new WorkspaceRpcError("capability_not_granted", "This runtime takes image attachments only.", "session.attach");
+      }
+    } else if (!this.hasCapability("composer/3")) {
+      throw new WorkspaceRpcError("capability_not_granted", "This runtime does not support image attachments.", "session.attach");
     }
-    if (!params.sessionId && !params.tabId && !this.hasCapability("composer/6")) {
+    if ((!params.sessionId || !params.tabId) && !this.hasCapability("composer/6")) {
       throw new WorkspaceRpcError("capability_not_granted", "This runtime cannot attach files before a session starts.", "session.attach");
     }
     const defined = Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));

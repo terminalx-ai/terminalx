@@ -556,4 +556,48 @@ describe("B1 & B2: Fork and Stop in cloud session ⋮ menu", () => {
       expect.anything(),
     );
   });
+
+  it("marks both manually unread idle tabs and completed tabs with unread=false in one pass", async () => {
+    checkpointRows.manage = true;
+    cloudActions.connected = true;
+    cloudActions.canMarkUnread = true;
+    const base = loadedSidebarSessions()[0]!;
+    checkpointRows.value = [
+      {
+        ...base,
+        orgId: "workspace-org",
+        workspaceId: "one",
+        sessionId: "s-1",
+        key: "cloud:workspace-org:one:s-1",
+        title: "Mixed unread cloud chat",
+        activeTab: "t-1",
+        tabs: [
+          { tabId: "t-1", harness: "claude", title: null, status: "idle", unread: true, pendingApprovals: 0, live: true },
+          { tabId: "t-2", harness: "codex", title: null, status: "completed", unread: false, pendingApprovals: 0, live: true },
+        ],
+      },
+    ];
+    const value = project(false);
+    value.workspaces[0].item.workspace.launch = null;
+    render(<CloudProjectGroup project={value} onLifecycle={() => undefined} />);
+
+    const menuTrigger = screen.getByRole("button", { name: "Session menu for Mixed unread cloud chat" });
+    fireEvent.pointerDown(menuTrigger, { button: 0, ctrlKey: false });
+    fireEvent.click(menuTrigger);
+
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Mark as read$/ }));
+    await act(async () => { await Promise.resolve(); });
+
+    expect(cloudActions.markCloudAgentRead).toHaveBeenCalledTimes(2);
+    expect(cloudActions.markCloudAgentRead).toHaveBeenCalledWith(
+      { organizationId: "workspace-org", workspaceId: "one" },
+      "t-1",
+      expect.anything(),
+    );
+    expect(cloudActions.markCloudAgentRead).toHaveBeenCalledWith(
+      { organizationId: "workspace-org", workspaceId: "one" },
+      "t-2",
+      expect.anything(),
+    );
+  });
 });

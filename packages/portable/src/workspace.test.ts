@@ -2166,9 +2166,25 @@ describe("transfer/1: bidirectional project transfer RPC methods", () => {
       older.attachPart({ attachmentId: "pre-img-02", mediaType: "image/png", offset: 0, data: "YWJj", last: true }),
     ).toThrow(WorkspaceRpcError);
     expect(() =>
+      older.attachPart({ sessionId: "s1", attachmentId: "pre-img-03", mediaType: "image/png", offset: 0, data: "YWJj", last: true }),
+    ).toThrow(WorkspaceRpcError);
+    expect(() =>
       older.createAgentTab({ agent: "claude", images: ["pre-img-02"] }),
     ).toThrow(WorkspaceRpcError);
     expect(old.sent).toHaveLength(0);
     older.close();
+
+    // Symmetric composer/3 gate: composer/6 without composer/3 still refuses image uploads and creates.
+    const noImageCap = new FakeRuntime();
+    const noImageClient = new WorkspaceRpcClient(noImageCap, ids);
+    noImageCap.connect(["session/1", "composer/6"]);
+    expect(() =>
+      noImageClient.attachPart({ attachmentId: "pre-img-04", mediaType: "image/png", offset: 0, data: "YWJj", last: true }),
+    ).toThrow(WorkspaceRpcError);
+    expect(() =>
+      noImageClient.createAgentTab({ agent: "claude", images: ["pre-img-04"] }),
+    ).toThrow(WorkspaceRpcError);
+    expect(noImageCap.sent).toHaveLength(0);
+    noImageClient.close();
   });
 });

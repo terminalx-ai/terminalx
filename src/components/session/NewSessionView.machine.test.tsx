@@ -256,6 +256,69 @@ describe("NewSessionView on a paired remote machine", () => {
     });
   });
 
+  it("generates a new clientRequestId when replacing an unnamed pasted screenshot after a lost answer", async () => {
+    mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn" }];
+    await sessions.refreshHarnesses();
+    mocks.createMachineSession.mockRejectedValueOnce(new Error("connection lost"));
+    render(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+
+    const textbox = screen.getByRole("textbox", { name: "Prompt" });
+    const first = new File(["first"], "", { type: "image/png" });
+    fireEvent.paste(textbox, {
+      clipboardData: { files: [first], items: [{ kind: "file", type: "image/png", getAsFile: () => first }], types: ["Files"] },
+    });
+    const createBtn = screen.getByTestId("new-session-create");
+    await waitFor(() => expect(createBtn.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(createBtn);
+    await waitFor(() => expect(mocks.createMachineSession).toHaveBeenCalledTimes(1));
+    const firstId = mocks.createMachineSession.mock.calls[0][2];
+
+    // Remove the first unnamed screenshot and paste a replacement unnamed screenshot.
+    fireEvent.click(screen.getByRole("button", { name: /^Remove/ }));
+    const second = new File(["second"], "", { type: "image/png" });
+    fireEvent.paste(textbox, {
+      clipboardData: { files: [second], items: [{ kind: "file", type: "image/png", getAsFile: () => second }], types: ["Files"] },
+    });
+    await waitFor(() => expect(createBtn.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(createBtn);
+    await waitFor(() => expect(mocks.createMachineSession).toHaveBeenCalledTimes(2));
+    const secondId = mocks.createMachineSession.mock.calls[1][2];
+    expect(secondId).not.toBe(firstId);
+  });
+
+  it("disables issuePipeline when Work on a copy is toggled off on a machine", async () => {
+    mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn" }];
+    await sessions.refreshHarnesses();
+    const { openMachineDraft, resetNewSessionSeedForTests } = await import("./MachineNewSession");
+    openMachineDraft("m-ubuntu", {
+      prompt: "Fix issue",
+      issue: { provider: "github", id: "99", identifier: "#99", title: "Fix it", url: "https://github.com/acme/api/issues/99", body: "Details" } as never,
+      issueProjectPath: null,
+    });
+    render(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+    const toggle = await screen.findByRole("switch", { name: "New worktree on the machine" });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.queryByTestId("machine-branch")).toBeNull());
+
+    fireEvent.click(screen.getByTestId("new-session-create"));
+    await waitFor(() => expect(mocks.createMachineSession).toHaveBeenCalledTimes(1));
+    expect(mocks.createMachineSession.mock.calls[0][1]).toMatchObject({
+      useWorktree: false,
+      issue: expect.objectContaining({ pipeline: false }),
+    });
+    resetNewSessionSeedForTests();
+  });
+
   it("enables pre-start attachments on machines with composer/3+composer/4 and avoids cloud wording when unsupported", async () => {
     mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn" }];
     await sessions.refreshHarnesses();
