@@ -985,7 +985,7 @@ export function AutomationEditor({
             <span className="shrink-0 text-support text-faint">Not saved yet</span>
           )}
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap justify-end items-center gap-2">
           <Button type="button" variant="secondary" size="default" onClick={() => void requestClose()}>
             Cancel
           </Button>
@@ -1791,7 +1791,7 @@ export function AutomationEditor({
         <div className="automation-workspace flex min-h-0 flex-1 flex-col">
         <header className="flex shrink-0 items-center justify-between gap-3 px-6 py-3.5">
           <div className="min-w-0 flex-1">
-            <DialogTitle className="truncate text-body font-semibold tracking-tight text-foreground">
+            <DialogTitle className="truncate text-heading tracking-tight text-foreground">
               {automation ? "Edit automation" : duplicateFrom ? "Duplicate automation" : "New automation"}
             </DialogTitle>
             <DialogDescription className="sr-only">

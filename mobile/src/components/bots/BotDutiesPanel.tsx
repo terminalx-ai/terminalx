@@ -587,6 +587,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 8,
   },
-  timelineTitle: { flex: 1, ...typography.support, fontWeight: "600" },
+  timelineTitle: { flex: 1, ...typography.body, fontWeight: "600" },
   timelineSub: { ...typography.support },
 });

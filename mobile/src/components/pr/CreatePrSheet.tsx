@@ -281,7 +281,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     fontSize: 15,
   },
-  monoInput: { fontFamily: MONO_FONT, ...typography.code },
+  monoInput: { fontFamily: MONO_FONT, fontSize: 13 },
   textarea: {
     minHeight: 110,
     paddingHorizontal: 12,

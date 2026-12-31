@@ -239,7 +239,7 @@ export function Row({ lead, title, note, meta, state, actions, keepActions = fal
   return (
     <li {...props} data-selected={selected || undefined} className={cn("tx-row group/row relative min-w-0 rounded-lg px-2 py-2", onOpen && "tx-row-opens", muted && "opacity-60", className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 @min-[480px]/page:flex-nowrap">
-        {lead && <span className="flex shrink-0 items-center w-5 justify-center text-muted-foreground [&>svg]:size-4">{lead}</span>}
+        {lead && <span className="flex shrink-0 items-center min-w-5 justify-center text-muted-foreground [&>svg]:size-4">{lead}</span>}
         <div className="min-w-0 flex-1 basis-40">
           {onOpen ? (
             <button type="button" aria-label={openLabel} aria-current={selected || undefined} aria-expanded={expanded} onClick={onOpen} className="tx-row-target block max-w-full truncate text-start text-body font-medium text-foreground outline-none">{title}</button>

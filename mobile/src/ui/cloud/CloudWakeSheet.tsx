@@ -324,5 +324,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  secondaryButtonText: { ...typography.support, fontWeight: "600", textAlign: "center" },
+  secondaryButtonText: { ...typography.body, fontWeight: "600", textAlign: "center" },
 });

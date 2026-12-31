@@ -289,7 +289,7 @@ function ConfigureProviders({ overview, take, initial, onClose }: {
     <DialogContent width="max-w-[800px]" className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 p-0" showClose={false} data-testid="configure-providers">
       <div className="flex shrink-0 items-start gap-3 px-5 pb-3 pt-4">
         <div className="min-w-0 flex-1">
-          <DialogTitle className="text-body font-semibold">Configure providers</DialogTitle>
+          <DialogTitle className="text-heading">Configure providers</DialogTitle>
           <DialogDescription className="mt-0.5 text-support text-muted-foreground">
             Model providers for OpenCode on {thisComputer}. Keys are saved in OpenCode’s <span className="font-mono text-code">{overview.authPath}</span>, as <span className="font-mono text-code">opencode auth login</span> saves them.
           </DialogDescription>

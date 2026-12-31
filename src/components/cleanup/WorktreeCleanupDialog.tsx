@@ -156,7 +156,7 @@ export function WorktreeCleanupDialog() {
     <Dialog open={open} onOpenChange={(next) => !next && close()}>
       <DialogContent width="max-w-[52rem]" layout="pinned" aria-describedby="worktree-cleanup-description">
         <DialogHeader>
-          <DialogTitle className="text-body font-medium">Clean up worktrees</DialogTitle>
+          <DialogTitle className="text-heading">Clean up worktrees</DialogTitle>
           <DialogDescription id="worktree-cleanup-description" className="text-support leading-relaxed text-muted-foreground">
             {stage === "review" && "Worktrees of the projects that are open, on this computer and on connected cloud VMs. Scanning removes nothing. A project's main directory and its sessions are never removed."}
             {stage === "confirm" && "This is exactly what will be removed. Each worktree is checked again on its own machine first; one that changed since this scan is left alone."}

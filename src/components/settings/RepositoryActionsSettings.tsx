@@ -122,7 +122,7 @@ function ActionRow({ action, keys, sourceFile, disabled, onMove, onEdit }: {
   if (action.hidden) notes.push(<span key="hidden" className={cn(chipClass, "bg-warning/10 text-warning")}><EyeOff aria-hidden />Hidden</span>);
   return (
     <li ref={setNodeRef} style={{ transform: CSS.Translate.toString(transform), transition }} data-action-row={action.id}
-      className={cn("relative flex min-h-12 items-center gap-2.5 bg-background py-1.5 pl-2 pr-3", isDragging && "z-10 shadow-surface")}>
+      className={cn("relative flex min-h-12 items-center gap-2 bg-background py-1 pl-2 pr-3", isDragging && "z-10 shadow-surface")}>
       <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-roledescription="sortable" aria-label={`Reorder ${action.name}`}
         title="Drag to reorder, or press ↑ ↓" disabled={disabled}
         onKeyDown={(event) => {

@@ -285,7 +285,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         <DialogHeader className="mb-0 flex-row items-start gap-3 border-b border-hairline px-5 py-4">
           <Download className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
           <div className="flex min-w-0 flex-col gap-0.5">
-            <DialogTitle className="text-body font-semibold">Move {workspaceName} to {thisComputer}</DialogTitle>
+            <DialogTitle className="text-heading">Move {workspaceName} to {thisComputer}</DialogTitle>
             <DialogDescription className="text-support text-muted-foreground">
               {[cloud.session.title, cloud.location.provider].filter(Boolean).join(" · ")}
             </DialogDescription>

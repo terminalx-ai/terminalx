@@ -88,7 +88,7 @@ export function McpServerDialog({ request, callbackUrl, organizations, orgName, 
       <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <div className="flex flex-col gap-4 px-5 pt-5">
           <div>
-            <DialogTitle className="text-body font-semibold">{row ? (fixed ? row.name : "Edit MCP server") : "Add MCP server"}</DialogTitle>
+            <DialogTitle className="text-heading">{row ? (fixed ? row.name : "Edit MCP server") : "Add MCP server"}</DialogTitle>
             <DialogDescription className="mt-1 text-support text-muted-foreground">
               {fixed ? `Shared by ${orgName(shared)}. Your ${kind === "headers" ? "header values stay" : "token stays"} on ${thisComputer}.` : "Remote servers by URL, or a local command such as npx or uvx."}
             </DialogDescription>

@@ -877,7 +877,7 @@ function ChannelRow({
   onAction: () => void;
 }) {
   return (
-    <li className="flex h-9 min-w-0 items-center gap-2.5 ps-2 @max-[260px]:gap-1.5">
+    <li className="flex h-9 min-w-0 items-center gap-2.5 ps-2 @max-[260px]:gap-1">
       {icon}
       <span className="min-w-0 flex-1 truncate text-body text-foreground">{name}</span>
       {/* The narrowest panel has room for the name or for this: the tick on the icon and Manage say it too. */}

@@ -1496,7 +1496,7 @@ export function ArchivedSidebarView({
           ))}
           {grouped.chats.length > 0 && (
             <section aria-label="Chats" className="mb-2.5 last:mb-0">
-              <div className="flex h-7 items-center gap-2 px-2.5 text-body font-medium text-faint">
+              <div className="flex h-7 items-center gap-2 px-2.5 text-dense font-medium text-faint">
                 <span className="min-w-0 flex-1 truncate">Chats</span>
                 <span className="shrink-0 font-mono text-code tabular-nums text-faint">{grouped.chats.length}</span>
               </div>
@@ -1637,7 +1637,7 @@ export function FilteredEmpty({ text }: { text: string }) {
 export function ListHeading({ label, note, actions, className }: { label: string; note?: string; actions?: ReactNode; className?: string }) {
   return (
     <div className={cn("flex h-7 min-w-0 items-center gap-1 pl-2.5 pr-1", className)} data-testid="list-heading">
-      <h2 className="min-w-0 truncate text-body font-medium text-faint">
+      <h2 className="min-w-0 truncate text-dense font-medium text-faint">
         {label}
         {note && <span className="ml-1 font-normal"> · {note}</span>}
       </h2>
@@ -1691,7 +1691,7 @@ export function ListSection({
   const [expanded, toggle] = useFold(`list:${id}`, true);
   const open = expanded || forceOpen || !heading;
   const labelStart = labelEnd && label.endsWith(` · ${labelEnd}`) ? label.slice(0, -labelEnd.length - 3) : null;
-  const labelClass = mark && "text-body font-medium text-muted-foreground transition-colors group-hover/row:text-foreground";
+  const labelClass = mark && "text-dense font-medium text-muted-foreground transition-colors group-hover/row:text-foreground";
   return (
     <section aria-labelledby={heading ? `list-${id}` : undefined} aria-label={heading ? undefined : label} className="mb-3.5 last:mb-0" {...rest}>
       {heading && (
@@ -1719,13 +1719,13 @@ export function ListSection({
               title={title}
               className={cn(
                 "flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-2.5 text-left outline-none",
-                !mark && "text-body font-medium text-faint hover:text-muted-foreground",
+                !mark && "text-dense font-medium text-faint hover:text-muted-foreground",
               )}
             >
               {mark}
               {labelStart === null ? <span data-list-name className={cn("min-w-0 truncate", labelClass)}>{label}</span> : (
                 // Too narrow for it all: the start is cut first, down to a few letters, then the note. A long address is cut at its own start.
-                <span data-list-name className={cn("grid min-w-min shrink-[999] whitespace-pre", labelClass)} style={{ gridTemplateColumns: `minmax(${Math.min(labelStart.length, 4)}ch, max-content) max-content max-content` }}>
+                <span data-list-name className={cn("grid min-w-min shrink-[999] whitespace-pre", labelClass)} style={{ gridTemplateColumns: `minmax(${Math.min(labelStart.length, 3)}ch, max-content) max-content max-content` }}>
                   <span className="truncate">{labelStart}</span>
                   <span>{" · "}</span>
                   <span className="max-w-[8ch] truncate [direction:rtl]"><bdi dir="ltr">{labelEnd}</bdi></span>
@@ -2821,7 +2821,7 @@ export function rowMenuKeys(event: KeyboardEvent<HTMLDivElement>) {
 }
 
 export function RowContextMenu(props: ConversationMenuProps) {
-  return <ContextMenuContent className="w-60" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}><ConversationMenuItems {...props} contextMenu /></ContextMenuContent>;
+  return <ContextMenuContent className="w-64" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}><ConversationMenuItems {...props} contextMenu /></ContextMenuContent>;
 }
 
 /**
@@ -3114,7 +3114,7 @@ export const ConversationRow = memo(function ConversationRow({
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks && !repeatsGroup ? <StatusMarkIcon status={rowStatus} decorative /> : null}
               <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{rowStatusText(rowStatus)}{origin ? `. ${origin}` : ""}{botMark ? `. ${botMark.label}` : ""}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
-              <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1", shape || worker ? "truncate" : "line-clamp-2 leading-[1.35]", worker ? "text-body" : "text-body", earlierTry && "text-muted-foreground", unread && "text-foreground")}>{title}</span>
+              <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1", shape || worker ? "truncate" : "line-clamp-2 leading-[1.35]", worker ? "text-dense" : "text-body", earlierTry && "text-muted-foreground", unread && "text-foreground")}>{title}</span>
               {/* An idle row stays one line, so what a second line would say follows its title, giving way to it. */}
               {suffix && <span data-testid="row-suffix" className="flex max-w-[45%] shrink-0 items-center text-support text-faint">{suffix}</span>}
               {!shape && unreadDot}
@@ -3198,7 +3198,7 @@ export const ConversationRow = memo(function ConversationRow({
         </ContextMenuTrigger>
         <RowContextMenu session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </AsyncContextMenu>
-        <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-60" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
+        <DropdownMenuContent {...SIDEBAR_MENU_PLACEMENT} className="w-64" onKeyDown={rowMenuKeys} onCloseAutoFocus={keepFocusForNameField}>
           <ConversationMenuItems session={session} branch={branch ?? session.branch ?? null} rename={rename} renameBranch={onRenameBranch} onNewSession={onNewSession} ids={ids} linkTo={linkTo} standing={!!session.bot?.home} />
         </DropdownMenuContent>
       </AsyncDropdownMenu>

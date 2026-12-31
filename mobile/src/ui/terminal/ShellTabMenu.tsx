@@ -154,7 +154,7 @@ const styles = StyleSheet.create({
   sectionLabel: { ...typography.body, fontWeight: "600" },
   renameRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   inputBox: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minHeight: 42, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 11 },
-  input: { flex: 1, ...typography.body, paddingVertical: 8 },
+  input: { flex: 1, fontSize: 15, paddingVertical: 8 },
   confirmBox: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12, gap: 10 },
   confirmText: { ...typography.dense },
   confirmActions: { flexDirection: "row", gap: 8 },

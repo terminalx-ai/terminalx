@@ -1233,7 +1233,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
   },
-  updaterPrimaryText: { ...typography.support, fontWeight: "600" },
+  updaterPrimaryText: { ...typography.body, fontWeight: "600" },
   updaterSecondaryBtn: {
     minHeight: 42,
     paddingHorizontal: 14,

@@ -229,7 +229,7 @@ export function RunsOn({ bot }: { bot: Bot }) {
       {choosing === "back" && elsewhere && (
         <Dialog open onOpenChange={(next) => { if (!next) setChoosing(null); }}>
           <DialogContent width="max-w-[26rem]" className="p-5" data-testid="bot-bring-back">
-            <DialogTitle className="mr-8 truncate text-body font-semibold">Bring {bot.name} back to {thisComputer}?</DialogTitle>
+            <DialogTitle className="mr-8 truncate text-heading">Bring {bot.name} back to {thisComputer}?</DialogTitle>
             <DialogDescription className="mt-1 text-support leading-[1.4] text-muted-foreground">
               {`Its role, memory, duties and items come back from ${here}, with what it learned there. Its duties then run only while ${thisComputer} is awake. Its sessions there stay there.`}
             </DialogDescription>
@@ -254,7 +254,7 @@ function MoveDialog({ bot, kind, onClose, onMove }: { bot: Bot; kind: "cloud" | 
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent width="max-w-[28rem]" className="p-5" data-testid="bot-move-dialog">
-        <DialogTitle className="mr-8 truncate text-body font-semibold">Move {bot.name} to a {what}</DialogTitle>
+        <DialogTitle className="mr-8 truncate text-heading">Move {bot.name} to a {what}</DialogTitle>
         <DialogDescription className="mt-1 text-support leading-[1.4] text-muted-foreground">
           {kind === "cloud"
             ? `${bot.name} takes its role, memory, duties and items there and keeps working when ${thisComputer} is off. Its duties wake the VM on their schedule; it sleeps after ${BOT_IDLE_SUSPEND_MINUTES} idle minutes, so you pay only while it works.`
@@ -625,7 +625,7 @@ function GithubLoginDialog({ bot, asker, onClose, onSave }: { bot: Bot; asker: B
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent width="max-w-[26rem]" className="p-5">
-        <DialogTitle className="mr-8 truncate text-body font-semibold" title={`${name}'s GitHub login`}>{name}'s GitHub login</DialogTitle>
+        <DialogTitle className="mr-8 truncate text-heading" title={`${name}'s GitHub login`}>{name}'s GitHub login</DialogTitle>
         <DialogDescription className="mt-1 text-support leading-[1.4] text-muted-foreground">
           {`When ${name} mentions @${bot.slug} on a pull request or issue, ${bot.name} takes it as theirs. On Linear they are known by their email.`}
         </DialogDescription>

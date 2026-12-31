@@ -103,7 +103,7 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
             <Link className="size-4 text-muted-foreground" />
           </span>
           <div className="min-w-0 flex-1">
-            <DialogTitle className="text-body font-semibold leading-6">Link a pull request</DialogTitle>
+            <DialogTitle className="text-heading leading-6">Link a pull request</DialogTitle>
             <DialogDescription className="mt-1 text-support text-muted-foreground">
               Show an open PR’s checks and review in this session.
               {found && <> {found.total} open PR{found.total === 1 ? "" : "s"} in <span className="whitespace-nowrap">{found.repository}</span>.{shown}</>}

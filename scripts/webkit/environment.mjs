@@ -319,7 +319,7 @@ async function localEnvironment() {
       "every row is 40 px": personal.heights.every((height) => height === 40),
       "every row's actions are on one line": personal.oneLineActions,
       "no value wraps": personal.oneLineValues,
-      "values are 13 px": personal.valueSize === "13px",
+      "values are 14 px": personal.valueSize === "14px",
       "column headers are sentence case and readable": personal.kicker,
       "Add variable sits beside the heading of the variables": personal.besideTitle,
       "Add variables is a full-height sheet at the right edge": Math.round(box.x + box.width) === 1440 && box.y === 0 && Math.round(box.height) === 900 && box.width <= 460,

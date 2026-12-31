@@ -92,7 +92,7 @@ function SmallDialog({ title, note, children, onClose, busy }: { title: string; 
     <Dialog open onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
       <DialogContent width="max-w-[26rem]" className="p-5">
         {/* Clear of the Close button at the top right, however long the name. */}
-        <DialogTitle className="mr-8 truncate text-body font-semibold" title={title}>{title}</DialogTitle>
+        <DialogTitle className="mr-8 truncate text-heading" title={title}>{title}</DialogTitle>
         <DialogDescription className="mt-1 text-support leading-[1.4] text-muted-foreground">{note}</DialogDescription>
         {children}
       </DialogContent>

@@ -98,6 +98,7 @@ export function AttachmentToolbar({ path, name, sentAt, markdown = false, viewMo
           <span className="ml-auto flex shrink-0 items-center gap-0.5">
             {markdown && onViewModeChange && (
               <Segmented<ViewMode>
+                className="@max-[680px]/editor-toolbar:[&_button]:px-1.5"
                 aria-label="View"
                 value={viewMode}
                 onChange={onViewModeChange}

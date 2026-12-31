@@ -163,8 +163,8 @@ function Installed({ servers, statuses, busy, manages, orgName, onAdd, onImport,
       <Button size="sm" disabled={busy} onClick={() => onAdd()}><Plus aria-hidden />Add MCP server</Button>
     </div>
     <div className="tx-quiet @container overflow-x-auto rounded-lg">
-      <table className="w-full table-fixed text-left text-body" aria-label="Installed MCP servers">
-        <colgroup><col className="w-[28%]" /><col className="w-[15%]" /><col className="w-[16%]" /><col /><col className="w-10" /></colgroup>
+      <table className="w-full table-fixed text-left text-dense" aria-label="Installed MCP servers">
+        <colgroup><col className="w-[26%]" /><col className="w-[17%]" /><col className="w-[16%]" /><col /><col className="w-10" /></colgroup>
         <thead className="border-b border-hairline"><tr>
           <th className={`h-8 px-3 ${kicker}`}>Server</th><th className={`h-8 px-2 ${kicker}`}>Auth</th><th className={`h-8 px-2 ${kicker}`}>Agents</th><th className={`h-8 px-2 ${kicker}`}>Status</th><th className="h-8"><span className="sr-only">Actions</span></th>
         </tr></thead>

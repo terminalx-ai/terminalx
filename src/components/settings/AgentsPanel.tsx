@@ -648,7 +648,7 @@ function StatusLine({ dot, children, onRefresh, refreshing }: { dot: "ok" | "bad
       ? <ProcessingMark decorative className="-m-0.5 size-3" />
       : <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dot === "ok" ? "bg-add" : dot === "bad" ? "bg-warning" : "bg-faint")} />}
     <span role="status" className="min-w-0 text-foreground">{children}</span>
-    <span className="ml-auto shrink-0">
+    <span className="shrink-0">
       <Button size="xs" variant="ghost" className="text-body" disabled={refreshing} onClick={onRefresh}>{refreshing ? <ProcessingMark size="icon" tone="current" decorative /> : <RefreshCw />} Refresh</Button>
     </span>
   </div>;

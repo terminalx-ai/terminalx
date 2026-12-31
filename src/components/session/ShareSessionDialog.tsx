@@ -432,7 +432,7 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
             <CollaborationScene className="mb-5 mt-6" />
             <DialogHeader className="mb-5 items-center gap-0 text-center">
               <span className="flex min-w-0 flex-col gap-1">
-                <DialogTitle className="text-body font-medium text-foreground">{signedIn && onboarded ? "How sharing works" : "Share this session"}</DialogTitle>
+                <DialogTitle className="text-heading text-foreground">{signedIn && onboarded ? "How sharing works" : "Share this session"}</DialogTitle>
                 <DialogDescription className="text-support leading-relaxed text-muted-foreground">
                   Invite people into this conversation. Sharing ends when TerminalX restarts.
                 </DialogDescription>
@@ -459,7 +459,7 @@ function ShareSessionDialog({ sessionId }: { sessionId: string }) {
                 <RadioTower className="size-4" />
               </span>
               <span className="flex min-w-0 flex-col">
-                <DialogTitle className="text-body font-semibold text-foreground">Share session</DialogTitle>
+                <DialogTitle className="text-heading text-foreground">Share session</DialogTitle>
                 <DialogDescription className="truncate text-support text-faint">
                   {sessionTitle ? `${sessionTitle} · local on ${thisComputer}` : `Local on ${thisComputer}`}
                 </DialogDescription>

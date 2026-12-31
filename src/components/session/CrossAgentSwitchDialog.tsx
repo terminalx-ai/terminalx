@@ -114,7 +114,7 @@ export function CrossAgentSwitchDialog({
           </div>
         )}
         {/* Picking the model already switches; this opens only when that did not start, or cannot be done here. */}
-        <DialogTitle className="text-body font-semibold text-foreground">
+        <DialogTitle className="text-heading text-foreground">
           {error ? `Couldn't switch to ${targetLabel}` : `Switch to ${targetLabel}?`}
         </DialogTitle>
         <DialogDescription className="mt-1.5 text-support leading-relaxed text-muted-foreground">

@@ -343,7 +343,7 @@ const styles = StyleSheet.create({
   noteTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   noteAuthor: { ...typography.support, fontWeight: "600" },
   noteTime: { ...typography.support },
-  noteBody: { ...typography.support },
+  noteBody: { ...typography.body },
   promotedRow: { flexDirection: "row", alignItems: "center", paddingTop: 2 },
   promotedBadge: { flexDirection: "row",
     alignItems: "center",

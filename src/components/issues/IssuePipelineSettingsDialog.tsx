@@ -297,7 +297,7 @@ export function IssuePipelineSettingsDialog({ project, open, onOpenChange }: { p
     >
       <DialogContent width="max-w-[40rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
         <DialogHeader>
-          <DialogTitle className="text-body font-semibold">Autopilot · {project.name}{machineId && ` on ${machineName}`}</DialogTitle>
+          <DialogTitle className="text-heading">Autopilot · {project.name}{machineId && ` on ${machineName}`}</DialogTitle>
           <DialogDescription className="text-support text-muted-foreground">
             What happens after a session reports its work done: a pull request, a review by a second session, and a merge.{machineId && ` All of it on ${machineName}, where these settings are kept.`}
           </DialogDescription>
@@ -557,7 +557,7 @@ export function CloudIssuePipelineSettingsDialog({ project, open, onOpenChange }
     >
       <DialogContent width="max-w-[36rem]" className="rounded-[24px] border border-hairline-strong bg-popover shadow-elevated">
         <DialogHeader>
-          <DialogTitle className="text-body font-semibold">Autopilot · {project.fullName}</DialogTitle>
+          <DialogTitle className="text-heading">Autopilot · {project.fullName}</DialogTitle>
           <DialogDescription className="text-support text-muted-foreground">
             A session started from an issue in this project's cloud VMs is carried on to a pull request and a review by a second session there, and stops at Ready to merge. You merge it from the issue page, with your own GitHub sign-in. These settings are kept on this computer and go to the workspace with each issue session started from here.
           </DialogDescription>

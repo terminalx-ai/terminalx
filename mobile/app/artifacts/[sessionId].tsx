@@ -1698,7 +1698,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
   },
-  searchInput: { flex: 1, ...typography.body, paddingVertical: 8 },
+  searchInput: { flex: 1, fontSize: 15, paddingVertical: 8 },
   segmented: {
     padding: 4,
     borderRadius: 12,

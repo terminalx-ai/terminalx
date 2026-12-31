@@ -122,7 +122,7 @@ export function CustomAgentDialog({ agent, onClose, onSaved }: {
       <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <div className="flex flex-col gap-4 px-5 pt-5">
           <div>
-            <DialogTitle className="text-body font-semibold">{agent ? `Edit ${agent.name}` : "Add an ACP agent"}</DialogTitle>
+            <DialogTitle className="text-heading">{agent ? `Edit ${agent.name}` : "Add an ACP agent"}</DialogTitle>
             <DialogDescription className="mt-1 text-support text-muted-foreground">
               A program that speaks the Agent Client Protocol over stdin and stdout. It runs with your permissions, so TerminalX asks you to approve it before saving.
             </DialogDescription>
@@ -290,7 +290,7 @@ export function AcpRegistryButton({ onSelectBuiltIn }: { onSelectBuiltIn: (id: s
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent width="max-w-[38rem]" className="p-0">
           <div className="px-5 pt-5">
-            <DialogTitle className="text-body font-semibold">Find an agent</DialogTitle>
+            <DialogTitle className="text-heading">Find an agent</DialogTitle>
             <DialogDescription className="mt-1 text-support text-muted-foreground">
               Agents TerminalX knows how to run, and others from the public registry of agents that speak ACP.
             </DialogDescription>

@@ -105,7 +105,7 @@ const styles = StyleSheet.create({
   fields: { maxHeight: 230 },
   field: { gap: 5, marginBottom: 10 },
   fieldLabel: { ...typography.support, fontWeight: "600" },
-  input: { minHeight: 42, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, ...typography.body },
+  input: { minHeight: 42, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, fontSize: 15 },
   actions: { flexDirection: "row", gap: 10 },
   flex: { flex: 1 },
 });

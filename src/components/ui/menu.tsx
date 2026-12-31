@@ -152,7 +152,7 @@ export function DropdownMenuSearch({ onKeyDownCapture, ...props }: React.InputHT
 }
 
 const itemClass =
-  "relative flex cursor-default select-none items-center gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-body outline-none data-[highlighted]:bg-(--control-hover) data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
+  "relative flex cursor-default select-none items-center gap-2 whitespace-nowrap rounded-md px-2 py-1 text-body outline-none data-[highlighted]:bg-(--control-hover) data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
 
 /** A row that opens a submenu, styled as an item; the arrow at its end says so. */
 export const DropdownMenuSubTrigger = React.forwardRef<

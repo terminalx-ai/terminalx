@@ -207,7 +207,7 @@ export function MachineUpdateConfirm({
   return (
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
       <DialogContent width="max-w-[480px]" data-testid="machine-update-confirm">
-        <DialogTitle className="text-body font-semibold leading-6">Update {name} to TerminalX {version}?</DialogTitle>
+        <DialogTitle className="text-heading leading-6">Update {name} to TerminalX {version}?</DialogTitle>
         <DialogDescription className="mt-1 text-support leading-[1.4] text-muted-foreground">
           Running sessions and terminals carry over to the new version. {name} is back in under a minute.
         </DialogDescription>

@@ -104,7 +104,7 @@ export function LinkDirectoryDialog({
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-lg gap-3 p-4" data-testid="link-directory-dialog">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-body font-medium">
+          <DialogTitle className="flex items-center gap-2 text-heading">
             <FolderPlus className="size-4 text-muted-foreground" />
             <span>Link a folder or session</span>
             <span className="ml-auto font-mono text-support font-normal text-faint">/add-dir</span>

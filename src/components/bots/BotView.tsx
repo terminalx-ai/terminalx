@@ -731,7 +731,7 @@ function InspectorDrawerDialog({
         data-testid={`bot-drawer-${drawer}`}
       >
         <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-5">
-          <DialogTitle className="truncate text-body font-medium text-foreground">
+          <DialogTitle className="truncate text-heading text-foreground">
             {drawer === "brief" ? meta.title : `${bot.name} · ${meta.title}`}
           </DialogTitle>
           <DialogDescription className="sr-only">{bot.name}'s {meta.title.toLowerCase()}</DialogDescription>

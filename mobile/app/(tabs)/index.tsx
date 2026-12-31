@@ -727,7 +727,7 @@ const styles = StyleSheet.create({
   approval: { padding: 20, gap: 12, alignItems: "center" },
   // The same characters, the same size as on the Mac, so they are compared at a glance.
   fingerprint: { fontSize: 28, lineHeight: 38, fontWeight: "600", letterSpacing: 2, fontVariant: ["tabular-nums"] },
-  codeInput: { minHeight: 120, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, textAlignVertical: "top", ...typography.code },
+  codeInput: { minHeight: 120, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, textAlignVertical: "top", fontSize: 15 },
   detailHeroCard: { padding: 18, gap: 14 },
   detailHeroTop: { flexDirection: "row", alignItems: "center", gap: 14 },
   detailIconBox: { width: 48, height: 48, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" },
@@ -739,11 +739,11 @@ const styles = StyleSheet.create({
   detailToolbar: { paddingHorizontal: 16, paddingVertical: 10, gap: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   detailFilters: { flexDirection: "row", alignItems: "center", gap: 6 },
   detailFilterChip: { minHeight: 32, borderRadius: 10, paddingHorizontal: 11, paddingVertical: 6, flexDirection: "row", alignItems: "center", gap: 5 },
-  detailFilterText: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
+  detailFilterText: { ...typography.body, fontWeight: "600", fontVariant: ["tabular-nums"] },
   detailSearch: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 38, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12 },
-  detailSearchInput: { flex: 1, ...typography.support, paddingVertical: 6 },
+  detailSearchInput: { flex: 1, fontSize: 15, paddingVertical: 6 },
   detailSectionList: { paddingTop: 10, paddingBottom: 28 },
-  detailSectionHeading: { ...typography.support, fontWeight: "600", marginHorizontal: 20, marginTop: 6, marginBottom: 8 },
+  detailSectionHeading: { ...typography.heading, fontWeight: "600", marginHorizontal: 20, marginTop: 6, marginBottom: 8 },
   detailEmptyWrap: { paddingHorizontal: 24, alignItems: "center", gap: 12 },
 });
 

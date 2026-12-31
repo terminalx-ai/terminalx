@@ -730,7 +730,7 @@ function KeptLogDialog({ bot, dutyId, timezone, lead, onOpenSession, onClose }: 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent width="max-w-[36rem]" className="p-4" data-testid="calendar-kept-log">
-        <DialogTitle className="mr-8 truncate text-body font-semibold">{log ? `${log.name} (deleted)` : "A deleted duty"}</DialogTitle>
+        <DialogTitle className="mr-8 truncate text-heading">{log ? `${log.name} (deleted)` : "A deleted duty"}</DialogTitle>
         <DialogDescription className="mt-1 text-support leading-[1.4] text-muted-foreground">
           {log ? `${bot.name}'s duty, deleted ${dayAndTime(log.deletedAt, timezone)}. Its runs are kept so the weeks they ran in still show them; it runs no more.` : `${bot.name}'s deleted duty.`}
         </DialogDescription>

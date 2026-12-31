@@ -268,7 +268,7 @@ function TerminalUpdate({ harness }: { harness: string }) {
   const name = info?.name ?? release?.name ?? "the agent";
   const running = setupActive(flow) && flow.step === "update" ? flow : null;
   return <>
-    <DialogTitle className="pr-8 text-body font-medium">Update {name}</DialogTitle>
+    <DialogTitle className="pr-8 text-heading">Update {name}</DialogTitle>
     <DialogDescription className="mt-1 text-support leading-relaxed text-muted-foreground">
       {running ? "You can close this. The update goes on, and Settings → Agents and models shows it."
         : checking || !release ? "Checking the installed version…"
@@ -284,10 +284,10 @@ function UpdateOutput({ harness }: { harness: string }) {
   const run = useAgentUpdates().runs.find((candidate) => candidate.release.harness === harness);
   // Kept while the dialog is open: closing the card forgets the run.
   const [shown] = useState(run);
-  if (shown?.phase !== "failed") return <DialogTitle className="text-body font-medium">No output to show</DialogTitle>;
+  if (shown?.phase !== "failed") return <DialogTitle className="text-heading">No output to show</DialogTitle>;
   const { release, reason, output } = shown;
   return <>
-    <DialogTitle className="pr-8 text-body font-medium">{release.name} wasn’t updated</DialogTitle>
+    <DialogTitle className="pr-8 text-heading">{release.name} wasn’t updated</DialogTitle>
     <DialogDescription className="mt-1 text-support leading-relaxed text-muted-foreground">{reason}</DialogDescription>
     {release.offer && <CommandLine command={release.offer.command} />}
     <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-surface-terminal p-3 font-mono text-support scrollbar-thin" tabIndex={0} aria-label="What the updater printed">{output}</pre>

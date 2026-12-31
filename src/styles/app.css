@@ -822,7 +822,6 @@ html[data-glass] .tx-row-actions-host[data-row-selected="true"] {
 @layer components {
   .text-title, .text-heading { text-wrap: balance; }
   .text-prose { text-wrap: pretty; max-width: 72ch; }
-  .text-code { font-family: var(--font-code, var(--font-mono)); }
 }
 
 /* ---------- Transcript prose ---------- */
@@ -1328,4 +1327,39 @@ body:has([role="alertdialog"]) [data-star-reminder] {
 .animate-panel-content { animation: panel-content-in var(--panel-content-duration) ease-out both; }
 @media (prefers-reduced-motion: reduce) {
   .animate-panel-in, .animate-panel-out, .animate-panel-content { animation-duration: 1ms; }
+}
+
+/* At high magnification an open sidebar can be wider than the viewport.
+   Let it take the space it needs and keep the page itself at full width. */
+[data-compact-navigation] {
+  position: relative;
+}
+[data-compact-navigation] > [data-side="left"] {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 20;
+  max-width: 100%;
+  background: var(--background);
+}
+[data-compact-navigation] [data-sidebar] {
+  max-width: 100vw;
+}
+
+/* A split leaves neither side readable at the smallest zoomed width.
+   Keep the chat mounted, and out of the tab order until Review closes. */
+@media (max-width: 560px) {
+  [data-compact-navigation] [data-testid="panel-presence"][data-side="right"] {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+  }
+  [data-compact-navigation] [data-right-panel] {
+    width: 100%;
+  }
+  [data-compact-navigation] [data-right-panel] > [role="separator"] {
+    display: none;
+  }
+  [data-compact-navigation] main:has(~ [data-side="right"]) {
+    visibility: hidden;
+  }
 }

@@ -675,7 +675,7 @@ const styles = StyleSheet.create({
   menuRowText: { flex: 1, ...typography.body, fontWeight: "500" },
   menuRowMeta: { ...typography.support },
   inputRow: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 46, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12 },
-  textInput: { flex: 1, ...typography.body, paddingVertical: 10 },
+  textInput: { flex: 1, fontSize: 15, paddingVertical: 10 },
   buttonRow: { flexDirection: "row", gap: 10 },
   flex: { flex: 1 },
   scrollList: { flexGrow: 0, maxHeight: 340 },

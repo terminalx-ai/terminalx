@@ -252,7 +252,7 @@ export function StorageTab() {
           }}
         >
           <DialogHeader>
-            <DialogTitle className="text-body font-medium">Clean up leftovers</DialogTitle>
+            <DialogTitle className="text-heading">Clean up leftovers</DialogTitle>
             <DialogDescription id="leftover-cleanup-description" className="text-support leading-relaxed text-muted-foreground">
               Delete {count} ({formatSize(chosenBytes)})? This is everything that will be deleted.
             </DialogDescription>

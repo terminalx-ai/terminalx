@@ -138,7 +138,7 @@ export function ChatFindBar({ controller, onClose }: ChatFindBarProps) {
 const styles = StyleSheet.create({
   bar: { paddingHorizontal: 12, paddingVertical: 8, gap: 6, borderBottomWidth: StyleSheet.hairlineWidth },
   inputRow: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 38, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10 },
-  input: { flex: 1, ...typography.body, paddingVertical: 6 },
+  input: { flex: 1, fontSize: 15, paddingVertical: 6 },
   counter: { ...typography.support, fontWeight: "600", fontVariant: ["tabular-nums"] },
   controls: { flexDirection: "row", alignItems: "center", gap: 6 },
   toggleBtn: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28, borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8 },

@@ -137,7 +137,8 @@ import { stepAttentionSession, stepVisibleSession } from "@/lib/sessionNavigatio
 import { WindowControls } from "./WindowControls";
 import { HEADER_ICON_BUTTON, HeaderPanelToggle } from "./HeaderChrome";
 import { AppMenu } from "./AppMenu";
-import { unscaledTitlebarInset } from "@/lib/appZoom";
+import { unscaledTitlebarInset, useAppZoom } from "@/lib/appZoom";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { NavigationButtons } from "./NavigationButtons";
 import { ZenModeBar } from "./ZenModeHint";
 import { bootNavigationHistory, recordSettingsClosed, recordSettingsNavigation, registerSettingsNavigation } from "@/lib/navigationHistory";
@@ -317,7 +318,19 @@ export function AppShell() {
       .catch((e) => console.error("first send failed", e));
   }, []);
 
-  const toggleSidebar = useCallback(() => setPrefs({ sidebarOpen: !prefs.sidebarOpen }), [prefs.sidebarOpen]);
+  // Native zoom reduces the viewport in CSS pixels. Don't spend most of
+  // a magnified window on navigation, or rewrite the user's normal layout.
+  const zoom = useAppZoom();
+  const narrowWindow = useMediaQuery("(max-width: 759px)");
+  const compactNavigation = zoom > 1 && narrowWindow;
+  const [navigationShown, setNavigationShown] = useState(false);
+  useEffect(() => {
+    setNavigationShown(false);
+  }, [compactNavigation, store.view, store.selectedSessionId, settingsOpen]);
+  const toggleSidebar = useCallback(() => {
+    if (compactNavigation) setNavigationShown((shown) => !shown);
+    else setPrefs({ sidebarOpen: !prefs.sidebarOpen });
+  }, [compactNavigation, prefs.sidebarOpen]);
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   // The general way in (the Settings button, the shortcut) names no section and opens Account,
   // whichever section was open last; an action that names one (Agent settings, the palette) gets it.
@@ -462,7 +475,7 @@ export function AppShell() {
   useShortcut("app.commandPalette", () => setPaletteOpen(true), { global: true });
 
   const zenMode = prefs.zenMode;
-  const sidebarOpen = prefs.sidebarOpen && !zenMode;
+  const sidebarOpen = (compactNavigation ? navigationShown : prefs.sidebarOpen) && !zenMode;
   const selected = store.sessions.find((s) => s.id === store.selectedSessionId) ?? null;
   const { bots } = useBotStore();
   // Every paired machine stays attached while the window is open (PRO-345). With none paired this reads
@@ -631,6 +644,7 @@ export function AppShell() {
           <>
             <div
               data-workspace-shell
+              data-compact-navigation={compactNavigation || undefined}
               aria-hidden={settingsOpen || undefined}
               inert={settingsOpen || undefined}
               // Settings has the window's buttons in its own corner. The scrim is see-through, so these would show as a second set.
@@ -658,6 +672,7 @@ export function AppShell() {
 
             <div
               data-inset-sheet-frame
+              inert={(compactNavigation && sidebarOpen) || undefined}
               className="flex min-h-0 min-w-0 flex-1"
             >
               <div

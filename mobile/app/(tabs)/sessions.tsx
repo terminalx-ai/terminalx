@@ -976,7 +976,7 @@ function SessionsScreen() {
               </View>}
               <View style={styles.hostTitles}>
                 <View style={styles.nameLine}>
-                  <Text numberOfLines={1} style={[styles.hostText, { color: palette.ink }]}>All machines and cloud</Text>
+                  <Text numberOfLines={large ? 2 : 1} style={[styles.hostText, { color: palette.ink }]}>All machines and cloud</Text>
                   <ChevronDown size={16} color={palette.muted} strokeWidth={2} />
                 </View>
                 <View style={styles.unifiedSubtitle}>
@@ -1011,7 +1011,7 @@ function SessionsScreen() {
               {newInHeader && (state === "waiting" || state === "held") ? null : <MachineGlyph icon={current?.icon ?? "laptop"} color={palette.ink} size={21} />}
               <View style={styles.hostTitles}>
                 <View style={styles.nameLine}>
-                  <Text numberOfLines={1} style={[styles.hostText, { color: palette.ink }]}>{hostName}</Text>
+                  <Text numberOfLines={large ? 2 : 1} style={[styles.hostText, { color: palette.ink }]}>{hostName}</Text>
                   <ChevronDown size={16} color={palette.muted} strokeWidth={2} />
                 </View>
                 <ConnectionLine state={state} />

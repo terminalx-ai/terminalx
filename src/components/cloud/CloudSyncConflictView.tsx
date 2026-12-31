@@ -224,7 +224,7 @@ export function CloudSyncConflictView({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent width="max-w-[52rem]" className="flex max-h-[85vh] flex-col" data-testid="cloud-sync-conflict-view">
         <DialogHeader className="pr-6">
-          <DialogTitle className="flex items-center gap-2 text-body">
+          <DialogTitle className="flex items-center gap-2 text-heading">
             <TriangleAlert className="size-4 shrink-0 text-warning" aria-hidden />
             <span>{heading}</span>
           </DialogTitle>

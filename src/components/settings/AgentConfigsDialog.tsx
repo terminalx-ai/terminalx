@@ -255,7 +255,7 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
     <Dialog open onOpenChange={(open) => { if (!open && !applying) onClose(); }}>
       <DialogContent width="max-w-[640px]" layout="pinned" className="mt-[70px] mb-auto max-h-[calc(100dvh-5.5rem)] p-0" aria-describedby="agent-configs-subtitle" onKeyDown={onKeyDown}>
         <div className="shrink-0 px-5 pb-3 pt-4 pr-12">
-          <DialogTitle className="text-body font-semibold">Copy between Claude Code and Codex</DialogTitle>
+          <DialogTitle className="text-heading">Copy between Claude Code and Codex</DialogTitle>
           <DialogDescription id="agent-configs-subtitle" className="mt-0.5 text-support text-muted-foreground">
             TerminalX reads {claudeFile} and {codexFile}. Nothing is deleted, and each file is backed up before it changes.
           </DialogDescription>

@@ -397,7 +397,7 @@ export function ModelSelectionDialog({
           className="gap-0"
         >
           <DialogHeader className="mb-3">
-            <DialogTitle className="text-body font-semibold text-foreground">
+            <DialogTitle className="text-heading text-foreground">
               {title ?? label}
             </DialogTitle>
             <DialogDescription className="text-support text-muted-foreground">

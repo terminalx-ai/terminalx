@@ -53,7 +53,7 @@ export function AutomationDescribe({ onReview }: { onReview: (sentence: Automati
             setText("");
           }
         }}
-        className="field-sizing-content block max-h-40 min-h-10 w-full resize-none bg-transparent px-2.5 py-2 text-body leading-relaxed text-foreground outline-none placeholder:text-faint scrollbar-thin"
+        className="field-sizing-content block max-h-40 min-h-[calc(2lh+1rem)] w-full resize-none bg-transparent px-2.5 py-2 text-body leading-relaxed text-foreground outline-none placeholder:text-faint scrollbar-thin"
       />
       <div className="flex min-h-8 flex-wrap items-center gap-2 ps-2.5">
         <p id="automation-describe-next" role="status" className="flex min-w-0 flex-1 basis-48 items-center gap-1.5 text-support text-muted-foreground">

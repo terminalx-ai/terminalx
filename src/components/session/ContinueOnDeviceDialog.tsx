@@ -592,7 +592,7 @@ export function ContinueOnDeviceDialog({
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <DialogTitle className="text-body font-semibold tracking-tight text-foreground">
+              <DialogTitle className="text-heading tracking-tight text-foreground">
                 {inConflict ? "Destination has uncommitted changes" : "Continue on another device"}
               </DialogTitle>
               {inConflict && (

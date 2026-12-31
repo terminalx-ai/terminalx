@@ -77,7 +77,7 @@ export function ConfirmDialog({ open, title, children, action, cancel = "Cancel"
           (destructive ? cancelButton : actionButton).current?.focus();
         }}
       >
-        <DialogTitle className="text-body font-semibold [overflow-wrap:anywhere]">{title}</DialogTitle>
+        <DialogTitle className="text-heading [overflow-wrap:anywhere]">{title}</DialogTitle>
         {children
           ? <DialogDescription className="mt-1 whitespace-pre-line text-support leading-[1.4] text-muted-foreground [overflow-wrap:anywhere]">{children}</DialogDescription>
           // Radix wants a description or an explicit none; the title is the whole question here.

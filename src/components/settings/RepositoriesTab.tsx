@@ -56,7 +56,7 @@ export function projectPageForRow(row: string | null | undefined): ProjectPage {
   return "general";
 }
 
-const CARD_HEADING = "mb-2 text-body font-medium text-foreground";
+const CARD_HEADING = "mb-2 text-heading text-foreground";
 const CARD_CLASS = "tx-setting-rows -mx-4 divide-y divide-hairline";
 const DANGER_CARD_CLASS = "tx-setting-rows -mx-4 divide-y divide-hairline";
 const PROJECT_ACCOUNTS_CARD_CLASS = cn(

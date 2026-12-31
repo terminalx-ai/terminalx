@@ -49,6 +49,7 @@
 }
 
 /* Code font and ligatures apply across editors, diffs, chat code blocks and previews. */
+.text-code,
 .cm-content,
 .cm-gutters,
 .cm-scroller,
