@@ -20,7 +20,7 @@
 //
 // Run: pnpm build && node scripts/webkit/front-desk.mjs    FRONT_DESK_SHOTS=<dir> also saves pictures.
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { launch, open, serve } from "./harness.mjs";
 
@@ -191,6 +191,15 @@ const faults = (page) => page.evaluate(() => {
   return { out, sideways: document.documentElement.scrollWidth > innerWidth };
 });
 const boxTop = (page) => page.locator("[data-composer-box]").evaluate((element) => Math.round(element.getBoundingClientRect().top));
+
+// If a row is folded into the entry bundle its chunk disappears. Guard both
+// that case and an otherwise lazy chunk pulled forward by a preload.
+const entry = await readFile(new URL("../../dist/index.html", import.meta.url), "utf8");
+const assets = await readdir(new URL("../../dist/assets/", import.meta.url));
+for (const row of ["DeskRow", "ReadyRow"]) {
+  assert(assets.some((file) => file.startsWith(`${row}-`) && file.endsWith(".js")), `${row} needs its own chunk`);
+  assert.doesNotMatch(entry, new RegExp(`/assets/${row}-`), `${row} must load after first paint`);
+}
 
 const server = await serve();
 const browser = await launch();
