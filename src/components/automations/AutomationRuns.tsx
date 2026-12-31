@@ -57,6 +57,12 @@ function timing(run: AutomationRun, nowMs: number): { when: string; took: string
   return { when: Number.isFinite(at) ? ago(at, nowMs) : "", took: Number.isFinite(start) ? formatDuration(Math.max(0, end - start)) : null };
 }
 
+function repeatSummary(run: AutomationRun, nowMs: number): string | null {
+  if (run.repeatCount <= 1) return null;
+  const repeated = Date.parse(run.lastRepeatAt ?? run.endedAt ?? "");
+  return `${run.repeatCount} times in a row${Number.isFinite(repeated) ? `, last ${ago(repeated, nowMs)}` : ""}`;
+}
+
 function RunState({ run, waiting }: { run: AutomationRun; waiting: boolean }) {
   return <StateWord tone={waiting ? "attention" : runTone(run.status)} live={!waiting && isLive(run.status)}>{waiting ? "Waiting for you" : RUN_LABEL[run.status]}</StateWord>;
 }
@@ -85,13 +91,14 @@ function RunSubject({ run }: { run: AutomationRun }) {
 export function LastRun({ run, nowMs, onRunAgain, busy = false }: { run: AutomationRun; nowMs: number; onRunAgain?: () => void; busy?: boolean }) {
   const { title, archived, waiting } = useRunSession(run);
   const { when, took } = timing(run, nowMs);
+  const repeated = repeatSummary(run, nowMs);
   return (
     <Section title="Last run" data-testid="automation-last-run">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 flex-1 basis-60">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
             <RunState run={run} waiting={waiting} />
-            {when && <span className="tabular-nums">{when}</span>}
+            {repeated ? <span className="tabular-nums">{repeated}</span> : when && <span className="tabular-nums">{when}</span>}
             {took && <span className="tabular-nums">{isLive(run.status) ? `for ${took}` : `took ${took}`}</span>}
           </p>
           <p className="mt-1 flex min-w-0 text-xs text-muted-foreground"><RunSubject run={run} /></p>
@@ -155,9 +162,8 @@ export function EarlierRuns({ runs, nowMs, expandedRun, onExpandedRunChange, fil
 function EarlierRun({ run, nowMs, open, onToggle, stopping, onStop }: { run: AutomationRun; nowMs: number; open: boolean; onToggle: () => void; stopping: boolean; onStop?: () => void }) {
   const { title, archived, waiting } = useRunSession(run);
   const { when, took } = timing(run, nowMs);
-  const repeated = Date.parse(run.lastRepeatAt ?? run.endedAt ?? "");
   const facts = [
-    run.repeatCount > 1 && `${run.repeatCount} times in a row${Number.isFinite(repeated) ? `, last ${ago(repeated, nowMs)}` : ""}`,
+    repeatSummary(run, nowMs),
     run.reported?.prUrl && "Pull request opened",
     run.changedFiles != null && run.changedFiles > 0 && `${run.changedFiles} ${run.changedFiles === 1 ? "file" : "files"} changed`,
     run.status !== "skippedPrecheck" && run.error,
@@ -270,7 +276,7 @@ function PrecheckDetails({ run }: { run: AutomationRun }) {
   const box = "tx-notice max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 font-mono text-xs scrollbar-thin";
   return (
     // Where the check ended the run, its output is the answer; otherwise it is there to be looked up.
-    <Fold label={`First check · ${facts}`} defaultOpen={run.status === "skippedPrecheck"}>
+    <Fold label={`First check · ${facts}`} defaultOpen={run.status === "skippedPrecheck" || (didNotWork(run.status) && !run.sessionId)}>
       <div className="flex flex-col gap-2 p-1">
         {precheck.stdoutTail.trim() ? <pre className={`${box} text-foreground`}>{precheck.stdoutTail}</pre> : <p className="text-xs text-faint">It printed nothing.</p>}
         {precheck.stderrTail && <pre className={`${box} text-muted-foreground`}>{precheck.stderrTail}</pre>}

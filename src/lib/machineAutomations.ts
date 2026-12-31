@@ -91,6 +91,8 @@ export function inputForMachine(input: AutomationInput): Record<string, unknown>
 
 let state: MachineAutomationsState = { machines: {} };
 const listeners = new Set<() => void>();
+/** Runs a paired machine removed from history, so a late answer cannot bring one back. */
+const removedRuns = new Set<string>();
 let booted = false;
 
 function publish() {
@@ -329,7 +331,9 @@ function follow(machineId: string, connection: CloudWorkspaceConnection): Follow
       if (automation && run.status === "failed" && known?.status !== "failed") noteMachineAutomationFailure(automation.name, run, machineName(machineId));
     } else if (notification.event === "automations.runRemoved") {
       const id = machineAutomationId(machineId, String(params.automationId));
-      setEntry(machineId, (before) => ({ runs: { ...before.runs, [id]: (before.runs[id] ?? []).filter((run) => run.runId !== params.runId) } }));
+      const runId = String(params.runId);
+      removedRuns.add(runId);
+      setEntry(machineId, (before) => ({ runs: { ...before.runs, [id]: (before.runs[id] ?? []).filter((run) => run.runId !== runId) } }));
     } else if (notification.event === "automations.issueState" && params.state) {
       const next = params.state as AutomationIssueState;
       const id = machineAutomationId(machineId, next.automationId);
@@ -407,7 +411,7 @@ function placeOf(id: string) {
 async function fetchRuns(client: WorkspaceRpcClient, automation: Automation, limit: number): Promise<AutomationRun[]> {
   const { machineId, automationId } = parseId(automation.id);
   const answer = await client.call<{ runs: AutomationRun[] }>("automations.runs", { automationId, limit });
-  return answer.runs.map((run) => runFromWire(machineId, run));
+  return answer.runs.filter((run) => !removedRuns.has(run.runId)).map((run) => runFromWire(machineId, run));
 }
 
 export async function createMachineAutomation(input: AutomationInput): Promise<Automation> {
@@ -441,7 +445,7 @@ export async function runMachineAutomationNow(id: string): Promise<AutomationRun
   const run = runFromWire(machineId, answer.run);
   // Its own events may have come first, and know more than this.
   const known = state.machines[machineId]?.runs[id]?.find((each) => each.runId === run.runId);
-  if (!known) setEntry(machineId, (before) => ({ runs: { ...before.runs, [id]: upsertRun(before.runs[id] ?? [], run) } }));
+  if (!known && !removedRuns.has(run.runId)) setEntry(machineId, (before) => ({ runs: { ...before.runs, [id]: upsertRun(before.runs[id] ?? [], run) } }));
   return known ?? run;
 }
 
@@ -492,6 +496,7 @@ export function resetMachineAutomationsForTests() {
   for (const follower of following.values()) follower.stop();
   following.clear();
   listeners.clear();
+  removedRuns.clear();
   booted = false;
   state = { machines: {} };
 }

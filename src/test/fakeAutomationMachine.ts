@@ -41,6 +41,7 @@ export class FakeAutomationMachine {
   autopilot: Record<string, Record<string, unknown>> = { P1: autopilotSettings() };
   calls: { method: string; params: Record<string, unknown> }[] = [];
   refuse: Record<string, Error> = {};
+  runNow?: (params: Record<string, unknown>) => Record<string, unknown>;
   private stateListeners = new Set<(state: WorkspaceConnectionState) => void>();
   private listeners = new Set<(notification: WorkspaceNotification) => void>();
 
@@ -89,6 +90,7 @@ export class FakeAutomationMachine {
     if (this.refuse[method]) throw this.refuse[method];
     if (method === "automations.list") return { automations: this.automations, issueStates: [], autopilot: this.autopilot };
     if (method === "automations.runs") return { automationId: params.automationId, runs: this.runs.filter((run) => run.automationId === params.automationId) };
+    if (method === "automations.runNow") return { run: this.runNow?.(params) ?? { runId: "run-now", automationId: params.automationId, runNumber: 1, trigger: "manual", status: "pending", repeatCount: 1 } };
     if (method === "automations.readiness") return { readiness: this.readiness };
     if (method === "automations.save") {
       const id = (params.automationId as string) ?? "made";

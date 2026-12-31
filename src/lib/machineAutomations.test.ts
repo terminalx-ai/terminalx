@@ -180,6 +180,25 @@ describe("news of a machine nobody sits in front of", () => {
       tabId: "resolver-tab",
     });
   });
+
+  it("does not bring back a pending run removed before Run now or runs load answers", async () => {
+    const machine = await connected();
+    const folded = { runId: "folded", automationId: "a1", runNumber: 2, trigger: "scheduled", status: "pending", repeatCount: 1 };
+    const kept = { runId: "kept", automationId: "a1", runNumber: 1, trigger: "scheduled", status: "failed", repeatCount: 2 };
+    machine.runs = [folded, kept];
+    machine.tell("automations.runRemoved", { automationId: "a1", runId: "folded" });
+    await store.loadMachineAutomationRuns(ID);
+    expect(entry()?.runs[ID]?.map((each) => each.runId)).toEqual(["kept"]);
+
+    machine.runNow = () => {
+      const quick = { runId: "quick-removed", automationId: "a1", runNumber: 3, trigger: "manual", status: "pending", repeatCount: 1 };
+      machine.tell("automations.run", { run: quick });
+      machine.tell("automations.runRemoved", { automationId: "a1", runId: "quick-removed" });
+      return quick;
+    };
+    await store.runMachineAutomationNow(ID);
+    expect(entry()?.runs[ID]?.some((each) => each.runId === "quick-removed")).toBe(false);
+  });
 });
 
 describe("where a machine's Autopilot runs stand", () => {

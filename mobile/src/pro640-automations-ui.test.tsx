@@ -1400,4 +1400,60 @@ describe("PRO-640 Automations & Resident Personas UI", () => {
     await act(async () => { byId("edit-save-button")!.click(); });
     expect(cloudApi.updateOrgSchedule).toHaveBeenCalledWith("org-1", "org-pr", expect.objectContaining({ name: "Review requests", githubTrigger: pullRequests.githubTrigger }));
   });
+
+  it("shows repeat counts on folded local runs and polls while a local run is active", async () => {
+    vi.useFakeTimers();
+    try {
+      const pendingRun = {
+        runId: "run-62",
+        runNumber: 62,
+        automationId: "loc-linear",
+        trigger: "manual" as const,
+        startedAt: "2026-12-31T22:22:55Z",
+        status: "pending" as const,
+        repeatCount: 1,
+      };
+      const foldedRun = {
+        runId: "run-61",
+        runNumber: 61,
+        automationId: "loc-linear",
+        trigger: "scheduled" as const,
+        startedAt: "2026-12-31T22:21:14Z",
+        endedAt: "2026-12-31T22:21:21Z",
+        status: "failed" as const,
+        error: "The first check exited with status 1.",
+        repeatCount: 3,
+        lastRepeatAt: "2026-12-31T22:22:59Z",
+      };
+      const finishedRun = {
+        ...pendingRun,
+        endedAt: "2026-12-31T22:23:00Z",
+        status: "failed" as const,
+        error: "The first check exited with status 1.",
+      };
+      let calls = 0;
+      const api = makeHostApiMocks({ automations: [sampleLocal()], runs: [pendingRun, foldedRun] });
+      api.automationsRuns = vi.fn(async () => {
+        calls += 1;
+        return { automationId: "loc-linear", runs: calls === 1 ? [pendingRun, foldedRun] : [finishedRun, foldedRun] };
+      });
+      mocks.app.api = api;
+      mocks.params = { automationId: "loc-linear", source: "local" };
+
+      await render(<AutomationDetailScreen />);
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+      expect(byId("run-row-run-61")?.textContent).toContain("3×");
+      expect(byId("run-row-run-62")?.textContent).toContain("Queued");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_500);
+      });
+
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(byId("run-row-run-62")?.textContent).toContain("Failed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

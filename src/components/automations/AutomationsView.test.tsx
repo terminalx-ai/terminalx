@@ -989,6 +989,29 @@ describe("an automation's first check", () => {
     expect(screen.getByText(/First check · exit 0/)).toBeTruthy();
   });
 
+  it("shows repeat count and failed first-check output on the last run", async () => {
+    automationStore.runs = { "automation-1": [run({
+      runId: "run-61",
+      runNumber: 61,
+      status: "failed",
+      sessionId: null,
+      tabId: null,
+      worktreeName: null,
+      finalMessage: null,
+      changedFiles: null,
+      reported: null,
+      error: "The first check exited with status 1.",
+      repeatCount: 3,
+      lastRepeatAt: "2026-12-31T22:22:59.000Z",
+      precheck: { exitCode: 1, stdoutTail: "", stderrTail: "error: Your local changes to docs/RELEASING.md would be overwritten", truncated: false, timedOut: false, durationMs: 5100 },
+    })] };
+    render(<AutomationsView initialAutomationId="automation-1" />);
+    const lastRun = await screen.findByTestId("automation-last-run");
+    expect(within(lastRun).getByText(/3 times in a row/)).toBeTruthy();
+    expect(within(lastRun).getByRole("button", { name: /First check · exit 1/ }).getAttribute("aria-expanded")).toBe("true");
+    expect(within(lastRun).getByText(/docs\/RELEASING\.md would be overwritten/)).toBeTruthy();
+  });
+
   it("handles clearing Starts datetime without RangeError and formats local wall-clock time (U-07)", async () => {
     await openNew();
     const starts = screen.getByLabelText("Starts") as HTMLInputElement;
