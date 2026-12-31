@@ -42,11 +42,12 @@ export function CutOffTurnNotice({ busy, onContinue, automatic = null }: { busy:
 /**
  * The same place for a chat on a cloud workspace or another computer. Its timer runs there and cannot be stopped from
  * here, and a message sent as it goes on would be a second one: so this offers only to stop the session.
+ * It lies on the quiet ground: amber is for what needs the person, and this does not.
  */
 export function GoesOnSoonNotice({ busy, onStop }: { busy: boolean; onStop: () => void }) {
   return (
     <section aria-label="Answer cut off" data-testid="turn-goes-on-soon"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel border border-pill-waiting-border px-4 py-2.5 text-xs">
+      className="tx-quiet flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel px-4 py-2.5 text-xs">
       <p className="min-w-0 flex-1 basis-48 text-foreground" role="status">{GOES_ON_SOON.message}</p>
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onStop}>Stop session</Button>
     </section>
