@@ -45,11 +45,13 @@ export interface ReadyWork {
   empty: boolean;
   /** Every part was read, and none of it is from before the last thing done here. */
   fresh: boolean;
+  /** The pull requests of this chat that GitHub has as merged. */
+  merged: readonly number[];
   /** GitHub, or the record of proofs, could not be read. */
   error: string | null;
 }
 
-const NOTHING: ReadyWork = { row: null, pr: null, stacked: false, stackUnread: false, proof: { state: "none" }, recorded: false, empty: false, fresh: false, error: null };
+const NOTHING: ReadyWork = { row: null, pr: null, stacked: false, stackUnread: false, proof: { state: "none" }, recorded: false, empty: false, fresh: false, merged: [], error: null };
 
 /**
  * The pull request of a finished chat on this computer and what proves it, read the way its own panel reads it. Only
@@ -104,7 +106,7 @@ export function useReadyWork(session: Pick<SessionEntry, "id" | "cwd" | "branch"
         readAt.current = Date.now();
         soon.current = proof.state === "running" || !!pr?.checks.some((check) => ["pending", "in_progress", "queued"].includes(check.state));
         const failed = error ?? rows.find((candidate) => candidate.error)?.error ?? (runs ? null : "The record of proofs could not be read.");
-        setWork({ row, pr, stacked: !!stack && stack.items.filter((item) => item.state === "OPEN").length > 1, stackUnread, proof, recorded, empty, fresh: !failed, error: failed });
+        setWork({ row, pr, stacked: !!stack && stack.items.filter((item) => item.state === "OPEN").length > 1, stackUnread, proof, recorded, empty, fresh: !failed, merged: rows.flatMap((candidate) => (candidate.pr?.state === "MERGED" ? [candidate.pr.number] : [])), error: failed });
       } catch (cause) {
         if (!live) return;
         readAt.current = Date.now();

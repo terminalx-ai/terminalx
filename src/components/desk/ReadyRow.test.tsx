@@ -124,3 +124,32 @@ it("sets finished work aside until tomorrow, and not what wants the person now",
   await show(thing({ rowStatus: failing }));
   expect(screen.queryByRole("button", { name: /aside until/ })).toBeNull();
 });
+
+/** Presses Merge on the row and says yes in the dialog. */
+const mergeIt = async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "Merge Coupon codes" }));
+  const yes = within(await screen.findByTestId("merge-dialog")).getByRole("button", { name: "Squash and merge" });
+  await waitFor(() => expect(yes.getAttribute("aria-disabled")).toBeNull());
+  await act(async () => { fireEvent.click(yes); });
+};
+
+it("says that it is merged when GitHub merged it though the answer was lost, and that it is not while GitHub says so", async () => {
+  const usual = mocks.invoke.getMockImplementation()!;
+  let lands = false;
+  mocks.invoke.mockImplementation(async (name: string, args: unknown) => {
+    if (name !== "pr_merge") return usual(name, args);
+    if (lands) pull = pr({ state: "MERGED" });
+    throw "The connection was closed";
+  });
+  await show();
+  await mergeIt();
+  expect((await screen.findByRole("alert")).textContent).toContain("Not merged: The connection was closed");
+  // Read again, and still open: the failure stands.
+  await act(async () => {});
+  expect(screen.getByRole("alert")).toBeTruthy();
+  lands = true;
+  await mergeIt();
+  expect(await screen.findByText("Merged #7")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(merges()).toHaveLength(2);
+});
