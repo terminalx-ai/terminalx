@@ -44,6 +44,7 @@ mod binpath;
 mod graphite;
 mod chat_link;
 mod cleanup;
+mod clock;
 #[cfg(feature = "desktop")]
 mod cloud_catalog;
 mod cloud_activity;

@@ -552,23 +552,21 @@ pub fn woke(wall_elapsed: Duration, monotonic_elapsed: Duration) -> bool {
 
 /// Checked every second by the desktop.
 pub struct WakeDetector {
-    wall: std::time::SystemTime,
-    monotonic: Instant,
+    last: crate::clock::Moment,
 }
 
 impl Default for WakeDetector {
     fn default() -> Self {
-        Self { wall: std::time::SystemTime::now(), monotonic: Instant::now() }
+        Self { last: crate::clock::now() }
     }
 }
 
 impl WakeDetector {
     /// Whether the computer slept since the last check.
     pub fn check(&mut self) -> bool {
-        let (wall, monotonic) = (std::time::SystemTime::now(), Instant::now());
-        let woke = woke(wall.duration_since(self.wall).unwrap_or_default(), monotonic.duration_since(self.monotonic));
-        (self.wall, self.monotonic) = (wall, monotonic);
-        woke
+        let now = crate::clock::now();
+        let last = std::mem::replace(&mut self.last, now);
+        woke(now.wall_since(&last), now.ran_since(&last))
     }
 }
 
