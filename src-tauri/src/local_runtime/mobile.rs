@@ -1010,9 +1010,9 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
     after_control_admission();
     if method == "rowStatuses" {
         drop(grant.enter()?);
-        let sessions: Vec<_> = crate::store::index::load()?.into_iter().filter(|s| !s.archived).collect();
+        let sessions = crate::store::index::matching(|s| !s.archived)?;
         // Archived sessions never carry a branch, so the live ones are every session the choice needs.
-        let rows = serde_json::to_value(manager.row_statuses_among(&sessions, &sessions))?;
+        let rows = serde_json::to_value(manager.row_statuses_among(&sessions, &[]))?;
         drop(grant.enter()?);
         return Ok(rows);
     }
@@ -1157,7 +1157,7 @@ pub fn execute(manager: &crate::session::SessionManager, lifetime: &Lifetime, me
             grant.driver()?;
             let pinned = params["pinned"].as_bool().context("pinned must be true or false")?;
             let session = string("sessionId")?;
-            if !crate::store::index::load()?.iter().any(|entry| entry.id == session) {
+            if crate::store::index::find(session)?.is_none() {
                 bail!("{}", crate::platform_profile::localize("This session is no longer on this Mac."));
             }
             let patch = crate::session_ops::SessionPatch { pinned: Some(pinned), ..Default::default() };

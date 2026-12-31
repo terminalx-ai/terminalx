@@ -639,6 +639,8 @@ fn hand_over(runtime: &Runtime, binary: &Verified, ready: &std::sync::mpsc::Send
         if !held.unadoptable.is_empty() {
             return Err(Unkept(held.unadoptable.len()).into());
         }
+        // What could not be saved is in this process alone and does not go over.
+        crate::store::index::save_kept().map_err(|error| Unsettled(format!("Sessions could not be saved: {error:#}")))?;
         // Only now, with every tab held, can no waiting hook be answered; one
         // answered before is answered here.
         let hooks = runtime.bridge.take(|request_id| held.awaited.contains(request_id)).map_err(|error| Unsettled(format!("{error:#}")))?;

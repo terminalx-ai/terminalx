@@ -511,7 +511,7 @@ fn prune_deleted_in(root: &Path, live: &BTreeSet<String>) -> Result<usize> {
 }
 
 fn load_cwds() -> Result<BTreeMap<String, String>> {
-    Ok(crate::store::index::load()?.into_iter().map(|session| (session.id, session.cwd)).collect())
+    Ok(crate::store::index::stored()?.iter().map(|session| (session.id.clone(), session.cwd.clone())).collect())
 }
 
 pub fn for_sessions(sessions: &[String]) -> Result<BTreeMap<String, Vec<Association>>> {
@@ -592,7 +592,7 @@ fn unlink_in(path: &Path, session: &str, url: &str) -> Result<Vec<Association>> 
 }
 
 fn live_sessions() -> Result<BTreeSet<String>> {
-    Ok(crate::store::index::load()?.into_iter().map(|session| session.id).collect())
+    Ok(crate::store::index::stored()?.iter().map(|session| session.id.clone()).collect())
 }
 
 fn registry() -> Result<std::path::PathBuf> {

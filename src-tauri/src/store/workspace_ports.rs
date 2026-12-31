@@ -2,7 +2,7 @@
 //! sockets: commands must use TERMINALX_PORT (or a port from TERMINALX_PORTS).
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}};
 use anyhow::{bail, ensure, Result};
-use super::{IndexFile, SessionEntry};
+use super::{Change, IndexFile, SessionEntry};
 
 const FIRST: u16 = 20000;
 const LAST: u16 = 49000;
@@ -57,20 +57,20 @@ fn allocate(blocks: &mut BTreeMap<String, u16>, workspace: &str) -> Result<u16> 
 /// index lock so simultaneous launches (including in different runtimes) cannot
 /// choose the same block. Subdirectories inherit their closest workspace.
 pub fn environment(cwd: &str) -> Result<Vec<(String, String)>> {
-    super::with_locked_path(|path| {
-        let mut file = super::load_file_at(path)?;
+    super::update_file_if(|file| {
         let cwd = canonical(cwd);
         let paths: BTreeSet<_> = file.sessions.iter().map(|session| canonical(&session.cwd)).collect();
         let Some(workspace) = paths.iter().filter(|path| Path::new(&cwd).starts_with(path))
-            .max_by_key(|path| path.len()) else { return Ok(Vec::new()); };
+            .max_by_key(|path| path.len()) else { return Ok(Change::Nothing(Vec::new())); };
         let previous = file.workspace_ports.clone();
         file.workspace_ports.retain(|path, _| paths.contains(path));
         let first = allocate(&mut file.workspace_ports, workspace)?;
-        if file.workspace_ports != previous { super::save_file_at(path, &mut file)?; }
-        Ok(vec![
+        let changed = file.workspace_ports != previous;
+        let environment = vec![
             ("TERMINALX_PORT".into(), first.to_string()),
             ("TERMINALX_PORTS".into(), (first..first + COUNT).map(|port| port.to_string()).collect::<Vec<_>>().join(",")),
-        ])
+        ];
+        Ok(if changed { Change::Something(environment) } else { Change::Nothing(environment) })
     })
 }
 

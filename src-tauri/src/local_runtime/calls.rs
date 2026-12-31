@@ -40,7 +40,7 @@ pub fn execute(manager: &SessionManager, sink: &Arc<dyn EventSink>, command: &st
         if method == "shells" { return Ok(serde_json::to_value(terminals.shells())?); }
         if method == "stats" { return Ok(serde_json::to_value(terminals.stats())?); }
         if method == "visibleShells" {
-            let sessions = crate::store::index::load()?;
+            let sessions = crate::store::index::stored()?;
             let taken: std::collections::HashSet<_> = sessions.iter().flat_map(|session| &session.tabs).filter_map(|tab| tab.follow.pane.as_deref()).collect();
             return Ok(serde_json::to_value(terminals.shells().into_iter().filter(|shell| !taken.contains(shell.id.as_str())).collect::<Vec<_>>())?);
         }
@@ -148,7 +148,7 @@ pub fn execute(manager: &SessionManager, sink: &Arc<dyn EventSink>, command: &st
             "resize" => { let (cols, rows) = size()?; manager.mobile.desktop_input(id, || terminals.resize(id, cols, rows))?; Ok(Value::Null) }
             "environmentChanged" => Ok(json!(manager.environment_changed(id)?)),
             "localLinks" => {
-                let sessions = crate::store::index::load()?;
+                let sessions = crate::store::index::stored()?;
                 let session = sessions.iter().find(|session| crate::pty::shell_session(id) == Some(session.id.as_str())
                     || session.tabs.iter().any(|tab| tab.follow.pane.as_deref() == Some(id) || id.strip_prefix("tab:") == Some(tab.id.as_str())));
                 Ok(match session {
@@ -201,9 +201,7 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
     }
     if method == "rowStatuses" {
         let ids: Vec<String> = serde_json::from_value(params["ids"].clone())?;
-        let stored = crate::store::index::load()?;
-        let sessions: Vec<_> = stored.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
-        return Ok(serde_json::to_value(manager.row_statuses_among(&sessions, &stored))?);
+        return Ok(serde_json::to_value(manager.row_statuses_of(&ids)?)?);
     }
     if method == "readBackgroundTaskOutput" {
         let session_id = string(&params, "sessionId")?;

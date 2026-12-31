@@ -529,11 +529,11 @@ pub fn collect(session_ids: Option<Vec<String>>) -> Result<Vec<SessionSummary>> 
     let wanted: Option<HashSet<String>> = session_ids.map(|ids| ids.into_iter().collect());
     let root = store::root()?;
     let mut out = Vec::new();
-    for s in index::load()? {
+    for s in index::stored()?.iter() {
         if wanted.as_ref().is_some_and(|w| !w.contains(&s.id)) {
             continue;
         }
-        let Some(card) = card_tab(&s) else { continue };
+        let Some(card) = card_tab(s) else { continue };
         // Every tab is tailed, not only the one the card speaks for. A session
         // often holds an older tab with the whole conversation beside a newer
         // one barely started, and the card should show what was last said

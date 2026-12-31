@@ -9,7 +9,7 @@ use crate::paths::Canonical;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::transaction;
@@ -19,6 +19,14 @@ pub mod local_sections;
 
 #[path = "workspace_ports.rs"]
 pub mod workspace_ports;
+
+#[path = "index_commit.rs"]
+mod commit;
+use commit::Change;
+
+#[path = "index_unsaved.rs"]
+mod unsaved;
+pub use unsaved::{has_kept, keep_tab_change, on_trouble, save_kept};
 
 const TRANSACTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -856,12 +864,22 @@ thread_local! {
     /// How often this thread read the index, for tests of what must not (PRO-468).
     pub(crate) static TEST_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static TEST_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many sessions this thread copied out of the shared index to read them.
+    pub(crate) static TEST_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_copies(sessions: usize) {
+    TEST_COPIES.with(|copies| copies.set(copies.get() + sessions));
 }
 
 struct CachedIndex {
     path: PathBuf,
     stamp: Option<super::FileStamp>,
     file: std::sync::Arc<IndexFile>,
+    /// What this process wrote or parsed, to tell without parsing whether the
+    /// disk still holds it ([`working_copy_at`]). Not known to a plain reader.
+    bytes: Option<std::sync::Arc<[u8]>>,
     by_id: std::sync::Arc<std::collections::HashMap<String, usize>>,
 }
 
@@ -895,24 +913,33 @@ fn load_cached_at(path: &Path) -> Result<IndexLookup> {
     let by_id = std::sync::Arc::new(build_id_map(&parsed.sessions));
     let file = std::sync::Arc::new(parsed);
     let post_stamp = super::file_stamp(path).ok().flatten();
-    if post_stamp.is_some() {
+    // Replaced while it was read, it is not known which of the two this is.
+    // Kept under the new one's stamp, the old list would be shown until the
+    // next save.
+    if post_stamp.is_some() && post_stamp == stamp {
         let mut guard = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(CachedIndex {
             path: path.to_path_buf(),
             stamp: post_stamp,
             file: std::sync::Arc::clone(&file),
+            bytes: None,
             by_id: std::sync::Arc::clone(&by_id),
         });
     }
     Ok((file, by_id))
 }
 
+#[cfg(test)]
 fn load_file() -> Result<IndexFile> {
     load_file_at(&file_path()?)
 }
 
+/// A copy of the whole index, to change. A reader borrows from [`load_cached`].
+#[cfg(test)]
 fn load_file_at(path: &Path) -> Result<IndexFile> {
-    Ok((*load_cached_at(path)?.0).clone())
+    let file = load_cached_at(path)?.0;
+    count_copies(file.sessions.len());
+    Ok((*file).clone())
 }
 
 /// A legacy runtime checks its replacement before transferring its terminals.
@@ -932,6 +959,26 @@ fn load_file_uncached_at(path: &Path) -> Result<IndexFile> {
     Ok(super::read_json::<IndexFile>(path)?.unwrap_or_default())
 }
 
+/// The index as it stands on the disk, to change under the write lock. A stamp
+/// is not enough here: another process may have saved twice within one tick of
+/// the clock, and building on what it replaced would undo its change. The bytes
+/// are read and compared instead, which costs far less than parsing them.
+fn working_copy_at(path: &Path) -> Result<IndexFile> {
+    #[cfg(test)]
+    TEST_READS.with(|reads| reads.set(reads.get() + 1));
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(IndexFile::default()),
+        Err(error) => return Err(error.into()),
+    };
+    if bytes.is_empty() { return Ok(IndexFile::default()); }
+    let known = INDEX_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .filter(|cached| cached.path == path && cached.bytes.as_deref() == Some(&bytes[..]))
+        .map(|cached| std::sync::Arc::clone(&cached.file));
+    if let Some(known) = known { return Ok((*known).clone()); }
+    serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))
+}
+
 /// Counts the index's writes in this process, so a watcher (the work status
 /// publisher, #441) can tell something changed without reading the file.
 static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -940,15 +987,16 @@ pub fn revision() -> u64 {
     REVISION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn save_file_at(path: &Path, file: &mut IndexFile) -> Result<()> {
+fn save_file_at(path: &Path, mut file: IndexFile) -> Result<()> {
     if let Some(order) = &mut file.sidebar_order {
         reconcile_sidebar_sessions(&mut order.sessions, &file.sessions);
     }
-    local_sections::prune(file);
+    local_sections::prune(&mut file);
     // A closed tab goes with its session: there is nothing left to reopen it into.
-    let IndexFile { sessions, closed_tabs, .. } = file;
+    let IndexFile { sessions, closed_tabs, .. } = &mut file;
     closed_tabs.retain(|closed| sessions.iter().any(|session| session.id == closed.session_id));
-    super::write_json(path, &*file)?;
+    let bytes = serde_json::to_vec(&file)?;
+    super::write_atomic(path, &bytes)?;
     #[cfg(test)]
     TEST_WRITES.with(|writes| writes.set(writes.get() + 1));
     let post_stamp = super::file_stamp(path).ok().flatten();
@@ -959,7 +1007,8 @@ fn save_file_at(path: &Path, file: &mut IndexFile) -> Result<()> {
             CachedIndex {
                 path: path.to_path_buf(),
                 stamp: Some(stamp),
-                file: std::sync::Arc::new(file.clone()),
+                file: std::sync::Arc::new(file),
+                bytes: Some(bytes.into()),
                 by_id,
             }
         });
@@ -970,6 +1019,7 @@ fn save_file_at(path: &Path, file: &mut IndexFile) -> Result<()> {
 
 // Pin the index path across lock, read, and write so a background writer
 // outliving a test cannot commit to a subsequent test's TERMINALX_HOME.
+#[cfg(test)]
 fn with_locked_path<R>(f: impl FnOnce(&Path) -> Result<R>) -> Result<R> {
     let path = file_path()?;
     transaction::run(&path.with_extension("lock"), TRANSACTION_TIMEOUT, || f(&path))
@@ -1001,14 +1051,14 @@ fn with_file_lock<R>(f: impl FnOnce() -> Result<R>) -> Result<R> {
 }
 
 fn update_file<R>(f: impl FnOnce(&mut IndexFile) -> Result<R>) -> Result<R> {
-    with_locked_path(|path| {
-        let mut file = load_file_uncached_at(path)?;
-        let previous = workspace_ports::locations(&file.sessions);
-        let r = f(&mut file)?;
-        workspace_ports::relocate(&mut file, &previous);
-        save_file_at(path, &mut file)?;
-        Ok(r)
-    })
+    let path = file_path()?;
+    commit::whole(&path, &path.with_extension("lock"), TRANSACTION_TIMEOUT, f)
+}
+
+/// [`update_file`], for a change that may find nothing to do.
+fn update_file_if<R>(f: impl FnOnce(&mut IndexFile) -> Result<Change<R>>) -> Result<R> {
+    let path = file_path()?;
+    commit::maybe(&path, &path.with_extension("lock"), TRANSACTION_TIMEOUT, f)
 }
 
 /// Whether this version can read `bytes` as the sessions' index.
@@ -1016,10 +1066,57 @@ pub(crate) fn readable(bytes: &[u8]) -> bool {
     serde_json::from_slice::<IndexFile>(bytes).is_ok()
 }
 
+/// A copy of every session, each with its message times, which are a file per
+/// session to look at. With thousands of sessions that is megabytes and
+/// thousands of file system calls for each caller, so this is for those that
+/// need all of it. To look something up, use [`stored`], [`matching`],
+/// [`find`] or [`get`].
 pub fn load() -> Result<Vec<SessionEntry>> {
-    let mut sessions = load_cached()?.0.sessions.clone();
-    super::message_activity::project(&mut sessions)?;
-    Ok(sessions)
+    matching(|_| true)
+}
+
+/// The sessions as the index holds them, shared instead of copied. It stays as
+/// it was read when the index changes.
+///
+/// What [`super::message_activity`] knows (`lastMessageAt`, `hasMessages`) is
+/// not on them, or is out of date: whoever needs it, or hands a session on,
+/// takes it from [`matching`], [`find`], [`get`] or [`load`].
+pub struct Stored(std::sync::Arc<IndexFile>);
+
+impl std::ops::Deref for Stored {
+    type Target = [SessionEntry];
+    fn deref(&self) -> &[SessionEntry] {
+        &self.0.sessions
+    }
+}
+
+impl Stored {
+    /// Copies of the sessions `wanted` picks, in their order, each complete.
+    pub fn pick(&self, mut wanted: impl FnMut(&SessionEntry) -> bool) -> Result<Vec<SessionEntry>> {
+        self.complete(self.iter().filter(|session| wanted(session)).cloned().collect())
+    }
+
+    /// A complete copy of one of these sessions.
+    pub fn whole(&self, session: &SessionEntry) -> Result<SessionEntry> {
+        Ok(self.complete(vec![session.clone()])?.remove(0))
+    }
+
+    fn complete(&self, mut sessions: Vec<SessionEntry>) -> Result<Vec<SessionEntry>> {
+        #[cfg(test)]
+        count_copies(sessions.len());
+        super::message_activity::project(&mut sessions)?;
+        Ok(sessions)
+    }
+}
+
+pub fn stored() -> Result<Stored> {
+    Ok(Stored(load_cached()?.0))
+}
+
+/// The sessions `wanted` picks, in their order and complete. `wanted` sees them
+/// as [`stored`] does; only the picked ones are copied.
+pub fn matching(wanted: impl FnMut(&SessionEntry) -> bool) -> Result<Vec<SessionEntry>> {
+    stored()?.pick(wanted)
 }
 
 /// Raw working-directory strings for every indexed session, read from
@@ -1039,7 +1136,7 @@ pub fn save(sessions: &[SessionEntry]) -> Result<()> {
     with_locked_path(|path| {
         let mut file = load_file_at(path).unwrap_or_default();
         file.sessions = sessions.to_vec();
-        save_file_at(path, &mut file)
+        save_file_at(path, file)
     })
 }
 
@@ -1047,14 +1144,18 @@ pub fn save(sessions: &[SessionEntry]) -> Result<()> {
 #[path = "index_transaction_tests.rs"]
 mod transaction_tests;
 
+#[cfg(test)]
+#[path = "index_read_tests.rs"]
+mod read_tests;
+
 /// Apply `f` to the whole index under the write lock and persist it.
 pub fn update<R>(f: impl FnOnce(&mut Vec<SessionEntry>) -> Result<R>) -> Result<R> {
     update_file(|file| f(&mut file.sessions))
 }
 
 pub fn tab_state() -> Result<TabState> {
-    let file = load_file()?;
-    Ok(TabState { workspaces: file.workspace_tabs, closed: file.closed_tabs })
+    let file = load_cached()?.0;
+    Ok(TabState { workspaces: file.workspace_tabs.clone(), closed: file.closed_tabs.clone() })
 }
 
 /// Sidebar arrangement is independent of activity and of whether custom order
@@ -1144,8 +1245,8 @@ fn reconcile_sidebar_projects(saved: &mut Vec<String>, current: &[String]) {
 }
 
 pub fn sidebar_order() -> Result<SidebarOrder> {
-    let file = load_file()?;
-    let Some(mut order) = file.sidebar_order else { return Ok(SidebarOrder::default()) };
+    let file = load_cached()?.0;
+    let Some(mut order) = file.sidebar_order.clone() else { return Ok(SidebarOrder::default()) };
     match super::projects::list() {
         Ok((attached, _)) => {
             let projects = sidebar_projects(&file.sessions, &attached)?;
@@ -1228,8 +1329,7 @@ pub fn set_tab_layout(workspace: &str, mut layout: TabLayout) -> Result<Vec<Sess
 /// Explicit legacy layout cleanup. Window startup must retain owner shells.
 #[cfg_attr(not(test), expect(dead_code, reason = "Preserve the explicit layout maintenance API; desktop attachment must not call it."))]
 pub fn forget_shell_tabs() -> Result<()> {
-    with_locked_path(|path| {
-        let mut file = load_file_at(path)?;
+    update_file_if(|file| {
         let mut changed = false;
         for layout in file.workspace_tabs.values_mut() {
             let before = layout.order.len() + layout.pinned.len() + layout.muted.len() + layout.titles.len();
@@ -1241,10 +1341,10 @@ pub fn forget_shell_tabs() -> Result<()> {
             changed |= before != layout.order.len() + layout.pinned.len() + layout.muted.len() + layout.titles.len();
         }
         if !changed {
-            return Ok(());
+            return Ok(Change::Nothing(()));
         }
         file.workspace_tabs.retain(|_, layout| !layout.is_empty());
-        save_file_at(path, &mut file)
+        Ok(Change::Something(()))
     })
 }
 
@@ -1252,17 +1352,13 @@ pub fn forget_shell_tabs() -> Result<()> {
 /// reader arranged for the shell (its place in the row, a pin, a mute, a
 /// title) is the tab's from here on. Returns whether any layout named it.
 pub fn shell_became_tab(pane: &str, tab_id: &str) -> Result<bool> {
-    with_locked_path(|path| {
+    update_file_if(|file| {
         let (shell, tab) = (format!("{SHELL_TAB}{pane}"), format!("{AGENT_TAB}{tab_id}"));
-        let mut file = load_file_at(path)?;
         let mut renamed = false;
         for layout in file.workspace_tabs.values_mut() {
             renamed |= layout.rename(&shell, &tab);
         }
-        if renamed {
-            save_file_at(path, &mut file)?;
-        }
-        Ok(renamed)
+        Ok(if renamed { Change::Something(true) } else { Change::Nothing(false) })
     })
 }
 
@@ -1301,7 +1397,7 @@ pub fn close_tab(session_id: &str, tab_id: &str, keep: bool) -> Result<Vec<(Stri
 
 /// Whether this tab was closed and is still kept, with its log, by a session that goes on.
 pub fn is_closed_tab(session_id: &str, tab_id: &str) -> Result<bool> {
-    Ok(tab_state()?.closed.iter().any(|closed| closed.session_id == session_id && closed.tab.id == tab_id))
+    Ok(load_cached()?.0.closed_tabs.iter().any(|closed| closed.session_id == session_id && closed.tab.id == tab_id))
 }
 
 /// Put a closed tab back into its session, as its active tab. Its log and the
@@ -1327,40 +1423,42 @@ pub fn reopen_tab(session_id: &str, tab_id: &str) -> Result<TabEntry> {
 }
 
 pub fn get(session_id: &str) -> Result<SessionEntry> {
+    find(session_id)?.ok_or_else(|| anyhow!("session {session_id} not found"))
+}
+
+/// One session by its id, or `None` when the index was read and has no such
+/// session: for whoever must tell that from an index that cannot be read.
+pub fn find(session_id: &str) -> Result<Option<SessionEntry>> {
     let (file, by_id) = load_cached()?;
-    let idx = *by_id
-        .get(session_id)
-        .ok_or_else(|| anyhow!("session {session_id} not found"))?;
-    let mut session = file
-        .sessions
-        .get(idx)
-        .cloned()
-        .ok_or_else(|| anyhow!("session {session_id} not found"))?;
-    super::message_activity::project(std::slice::from_mut(&mut session))?;
-    Ok(session)
+    let sessions = Stored(file);
+    by_id.get(session_id).and_then(|&at| sessions.get(at)).map(|session| sessions.whole(session)).transpose()
 }
 
 pub fn update_session<R>(session_id: &str, f: impl FnOnce(&mut SessionEntry) -> Result<R>) -> Result<R> {
-    update(|sessions| {
-        let s = sessions
-            .iter_mut()
-            .find(|s| s.id == session_id)
-            .ok_or_else(|| anyhow!("session {session_id} not found"))?;
+    try_session(session_id, |s| {
         s.modified = now();
         f(s)
-    })
+    })?
+    .ok_or_else(|| anyhow!("session {session_id} not found"))
+}
+
+/// Apply `f` to one session, or say `None` when there is no such session.
+/// Unlike [`update_session`], it does not say the session was modified, and
+/// unlike [`update`], it copies none of the others.
+pub(super) fn try_session<R>(session_id: &str, f: impl FnOnce(&mut SessionEntry) -> Result<R>) -> Result<Option<R>> {
+    let path = file_path()?;
+    commit::one(&path, &path.with_extension("lock"), TRANSACTION_TIMEOUT, session_id, f)
 }
 
 /// Mark a tab's agent as stopped for sitting idle, or as in use again
 /// ([`TabEntry::parked`]). Neither is something done in the session, so
 /// neither changes when it was last modified.
 pub fn set_parked(session_id: &str, tab_id: &str, parked: bool) -> Result<()> {
-    update(|sessions| {
-        if let Some(tab) = sessions.iter_mut().find(|session| session.id == session_id).and_then(|session| session.tab_mut(tab_id)) {
-            tab.parked = parked;
-        }
+    try_session(session_id, |session| {
+        if let Some(tab) = session.tab_mut(tab_id) { tab.parked = parked; }
         Ok(())
     })
+    .map(|_| ())
 }
 
 /// Read state is not conversation activity: preserve its dashboard position.
@@ -1384,8 +1482,7 @@ pub fn set_tabs_unread(tabs: &[UnreadTab], unread: bool) -> Result<Vec<SessionEn
     for tab in tabs {
         requested.entry(&tab.session_id).or_default().insert(&tab.tab_id);
     }
-    with_locked_path(|path| {
-        let mut file = load_file_uncached_at(path)?;
+    update_file_if(|file| {
         let mut changed = Vec::new();
         for session in &mut file.sessions {
             let Some(mut tab_ids) = requested.remove(session.id.as_str()) else { continue };
@@ -1402,13 +1499,11 @@ pub fn set_tabs_unread(tabs: &[UnreadTab], unread: bool) -> Result<Vec<SessionEn
             if dirty { changed.push(session.clone()); }
         }
         if let Some(missing) = requested.keys().next() { return Err(anyhow!("session {missing} not found")); }
-        if !changed.is_empty() {
-            // Project before saving so a projection failure cannot report an
-            // error after the transaction has already committed.
-            super::message_activity::project(&mut changed)?;
-            save_file_at(path, &mut file)?;
-        }
-        Ok(changed)
+        if changed.is_empty() { return Ok(Change::Nothing(changed)); }
+        // Project before saving so a projection failure cannot report an
+        // error after the transaction has already committed.
+        super::message_activity::project(&mut changed)?;
+        Ok(Change::Something(changed))
     })
 }
 
@@ -1927,7 +2022,7 @@ mod tests {
         save(&loaded).unwrap();
         let text = std::fs::read_to_string(file_path().unwrap()).unwrap();
         assert!(text.contains("futureField"));
-        assert!(text.contains("\"extra\": 1"));
+        assert!(text.contains("\"extra\":1"));
     }
 
     fn transport_is_opt_in_and_survives_persistence_without_migrating_legacy_tabs() {

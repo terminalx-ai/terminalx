@@ -315,9 +315,9 @@ pub fn cloud_claim(session: &CloudSession, issue: &IssueRef, inputs: &Inputs<'_>
 }
 
 /// Every claim this device makes, the most recently active first.
-pub fn claims(sessions: &[SessionEntry], cloud: &[(CloudSession, IssueRef)], inputs: &Inputs<'_>) -> Vec<Claim> {
+pub fn claims<'a>(sessions: impl IntoIterator<Item = &'a SessionEntry>, cloud: &[(CloudSession, IssueRef)], inputs: &Inputs<'_>) -> Vec<Claim> {
     let mut claims: Vec<Claim> = sessions
-        .iter()
+        .into_iter()
         .filter_map(|session| session_claim(session, inputs))
         .chain(cloud.iter().filter_map(|(session, issue)| cloud_claim(session, issue, inputs)))
         .collect();

@@ -364,8 +364,9 @@ impl Linker {
     /// for each recent unlinked session whose branch, pull request or first
     /// prompt names an issue.
     pub fn pass(&mut self, lookup: &dyn Lookup, sessions: &[SessionEntry], reviewers: &HashSet<String>) -> Pass {
-        self.checked.retain(|id, _| sessions.iter().any(|session| &session.id == id));
-        self.pulls.retain(|id, _| sessions.iter().any(|session| &session.id == id));
+        let there: HashSet<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+        self.checked.retain(|id, _| there.contains(id.as_str()));
+        self.pulls.retain(|id, _| there.contains(id.as_str()));
         self.pull_requests(lookup, sessions);
         let mut pass = Pass::default();
         let mut asked: Option<Option<BTreeSet<String>>> = None;

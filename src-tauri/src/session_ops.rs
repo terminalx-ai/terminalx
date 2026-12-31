@@ -1770,7 +1770,7 @@ impl SessionPatch {
 /// one tab shows that tab's title, so the tab takes the name too unless the
 /// reader named it. `None` when nothing changes.
 pub(crate) fn adopt_agent_title(session_id: &str) -> Result<Option<SessionEntry>> {
-    let Some(session) = index::load().map_err(err)?.into_iter().find(|s| s.id == session_id) else { return Ok(None) };
+    let Some(session) = index::find(session_id).map_err(err)? else { return Ok(None) };
     if session.tabs.len() == 1 && session.tabs[0].follow.title_pinned {
         return Ok(None);
     }
@@ -1815,7 +1815,7 @@ pub(crate) fn adopt_agent_title(session_id: &str) -> Result<Option<SessionEntry>
 /// words of its request, or an earlier name), so it may be replaced. The
 /// tab strip, the sidebar and the phone then all read the same title.
 pub(crate) fn adopt_tab_titles(session_id: &str) -> Result<Option<SessionEntry>> {
-    let Some(session) = index::load().map_err(err)?.into_iter().find(|s| s.id == session_id) else { return Ok(None) };
+    let Some(session) = index::find(session_id).map_err(err)? else { return Ok(None) };
     let titles = crate::summaries::generated_tab_titles(&session);
     // Each name is for the conversation its tab held when it was made.
     let made: Vec<(String, Option<String>, String)> = session

@@ -13,6 +13,17 @@ use anyhow::{bail, Context, Result};
 
 thread_local! { static ACTIVE: Cell<bool> = const { Cell::new(false) }; }
 
+/// This thread is inside a store transaction, for as long as this is held.
+pub(crate) struct Active;
+impl Drop for Active { fn drop(&mut self) { ACTIVE.with(|active| active.set(false)); } }
+
+pub(crate) fn enter() -> Result<Active> {
+    if ACTIVE.with(|active| active.replace(true)) {
+        bail!("nested store transactions are not supported");
+    }
+    Ok(Active)
+}
+
 pub(crate) fn run<T>(path: &Path, timeout: Duration, update: impl FnOnce() -> Result<T>) -> Result<T> {
     write(path, None, timeout, update)
 }
@@ -24,12 +35,7 @@ pub(crate) fn run_with_readers<T>(path: &Path, admission: &Path, timeout: Durati
 }
 
 fn write<T>(path: &Path, admission: Option<&Path>, timeout: Duration, update: impl FnOnce() -> Result<T>) -> Result<T> {
-    if ACTIVE.with(|active| active.replace(true)) {
-        bail!("nested store transactions are not supported");
-    }
-    struct Active;
-    impl Drop for Active { fn drop(&mut self) { ACTIVE.with(|active| active.set(false)); } }
-    let _active = Active;
+    let _active = enter()?;
     let deadline = Instant::now() + timeout;
     let _admission = admission.map(|path| lock(path, deadline, false)).transpose()?;
     let _lock = lock(path, deadline, false)?;
@@ -46,7 +52,13 @@ pub(crate) fn read_lock(path: &Path, admission: &Path, timeout: Duration) -> Res
 /// Hold an exclusive lock across an operation (such as `exec` handover or shutdown drain)
 /// without running a closure under `ACTIVE`.
 pub(crate) fn write_lock(path: &Path, timeout: Duration) -> Result<File> {
-    lock(path, Instant::now() + timeout, false)
+    write_lock_until(path, Instant::now() + timeout)
+}
+
+/// [`write_lock`], waiting until `deadline`. One that has passed takes a free
+/// lock and does not wait for a held one.
+pub(crate) fn write_lock_until(path: &Path, deadline: Instant) -> Result<File> {
+    lock(path, deadline, false)
 }
 
 fn lock(path: &Path, deadline: Instant, shared: bool) -> Result<File> {

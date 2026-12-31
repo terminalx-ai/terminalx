@@ -329,7 +329,7 @@ impl ManagerOps {
 
     fn entries(&self) -> Vec<index::SessionEntry> {
         let machine = self.root.is_none().then(crate::remote::machine::ids_by_path);
-        index::load().unwrap_or_default().into_iter().filter(|entry| self.owns(&entry.project_path, machine.as_ref())).collect()
+        index::matching(|entry| self.owns(&entry.project_path, machine.as_ref())).unwrap_or_default()
     }
 }
 

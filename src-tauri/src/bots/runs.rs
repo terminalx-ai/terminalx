@@ -853,7 +853,7 @@ const TOLD_KEY: &str = "botTold";
 
 /// The scheduler's look (`upkeep`) for `bots`, which are here and not paused.
 pub(super) fn upkeep(manager: &SessionManager, bots: &[Bot], now: DateTime<Utc>) {
-    let Ok(sessions) = index::load() else { return };
+    let Ok(sessions) = index::stored() else { return };
     for bot in bots {
         let Ok(list) = items::read(&bot.id) else { continue };
         let lost: Vec<u64> = list.items.iter().filter(|item| !item.state.closed() && nothing_will_report(manager, item, &sessions, now)).map(|item| item.number).collect();
