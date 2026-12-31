@@ -517,7 +517,7 @@ export function McpGatewaySettings() {
                 {Object.entries(view.profileTokens).map(([profileName, saved]) => (
                   <li
                     key={profileName}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-hairline px-2 py-1 text-xs"
+                    className="tx-quiet inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs"
                   >
                     <span className="font-mono">{profileName}</span>
                     <span className={saved ? "text-add" : "text-muted-foreground"}>
@@ -702,7 +702,7 @@ function SharedLoopbackGatewayCard() {
           {pendingAdditions.length > 0 && (
             <div
               data-testid="loopback-pending-additions"
-              className="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning/10 p-3"
+              className="flex flex-col gap-2 rounded-lg bg-warning/10 p-3"
             >
               <div className="flex items-center gap-2 text-xs font-medium text-foreground">
                 <ShieldAlert aria-hidden className="size-3.5 shrink-0 text-warning" />
@@ -714,13 +714,13 @@ function SharedLoopbackGatewayCard() {
                 {pendingAdditions.map((addition) => (
                   <li
                     key={addition.approvalId}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-card px-3 py-2 text-xs"
+                    className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-md px-3 py-2 text-xs"
                   >
                     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                       <span className="font-mono font-medium text-foreground">
                         {addition.name}
                       </span>
-                      <span className="rounded border border-hairline bg-veil-raised px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                      <span className="tx-quiet rounded px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                         {formatTransportKind(addition.transportKind)}
                       </span>
                       <span className="min-w-0 truncate font-mono text-xs text-faint">
@@ -741,7 +741,7 @@ function SharedLoopbackGatewayCard() {
           )}
 
           {loopback.upstreams.length > 0 ? (
-            <div className="overflow-hidden rounded-xl border border-hairline">
+            <div className="tx-quiet overflow-hidden rounded-xl">
               <div className="flex items-center justify-between border-b border-hairline px-3 py-2 text-xs text-faint">
                 <span>Server</span>
                 <span>Used by</span>
@@ -767,7 +767,7 @@ function SharedLoopbackGatewayCard() {
                       </span>
                     </div>
                     <div className="flex items-center gap-2.5 text-xs text-muted-foreground">
-                      <span className="rounded border border-hairline bg-veil-raised px-2 py-0.5 font-mono">
+                      <span className="tx-quiet rounded px-2 py-0.5 font-mono">
                         {formatTransportKind(upstream.transportKind)}
                       </span>
                       <span className="font-mono tabular-nums text-faint">
@@ -876,7 +876,7 @@ function OverrideEditor({
           {rows.map(([key, override]) => (
             <li
               key={key}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline px-2.5 py-1.5 text-xs"
+              className="tx-quiet flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs"
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="truncate font-mono font-medium">{key}</span>

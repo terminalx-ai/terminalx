@@ -289,7 +289,7 @@ export function NotificationSettingsStatusCard({
       role={isDenied ? "alert" : "status"}
       className={
         isDenied
-          ? "mb-3 flex flex-wrap items-center justify-between gap-3 rounded-panel border border-pill-waiting-border bg-surface-subtle px-3.5 py-3 text-xs"
+          ? "mb-3 flex flex-wrap items-center justify-between gap-3 rounded-panel bg-surface-subtle px-3.5 py-3 text-xs"
           : "mb-3 flex flex-wrap items-center justify-between gap-3 tx-card-calm px-3.5 py-3 text-xs"
       }
     >

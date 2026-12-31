@@ -111,13 +111,13 @@ export function AttachmentPreview({ name, displayName, size, thumbnail, text, no
           <button
             type="button"
             aria-label={onView ? `View ${name}` : `Open ${name}`}
-            className="block size-16 cursor-zoom-in overflow-hidden rounded-lg border border-hairline bg-raised outline-none transition-opacity hover:opacity-90 active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="tx-control block size-16 cursor-zoom-in overflow-hidden rounded-lg outline-none transition-opacity hover:opacity-90 active:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50"
             onClick={open}
           >
             {image}
           </button>
         ) : (
-          <span className="block size-16 overflow-hidden rounded-lg border border-hairline bg-raised">{image}</span>
+          <span className="tx-quiet block size-16 overflow-hidden rounded-lg">{image}</span>
         )}
         <span className="sr-only" data-testid="attachment-name">{name}</span>
         {remove}
@@ -143,7 +143,7 @@ export function AttachmentPreview({ name, displayName, size, thumbnail, text, no
     </>
   );
   const frame = cn(
-    "flex w-[min(220px,100%)] max-w-full min-w-0 flex-col rounded-lg border border-hairline bg-raised p-1.5 text-left transition-colors",
+    "tx-quiet flex w-[min(220px,100%)] max-w-full min-w-0 flex-col rounded-lg p-1.5 text-left transition-colors",
     onOpen && "hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
   );
   return (

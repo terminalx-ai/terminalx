@@ -403,7 +403,7 @@ export function RepoSetupView({ path }: { path: string }) {
 function DiffPreview({ diff, label }: { diff: string; label: string }) {
   const lines = diff.replace(/\n$/, "").split("\n");
   return (
-    <pre aria-label={label} className="overflow-x-auto rounded-lg border border-hairline bg-well p-3 font-mono text-xs leading-5">
+    <pre aria-label={label} className="tx-quiet overflow-x-auto rounded-lg p-3 font-mono text-xs leading-5">
       {lines.map((line, index) => (
         <div key={index} className={DIFF_LINE_CLASS[classifyDiffLine(line)]}>
           {line || " "}

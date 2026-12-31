@@ -85,7 +85,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
                   {sessionWarning && (
                     <AlertTriangle aria-hidden data-testid="sidebar-account-warning" className="size-3.5 shrink-0 text-warning" />
                   )}
-                  {plan && <span aria-hidden className="max-w-16 shrink-0 truncate rounded border border-hairline px-1.5 py-0.5 text-xs text-muted-foreground">{plan.plan}</span>}
+                  {plan && <span aria-hidden className="tx-quiet max-w-16 shrink-0 truncate rounded px-1.5 py-0.5 text-xs text-muted-foreground">{plan.plan}</span>}
                 </Button>
               )}
             </DropdownMenuTrigger>
@@ -93,7 +93,7 @@ export function AccountSidebarEntry({ onOpenAccount, compact = false }: { onOpen
           <DropdownMenuContent side="top" align="start" className="w-60">
             <div className="truncate px-2 py-1.5 text-xs text-muted-foreground" title={identity.email}>{identity.email}</div>
             {sessionWarning && (
-              <div className="mx-1 mb-1 rounded-md border border-warning/40 px-2 py-1.5 text-xs leading-snug text-warning" role="alert">
+              <div className="mx-1 mb-1 rounded-md px-2 py-1.5 text-xs leading-snug text-warning bg-warning/8" role="alert">
                 {account.status.lastError}
               </div>
             )}

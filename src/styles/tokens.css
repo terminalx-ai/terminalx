@@ -162,7 +162,8 @@
   --control: oklch(1 0 0 / 9%);
   --control-hover: oklch(1 0 0 / 14%);
   --control-press: oklch(1 0 0 / 7%);
-  --control-edge: inset 0 1px 0 oklch(1 0 0 / 8%);
+  /* No edge: the fill alone says it can be pressed. An empty shadow, so that a list of shadows it is in stays valid. */
+  --control-edge: 0 0 #0000;
   --control-solid-edge: inset 0 -1px 0 oklch(0 0 0 / 14%);
 }
 
@@ -205,7 +206,7 @@
   --control: oklch(0 0 0 / 6%);
   --control-hover: oklch(0 0 0 / 10%);
   --control-press: oklch(0 0 0 / 5%);
-  --control-edge: inset 0 0 0 0.5px oklch(0 0 0 / 7%);
+  --control-edge: 0 0 #0000;
   --control-solid-edge: inset 0 1px 0 oklch(1 0 0 / 18%);
 }
 

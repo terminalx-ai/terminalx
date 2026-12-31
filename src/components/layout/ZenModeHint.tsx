@@ -42,7 +42,7 @@ export function ZenModeBar() {
             size="icon-sm"
             aria-label="Restore split view"
             data-testid="zen-mode-restore"
-            className={cn(HEADER_ICON_BUTTON, "mr-[calc(30px+var(--card-gap,8px))] bg-veil-strong text-foreground")}
+            className={cn(HEADER_ICON_BUTTON, "mr-[30px] bg-veil-strong text-foreground")}
             onClick={() => setPrefs({ zenMode: false })}
           >
             <Minimize2 />

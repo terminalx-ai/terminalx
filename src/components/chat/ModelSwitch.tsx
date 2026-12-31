@@ -12,7 +12,7 @@ export function ModelSwitchConfirm({ model, onCancel, onConfirm }: { model: stri
       role="group"
       aria-labelledby="model-switch-title"
       data-testid="model-switch-confirm"
-      className="mb-2 flex items-start gap-2.5 rounded-xl border border-warning/35 px-3 py-2.5 text-warning"
+      className="mb-2 flex items-start gap-2.5 rounded-xl px-3 py-2.5 text-warning bg-warning/8"
     >
       <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
       <div className="min-w-0 flex-1">

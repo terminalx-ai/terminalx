@@ -216,7 +216,7 @@ export function CustomAgentDetails({ harness }: { harness: HarnessInfo }) {
       <span className="min-w-0">Not approved — approve it again. It changed since you approved it, or was never approved here, so it does not start.</span>
       <Button size="xs" variant="outline" className="ml-auto shrink-0" disabled={busy} onClick={() => void approve()}>Approve…</Button>
     </div>}
-    {agent && <dl className="rounded-lg border border-hairline">
+    {agent && <dl className="tx-quiet rounded-lg">
       <Row label="Command"><span className="font-mono text-xs">{agent.command}</span></Row>
       <Row label="Arguments"><span className="font-mono text-xs">{agent.args.length ? agent.args.join(" ") : "None"}</span></Row>
       <Row label="Variables"><span className="font-mono text-xs">{variables.length ? variables.join(", ") : "None"}</span></Row>

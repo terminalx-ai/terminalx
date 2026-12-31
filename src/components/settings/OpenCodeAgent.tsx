@@ -77,7 +77,7 @@ function tone(id: string): string {
 }
 
 function Mark({ provider }: { provider: { id: string; name: string } }) {
-  return <span aria-hidden className={cn("grid size-6 shrink-0 place-items-center rounded-md border border-hairline bg-muted text-xs font-semibold", tone(provider.id))}>
+  return <span aria-hidden className={cn("tx-quiet grid size-6 shrink-0 place-items-center rounded-md text-xs font-semibold", tone(provider.id))}>
     {provider.name.slice(0, 1)}
   </span>;
 }
@@ -149,7 +149,7 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
         </Button>
       </span>
     </div>
-    <dl className="mt-2 rounded-lg border border-hairline">
+    <dl className="tx-quiet mt-2 rounded-lg">
       {([
         ["Executable", harness.path ? <span className="font-mono text-xs">{shortPath(harness.path)}</span> : null],
         ["Connection", "OpenCode ACP / Server · OpenRouter & 235+ providers"],
@@ -176,10 +176,10 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
     </div>
 
     {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
-    {overview?.configProblem && <p role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-warning">
+    {overview?.configProblem && <p role="alert" className="mt-3 flex items-start gap-2 rounded-lg bg-warning/5 px-3 py-2 text-xs text-warning">
       <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />{overview.configProblem}
     </p>}
-    {overview?.authProblem && <p role="alert" data-testid="opencode-auth-problem" className="mt-3 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-warning">
+    {overview?.authProblem && <p role="alert" data-testid="opencode-auth-problem" className="mt-3 flex items-start gap-2 rounded-lg bg-warning/5 px-3 py-2 text-xs text-warning">
       <CircleAlert aria-hidden className="mt-0.5 size-3.5 shrink-0" />{overview.authProblem}
     </p>}
 
@@ -187,7 +187,7 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
     <SectionHead title="Providers" description="Where OpenCode gets its models. Keys are saved where opencode auth login saves them."
       action={<Button size="xs" variant="outline" className="text-xs" disabled={!overview} onClick={() => setConfigure({ provider: null })}><Settings2 /> Configure providers</Button>} />
     {overview && (overview.connected.length
-      ? <div className="mt-2 rounded-lg border border-hairline" data-testid="opencode-providers">
+      ? <div className="tx-quiet mt-2 rounded-lg" data-testid="opencode-providers">
         {overview.connected.map((provider) => {
           const count = countLabel(provider);
           return <button key={provider.id} type="button" onClick={() => setConfigure({ provider: provider.id })}
@@ -199,7 +199,7 @@ export function OpenCodeAgent({ harness, readiness, checking, recheck }: {
           </button>;
         })}
       </div>
-      : <div className="mt-2 grid place-items-center rounded-lg border border-dashed border-hairline px-4 py-6 text-center" data-testid="opencode-no-providers">
+      : <div className="tx-quiet mt-2 grid place-items-center rounded-lg px-4 py-6 text-center" data-testid="opencode-no-providers">
         <div className="text-xs font-medium">No providers yet</div>
         <div className="mt-0.5 text-xs text-muted-foreground">OpenCode can’t start a chat until it has a model provider.</div>
         <Button size="sm" variant="outline" className="mt-3" onClick={() => setConfigure({ provider: null })}><Plus /> Add provider</Button>
@@ -249,7 +249,7 @@ function PickerModels({ overview, take, onAdd }: { overview: OpenCodeOverview; t
       ? <p className="mt-2 text-xs text-muted-foreground" data-testid="opencode-no-models">
         No models yet. {overview.connected.length ? <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={onAdd}>Add one from a provider</button> : "Connect a provider, then add the models you want."} New OpenCode tabs let OpenCode choose until then.
       </p>
-      : <ul aria-label="Models in the picker" className="mt-2 rounded-lg border border-hairline">
+      : <ul aria-label="Models in the picker" className="tx-quiet mt-2 rounded-lg">
         {shown.map((model) => <li key={model.id} className="flex h-10 items-center gap-3 border-b border-hairline px-3.5 text-xs last:border-0">
           <Mark provider={{ id: model.provider, name: model.providerName }} />
           <span className="min-w-0 truncate font-medium">{model.name}</span>
@@ -297,7 +297,7 @@ function ConfigureProviders({ overview, take, initial, onClose }: {
         <button type="button" aria-label="Close" onClick={onClose} className="ml-auto text-faint hover:text-foreground"><X className="size-4" /></button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col border-t border-hairline sm:h-[min(520px,calc(100dvh-11rem))] sm:flex-row">
-        <div className="flex max-h-44 w-full shrink-0 flex-col border-b border-hairline sm:max-h-none sm:w-[262px] sm:border-r sm:border-b-0">
+        <div className="flex max-h-44 w-full shrink-0 border-b border-hairline flex-col sm:max-h-none sm:w-[262px] sm:border-r sm:border-b-0">
           <div className="p-2.5 pb-0"><FilterField value={search} onChange={setSearch} label="Search providers" /></div>
           <div className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
             <ListHead>Connected{overview.connected.length ? ` · ${overview.connected.length}` : ""}</ListHead>
@@ -363,7 +363,7 @@ function FirstProvider({ catalog, total, onPick }: { catalog: Map<string, OpenCo
     <div className="text-sm font-semibold">Add your first provider</div>
     <p className="mt-1 text-xs text-muted-foreground">OpenCode needs a model provider before it can run. Paste an API key, or point it at a server on {thisComputer} such as Ollama.</p>
     <ListHead>Popular</ListHead>
-    <div className="rounded-lg border border-hairline">
+    <div className="tx-quiet rounded-lg">
       {POPULAR.map((id) => catalog.get(id)).filter((provider): provider is OpenCodeCatalogProvider => !!provider).map((provider) =>
         <div key={provider.id} className="flex items-center gap-3 border-b border-hairline px-3.5 py-2.5 last:border-0">
           <Mark provider={provider} />
@@ -374,7 +374,7 @@ function FirstProvider({ catalog, total, onPick }: { catalog: Map<string, OpenCo
           <Button size="xs" variant="outline" className="shrink-0" aria-label={`Add ${provider.name}`} onClick={() => onPick(provider.id)}>Add</Button>
         </div>)}
     </div>
-    <div className="mt-3 flex items-center gap-3 rounded-lg border border-dashed border-hairline px-3.5 py-2.5">
+    <div className="tx-quiet mt-3 flex items-center gap-3 rounded-lg px-3.5 py-2.5">
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium">Custom provider</div>
         <div className="truncate text-xs text-muted-foreground">Any OpenAI-compatible or Anthropic endpoint (vLLM, LM Studio, LiteLLM, etc.)</div>
@@ -608,7 +608,7 @@ function ConnectedDetail({ provider, entry, authPath, take, onGone, note, onNote
       <span className="inline-flex h-[18px] items-center gap-1 whitespace-nowrap rounded bg-add/12 px-1.5 text-xs font-medium text-add"><Check className="size-3" />Connected</span>
     </div>
     <p className="mt-1 text-xs text-muted-foreground">{blurb(provider)}</p>
-    <div className="mt-4 flex items-center gap-3 rounded-lg border border-hairline px-3.5 py-2.5 text-xs">
+    <div className="tx-quiet mt-4 flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-xs">
       <span aria-hidden className="grid size-8 shrink-0 place-items-center rounded-md bg-muted"><KeyRound className="size-4 text-muted-foreground" /></span>
       <div className="min-w-0 flex-1">
         <div>{provider.maskedKey ? <>API key <span className="font-mono text-xs">{provider.maskedKey}</span></> : provider.auth === "config" && provider.baseUrl ? "No key needed" : "Sign-in"}</div>
@@ -619,7 +619,7 @@ function ConnectedDetail({ provider, entry, authPath, take, onGone, note, onNote
         {busy ? <ProcessingMark size="icon" tone="current" decorative /> : <Trash2 />} Disconnect
       </Button>
     </div>
-    {replacing && entry && <div className="mt-2 rounded-lg border border-hairline px-3.5 pb-3 pt-1">
+    {replacing && entry && <div className="tx-quiet mt-2 rounded-lg px-3.5 pb-3 pt-1">
       <ConnectForm provider={entry} take={take} replacing={provider} onCancel={() => setReplacing(false)} onConnected={(_, text) => { onNote(text); setReplacing(false); }} />
     </div>}
     {note && <p role="note" className="mt-2 text-xs text-warning">Saved without a check: {note}</p>}
@@ -660,13 +660,13 @@ function ProviderModels({ provider, entry, take }: { provider: OpenCodeConnected
       <div className="ml-auto w-[200px]"><FilterField value={filter} onChange={setFilter} label="Filter models" /></div>
     </div>
     {provider.models.length === 0
-      ? <div className="mt-3 rounded-lg border border-dashed border-hairline px-4 py-4">
+      ? <div className="tx-quiet mt-3 rounded-lg px-4 py-4">
         <div className="text-xs font-medium">Add your first {provider.name} model</div>
         <p className="mt-0.5 text-xs text-muted-foreground">
           {size > 0 ? `${provider.name} serves ${size > 20 ? `more than ${Math.floor(size / 10) * 10}` : size} models. ` : ""}OpenCode lists only the ones you add here, so the picker stays short.
         </p>
       </div>
-      : <ul aria-label={`${provider.name} models in the picker`} className="mt-3 rounded-lg border border-hairline">
+      : <ul aria-label={`${provider.name} models in the picker`} className="tx-quiet mt-3 rounded-lg">
         {shown.map((model) => <li key={model} className="flex h-9 items-center gap-3 border-b border-hairline px-3 text-xs last:border-0">
           <span className="min-w-0 truncate font-mono text-xs">{model}</span>
           {names.get(model) && <span className="min-w-0 truncate text-faint">{names.get(model)}</span>}
@@ -688,7 +688,7 @@ function ProviderModels({ provider, entry, take }: { provider: OpenCodeConnected
     {size > 0 && <button type="button" aria-expanded={browsing} onClick={() => setBrowsing(!browsing)} className="mt-2 text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">
       Or browse the catalogue and pick several at once.
     </button>}
-    {browsing && <div className="mt-2 max-h-[220px] overflow-y-auto rounded-lg border border-hairline" data-testid="model-catalogue">
+    {browsing && <div className="tx-quiet mt-2 max-h-[220px] overflow-y-auto rounded-lg" data-testid="model-catalogue">
       {catalogue === null
         ? <div className="flex items-center gap-2 px-3 py-2 text-xs text-faint"><ProcessingMark tone="current" decorative className="size-3.5" />Reading the catalogue…</div>
         : catalogue.filter((model) => matches(filter, model.id, model.name)).map((model) => {

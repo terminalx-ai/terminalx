@@ -96,7 +96,7 @@ export function EditorToolbar({ path, relativePath, change = null, markdown, vie
   const reveal = () => void revealItemInDir(path).catch(() => {});
   const notes = [truncated && "first 4 MB shown", cloud && "cloud VM", readOnly && "read-only", dirty && "unsaved"].filter((note): note is string => typeof note === "string");
   return (
-    <div className="@container/editor-toolbar h-9 shrink-0 border-b border-hairline" data-testid="editor-toolbar">
+    <div className="@container/editor-toolbar h-9 shrink-0" data-testid="editor-toolbar">
       {/* Below the minimum icon width, scroll instead of crushing or overlapping controls. */}
       <div className="flex h-full items-center gap-1.5 overflow-x-auto px-2.5 @max-[220px]/editor-toolbar:gap-0.5 @max-[220px]/editor-toolbar:px-1 text-xs scrollbar-thin">
         <span className="flex min-w-0 flex-1 items-center gap-1.5">

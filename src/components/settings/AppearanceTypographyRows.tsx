@@ -102,7 +102,7 @@ export function AppearanceTypographyRows() {
             <pre
               data-code-preview=""
               data-testid="code-font-preview"
-              className="overflow-x-auto rounded-lg border border-hairline bg-well px-3 py-2 text-xs leading-relaxed text-foreground select-text"
+              className="tx-quiet overflow-x-auto rounded-lg px-3 py-2 text-xs leading-relaxed text-foreground select-text"
               style={{
                 fontFamily: resolvedCode.fontFamily,
                 fontFeatureSettings: prefs.codeLigatures ? '"liga" 1, "calt" 1' : '"liga" 0, "calt" 0',
@@ -187,7 +187,7 @@ export function AppearanceTypographyRows() {
               data-terminal-preview=""
               data-testid="terminal-font-preview"
               className={cn(
-                "overflow-x-auto rounded-lg border border-hairline bg-terminal px-3 py-2 leading-snug text-foreground select-text",
+                "tx-quiet overflow-x-auto rounded-lg px-3 py-2 leading-snug text-foreground select-text",
               )}
               style={{
                 fontFamily: resolvedTerminal.fontFamily,

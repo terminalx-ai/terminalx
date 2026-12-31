@@ -39,7 +39,7 @@ export function ReviewedFilesBar({
     <div
       data-testid="reviewed-files-bar"
       className={cn(
-        "flex flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-hairline bg-card/70 px-3 py-1.5 text-xs",
+        "flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-1.5 text-xs",
         className,
       )}
     >
@@ -71,7 +71,7 @@ export function ReviewedFilesBar({
         aria-valuemin={0}
         aria-valuemax={totalCount}
         aria-valuenow={reviewedCount}
-        className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full bg-well ring-1 ring-inset ring-hairline"
+        className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full bg-well"
       >
         <div
           className={cn(
@@ -86,7 +86,7 @@ export function ReviewedFilesBar({
       {staleCount > 0 && (
         <span
           data-testid="reviewed-stale-summary"
-          className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-warning/30 bg-warning/12 px-2 py-0.5 text-xs font-medium text-warning tabular-nums"
+          className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-warning/12 px-2 py-0.5 text-xs font-medium text-warning tabular-nums"
           title="Files edited after being marked reviewed were automatically reset"
         >
           <RotateCcw aria-hidden className="size-3 shrink-0" />
@@ -98,7 +98,7 @@ export function ReviewedFilesBar({
         <div
           role="group"
           aria-label="Filter reviewed files"
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] border border-hairline bg-well p-0.5 text-xs"
+          className="tx-quiet inline-flex shrink-0 items-center gap-0.5 rounded-[6px] p-0.5 text-xs"
         >
           <button
             type="button"

@@ -84,14 +84,14 @@ export function CloudFilesView({
   return (
     <div className="flex min-h-0 flex-1" data-testid="cloud-files" data-unified-bridge={unifiedClient ? "active" : undefined}>
       <aside className="flex w-64 shrink-0 flex-col border-r border-hairline bg-raised/35">
-        <div className="flex shrink-0 items-center gap-1 border-b border-hairline bg-raised/60 px-2 py-1" role="tablist" aria-label="Files panel">
+        <div className="flex shrink-0 items-center gap-1 px-2 py-1" role="tablist" aria-label="Files panel">
           <Button size="xs" role="tab" aria-selected={panel === "files"} variant={panel === "files" ? "secondary" : "ghost"} onClick={() => setPanel("files")}>
             <FileText className="size-3.5" /> Files
           </Button>
           <Button size="xs" role="tab" aria-selected={panel === "search"} variant={panel === "search" ? "secondary" : "ghost"} onClick={() => setPanel("search")}>
             <Search className="size-3.5" /> Search
           </Button>
-          {readOnly && connected && <span className="ml-auto rounded-[8px] border border-hairline bg-well px-1.5 py-0.5 text-xs text-muted-foreground">read-only</span>}
+          {readOnly && connected && <span className="tx-quiet ml-auto rounded-[8px] px-1.5 py-0.5 text-xs text-muted-foreground">read-only</span>}
         </div>
         <div className={cn("min-h-0 flex-1", panel !== "files" && "hidden")}>
           <FileTreeView
@@ -204,7 +204,7 @@ export function CloudSearch({ source, sessionId, root, active }: { source: FileS
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="cloud-search">
-      <div className="flex shrink-0 items-center gap-1 border-b border-hairline px-2 py-1">
+      <div className="flex shrink-0 items-center gap-1 px-2 py-1">
         <input
           aria-label={machine ? `Search ${machine.name}` : "Search the VM"}
           className="min-w-0 flex-1 rounded-md border border-hairline bg-well px-2 py-1 text-xs text-foreground placeholder:text-faint outline-none focus:border-ring focus:ring-2 focus:ring-ring/20"

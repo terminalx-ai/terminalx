@@ -38,7 +38,7 @@ export interface SegmentedOption<T extends string> {
   disabled?: boolean;
 }
 
-/** A track with a sliding thumb; one Tab stop, arrows move inside it. */
+/** Choices side by side, a quiet ground sliding under the chosen one; one Tab stop, arrows move inside it. */
 export function Segmented<T extends string>({
   value,
   onChange,
@@ -79,7 +79,7 @@ export function Segmented<T extends string>({
       tabIndex={disabled ? -1 : 0}
       onKeyDown={onKey}
       className={cn(
-        "relative inline-grid min-w-max shrink-0 h-7.5 rounded-[10px] bg-(--control) p-0.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        "relative inline-grid min-w-max shrink-0 h-7.5 rounded-[10px] p-0.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         disabled && "opacity-50",
         className,
       )}
@@ -89,7 +89,7 @@ export function Segmented<T extends string>({
     >
       {!packed && <div
         aria-hidden
-        className="absolute top-0.5 bottom-0.5 rounded-[8px] bg-(--surface-thumb) shadow-button transition-transform duration-200 ease-(--ease-out-strong)"
+        className="absolute top-0.5 bottom-0.5 rounded-[8px] bg-selected transition-transform duration-200 ease-(--ease-out-strong)"
         style={{
           width: `calc((100% - 4px) / ${options.length})`,
           left: 2,
@@ -110,7 +110,7 @@ export function Segmented<T extends string>({
           className={cn(
             "relative z-10 inline-flex items-center justify-center whitespace-nowrap rounded-[8px] px-3 font-medium transition-colors",
             o.value === value ? "text-foreground" : "text-muted-foreground hover:text-foreground",
-            packed && o.value === value && "bg-(--surface-thumb) shadow-button",
+            packed && o.value === value && "bg-selected",
             o.disabled && "cursor-not-allowed opacity-40 hover:text-muted-foreground",
           )}
         >

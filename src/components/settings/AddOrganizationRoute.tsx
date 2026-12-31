@@ -103,7 +103,7 @@ function AddRouteDialog({ contextRevision, organizationId, organizationName, rou
           {agents.length > 1 && (
             <div className="flex items-center gap-3">
               <span className="text-muted-foreground">Agent</span>
-              <div role="radiogroup" aria-label="Agent" className="inline-flex rounded-md border border-hairline p-0.5">
+              <div role="radiogroup" aria-label="Agent" className="tx-quiet inline-flex rounded-md p-0.5">
                 {agents.map((candidate) => (
                   <button
                     key={candidate}
@@ -157,7 +157,7 @@ function AddRouteDialog({ contextRevision, organizationId, organizationName, rou
           </p>
           {!hasSecureDialog && <p role="note" className="text-warning">{SECURE_DIALOG_OFF}</p>}
           {failed && (
-            <div role="alert" className="space-y-2 rounded-md border border-destructive/50 bg-destructive/5 p-3" data-testid="organization-route-test-failed">
+            <div role="alert" className="space-y-2 rounded-md bg-destructive/5 p-3" data-testid="organization-route-test-failed">
               <p className="flex items-center gap-1.5 font-medium"><CircleAlert className="size-3.5 text-destructive" /> Test failed · nothing was saved</p>
               <p className="text-muted-foreground">Tested from {thisComputer}: {checkReason(failed.code, values.model)}.</p>
               <label className="flex items-start gap-2">

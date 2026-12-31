@@ -84,7 +84,7 @@ export function MergedWorkspaceStep({ cwd, embedded = false, onArchive }: { cwd:
             actions: <>{archive("Archive")}<Button size="sm" variant="ghost" disabled={busy} onClick={() => hold(false)}>Let clean-up archive it</Button></>,
           };
   return (
-    <section aria-label="Archive the session" data-testid="merged-workspace-step" data-tone={state.tone} className="flex flex-col gap-2.5 rounded-xl border border-hairline p-3">
+    <section aria-label="Archive the session" data-testid="merged-workspace-step" data-tone={state.tone} className="tx-quiet flex flex-col gap-2.5 rounded-xl p-3">
       {!embedded && (
         <div className="flex min-w-0 items-center gap-2">
           <GitMerge aria-hidden className="size-4 shrink-0 text-merged" />
@@ -107,7 +107,7 @@ export function MergedWorkspaceStep({ cwd, embedded = false, onArchive }: { cwd:
 /** Where clean-up does not archive merged sessions: the archive offered by hand. */
 function ArchiveCard({ onArchive }: { onArchive: () => void }) {
   return (
-    <section aria-label="Archive the session" data-testid="merged-archive" className="flex min-w-0 items-start gap-2.5 rounded-xl border border-hairline p-3">
+    <section aria-label="Archive the session" data-testid="merged-archive" className="tx-quiet flex min-w-0 items-start gap-2.5 rounded-xl p-3">
       <Archive aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium text-foreground">Archive the session</div>

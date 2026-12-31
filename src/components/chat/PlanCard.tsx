@@ -420,7 +420,7 @@ export function ReadOnlyPlanCard({
 
   return (
     <div
-      className="my-2.5 overflow-hidden rounded-xl border border-border-subtle bg-surface-subtle/35"
+      className="tx-quiet my-2.5 overflow-hidden rounded-xl"
       data-testid="readonly-plan-card"
     >
       <div

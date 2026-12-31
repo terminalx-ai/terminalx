@@ -3,18 +3,21 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const app = readFileSync(new URL("./app.css", import.meta.url), "utf8");
+const accessibility = readFileSync(new URL("./accessibility.css", import.meta.url), "utf8");
 const chat = readFileSync(new URL("../components/chat/Chat.tsx", import.meta.url), "utf8");
 
-/** Status pills in the chat keep their fill and draw no outline; elsewhere they keep it. */
+/** Status pills are a tint of their tone, with no outline, here and everywhere; strong contrast draws one again. */
 describe("flat status pills", () => {
-  it("drops the outline with a rule that outranks the pill's own box-shadow", () => {
+  it("gives the pill a fill and no line around it", () => {
     const pill = app.indexOf(".tx-status-pill {");
-    const flat = app.indexOf(".tx-status-pill.tx-pill-flat {");
     expect(pill).toBeGreaterThan(-1);
-    expect(flat).toBeGreaterThan(pill);
-    expect(app.slice(flat, app.indexOf("}", flat))).toMatch(/box-shadow:\s*none;/);
-    // The shared pill still draws its outline everywhere else.
-    expect(app.slice(pill, app.indexOf("}", pill))).toMatch(/box-shadow: inset 0 0 0 1px/);
+    const rule = app.slice(pill, app.indexOf("}", pill));
+    expect(rule).toMatch(/background: var\(--pill-bg/);
+    expect(rule).not.toMatch(/box-shadow|border:/);
+  });
+
+  it("draws the edge of pills, notices and quiet grounds again where strong contrast was asked for", () => {
+    expect(accessibility).toMatch(/\[data-contrast="strong"\] :is\(\.tx-quiet, \.tx-notice, \.tx-needs-you, \.tx-status-pill\):not\(:focus-visible\),\s*\[data-contrast="strong"\] \.tx-search:not\(:focus-within\) \{\s*box-shadow: inset 0 0 0 1px/);
   });
 
   it("says compacting and retrying in the chat as plain words, and flattens any pill it still draws", () => {

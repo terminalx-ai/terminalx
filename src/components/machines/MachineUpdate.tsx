@@ -267,7 +267,7 @@ export function MachineVersionBanner({ machineId, view }: { machineId: string; v
   const action = useUpdateAction(machineId, view, { long: true });
   if (!view.gap && !view.newer) return null;
   return (
-    <section className="rounded-lg border border-warning/40 px-4 py-3" data-testid="machine-version-banner" data-side={view.gap?.side ?? "thisMac"}>
+    <section className="rounded-lg px-4 py-3 bg-warning/8" data-testid="machine-version-banner" data-side={view.gap?.side ?? "thisMac"}>
       <div className="flex items-center gap-3">
         <Package className="size-4 shrink-0 text-warning" aria-hidden />
         <div className="min-w-0 flex-1 leading-5">

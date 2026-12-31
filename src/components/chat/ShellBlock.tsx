@@ -23,7 +23,7 @@ export function shellCopyText(item: Shell): string {
 
 /**
  * A command the reader ran through Claude Code's `!` (#1294), drawn as a sleek
- * bordered leaf card: monospace `~/.../repo $ command` header bar, hairline
+ * quiet leaf card: monospace `~/.../repo $ command` header bar, hairline
  * divider, and bounded scrollable output with stderr in red.
  */
 export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: { sessionId: string; cwd: string } }) {
@@ -45,7 +45,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
 
   return (
     <div
-      className="group/shell relative my-2.5 overflow-hidden rounded-xl font-mono hairline text-xs leading-relaxed"
+      className="group/shell relative my-2.5 overflow-hidden rounded-xl tx-quiet font-mono text-xs leading-relaxed"
       data-testid="shell-block"
     >
       <div className="flex items-start gap-2 px-3 py-2 select-text">
@@ -83,7 +83,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
         </div>
       </div>
       {hasOutput && (
-        <div className="border-t border-hairline">
+        <div>
           <pre
             {...outputSection}
             className="max-h-[280px] overflow-y-auto overflow-x-auto scrollbar-thin px-3 py-2.5 whitespace-pre-wrap wrap-anywhere text-muted-foreground select-text"
@@ -106,7 +106,7 @@ export function ShellBlock({ item, linkContext }: { item: Shell; linkContext?: {
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((value) => !value)}
-          className="w-full border-t border-hairline px-3 py-1.5 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+          className="w-full px-3 py-1.5 text-left font-sans text-xs text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
         >
           {open ? "Show less" : "Show more"}
         </button>

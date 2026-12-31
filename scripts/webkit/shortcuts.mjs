@@ -36,7 +36,10 @@ const measure = (page) =>
     const overlapping = [];
     for (const element of tab.querySelectorAll("li, button, kbd, p")) {
       const rect = element.getBoundingClientRect();
-      if (rect.width && (rect.left < column.left - SLACK || rect.right > column.right + SLACK)) outside.push(element.textContent.slice(0, 40));
+      // A group of settings reaches 16px past the column on both sides, and its rows give that back as padding: it is
+      // what a row holds that must stay inside.
+      const reach = element.closest(".tx-setting-rows") && element.matches("[data-shortcut]") ? 16 : 0;
+      if (rect.width && (rect.left < column.left - reach - SLACK || rect.right > column.right + reach + SLACK)) outside.push(element.textContent.slice(0, 40));
     }
     for (const row of tab.querySelectorAll("[data-shortcut]")) {
       const [label, keys] = row.firstElementChild.children;

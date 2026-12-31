@@ -154,7 +154,7 @@ function RepositoryEditor({
   const setStep = (stepIndex: number, patch: Partial<EnvironmentRepository["setup"][number]>) =>
     onChange({ ...repository, setup: repository.setup.map((step, current) => (current === stepIndex ? { ...step, ...patch } : step)) });
   return (
-    <li className="flex flex-col gap-1.5 rounded-md border border-hairline p-2" aria-label={`Setup for ${label}`}>
+    <li className="tx-quiet flex flex-col gap-1.5 rounded-md p-2" aria-label={`Setup for ${label}`}>
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-2">
         <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
           GitHub owner
@@ -539,7 +539,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
         </>
       ) : (
         <>
-          <section className="overflow-hidden rounded-lg border border-hairline" aria-label="Environment builds">
+          <section className="tx-quiet overflow-hidden rounded-lg" aria-label="Environment builds">
             <div className="flex min-h-12 flex-wrap items-center justify-between gap-2 px-3 py-2">
               <span className="text-xs text-muted-foreground" role="status">
                 {template ? summary : "Save a template first; then you can build a version from it."}
@@ -579,7 +579,7 @@ export function OrganizationEnvironment({ contextRevision, organizationId = null
                               {log?.versionId === version.id ? "Hide log" : "View log"}
                             </Button>
                             {version.publication === "published" && (
-                              <span className="flex h-6 items-center rounded-md border border-add/60 px-2 text-xs font-semibold text-add">Active</span>
+                              <span className="flex h-6 items-center rounded-md px-2 text-xs font-semibold text-add bg-add/8">Active</span>
                             )}
                             {version.rollbackAvailable && version.publication !== "published" && (
                               <Button size="sm" variant="ghost" disabled={disabled} onClick={() => setConfirming(`rollback:${version.id}`)}>

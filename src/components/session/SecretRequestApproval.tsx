@@ -198,7 +198,7 @@ export function SecretRequestApproval({
         <p
           role="status"
           data-testid="secret-request-handle-status"
-          className="rounded-control border border-border-subtle bg-surface-subtle px-3 py-1.5 text-xs text-muted-foreground"
+          className="tx-quiet rounded-control px-3 py-1.5 text-xs text-muted-foreground"
         >
           Authorized via {providerLabel}.{" "}
           <span className="font-mono">{resolvedHandle.envVar}</span> is bound to isolated child-env
@@ -210,7 +210,7 @@ export function SecretRequestApproval({
       {blockedReason && (
         <p
           role="status"
-          className="rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 text-xs text-muted-foreground"
+          className="tx-quiet rounded-control px-3 py-2 text-xs text-muted-foreground"
         >
           {blockedReason}
         </p>
@@ -219,7 +219,7 @@ export function SecretRequestApproval({
         <div
           role="alert"
           data-testid="secret-request-validation-error"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-pill-error-border px-3 py-2 text-xs text-destructive"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-control px-3 py-2 text-xs text-destructive bg-pill-error-bg"
         >
           <span className="min-w-0 flex-1">{validationError}</span>
           {cardState === "pending" && interactive && (

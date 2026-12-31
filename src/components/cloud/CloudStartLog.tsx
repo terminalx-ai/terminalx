@@ -75,7 +75,7 @@ export function CloudStartLog({ logs, events, connected }: { logs?: CloudWorkspa
   };
 
   return (
-    <section aria-label="Start log" data-testid="cloud-start-log" className="shrink-0 border-t border-hairline px-4 py-2">
+    <section aria-label="Start log" data-testid="cloud-start-log" className="shrink-0 px-4 py-2">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-medium">Start log</h3>
         {copyText && (

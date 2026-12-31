@@ -51,7 +51,7 @@ function DirectImagePane({ entry, visible }: { entry: FileEditorEntry; visible: 
   const src = entry.previewSrc!;
   return (
     <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-background outline-none" data-testid="direct-media">
-      <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-background px-3 text-xs">
+      <div className="flex min-h-10 shrink-0 items-center gap-2 bg-background px-3 text-xs">
         <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.name}</span>
       </div>
       {error ? (
@@ -128,7 +128,7 @@ function LocalMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); e.stopPropagation(); }
     }}>
       {entry.attachment ? <AttachmentToolbar path={entry.attachment.path} name={entry.name} sentAt={entry.attachment.sentAt} /> : (
-        <div className="@container/editor-toolbar flex min-h-8 shrink-0 items-center gap-2 border-b border-hairline px-3 text-xs">
+        <div className="@container/editor-toolbar flex min-h-8 shrink-0 items-center gap-2 px-3 text-xs">
           <FileCrumb path={abs} relativePath={entry.rel} />
           <FileStatusBadge change={change} />
           <span className="ml-auto shrink-0 text-faint">Read-only</span>
@@ -221,7 +221,7 @@ function CloudMediaPane({ entry, visible }: { entry: FileEditorEntry; visible: b
     <div ref={pane} tabIndex={-1} className="flex h-full min-h-0 flex-col bg-background outline-none" data-testid="cloud-media" onKeyDownCapture={(e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); e.stopPropagation(); }
     }}>
-      <div className="flex min-h-10 shrink-0 items-center gap-2 border-b border-hairline bg-background px-3 text-xs">
+      <div className="flex min-h-10 shrink-0 items-center gap-2 bg-background px-3 text-xs">
         <span className="min-w-0 truncate text-muted-foreground" title={entry.rel}>{entry.rel}</span>
         <span className="ml-auto shrink-0 text-faint">Cloud · read-only</span>
         <Button variant="ghost" size="icon-xs" aria-label="Download media" disabled={!media} onClick={download}><Download /></Button>
@@ -255,7 +255,7 @@ function ImageSurface({ src, name, onError }: { src: string; name: string; onErr
     setZoom((z) => Math.max(0.05, Math.min(8, (z ?? fit) * factor)));
   };
   return <>
-    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 border-b border-hairline bg-background px-2.5 py-1 text-xs">
+    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 bg-background px-2.5 py-1 text-xs">
       <Button variant="ghost" size="xs" onClick={() => { setZoom(null); host.current?.scrollTo(0, 0); }}>Fit</Button>
       <Button variant="ghost" size="xs" onClick={() => setZoom(1)}>Actual size</Button>
       <Button variant="ghost" size="icon-xs" aria-label="Zoom out" disabled={!size} onClick={() => changeZoom(1 / 1.25)}><ZoomOut /></Button>

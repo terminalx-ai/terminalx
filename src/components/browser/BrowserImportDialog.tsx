@@ -272,12 +272,12 @@ export function BrowserImportDialog({
           </div>
 
           {loadingSources ? (
-            <div className="flex items-center gap-2 rounded-lg border border-hairline bg-well px-3 py-2.5 text-xs text-muted-foreground">
+            <div className="tx-quiet flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs text-muted-foreground">
               <ProcessingMark tone="current" decorative className="size-3.5" />
               Scanning installed browsers…
             </div>
           ) : sources.length === 0 ? (
-            <div className="rounded-lg border border-hairline bg-well px-3 py-3 text-xs text-muted-foreground">
+            <div className="tx-quiet rounded-lg px-3 py-3 text-xs text-muted-foreground">
               No supported browser profiles were found on this computer. Sign in to Chrome, Arc, Brave, Edge, or Firefox first, then refresh.
             </div>
           ) : (
@@ -341,7 +341,7 @@ export function BrowserImportDialog({
             </div>
 
             {scope === "selected" && (
-              <div className="space-y-2 rounded-lg border border-hairline bg-well p-2.5">
+              <div className="tx-quiet space-y-2 rounded-lg p-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-hairline bg-card px-2 py-1 transition-colors focus-within:border-ring/50 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40">
                     <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
@@ -533,7 +533,7 @@ export function BrowserImportDialog({
         </p>
 
         {error && (
-          <p role="alert" className="rounded-lg border border-destructive/40 px-3 py-2 text-xs text-destructive">
+          <p role="alert" className="rounded-lg px-3 py-2 text-xs text-destructive bg-destructive/8">
             {error}
           </p>
         )}
@@ -543,7 +543,7 @@ export function BrowserImportDialog({
             <div
               role="status"
               data-testid="browser-import-result"
-              className="flex items-center gap-2 rounded-lg border border-add/40 px-3 py-2 text-xs text-foreground"
+              className="flex items-center gap-2 rounded-lg px-3 py-2 text-xs text-foreground bg-add/8"
             >
               <CheckCircle2 aria-hidden className="size-4 shrink-0 text-add" />
               <span>
@@ -558,7 +558,7 @@ export function BrowserImportDialog({
               <div
                 role="status"
                 data-testid="browser-import-v20-warning"
-                className="flex items-start gap-2 rounded-lg border border-warning/40 px-3 py-2 text-xs text-foreground"
+                className="flex items-start gap-2 rounded-lg px-3 py-2 text-xs text-foreground bg-warning/8"
               >
                 {(result.skippedV20 ?? 0) > 0 ? (
                   <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />

@@ -119,7 +119,7 @@ export function LocalArtifactViewer({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background" data-testid="local-artifact-viewer">
-      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-3 py-1.5 text-xs">
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 px-3 py-1.5 text-xs">
         <span className="min-w-0 truncate font-medium text-foreground" data-testid="artifact-viewer-title">
           {title}
         </span>
@@ -140,7 +140,7 @@ export function LocalArtifactViewer({
             }))}
           />
         ) : (
-          <span className="rounded-[6px] border border-hairline bg-well px-2 py-0.5 font-mono text-xs text-muted-foreground">
+          <span className="tx-quiet rounded-[6px] px-2 py-0.5 font-mono text-xs text-muted-foreground">
             v{shownVersion}
           </span>
         )}

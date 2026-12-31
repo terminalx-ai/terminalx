@@ -9,7 +9,7 @@ export function RunStrip({ runShown, waiting, paused = false, onChange }: { runS
     selected ? "text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-accent" : "text-muted-foreground hover:text-foreground",
   );
   return (
-    <div role="tablist" aria-label="Session views" data-testid="run-strip" className="flex h-9 shrink-0 items-stretch border-b border-hairline bg-raised/40">
+    <div role="tablist" aria-label="Session views" data-testid="run-strip" className="flex h-9 shrink-0 items-stretch">
       <button type="button" role="tab" aria-selected={runShown} className={tab(runShown)} onClick={() => onChange(true)}>
         <Network aria-hidden className={cn("size-3.5", runShown ? "text-accent" : "text-muted-foreground")} />
         Run

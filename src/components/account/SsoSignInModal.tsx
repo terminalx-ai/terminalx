@@ -113,7 +113,7 @@ export function SsoSignInModal({ organization, onClose }: SsoSignInModalProps) {
         {errorBanner && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-lg border border-destructive/30 px-3 py-2.5 text-xs text-destructive"
+            className="flex items-start gap-2 rounded-lg px-3 py-2.5 text-xs text-destructive bg-destructive/8"
             data-testid="sso-provider-error"
           >
             <AlertCircle className="mt-0.5 size-3.5 shrink-0" aria-hidden />

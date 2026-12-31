@@ -253,7 +253,7 @@ export function TerminalDock({
       ref={root}
       aria-label={drawer ? "Terminal under the chat" : "Terminal"}
       data-testid={drawer ? "drawer-terminal" : "panel-terminal"}
-      className={cn("relative flex flex-col bg-chat", drawer ? "h-full min-h-0" : "shrink-0 border-t border-hairline-strong")}
+      className={cn("relative flex flex-col bg-chat", drawer ? "h-full min-h-0" : cn("shrink-0", open && "border-t border-hairline"))}
       style={open && !drawer ? { height, maxHeight: "75%" } : undefined}
     >
       {open && !drawer && (
@@ -462,7 +462,7 @@ function DockRun({ sessionId, cwd, actions, runs }: { sessionId: string; cwd: st
         const run = runs.get(action.id);
         const running = run?.state === "running";
         const state = runStateText(run);
-        return <li key={action.id} data-action-id={action.id} className="flex min-w-0 items-center gap-2.5 rounded-xl border border-hairline bg-surface-subtle px-3 py-2">
+        return <li key={action.id} data-action-id={action.id} className="tx-quiet flex min-w-0 items-center gap-2.5 rounded-xl px-3 py-2">
           <RepositoryIcon value={action.icon} />
           <div className="flex min-w-0 flex-1 flex-col">
             <span className="truncate text-xs text-foreground">{action.name}</span>

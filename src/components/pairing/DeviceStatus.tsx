@@ -9,7 +9,7 @@ export function DeviceStatus() {
   if (count === 0) return null;
 
   return (
-    <div className="flex h-[22px] shrink-0 items-center justify-end border-t border-hairline bg-background/70 px-2">
+    <div className="flex h-[22px] shrink-0 items-center justify-end bg-background/70 px-2">
       <Popover>
         <PopoverTrigger asChild>
           <button

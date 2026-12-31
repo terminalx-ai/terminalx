@@ -99,7 +99,7 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
           ? "TerminalX compute usage is metered against your plan hour pool below. BYO cloud providers bill your own provider account separately."
           : "Cloud compute is billed by your provider, not here."}
       </p>
-      <section aria-label="Plan" className={teams ? "rounded-xl border border-accent/50 p-4" : "rounded-xl border border-hairline p-4"}>
+      <section aria-label="Plan" className={teams ? "rounded-xl bg-accent/8 p-4" : "tx-quiet rounded-xl p-4"}>
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold">{PLAN_NAME[billing.plan]}</h3>
           {paid && <span className="rounded bg-add/15 px-1.5 py-0.5 text-xs text-add">Active</span>}
@@ -125,7 +125,7 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
         </dl>
       </section>
       {managed && (
-        <section aria-label="TerminalX compute usage" data-testid="organization-billing-managed-compute" className="rounded-xl border border-hairline p-4">
+        <section aria-label="TerminalX compute usage" data-testid="organization-billing-managed-compute" className="tx-quiet rounded-xl p-4">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-sm font-semibold">TerminalX compute</h3>
             <span className="rounded bg-add/15 px-1.5 py-0.5 text-xs text-add">Managed · No cloud account needed</span>
@@ -167,7 +167,7 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
           <div className="text-xs font-medium">Seats follow members</div>
           <p className="mt-0.5 text-xs text-muted-foreground">Accepting an invite adds a seat; removing someone frees one, prorated.</p>
         </div>
-        <span className="shrink-0 rounded border border-hairline px-1.5 py-0.5 text-xs text-muted-foreground">Automatic</span>
+        <span className="tx-quiet shrink-0 rounded px-1.5 py-0.5 text-xs text-muted-foreground">Automatic</span>
       </div>}
       {billing.canManageBilling && <div className="flex items-start justify-between gap-4">
         <div>

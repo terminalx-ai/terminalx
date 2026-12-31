@@ -40,7 +40,7 @@ function TableActions({ table, disabled, floating = false, children }: { table: 
     className={cn(
       floating
         ? [
-            "absolute top-1.5 right-1.5 z-10 flex shrink-0 items-center gap-0.5 rounded-control border border-border-subtle bg-popover/95 p-0.5 shadow-sm transition-opacity duration-150",
+            "absolute top-1.5 right-1.5 z-10 flex shrink-0 items-center gap-0.5 rounded-control bg-popover p-0.5 transition-opacity duration-150",
             error
               ? "opacity-100"
               : "opacity-0 group-hover/table:opacity-100 group-focus-within/table:opacity-100 has-[[data-state=open]]:opacity-100",
@@ -81,7 +81,7 @@ export function MarkdownTable({ children, node: _node, className, ...props }: Co
   const inline = useRef<HTMLTableElement>(null);
   const expanded = useRef<HTMLTableElement>(null);
   return <DialogPrimitive.Root>
-    <div className="group/table relative my-4 min-w-0 overflow-hidden rounded-panel border border-border-subtle bg-surface-subtle" data-streamdown="table-wrapper">
+    <div className="group/table relative my-4 min-w-0 overflow-hidden" data-streamdown="table-wrapper">
       <TableActions table={inline} disabled={isAnimating} floating>
         <WithTooltip label="View fullscreen">
           <DialogPrimitive.Trigger asChild>
@@ -95,7 +95,7 @@ export function MarkdownTable({ children, node: _node, className, ...props }: Co
           ref={inline}
           data-streamdown="table"
           className={cn(
-            "my-0! [&_td:first-child]:border-l-0 [&_td:last-child]:border-r-0 [&_th:first-child]:border-l-0 [&_th:last-child]:border-r-0 [&_thead_tr:first-child_th]:border-t-0 [&_tbody_tr:last-child_td]:border-b-0",
+            "my-0!",
             className,
           )}
         >

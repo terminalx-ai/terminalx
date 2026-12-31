@@ -783,7 +783,7 @@ export function PrPanel({
             <Button size="xs" variant="outline" className="ml-auto" onClick={() => setTick((t) => t + 1)}>Retry</Button>
           </div>
           <p className="text-muted-foreground">{graphiteState.instructions}</p>
-          <code className="rounded border border-hairline bg-background px-2 py-1 font-mono text-xs text-foreground">
+          <code className="tx-quiet rounded px-2 py-1 font-mono text-xs text-foreground">
             {graphiteState.installCommand}
           </code>
         </section>

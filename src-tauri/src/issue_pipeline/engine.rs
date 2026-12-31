@@ -4699,6 +4699,7 @@ pub fn act(host: &dyn Host, id: &str, action: Action) -> Result<Pipeline> {
 }
 
 /// [`act`], on the commit the person saw.
+#[cfg(test)]
 pub fn act_on(host: &dyn Host, id: &str, action: Action, commit: Option<&str>) -> Result<Pipeline> {
     act_with_authority(host, id, action, commit, None, &SwitchActor::Person)
 }

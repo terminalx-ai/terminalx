@@ -35,7 +35,7 @@ export function DataPrivacySettings({ inCard = false }: { inCard?: boolean } = {
       className={cn(
         inCard
           ? "px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5"
-          : card && "my-2 rounded-xl border border-hairline bg-veil-card/40 px-4 py-1 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5",
+          : card && "tx-quiet my-2 rounded-xl px-4 py-1 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5",
       )}
       data-testid="data-privacy-settings"
     >

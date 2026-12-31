@@ -161,9 +161,9 @@ try {
       const unset = card.querySelector('[data-shortcut="session.stop"]');
       return {
         title: title.textContent, titleSize: getComputedStyle(title).fontSize, titleCase: getComputedStyle(title).textTransform,
-        bordered: parseFloat(style.borderTopWidth) > 0 && parseFloat(style.borderTopLeftRadius) > 0,
-        dividers: rows.slice(1).every((row) => parseFloat(getComputedStyle(row).borderTopWidth) > 0),
-        // The row itself; the hairline above it is the card's divider.
+        framed: parseFloat(style.borderTopWidth) > 0 || style.backgroundColor !== "rgba(0, 0, 0, 0)",
+        dividers: rows.slice(0, -1).every((row, at) => parseFloat(getComputedStyle(row).borderBottomWidth) > 0 || parseFloat(getComputedStyle(rows[at + 1]).borderTopWidth) > 0),
+        // The row itself; the hairline at its edge is the group's divider.
         rowHeight: Math.round(next.firstElementChild.getBoundingClientRect().height),
         nextKeys: [...next.querySelectorAll("kbd")].map((kbd) => kbd.textContent),
         pencil: !!next.querySelector('button[aria-label^="Change the shortcut for"] svg'),
@@ -172,7 +172,7 @@ try {
     });
     failed += report(`Shortcuts (${scheme})`, {
       "the group title is sentence case at 13px": shortcuts.title === "Session" && shortcuts.titleSize === "13px" && shortcuts.titleCase === "none",
-      "rows sit in a bordered card with hairlines between": shortcuts.bordered && shortcuts.dividers,
+      "rows sit on the page, with hairlines between and no frame": !shortcuts.framed && shortcuts.dividers,
       "rows are 35px": shortcuts.rowHeight === 35,
       "one keycap per chord": JSON.stringify(shortcuts.nextKeys) === JSON.stringify(["⇧⌘]", "⌃Tab"]),
       "a pencil edits": shortcuts.pencil,

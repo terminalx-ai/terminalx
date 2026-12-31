@@ -237,7 +237,7 @@ export function OrganizationCloudTeardown({
   const notWorkspaces = remaining.filter((resource) => resource.kind !== "workspace");
 
   return (
-    <section className="rounded-lg border border-hairline px-3 py-3 text-xs" aria-label="Shut down cloud VMs" data-testid="cloud-teardown">
+    <section className="tx-quiet rounded-lg px-3 py-3 text-xs" aria-label="Shut down cloud VMs" data-testid="cloud-teardown">
       <div className="flex items-center gap-2">
         <div className="text-xs font-medium">Shut down cloud VMs</div>
         <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Refresh shutdown status" disabled={loading || busy} onClick={() => void load()}>
@@ -317,7 +317,7 @@ export function OrganizationCloudTeardown({
             {escalating ? "Delete everything now…" : "Shut down cloud VMs…"}
           </Button>
         ) : (
-          <div className="mt-3 flex flex-col gap-2 rounded-md border border-destructive/25 p-3" data-testid="cloud-teardown-confirm">
+          <div className="mt-3 flex flex-col gap-2 rounded-md p-3 bg-destructive/8" data-testid="cloud-teardown-confirm">
             <p>
               {escalating
                 ? "This deletes every archived VM now instead of at the deadline. It cannot be undone or cancelled."

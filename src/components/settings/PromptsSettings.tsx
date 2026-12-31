@@ -69,7 +69,7 @@ function PromptRow({ title, description, saved, held, open, onToggle, chips, foo
       {open && (
         <>
         {held != null && (
-          <div className="mt-3 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+          <div className="mt-3 rounded-lg bg-warning/10 px-3 py-2 text-xs">
             <p className="font-medium">Saved by someone else meanwhile</p>
             <p className="mt-1 whitespace-pre-wrap text-muted-foreground" data-testid="newer-prompt">{saved.trim() || "Cleared"}</p>
           </div>

@@ -214,7 +214,7 @@ function ChipListEditor({
         <span
           key={`locked:${locked}`}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs",
+            "tx-quiet inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-xs",
             chipToneClass,
           )}
         >
@@ -225,7 +225,7 @@ function ChipListEditor({
         <span
           key={item}
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs",
+            "tx-quiet inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-xs",
             chipToneClass,
           )}
         >
@@ -285,7 +285,7 @@ function ChipListEditor({
           type="button"
           disabled={disabled}
           onClick={() => setAdding(true)}
-          className="inline-flex items-center gap-1 rounded-lg border border-dashed border-hairline-strong px-2 py-1 text-xs text-muted-foreground outline-none transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"
+          className="tx-control inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"
         >
           <Plus aria-hidden className="size-3" />
           <span>{addLabel}</span>
@@ -599,7 +599,7 @@ export function SecuritySandboxSettings() {
         <div
           role="alert"
           data-testid="sandbox-error-banner"
-          className="rounded-lg border border-pill-error-border bg-pill-error-bg px-3.5 py-2.5 text-xs text-pill-error-fg"
+          className="rounded-lg bg-pill-error-bg px-3.5 py-2.5 text-xs text-pill-error-fg"
         >
           {error}
         </div>
@@ -608,7 +608,7 @@ export function SecuritySandboxSettings() {
       {notice && (
         <div
           role="status"
-          className="rounded-lg border border-hairline bg-veil-raised px-3.5 py-2 text-xs text-muted-foreground"
+          className="tx-quiet rounded-lg px-3.5 py-2 text-xs text-muted-foreground"
         >
           {notice}
         </div>
@@ -791,7 +791,7 @@ export function SecuritySandboxSettings() {
           {preview && (
             <div
               data-testid="sandbox-runtime-preview"
-              className="mt-3 rounded-lg border border-hairline bg-well px-3 py-2 text-xs"
+              className="tx-quiet mt-3 rounded-lg px-3 py-2 text-xs"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-foreground">
@@ -834,7 +834,7 @@ export function SecuritySandboxSettings() {
             <div
               key={errMsg}
               role="alert"
-              className="rounded-lg border border-pill-error-border bg-pill-error-bg px-3.5 py-2 text-xs text-pill-error-fg"
+              className="rounded-lg bg-pill-error-bg px-3.5 py-2 text-xs text-pill-error-fg"
             >
               {errMsg}
             </div>
@@ -843,7 +843,7 @@ export function SecuritySandboxSettings() {
             <div
               key={warnMsg}
               role="status"
-              className="rounded-lg border border-pill-waiting-border bg-pill-waiting-bg px-3.5 py-2 text-xs text-pill-waiting-fg"
+              className="rounded-lg bg-pill-waiting-bg px-3.5 py-2 text-xs text-pill-waiting-fg"
             >
               {warnMsg}
             </div>
@@ -856,7 +856,7 @@ export function SecuritySandboxSettings() {
       <RegisteredSetting setting="securitySandbox.policy">
         <section
           aria-label="Exact rules"
-          className="overflow-hidden rounded-card border border-hairline bg-card"
+          className="tx-quiet overflow-hidden rounded-card"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-veil-card px-4 py-2.5">
             <span className="text-xs text-muted-foreground">Changing one makes the choice above your own.</span>
@@ -978,7 +978,7 @@ export function SecuritySandboxSettings() {
                       <p
                         role="alert"
                         data-testid="sandbox-allowlist-diagnostic"
-                        className="rounded-lg border border-pill-error-border bg-pill-error-bg px-2.5 py-1.5 text-xs text-pill-error-fg"
+                        className="rounded-lg bg-pill-error-bg px-2.5 py-1.5 text-xs text-pill-error-fg"
                       >
                         {ALLOWLIST_ENFORCE_UNSUPPORTED_NOTE}
                       </p>
@@ -987,7 +987,7 @@ export function SecuritySandboxSettings() {
                       <p
                         role="status"
                         data-testid="sandbox-allowlist-diagnostic"
-                        className="rounded-lg border border-pill-waiting-border bg-pill-waiting-bg px-2.5 py-1.5 text-xs text-pill-waiting-fg"
+                        className="rounded-lg bg-pill-waiting-bg px-2.5 py-1.5 text-xs text-pill-waiting-fg"
                       >
                         {ALLOWLIST_WARN_ADVISORY_NOTE}
                       </p>

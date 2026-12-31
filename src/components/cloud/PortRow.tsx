@@ -53,7 +53,7 @@ function TextAction({ children, onClick, disabled, busy }: { children: string; o
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-hairline-strong px-3 text-xs text-muted-foreground hover:bg-veil-raised hover:text-foreground disabled:opacity-50"
+      className="tx-control flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
     >
       {busy && <ProcessingMark tone="current" decorative className="size-3" />}
       {children}

@@ -123,12 +123,12 @@ export function TurnChanges({
 
   return (
     <div
-      className="mb-3 overflow-hidden rounded-xl hairline"
+      className="mb-3"
       data-testid="turn-changes"
       aria-label="Files changed in this turn"
     >
       {changes.length > 0 && (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 py-1">
           <button
             type="button"
             onClick={() => setExpanded(!expanded)}
@@ -167,7 +167,7 @@ export function TurnChanges({
       )}
 
       {expanded && changes.length > 0 && (
-        <div className="border-t border-hairline px-2 py-1.5" data-testid="turn-changes-list">
+        <div className="-ml-2 pt-0.5" data-testid="turn-changes-list">
           <div className="flex flex-col gap-0.5">
             {changes.map((change) => {
               const rel = linkContext ? reviewPath(linkContext.cwd, change.path) : null;

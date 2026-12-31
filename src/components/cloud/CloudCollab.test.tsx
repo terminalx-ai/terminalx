@@ -89,7 +89,7 @@ describe("CloudCollab polish", () => {
     expect(overflow.title).toContain("User u5");
   });
 
-  it("uses chrome cutout ring on PresenceAvatars, hairline border on AccessChip, and tabular-nums on ShareBadge", () => {
+  it("uses chrome cutout ring on PresenceAvatars, the quiet ground on AccessChip, and tabular-nums on ShareBadge", () => {
     mocks.collab.participants = [
       { userId: "u1", role: "driver", canApprove: false, activity: "idle", surfaces: 1, tabId: null },
       { userId: "u2", role: "driver", canApprove: false, activity: "typing", surfaces: 1, tabId: null },
@@ -104,7 +104,7 @@ describe("CloudCollab polish", () => {
     const avatars = screen.getAllByTestId("session-presence-person");
     expect(avatars[0].className).toContain("ring-chrome");
     expect(avatars[1].className).toContain("ring-accent");
-    expect(screen.getByTestId("cloud-access-chip").className).toContain("border-hairline");
+    expect(screen.getByTestId("cloud-access-chip").className).toContain("tx-quiet");
     expect(screen.getByTestId("cloud-share-badge").className).toContain("tabular-nums");
   });
 
