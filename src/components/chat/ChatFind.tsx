@@ -13,12 +13,14 @@ import { elementWithId, SEEK_ANCHOR_EVENT } from "@/lib/chatLinks";
 import { READER_SCROLL_EVENT } from "@/lib/shellScroll";
 import type { Transcript } from "@/lib/transcript";
 
-export function useChatFind({ root, scroller, transcript, footerHeight, hasMoreOlder = false, onEnsureAllLoaded }: {
+export function useChatFind({ root, scroller, transcript, footerHeight, hasMoreOlder = false, olderLoadError, onEnsureAllLoaded }: {
   root: RefObject<HTMLDivElement | null>;
   scroller: RefObject<HTMLDivElement | null>;
   transcript: Transcript;
   footerHeight: number;
   hasMoreOlder?: boolean;
+  /** Why the older part of the chat could not be read. */
+  olderLoadError?: string | null;
   onEnsureAllLoaded?: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -159,6 +161,14 @@ export function useChatFind({ root, scroller, transcript, footerHeight, hasMoreO
     };
   }, [scroller, open, query, matchCase, includeToolOutput, activeId, occurrence, footerHeight, name]);
 
+  // Until all of the chat is read, what is not found may still come.
+  const partly = hasMoreOlder && !!onEnsureAllLoaded;
+  const count = !query.trim() ? ""
+    : matches.length ? `${current + 1} of ${matches.length}${matches.length === MAX_CHAT_MATCHES || partly ? "+" : ""}`
+    : !partly ? "No matches"
+    : olderLoadError ? "No matches so far"
+    : <>Reading<span className="@max-[440px]/chat-find:sr-only"> earlier messages</span>…</>;
+
   // A compact card floating at the transcript's top right, over the reading rather than pushing it down.
   const bar = open ? <div role="search" aria-label="Find in chat" className="@container/chat-find absolute right-4 top-3 z-30 flex h-10 w-[min(480px,calc(100%-2rem))] items-center gap-1 rounded-lg border border-border-control bg-popover px-2 text-xs shadow-elevated focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40" data-testid="chat-find">
     <style>{`::highlight(${name}) { background-color: #e4b64866; color: inherit; } ::highlight(${name}-active) { background-color: #e4b648; color: #171717; }`}</style>
@@ -168,7 +178,7 @@ export function useChatFind({ root, scroller, transcript, footerHeight, hasMoreO
       onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); move(event.shiftKey); } }}
       aria-label="Find in chat" placeholder="Find in chat…" spellCheck={false} autoComplete="off"
       className="h-full min-w-16 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-faint" />
-    <span role="status" className="shrink-0 tabular-nums text-faint">{query.trim() ? matches.length ? `${current + 1} of ${matches.length}${matches.length === MAX_CHAT_MATCHES ? "+" : ""}` : "No matches" : ""}</span>
+    <span role="status" className="shrink-0 tabular-nums text-faint">{count}</span>
     <WithTooltip label="Previous match" keys={keycaps("mod+shift+g")}><Button variant="ghost" size="icon-xs" aria-label="Previous match" disabled={!matches.length} onClick={() => move(true)}><ArrowUp /></Button></WithTooltip>
     <WithTooltip label="Next match" keys={keycaps("mod+g")}><Button variant="ghost" size="icon-xs" aria-label="Next match" disabled={!matches.length} onClick={() => move(false)}><ArrowDown /></Button></WithTooltip>
     <SearchToggle label="Match case" pressed={matchCase} onClick={() => { setMatchCase(!matchCase); setSelected(0); }}><CaseSensitive className="size-3.5" /></SearchToggle>
@@ -182,6 +192,10 @@ export function useChatFind({ root, scroller, transcript, footerHeight, hasMoreO
       <span>Tool{" "}<span className="@max-[380px]/chat-find:sr-only">output</span></span>
     </Checkbox>
     <WithTooltip label="Close find" keys={keycaps("escape")}><Button variant="ghost" size="icon-xs" aria-label="Close find" onClick={close}><X /></Button></WithTooltip>
+    {partly && olderLoadError && <div role="alert" className="absolute inset-x-0 top-full mt-1 flex items-center gap-2 rounded-lg border border-border-control bg-popover px-2.5 py-1.5 shadow-elevated">
+      <span className="line-clamp-2 min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]" title={olderLoadError}>Couldn't read earlier messages: {olderLoadError}</span>
+      <Button variant="secondary" size="xs" className="shrink-0" onClick={onEnsureAllLoaded}>Try again</Button>
+    </div>}
   </div> : null;
   return { bar, disclosures, hasMatch: !!active };
 }

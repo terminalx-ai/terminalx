@@ -69,3 +69,39 @@ it.each([false, true])("keeps the selected code visible across DOM replacement (
   fireEvent.change(screen.getByRole("textbox", { name: "Find in chat" }), { target: { value: "codeNeedle" } });
   await waitFor(() => expect(screen.getByTestId("code-body").scrollTop).toBeGreaterThan(0));
 });
+
+it("says that earlier messages are still being read, never that nothing matches, and why when it fails", () => {
+  const onEnsureAllLoaded = vi.fn();
+  const Older = ({ more, error }: { more: boolean; error?: string }) => {
+    const root = useRef<HTMLDivElement>(null);
+    const scroller = useRef<HTMLDivElement>(null);
+    const find = useChatFind({ root, scroller, transcript, footerHeight: 0, hasMoreOlder: more, olderLoadError: error, onEnsureAllLoaded });
+    return <div ref={root} data-find-scope="chat" tabIndex={-1}>{find.bar}<div ref={scroller} /></div>;
+  };
+  const view = render(<Older more />, { wrapper: TooltipProvider });
+  const root = view.container.firstElementChild as HTMLElement;
+  root.focus();
+  fireEvent.keyDown(root, { key: "f", ctrlKey: true });
+  const type = (value: string) => fireEvent.change(screen.getByRole("textbox", { name: "Find in chat" }), { target: { value } });
+  const said = () => screen.getByRole("status").textContent;
+  type("missing");
+  expect(said()).toBe("Reading earlier messages…");
+  // What was read already is found at once; there may be more of it.
+  type("codeNeedle");
+  expect(said()).toBe("1 of 1+");
+
+  view.rerender(<Older more error="disk is busy" />);
+  type("missing");
+  expect(said()).toBe("No matches so far");
+  const failed = screen.getByRole("alert");
+  expect(failed.textContent).toContain("Couldn't read earlier messages: disk is busy");
+  expect(onEnsureAllLoaded).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(onEnsureAllLoaded).toHaveBeenCalledTimes(2);
+
+  view.rerender(<Older more={false} />);
+  expect(said()).toBe("No matches");
+  expect(screen.queryByRole("alert")).toBeNull();
+  type("codeNeedle");
+  expect(said()).toBe("1 of 1");
+});
