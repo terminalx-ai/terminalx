@@ -323,10 +323,11 @@ impl SessionManager {
 
     /// The tab that lives in `pane`, with its session.
     pub(crate) fn tab_of_pane(&self, pane: &str) -> Option<(index::SessionEntry, TabEntry)> {
-        index::load().ok()?.into_iter().find_map(|session| {
-            let tab = session.tabs.iter().find(|tab| tab.pane_id() == pane)?.clone();
-            Some((session, tab))
-        })
+        let sessions = index::stored().ok()?;
+        let (session, at) = sessions.iter().find_map(|session| Some((session, session.tabs.iter().position(|tab| tab.pane_id() == pane)?)))?;
+        let session = sessions.whole(session).ok()?;
+        let tab = session.tabs[at].clone();
+        Some((session, tab))
     }
 
     fn agent_came(&self, pane: &str, agent: Agent) -> Result<()> {

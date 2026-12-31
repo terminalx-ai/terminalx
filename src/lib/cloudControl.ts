@@ -24,6 +24,7 @@ import { LIFECYCLE_ADMIN_REASON, NEW_SESSION_ADMIN_REASON, NOT_SHARED_REASON, ef
 import { cloudConnectionInfo, connectedCloudClient, retainCloudConnection, waitCloudConnected, wakeCloudConnection, type CloudLease } from "@/lib/cloudConnections";
 import { failureMessage, PHASES, phaseOf, RUNTIME_NOT_PICKED_UP, runtimeNotPickedUp, settled } from "@/lib/cloudCreate";
 import { getCloudDashboard, type CloudDashboardSession } from "@/lib/cloudDashboard";
+import { cloudRunning } from "@/lib/cloudAwake";
 import { archiving, deletion, isArchived, isOpen, lifecycleErrorMessage, machineRunning, resuming, stopping } from "@/lib/cloudLifecycle";
 import { confirmCloudCreate, planCloudStart, prepareCloudCreate, startInWorkspace, type CloudIssueOutcome, type CloudSessionRequest } from "@/lib/cloudNewSession";
 import { cloudPipelineSettings, pipelineLaunchDefaults } from "@/lib/issuePipeline";
@@ -38,7 +39,7 @@ import { defaultLaunchForAgent, launchDefaults } from "@/lib/useSessionAgent";
 import { getCloudPins } from "@/lib/cloudPins";
 import { FIRST_RUN_PERMISSION_MODE, pickerMode } from "@/lib/models";
 import { recoveryFromEvents } from "@/lib/recovery";
-import { cloudAsleep, cloudSessionBackend } from "@/lib/sessionBackend";
+import { cloudSessionBackend } from "@/lib/sessionBackend";
 import type { AgentEvent, RecoveryKind } from "@/types/events";
 import { cloudWorkspaceKey, isCloudKey, parseCloudWorkspaceKey, type CloudProject } from "@/types/target";
 import { noteTeamArtifact, teamArtifactOrgs, teamArtifactsApi, type TeamArtifactContentType, type TeamArtifactExpect } from "@/lib/teamArtifacts";
@@ -665,26 +666,11 @@ function send(params: Params): Promise<unknown> {
   return attempt;
 }
 
-/**
- * Whether a message to this workspace may start it. The server resumes a
- * stopped workspace for any message, so this must not go by what the list
- * said a while ago:
- *
- * - connected to it: it is running;
- * - otherwise the list is read again now. Stopped, on its way down (a stop
- *   still running), or a list that could not be read: it may be stopped.
- */
+/** Whether a message to this workspace may start it. */
 async function mayBeStopped(target: Target, state: WorkspaceConnectionState): Promise<boolean> {
-  if (state.state === "connected") return false;
-  const asked = Date.now();
-  await refreshCloudCatalog(target.orgId).catch(() => undefined);
-  const catalog = getCloudCatalog();
-  const org = catalog.orgs[target.orgId];
-  const fresh = !!org && org.source === "live" && org.error === null && (org.fetchedAt ?? 0) >= asked;
-  const item = findCloudWorkspace(catalog, target.orgId, target.workspaceId);
-  if (!item) throw notFound(`No cloud session ${target.key}.`, "List them with terminalx sessions list --cloud.");
-  if (!fresh) return true;
-  return cloudAsleep(state, item.workspace.state) || stopping(item) || item.workspace.state !== "ready";
+  const running = await cloudRunning(target.orgId, target.workspaceId, state);
+  if (running === "missing") throw notFound(`No cloud session ${target.key}.`, "List them with terminalx sessions list --cloud.");
+  return running !== "running";
 }
 
 /** The server refused a `wake: false` message: the workspace is not running, and nothing was stored. */

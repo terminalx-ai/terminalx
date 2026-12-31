@@ -10,10 +10,11 @@ import {
   useMobilePushSettings,
   type MobilePushKindKey,
 } from "@/lib/mobilePushNotifications";
-import { thisComputer } from "@/lib/platform";
+import type { IslandShows } from "@/lib/island";
+import { isMac, thisComputer } from "@/lib/platform";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { CompletionSoundControl } from "./GeneralBehaviorSettings";
-import { SettingsCardGroup, SettingsCardRow } from "./SettingsCard";
+import { SettingsCardGroup, SettingsCardRow, SettingsSelect } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
 /** What a phone can be told about, in the order of how much it needs the person. */
@@ -96,6 +97,17 @@ export function NotificationsSettingsTab() {
           }
         />
         {error && <p role="alert" className="px-4 py-2.5 text-xs text-destructive">{error}</p>}
+        {isMac && <RegisteredSetting
+          setting="notifications.island"
+          control={
+            <SettingsSelect aria-label="Island at the top of the screen" value={prefs.island} onChange={(event) => setPrefs({ island: event.target.value as IslandShows })}>
+              <option value="everything">Show everything</option>
+              <option value="sessionName">Session name only</option>
+              <option value="nothing">Only that one needs you</option>
+              <option value="off">Off</option>
+            </SettingsSelect>
+          }
+        />}
         <RegisteredSetting
           setting="notifications.readyToMerge"
           control={

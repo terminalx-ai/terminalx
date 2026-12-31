@@ -747,7 +747,7 @@ describe("mobile conversation navigation", () => {
     // On a Mac that sends no row facts a waiting tab needs the person: first in the list, and a press opens that tab.
     mocks.app.sessions = [{ ...mocks.app.sessions[0], tabs: both }];
     await render(true);
-    expect(container.querySelector('[data-section="needs"]')?.textContent).toContain("Needs you");
+    expect(container.textContent).toContain("One answer and you are clear");
     expect(rows()).toHaveLength(1);
     expect(rows()[0].getAttribute("aria-label")).toContain("Create a new issue, Needs you");
     await act(async () => rows()[0].click());
@@ -759,6 +759,9 @@ describe("mobile conversation navigation", () => {
     // A session with one tab opens it at once.
     mocks.app.sessions = [{ ...mocks.app.sessions[0], rowStatus: undefined, tabs: [{ id: "codex", harness: "codex", status: "in_progress" }] }];
     await render(true);
+    // It says for a moment that it no longer waits, and is then a row of its project again.
+    expect(rows()[0].getAttribute("aria-label")).toContain("No longer waiting");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_500)); });
     expect(rows()[0].getAttribute("aria-label")).toBe("Create a new issue, Working, branch issue-132");
     await act(async () => rows()[0].click());
     expect(mocks.push).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ tabId: "codex" }) }));

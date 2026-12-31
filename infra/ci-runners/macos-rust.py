@@ -44,6 +44,7 @@ APPLE_ONLY = (
     "src-tauri/src/harness/codex/browser_use_macos",
     # The dormant approved-command executor and its policy (PRO-220): macOS enforcement, no caller yet.
     "src-tauri/src/host_command_",
+    "src-tauri/src/island/mac.rs",
     "src-tauri/src/local_runtime/platform",
     "src-tauri/src/machine_host/window_consent_tests.rs",
     "src-tauri/src/notifications_native.rs",
@@ -88,7 +89,7 @@ MACOS_FILTERS = (
     "cloud_mirror", "cloud_resources::", "commands::", "computer::", "container_vm::", "control::", "data_privacy::",
     "dictation::", "direct_endpoints::", "drag_text::", "editor_link::", "external_apps::", "floating::", "full_disk_access::",
     "git::", "github::", "github_process", "graphite::", "harness::codex::",
-    "harness::read_only", "harness::setup::", "hooks::", "host_command_policy::", "keep_awake::", "keychain::", "local_diagnostics::", "local_runtime::", "local_vm::", "machine_account::", "machine_host::",
+    "harness::read_only", "harness::setup::", "hooks::", "host_command_policy::", "island::", "keep_awake::", "keychain::", "local_diagnostics::", "local_runtime::", "local_vm::", "machine_account::", "machine_host::",
     "machine_name::", "machines::", "native_menu::", "notification_permission::", "notifications_native::", "orchestration_archive::",
     "os_sandbox::", "outside_apps::", "pairing::", "phone::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
     "secret_clipboard::", "serve::", "serve_cli::", "sidebar_activity::", "simulator::", "skills::", "startup::", "status::",

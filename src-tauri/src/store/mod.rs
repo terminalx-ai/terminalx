@@ -903,13 +903,18 @@ pub fn quarantine_corrupt_file(path: &Path, reason: &str) -> Option<PathBuf> {
 /// Read a JSON file, quarantining it if it is 0-byte, NUL-filled, truncated,
 /// or otherwise malformed so a single corrupt file never blocks startup.
 pub fn read_json_opt_or_quarantine<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    Ok(read_json_bytes_or_quarantine(path)?.map(|(value, _)| value))
+}
+
+/// [`read_json_opt_or_quarantine`], with the bytes the value was read from.
+fn read_json_bytes_or_quarantine<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<(T, Vec<u8>)>> {
     match fs::read(path) {
         Ok(bytes) if bytes.is_empty() => {
             quarantine_corrupt_file(path, "0-byte empty JSON file");
             Ok(None)
         }
         Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(value) => Ok(Some(value)),
+            Ok(value) => Ok(Some((value, bytes))),
             Err(error) => {
                 quarantine_corrupt_file(path, &error.to_string());
                 Ok(None)

@@ -3699,7 +3699,10 @@ impl ControlService {
                 check_named(named, &held)?;
             }
             let orphans = self.worktree_delete_orphans(&project, &held)?;
-            let preview = self.worktree_delete_preview(&project, worktree.clone(), &held).with_orphans(orphans);
+            let full_worktree = crate::workspaces::find_by_path(Path::new(&project.path), Path::new(&worktree.path))
+                .map_err(ControlError::internal)?
+                .ok_or_else(|| ControlError::not_found(format!("No worktree matches {}.", worktree.path)))?;
+            let preview = self.worktree_delete_preview(&project, full_worktree, &held).with_orphans(orphans);
             if dry_run {
                 return serde_json::to_value(preview).map_err(ControlError::internal);
             }
@@ -3842,7 +3845,7 @@ impl ControlService {
     /// worktree that is not clean and merged is refused here, before any
     /// worker goes: the delete would stop there, and nothing may be removed
     /// by a delete that stops.
-    fn worktree_delete_clean_up_runs(&self, project: &Project, worktree: &crate::workspaces::Workspace, held: &[SessionEntry], force: bool) -> Result<(), ControlError> {
+    fn worktree_delete_clean_up_runs(&self, project: &Project, worktree: &crate::workspaces::WorkspaceEntry, held: &[SessionEntry], force: bool) -> Result<(), ControlError> {
         use crate::worktree_control::{orphan_listing, orphan_runs, orphans_recovery};
         let orphans = self.worktree_delete_orphans(project, held)?;
         if orphans.is_empty() {
@@ -4271,23 +4274,13 @@ fn selected_projects(selector: Option<String>) -> Result<Vec<Project>, ControlEr
 }
 
 pub(crate) fn resolve_session(selector: &str) -> Result<SessionEntry, ControlError> {
-    let sessions = index::load().map_err(ControlError::internal)?;
-    let exact: Vec<_> = sessions
-        .iter()
-        .filter(|session| session.id == selector)
-        .cloned()
-        .collect();
-    if exact.len() == 1 {
-        return Ok(exact[0].clone());
-    }
-    unique(
-        sessions
-            .into_iter()
-            .filter(|session| session.id.starts_with(selector))
-            .collect(),
-        "session",
-        selector,
-    )
+    let sessions = index::stored().map_err(ControlError::internal)?;
+    let mut exact = sessions.iter().filter(|session| session.id == selector);
+    let session = match (exact.next(), exact.next()) {
+        (Some(session), None) => session,
+        _ => unique(sessions.iter().filter(|session| session.id.starts_with(selector)).collect(), "session", selector)?,
+    };
+    sessions.whole(session).map_err(ControlError::internal)
 }
 
 fn validate_control_session_target(use_worktree: bool, on_main: bool) -> Result<(), ControlError> {
@@ -6300,7 +6293,7 @@ fn pane_reach(pane: Option<&str>) -> Reach {
     if let Some(session) = crate::pty::shell_session(pane) {
         return Reach::Sessions(vec![session.to_owned()]);
     }
-    match index::load() {
+    match index::stored() {
         Ok(sessions) => sessions
             .iter()
             .find(|session| session.tabs.iter().any(|tab| tab.pane_id() == pane))
@@ -6444,45 +6437,24 @@ fn refuse_prompting_loops(agent: Option<&str>, params: &Value) -> Result<Option<
 }
 
 fn resolve_target(selector: &str) -> Result<Target, ControlError> {
-    let sessions = index::load().map_err(ControlError::internal)?;
-    if let Some(session) = sessions
-        .iter()
-        .find(|session| session.id == selector)
-        .cloned()
-    {
-        return target_from_session(session);
+    let sessions = index::stored().map_err(ControlError::internal)?;
+    let whole = |session| sessions.whole(session).map_err(ControlError::internal);
+    // The tab at `at` of its session, copied with it.
+    let on_tab = |session, at: usize| whole(session).map(|session| Target { tab: session.tabs[at].clone(), session });
+    if let Some(session) = sessions.iter().find(|session| session.id == selector) {
+        return target_from_session(whole(session)?);
     }
-    let exact_tabs: Vec<_> = sessions
-        .iter()
-        .flat_map(|session| {
-            session
-                .tabs
-                .iter()
-                .filter(|tab| tab.id == selector)
-                .map(move |tab| (session.clone(), tab.clone()))
-        })
-        .collect();
+    let tabs = || sessions.iter().flat_map(|session| session.tabs.iter().enumerate().map(move |(at, tab)| (session, at, tab)));
+    let exact_tabs: Vec<_> = tabs().filter(|(_, _, tab)| tab.id == selector).collect();
     if !exact_tabs.is_empty() {
-        let (session, tab) = unique(exact_tabs, "tab", selector)?;
-        return Ok(Target { session, tab });
+        let (session, at, _) = unique(exact_tabs, "tab", selector)?;
+        return on_tab(session, at);
     }
-    let mut matches = sessions
-        .iter()
-        .filter(|session| session.id.starts_with(selector))
-        .cloned()
-        .map(|session| (session, None))
-        .collect::<Vec<_>>();
-    matches.extend(sessions.iter().flat_map(|session| {
-        session
-            .tabs
-            .iter()
-            .filter(|tab| tab.id.starts_with(selector))
-            .map(move |tab| (session.clone(), Some(tab.clone())))
-    }));
-    let (session, tab) = unique(matches, "session or tab", selector)?;
-    match tab {
-        Some(tab) => Ok(Target { session, tab }),
-        None => target_from_session(session),
+    let mut matches: Vec<_> = sessions.iter().filter(|session| session.id.starts_with(selector)).map(|session| (session, None)).collect();
+    matches.extend(tabs().filter(|(_, _, tab)| tab.id.starts_with(selector)).map(|(session, at, _)| (session, Some(at))));
+    match unique(matches, "session or tab", selector)? {
+        (session, Some(at)) => on_tab(session, at),
+        (session, None) => target_from_session(whole(session)?),
     }
 }
 
@@ -6754,13 +6726,31 @@ fn sessions_changed(message: String, worktree: &str) -> ControlError {
     )
 }
 
-fn resolve_worktree(params: &Value) -> Result<(projects::Project, crate::workspaces::Workspace), ControlError> {
+fn resolve_worktree(params: &Value) -> Result<(projects::Project, crate::workspaces::WorkspaceEntry), ControlError> {
     let selector = required_string(params, "worktree")?;
     let projects = selected_projects(optional_string(params, "project"))?;
+    // Fast O(1) direct lookup when the caller passed an exact path (contains a
+    // path separator, so it cannot match any workspace's folder `name`).
+    if selector.contains(std::path::MAIN_SEPARATOR) || selector.contains('/') {
+        let mut exact = Vec::new();
+        let selector_path = Path::new(&selector);
+        for project in &projects {
+            if let Some(worktree) = crate::workspaces::find_entry_by_path(Path::new(&project.path), selector_path)
+                .map_err(ControlError::internal)?
+            {
+                if worktree.path == selector {
+                    exact.push((project.clone(), worktree));
+                }
+            }
+        }
+        if !exact.is_empty() {
+            return unique(exact, "worktree", &selector);
+        }
+    }
     let mut candidates = Vec::new();
     for project in projects {
         for worktree in
-            crate::workspaces::list(Path::new(&project.path)).map_err(ControlError::internal)?
+            crate::workspaces::list_entries(Path::new(&project.path)).map_err(ControlError::internal)?
         {
             candidates.push((project.clone(), worktree));
         }
@@ -10469,6 +10459,33 @@ mod tests {
     }
 
     #[test]
+    fn a_command_on_one_session_copies_no_other() {
+        let _home = crate::store::temp_home();
+        let sessions: Vec<SessionEntry> = (0..30).map(|n| serde_json::from_value(json!({
+            "id": format!("session-{n:02}"), "projectPath": "/repo", "cwd": "/repo", "title": "Chat", "created": "2026-01-01T00:00:00Z", "modified": "2026-01-01T00:00:00Z",
+            "activeTab": format!("tab-{n:02}"), "tabs": [{"id": format!("tab-{n:02}"), "harness": "claude", "created": "2026-01-01T00:00:00Z"}],
+        })).unwrap()).collect();
+        index::save(&sessions).unwrap();
+        let (service, _sink) = headless_service();
+        let copies = || index::TEST_COPIES.with(|copies| copies.replace(0));
+        copies();
+        let renamed = service.execute("sessions.rename", json!({"session": "session-07", "title": "Renamed"}), "r").unwrap();
+        assert_eq!((renamed["session"]["title"].as_str(), copies()), (Some("Renamed"), 1));
+
+        // A session or a tab, by its id or the start of one; a start that fits several names none.
+        for selector in ["session-07", "tab-07"] {
+            let target = resolve_target(selector).unwrap();
+            assert_eq!((target.session.id.as_str(), target.tab.id.as_str(), copies()), ("session-07", "tab-07", 1));
+        }
+        assert_eq!(resolve_target("tab-1").err().unwrap().code, "ambiguous_selector");
+        assert_eq!(resolve_session("session-1").unwrap_err().code, "ambiguous_selector");
+        assert_eq!(resolve_session("nothing").unwrap_err().code, "not_found");
+        assert_eq!(copies(), 0);
+        index::update(|sessions| { sessions.truncate(11); Ok(()) }).unwrap();
+        assert_eq!((resolve_target("tab-1").unwrap().tab.id.as_str(), resolve_session("session-1").unwrap().id.as_str()), ("tab-10", "session-10"));
+    }
+
+    #[test]
     fn control_session_target_requires_explicit_on_main() {
         assert!(validate_control_session_target(true, false).is_ok());
         assert!(validate_control_session_target(false, true).is_ok());
@@ -11909,6 +11926,76 @@ mod tests {
             expected["title"] = row["title"].clone();
             assert_eq!(row, &expected, "sessions_reports mismatch for {sid}");
         }
+    }
+
+    #[test]
+    fn control_worktree_resolution_matches_full_list_across_edge_cases() {
+        use std::process::{Command, Stdio};
+
+        fn git_quiet(cwd: &Path, args: &[&str]) {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("spawn git");
+            assert!(status.success(), "git {args:?}");
+        }
+
+        let _home = crate::store::temp_home();
+        let (service, _sink) = headless_service();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::paths::canonicalize(tmp.path()).unwrap();
+
+        let repo = root.join("ctrl-repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_quiet(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("f.txt"), "a\n").unwrap();
+        git_quiet(&repo, &["add", "f.txt"]);
+        git_quiet(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+
+        let linked = root.join("ctrl-wt-linked");
+        git_quiet(&repo, &["worktree", "add", "-q", "-b", "feat", linked.to_str().unwrap()]);
+        std::fs::write(linked.join("f.txt"), "a\nb\n").unwrap();
+
+        let detached = root.join("ctrl-wt-detached");
+        git_quiet(&repo, &["worktree", "add", "-q", "--detach", detached.to_str().unwrap()]);
+
+        let mv_orig = root.join("ctrl-wt-old");
+        let moved = root.join("ctrl-wt-moved");
+        git_quiet(&repo, &["worktree", "add", "-q", "-b", "moved", mv_orig.to_str().unwrap()]);
+        git_quiet(&repo, &["worktree", "move", mv_orig.to_str().unwrap(), moved.to_str().unwrap()]);
+
+        let non_git = root.join("ctrl-plain");
+        std::fs::create_dir_all(&non_git).unwrap();
+
+        let project = projects::add(&repo.to_string_lossy()).unwrap();
+        let plain = projects::add(&non_git.to_string_lossy()).unwrap();
+
+        let linked_s = linked.to_string_lossy().into_owned();
+        let detached_s = detached.to_string_lossy().into_owned();
+        let moved_s = moved.to_string_lossy().into_owned();
+
+        // Exact path, name, and substring resolution via sessions.list --worktree.
+        assert_eq!(service.execute("sessions.list", json!({"project": project.path, "worktree": linked_s}), "r1").unwrap()["worktree"], linked_s);
+        assert_eq!(service.execute("sessions.list", json!({"project": project.path, "worktree": "ctrl-wt-linked"}), "r2").unwrap()["worktree"], linked_s);
+        assert_eq!(service.execute("sessions.list", json!({"project": project.path, "worktree": "wt-detached"}), "r3").unwrap()["worktree"], detached_s);
+        assert_eq!(service.execute("sessions.list", json!({"project": project.path, "worktree": moved_s}), "r4").unwrap()["worktree"], moved_s);
+        assert_eq!(service.execute("sessions.list", json!({"project": plain.path, "worktree": plain.path}), "r5").unwrap()["worktree"], plain.path);
+        assert_eq!(service.execute("sessions.list", json!({"project": project.path, "worktree": root.join("missing").to_string_lossy()}), "r6").unwrap_err().code, "not_found");
+
+        // Dry-run preview hydrates the exact same Workspace payload as workspaces::list().
+        let full = crate::workspaces::list(Path::new(&project.path)).unwrap();
+        for wt_path in [&linked_s, &detached_s, &moved_s] {
+            let expected = serde_json::to_value(full.iter().find(|w| &w.path == wt_path).unwrap()).unwrap();
+            let preview = service.execute("worktrees.delete", json!({"project": project.path, "worktree": wt_path, "dryRun": true}), "r7").unwrap();
+            assert_eq!(preview["worktree"], expected, "dry-run preview workspace mismatch for {wt_path}");
+        }
+        // Main checkout is still refused by worktrees.delete.
+        assert_eq!(service.execute("worktrees.delete", json!({"project": project.path, "worktree": project.path, "dryRun": true}), "r8").unwrap_err().code, "invalid_arguments");
     }
 }
 
