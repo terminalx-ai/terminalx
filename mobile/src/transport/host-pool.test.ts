@@ -352,6 +352,28 @@ describe("HostConnectionPool", () => {
     pool.dispose();
   });
 
+  it("passes on each answer of another computer, also that nothing changed, and tells when it lets go of one", async () => {
+    vi.useFakeTimers();
+    const conn = new FakePoolConnection();
+    conn.setSummaries([makeSession("a")], "v1");
+    const heard: string[] = [];
+    const pool = new HostConnectionPool({
+      maxSecondaryHosts: 4, coalesceMs: 250, secondaryPollMs: 0, createConnection: () => conn, loadCredential: async (hostId) => makeCredential(hostId),
+      onSecondarySessions: ({ host, sessions }) => { heard.push(`${host.id}: ${sessions.map((item) => item.id).join()}`); },
+      onSecondaryGone: (hostId) => { heard.push(`${hostId} gone`); },
+    });
+    pool.syncHosts({ hosts: [makeHost("fg"), makeHost("sec")], foregroundHostId: "fg" });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(heard).toEqual([]);
+    conn.emitStage("connected");
+    await vi.advanceTimersByTimeAsync(300);
+    await pool.refreshAllSecondaries();
+    expect(heard).toEqual(["sec: a", "sec: a"]);
+    pool.syncHosts({ hosts: [makeHost("fg")], foregroundHostId: "fg" });
+    expect(heard.at(-1)).toBe("sec gone");
+    pool.dispose();
+  });
+
   it("pauses secondary connections and polling when backgrounded and resumes on foreground", async () => {
     vi.useFakeTimers();
     const connections = new Map<string, FakePoolConnection>();

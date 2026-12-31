@@ -2,7 +2,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 import { androidChannel } from "./android-channels";
-import { dismissDeliveredNotificationsForSession, wasDismissed } from "./dismissal";
+import { dismissAnsweredNotice, dismissDeliveredNotificationsForSession, wasDismissed } from "./dismissal";
+import { onAnswered, wasAnswered } from "../data/answered";
 import { prepareCategory } from "../notification-actions";
 import { readHosts } from "../store/hosts";
 import { hostDisplayName, FALLBACK_HOST_LABEL } from "../store/host-name";
@@ -26,6 +27,9 @@ import {
 } from "./live-activities";
 import { getPushEncryptionDeviceId } from "./cloud-push";
 import { getOrCreatePushPublicKey, syncPushLockScreenShow } from "../../modules/tx-push-crypto";
+
+// For as long as the app runs: a request that was answered anywhere in it keeps no notice, and no buttons, on the screen.
+onAnswered((request) => { void dismissAnsweredNotice(request).catch(() => undefined); });
 
 /** The session/thread currently open on screen, used for exact foreground push suppression. */
 export interface ActiveNotificationTarget {
@@ -412,6 +416,9 @@ function watchCapabilities(connection: HostConnection): void {
 
 /** Show the notification when the phone's choices let it through. A notification held back still counts as seen. */
 async function deliver(hostId: string, event: HostNotification): Promise<void> {
+  // Answered on this phone while its notice was on the way: there is nothing left to tell, here or in the Live Activity.
+  const requestId = event.approval?.requestId ?? event.question?.requestId;
+  if (requestId && event.sessionId && event.tabId && wasAnswered({ sessionId: event.sessionId, tabId: event.tabId, requestId })) return;
   const settings = await loadNotificationSettings();
   if (!shouldShow(settings, hostId, event, new Date())) {
     if (event.kind === "finished" || event.kind === "failed") {

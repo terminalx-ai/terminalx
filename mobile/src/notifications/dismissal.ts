@@ -259,6 +259,17 @@ export async function dismissDeliveredNotificationsForSession(
   return dismissed;
 }
 
+/** Takes the notice of a request that was answered on this phone off the screen, with its buttons. Others of its session stay. */
+export async function dismissAnsweredNotice({ sessionId, requestId }: { sessionId: string; requestId: string }): Promise<void> {
+  if (typeof Notifications.getPresentedNotificationsAsync !== "function" || typeof Notifications.dismissNotificationAsync !== "function") return;
+  const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
+  for (const { request } of presented) {
+    const data = readNativeNotificationData(request);
+    if (readNotificationString(data, "sessionId") !== sessionId || readNotificationString(data, "requestId") !== requestId) continue;
+    await Notifications.dismissNotificationAsync(request.identifier).catch(() => undefined);
+  }
+}
+
 /**
  * Handles a cross-device acknowledgement (triggered when a session/thread is
  * read or answered on desktop or another mobile device):
