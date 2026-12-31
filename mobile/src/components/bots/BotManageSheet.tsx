@@ -8,6 +8,7 @@ import { BotAvatar } from "@mobile/ui/bots";
 import { Button } from "@mobile/ui/primitives";
 import { useTheme } from "@mobile/ui/theme";
 import type { MoveTargetOption } from "./BotSettingsPanel";
+import { runsOnLabel } from "./helpers";
 
 export interface BotManageSheetProps {
   bot: Bot;
@@ -89,7 +90,7 @@ export function BotManageSheet({
                 {`${bot.name} · ${bot.roleTitle}`}
               </Text>
               <Text numberOfLines={1} style={[styles.sub, { color: palette.muted }]}>
-                {`Runs on ${bot.runsOn}${bot.paused ? " · Paused" : ""}`}
+                {`Runs on ${runsOnLabel(bot.runsOn, moveTargets)}${bot.paused ? " · Paused" : ""}`}
               </Text>
             </View>
             <Pressable hitSlop={5}

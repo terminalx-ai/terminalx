@@ -701,6 +701,9 @@ describe("PRO-638 Mobile Bots Authoring & Management UI", () => {
     // Quick manage sheet -> Delete confirmation
     await clickTestId("manage-bot-b2");
     expect(byTestId("bot-manage-sheet")).toBeTruthy();
+    // Where it runs, in words: the record's own value is an id.
+    expect(byTestId("bot-manage-sheet")!.textContent).toContain("Runs on ");
+    expect(byTestId("bot-manage-sheet")!.textContent).not.toContain("thisMac");
     await clickTestId("sheet-delete-trigger");
     await clickTestId("sheet-delete-confirm");
     expect(calls.some((c) => c.method === "bots.delete" && c.params?.id === "b2")).toBe(true);
