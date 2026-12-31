@@ -8664,7 +8664,8 @@ fn a_chat_killed_over_an_open_card_says_that_it_goes_on_and_not_that_the_card_ex
             assert_eq!(rig.recovery(), Some(RecoveryKind::PermissionExpired), "until it is known that it goes on");
         }
         rig.manager.continue_cut_off_turns(&HashSet::new(), &HashSet::new());
-        assert!(rig.timer().is_some(), "it goes on by itself, opened first: {opened_first}");
+        let armed = rig.timer().expect("it goes on by itself");
+        assert_eq!(armed.cut_off.map(|cut_off| cut_off.unfinished), Some(Vec::new()), "the command never ran, opened first: {opened_first}");
         assert_eq!((rig.recovery(), rig.banner(), rig.status()), (Some(RecoveryKind::Disconnected), Some(RecoveryKind::Disconnected), TabStatus::Waiting), "opened first: {opened_first}");
         rig.manager.auto_resume().cancel(SESSION, TAB, "user_cancelled").unwrap();
         assert_eq!(rig.recovery(), Some(RecoveryKind::Disconnected), "put off");

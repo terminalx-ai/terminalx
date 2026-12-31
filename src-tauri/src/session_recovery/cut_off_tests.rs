@@ -109,6 +109,28 @@ fn each_call_that_may_have_run_is_named_once_and_none_that_was_not_allowed() {
     assert_eq!(told(vec![done(12, "a"), done(13, "b"), next, call(15, "b", "commandExecution", json!({ "command": "make release", "cwd": "/w" }))]), [second], "the same name in the next turn");
 }
 
+/// The chat may be opened before anybody asks what was cut off, by a window, a phone or a command: that writes the card
+/// down as lapsed, with its call. What the agent is told is the same then.
+#[test]
+fn a_command_whose_card_was_open_at_the_end_is_not_named_whoever_read_the_chat_first() {
+    let call = |seq, id: &str, input: serde_json::Value| event(seq, json!({ "type": "tool_call_started", "callId": id, "name": "commandExecution", "toolType": "other", "input": input }));
+    let card = |seq, id: &str| event(seq, json!({ "type": "permission_requested", "requestId": format!("r-{id}"), "toolUseId": id, "toolName": "item/commandExecution/requestApproval", "input": { "command": "make release" }, "options": [] }));
+    let lapsed = |seq, id: &str, call: Option<&str>| event(seq, json!({ "type": "permission_decided", "requestId": format!("r-{id}"), "toolUseId": call, "allowed": false, "label": "Lapsed", "automatic": true }));
+    let told = |more: Vec<AgentEvent>| {
+        let events = [asked(), vec![call(7, "a", json!("/bin/zsh -lc 'make release'")), card(8, "a")], more].concat();
+        unfinished(&events, &asking(&events))
+    };
+    assert!(told(vec![]).is_empty(), "nobody opened it");
+    assert!(told(vec![lapsed(9, "a", Some("a"))]).is_empty(), "opened first");
+    // The agent's own terminal took the question over: it may have been allowed there. Codex in a window gives a
+    // command as plain text.
+    assert_eq!(told(vec![lapsed(9, "a", None)]), ["/bin/zsh -lc 'make release'"]);
+    // An agent may count its calls anew: a card of an earlier turn says nothing of this one's command.
+    let next = event(10, json!({ "type": "user_message", "text": "Once more" }));
+    assert_eq!(told(vec![lapsed(9, "a", Some("a")), next.clone(), call(11, "a", json!({ "command": "make test" }))]), ["make test"]);
+    assert_eq!(told(vec![next, call(11, "a", json!({ "command": "make test" }))]), ["make test"]);
+}
+
 /// Native Codex has every message queued, and says with the turn's start which one it answers.
 #[test]
 fn a_call_of_an_earlier_turn_is_not_named_again() {

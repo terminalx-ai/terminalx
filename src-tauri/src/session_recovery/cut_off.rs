@@ -86,7 +86,8 @@ pub fn connection_lost(payload: &Payload) -> bool {
 fn named(name: &str, title: Option<&str>, input: &serde_json::Value) -> String {
     let title = title.map(str::trim).filter(|title| !title.is_empty()).map(str::to_owned);
     // Native Codex's own word for a command says nothing beside the command.
-    let command = || input["command"].as_str().filter(|_| name == "commandExecution").map(str::to_owned);
+    // In a window's chat the command is all there is of the input.
+    let command = || input["command"].as_str().or(input.as_str()).filter(|_| name == "commandExecution").map(str::to_owned);
     let said = title.or_else(command).unwrap_or_else(|| crate::harness::claude::mapper::tool_title(name, input));
     let line = crate::recovery::redact(said.lines().next().unwrap_or(name));
     if line.chars().count() <= NAME_CHARS { return line; }
@@ -100,12 +101,28 @@ fn asks_before_it_runs(input: &serde_json::Value) -> bool {
     input["approvalId"].is_null() && input["networkApprovalContext"].is_null() && input["reason"] != "command failed; retry without sandbox?"
 }
 
-/// The calls that wait for somebody's permission at the end of `events`. Read before the transcript is opened
-/// again: that notes such a card as lapsed, as is one that the agent's own terminal took over, where it may be given.
+/// The message a turn answers, where `event` begins one: a turn begins with its message, or says which queued one it
+/// answers. Said again of the same, it goes on.
+fn begins(event: &AgentEvent) -> Option<u64> {
+    match &event.payload {
+        _ if event.subagent.is_some() => None,
+        Payload::UserMessage { queued: false, .. } => Some(event.seq),
+        Payload::TurnStarted { prompt_seq, .. } => *prompt_seq,
+        _ => None,
+    }
+}
+
+/// The calls of the last turn that wait for somebody's permission at the end of `events`. Whoever opens the transcript
+/// after the runtime ended notes such a card as lapsed, with its call: it still waited when the agent ended. One that
+/// the agent's own terminal took over, where it may be given, lapsed without naming a call.
 pub fn asking(events: &[AgentEvent]) -> HashSet<String> {
     let mut open: HashMap<&str, &str> = HashMap::new();
+    let mut answers = None;
     for event in events {
+        let message = begins(event);
+        if message.is_some() && message != answers { (answers, open) = (message, HashMap::new()); }
         match &event.payload {
+            Payload::PermissionDecided { label, tool_use_id: Some(_), .. } if label == "Lapsed" => {}
             Payload::PermissionRequested { request_id, tool_use_id, input, .. } if asks_before_it_runs(input) => { open.insert(request_id, tool_use_id); }
             Payload::PermissionRequested { request_id, .. } => { open.remove(request_id.as_str()); }
             Payload::PermissionDecided { request_id, .. } => { open.remove(request_id.as_str()); }
@@ -124,13 +141,8 @@ pub fn unfinished(events: &[AgentEvent], asking: &HashSet<String>) -> Vec<String
     let mut cards: HashMap<&str, &str> = HashMap::new();
     let mut answers = None;
     for event in events {
-        // A turn begins with its message, or says which queued one it answers. Said again of the same, it goes on.
-        let message = match &event.payload {
-            Payload::UserMessage { queued: false, .. } => Some(event.seq),
-            Payload::TurnStarted { prompt_seq, .. } => *prompt_seq,
-            _ => None,
-        };
-        if message.is_some() && message != answers && event.subagent.is_none() {
+        let message = begins(event);
+        if message.is_some() && message != answers {
             // An agent may count its calls anew in each turn.
             (answers, open, over) = (message, Vec::new(), waiting());
         }
