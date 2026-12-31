@@ -264,7 +264,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
             <section ref={readyPart} aria-label="Ready to review" data-testid="desk-ready" className="mb-8">
               <h2 className="mb-1 text-sm font-medium text-foreground">Ready to review</h2>
               <ul {...work.list}>
-                {finished.map((entry, index) => <ReadyRow key={entry.id} thing={entry.thing} further={index >= READY_SHOWN} goneAt={entry.goneAt} closing={entry.closingAt !== undefined} context={context} onMerged={() => { setMerged(new Set([...merged, entry.id])); next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }} />)}
+                {finished.map((entry, index) => <ReadyRow key={entry.id} thing={entry.thing} further={index >= READY_SHOWN} goneAt={entry.goneAt} closing={entry.closingAt !== undefined} context={context} onMerged={(late) => { setMerged((before) => new Set([...before, entry.id])); if (!late) next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }} />)}
               </ul>
               {finished.length < work.rows.length && <Button variant="ghost" size="sm" className="-mx-2.5 mt-1" onClick={() => { firstNew.current = `[data-ready-row="${CSS.escape(work.rows[finished.length]!.id)}"]`; setReadyShown(finished.length + MORE); }}>Show {Math.min(MORE, work.rows.length - finished.length)} more</Button>}
             </section>
