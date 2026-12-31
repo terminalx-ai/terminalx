@@ -522,19 +522,24 @@ export async function listSwarms(
   return invoke<SwarmSummary[]>("swarm_list");
 }
 
+/**
+ * A team as it is now. Its messages can be many megabytes: whoever needs only its members or its plan asks
+ * `withMessages: false` and gets the newest message alone.
+ */
 export async function getSwarmSnapshot(
   swarmId: string,
   remote?: SwarmTransportTarget,
+  only: { withMessages?: false } = {},
 ): Promise<SwarmSnapshot> {
   const remoteCtx = await resolveRemoteSwarmClient(remote);
   if (remoteCtx) {
     const snap = await remoteCtx.client.getSwarmSnapshot(
       swarmId,
-      remoteCtx.projectId ? { projectId: remoteCtx.projectId } : {},
+      { ...(remoteCtx.projectId ? { projectId: remoteCtx.projectId } : {}), ...only },
     );
     return normalizeRuntimeSwarmSnapshot(snap);
   }
-  return invoke<SwarmSnapshot>("swarm_get_snapshot", { swarmId });
+  return invoke<SwarmSnapshot>("swarm_get_snapshot", { swarmId, ...only });
 }
 
 export async function addSwarmWorker(

@@ -1033,20 +1033,20 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "read_board",
-            "description": "Read visible messages from the shared swarm message board after `since`, advancing your read cursor through the current head and returning `{ messages, head, roster, killedCount, swarmUrl }`. By default `roster` is compact (live members only, omitting full `brief` text); pass `include_briefs: true` or `include_killed: true` when needed.",
+            "description": "Read visible messages from the shared swarm message board after `since`, oldest first, and return `{ messages, head, more, roster, killedCount, swarmUrl }`. Only what is returned counts as read. When `more` is true, call it again with `since` set to the last `seq` you got. By default `roster` is compact (live members only, omitting full `brief` text); pass `include_briefs: true` or `include_killed: true` when needed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "since": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Return messages with sequence number strictly greater than `since` (default 0)."
+                        "description": "Return messages with sequence number strictly greater than `since` (default: what you have not read yet, or the newest messages when you have read all)."
                     },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 500,
-                        "description": "Optional maximum number of messages to return."
+                        "description": "Optional maximum number of messages to return. Long messages can make it fewer."
                     },
                     "include_briefs": {
                         "type": "boolean",

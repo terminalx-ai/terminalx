@@ -864,7 +864,7 @@ impl SwarmHost {
         if let Some(seq) = turn_seq {
             let member = self
                 .manager
-                .get_swarm_snapshot(&swarm_id)?
+                .get_swarm_team(&swarm_id)?
                 .workers
                 .into_iter()
                 .find(|m| m.name == worker_name)
@@ -938,7 +938,7 @@ impl SwarmHost {
         if let Some((swarm_id, member_name)) =
             self.manager.lookup_member_by_tab(session_id, tab_id)
         {
-            let snap = self.manager.get_swarm_snapshot(&swarm_id)?;
+            let snap = self.manager.get_swarm_team(&swarm_id)?;
             if let Some(raw) = root_dir.map(str::trim).filter(|s| !s.is_empty()) {
                 let base_cwd = self
                     .driver
@@ -1094,7 +1094,7 @@ impl SwarmHost {
                         "tab ({session_id}/{tab_id}) is already bound to '@{member_name}' in swarm '{existing_swarm_id}'"
                     );
                 }
-                let prev = self.manager.get_swarm_snapshot(&existing_swarm_id)?;
+                let prev = self.manager.get_swarm_team(&existing_swarm_id)?;
                 for m in prev
                     .workers
                     .iter()
@@ -1173,7 +1173,7 @@ impl SwarmHost {
 
         let existing = self
             .manager
-            .get_swarm_snapshot(swarm_id)?
+            .get_swarm_team(swarm_id)?
             .workers
             .into_iter()
             .find(|m| m.name == handle);
@@ -1349,7 +1349,7 @@ impl SwarmHost {
     /// its workspace, creating a real live child tab (or dispatching remotely when targeting a
     /// non-local host), and sending its initial brief.
     pub fn spawn_worker(&self, swarm_id: &str, input: SpawnWorkerInput) -> Result<SwarmMember> {
-        let snap = self.manager.get_swarm_snapshot(swarm_id)?;
+        let snap = self.manager.get_swarm_team(swarm_id)?;
         let orch = crate::store::settings::load().orchestrator;
         let project_swarm = orch.resolved_swarm_for_project(
             (!snap.root_dir.trim().is_empty()).then_some(snap.root_dir.as_str()),
@@ -1747,7 +1747,7 @@ impl SwarmHost {
         if inputs.is_empty() {
             bail!("sharded worker spawn requires at least one worker");
         }
-        let snap = self.manager.get_swarm_snapshot(swarm_id)?;
+        let snap = self.manager.get_swarm_team(swarm_id)?;
         let requested_cap = inputs.iter().filter_map(|i| i.max_members).next();
         let max_members = configured_max_members(
             (!snap.root_dir.trim().is_empty()).then_some(snap.root_dir.as_str()),
@@ -2019,7 +2019,7 @@ impl SwarmHost {
         // One that called swarm_wait has nothing to say; one whose turn just ended may have forgotten.
         let parked_itself = self
             .manager
-            .get_swarm_snapshot(&swarm_id)?
+            .get_swarm_team(&swarm_id)?
             .workers
             .iter()
             .any(|m| m.name == member_name && m.wake_mode != SwarmWakeMode::Working);
@@ -2299,7 +2299,7 @@ impl SwarmHost {
             if swarm.superseded_by.is_some() {
                 continue;
             }
-            let Ok(snap) = self.manager.get_swarm_snapshot(&swarm_id) else { continue };
+            let Ok(snap) = self.manager.get_swarm_team(&swarm_id) else { continue };
             let mut cut_off = false;
             let mut coordinator_goes_on = false;
             for member in snap.workers.iter().filter(|m| m.is_live() && m.machine_target.kind.is_local()) {
@@ -2358,7 +2358,7 @@ impl SwarmHost {
     /// The permission mode of the coordinator's tab, which a worker on another device starts in.
     /// Refused when it cannot be read: the device's own default may ask for nothing.
     fn coordinator_permission_mode(&self, swarm_id: &str) -> Result<String> {
-        let snap = self.manager.get_swarm_snapshot(swarm_id)?;
+        let snap = self.manager.get_swarm_team(swarm_id)?;
         let tab = snap
             .workers
             .iter()
@@ -2379,7 +2379,7 @@ impl SwarmHost {
             .manager
             .list_swarms()
             .into_iter()
-            .filter_map(|swarm| self.manager.get_swarm_snapshot(&swarm.swarm_id).ok())
+            .filter_map(|swarm| self.manager.get_swarm_team(&swarm.swarm_id).ok())
             .filter(|snap| {
                 snap.workers
                     .iter()
@@ -2426,7 +2426,7 @@ impl SwarmHost {
     /// connects, or a report that came from one meanwhile, is no person who writes.
     fn held_since_restart(&self, swarm_id: &str) -> HashSet<String> {
         let settling = self.settling.load(std::sync::atomic::Ordering::SeqCst);
-        let Ok(snap) = self.manager.get_swarm_snapshot(swarm_id) else { return HashSet::new() };
+        let Ok(snap) = self.manager.get_swarm_team(swarm_id) else { return HashSet::new() };
         snap.workers
             .into_iter()
             .filter(|m| m.machine_target.kind.is_local())
@@ -2527,7 +2527,7 @@ impl SwarmHost {
         let mut failed_this_pass = skip;
         let root_for_cap = self
             .manager
-            .get_swarm_snapshot(swarm_id)
+            .get_swarm_team(swarm_id)
             .ok()
             .map(|s| s.root_dir)
             .filter(|s| !s.trim().is_empty());
@@ -2596,7 +2596,7 @@ impl SwarmHost {
                 // delivered range only after dispatch succeeds.
                 let (member_id, since_seq) = self
                     .manager
-                    .get_swarm_snapshot(swarm_id)
+                    .get_swarm_team(swarm_id)
                     .ok()
                     .and_then(|s| s.workers.into_iter().find(|m| m.name == wake.member))
                     .map(|m| (m.id, m.last_read_seq))
@@ -2777,7 +2777,11 @@ impl SwarmHost {
                 let swarm_id = params["swarmId"]
                     .as_str()
                     .ok_or_else(|| anyhow!("swarmId is required"))?;
-                let snap: SwarmSnapshot = self.manager.get_swarm_snapshot(swarm_id)?;
+                let snap: SwarmSnapshot = if params["withMessages"].as_bool() == Some(false) {
+                    self.manager.get_swarm_team(swarm_id)?
+                } else {
+                    self.manager.get_swarm_snapshot(swarm_id)?
+                };
                 Ok(to_value(snap)?)
             }
             "addWorker" => {

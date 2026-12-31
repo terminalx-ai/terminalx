@@ -910,7 +910,7 @@ impl ControlService {
 
         match action {
             "status" => {
-                let snap = mgr.get_swarm_snapshot(&swarm_id).map_err(|err| {
+                let snap = mgr.get_swarm_team(&swarm_id).map_err(|err| {
                     let _ = mgr.record_host_tool_event(&swarm_id, true, Some(&format!("manage_swarm(status): {err:#}")));
                     ControlError::internal(err)
                 })?;
@@ -1467,16 +1467,20 @@ impl ControlService {
             .ok_or_else(|| {
                 ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
-        let since = params.get("since").and_then(Value::as_u64).unwrap_or(0);
+        let since = params.get("since").and_then(Value::as_u64);
         let limit = params
             .get("limit")
             .and_then(Value::as_u64)
-            .map(|n| (n as usize).clamp(1, 500));
+            .map_or(crate::swarm_board::SWARM_WAIT_CATCH_UP_LIMIT, |n| (n as usize).clamp(1, 500));
         let (include_briefs, include_killed) = Self::roster_flags(&params);
-        // Without a limit, at most as many as `swarm_wait` hands back; the rest stay unread.
-        let read = match limit {
-            Some(_) => mgr.read_for_member(&swarm_id, &member_name, since, limit),
-            None => mgr.read_for_member_keeping_rest(&swarm_id, &member_name, since, crate::swarm_board::SWARM_WAIT_CATCH_UP_LIMIT),
+        // Only what is handed over counts as read; the rest wakes it again.
+        let read = match since {
+            Some(since) => mgr.read_for_member_keeping_rest(&swarm_id, &member_name, since, limit),
+            // What it has not read, and when there is nothing of that, the newest.
+            None => mgr.get_swarm_team(&swarm_id)
+                .map(|snap| snap.workers.iter().find(|m| m.name == member_name).map_or(0, |m| m.last_read_seq))
+                .and_then(|since| mgr.read_for_member_keeping_rest(&swarm_id, &member_name, since, limit))
+                .and_then(|read| if read.messages.is_empty() { mgr.newest_for_member(&swarm_id, &member_name, limit) } else { Ok(read) }),
         };
 
         match read {
@@ -1512,7 +1516,7 @@ impl ControlService {
                 ControlError::not_found(NOT_IN_A_SWARM_HERE)
             })?;
 
-        let snap = mgr.get_swarm_snapshot(&swarm_id).map_err(ControlError::internal)?;
+        let snap = mgr.get_swarm_team(&swarm_id).map_err(ControlError::internal)?;
         let current_last_read = snap
             .workers
             .iter()
@@ -2225,6 +2229,17 @@ mod swarm_mcp_tests {
         assert!(!rest["messages"].as_array().unwrap().is_empty());
         let explicit = read(json!({"limit": cap + 10}));
         assert_eq!(explicit["messages"].as_array().unwrap().len(), cap + 10);
+
+        // Two more: what a limit leaves out stays unread, and who does not say from where gets what it has not read.
+        read(json!({"since": explicit["head"]}));
+        for n in 0..2 { mgr.post_message(&swarm_id, "user", format!("late {n}")).unwrap(); }
+        let texts = |answer: &serde_json::Value| answer["messages"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let first = read(json!({"since": explicit["head"], "limit": 1}));
+        assert_eq!((texts(&first), &first["more"]), (vec!["late 0".to_string()], &json!(true)));
+        let unread = || service.execute_for_tests("mcp.read_board", json!({"caller": caller})).unwrap();
+        assert_eq!(texts(&unread()), ["late 1"]);
+        let newest = texts(&unread());
+        assert_eq!((newest.len(), newest.last().map(String::as_str)), (cap, Some("late 1")), "all read: the newest ones");
     }
 
     #[test]

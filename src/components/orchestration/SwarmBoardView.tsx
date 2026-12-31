@@ -2113,9 +2113,13 @@ export function SwarmBoardView({
     [nonCoordinatorMembers, needsYouMembers],
   );
   const workingMembers = useMemo(() => otherMembers.filter((w) => w.state === "working"), [otherMembers]);
-  const blockedMembers = useMemo(() => otherMembers.filter((w) => w.state === "blocked"), [otherMembers]);
+  // Stuck, or free but not to be reached by what waits for it: neither is ready for more.
+  const heldUpMembers = useMemo(
+    () => otherMembers.filter((w) => w.state === "blocked" || ((w.state === "waiting" || w.state === "done") && !!w.heldWake)),
+    [otherMembers],
+  );
   const standingByMembers = useMemo(
-    () => otherMembers.filter((w) => w.state === "waiting" || w.state === "done"),
+    () => otherMembers.filter((w) => (w.state === "waiting" || w.state === "done") && !w.heldWake),
     [otherMembers],
   );
   const retiredMembers = useMemo(
@@ -3938,17 +3942,17 @@ export function SwarmBoardView({
               </section>
             )}
 
-            {/* NEEDS ATTENTION N (Blocked) */}
-            {blockedMembers.length > 0 && (
+            {/* HELD UP N */}
+            {heldUpMembers.length > 0 && (
               <section className="mb-3.5">
                 <h3 className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                   <span>Held up</span>
                   <span className="font-normal tabular-nums text-faint">
-                    {blockedMembers.length}
+                    {heldUpMembers.length}
                   </span>
                 </h3>
                 <div className="flex flex-col">
-                  {blockedMembers.map((w) => renderMemberRow(w, false))}
+                  {heldUpMembers.map((w) => renderMemberRow(w, false))}
                 </div>
               </section>
             )}

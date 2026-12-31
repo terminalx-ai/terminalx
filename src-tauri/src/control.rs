@@ -6269,7 +6269,7 @@ fn pane_reach(pane: Option<&str>) -> Reach {
 fn swarm_worker_reach(manager: &SessionManager, params: &Value) -> Reach {
     let (Some(swarm), Some(name)) = (params["swarmId"].as_str(), params["name"].as_str()) else { return Reach::Unknown };
     let handle = crate::swarm_board::normalize_handle(name);
-    match manager.swarm_host().manager().get_swarm_snapshot(swarm) {
+    match manager.swarm_host().manager().get_swarm_team(swarm) {
         Ok(snapshot) => match snapshot.workers.iter().find(|member| member.name == handle) {
             Some(member) => Reach::Sessions(member.session_id.iter().cloned().collect()),
             None => Reach::Nothing,

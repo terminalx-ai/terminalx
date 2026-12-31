@@ -619,6 +619,24 @@ pub const REMOTE_RELAY_TAG: &str = "remote-relay";
 /// instead of parking; the rest stay unread for the next call.
 pub const SWARM_WAIT_CATCH_UP_LIMIT: usize = 100;
 
+/// How much text an agent is handed at once, about: some cut a longer answer of a tool, and what they were not shown
+/// would count as read. The same as one wake carries to another device.
+const BOARD_READ_BYTES: usize = 48 * 1024;
+/// About what a message takes beside its text.
+const BOARD_MESSAGE_BYTES: usize = 256;
+
+/// How many of `messages` fit in one answer to an agent: at least one, however long it is.
+fn fit_one_read<'a>(messages: impl Iterator<Item = &'a SwarmBoardMessage>) -> usize {
+    let mut room = BOARD_READ_BYTES;
+    let fit = messages.take_while(|message| {
+        let takes = message.text.len() + BOARD_MESSAGE_BYTES;
+        let fits = takes <= room;
+        room = room.saturating_sub(takes);
+        fits
+    });
+    fit.count().max(1)
+}
+
 /// Whether `member`'s latest own post on the board is a done report.
 pub fn member_last_post_is_done(member: &SwarmMember, messages: &[SwarmBoardMessage]) -> bool {
     member.last_post_seq > 0
@@ -1759,7 +1777,8 @@ pub struct SwarmInstance {
     /// Consecutive failed wake turns per member handle (in memory only).
     failed_turns: HashMap<String, u32>,
     /// Members whose current turn was started by a delivered (acknowledged) wake.
-    wake_turns: HashSet<String>,
+    /// With each, how far it had read the board by then.
+    wake_turns: HashMap<String, u64>,
     tx: broadcast::Sender<SwarmBoardEvent>,
 }
 
@@ -1805,7 +1824,7 @@ impl SwarmInstance {
             uncertain_deliveries: Vec::new(),
             remote_records: BTreeMap::new(),
             failed_turns: HashMap::new(),
-            wake_turns: HashSet::new(),
+            wake_turns: HashMap::new(),
             tx,
         }
     }
@@ -1894,6 +1913,10 @@ impl SwarmInstance {
 
     /// Build a full snapshot matching `SwarmBoardState` in `src/lib/swarmBoard.ts`.
     pub fn snapshot(&self) -> SwarmSnapshot {
+        self.snapshot_with(self.messages.clone())
+    }
+
+    fn snapshot_with(&self, messages: Vec<SwarmBoardMessage>) -> SwarmSnapshot {
         SwarmSnapshot {
             swarm_id: self.plan.swarm_id.clone(),
             title: self.plan.title.clone(),
@@ -1901,7 +1924,7 @@ impl SwarmInstance {
             root_dir: self.plan.root_dir.clone(),
             workers: self.plan.members.clone(),
             threads: self.plan.threads.clone(),
-            messages: self.messages.clone(),
+            messages,
             tasks: self.plan.tasks.clone(),
             last_read_seq: self.plan.last_read_seq,
             created_at: self.plan.created_at.clone(),
@@ -2180,7 +2203,7 @@ impl SwarmInstance {
         #[cfg(windows)]
         let mut file = crate::win::fs::open_plain(&path, true, true)?;
         if file.seek(SeekFrom::End(0))? != self.board_bytes {
-            bail!("swarm board changed on disk, reload before posting");
+            bail!("This team's messages were changed by another program. Restart TerminalX, then send it again.");
         }
         if let Err(error) = file.write_all(&line).and_then(|()| file.sync_all()) {
             // A short write must never merge with the next JSONL record.
@@ -2416,6 +2439,29 @@ impl SwarmManager {
 
     /// Reload persisted swarms from `$TERMINALX_HOME/swarms/*`.
     pub fn load_persisted_swarms(&self) -> Result<usize> {
+        self.load_from_disk(None, Load::AndRepair)
+    }
+
+    /// The window's own: it holds what new teams start with, and no team. Those are the runtime's.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    pub fn for_the_window() -> Self {
+        let root = crate::store::root().map(|root| root.join("swarms")).unwrap_or_else(|error| {
+            log::warn!("find the swarms of this profile: {error:#}");
+            std::env::temp_dir().join("terminalx-swarms")
+        });
+        Self::empty(root)
+    }
+
+    /// What is on the disk now, all of it or `only` one swarm, to look at while no runtime answers. Nothing is
+    /// written, also no half line put right: the runtime may be alive, and refuses a board that changed under it.
+    #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+    fn as_on_disk(&self, only: Option<&str>) -> Result<Self> {
+        let copy = Self::empty(self.swarms_root.clone());
+        copy.load_from_disk(only, Load::Only)?;
+        Ok(copy)
+    }
+
+    fn load_from_disk(&self, only: Option<&str>, load: Load) -> Result<usize> {
         if !self.swarms_root.exists() {
             return Ok(0);
         }
@@ -2427,11 +2473,14 @@ impl SwarmManager {
             if !dir.is_dir() {
                 continue;
             }
+            if only.is_some_and(|id| entry.file_name() != id) {
+                continue;
+            }
             let plan_path = dir.join("plan.json");
             if !plan_path.exists() {
                 continue;
             }
-            match load_swarm_from_dir(&dir) {
+            match load_swarm_from_dir(&dir, load) {
                 Ok(instance) => {
                     swarms.insert(instance.plan.swarm_id.clone(), instance);
                     loaded += 1;
@@ -3824,15 +3873,18 @@ impl SwarmManager {
             let mut updated_overview = None;
             crate::store::transaction::run(&inst.dir.join("board.lock"), Duration::from_secs(2), || {
                 inst.append_message(&message)?;
+                // It stands on the board now, so it is sent, whatever becomes of the files beside it: said to have
+                // failed, it would be sent again and stand there twice. A start takes what is newer than they are
+                // from the board itself.
                 inst.apply_message(message.clone());
                 // A done report moves the author's open overview tasks to review (tasks
                 // waiting on the person stay open) and the live UI gets the new overview.
                 if is_done {
                     updated_overview = inst.advance_owned_tasks_to_review(&sender, &now);
                 }
-                inst.persist_state_files()?;
-                if updated_overview.is_some() {
-                    inst.persist_overview()?;
+                let kept = inst.persist_state_files().and_then(|()| if updated_overview.is_some() { inst.persist_overview() } else { Ok(()) });
+                if let Err(error) = kept {
+                    log::warn!("save the state of swarm '{swarm_id}' after a message: {error:#}");
                 }
                 Ok(())
             })?;
@@ -4105,8 +4157,23 @@ impl SwarmManager {
         self.read_visible(swarm_id, name, since, Some(limit), true)
     }
 
-    /// [`Self::read_for_member`]; with `keep_rest_unread`, a read that `limit` cuts short moves
-    /// the read cursor only through the last message returned, so the rest stay unread.
+    /// The newest messages `name` sees, at most `limit` of them and no more than fit in one answer, oldest first. For
+    /// one that has read all and asks for the board: nothing changes by it.
+    pub fn newest_for_member(&self, swarm_id: &str, name: &str, limit: usize) -> Result<MemberBoardRead> {
+        let handle = normalize_handle(name);
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms.get(swarm_id).ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let member = inst.plan.members.iter().find(|m| m.name == handle)
+            .ok_or_else(|| anyhow!("member '@{handle}' not found in swarm '{swarm_id}'"))?;
+        let mut messages: Vec<SwarmBoardMessage> = inst.messages.iter().rev()
+            .filter(|m| member_sees_message(member, m, &inst.active_channels)).take(limit).cloned().collect();
+        messages.truncate(fit_one_read(messages.iter()));
+        messages.reverse();
+        Ok(MemberBoardRead { messages, head: inst.head_seq(), roster: inst.plan.members.clone(), more: false })
+    }
+
+    /// [`Self::read_for_member`]; with `keep_rest_unread`, a read that `limit` or [`BOARD_READ_BYTES`]
+    /// cuts short moves the read cursor only through the last message returned, so the rest stay unread.
     fn read_visible(
         &self,
         swarm_id: &str,
@@ -4139,9 +4206,14 @@ impl SwarmManager {
             Some(max) => visible_iter.take(max.saturating_add(1)).collect(),
             None => visible_iter.collect(),
         };
-        let more = limit.is_some_and(|max| messages.len() > max);
+        let mut more = limit.is_some_and(|max| messages.len() > max);
         if let Some(max) = limit.filter(|_| more) {
             messages.truncate(max);
+        }
+        if keep_rest_unread && !messages.is_empty() {
+            let fit = fit_one_read(messages.iter());
+            more |= fit < messages.len();
+            messages.truncate(fit);
         }
 
         inst.failed_turns.remove(&handle);
@@ -4758,7 +4830,7 @@ impl SwarmManager {
                         member.state = SwarmMemberState::Working;
                         member.last_active_at = Some(now.clone());
                         inst.pending.remove(&handle);
-                        inst.wake_turns.insert(handle.clone());
+                        inst.wake_turns.insert(handle.clone(), member.last_read_seq);
                         emit_state_change =
                             Some((inst.tx.clone(), handle.clone(), SwarmMemberState::Working));
                     }
@@ -4881,10 +4953,12 @@ impl SwarmManager {
             // unless the turns its wakes start keep failing.
             let live = inst.plan.members[member_idx].is_live();
             let wake_turn = inst.wake_turns.remove(&handle);
+            // One that read a part of what it was woken for did not ignore it: the rest wakes it again.
             let ended_unread = live
                 && inst.plan.members[member_idx].wake_mode == SwarmWakeMode::Working
                 && inst.plan.members[member_idx].last_read_seq
-                    < inst.plan.members[member_idx].last_nudged_seq;
+                    < inst.plan.members[member_idx].last_nudged_seq
+                && wake_turn.is_none_or(|read| inst.plan.members[member_idx].last_read_seq <= read);
             let failure = match &outcome {
                 SwarmTurnOutcome::Failed(err) if err.trim().is_empty() => {
                     Some(format!("@{handle}: turn failed"))
@@ -4911,7 +4985,7 @@ impl SwarmManager {
                 if !is_coordinator {
                     inst.kill_member_after_turn(member_idx, &now);
                     killed = true;
-                } else if live && (wake_turn || ended_unread) {
+                } else if live && (wake_turn.is_some() || ended_unread) {
                     // Only turns started by a delivered wake count. After one fails the
                     // coordinator is parked without a rescan and the host does not pump
                     // it, so an idle tab is not re-woken in a tight loop; what it missed
@@ -5720,6 +5794,14 @@ impl SwarmManager {
         Ok(inst.snapshot())
     }
 
+    /// [`Self::get_swarm_snapshot`] for whoever asks for the team and not for what it wrote: of the messages it has the
+    /// newest alone, for its number. A long board is many megabytes, and this is asked with each turn and each post.
+    pub fn get_swarm_team(&self, swarm_id: &str) -> Result<SwarmSnapshot> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms.get(swarm_id).ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        Ok(inst.snapshot_with(inst.messages.last().cloned().into_iter().collect()))
+    }
+
     fn sticky_path(&self) -> PathBuf {
         self.swarms_root.join("sticky.json")
     }
@@ -5941,13 +6023,20 @@ fn load_board_jsonl(path: &Path) -> Result<(Vec<SwarmBoardMessage>, bool)> {
     Ok((messages, repair))
 }
 
-fn load_swarm_from_dir(dir: &Path) -> Result<SwarmInstance> {
+/// Whether a board that is read is put right on the disk too, where a crash cut it off.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Load {
+    AndRepair,
+    Only,
+}
+
+fn load_swarm_from_dir(dir: &Path, load: Load) -> Result<SwarmInstance> {
     crate::store::transaction::run(&dir.join("board.lock"), Duration::from_secs(2), || {
-        load_swarm_locked(dir)
+        load_swarm_locked(dir, load)
     })
 }
 
-fn load_swarm_locked(dir: &Path) -> Result<SwarmInstance> {
+fn load_swarm_locked(dir: &Path, load: Load) -> Result<SwarmInstance> {
     let plan_path = dir.join("plan.json");
     let mut plan: SwarmPlan = crate::store::read_json(&plan_path)?
         .ok_or_else(|| anyhow!("missing or empty {}", plan_path.display()))?;
@@ -6016,9 +6105,9 @@ fn load_swarm_locked(dir: &Path) -> Result<SwarmInstance> {
         inst
     };
 
-    if repair {
+    if repair && load == Load::AndRepair {
         instance.persist_board_atomic()?;
-    } else {
+    } else if !repair {
         instance.board_bytes = fs::metadata(&board_path)?.len();
     }
     if let Some(overview) = crate::store::read_json::<PublishedSwarmOverview>(&dir.join("overview.json"))? {
@@ -6426,26 +6515,43 @@ pub mod commands {
     use tauri::Emitter as _;
 
     use super::{
-        normalize_channel, PostMessageOptions, PublishedSwarmOverview, SwarmBoardMessage,
+        normalize_channel, PublishedSwarmOverview, SwarmBoardMessage,
         SwarmHostStats, SwarmMachineTarget, SwarmManager, SwarmMember, SwarmMemberState,
         SwarmOverviewInput, SwarmPlan, SwarmPlanTask, SwarmSnapshot, SwarmStickyConfig,
         SwarmStickyUpdate, SwarmStickyUpdated, SwarmSummary, SwarmThread, SwarmWorkspaceMode,
         SWARM_STICKY_UPDATED_EVENT,
     };
 
-    /// Route a swarm command through the attached local runtime's live [`crate::swarm_host::SwarmHost`]
-    /// when available (so UI actions share state with MCP tools, spawn real child tabs, cancel turns on
-    /// kill, and pump wakes), falling back to the desktop [`SwarmManager`] when detached.
-    async fn run_or_fallback<T, F>(
+    /// Hand a swarm command to the attached local runtime's live [`crate::swarm_host::SwarmHost`], which shares its
+    /// state with the MCP tools, starts and stops the agents, and wakes them. Without a runtime it is refused: written
+    /// from here, a change would reach no agent, and the runtime would take the board for another's.
+    async fn change<T>(
+        app_state: tauri::State<'_, crate::AppState>,
+        operation: &'static str,
+        params: Value,
+    ) -> Result<T, String>
+    where
+        T: DeserializeOwned + Send + 'static,
+    {
+        let sessions = app_state.sessions().map_err(|e| format!("{e:#}"))?;
+        tauri::async_runtime::spawn_blocking(move || sessions.swarm(operation, params).map_err(|e| format!("{e:#}")))
+            .await
+            .map_err(|e| format!("{e:#}"))?
+    }
+
+    /// Read through the runtime; while none is attached, `from_disk` is given what stands on the disk now: all swarms,
+    /// or `only` one.
+    async fn read<T, F>(
         app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         operation: &'static str,
         params: Value,
-        fallback: F,
+        only: Option<String>,
+        from_disk: F,
     ) -> Result<T, String>
     where
         T: DeserializeOwned + Send + 'static,
-        F: FnOnce(Arc<SwarmManager>) -> anyhow::Result<T> + Send + 'static,
+        F: FnOnce(SwarmManager) -> anyhow::Result<T> + Send + 'static,
     {
         let sessions = app_state.sessions().ok();
         let mgr = manager.inner().clone();
@@ -6453,7 +6559,7 @@ pub mod commands {
             if let Some(sessions) = sessions {
                 return sessions.swarm(operation, params).map_err(|e| format!("{e:#}"));
             }
-            fallback(mgr).map_err(|e| format!("{e:#}"))
+            mgr.as_on_disk(only.as_deref()).and_then(from_disk).map_err(|e| format!("{e:#}"))
         })
         .await
         .map_err(|e| format!("{e:#}"))?
@@ -6463,7 +6569,6 @@ pub mod commands {
     #[allow(clippy::too_many_arguments)]
     pub async fn swarm_create(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
         title: String,
         goal: String,
         root_dir: String,
@@ -6487,62 +6592,13 @@ pub mod commands {
             "newTask": new_task,
             "force": force,
         });
-        let start_new_task = new_task.unwrap_or(false);
-        let force_supersede = force.unwrap_or(false);
-        run_or_fallback(app_state, manager, "create", params, move |mgr| {
-            let root_dir = match root_dir.trim() {
-                "" => String::new(),
-                raw => super::validated_swarm_root(raw, None)?,
-            };
-            let sid = session_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let tid = tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            let mut snap = match (sid, tid) {
-                (Some(s), Some(t)) if start_new_task => mgr.start_new_task_on_coordinator(
-                    s,
-                    t,
-                    root_dir,
-                    title,
-                    goal,
-                    coordinator_model.clone(),
-                    force_supersede,
-                )?,
-                (Some(s), Some(t)) => mgr.register_or_get_coordinator(
-                    s,
-                    t,
-                    root_dir,
-                    title,
-                    goal,
-                    coordinator_model.clone(),
-                )?,
-                _ => mgr.create_swarm_with_options(
-                    title,
-                    goal,
-                    root_dir,
-                    coordinator_model.clone(),
-                    session_id,
-                    tab_id,
-                )?,
-            };
-            if coordinator_agent.is_some() || coordinator_effort.is_some() {
-                let _ = mgr.switch_model_with_options(
-                    &snap.swarm_id,
-                    "coordinator",
-                    coordinator_model,
-                    coordinator_agent,
-                    coordinator_effort,
-                )?;
-                snap = mgr.get_swarm_snapshot(&snap.swarm_id)?;
-            }
-            Ok(snap)
-        })
-        .await
+        change(app_state, "create", params).await
     }
 
     #[tauri::command]
     #[allow(clippy::too_many_arguments)]
     pub async fn swarm_remote_turn_completed(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
         session_id: String,
         tab_id: String,
         summary: Option<String>,
@@ -6558,10 +6614,7 @@ pub mod commands {
             "error": error,
             "turnSeq": turn_seq,
         });
-        run_or_fallback(app_state, manager, "remoteTurnCompleted", params, move |_mgr| {
-            Ok(json!({ "relayed": false }))
-        })
-        .await
+        change(app_state, "remoteTurnCompleted", params).await
     }
 
     /// A device answers again: stop the workers killed while it was away, then send what waits
@@ -6569,12 +6622,8 @@ pub mod commands {
     #[tauri::command]
     pub async fn swarm_resume_remote_workers(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
     ) -> Result<serde_json::Value, String> {
-        run_or_fallback(app_state, manager, "resumeRemoteWorkers", json!({}), move |_mgr| {
-            Ok(json!({ "delivered": 0 }))
-        })
-        .await
+        change(app_state, "resumeRemoteWorkers", json!({})).await
     }
 
     #[tauri::command]
@@ -6582,7 +6631,7 @@ pub mod commands {
         app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
     ) -> Result<Vec<SwarmSummary>, String> {
-        run_or_fallback(app_state, manager, "list", json!({}), move |mgr| {
+        read(app_state, manager, "list", json!({}), None, move |mgr| {
             Ok(mgr.list_swarms())
         })
         .await
@@ -6637,10 +6686,11 @@ pub mod commands {
         app_state: tauri::State<'_, crate::AppState>,
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
+        with_messages: Option<bool>,
     ) -> Result<SwarmSnapshot, String> {
-        let params = json!({ "swarmId": swarm_id });
-        run_or_fallback(app_state, manager, "getSnapshot", params, move |mgr| {
-            mgr.get_swarm_snapshot(&swarm_id)
+        let params = json!({ "swarmId": swarm_id, "withMessages": with_messages });
+        read(app_state, manager, "getSnapshot", params, Some(swarm_id.clone()), move |mgr| {
+            if with_messages == Some(false) { mgr.get_swarm_team(&swarm_id) } else { mgr.get_swarm_snapshot(&swarm_id) }
         })
         .await
     }
@@ -6652,7 +6702,7 @@ pub mod commands {
         swarm_id: String,
     ) -> Result<SwarmSnapshot, String> {
         let params = json!({ "swarmId": swarm_id });
-        run_or_fallback(app_state, manager, "get", params, move |mgr| {
+        read(app_state, manager, "get", params, Some(swarm_id.clone()), move |mgr| {
             mgr.get_swarm_snapshot(&swarm_id)
         })
         .await
@@ -6662,7 +6712,6 @@ pub mod commands {
     #[allow(clippy::too_many_arguments)]
     pub async fn swarm_add_worker(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         name: String,
         role: Option<String>,
@@ -6694,37 +6743,12 @@ pub mod commands {
             "sessionId": session_id,
             "tabId": tab_id,
         });
-        run_or_fallback(app_state, manager, "addWorker", params, move |mgr| {
-            let mut member = mgr.add_worker_configured(
-                &swarm_id,
-                name,
-                role.unwrap_or_default(),
-                agent,
-                model.unwrap_or_default(),
-                effort,
-                workspace_mode.unwrap_or_default(),
-                brief,
-                machine_target,
-                owned_slice,
-                thread_id,
-                &super::WorkerWorkspaceRequest::default(),
-                None,
-            )?;
-            if let (Some(sid), Some(tid)) = (
-                session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-            ) {
-                member = mgr.bind_member_tab(&swarm_id, &member.name, sid, tid)?;
-            }
-            Ok(member)
-        })
-        .await
+        change(app_state, "addWorker", params).await
     }
 
     #[tauri::command]
     pub async fn swarm_switch_model(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         name: String,
         model: Option<String>,
@@ -6738,17 +6762,13 @@ pub mod commands {
             "agent": agent,
             "effort": effort,
         });
-        run_or_fallback(app_state, manager, "switchModel", params, move |mgr| {
-            mgr.switch_model_with_options(&swarm_id, &name, model, agent, effort)
-        })
-        .await
+        change(app_state, "switchModel", params).await
     }
 
     #[tauri::command]
     #[allow(clippy::too_many_arguments)]
     pub async fn swarm_post_message(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         author: String,
         text: String,
@@ -6766,21 +6786,7 @@ pub mod commands {
             "tags": tags,
             "channel": channel,
         });
-        run_or_fallback(app_state, manager, "postMessage", params, move |mgr| {
-            mgr.post_message_with_options(
-                &swarm_id,
-                author,
-                text,
-                PostMessageOptions {
-                    thread_id,
-                    reply_to_seq,
-                    tags: tags.unwrap_or_default(),
-                    channel,
-                    is_control: false,
-                },
-            )
-        })
-        .await
+        change(app_state, "postMessage", params).await
     }
 
     #[tauri::command]
@@ -6803,14 +6809,13 @@ pub mod commands {
             "member": member,
             "channel": channel,
         });
-        run_or_fallback(app_state, manager, "readBoard", params, move |mgr| {
+        read(app_state, manager, "readBoard", params, Some(swarm_id.clone()), move |mgr| {
             let mut messages = match (
                 member.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 seqs.as_deref(),
             ) {
-                (Some(m), None) => mgr
-                    .read_for_member(&swarm_id, m, since.unwrap_or(0), limit)?
-                    .messages,
+                // Its read mark is the runtime's to move.
+                (Some(m), None) => mgr.peek_for_member(&swarm_id, m, since.unwrap_or(0), u64::MAX, limit.unwrap_or(usize::MAX))?,
                 _ => mgr.read_board(&swarm_id, since, limit, seqs.as_deref())?,
             };
             if let Some(ch) = channel
@@ -6834,7 +6839,6 @@ pub mod commands {
     #[tauri::command]
     pub async fn swarm_mark_read(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         up_to_seq: Option<u64>,
         member: Option<String>,
@@ -6844,16 +6848,12 @@ pub mod commands {
             "upToSeq": up_to_seq,
             "member": member,
         });
-        run_or_fallback(app_state, manager, "markRead", params, move |mgr| {
-            mgr.mark_read(&swarm_id, up_to_seq, member.as_deref())
-        })
-        .await
+        change(app_state, "markRead", params).await
     }
 
     #[tauri::command]
     pub async fn swarm_update_plan(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         goal: Option<String>,
         tasks: Option<Vec<SwarmPlanTask>>,
@@ -6865,16 +6865,12 @@ pub mod commands {
             "tasks": tasks,
             "threads": threads,
         });
-        run_or_fallback(app_state, manager, "updatePlan", params, move |mgr| {
-            mgr.update_plan(&swarm_id, goal, tasks, threads)
-        })
-        .await
+        change(app_state, "updatePlan", params).await
     }
 
     #[tauri::command]
     pub async fn swarm_update_member_state(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         name: String,
         state: SwarmMemberState,
@@ -6884,16 +6880,12 @@ pub mod commands {
             "name": name,
             "state": state,
         });
-        run_or_fallback(app_state, manager, "updateMemberState", params, move |mgr| {
-            mgr.update_member_state(&swarm_id, &name, state)
-        })
-        .await
+        change(app_state, "updateMemberState", params).await
     }
 
     #[tauri::command]
     pub async fn swarm_kill_worker(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         name: String,
     ) -> Result<SwarmMember, String> {
@@ -6901,16 +6893,12 @@ pub mod commands {
             "swarmId": swarm_id,
             "name": name,
         });
-        run_or_fallback(app_state, manager, "killWorker", params, move |mgr| {
-            mgr.kill_worker(&swarm_id, &name)
-        })
-        .await
+        change(app_state, "killWorker", params).await
     }
 
     #[tauri::command]
     pub async fn swarm_publish_overview(
         app_state: tauri::State<'_, crate::AppState>,
-        manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         overview: SwarmOverviewInput,
     ) -> Result<PublishedSwarmOverview, String> {
@@ -6918,10 +6906,7 @@ pub mod commands {
             "swarmId": swarm_id,
             "overview": overview,
         });
-        run_or_fallback(app_state, manager, "publishOverview", params, move |mgr| {
-            mgr.publish_overview(&swarm_id, overview)
-        })
-        .await
+        change(app_state, "publishOverview", params).await
     }
 
     #[tauri::command]
@@ -6931,7 +6916,7 @@ pub mod commands {
         swarm_id: String,
     ) -> Result<Option<PublishedSwarmOverview>, String> {
         let params = json!({ "swarmId": swarm_id });
-        run_or_fallback(app_state, manager, "getOverview", params, move |mgr| {
+        read(app_state, manager, "getOverview", params, Some(swarm_id.clone()), move |mgr| {
             mgr.get_overview(&swarm_id)
         })
         .await
@@ -6944,7 +6929,7 @@ pub mod commands {
         swarm_id: String,
     ) -> Result<SwarmHostStats, String> {
         let params = json!({ "swarmId": swarm_id });
-        run_or_fallback(app_state, manager, "hostStats", params, move |mgr| {
+        read(app_state, manager, "hostStats", params, Some(swarm_id.clone()), move |mgr| {
             mgr.get_host_stats(&swarm_id)
         })
         .await
@@ -8110,7 +8095,7 @@ mod tests {
         let cp: SwarmCheckpoint = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(cp.board_head, 8);
         assert!(cp.messages.is_empty());
-        let loaded = load_swarm_from_dir(&dir).unwrap();
+        let loaded = load_swarm_from_dir(&dir, Load::AndRepair).unwrap();
         assert_eq!(loaded.messages.len(), 8);
         assert_eq!(loaded.plan.members[0].last_read_seq, 8);
     }
@@ -8130,12 +8115,133 @@ mod tests {
         let recovered = SwarmManager::with_root(tmp.path().into()).unwrap();
         assert_eq!(recovered.take_wake_if(&id, |_| true).unwrap().through, 1);
         let next = recovered.post_message(&id, "alice", "next").unwrap();
-        let loaded = load_swarm_from_dir(&dir).unwrap();
+        let loaded = load_swarm_from_dir(&dir, Load::AndRepair).unwrap();
         assert_eq!(loaded.messages, vec![post, next]);
         assert_eq!(loaded.uncertain_deliveries.len(), 1);
         assert!(loaded.pending.is_empty());
-        assert!(mgr.post_message(&id, "alice", "stale writer").is_err());
+        let refused = mgr.post_message(&id, "alice", "stale writer").unwrap_err().to_string();
+        assert!(refused.contains("Restart TerminalX"), "what to do, in plain words: {refused}");
         assert_eq!(mgr.read_board(&id, None, None, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_message_on_the_board_is_sent_also_when_the_files_beside_it_cannot_be_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("full", "test", "").unwrap().swarm_id;
+        mgr.park(&id, "coordinator", 0, SwarmWakeMode::Mentions).unwrap();
+        let checkpoint = tmp.path().join(&id).join("checkpoint.json");
+        let kept = fs::read(&checkpoint).unwrap();
+        // Nothing can be written there any more, as on a full disk.
+        fs::remove_file(&checkpoint).unwrap();
+        fs::create_dir(&checkpoint).unwrap();
+
+        let mut events = mgr.subscribe_all();
+        let sent = mgr.post_message(&id, "alice", "@coordinator hello").expect("it stands on the board");
+        assert!(matches!(events.try_recv(), Ok(SwarmBoardEvent::MessagePosted { message, .. }) if message == sent), "and the window hears of it");
+        assert_eq!(mgr.take_wake_if(&id, |_| true).unwrap().through, sent.seq, "its reader is woken");
+
+        fs::remove_dir(&checkpoint).unwrap();
+        fs::write(&checkpoint, kept).unwrap();
+        let again = SwarmManager::with_root(tmp.path().into()).unwrap();
+        assert_eq!(again.read_board(&id, None, None, None).unwrap(), [sent.clone()]);
+        assert_eq!(again.take_wake_if(&id, |_| true).unwrap().through, sent.seq);
+    }
+
+    #[test]
+    fn an_agent_that_is_handed_a_part_of_its_messages_is_woken_for_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("long", "test", "").unwrap().swarm_id;
+        mgr.park(&id, "coordinator", 0, SwarmWakeMode::Mentions).unwrap();
+        let long = "a".repeat(BOARD_READ_BYTES / 3);
+        for _ in 0..5 {
+            mgr.post_message(&id, "alice", format!("@coordinator {long}")).unwrap();
+        }
+        let wake = || {
+            let wake = mgr.take_wake_if(&id, |_| true)?;
+            mgr.ack_wake(&id, &wake, true).unwrap();
+            Some(wake.through)
+        };
+        let read = |since: u64, limit: usize| {
+            let read = mgr.read_for_member_keeping_rest(&id, "coordinator", since, limit).unwrap();
+            (read.messages.iter().map(|m| m.seq).collect::<Vec<_>>(), read.more)
+        };
+        assert_eq!(wake(), Some(5));
+        assert_eq!(read(0, 100), (vec![1, 2], true), "no more than one answer holds");
+        // It takes that for all, and ends its turn.
+        let (member, quietly) = mgr.on_turn_finished_detailed(&id, "coordinator", SwarmTurnOutcome::Completed).unwrap();
+        assert!(member.is_live() && !quietly, "it did not ignore what it was woken for");
+        assert_eq!(wake(), Some(5));
+        assert_eq!(read(2, 1), (vec![3], true), "a limit leaves the rest unread too");
+        mgr.on_turn_finished(&id, "coordinator", SwarmTurnOutcome::Completed).unwrap();
+        assert_eq!(wake(), Some(5));
+        assert_eq!(read(3, 100), (vec![4, 5], false));
+        mgr.on_turn_finished(&id, "coordinator", SwarmTurnOutcome::Completed).unwrap();
+        assert_eq!(wake(), None);
+
+        // One message that is longer than an answer comes whole, and one that reads nothing is still found out.
+        mgr.post_message(&id, "alice", format!("@coordinator {long}{long}{long}{long}")).unwrap();
+        assert_eq!(wake(), Some(6));
+        let (_, quietly) = mgr.on_turn_finished_detailed(&id, "coordinator", SwarmTurnOutcome::Completed).unwrap();
+        assert!(quietly);
+        assert_eq!(read(5, 100), (vec![6], false));
+
+        let before = mgr.get_swarm_team(&id).unwrap().workers;
+        let newest = mgr.newest_for_member(&id, "coordinator", 100).unwrap();
+        assert_eq!(newest.messages.iter().map(|m| m.seq).collect::<Vec<_>>(), [6], "the newest that fit");
+        assert_eq!(mgr.get_swarm_team(&id).unwrap().workers, before);
+    }
+
+    #[test]
+    fn who_asks_for_the_team_is_not_given_its_whole_board() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("team", "test", "").unwrap().swarm_id;
+        assert!(mgr.get_swarm_team(&id).unwrap().messages.is_empty());
+        for n in 0..3 { mgr.post_message(&id, "alice", format!("note {n}")).unwrap(); }
+        let (team, whole) = (mgr.get_swarm_team(&id).unwrap(), mgr.get_swarm_snapshot(&id).unwrap());
+        assert_eq!((team.messages.len(), whole.messages.len()), (1, 3));
+        assert_eq!(team.messages.last(), whole.messages.last(), "the newest, for its number");
+        assert_eq!((team.workers, team.root_dir, team.title), (whole.workers, whole.root_dir, whole.title));
+
+        // Two days of a team that writes a lot. Asked with each turn and each post, this must not grow with the board.
+        let size = |snapshot: SwarmSnapshot| serde_json::to_vec(&snapshot).unwrap().len();
+        let short = size(mgr.get_swarm_team(&id).unwrap());
+        {
+            let mut swarms = mgr.swarms.write().unwrap();
+            let inst = swarms.get_mut(&id).unwrap();
+            let like = inst.messages[2].clone();
+            inst.messages.extend((4..=5_000).map(|seq| SwarmBoardMessage { seq, text: "a".repeat(2_000), ..like.clone() }));
+        }
+        assert!(size(mgr.get_swarm_snapshot(&id).unwrap()) > 10_000_000);
+        assert!(size(mgr.get_swarm_team(&id).unwrap()) < short + 2_100, "one message, however many there are");
+    }
+
+    #[test]
+    fn a_look_at_the_disk_beside_a_running_team_shows_its_board_and_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let window = SwarmManager::empty(tmp.path().into());
+        let id = mgr.create_swarm("look", "test", "").unwrap().swarm_id;
+        let other = mgr.create_swarm("beside", "test", "").unwrap().swarm_id;
+        mgr.post_message(&id, "alice", "first").unwrap();
+        let files = |id: &str| ["plan.json", "members.json", "checkpoint.json", "board.jsonl"].map(|name| fs::read(tmp.path().join(id).join(name)).unwrap());
+
+        let before = files(&id);
+        let look = window.as_on_disk(Some(&id)).unwrap();
+        assert_eq!(look.read_board(&id, None, None, None).unwrap().len(), 1, "as it is now, not as the window found it");
+        assert!(look.get_swarm_snapshot(&other).is_err(), "only what was asked for");
+        assert_eq!(window.as_on_disk(None).unwrap().list_swarms().len(), 2);
+        assert!(window.list_swarms().is_empty(), "the window keeps no team of its own");
+        assert_eq!(files(&id), before);
+        mgr.post_message(&id, "alice", "second").expect("the runtime is not shut out");
+
+        // Also a line that a crash cut off stays for the runtime to put right.
+        fs::OpenOptions::new().append(true).open(tmp.path().join(&id).join("board.jsonl")).unwrap().write_all(b"{\"text\":\"ha").unwrap();
+        let before = files(&id);
+        assert_eq!(window.as_on_disk(Some(&id)).unwrap().read_board(&id, None, None, None).unwrap().len(), 2);
+        assert_eq!(files(&id), before);
     }
 
     #[test]
@@ -8145,13 +8251,13 @@ mod tests {
         let id = mgr.create_swarm("legacy", "test", "").unwrap().swarm_id;
         let dir = tmp.path().join(&id);
         let first = mgr.post_message(&id, "coordinator", "first").unwrap();
-        let mut old = serde_json::to_value(load_swarm_from_dir(&dir).unwrap().build_checkpoint()).unwrap();
+        let mut old = serde_json::to_value(load_swarm_from_dir(&dir, Load::AndRepair).unwrap().build_checkpoint()).unwrap();
         old.as_object_mut().unwrap().remove("boardHead");
         crate::store::write_json(&dir.join("checkpoint.json"), &old).unwrap();
         fs::remove_file(dir.join("board.jsonl")).unwrap();
         let reopened = SwarmManager::with_root(tmp.path().into()).unwrap();
         let second = reopened.post_message(&id, "coordinator", "second").unwrap();
-        assert_eq!(load_swarm_from_dir(&dir).unwrap().messages, vec![first, second]);
+        assert_eq!(load_swarm_from_dir(&dir, Load::AndRepair).unwrap().messages, vec![first, second]);
     }
 
     #[test]

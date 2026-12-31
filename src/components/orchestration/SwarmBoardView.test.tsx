@@ -430,8 +430,11 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(screen.getByTestId("swarm-worker-held-queued").textContent).toBe("Waits for a free place2 messages unread");
     expect(screen.getByTestId("swarm-worker-held-silent").textContent).toBe("Could not be reached1 message unread");
     expect(screen.getByTestId("swarm-worker-held-cut").textContent).toBe("Cut off when TerminalX closed. Write to it to go on.");
+    const groupOf = (handle: string) => screen.getByTestId(`swarm-member-row-${handle}`).closest("section")?.querySelector("h3")?.textContent;
+    expect(["queued", "silent", "cut"].map(groupOf), "none of them is ready for more").toEqual(["Held up3", "Held up3", "Held up3"]);
     rerender(<SwarmBoardView state={board("working")} initialTab="members" />);
     expect(screen.queryByTestId("swarm-worker-held-queued")).toBeNull();
+    expect(groupOf("queued")).toBe("Working3");
   });
 
   it("lists an agent that needs the person under Needs you, and under no other heading", () => {

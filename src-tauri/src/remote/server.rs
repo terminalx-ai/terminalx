@@ -1704,7 +1704,7 @@ impl WorkspaceRpc {
         let Ok(host) = self.swarm_host() else {
             return;
         };
-        let Ok(snap) = host.manager().get_swarm_snapshot(swarm_id) else {
+        let Ok(snap) = host.manager().get_swarm_team(swarm_id) else {
             return;
         };
         if !self.owns_swarm(&snap, None) {
@@ -4963,7 +4963,7 @@ impl WorkspaceRpc {
         let host = self.swarm_host()?;
         let snap = host
             .manager()
-            .get_swarm_snapshot(swarm_id)
+            .get_swarm_team(swarm_id)
             .map_err(|_| RpcError::not_found(format!("swarm '{swarm_id}' not found")))?;
         if !self.owns_swarm(&snap, None) {
             return Err(RpcError::not_found(format!("swarm '{swarm_id}' not found")));
@@ -5141,7 +5141,7 @@ impl WorkspaceRpc {
             .list_swarms()
             .into_iter()
             .filter(|summary| {
-                let Ok(snap) = mgr.get_swarm_snapshot(&summary.swarm_id) else {
+                let Ok(snap) = mgr.get_swarm_team(&summary.swarm_id) else {
                     return false;
                 };
                 if !self.owns_swarm(&snap, ids.as_ref()) {
@@ -5174,7 +5174,11 @@ impl WorkspaceRpc {
             return Err(RpcError::forbidden("swarm.getSnapshot needs view access"));
         }
         let swarm_id = required_str(&params, "swarmId")?;
-        let (_, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, team) = self.own_swarm(peer, &params, swarm_id)?;
+        if params["withMessages"].as_bool() == Some(false) {
+            return Ok(json!({ "snapshot": team }));
+        }
+        let snap = host.manager().get_swarm_snapshot(swarm_id).map_err(Self::swarm_error)?;
         Ok(json!({ "snapshot": snap }))
     }
 
