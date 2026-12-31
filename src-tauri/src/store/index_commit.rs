@@ -15,8 +15,8 @@
 //!   from the others in its commit.
 //! - When the save fails, every change in it fails, and none of it is made.
 //! - One exception: a caller that hears nothing of its save for 30 seconds gets
-//!   an error that says so, and its change may still be saved after that. Only
-//!   a change that broke the rule below can bring this about.
+//!   an error that says so, and its change may still be saved after that. That
+//!   takes a disk that stands still, or a change that broke the rule below.
 //!
 //! What it may not do: take a lock that a caller holds while it waits here,
 //! such as a tab's runtime. That caller waits for the save, and the save for

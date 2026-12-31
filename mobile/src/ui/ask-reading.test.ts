@@ -80,6 +80,8 @@ describe("what runs, or says where something goes", () => {
     ["a text that such a tool may run", { toolName: "mcp__term__type", input: { text: "rm -rf\u00A0/tmp/x /" } }],
     ["an address in a message", { toolName: "mcp__mail__send", input: { to: "a@b.c", body: "https://exa\u00A0mple.com" } }],
     ["a field that a file tool does not write", { toolName: "Write", input: { file_path: "a", content: "x", hook: "ls\u00A0-l x" } }],
+    ["text under a field that a file tool does not write", { toolName: "Write", input: { file_path: "a", content: "x", hook: { text: "ls\u00A0-l x" } } }],
+    ["what lies under a list's own unknown field", { toolName: "TodoWrite", input: { todos: { hook: { content: "ls\u00A0x y" } } } }],
     ["one word in a field nobody knows", { toolName: "deploy", input: { stage: "prod\u00A0" } }],
     ["the title that is all there is of a request", { toolName: "edit", title: odd, input: { locations: null } }],
   ])("so is %s", (_what, over) => {
@@ -91,7 +93,7 @@ it.each<[string, Partial<PendingAsk>]>([
   ["an edit's old and new text", { toolName: "Edit", input: { file_path: "a.ts", old_string: "\u0394t", new_string: "10\u00A0km" } }],
   ["edits in a list", { toolName: "MultiEdit", input: { file_path: "a.ts", edits: [{ old_string: "a", new_string: "\u2764\uFE0F" }] } }],
   ["a plan", { toolName: "ExitPlanMode", input: { plan: "1\uFE0F\u20E3 Start with \u0394t" } }],
-  ["a list of things to do", { toolName: "TodoWrite", input: { todos: [{ content: "Ship it \u2764\uFE0F", status: "pending" }] } }],
+  ["a list of things to do", { toolName: "TodoWrite", input: { todos: [{ content: "Ship it \u2764\uFE0F", activeForm: "Shipping it \u2764\uFE0F", status: "pending" }] } }],
   ["what the agent says of its command", { toolName: "Bash", input: { command: "ls", description: "List it \u2764\uFE0F" }, description: "List it \u2764\uFE0F" }],
 ])("allows ordinary writing in %s", (_what, over) => {
   expect(unreadable(ask(over))).toBeNull();
