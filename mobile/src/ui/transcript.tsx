@@ -90,7 +90,8 @@ export function PermissionCard({ ask, connected, answering, error, onRespond }: 
   const sent = words.rest ? JSON.stringify(words.rest, null, 2) : "";
   const open = all || !words.subject || !isPlainTool(ask.toolName);
   const left = all ? 0 : Math.max(0, sent.length - SENT_AT_ONCE);
-  const hidden = unreadable(ask);
+  // The whole of a long file is read for it, and the card is drawn again with each word of the chat.
+  const hidden = useMemo(() => unreadable(ask), [ask]);
   const deny = options.find((option) => option.kind === "deny") ?? null;
   // Every yes is withheld with it: one that also holds for the next time allows more, not less.
   const allow = hidden ? null : options.find((option) => option.kind === "allow_once") ?? null;

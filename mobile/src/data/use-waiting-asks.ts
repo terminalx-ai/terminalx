@@ -28,6 +28,11 @@ export function quickAnswers(ask: PendingAsk): QuickAnswer[] {
 /** The computer a row is on, where the list holds more than one computer's. */
 export interface AskPlace { api: HostApi; hostId: string; connected: boolean }
 
+/**
+ * One request, for good. An agent's own number for it (`acp:1`) comes again in another chat, and in the same one after
+ * a restart; its place in the conversation does not.
+ */
+const settledKey = (hostId: string, row: ChatRow, ask: PendingAsk) => `${hostId}:${row.session.id}:${row.tabId}:${ask.requestId}:${ask.seq}`;
 const readKey = (hostId: string, row: ChatRow) => `${hostId}:${row.session.id}:${row.tabId}:${row.status.status.id}:${row.time}`;
 
 /**
@@ -69,7 +74,7 @@ export function useWaitingAsks({ api, hostId, connected, rows, most = WAITING_RE
     // Connected again, what could not be read is read at once.
     for (const { key, connected: reached } of places) { const read = failed.current.get(key); if (!reached && read) read.at = 0; }
     const reachable = places.filter((place) => place.connected && typeof place.api?.tail === "function");
-    for (const { row, api: from, key } of reachable) {
+    for (const { row, api: from, hostId: at, key } of reachable) {
       // A question that was read without knowing whether this phone may answer it is asked about again.
       const before = failed.current.get(key);
       if ((key in read && !before) || inFlight.current.has(key) || (before && before.at > Date.now())) continue;
@@ -81,7 +86,7 @@ export function useWaitingAsks({ api, hostId, connected, rows, most = WAITING_RE
         typeof from.canDrive === "function" ? from.canDrive().catch(() => null) : false,
         typeof from.features === "function" ? from.features().catch(() => null) : ({} as { questions?: number }),
       ]).then(([page, drives, features]) => {
-        const ask = buildTranscript(page.events, true).pendingAsks.find((candidate) => !settled.current.has(candidate.requestId));
+        const ask = buildTranscript(page.events, true).pendingAsks.find((candidate) => !settled.current.has(settledKey(at, row, candidate)));
         const permission = ask?.kind === "permission";
         if (mounted.current) setRead((current) => ({ ...current, [key]: ask ? { ask, tabId: row.tabId, answerable: drives === true && (permission || features?.questions === 1) } : null }));
         return !ask || (drives !== null && (permission || features !== null));
@@ -105,7 +110,7 @@ export function useWaitingAsks({ api, hostId, connected, rows, most = WAITING_RE
   const askOf = useCallback((row: ChatRow): WaitingAsk | null => { const place = whereIs(row); return place ? read[readKey(place.hostId, row)] ?? null : null; }, [read, whereIs]);
 
   /** Whether the answer arrived. False also where none was sent, because another is under way. */
-  const settle = useCallback(async (row: ChatRow, place: AskPlace, requestId: string, work: () => Promise<{ answered: true } | { answered: false; message: string }>): Promise<boolean> => {
+  const settle = useCallback(async (row: ChatRow, place: AskPlace, ask: PendingAsk, work: () => Promise<{ answered: true } | { answered: false; message: string }>): Promise<boolean> => {
     if (busy.current) return false;
     busy.current = true;
     const key = readKey(place.hostId, row);
@@ -115,7 +120,7 @@ export function useWaitingAsks({ api, hostId, connected, rows, most = WAITING_RE
       const result = await work();
       if (!result.answered) { setErrors((current) => ({ ...current, [row.key]: result.message })); return false; }
       // Answered: the row stops asking at once, and is read again for whatever else its agent asks.
-      settled.current.add(requestId);
+      settled.current.add(settledKey(place.hostId, row, ask));
       setRead(({ [key]: _answered, ...rest }) => rest);
       onAnswered?.(row);
       return true;
@@ -131,12 +136,12 @@ export function useWaitingAsks({ api, hostId, connected, rows, most = WAITING_RE
   const respond = useCallback((row: ChatRow, optionId: string): Promise<boolean> => {
     const waiting = askOf(row);
     const place = whereIs(row);
-    return waiting && place ? settle(row, place, waiting.ask.requestId, () => place.api.respondPermission(row.session.id, waiting.tabId, waiting.ask.requestId, optionId)) : Promise.resolve(false);
+    return waiting && place ? settle(row, place, waiting.ask, () => place.api.respondPermission(row.session.id, waiting.tabId, waiting.ask.requestId, optionId)) : Promise.resolve(false);
   }, [askOf, settle, whereIs]);
   const answer = useCallback((row: ChatRow, answers: Record<string, string>): Promise<boolean> => {
     const waiting = askOf(row);
     const place = whereIs(row);
-    return waiting && place ? settle(row, place, waiting.ask.requestId, () => place.api.answerQuestions(row.session.id, waiting.tabId, waiting.ask.requestId, answers)) : Promise.resolve(false);
+    return waiting && place ? settle(row, place, waiting.ask, () => place.api.answerQuestions(row.session.id, waiting.tabId, waiting.ask.requestId, answers)) : Promise.resolve(false);
   }, [askOf, settle, whereIs]);
 
   return { askOf, answering, errors, respond, answer };
