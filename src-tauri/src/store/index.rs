@@ -1724,6 +1724,11 @@ pub fn find(session_id: &str) -> Result<Option<SessionEntry>> {
     by_id.get(session_id).and_then(|&at| sessions.get(at)).map(|session| sessions.whole(session)).transpose()
 }
 
+/// The logs a session's tabs were reset to, by tab.
+fn snapshot_session_reset_logs(session: &SessionEntry) -> Vec<(&str, &serde_json::Value)> {
+    session.tabs.iter().filter_map(|tab| tab.unknown.get("resetLogId").map(|log| (tab.id.as_str(), log))).collect()
+}
+
 pub fn update_session<R>(session_id: &str, f: impl FnOnce(&mut SessionEntry) -> Result<R>) -> Result<R> {
     try_session(session_id, |s| {
         s.modified = now();
