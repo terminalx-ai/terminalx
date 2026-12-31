@@ -300,13 +300,11 @@ mod tests {
         format!("{{\"seq\":{seq}}}")
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn a_quota_counts_as_a_full_disk_on_each_system() {
-        // EDQUOT, which has another number on a Mac.
-        let quota = if cfg!(target_os = "macos") { 69 } else { 122 };
-        for (code, expected) in [(28, true), (quota, true), (13, false)] {
-            assert_eq!(full(&std::io::Error::from_raw_os_error(code)), expected, "{code}");
+    fn a_quota_counts_as_a_full_disk() {
+        use std::io::{Error, ErrorKind};
+        for (kind, expected) in [(ErrorKind::StorageFull, true), (ErrorKind::QuotaExceeded, true), (ErrorKind::PermissionDenied, false)] {
+            assert_eq!(full(&Error::from(kind)), expected, "{kind}");
         }
     }
 
