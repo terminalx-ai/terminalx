@@ -2186,7 +2186,7 @@ async fn runtime_agents_lists_installed_agents_with_models_efforts_and_modes() {
     assert_eq!(opus["isDefault"], true);
     assert!(opus["efforts"].as_array().unwrap().iter().any(|effort| effort == "high"));
     assert!(!agents[1]["models"].as_array().unwrap().is_empty(), "codex models come from its list");
-    let cloud = crate::structured_chat::vendor_cloud::vendor_cloud_supported_on_host().then(|| json!(true));
+    let cloud = crate::structured_chat::vendor_cloud::vendor_cloud_supported_on_host().then_some(json!(true));
     assert_eq!(claude.get("vendorCloud"), cloud.as_ref(), "Unix runtimes advertise Claude Cloud, and no others");
     assert_eq!(agents[1].get("vendorCloud"), cloud.as_ref(), "Unix runtimes advertise Codex Cloud, and no others");
     // A path on the VM never leaves it.
