@@ -1826,10 +1826,10 @@ impl WorkspaceRpc {
         let Ok(host) = self.swarm_host() else {
             return;
         };
-        let Ok(snap) = host.manager().get_swarm_snapshot(swarm_id) else {
+        let Ok((root_dir, member_sessions)) = host.manager().swarm_ownership_info(swarm_id) else {
             return;
         };
-        if !self.owns_swarm(&snap, None) {
+        if !self.owns_swarm_info(&root_dir, &member_sessions, None) {
             return;
         }
         let seq = self.swarm_event_seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -5196,7 +5196,12 @@ impl WorkspaceRpc {
             || super::session_target::owns_project(project_root, candidate)
     }
 
-    fn owns_swarm(&self, snap: &crate::swarm_board::SwarmSnapshot, ids: Option<&HashMap<String, String>>) -> bool {
+    fn owns_swarm_parts<'a>(
+        &self,
+        root_dir: &str,
+        member_sessions: impl IntoIterator<Item = &'a str>,
+        ids: Option<&HashMap<String, String>>,
+    ) -> bool {
         let owned_ids = if self.is_machine() && ids.is_none() {
             self.project_ids()
         } else {
@@ -5204,10 +5209,10 @@ impl WorkspaceRpc {
         };
         let ids = ids.or(owned_ids.as_ref());
 
-        let member_sessions: Vec<&str> = snap
-            .workers
-            .iter()
-            .filter_map(|w| w.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        let member_sessions: Vec<&str> = member_sessions
+            .into_iter()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .collect();
         if !member_sessions.is_empty() {
             if let Ok(sessions) = index::load() {
@@ -5219,7 +5224,7 @@ impl WorkspaceRpc {
             }
         }
 
-        let root = snap.root_dir.trim();
+        let root = root_dir.trim();
         if root.is_empty() {
             return false;
         }
@@ -5235,19 +5240,27 @@ impl WorkspaceRpc {
         }
     }
 
-    fn own_swarm(&self, peer: &Peer, params: &Value, swarm_id: &str) -> Result<(Arc<crate::swarm_host::SwarmHost>, crate::swarm_board::SwarmSnapshot), RpcError> {
-        let host = self.swarm_host()?;
-        let snap = host
-            .manager()
-            .get_swarm_snapshot(swarm_id)
-            .map_err(|_| RpcError::not_found(format!("swarm '{swarm_id}' not found")))?;
-        if !self.owns_swarm(&snap, None) {
-            return Err(RpcError::not_found(format!("swarm '{swarm_id}' not found")));
-        }
+    fn owns_swarm_info(
+        &self,
+        root_dir: &str,
+        member_sessions: &[String],
+        ids: Option<&HashMap<String, String>>,
+    ) -> bool {
+        self.owns_swarm_parts(root_dir, member_sessions.iter().map(String::as_str), ids)
+    }
+
+    fn check_swarm_project_param<'a>(
+        &self,
+        peer: &Peer,
+        params: &Value,
+        swarm_id: &str,
+        root_dir: &str,
+        member_sessions: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), RpcError> {
         if self.is_machine() && params.get("projectId").is_some_and(|v| !v.is_null()) {
             let project = self.project(peer, params)?;
-            let matches_project = Self::path_owned_by_project(&project.root, snap.root_dir.trim())
-                || snap.workers.iter().filter_map(|w| w.session_id.as_deref()).any(|sid| {
+            let matches_project = Self::path_owned_by_project(&project.root, root_dir.trim())
+                || member_sessions.into_iter().any(|sid| {
                     index::get(sid)
                         .ok()
                         .is_some_and(|s| Self::path_owned_by_project(&project.root, &s.project_path))
@@ -5258,6 +5271,57 @@ impl WorkspaceRpc {
                 )));
             }
         }
+        Ok(())
+    }
+
+    fn own_swarm_meta(
+        &self,
+        peer: &Peer,
+        params: &Value,
+        swarm_id: &str,
+    ) -> Result<(Arc<crate::swarm_host::SwarmHost>, crate::swarm_board::SwarmMeta), RpcError> {
+        let host = self.swarm_host()?;
+        let meta = host
+            .manager()
+            .get_swarm_meta(swarm_id)
+            .map_err(|_| RpcError::not_found(format!("swarm '{swarm_id}' not found")))?;
+        if !self.owns_swarm_parts(
+            &meta.root_dir,
+            meta.workers.iter().filter_map(|w| w.session_id.as_deref()),
+            None,
+        ) {
+            return Err(RpcError::not_found(format!("swarm '{swarm_id}' not found")));
+        }
+        self.check_swarm_project_param(
+            peer,
+            params,
+            swarm_id,
+            &meta.root_dir,
+            meta.workers.iter().filter_map(|w| w.session_id.as_deref()),
+        )?;
+        Ok((host, meta))
+    }
+
+    fn own_swarm(&self, peer: &Peer, params: &Value, swarm_id: &str) -> Result<(Arc<crate::swarm_host::SwarmHost>, crate::swarm_board::SwarmSnapshot), RpcError> {
+        let host = self.swarm_host()?;
+        let snap = host
+            .manager()
+            .get_swarm_snapshot(swarm_id)
+            .map_err(|_| RpcError::not_found(format!("swarm '{swarm_id}' not found")))?;
+        if !self.owns_swarm_parts(
+            &snap.root_dir,
+            snap.workers.iter().filter_map(|w| w.session_id.as_deref()),
+            None,
+        ) {
+            return Err(RpcError::not_found(format!("swarm '{swarm_id}' not found")));
+        }
+        self.check_swarm_project_param(
+            peer,
+            params,
+            swarm_id,
+            &snap.root_dir,
+            snap.workers.iter().filter_map(|w| w.session_id.as_deref()),
+        )?;
         Ok((host, snap))
     }
 
@@ -5417,20 +5481,20 @@ impl WorkspaceRpc {
             .list_swarms()
             .into_iter()
             .filter(|summary| {
-                let Ok(snap) = mgr.get_swarm_snapshot(&summary.swarm_id) else {
+                let Ok((root_dir, member_sessions)) = mgr.swarm_ownership_info(&summary.swarm_id) else {
                     return false;
                 };
-                if !self.owns_swarm(&snap, ids.as_ref()) {
+                if !self.owns_swarm_info(&root_dir, &member_sessions, ids.as_ref()) {
                     return false;
                 }
                 if let Some(sid) = session_filter {
-                    if !snap.workers.iter().any(|w| w.session_id.as_deref() == Some(sid)) {
+                    if !member_sessions.iter().any(|s| s == sid) {
                         return false;
                     }
                 }
                 if let Some(ref proj) = project_filter {
-                    let in_proj = Self::path_owned_by_project(&proj.root, snap.root_dir.trim())
-                        || snap.workers.iter().filter_map(|w| w.session_id.as_deref()).any(|sid| {
+                    let in_proj = Self::path_owned_by_project(&proj.root, root_dir.trim())
+                        || member_sessions.iter().any(|sid| {
                             index::get(sid)
                                 .ok()
                                 .is_some_and(|s| Self::path_owned_by_project(&proj.root, &s.project_path))
@@ -5559,7 +5623,7 @@ impl WorkspaceRpc {
             return Err(everyone_configuration_refusal());
         }
         let swarm_id = required_str(&params, "swarmId")?;
-        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, _) = self.own_swarm_meta(peer, &params, swarm_id)?;
 
         let author = match params.get("author") {
             None | Some(Value::Null) => "coordinator",
@@ -5654,7 +5718,7 @@ impl WorkspaceRpc {
 
     fn swarm_add_worker(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let swarm_id = required_str(&params, "swarmId")?;
-        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, snap) = self.own_swarm_meta(peer, &params, swarm_id)?;
 
         let name = required_str(&params, "name")?.to_string();
         let brief = required_str(&params, "brief")?.to_string();
@@ -5812,7 +5876,7 @@ impl WorkspaceRpc {
     fn swarm_switch_model(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let swarm_id = required_str(&params, "swarmId")?;
         let name = required_str(&params, "name")?;
-        let (host, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, snap) = self.own_swarm_meta(peer, &params, swarm_id)?;
         let handle = crate::swarm_board::normalize_handle(name);
         if let Some(member) = snap.workers.iter().find(|m| m.name == handle) {
             if let (Some(sid), Some(tid)) = (member.session_id.as_deref(), member.tab_id.as_deref()) {
@@ -5855,7 +5919,7 @@ impl WorkspaceRpc {
     fn swarm_kill_worker(&self, peer: &Peer, params: Value) -> Result<Value, RpcError> {
         let swarm_id = required_str(&params, "swarmId")?;
         let name = required_str(&params, "name")?;
-        let (host, _) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, _) = self.own_swarm_meta(peer, &params, swarm_id)?;
         let killed = host
             .kill_worker_reported(swarm_id, name)
             .map_err(Self::swarm_error)?;
