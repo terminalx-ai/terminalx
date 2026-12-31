@@ -2414,10 +2414,11 @@ fn active_deferred_runs() -> Result<Vec<(String, String)>> {
         }
     }
     let mut seeded = std::collections::HashSet::new();
-    for automation in automation_store::list()? {
-        for run in automation_store::list_runs(&automation.id)? {
-            if !run.status.is_terminal() && run.deferred_completion.is_some() {
-                seeded.insert((automation.id.clone(), run.run_id));
+    let (store_root, automations) = automation_store::list_cached_with_root()?;
+    for automation in automations.iter() {
+        for run in automation_store::list_active_runs_in(&store_root, &automation.id)?.iter() {
+            if run.deferred_completion.is_some() {
+                seeded.insert((automation.id.clone(), run.run_id.clone()));
             }
         }
     }
@@ -2584,11 +2585,20 @@ pub fn fail_from_hook(app: &impl AutomationHost, session_id: &str, tab_id: &str,
 /// still end, or every tick would find it going and time it out again
 /// (PRO-492). Its agent is stopped by the caller.
 pub(crate) fn time_out_run(app: &impl AutomationHost, automation_id: &str, run_id: &str, message: &str) {
-    let entry = automation_store::list_runs(automation_id)
+    let session_id = automation_store::list_active_runs(automation_id)
         .ok()
-        .and_then(|runs| runs.into_iter().find(|run| run.run_id == run_id))
-        .and_then(|run| run.session_id)
-        .and_then(|session| index::get(&session).ok());
+        .and_then(|runs| {
+            runs.iter()
+                .find(|run| run.run_id == run_id)
+                .and_then(|run| run.session_id.clone())
+        })
+        .or_else(|| {
+            automation_store::list_runs(automation_id)
+                .ok()
+                .and_then(|runs| runs.into_iter().find(|run| run.run_id == run_id))
+                .and_then(|run| run.session_id)
+        });
+    let entry = session_id.and_then(|session| index::get(&session).ok());
     end_run(app, automation_id, run_id, entry, message, AutomationRunStatus::TimedOut);
 }
 
@@ -2984,18 +2994,18 @@ pub(crate) fn evaluate(app: &impl AutomationHost) -> Result<()> {
             crate::bots::upkeep::tick(&manager, now);
         }
     }
-    for automation in automation_store::list()? {
+    for automation in automation_store::list_cached()?.iter() {
         // A bot's duty wakes only while Bots is on and its bot is listed and
         // not paused; a paused bot's due runs are skipped, not run late (PRO-471).
-        if crate::bots::duties::is_duty(&automation) && !crate::bots::duties::may_wake(app, &automation, now) {
+        if crate::bots::duties::is_duty(automation) && !crate::bots::duties::may_wake(app, automation, now) {
             continue;
         }
         // One with a first check is evaluated on a thread of its own, so its
         // check never holds up the others (PRO-484).
-        if precheck::evaluate_apart(app, &automation, now) {
+        if precheck::evaluate_apart(app, automation, now) {
             continue;
         }
-        evaluate_automation(app, &automation, now)?;
+        evaluate_automation(app, automation, now)?;
     }
     Ok(())
 }
@@ -3146,27 +3156,28 @@ pub(crate) fn enforce_run_timeouts(
     now: DateTime<Utc>,
 ) -> Result<Vec<(String, String)>> {
     let mut timed_out = Vec::new();
-    for automation in automation_store::list()? {
-        if crate::bots::duties::is_duty(&automation) {
+    let (root, automations) = automation_store::list_cached_with_root()?;
+    for automation in automations.iter() {
+        if crate::bots::duties::is_duty(automation) {
             continue;
         }
         let Some(limit) = automation.run_timeout_minutes.filter(|minutes| *minutes > 0) else {
             continue;
         };
-        let Ok(runs) = automation_store::list_runs(&automation.id) else {
+        let Ok(active_runs) = automation_store::list_active_runs_in(&root, &automation.id) else {
             continue;
         };
         // One whose message still waits in a session's queue has not begun, and the turn there is not its own to stop.
-        for run in runs.into_iter().filter(|run| !run.status.is_terminal() && !continued::waiting(run)) {
+        for run in active_runs.iter().filter(|run| !continued::waiting(run)) {
             let Some(started) = run.started_at.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()) else {
                 continue;
             };
-            let (waiting, waited) = waits_for_owner(app, &run, now);
+            let (waiting, waited) = waits_for_owner(app, run, now);
             if waiting || now.signed_duration_since(started) - waited < chrono::TimeDelta::minutes(i64::from(limit)) {
                 continue;
             }
             // Its own turn ended and another goes on in the conversation: that one is not stopped for it.
-            if continued::ended_before(app, &run) {
+            if continued::ended_before(app, run) {
                 continue;
             }
             let message = format!(
@@ -3184,7 +3195,7 @@ pub(crate) fn enforce_run_timeouts(
                     );
                 }
             }
-            timed_out.push((automation.id.clone(), run.run_id));
+            timed_out.push((automation.id.clone(), run.run_id.clone()));
         }
     }
     Ok(timed_out)
@@ -5276,5 +5287,218 @@ mod tests {
             host.2.lock().unwrap().is_empty(),
             "ending older deferred run must not clobber newer deferred run's InProgress status"
         );
+    }
+
+    #[test]
+    fn enforce_run_timeouts_skips_disk_reads_when_idle_and_detects_external_edits() {
+        use std::io::Write;
+
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let now = at("2026-12-08T12:00:00Z");
+        let root = crate::store::root().unwrap();
+
+        let mut timed_one = automation();
+        timed_one.id = "auto-timed-1".into();
+        timed_one.run_timeout_minutes = Some(30);
+
+        let mut timed_two = automation();
+        timed_two.id = "auto-timed-2".into();
+        timed_two.run_timeout_minutes = Some(30);
+
+        let mut unlimited = automation();
+        unlimited.id = "auto-unlimited".into();
+        unlimited.run_timeout_minutes = None;
+
+        automation_store::save(&[timed_one.clone(), timed_two.clone(), unlimited.clone()]).unwrap();
+
+        for auto in [&timed_one, &timed_two, &unlimited] {
+            for number in 1..=5u64 {
+                let mut completed = new_run(
+                    &auto.id,
+                    AutomationTrigger::Scheduled,
+                    Some(now - chrono::TimeDelta::hours(number as i64)),
+                    AutomationRunStatus::Completed,
+                );
+                completed.run_id = format!("done-{}-{number}", auto.id);
+                completed.run_number = number;
+                completed.started_at = Some((now - chrono::TimeDelta::hours(number as i64)).to_rfc3339());
+                completed.ended_at = Some((now - chrono::TimeDelta::hours(number as i64) + chrono::TimeDelta::minutes(1)).to_rfc3339());
+                automation_store::append_run(&completed).unwrap();
+            }
+        }
+
+        let def_reads = || automation_store::TEST_DEFINITIONS_READS.with(|c| c.get());
+        let run_reads = || automation_store::TEST_ACTIVE_RUNS_READS.with(|c| c.get());
+        automation_store::TEST_DEFINITIONS_READS.with(|c| c.set(0));
+        automation_store::TEST_ACTIVE_RUNS_READS.with(|c| c.set(0));
+
+        // First tick warms definitions (1 read) and the 2 timed automations' runs.jsonl (not unlimited).
+        assert!(enforce_run_timeouts(&host, now).unwrap().is_empty());
+        assert_eq!(def_reads(), 1);
+        assert_eq!(run_reads(), 2);
+
+        // Repeated idle ticks perform zero disk reads for definitions or runs.jsonl.
+        for tick in 1..=5 {
+            assert!(enforce_run_timeouts(&host, now + chrono::TimeDelta::seconds(5 * tick)).unwrap().is_empty());
+        }
+        assert_eq!(def_reads(), 1, "unchanged automations.json must not be re-read on idle ticks");
+        assert_eq!(run_reads(), 2, "unchanged runs.jsonl files must not be re-read on idle ticks");
+
+        // External cross-process append to timed_one's runs.jsonl is observed on the very next tick,
+        // and only timed_one's runs.jsonl is re-read (timed_two stays cached).
+        let mut external_run = new_run(
+            &timed_one.id,
+            AutomationTrigger::Manual,
+            None,
+            AutomationRunStatus::Running,
+        );
+        external_run.run_id = "run-external-expired".into();
+        external_run.run_number = 6;
+        external_run.started_at = Some((now - chrono::TimeDelta::minutes(35)).to_rfc3339());
+        let timed_one_runs = root.join("automations").join(&timed_one.id).join("runs.jsonl");
+        let mut file = std::fs::OpenOptions::new().append(true).open(&timed_one_runs).unwrap();
+        writeln!(file, "{}", serde_json::to_string(&external_run).unwrap()).unwrap();
+        file.flush().unwrap();
+
+        let timed_out = enforce_run_timeouts(&host, now).unwrap();
+        assert_eq!(timed_out, vec![(timed_one.id.clone(), external_run.run_id.clone())]);
+        assert_eq!(run_reads(), 3, "only the modified runs.jsonl should be re-read");
+
+        // Next tick re-warms timed_one after timeout transition, and the tick after is again zero-read.
+        assert!(enforce_run_timeouts(&host, now + chrono::TimeDelta::seconds(5)).unwrap().is_empty());
+        let defs_after_warm = def_reads();
+        let runs_after_warm = run_reads();
+        assert!(enforce_run_timeouts(&host, now + chrono::TimeDelta::seconds(10)).unwrap().is_empty());
+        assert_eq!(def_reads(), defs_after_warm);
+        assert_eq!(run_reads(), runs_after_warm);
+
+        // External edit to automations.json enabling a timeout on `unlimited` and removing `timed_two`
+        // is observed immediately on the next tick.
+        let (unlimited_run, _, _) = running_run(&unlimited);
+        automation_store::replace_run(&unlimited.id, &unlimited_run.run_id, |run| {
+            run.started_at = Some((now - chrono::TimeDelta::minutes(10)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+        assert!(enforce_run_timeouts(&host, now).unwrap().is_empty());
+
+        let mut unlimited_now_timed = unlimited.clone();
+        unlimited_now_timed.run_timeout_minutes = Some(5);
+        let payload = serde_json::json!({
+            "automations": [timed_one, unlimited_now_timed],
+        });
+        std::fs::write(
+            root.join("automations.json"),
+            serde_json::to_vec_pretty(&payload).unwrap(),
+        )
+        .unwrap();
+
+        let timed_out = enforce_run_timeouts(&host, now).unwrap();
+        assert_eq!(timed_out, vec![(unlimited.id.clone(), unlimited_run.run_id)]);
+    }
+
+    #[test]
+    fn enforce_run_timeouts_handles_active_expiration_and_corrupt_trailing_jsonl() {
+        use std::io::Write;
+
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let start = at("2026-12-08T12:00:00Z");
+        let root = crate::store::root().unwrap();
+
+        let mut auto = automation();
+        auto.id = "auto-exp".into();
+        auto.run_timeout_minutes = Some(15);
+        automation_store::save(std::slice::from_ref(&auto)).unwrap();
+
+        let (run, _, _) = running_run(&auto);
+        automation_store::replace_run(&auto.id, &run.run_id, |r| {
+            r.started_at = Some(start.to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+
+        // Warm the cache while the active run is within its timeout limit.
+        assert!(enforce_run_timeouts(&host, start + chrono::TimeDelta::minutes(5)).unwrap().is_empty());
+        automation_store::TEST_DEFINITIONS_READS.with(|c| c.set(0));
+        automation_store::TEST_ACTIVE_RUNS_READS.with(|c| c.set(0));
+
+        // Repeated ticks while active still perform zero disk reads and time out at the exact threshold.
+        assert!(enforce_run_timeouts(&host, start + chrono::TimeDelta::minutes(14)).unwrap().is_empty());
+        assert_eq!(automation_store::TEST_DEFINITIONS_READS.with(|c| c.get()), 0);
+        assert_eq!(automation_store::TEST_ACTIVE_RUNS_READS.with(|c| c.get()), 0);
+
+        let expired = enforce_run_timeouts(&host, start + chrono::TimeDelta::minutes(15)).unwrap();
+        assert_eq!(expired, vec![(auto.id.clone(), run.run_id.clone())]);
+        assert_eq!(automation_store::TEST_ACTIVE_RUNS_READS.with(|c| c.get()), 0);
+
+        // Append a valid active run followed by a corrupt/truncated trailing JSONL fragment.
+        let (second_run, _, _) = running_run(&auto);
+        automation_store::replace_run(&auto.id, &second_run.run_id, |r| {
+            r.started_at = Some((start + chrono::TimeDelta::minutes(20)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+        let runs_path = root.join("automations").join(&auto.id).join("runs.jsonl");
+        let mut file = std::fs::OpenOptions::new().append(true).open(&runs_path).unwrap();
+        file.write_all(br#"{"runId":"corrupt-partial","status":"runn"#).unwrap();
+        file.flush().unwrap();
+
+        // Corrupt trailing line is skipped cleanly; valid active run still times out at +35m.
+        assert!(enforce_run_timeouts(&host, start + chrono::TimeDelta::minutes(30)).unwrap().is_empty());
+        let expired_second = enforce_run_timeouts(&host, start + chrono::TimeDelta::minutes(35)).unwrap();
+        assert_eq!(expired_second, vec![(auto.id.clone(), second_run.run_id)]);
+    }
+
+    #[test]
+    fn enforce_run_timeouts_isolates_cache_across_terminalx_home_switches() {
+        let _home = crate::store::temp_home();
+        let host = end_host();
+        let now = at("2026-12-08T12:00:00Z");
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let dir_c = tempfile::tempdir().unwrap();
+
+        // Home A: automation `auto-shared` has a running run within its 10m timeout.
+        std::env::set_var("TERMINALX_HOME", dir_a.path());
+        let mut auto = automation();
+        auto.id = "auto-shared".into();
+        auto.run_timeout_minutes = Some(10);
+        automation_store::save(std::slice::from_ref(&auto)).unwrap();
+        let (run_a, _, _) = running_run(&auto);
+        automation_store::replace_run(&auto.id, &run_a.run_id, |r| {
+            r.started_at = Some((now - chrono::TimeDelta::minutes(2)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+        assert!(enforce_run_timeouts(&host, now).unwrap().is_empty());
+
+        // Home B: same automation ID `auto-shared`, but its run is already expired (20m > 10m).
+        std::env::set_var("TERMINALX_HOME", dir_b.path());
+        automation_store::save(std::slice::from_ref(&auto)).unwrap();
+        let (run_b, _, _) = running_run(&auto);
+        automation_store::replace_run(&auto.id, &run_b.run_id, |r| {
+            r.started_at = Some((now - chrono::TimeDelta::minutes(20)).to_rfc3339());
+            Ok(())
+        })
+        .unwrap();
+        let timed_out_b = enforce_run_timeouts(&host, now).unwrap();
+        assert_eq!(timed_out_b, vec![(auto.id.clone(), run_b.run_id)]);
+
+        // Home C: empty home with no automations.json returns empty without leaking Home A or B.
+        std::env::set_var("TERMINALX_HOME", dir_c.path());
+        assert!(enforce_run_timeouts(&host, now).unwrap().is_empty());
+
+        // Back to Home A: its run is still Running and not affected by Home B.
+        std::env::set_var("TERMINALX_HOME", dir_a.path());
+        assert!(enforce_run_timeouts(&host, now).unwrap().is_empty());
+        let stored_a = automation_store::list_runs(&auto.id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.run_id == run_a.run_id)
+            .unwrap();
+        assert_eq!(stored_a.status, AutomationRunStatus::Running);
     }
 }
