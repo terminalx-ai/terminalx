@@ -69,7 +69,9 @@ export function proseReadsAsItIs(said: string): boolean {
  */
 const WRITERS = /^(write|edit|multiedit|notebookedit|strreplace|strreplaceeditor|strreplacebasededittool|applypatch|createfile|writefile|exitplanmode|todowrite)$/;
 /** The fields of those tools that hold the text. All others, known or not, say where it goes or how. */
-const BODY = /^(content|contents|text|plan|oldstring|newstring|oldstr|newstr|oldtext|newtext|filetext|inserttext|newsource|patch|diff|unifieddiff|todos|edits)$/;
+const BODY = /^(content|contents|text|plan|oldstring|newstring|oldstr|newstr|oldtext|newtext|filetext|inserttext|newsource|patch|diff|unifieddiff|activeform)$/;
+/** The lists of those tools whose items have such fields of their own. Under any other field all is read strictly. */
+const LISTS = /^(edits|todos)$/;
 const plainName = (name: string) => name.replace(/[-_\s]/g, "").toLowerCase();
 
 /** Whether everything in a call reads as it is: strictly, but for the text that a tool in `WRITERS` writes. */
@@ -77,8 +79,7 @@ function reads(value: unknown, writes: boolean, body = false): boolean {
   if (typeof value === "string") return body ? proseReadsAsItIs(value) : readsAsItIs(value);
   if (Array.isArray(value)) return value.every((item) => reads(item, writes, body));
   if (!value || typeof value !== "object") return true;
-  // A list of edits is no text itself: each field in it is asked for its own name again.
-  return Object.entries(value).every(([name, field]) => readsAsItIs(name) && reads(field, writes, writes && BODY.test(plainName(name))));
+  return Object.entries(value).every(([name, field]) => readsAsItIs(name) && reads(field, writes && LISTS.test(plainName(name)), writes && BODY.test(plainName(name))));
 }
 
 /**
@@ -94,8 +95,10 @@ export function unreadable(ask: PendingAsk): "cut" | "characters" | null {
   // A request that names nothing of its own is known by its title alone.
   const words = askWords(ask);
   if (title && (words.subject === title || words.question === title)) strict.push(title);
-  const { description: note, ...run } = isCommandTool(toolName) && input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : { description: undefined, input };
+  const command = isCommandTool(toolName) && input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : null;
+  // What the agent says of its command does not run, so it is read as writing.
+  const { description: note = undefined, ...run } = command ?? {};
   const readable = reads(strict, false) && [title, description, reason].every((said) => !said || proseReadsAsItIs(said)) && reads(note, false, true)
-    && reads(run, WRITERS.test(plainName(toolName ?? "")));
+    && reads(command ? run : input, WRITERS.test(plainName(toolName ?? "")));
   return readable ? null : "characters";
 }
