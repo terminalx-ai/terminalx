@@ -792,7 +792,7 @@ function SessionsScreen() {
   const empty = connected && app.loadingSessions && !allSessions.length
     ? <EmptyState title="Loading sessions" detail={`Reading summaries from ${words.your}.`} />
     : query.trim() && !rows.length
-      ? <EmptyState title="No matches" detail="No session's title, branch, project or tabs have those words." />
+      ? <EmptyState title="No matches" detail="No session's title, branch, project, bot or tabs have those words." />
       : activeFilter === "archived"
         ? <EmptyState title="No archived sessions" detail="Sessions you archive appear here and can be restored anytime." />
         : activeLiveStatus === "needs_attention" && rows.length

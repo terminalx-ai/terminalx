@@ -874,6 +874,13 @@ describe("mobile conversation navigation", () => {
     expect(titles()).toEqual(["Create a new issue", "Runtime handover"]);
   });
 
+  it("names everything a search looks through when it finds nothing, a session's bot too", async () => {
+    await render(true);
+    await click("Search sessions");
+    await type("nowhere to be found");
+    expect(container.textContent).toContain("No session's title, branch, project, bot or tabs have those words.");
+  });
+
   it("switches agents, keeps drafts and transcripts separate, and sends to the selected tab", async () => {
     await render();
     expect(container.querySelector('[data-testid="screen-title"]')?.textContent).toBe("Claude Code");
