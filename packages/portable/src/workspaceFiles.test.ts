@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RpcWireRequest } from "./rpc";
 import { WorkspaceRpcClient, type WorkspaceConnectionState, type WorkspaceTransport } from "./workspace";
-import { FS_PART_BYTES, cancelRemoteSearch, readRemoteFile, remoteFilePath, remotePath, searchRemote, statRemote, writeRemoteFile } from "./workspaceFiles";
+import { FS_PART_BYTES, MAX_CONCURRENT_READ_PARTS, cancelRemoteSearch, readRemoteFile, remoteFilePath, remotePath, searchRemote, statRemote, writeRemoteFile } from "./workspaceFiles";
 
 const connected: WorkspaceConnectionState = {
   state: "connected",
@@ -142,9 +142,12 @@ describe("workspace files", () => {
     expect(read.bytes).toEqual(content);
     expect(read.text?.length).toBe(content.length);
     expect(read.etag).toBe("etag-v2");
-    const offsets = runtime.calls("fs.read").map((params) => params.offset ?? 0);
-    expect(offsets).toEqual([0, FS_PART_BYTES, 0, FS_PART_BYTES, FS_PART_BYTES * 2]);
-    expect(runtime.calls("fs.read").slice(3).every((params) => params.version === "v2")).toBe(true);
+    const calls = runtime.calls("fs.read");
+    const offsets = calls.map((params) => params.offset ?? 0);
+    // Attempt 1 pipelines the two remaining parts under v1; both see conflict
+    // after the rewrite, then attempt 2 re-reads all three parts under v2.
+    expect(offsets).toEqual([0, FS_PART_BYTES, FS_PART_BYTES * 2, 0, FS_PART_BYTES, FS_PART_BYTES * 2]);
+    expect(calls.slice(4).every((params) => params.version === "v2")).toBe(true);
   });
 
   it("refuses a file larger than asked after its first part", async () => {
@@ -268,4 +271,232 @@ it("does not send the first read when the file request is already cancelled", as
   const { runtime, client } = connect({ "fs.read": () => ({ size: 0, eof: true }) });
   await expect(readRemoteFile(client, "report.pdf", { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
   expect(runtime.calls("fs.read")).toHaveLength(0);
+});
+
+describe("pipelined multi-part reads", () => {
+  it("bounds in-flight fs.read parts to MAX_CONCURRENT_READ_PARTS and preserves binary and BOM UTF-8 output", async () => {
+    const totalParts = MAX_CONCURRENT_READ_PARTS + 5;
+    const chunkSize = 1024;
+    const utf8WithBom = new Uint8Array(chunkSize * totalParts + 37);
+    utf8WithBom.set([0xef, 0xbb, 0xbf]);
+    for (let i = 3; i < utf8WithBom.length; i++) utf8WithBom[i] = 65 + (i % 26);
+
+    const binaryPayload = new Uint8Array(chunkSize * totalParts + 19);
+    for (let i = 0; i < binaryPayload.length; i++) binaryPayload[i] = i & 0xff;
+
+    for (const { name, payload, binary } of [
+      { name: "bom.txt", payload: utf8WithBom, binary: false },
+      { name: "blob.bin", payload: binaryPayload, binary: true },
+    ]) {
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const runtime = new FakeRuntime({
+        "fs.read": (params) => {
+          const offset = Number(params.offset ?? 0);
+          const part = payload.subarray(offset, offset + chunkSize);
+          const eof = offset + part.length >= payload.length;
+          return {
+            path: params.path,
+            size: payload.length,
+            version: "v1",
+            offset,
+            eof,
+            ...(offset === 0 ? { etag: "etag-v1", binary } : {}),
+            dataB64: base64(part),
+          };
+        },
+      });
+      const origSend = runtime.send.bind(runtime);
+      runtime.send = (frame) => {
+        inFlight++;
+        if (inFlight > peakInFlight) peakInFlight = inFlight;
+        runtime.hold.add("fs.read");
+        const ok = origSend(frame);
+        const reply = runtime.held.pop()!;
+        setTimeout(() => {
+          inFlight--;
+          reply();
+        }, 2);
+        return ok;
+      };
+      const client = new WorkspaceRpcClient(runtime);
+      runtime.setState(connected);
+
+      const result = await readRemoteFile(client, name);
+      expect(result.bytes).toEqual(payload);
+      expect(peakInFlight).toBe(MAX_CONCURRENT_READ_PARTS);
+      if (binary) {
+        expect(result.binary).toBe(true);
+        expect(result.text).toBeNull();
+      } else {
+        expect(result.text?.charCodeAt(0)).toBe(0xfeff);
+        expect(new TextEncoder().encode(result.text!)).toEqual(payload);
+      }
+      client.close();
+    }
+  });
+
+  it("stops dispatching new parts on mid-read conflict and retries cleanly once without unhandled rejections", async () => {
+    const chunkSize = 512;
+    const totalParts = MAX_CONCURRENT_READ_PARTS + 6;
+    const v1 = new Uint8Array(chunkSize * totalParts).fill(65);
+    const v2 = new Uint8Array(chunkSize * totalParts).fill(66);
+    let version = "v1";
+    let dispatchedV1Parts = 0;
+
+    const { runtime, client } = connect({
+      "fs.read": (params) => {
+        const offset = Number(params.offset ?? 0);
+        if (params.version === "v1") {
+          dispatchedV1Parts++;
+          if (dispatchedV1Parts === 1) version = "v2";
+        }
+        if (params.version && params.version !== version) throw refusal("conflict");
+        const content = version === "v1" ? v1 : v2;
+        const part = content.subarray(offset, offset + chunkSize);
+        return {
+          path: params.path,
+          size: content.length,
+          version,
+          offset,
+          eof: offset + part.length >= content.length,
+          ...(offset === 0 ? { etag: `etag-${version}`, binary: false } : {}),
+          dataB64: base64(part),
+        };
+      },
+    });
+
+    const result = await readRemoteFile(client, "mutated.txt");
+    expect(result.bytes).toEqual(v2);
+    expect(result.etag).toBe("etag-v2");
+    // Only the initial window (<= MAX_CONCURRENT_READ_PARTS) was dispatched under v1 before stopping.
+    const v1Calls = runtime.calls("fs.read").filter((p) => p.version === "v1");
+    expect(v1Calls.length).toBeLessThanOrEqual(MAX_CONCURRENT_READ_PARTS);
+    expect(v1Calls.length).toBeLessThan(totalParts - 1);
+    client.close();
+  });
+
+  it("aborts a pipelined read immediately without dispatching further chunks or leaking rejections", async () => {
+    const chunkSize = 512;
+    const totalParts = MAX_CONCURRENT_READ_PARTS + 6;
+    const content = new Uint8Array(chunkSize * totalParts).fill(97);
+    const { runtime, client } = connect({
+      "fs.read": (params) => {
+        const offset = Number(params.offset ?? 0);
+        const part = content.subarray(offset, offset + chunkSize);
+        return {
+          path: params.path,
+          size: content.length,
+          version: "v1",
+          offset,
+          eof: offset + part.length >= content.length,
+          ...(offset === 0 ? { etag: "etag-v1", binary: false } : {}),
+          dataB64: base64(part),
+        };
+      },
+    });
+
+    const controller = new AbortController();
+    // Let part 0 resolve, then hold the pipelined window in flight.
+    const origSend = runtime.send.bind(runtime);
+    let sentCount = 0;
+    runtime.send = (frame) => {
+      sentCount++;
+      if (sentCount >= 2) runtime.hold.add("fs.read");
+      return origSend(frame);
+    };
+
+    const pending = readRemoteFile(client, "slow.txt", { signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(runtime.calls("fs.read")).toHaveLength(1 + MAX_CONCURRENT_READ_PARTS);
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    // Flush held replies after abort: no additional chunks may be dispatched.
+    for (const reply of runtime.held.splice(0)) reply();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(runtime.calls("fs.read")).toHaveLength(1 + MAX_CONCURRENT_READ_PARTS);
+    client.close();
+  });
+
+  it("rejects cleanly without hanging when the connection closes or transport drops mid-pipeline", async () => {
+    const chunkSize = 512;
+    const totalParts = MAX_CONCURRENT_READ_PARTS + 4;
+    const content = new Uint8Array(chunkSize * totalParts).fill(99);
+    const makeRead = (params: Record<string, unknown>) => {
+      const offset = Number(params.offset ?? 0);
+      const part = content.subarray(offset, offset + chunkSize);
+      return {
+        path: params.path,
+        size: content.length,
+        version: "v1",
+        offset,
+        eof: offset + part.length >= content.length,
+        ...(offset === 0 ? { etag: "etag-v1", binary: false } : {}),
+        dataB64: base64(part),
+      };
+    };
+
+    // Case 1: client closes while a full pipelined window is in flight.
+    {
+      const { runtime, client } = connect({ "fs.read": makeRead });
+      const origSend = runtime.send.bind(runtime);
+      let sentCount = 0;
+      runtime.send = (frame) => {
+        sentCount++;
+        if (sentCount >= 2) runtime.hold.add("fs.read");
+        return origSend(frame);
+      };
+
+      const pending = readRemoteFile(client, "drop-close.bin");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(runtime.calls("fs.read")).toHaveLength(1 + MAX_CONCURRENT_READ_PARTS);
+      client.close();
+      await expect(pending).rejects.toThrow("Workspace connection closed");
+      expect(runtime.calls("fs.read")).toHaveLength(1 + MAX_CONCURRENT_READ_PARTS);
+    }
+
+    // Case 2: transport.send returns false mid-pipeline (dropped socket).
+    {
+      const { runtime, client } = connect({ "fs.read": makeRead });
+      const origSend = runtime.send.bind(runtime);
+      let sentCount = 0;
+      runtime.send = (frame) => {
+        sentCount++;
+        if (sentCount >= 4) return false;
+        return origSend(frame);
+      };
+
+      await expect(readRemoteFile(client, "drop-send.bin")).rejects.toThrow(/unavailable/);
+      expect(runtime.calls("fs.read").length).toBeLessThan(totalParts);
+      client.close();
+    }
+  });
+
+  it("falls back sequentially without leaving zero-filled holes when a server returns shorter chunks", async () => {
+    const payload = new Uint8Array(2500).map((_, index) => 1 + (index % 250));
+    const { client } = connect({
+      "fs.read": (params) => {
+        const offset = Number(params.offset ?? 0);
+        // First chunk is 600 bytes; subsequent chunks vary (250 bytes, 175 bytes, etc.).
+        const len = offset === 0 ? 600 : offset % 2 === 0 ? 250 : 175;
+        const part = payload.subarray(offset, offset + len);
+        return {
+          path: params.path,
+          size: payload.length,
+          version: "v1",
+          offset,
+          eof: offset + part.length >= payload.length,
+          ...(offset === 0 ? { etag: "etag-v1", binary: true } : {}),
+          dataB64: base64(part),
+        };
+      },
+    });
+
+    const result = await readRemoteFile(client, "variable.bin");
+    expect(result.bytes).toEqual(payload);
+    // Explicitly assert no zero-filled holes (every payload byte is in 1..=250).
+    expect(result.bytes.includes(0)).toBe(false);
+    client.close();
+  });
 });

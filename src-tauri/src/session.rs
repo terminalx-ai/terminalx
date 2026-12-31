@@ -935,6 +935,65 @@ fn read_forward_page_from_disk(
     Ok(EventsForwardPage { events, has_more })
 }
 
+fn read_tail_count_from_disk(
+    path: &Path,
+    since: Option<u64>,
+    count: usize,
+) -> Result<Vec<AgentEvent>> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let mut lines = match crate::summaries::TailLines::open_unbounded(path) {
+        Ok(lines) => lines,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log").to_string();
+    let mut events = Vec::with_capacity(count.min(256));
+    let mut last_seq: Option<u64> = None;
+    let mut monotonic: Option<bool> = None;
+    let check_monotonic = |last: u64, cached: &mut Option<bool>| -> bool {
+        *cached.get_or_insert_with(|| {
+            let Ok(mut file) = std::fs::File::open(path) else { return false };
+            let Ok(len) = file.metadata().map(|m| m.len()) else { return false };
+            matches!(read_line_seq_at(&mut file, 0, len), Ok(Some((_, _, first))) if first <= last)
+        })
+    };
+    while let Some(line) = lines.next_line()? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if monotonic == Some(false) {
+            if let Some(cursor) = since {
+                if fast_scan_event_header(line.as_bytes()).0.is_some_and(|seq| seq <= cursor) {
+                    continue;
+                }
+            }
+        }
+        let mut event = match serde_json::from_str::<AgentEvent>(&line) {
+            Ok(event) => event,
+            Err(error) => {
+                log::warn!("skipping unreadable log line in {name}: {error}");
+                continue;
+            }
+        };
+        let newest = *last_seq.get_or_insert(event.seq);
+        if since.is_some_and(|cursor| event.seq <= cursor) {
+            if check_monotonic(newest, &mut monotonic) {
+                break;
+            }
+            continue;
+        }
+        recovery::sanitize(&mut event.payload);
+        events.push(event);
+        if events.len() >= count {
+            break;
+        }
+    }
+    events.reverse();
+    Ok(events)
+}
+
 fn read_tail_page_from_disk(
     path: &Path,
     before: Option<u64>,
@@ -9097,7 +9156,11 @@ impl SessionManager {
     ) -> Result<EventsForwardPage> {
         let key = key_of(session_id, tab_id);
         let live_rt = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
-        let live_tab = index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned());
+        let live_tab = if live_rt.is_none() {
+            index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned())
+        } else {
+            None
+        };
         let closed_tab = if live_rt.is_none() && live_tab.is_none() {
             index::tab_state().ok().and_then(|state| {
                 state
@@ -9143,6 +9206,107 @@ impl SessionManager {
             }
         }
         Ok(page)
+    }
+
+    fn prepare_bounded_log_read(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+    ) -> Result<(PathBuf, Option<AgentEvent>)> {
+        let key = key_of(session_id, tab_id);
+        let live_rt = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+        let live_tab = if live_rt.is_none() {
+            index::get(session_id).ok().and_then(|entry| entry.tab(tab_id).cloned())
+        } else {
+            None
+        };
+        let closed_tab = if live_rt.is_none() && live_tab.is_none() {
+            index::tab_state().ok().and_then(|state| {
+                state
+                    .closed
+                    .into_iter()
+                    .find(|c| c.session_id == session_id && c.tab.id == tab_id)
+                    .map(|c| c.tab)
+            })
+        } else {
+            None
+        };
+        if live_rt.is_none() && live_tab.is_none() && closed_tab.is_none() {
+            bail!("tab {tab_id} not found");
+        }
+        if live_rt.is_none() && live_tab.is_none() {
+            let tab = closed_tab.as_ref().context("tab not found")?;
+            let path = store::log_path_for_tab(&store::root()?, session_id, tab)?;
+            return Ok((path, None));
+        }
+        let needs_reconcile = !live_rt
+            .as_ref()
+            .is_some_and(|rt_arc| rt_arc.lock().unwrap().history_reconciled);
+        let fallback_held = if needs_reconcile {
+            self.reconcile_history(session_id, tab_id)?
+        } else {
+            None
+        };
+        let rt_arc = match live_rt {
+            Some(rt_arc) => rt_arc,
+            None => self.runtime(session_id, tab_id)?,
+        };
+        let rt = rt_arc.lock().unwrap();
+        let path = rt.log_path.clone();
+        let unsaved_held = fallback_held.or_else(|| rt.unsaved_held_event.clone());
+        Ok((path, unsaved_held))
+    }
+
+    /// Read at most the last `count` events (optionally filtered to `seq > since`)
+    /// directly from the tail of the tab's JSONL log without deserializing earlier
+    /// history or holding `Mutex<TabRuntime>` across disk I/O.
+    pub fn load_events_tail_count(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        since: Option<u64>,
+        count: usize,
+    ) -> Result<Vec<AgentEvent>> {
+        let (path, unsaved_held) = self.prepare_bounded_log_read(session_id, tab_id)?;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut events = read_tail_count_from_disk(&path, since, count)?;
+        if let Some(mut held_ev) = unsaved_held {
+            if since.is_none_or(|cursor| held_ev.seq > cursor)
+                && !events.iter().any(|ev| ev.seq == held_ev.seq)
+            {
+                recovery::sanitize(&mut held_ev.payload);
+                events.push(held_ev);
+                if events.len() > count {
+                    events.drain(..events.len() - count);
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    /// Read the newest `turn_limit` turns directly from the tail of the tab's
+    /// JSONL log without scanning for `leading_conversation` or holding
+    /// `Mutex<TabRuntime>` across disk I/O. Returns `(events, has_more_older)`.
+    pub fn load_events_recent_turns(
+        &self,
+        session_id: &str,
+        tab_id: &str,
+        turn_limit: usize,
+    ) -> Result<(Vec<AgentEvent>, bool)> {
+        let turn_limit = turn_limit.clamp(1, MAX_TAIL_TURNS);
+        let (path, _) = self.prepare_bounded_log_read(session_id, tab_id)?;
+        let page = read_tail_page_from_disk(
+            &path,
+            None,
+            turn_limit,
+            DEFAULT_TAIL_MAX_BYTES,
+            None,
+            false,
+            false,
+        )?;
+        Ok((page.events, page.has_more_older))
     }
 
     #[cfg(test)]
