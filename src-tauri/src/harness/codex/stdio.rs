@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use crate::events::*;
 use super::owned_transport::{self, Observation};
+use crate::harness::ask_ids::AskIds;
 
 pub const MIN_VERSION: &str = "0.164.0";
 const MAX_PENDING: usize = 32;
@@ -88,8 +89,10 @@ pub struct Stdio {
     next_id: u64,
     pending: HashMap<u64, Pending>,
     turn_epoch: u64,
+    /// Both by the app's ids.
     answers: HashMap<String, Ask>,
     asks: HashMap<String, Ask>,
+    ask_ids: AskIds,
     /// By their threads.
     agents: HashMap<String, Agent>,
     /// The latest prompt stands in the writer's queue: a turn that begins now
@@ -196,7 +199,7 @@ impl Stdio {
     pub(crate) fn new(cwd: String, model: String, effort: Option<String>, mode: String, resume: Option<String>) -> Self {
         Self { actual_stance: None, hook_token: String::new(), launch: Arc::new(()), thread: None, exited: false, unread: false, blocked: false, ready: false, lifecycle_lost: false,
             usage: Default::default(), usage_model: None, prompt_model: None,
-            turn: None, manual_compact: false, next_id: 0, pending: HashMap::new(), asks: HashMap::new(), agents: HashMap::new(), unwritten: false, begun: false, turn_epoch: 0, answers: HashMap::new(),
+            turn: None, manual_compact: false, next_id: 0, pending: HashMap::new(), asks: HashMap::new(), ask_ids: AskIds::fresh(), agents: HashMap::new(), unwritten: false, begun: false, turn_epoch: 0, answers: HashMap::new(),
             streams: Vec::new(), committed: HashSet::new(), cwd, model, effort, mode, first: None, resume, awaiting: false, failed: false, routed: false }
     }
 
@@ -600,7 +603,7 @@ impl Stdio {
     /// answer: that card is retired too, without reporting the queued consent
     /// as delivered. A later duplicate sees neither state and says nothing.
     fn resolved(&mut self, p: &Value) -> Option<Action> {
-        let key = p["requestId"].to_string();
+        let key = self.ask_ids.of(&p["requestId"]);
         let queued = self.answers.remove(&key).is_some();
         let asking = self.asks.remove(&key).is_some();
         (queued || asking).then(|| Action::Emit(lapsed(key)))
@@ -653,7 +656,7 @@ impl Stdio {
         let method = required(v, "method")?;
         let p = &v["params"];
         ensure!(id.is_string() || id.is_i64() || id.is_u64(), "Invalid Codex request ID");
-        let key = id.to_string();
+        let key = self.ask_ids.of(id);
         ensure!(self.asks.len() + self.answers.len() < MAX_ASKS && !self.asks.contains_key(&key) && !self.answers.contains_key(&key), "Duplicate or excessive Codex approval requests");
         let ask = Ask {
             id: id.clone(), turn: p["turnId"].as_str().unwrap_or_default().to_owned(), method: method.clone(),

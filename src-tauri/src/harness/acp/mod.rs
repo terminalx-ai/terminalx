@@ -196,6 +196,7 @@ pub struct Acp {
     current_mode: Option<String>,
     /// Open permission requests: our request id → the agent's JSON-RPC id.
     asks: HashMap<String, PermissionRequest>,
+    ask_ids: crate::harness::ask_ids::AskIds,
     text_buf: String,
     thought_buf: String,
     block_seq: u64,
@@ -331,6 +332,12 @@ impl Acp {
         }
         self.carry(actions, admitted)
     }
+
+    /// The app's id of the agent's request `id`.
+    pub(crate) fn ask_id(&self, id: &Value) -> String { format!("acp:{}", self.ask_ids.of(id)) }
+
+    /// The agent's own id of the open request `ask_id`.
+    pub(crate) fn provider_request(&self, ask_id: &str) -> Option<String> { self.asks.get(ask_id).map(|ask| ask.id.to_string()) }
 
     /// Permission answers are independently admitted Approve operations. Keep
     /// the ask until the exact answer attempt is physically delivered; a failed
@@ -869,7 +876,7 @@ impl Acp {
                     }
                 }
                 let rid = id.as_u64().unwrap_or(0);
-                let request_id = format!("acp:{}", id);
+                let request_id = self.ask_id(id);
                 let mut options: Vec<PermissionOption> = params["options"]
                     .as_array()
                     .into_iter()
@@ -952,7 +959,7 @@ impl Acp {
                 }
                 if self.requires_write_approval() {
                     let rid = id.as_u64().unwrap_or(0);
-                    let request_id = format!("acp:{id}");
+                    let request_id = self.ask_id(id);
                     let options = vec![
                         PermissionOption { id: "allow".into(), label: "Allow".into(), kind: PermissionOptionKind::AllowOnce },
                         PermissionOption { id: "deny".into(), label: "Deny".into(), kind: PermissionOptionKind::Deny },
@@ -1380,8 +1387,8 @@ mod tests {
             let mut a = Acp::new("/tmp", None, None, "auto");
             a.handle(&json!({"id":77,"method":"session/request_permission","params":{"options":[
                 {"optionId":id,"kind":kind}]}}).to_string());
-            assert_eq!(a.answer_choice("acp:77", id), Some(allowed));
-            let actions = a.answer("acp:77", id).unwrap();
+            assert_eq!(a.answer_choice(&a.ask_id(&json!(77)), id), Some(allowed));
+            let actions = a.answer(&a.ask_id(&json!(77)), id).unwrap();
             assert_eq!(writes(&actions)[0]["result"]["outcome"], json!({"outcome":"selected","optionId":id}));
         }
     }
@@ -1393,10 +1400,24 @@ mod tests {
             json!([{"optionId":"different","kind":"allow_once"}])] {
             let mut a = Acp::new("/tmp", None, None, "auto");
             a.handle(&json!({"id":77,"method":"session/request_permission","params":{"options":options}}).to_string());
-            assert_eq!(a.answer_choice("acp:77", "opaque"), None);
-            assert!(a.answer("acp:77", "opaque").is_none());
-            assert!(a.has_ask("acp:77"));
+            assert_eq!(a.answer_choice(&a.ask_id(&json!(77)), "opaque"), None);
+            assert!(a.answer(&a.ask_id(&json!(77)), "opaque").is_none());
+            assert!(a.has_ask(&a.ask_id(&json!(77))));
         }
+    }
+
+    /// The agent numbers its requests anew in each process, and the chat remembers every one that was answered.
+    #[test]
+    fn a_request_of_a_new_agent_is_not_the_answered_one_with_its_number() {
+        let ids = [(); 2].map(|()| {
+            let mut a = Acp::new("/tmp", None, None, "auto");
+            let asked = a.handle(&json!({"id":0,"method":"session/request_permission","params":{"options":[{"optionId":"yes","kind":"allow_once"}]}}).to_string());
+            let Payload::PermissionRequested { request_id, .. } = emits(&asked)[0] else { panic!("expected PermissionRequested") };
+            assert_eq!(a.provider_request(request_id).as_deref(), Some("0"));
+            assert_eq!(writes(&a.answer(request_id, "yes").unwrap())[0]["id"], 0, "the agent hears its own number");
+            request_id.clone()
+        });
+        assert_ne!(ids[0], ids[1]);
     }
 
     #[test]
@@ -1404,8 +1425,8 @@ mod tests {
         let mut a = Acp::new("/tmp", None, None, "auto");
         a.handle(&json!({"id":77,"method":"session/request_permission","params":{"options":[
             {"optionId":"opaque","kind":"allow_once"}]}}).to_string());
-        assert_eq!(a.answer_choice("acp:77", "raccoon:cancel"), Some(false));
-        assert_eq!(writes(&a.answer("acp:77", "raccoon:cancel").unwrap())[0]["result"]["outcome"], json!({"outcome":"cancelled"}));
+        assert_eq!(a.answer_choice(&a.ask_id(&json!(77)), "raccoon:cancel"), Some(false));
+        assert_eq!(writes(&a.answer(&a.ask_id(&json!(77)), "raccoon:cancel").unwrap())[0]["result"]["outcome"], json!({"outcome":"cancelled"}));
     }
 
     #[test]
@@ -1415,10 +1436,10 @@ mod tests {
             json!([{"optionId":"raccoon:cancel","kind":"allow_once"}])] {
             let mut a = Acp::new("/tmp", None, None, "auto");
             a.handle(&json!({"id":77,"method":"session/request_permission","params":{"options":options}}).to_string());
-            assert_eq!(a.answer_choice("acp:77", "raccoon:cancel"), Some(false));
-            assert_eq!(writes(&a.answer("acp:77", "raccoon:cancel").unwrap())[0]["result"]["outcome"], json!({"outcome":"cancelled"}));
-            assert!(!a.has_ask("acp:77"));
-            assert_eq!(a.answer_choice("acp:77", "raccoon:cancel"), None);
+            assert_eq!(a.answer_choice(&a.ask_id(&json!(77)), "raccoon:cancel"), Some(false));
+            assert_eq!(writes(&a.answer(&a.ask_id(&json!(77)), "raccoon:cancel").unwrap())[0]["result"]["outcome"], json!({"outcome":"cancelled"}));
+            assert!(!a.has_ask(&a.ask_id(&json!(77))));
+            assert_eq!(a.answer_choice(&a.ask_id(&json!(77)), "raccoon:cancel"), None);
         }
     }
 
@@ -1735,7 +1756,7 @@ mod tests {
         assert!(!target.exists(), "must not write before approval");
         let e = emits(&acts);
         let Payload::PermissionRequested { request_id, .. } = e[0] else { panic!("expected PermissionRequested") };
-        assert_eq!(request_id, "acp:40");
+        assert_eq!(*request_id, a.ask_id(&json!(40)));
         assert!(a.has_ask(request_id));
 
         // Denying returns a JSON-RPC error and does not write

@@ -14288,9 +14288,10 @@ impl SessionManager {
         if self.carried_acp(&rt) {
             use provider_authority::{SenderAuthority, RequiredAction, OperationContext, Correlation};
             let binding = self.provider_binding(&rt).context("ACP approval association missing")?;
-            // Adapter ask IDs are acp:<numeric provider request> in its native
-            // ask registry; the original ID is preserved, never guessed by tag.
-            let provider_request = request_id.strip_prefix("acp:").context("ACP ask identity invalid")?.to_string();
+            // The adapter keeps the provider's own request ID beside the app's:
+            // it is read there, never guessed from the app's.
+            let Engine::Acp(a) = &rt.engine else { unreachable!() };
+            let provider_request = a.provider_request(request_id).context("ACP ask is no longer pending")?;
             let context = OperationContext::new(SenderAuthority::capture(policy.clone(), RequiredAction::Approve,
                 crate::data_privacy::remote_ticket(), mobile.cloned(), None), RequiredAction::Approve, binding,
                 Correlation::Approval { ask_id: request_id.into(), provider_request, attempt: uuid::Uuid::new_v4().to_string() });
@@ -22529,15 +22530,16 @@ while True:
         rig.manager.on_acp_line_from(&rig.rt, &ask, &rig.child, &epoch);
         let approval = rig.permit(Right::Approve);
         let binding = rig.manager.provider_binding(&rig.rt.lock().unwrap()).unwrap();
+        let asked = rig.rt.lock().unwrap().pending.keys().next().unwrap().clone();
         let allow = {
             let mut rt = rig.rt.lock().unwrap();
             let Engine::Acp(a) = &mut rt.engine else { panic!("ACP") };
-            a.answer_carried("acp:77", "allow", OperationContext::new(SenderAuthority::capture(Some(approval.clone()), RequiredAction::Approve, None, None, None),
-                RequiredAction::Approve, binding, Correlation::Approval { ask_id:"acp:77".into(),provider_request:"77".into(),attempt:"old-allow".into() })).unwrap()
+            a.answer_carried(&asked, "allow", OperationContext::new(SenderAuthority::capture(Some(approval.clone()), RequiredAction::Approve, None, None, None),
+                RequiredAction::Approve, binding, Correlation::Approval { ask_id:asked.clone(),provider_request:"77".into(),attempt:"old-allow".into() })).unwrap()
         };
-        approval.with(|| rig.manager.respond_permission(SESSION, TAB, "acp:77", "deny")).unwrap();
+        approval.with(|| rig.manager.respond_permission(SESSION, TAB, &asked, "deny")).unwrap();
         rig.manager.write_acp_carried(&rig.rt, &rig.child, allow);
-        until(|| !rig.rt.lock().unwrap().pending.contains_key("acp:77"));
+        until(|| !rig.rt.lock().unwrap().pending.contains_key(&asked));
         assert_eq!(rig.reply(&rig.line()), Attempt::Applied);
         let answers: Vec<_> = rig.requests().into_iter().filter(|v| v["id"] == 77).collect();
         assert_eq!(answers.len(), 1);
@@ -22565,9 +22567,10 @@ while True:
                 }
             }));
             let approval = rig.permit(Right::Approve);
-            approval.with(|| rig.manager.respond_permission(SESSION, TAB, "acp:77", choice)).unwrap();
+            let asked = rig.rt.lock().unwrap().pending.keys().next().unwrap().clone();
+            approval.with(|| rig.manager.respond_permission(SESSION, TAB, &asked, choice)).unwrap();
             until(|| !decisions.lock().unwrap().is_empty());
-            assert_eq!(*decisions.lock().unwrap(), vec![("acp:77".into(), allowed,
+            assert_eq!(*decisions.lock().unwrap(), vec![(asked.clone(), allowed,
                 if allowed { "Allowed".into() } else { "Denied".into() })]);
             until(|| rig.requests().iter().any(|v| v["id"] == 77));
             let answers: Vec<_> = rig.requests().into_iter().filter(|v| v["id"] == 77).collect();
@@ -22597,10 +22600,11 @@ while True:
                 if let Payload::PermissionDecided { .. } = event.payload { observed.lock().unwrap().push(()); }
             }));
             let approval = rig.permit(Right::Approve);
-            assert!(approval.with(|| rig.manager.respond_permission(SESSION, TAB, "acp:77", "opaque-allow")).is_err());
+            let asked = rig.rt.lock().unwrap().pending.keys().next().unwrap().clone();
+            assert!(approval.with(|| rig.manager.respond_permission(SESSION, TAB, &asked, "opaque-allow")).is_err());
             assert!(rig.requests().iter().all(|v| v["id"] != 77), "unknown metadata must not produce a frame");
             assert!(decisions.lock().unwrap().is_empty());
-            assert!(rig.rt.lock().unwrap().pending.contains_key("acp:77"));
+            assert!(rig.rt.lock().unwrap().pending.contains_key(&asked));
             rig.manager.sink.unlisten(listener);
         }
     }

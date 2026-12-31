@@ -4525,8 +4525,9 @@ done
             assert!(Instant::now() < deadline, "timed out waiting for manual permission prompt");
             std::thread::sleep(Duration::from_millis(20));
         }
+        let asked = engine.pending_requests("s-neon", "t-neon").remove(0).request_id;
         engine
-            .respond_request("s-neon", "t-neon", "perm-1", StructuredDecision::AllowOnce)
+            .respond_request("s-neon", "t-neon", &asked, StructuredDecision::AllowOnce)
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {

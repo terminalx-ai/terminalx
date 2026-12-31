@@ -58,6 +58,7 @@ fn codex_stdio_compaction_exit_and_turn_lifecycle() {
 #[test]
 fn codex_stdio_approvals_and_permissions() {
     server_request_ids_are_separate_and_decisions_are_exact_and_single_use();
+    a_request_of_a_new_process_is_not_the_answered_one_with_its_number();
     resolved_or_ended_requests_cannot_be_answered();
     unsupported_approval_extensions_fail_closed_without_an_allow();
     resolved_approval_revokes_its_queued_reply();
@@ -235,6 +236,23 @@ fn approval() -> String {
     json!({"id":"server-request", "method":"item/commandExecution/requestApproval", "params":{"threadId":"thread","turnId":"turn","itemId":"command","command":"pwd","availableDecisions":["accept","decline","cancel"]}}).to_string()
 }
 
+/// Codex numbers its requests from 0 in each process, and the chat remembers every one that was answered.
+fn a_request_of_a_new_process_is_not_the_answered_one_with_its_number() {
+    let request = json!({"id":0,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread","turnId":"turn","itemId":"tool","command":"make"}}).to_string();
+    let mut cards = Vec::new();
+    for _ in 0..2 {
+        let (mut client, _) = ready("hello");
+        turn(&mut client);
+        let actions = client.handle(&request).unwrap();
+        let [Action::Emit(Payload::PermissionRequested { request_id, .. })] = &actions[..] else { panic!("approval card missing") };
+        assert_eq!(wire(&client.answer(request_id, "allow").unwrap())[0]["id"], 0, "Codex hears its own number");
+        let settled = client.handle(r#"{"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":0}}"#).unwrap();
+        assert!(matches!(&settled[..], [Action::Emit(Payload::PermissionDecided { request_id: settled, .. })] if settled == request_id));
+        cards.push(request_id.clone());
+    }
+    assert_ne!(cards[0], cards[1]);
+}
+
 fn server_request_ids_are_separate_and_decisions_are_exact_and_single_use() {
     let (mut client, _) = ready("hello");
     turn(&mut client);
@@ -319,13 +337,14 @@ fn a_request_of_no_turn_the_person_sees_is_refused_and_the_connection_goes_on() 
 
 fn resolved_or_ended_requests_cannot_be_answered() {
     let (mut client, _) = ready("hello");
+    let asked = client.ask_ids.of(&json!("server-request"));
     turn(&mut client);
     client.handle(&approval()).unwrap();
     client.handle(r#"{"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":"server-request"}}"#).unwrap();
-    assert!(client.answer("\"server-request\"", "allow").is_err());
+    assert!(client.answer(&asked, "allow").is_err());
     client.handle(&approval()).unwrap();
     client.handle(r#"{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"interrupted"}}}"#).unwrap();
-    assert!(client.answer("\"server-request\"", "allow").is_err());
+    assert!(client.answer(&asked, "allow").is_err());
 }
 
 fn errors_carry_evidence_without_fabricating_a_compaction_result() {
@@ -377,14 +396,15 @@ fn queued_interrupt_expires_with_its_turn_and_late_error_cannot_fail_next_turn()
 
 fn resolved_approval_revokes_its_queued_reply() {
     let (mut client, _) = ready("hello");
+    let asked = client.ask_ids.of(&json!("server-request"));
     turn(&mut client);
     client.handle(&approval()).unwrap();
-    let mut actions = client.answer("\"server-request\"", "allow").unwrap();
+    let mut actions = client.answer(&asked, "allow").unwrap();
     let Action::Write(frame) = actions.remove(0) else { panic!("approval frame missing") };
     assert!(client.write_is_current(&frame));
     let resolution = r#"{"method":"serverRequest/resolved","params":{"threadId":"thread","requestId":"server-request"}}"#;
     let actions = client.handle(resolution).unwrap();
-    assert!(matches!(&actions[..], [Action::Emit(Payload::PermissionDecided { request_id, allowed: false, automatic: true, label, .. })] if request_id == "\"server-request\"" && label == "Lapsed"));
+    assert!(matches!(&actions[..], [Action::Emit(Payload::PermissionDecided { request_id, allowed: false, automatic: true, label, .. })] if *request_id == asked && label == "Lapsed"));
     assert!(client.handle(resolution).unwrap().is_empty(), "duplicate resolution must not invent another decision");
     assert!(!client.write_is_current(&frame));
     client.retire_write(&frame, false);
@@ -394,10 +414,11 @@ fn resolved_approval_revokes_its_queued_reply() {
 fn every_terminal_turn_expires_visible_approval_cards() {
     for status in ["completed", "failed", "interrupted"] {
         let (mut client, _) = ready("hello");
+        let asked = client.ask_ids.of(&json!("server-request"));
         turn(&mut client);
         client.handle(&approval()).unwrap();
         let actions = client.handle(&json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":status}}}).to_string()).unwrap();
-        let expired = actions.iter().position(|action| matches!(action, Action::Emit(Payload::PermissionDecided { request_id, allowed: false, .. }) if request_id == "\"server-request\"" )).unwrap();
+        let expired = actions.iter().position(|action| matches!(action, Action::Emit(Payload::PermissionDecided { request_id, allowed: false, .. }) if *request_id == asked)).unwrap();
         let completed = actions.iter().position(|action| matches!(action, Action::Emit(Payload::TurnCompleted { .. }))).unwrap();
         assert!(expired < completed, "cards expire before terminal status is published");
         assert!(client.asks.is_empty());

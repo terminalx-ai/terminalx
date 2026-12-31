@@ -120,7 +120,10 @@ pub struct AcpProtocol {
     pending_prompt_id: Option<u64>,
     in_flight_prompts: VecDeque<(u64, QueuedPrompt)>,
     queued_prompts: VecDeque<QueuedPrompt>,
+    /// By the app's ids, each with the agent's own.
     pending_requests: HashMap<String, (Value, DialectRequest)>,
+    /// Not handed over: after that the agent counts on, and what is open keeps its id.
+    pub(super) ask_ids: crate::harness::ask_ids::AskIds,
     pending_tool_question: Option<PendingToolQuestion>,
     ask_tool_call_ids: HashSet<String>,
     cancel_retry_attempted: bool,
@@ -164,6 +167,7 @@ impl AcpProtocol {
             in_flight_prompts: VecDeque::new(),
             queued_prompts: VecDeque::new(),
             pending_requests: HashMap::new(),
+            ask_ids: crate::harness::ask_ids::AskIds::fresh(),
             pending_tool_question: None,
             ask_tool_call_ids: HashSet::new(),
             cancel_retry_attempted: false,
@@ -252,6 +256,7 @@ impl AcpProtocol {
             in_flight_prompts: snap.in_flight_prompts,
             queued_prompts: snap.queued_prompts,
             pending_requests: snap.pending_requests,
+            ask_ids: crate::harness::ask_ids::AskIds::fresh(),
             pending_tool_question: snap.pending_tool_question,
             ask_tool_call_ids: snap.ask_tool_call_ids,
             cancel_retry_attempted: snap.cancel_retry_attempted,
@@ -1657,10 +1662,7 @@ impl AcpProtocol {
             }
             "session/request_permission" | "elicitation/create" if v.get("id").is_some() => {
                 let wire_id = v["id"].clone();
-                let req_id = wire_id
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| wire_id.to_string());
+                let req_id = self.ask_ids.of(&wire_id);
 
                 let dialect_req = match self.dialect.classify_request(method, params) {
                     Some(req) => req,

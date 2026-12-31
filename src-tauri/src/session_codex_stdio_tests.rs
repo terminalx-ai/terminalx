@@ -3235,10 +3235,11 @@ fn native3_resolved_fixture(manager: &SessionManager, bin: &Path) {
     let events = || store::read_lines::<AgentEvent>(&store::log_path("stdio-owner", "tab").unwrap()).unwrap();
     let frames = || std::fs::read_to_string(bin.join("received")).unwrap_or_default().lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>();
-    let request = "\"approval\"";
-    let other = "\"unrelated\"";
     manager.send("stdio-owner", "tab", "initial task".into(), vec![]).unwrap();
     wait("both live provider requests", &|| rt.lock().unwrap().pending.len() == 2);
+    let card = |id: &str| rt.lock().unwrap().pending.keys().find(|key| key.starts_with(&json!(id).to_string())).unwrap().clone();
+    let cards = (card("approval"), card("unrelated"));
+    let (request, other) = (cards.0.as_str(), cards.1.as_str());
     let (entered, arrived) = mpsc::channel(); let (release, released) = mpsc::channel();
     *APPROVAL_QUEUED.lock().unwrap() = Some(Box::new(move || {
         entered.send(()).unwrap(); released.recv_timeout(Duration::from_secs(8)).unwrap();
