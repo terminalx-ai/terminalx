@@ -1162,7 +1162,7 @@ fn own_settings(
                 let file = file.replace('"', "");
                 above(&file).or_else(|| above(file.split_once('=')?.1))
             };
-            if let Some(what) = files.flat_map(|files| files.split(',')).filter(|file| !file.is_empty()).find_map(names) {
+            if let Some(what) = files.flat_map(|files| files.split([',', '\n', '\r'])).filter(|file| !file.is_empty()).find_map(names) {
                 return Some(what);
             }
         }

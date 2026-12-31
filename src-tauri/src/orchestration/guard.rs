@@ -465,6 +465,8 @@ pub(crate) enum CommandScan<T> {
 /// The rule a program (by its base name) and its arguments break. git's
 /// arguments start at its subcommand.
 fn rule_broken(program: &str, args: &[&str]) -> Option<(&'static Rule, String)> {
+    // White space that ends no word in a shell, as a CR at the end of a line, is no part of a subcommand.
+    let args: Vec<&str> = args.iter().map(|arg| arg.trim()).collect();
     let plain: Vec<&str> = args.iter().copied().filter(|arg| !arg.starts_with('-')).collect();
     RULES.iter().filter(|rule| rule.programs.contains(&program)).find(|rule| args.starts_with(rule.words) || plain.starts_with(rule.words)).map(|rule| (rule, format!("{program} {}", rule.words.join(" "))))
 }
@@ -1719,6 +1721,9 @@ impl<'a> Reader<'a> {
                 '$' => {
                     let ansi = self.peek() == Some('\'');
                     let inner = self.dollar(false, true)?;
+                    if ansi {
+                        self.quoted_in_calculation(&inner.literal)?;
+                    }
                     let word = self.word();
                     if ansi {
                         word.quote(&inner.literal);
@@ -1761,7 +1766,8 @@ impl<'a> Reader<'a> {
                 '(' => {
                     // Also when another group stands right before it (`x=a(b)(c)`).
                     let assigned = self.open.word.as_ref().map_or(self.open.assigned && self.source[..from].ends_with(')'), |word| is_assignment(&word.exact));
-                    let joined = self.open.word.is_some();
+                    // (`if(` is no word with a pattern to bash.)
+                    let joined = self.open.word.as_ref().is_some_and(|word| !INTRODUCE.contains(&word.text.as_str()));
                     let list = !self.open.after_pattern && self.open.word.as_ref().map_or(self.begins() && self.begins_plainly(), |word| is_assignment(&word.exact) && word.exact.find('=') == Some(word.exact.len() - 1));
                     self.end_command();
                     if self.open.parens.len() >= Self::MOST_OPEN {
@@ -2460,7 +2466,7 @@ mod tests {
             "trap 'git push' EXIT", "trap -- 'cd x; git push' EXIT INT", "builtin trap 'git push' EXIT", "trap \"git push origin $branch\" EXIT", "find . -maxdepth 0 -exec git push \\;", "find . -execdir env A=b git push \\;", "find . -maxdepth 0 -exec bash -c 'git push' \\;", "find . -exec echo {} \\; -exec git push \\;", "find . -ok echo a \\; -okdir git push \\;",
             "git $'push'", "g$'i't push", "repeat 1 git push", "nocorrect git push", "=git push", "(- git push)", "if [[ b ]] git push", "coproc git push", "((git push))", "((case x in x) git push;; esac))",
             // A sequence of letters is a list too, and a brace that is text ends no command.
-            "git pus{h..h}", "{g..g}it push", "git pus{h..k}", ">&2-x git push", "ls &!git push", "git \"pu\\\nsh\"", "git pu\\\nsh",  "2>&1- git push", "git -c a={x} push", "git -C {} push", "git -c a={1..2} push", "git -c a=${x}{y} push", "git -c a=\\${x} push", "git -c a=$${x} push", "git -c a=$'\\'{x}' push", "git -c a=x} push", "git -C { push", "git -c a=$(echo {a,b})y{z} push", "echo $(echo {a,b}) {git,push}; {git,push}", "echo \"$(true)\"{a,b}; {git,push}; echo '\"' \\'", "echo \"$(echo {x,y})\"{a,b}; {git,push}; echo '\"' \\'", "echo $({git,push}){a,b}", "echo \"$(echo a; {git,push})\"{a,b}", "echo \"${x:-$(true)}\"{a,b}; {git,push}; echo '\"' \\'"] {
+            "git pus{h..h}", "{g..g}it push", "git pus{h..k}", ">&2-x git push", "git push\r", "ls\r\ngit push\r\n", "ls &!git push", "git \"pu\\\nsh\"", "git pu\\\nsh",  "2>&1- git push", "git -c a={x} push", "git -C {} push", "git -c a={1..2} push", "git -c a=${x}{y} push", "git -c a=\\${x} push", "git -c a=$${x} push", "git -c a=$'\\'{x}' push", "git -c a=x} push", "git -C { push", "git -c a=$(echo {a,b})y{z} push", "echo $(echo {a,b}) {git,push}; {git,push}", "echo \"$(true)\"{a,b}; {git,push}; echo '\"' \\'", "echo \"$(echo {x,y})\"{a,b}; {git,push}; echo '\"' \\'", "echo $({git,push}){a,b}", "echo \"$(echo a; {git,push})\"{a,b}", "echo \"${x:-$(true)}\"{a,b}; {git,push}; echo '\"' \\'"] {
             assert_eq!(limit_of(push), Some(Limit::Push), "{push}");
         }
         for plain in ["x=$(\n# don't stop here\nls\n)", "ls *(#qN)", "echo \"${x//$'\\n'/ } ${y#'v'} ${z:-it's}\"", "echo $(case a in a) ls;; esac)", "echo $(case a in case) ls;; b|esac) ls;; esac)", "echo \"$(printf '%s' \"it's done\")\"", "echo ${x} # git push", "echo a#b ${x#y}", "echo \"${x:-\"a b\"}\"", "a=1 b+=2 cargo test", "git add {src,tests}", "git log --format='{git,push}'", "cp src/{a,b}.rs out", "{ git status; }", "echo {git,push}", "git diff HEAD~{1,2}", "for i in {1..100}; do echo $i; done", "touch {a..e}.txt", "git diff @{u}", "git stash show stash@{0}", "find . -name '*.rs' -exec wc -l {} \\;",
@@ -2480,7 +2486,7 @@ mod tests {
         }
         // White space, comments, descriptors and options that shells read in ways of their own.
         for hidden in [
-            "echo x\u{a0}# ; CMD", "echo x\r# ; CMD", "(( 16 # 2 )); CMD", "f() (( 1 # )); CMD", "[[ a =~ (b #c) ]]; CMD", "x=()# ; CMD", "echo \"$(echo a;# )\"; CMD; # \"\n)\"", "echo \"$(# )\"; CMD; # \"\n)\"", "echo ${x:-{} # }; CMD", "[[ a==(#i)b ]]; CMD", "[[ a == {a}(#i)x ]]; CMD", "trap -- '-x; CMD' EXIT", "env -S 'CMD'", "env -i -S 'CMD'", "sudo env '-SCMD'", "env --split-string='CMD'", "<&-CMD", ">&-CMD", ">&-x CMD", "echo a==(\t#& CMD; echo b", "false && echo $[1 # 2]; CMD", "false && x[1 # 2]=3; CMD", ">&\\\n-CMD", ">\\\n&-CMD", "echo \"$\\\n(CMD)\"", "echo \"$(\\\n# )\"; CMD; # \"\n)\"", "x=()\\\n# ; CMD", "echo ${x:-{\\\n} # }; CMD", "env \"-\\\nS\" \"CMD\"", "(\\\n( 16 # 2 )); CMD", "ls &!# ; CMD", "ls &!\\\n# ; CMD", "env -S \"x\\_CMD\"", "env -S 'A=b\nCMD'", "env -S 'A=b\u{b}CMD'", "\"if\" (#|src); CMD", "time -p (a #|src); CMD", "false && x[y[1] # 2]=3; CMD", "false && x[[1] # 2]=3; CMD", "x=(a)b CMD", "x=(a)$'b' CMD", "x=(a)\"b\" CMD", "x=a(b)(c)d CMD", "time -p (#a) '\nCMD #'\n)", "case x in (x) (#a) '\nCMD #'\n) ;; esac", ">y (#a) '\nCMD #'\n)", "coproc (#a) '\nCMD #'\n)", "repeat 1 (#a) '\nCMD #'\n)", "function f (#a) '\nCMD #'\n); f", "(( '))\nCMD #'\n)", "env -viS 'CMD'", "env --split 'CMD'", "env --s='CMD'", "env -S 'x\\_CMD'", "env -S '-i CMD'", "env -S '-u X CMD'", "env -S '-S CMD'", "env -u -Sx -S 'CMD'", "env -u -S -S 'CMD'", ": \"$(:)\"{a,b}; CMD; : '\"' \\'"] {
+            "echo x\u{a0}# ; CMD", "echo x\r# ; CMD", "(( 16 # 2 )); CMD", "f() (( 1 # )); CMD", "[[ a =~ (b #c) ]]; CMD", "x=()# ; CMD", "echo \"$(echo a;# )\"; CMD; # \"\n)\"", "echo \"$(# )\"; CMD; # \"\n)\"", "echo ${x:-{} # }; CMD", "[[ a==(#i)b ]]; CMD", "[[ a == {a}(#i)x ]]; CMD", "trap -- '-x; CMD' EXIT", "env -S 'CMD'", "env -i -S 'CMD'", "sudo env '-SCMD'", "env --split-string='CMD'", "<&-CMD", ">&-CMD", ">&-x CMD", "echo a==(\t#& CMD; echo b", "false && echo $[1 # 2]; CMD", "false && x[1 # 2]=3; CMD", ">&\\\n-CMD", ">\\\n&-CMD", "echo \"$\\\n(CMD)\"", "echo \"$(\\\n# )\"; CMD; # \"\n)\"", "x=()\\\n# ; CMD", "echo ${x:-{\\\n} # }; CMD", "env \"-\\\nS\" \"CMD\"", "(\\\n( 16 # 2 )); CMD", "ls &!# ; CMD", "ls &!\\\n# ; CMD", "env -S \"x\\_CMD\"", "env -S 'A=b\nCMD'", "env -S 'A=b\u{b}CMD'", "\"if\" (#|src); CMD", "time -p (a #|src); CMD", "false && x[y[1] # 2]=3; CMD", "false && x[[1] # 2]=3; CMD", "x=(a)b CMD", "x=(a)$'b' CMD", "x=(a)\"b\" CMD", "x=a(b)(c)d CMD", "time -p (#a) '\nCMD #'\n)", "case x in (x) (#a) '\nCMD #'\n) ;; esac", ">y (#a) '\nCMD #'\n)", "coproc (#a) '\nCMD #'\n)", "repeat 1 (#a) '\nCMD #'\n)", "function f (#a) '\nCMD #'\n); f", "(( '))\nCMD #'\n)", "(( $'))\nCMD #'\n)", "if(#a) '\nCMD #'\n); then :; fi", "time -p(#a) '\nCMD #'\n)", "env -viS 'CMD'", "env --split 'CMD'", "env --s='CMD'", "env -S 'x\\_CMD'", "env -S '-i CMD'", "env -S '-u X CMD'", "env -S '-S CMD'", "env -u -Sx -S 'CMD'", "env -u -S -S 'CMD'", ": \"$(:)\"{a,b}; CMD; : '\"' \\'"] {
             for command in ["git push", "gh pr merge 3"] {
                 let line = hidden.replace("CMD", command);
                 assert!(refused(&line).is_some(), "{line}");
