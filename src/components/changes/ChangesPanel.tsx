@@ -667,7 +667,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
               </button>
             </div>
             {turnSearchOpen && (
-              <div className="flex min-w-0 flex-1 basis-28 max-w-52 items-center gap-1 rounded-[8px] bg-well px-2 py-0.5 transition-colors focus-within:ring-2 focus-within:ring-ring/40">
+              <div className="flex min-w-0 flex-1 basis-28 max-w-52 items-center gap-1 tx-search rounded-[8px] px-2 py-0.5 transition-colors focus-within:ring-2 focus-within:ring-ring/40">
                 <Search aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                 <input
                   type="text"

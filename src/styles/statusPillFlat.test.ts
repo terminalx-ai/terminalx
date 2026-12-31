@@ -17,7 +17,7 @@ describe("flat status pills", () => {
   });
 
   it("draws the edge of pills, notices and quiet grounds again where strong contrast was asked for", () => {
-    expect(accessibility).toMatch(/\[data-contrast="strong"\] :is\(\.tx-quiet, \.tx-notice, \.tx-needs-you, \.tx-status-pill\) \{\s*box-shadow: inset 0 0 0 1px/);
+    expect(accessibility).toMatch(/\[data-contrast="strong"\] :is\(\.tx-quiet, \.tx-notice, \.tx-needs-you, \.tx-status-pill\):not\(:focus-visible\),\s*\[data-contrast="strong"\] \.tx-search:not\(:focus-within\) \{\s*box-shadow: inset 0 0 0 1px/);
   });
 
   it("says compacting and retrying in the chat as plain words, and flattens any pill it still draws", () => {

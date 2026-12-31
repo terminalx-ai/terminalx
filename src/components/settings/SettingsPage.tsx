@@ -728,10 +728,10 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     <div
       data-testid={compactHeader ? "settings-narrow-search" : "settings-nav-search"}
       className={cn(
-        "flex h-8 w-full min-w-0 items-center gap-2 rounded-[10px] px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
+        "flex h-8 w-full min-w-0 items-center gap-2 tx-search rounded-[10px] px-3 text-left text-xs transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
         searchOpen || searching
           ? "bg-selected text-foreground"
-          : "bg-well text-muted-foreground",
+          : "text-muted-foreground",
       )}
     >
       <Search aria-hidden className="size-3.5 shrink-0 text-faint" />

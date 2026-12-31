@@ -52,6 +52,8 @@ Something with an order of work uses `Steps`, one step open at a time. Something
 - Space groups things; a box does not. Before you draw a frame, a line or a card, try more space and a small heading.
 - The window is one sheet. One hairline stands between the sidebar, the page and the right panel, and that is all: no frame around the page, no line under a header or a toolbar, none above a footer.
 - What must hold together without space (output, a card in a list, a tile) sits on the quiet ground, `tx-quiet`: a tone a step off the page, no line around it. Not a card in a card. With strong contrast or forced colours it draws its edge by itself.
+- What lies on something that is not the app (a web page, a picture, an artifact) keeps an opaque ground of its own.
+- A search field is `tx-search`: the quiet ground, with the same edge under strong contrast. Any other field you type in keeps its outline (`tx-field`).
 - An edge is for what floats (menus, dialogs, notices), what you type in, what is picked among cards, and where you can drop something.
 - A hairline inside a part goes between two rows of a list or a table, or between two areas that scroll by themselves. Never around them, never between columns.
 - `tx-control` is the fill of what you can press. A place in the sidebar, a tab or a view is a plain row until it is pointed at or picked.

@@ -87,6 +87,11 @@ describe("VisualAnnotatorOverlay (PRO-615)", () => {
     expect(emittedList).toHaveLength(1);
   });
 
+  it("gives its toolbar a ground of its own, for the page under it can have any colour", () => {
+    render(<VisualAnnotatorOverlay active inspectPoint={() => SAMPLE_TARGET} onEmitToPrompt={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId("visual-annotator-toolbar").className).toMatch(/(^| )bg-background\/95( |$)/);
+  });
+
   it("closes open note editor on first Escape and exits overlay on second Escape", async () => {
     const onClose = vi.fn();
     render(

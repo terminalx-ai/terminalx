@@ -196,6 +196,27 @@ describe("a project's fold", () => {
   });
 });
 
+describe("what says that sessions wait for you", () => {
+  const waiting = () => {
+    const entry = session("waits", "/repos/web", "2026-11-05T00:00:00Z");
+    return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, status: "waiting" as const })) };
+  };
+
+  it("is Overview's row, with no second line for it in the list", async () => {
+    await boot([waiting()]);
+    mount();
+    expect(screen.getByRole("button", { name: /^Overview, .*needs? you/i }).querySelector(".bg-warning")).toBeTruthy();
+    expect(screen.queryByTestId("needs-you-line")).toBeNull();
+  });
+
+  it("is the line above the list where the sidebar has no Overview", async () => {
+    await boot([waiting()]);
+    mount({ showOverview: false });
+    expect(screen.queryByRole("button", { name: /^Overview/ })).toBeNull();
+    expect(screen.getByTestId("needs-you-line").textContent).toContain("1 session needs you");
+  });
+});
+
 describe("project context menus (PRO-187)", () => {
   it.each(["right-click", "Shift+F10", "menu button"])("opens the project's actions with %s", async (input) => {
     await boot([session("here", "/repos/web", "2026-11-05T00:00:00Z")]);

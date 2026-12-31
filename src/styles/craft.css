@@ -175,6 +175,10 @@
   .tx-quiet {
     background: var(--surface-well);
   }
+  /* A place to search or to name a file, in a bar of its own: the same ground, and an edge where one was asked for. */
+  .tx-search {
+    background: var(--surface-well);
+  }
 }
 
 /* A group of settings reaches 16px past its words on both sides (SettingsCard.tsx); the lines between its rows do not. */

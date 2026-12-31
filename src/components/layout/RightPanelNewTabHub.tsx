@@ -706,7 +706,7 @@ export function RightPanelNewTabHub({
       {/* Search or a URL, with the rest of the panel's actions in the menu beside it */}
       <div className="flex items-center gap-1 px-0.5">
         <form onSubmit={handleSubmit} className="flex min-w-0 flex-1 items-center">
-          <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[10px] bg-well px-2.5 transition-colors focus-within:ring-2 focus-within:ring-ring/40">
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-2 tx-search rounded-[10px] px-2.5 transition-colors focus-within:ring-2 focus-within:ring-ring/40">
             <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
             <input
               type="text"

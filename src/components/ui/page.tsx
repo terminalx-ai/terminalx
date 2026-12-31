@@ -272,7 +272,7 @@ export function Toolbar({ search, onSearch, placeholder = "Search", searchRef, s
     <div className={cn("flex flex-col gap-2", className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {onSearch && (
-          <label className="flex h-8 min-w-40 flex-1 basis-56 items-center gap-2 rounded-[10px] bg-well px-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50">
+          <label className="flex h-8 min-w-40 flex-1 basis-56 items-center gap-2 tx-search rounded-[10px] px-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50">
             <Search aria-hidden className="size-4 shrink-0 text-faint" />
             <input
               ref={searchRef}

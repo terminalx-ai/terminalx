@@ -466,8 +466,8 @@ export function VisualAnnotatorOverlay({
         className,
       )}
     >
-      {/* Toolbar */}
-      <div className="flex h-9 shrink-0 items-center gap-2 px-2.5 backdrop-blur-sm">
+      {/* Toolbar. It lies on the live page, whose colours are not the app's: it needs a ground of its own. */}
+      <div data-testid="visual-annotator-toolbar" className="flex h-9 shrink-0 items-center gap-2 bg-background/95 px-2.5 backdrop-blur-sm">
         <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
           <span className="flex size-5 items-center justify-center rounded-md bg-accent/15 text-accent">
             <Crosshair aria-hidden className="size-3.5" />
