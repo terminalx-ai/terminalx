@@ -360,7 +360,7 @@ try {
     }
 
     // ---- an answer that failed, one that came too late ----
-    for (const [scene, said] of [["failed", /Not sent: The runtime did not answer in time\. Try again, or open it\./], ["late", /Too late: it was settled elsewhere/]]) {
+    for (const [scene, said] of [["failed", /Not sent: The runtime did not answer in time\. Try again, or open it\./], ["late", /^Already closed\. Your answer came too late/]]) {
       const { page, desk, fits, save } = await visit(scene);
       const row = desk.locator('li[data-desk-row="migrate"]');
       const allow = row.getByRole("button", { name: "Allow", exact: true });
@@ -429,6 +429,26 @@ try {
       assert.equal(await field.inputValue(), "fix the slow search page");
       assert.equal(await boxTop(page), before, "the message box did not move");
       assert.equal(await field.evaluate((element) => element === document.activeElement), true, "and kept the focus");
+      await page.close();
+    }
+
+    // ---- finished work put aside, and the same number in the sidebar once Home is left ----
+    {
+      const { page, desk, save } = await visit("waiting");
+      await page.evaluate(() => { window.__ASIDE__ = []; window.__PW_STUB__.answers.set_session_set_aside = (args) => { window.__ASIDE__.push(args); return null; }; });
+      const row = desk.locator('li[data-ready-row="copy"]');
+      await row.scrollIntoViewIfNeeded();
+      await row.hover();
+      await row.getByRole("button", { name: "Set Shorten the empty states aside until tomorrow" }).waitFor();
+      await save("set-aside");
+      await row.getByRole("button", { name: /aside until tomorrow$/ }).click();
+      await page.getByText("Set aside until tomorrow").first().waitFor();
+      await page.mouse.move(5, 5);
+      await row.waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => window.__ASIDE__.length), 1);
+      await desk.getByRole("heading", { level: 1, name: "Five answers needed from you" }).waitFor();
+      await page.getByRole("button", { name: /^Overview/ }).first().click();
+      assert.match(await page.getByTestId("needs-you-line").textContent(), /^5 things need you/, "the sidebar counts what Home counts");
       await page.close();
     }
 
