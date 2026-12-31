@@ -17207,14 +17207,14 @@ impl SessionManager {
                         self.tell_delivery(&rt.session_id, &rt.tab_id, echo.seq, "delivered");
                     }
                     // A queued prompt the CLI held until its turn was over is the
-                    // start of the next one. The `UserPromptSubmit` hook may have
-                    // opened that turn already, but only a prompt resets the latch
-                    // that lets `Stop` close it, and this record is that prompt.
+                    // start of the next one. A hook may have opened that turn
+                    // already, and then this record is the prompt it was due.
                     // So is one the CLI took after work it did first (#540), or
                     // the first accepted message after Codex's task_started.
                     // So is one that took the place of a prompt the agent
                     // dropped (#722): it is what the agent is answering now.
-                    let starts_turn = echo.overtaken || (index == 0 && replaced.is_some()) || (echo.queued && (!rt.turn_open || (index == 0 && provider_prompt_starts_turn) || matches!(&rt.engine, Engine::Cli(p) if p.turn_tail.is_closed())));
+                    let prompt_due = match &mut rt.engine { Engine::Cli(p) => p.turn_tail.prompt_read(), _ => false };
+                    let starts_turn = echo.overtaken || (index == 0 && replaced.is_some()) || (echo.queued && (!rt.turn_open || (index == 0 && provider_prompt_starts_turn) || prompt_due || matches!(&rt.engine, Engine::Cli(p) if p.turn_tail.is_closed())));
                     if starts_turn {
                         if !rt.turn_open {
                             if let Payload::UserMessage { text, .. } = &payload {
@@ -18957,10 +18957,11 @@ impl SessionManager {
                     let command = source == claude::transcript::PromptSource::Reader && frame.payload["prompt"].as_str().is_some_and(tui::is_slash_command);
                     rt.prompt_taken(if command { frame.payload["prompt"].as_str().unwrap_or("") } else { "" }, "hook_user_prompt_submit");
                     // Reset the TurnTail latch whenever a hook opens a turn so
-                    // the subsequent Stop hook can close it cleanly.
+                    // the subsequent Stop hook can close it cleanly. The turn's
+                    // prompt is still to be read.
                     if let Engine::Cli(p) = &mut rt.engine {
                         if !was_open || p.turn_tail.is_closed() {
-                            p.turn_tail.opened();
+                            p.turn_tail.opened_by_hook();
                         }
                     }
                 } else {
@@ -18969,7 +18970,7 @@ impl SessionManager {
                         rt.turn_opener = Some(("hook", "pre_tool_use"));
                         rt.turn_started_at = Some(ActiveInstant::now());
                         if let Engine::Cli(p) = &mut rt.engine {
-                            p.turn_tail.opened();
+                            p.turn_tail.opened_by_hook();
                         }
                     }
                     // A tool running is work: the turn is not a bare command's.
