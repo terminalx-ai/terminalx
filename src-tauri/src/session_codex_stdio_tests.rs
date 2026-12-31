@@ -3290,7 +3290,9 @@ fn codex_goes_on_in_a_saved_thread_when_the_list_of_chats_cannot_be_written() {
     // A folder where each write begins with a new file.
     let in_the_way = root.join("sessions").join(format!("index.tmp.{}", std::process::id()));
     std::fs::create_dir(&in_the_way).unwrap();
-    assert!(index::update_tab("s", "new", |_| Ok(())).is_err(), "it cannot be written now");
+    // A real change: one that leaves the tab as it was, within the same millisecond, is not written at all.
+    let renamed = index::update_tab("s", "new", |tab| { tab.title = Some("Renamed".into()); Ok(()) });
+    assert!(renamed.is_err(), "it cannot be written now");
     assert_eq!(tab_of_thread("s", "new", "thread").unwrap().provider_session_id.as_deref(), Some("thread"));
     std::fs::remove_dir(&in_the_way).unwrap();
     assert!(tab_of_thread("s", "new", "another").is_err(), "never another conversation");

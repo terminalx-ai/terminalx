@@ -25,7 +25,7 @@ mod commit;
 
 #[path = "index_unsaved.rs"]
 mod unsaved;
-pub use unsaved::{has_kept, keep_tab_change, on_trouble, save_kept};
+pub use unsaved::{has_kept, keep_tab_change, on_trouble, save_conversation, save_kept};
 
 const TRANSACTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -1722,6 +1722,11 @@ pub fn find(session_id: &str) -> Result<Option<SessionEntry>> {
     let (file, by_id) = load_cached()?;
     let sessions = Stored(file);
     by_id.get(session_id).and_then(|&at| sessions.get(at)).map(|session| sessions.whole(session)).transpose()
+}
+
+/// The logs a session's tabs were reset to, by tab.
+fn snapshot_session_reset_logs(session: &SessionEntry) -> Vec<(&str, &serde_json::Value)> {
+    session.tabs.iter().filter_map(|tab| tab.unknown.get("resetLogId").map(|log| (tab.id.as_str(), log))).collect()
 }
 
 pub fn update_session<R>(session_id: &str, f: impl FnOnce(&mut SessionEntry) -> Result<R>) -> Result<R> {

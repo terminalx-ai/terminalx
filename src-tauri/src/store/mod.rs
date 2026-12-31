@@ -931,6 +931,21 @@ pub fn read_json_or_quarantine<T: serde::de::DeserializeOwned + Default>(path: &
     Ok(read_json_opt_or_quarantine(path)?.unwrap_or_default())
 }
 
+/// Whether something could not be saved yet and is in this process alone.
+pub fn has_unsaved() -> bool {
+    unsaved::has_kept() || index::has_kept()
+}
+
+/// Put all of that on the disk now, or say why it cannot be done. For a
+/// program about to end, or to hand over to another one.
+pub fn save_unsaved() -> Result<()> {
+    // Both are tried, though one of them fails.
+    let chats = unsaved::save_now();
+    index::save_kept().context("Sessions could not be saved")?;
+    anyhow::ensure!(chats, "A chat can't be saved right now");
+    Ok(())
+}
+
 /// Append one line to an event log.
 pub fn append_line(path: &Path, line: &str) -> Result<()> {
     unsaved::append(path, line, false)
@@ -1019,7 +1034,7 @@ pub fn log_lines(path: &Path, max: u64) -> std::io::Result<impl Iterator<Item = 
         Err(error) => return Err(error),
     };
     let lines = std::io::BufReader::new(read).split(b'\n').map_while(std::result::Result::ok);
-    Ok(lines.map(|line| String::from_utf8_lossy(&line).into_owned()).chain(kept))
+    Ok(lines.map(|line| String::from_utf8_lossy(&line).into_owned()).chain(kept.into_iter().map(|line| line.to_string())))
 }
 
 /// The last `seq` in a log, read from the tail so a long log is not parsed whole

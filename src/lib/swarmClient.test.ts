@@ -397,6 +397,35 @@ describe("useLiveSwarmBoard startup sync", () => {
   });
 });
 
+describe("another team on the same page", () => {
+  it("reads its earlier messages while those of the team before are still on their way, and shows no message of that one", async () => {
+    mocks.listen.mockResolvedValue(() => {});
+    const message = (seq: number, sender: string) => ({ seq, sender, text: `note ${seq}`, createdAt: "2026-12-04T05:10:00Z", mentions: [], isDone: false });
+    let answerFirst: (page: SwarmSnapshot) => void = () => {};
+    mocks.invoke.mockImplementation(async (cmd: string, args?: { swarmId?: string; before?: number }) => {
+      if (cmd !== "swarm_get_snapshot") return null;
+      const { swarmId = "", before } = args ?? {};
+      if (before === undefined) return makeSnapshot({ swarmId, messages: [message(5, swarmId)], earlierMessages: 1 });
+      if (swarmId === "swarm-one") return new Promise<SwarmSnapshot>((resolve) => { answerFirst = resolve; });
+      return makeSnapshot({ swarmId, messages: [message(4, swarmId)] });
+    });
+    const { result, rerender, unmount } = renderHook(({ id }) => useLiveSwarmBoard(id), { initialProps: { id: "swarm-one" } });
+    const senders = () => result.current.snapshot?.messages.map((m) => `${m.seq} ${m.sender}`);
+    await waitFor(() => expect(senders()).toEqual(["5 swarm-one"]));
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(result.current.loadingEarlier).toBe(true));
+
+    rerender({ id: "swarm-two" });
+    await waitFor(() => expect(senders()).toEqual(["5 swarm-two"]));
+    expect(result.current.loadingEarlier).toBe(false);
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(senders()).toEqual(["4 swarm-two", "5 swarm-two"]));
+    await act(async () => { answerFirst(makeSnapshot({ swarmId: "swarm-one", messages: [message(4, "swarm-one")] })); });
+    expect(senders()).toEqual(["4 swarm-two", "5 swarm-two"]);
+    unmount();
+  });
+});
+
 describe("swarmClient remote swarm/1 RPC routing", () => {
   function makeFakeRemoteClient(capabilities: string[] = ["swarm/1"]) {
     const eventListeners = new Set<(notification: { swarmId?: string; scopeKey?: string; seq?: number; event: unknown }) => void>();
