@@ -115,8 +115,8 @@ impl Route {
             return None;
         }
         match crate::harness::HarnessId::parse(&tab.harness) {
-            crate::harness::HarnessId::Claude => Some(Self::Claude),
-            crate::harness::HarnessId::Codex => Some(Self::Codex),
+            crate::harness::HarnessId::Claude | crate::harness::HarnessId::ClaudeCloud => Some(Self::Claude),
+            crate::harness::HarnessId::Codex | crate::harness::HarnessId::CodexCloud => Some(Self::Codex),
             crate::harness::HarnessId::Other(_) => None,
             _ => Some(Self::Structured(ProviderKind::from_harness(&tab.harness))),
         }

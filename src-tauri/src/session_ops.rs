@@ -161,6 +161,10 @@ pub(crate) fn native_codex(tab: &mut NewTab, background: bool) {
 /// (Claude, Codex, ACP) route through `AgentTransport::StructuredStdio` by
 /// default unless `Settings → Experimental → Legacy PTY agent mode` is on.
 pub(crate) fn select_default_chat_transport(tab: &mut NewTab, background: bool) {
+    if crate::structured_chat::vendor_cloud::is_vendor_cloud_harness(&tab.harness) {
+        tab.transport = index::AgentTransport::StructuredStdio;
+        return;
+    }
     let experimental = &crate::store::settings::load_arc().experimental;
     if !background
         && tab.transport == index::AgentTransport::Pty
@@ -188,6 +192,10 @@ pub(crate) fn select_default_chat_transport_session(req: &mut NewSession) {
 /// falling back to [`native_codex`] when Settings → Experimental → Native Codex
 /// is enabled.
 pub(crate) fn select_non_pty_structured_or_native_codex(tab: &mut NewTab, background: bool) {
+    if crate::structured_chat::vendor_cloud::is_vendor_cloud_harness(&tab.harness) {
+        tab.transport = index::AgentTransport::StructuredStdio;
+        return;
+    }
     let experimental = &crate::store::settings::load_arc().experimental;
     if tab.transport == index::AgentTransport::Pty
         && crate::session::pty_first(&tab.harness).is_none()

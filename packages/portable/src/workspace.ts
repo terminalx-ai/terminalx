@@ -1399,6 +1399,8 @@ export interface RuntimeAgent {
   signIn?: RuntimeAgentSignIn;
   /** When `signIn` was read, ms since the epoch (PRO-350). */
   signInCheckedAt?: number;
+  /** Whether this runtime can delegate chats of this agent to the vendor's hosted cloud. */
+  vendorCloud?: boolean;
 }
 
 /** An agent the runtime knows and has no CLI for (`runtime.agents`, PRO-350). */

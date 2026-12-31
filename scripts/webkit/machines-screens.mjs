@@ -24,6 +24,7 @@
 //   21.01-sidebar-overview-<theme>.png    sidebar sections and the overview (Table), all machines
 //   21.08-session-<theme>.png             a Mac mini session: header chip, transcript, changes panel, "Mac mini terminal 1"
 //   21.02-settings-machines-<theme>.png   Settings → Machines
+//   21.02-settings-machines-narrow-<theme>.png   the same page in a window 720 px wide
 //   21.02-first-run-<theme>.png           Settings → Machines with no machine paired (PRO-360)
 //   21.07-new-session-where-<theme>.png   the new-session form's Where it runs menu
 // go to MACHINES_SCREENS_SHOTS, by default scripts/webkit/output/machines-screens
@@ -303,7 +304,7 @@ const settle = (page) =>
   page.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== "running" || animation.effect?.getComputedTiming().iterations === Infinity));
 
 async function besideDesign(browser, ours, design) {
-  if (!designs || !existsSync(join(designs, design))) return;
+  if (!designs || !design || !existsSync(join(designs, design))) return;
   const side = await browser.newPage({ viewport: { width: 2896, height: 960 } });
   const data = async (path) => `data:image/png;base64,${(await readFile(path)).toString("base64")}`;
   await side.setContent(`<body style="margin:0;display:flex;gap:16px;padding:16px;background:#777;font:12px sans-serif;color:#fff">
@@ -421,9 +422,32 @@ try {
       await page.waitForTimeout(300);
       await take(page, "21.02-settings-machines", "21.02.png");
       const m = await measure(page);
+      // The SSH hosts heading: beside its buttons where there is room, and above them in a narrow window,
+      // where it was squeezed into a column of 105 px.
+      const sshHeader = () => settings.getByTestId("ssh-fleet-section").evaluate((section) => {
+        const text = section.querySelector("#ssh-fleet-hosts-heading").parentElement.getBoundingClientRect();
+        const button = section.querySelector("button").getBoundingClientRect();
+        return { row: section.getBoundingClientRect().width, text: text.width, beside: button.left >= text.right && button.top < text.bottom, below: button.top >= text.bottom };
+      });
+      const wide = await sshHeader();
+      await page.setViewportSize({ width: 720, height: 900 });
+      await page.waitForTimeout(300);
+      await settings.getByTestId("ssh-fleet-section").scrollIntoViewIfNeeded();
+      await take(page, "21.02-settings-machines-narrow");
+      const narrow = await sshHeader();
+      // A computer's name went first when its buttons took the row.
+      const names = await settings.getByTestId("operating-computer").evaluateAll((rows) => rows.map((row) => {
+        const name = row.querySelector(".truncate");
+        const words = [...row.querySelectorAll("[data-testid^=computer-]")].map((word) => word.getBoundingClientRect());
+        const buttons = [...row.querySelectorAll("button")].map((button) => button.getBoundingClientRect());
+        return { shown: name.getBoundingClientRect().width > 40, clear: words.every((word) => buttons.every((button) => word.right <= button.left || button.top >= word.bottom)) };
+      }));
       failed += report(`21.02 Settings → Machines (${mode})`, {
         ...common(m, ["Mac mini", "dev-server", "ci-box", "Studio", "Needs update", "Offline", "Computers that can operate this Mac", "Paresh’s MacBook Air"]),
-      }, { small: m.small });
+        "the SSH hosts heading stands beside its buttons": wide.beside,
+        "in a narrow window the SSH hosts heading has the whole width, above its buttons": narrow.below && Math.abs(narrow.text - narrow.row) < 1,
+        "in a narrow window a computer keeps its name, clear of its buttons": names.length > 0 && names.every((name) => name.shown && name.clear),
+      }, { small: m.small, wide, narrow, names });
       await page.close();
     }
   }

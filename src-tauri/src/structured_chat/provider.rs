@@ -42,6 +42,8 @@ pub const STDERR_TAIL_BYTES: usize = 16 * 1024;
 pub enum ProviderKind {
     Claude,
     Codex,
+    ClaudeCloud,
+    CodexCloud,
     Antigravity,
     OpenCode,
     Pi,
@@ -73,6 +75,8 @@ impl ProviderKind {
         vec![
             Self::Claude,
             Self::Codex,
+            Self::ClaudeCloud,
+            Self::CodexCloud,
             Self::Antigravity,
             Self::OpenCode,
             Self::Pi,
@@ -103,6 +107,8 @@ impl ProviderKind {
         match harness.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude-code" => Self::Claude,
             "codex" => Self::Codex,
+            "claude-cloud" | "claude_cloud" => Self::ClaudeCloud,
+            "codex-cloud" | "codex_cloud" => Self::CodexCloud,
             "antigravity" | "agy" => Self::Antigravity,
             "opencode" | "open-code" | "opencode2" => Self::OpenCode,
             "pi" | "pi-coding-agent" => Self::Pi,
@@ -134,6 +140,8 @@ impl ProviderKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::ClaudeCloud => "claude-cloud",
+            Self::CodexCloud => "codex-cloud",
             Self::Antigravity => "antigravity",
             Self::OpenCode => "opencode",
             Self::Pi => "pi",
@@ -165,6 +173,8 @@ impl ProviderKind {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
+            Self::ClaudeCloud => "Claude Code (Cloud)",
+            Self::CodexCloud => "Codex (Cloud)",
             Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::Pi => "Pi",
@@ -194,8 +204,8 @@ impl ProviderKind {
     /// Default executable name for this provider.
     pub fn default_binary(&self) -> &str {
         match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
+            Self::Claude | Self::ClaudeCloud => "claude",
+            Self::Codex | Self::CodexCloud => "codex",
             Self::Antigravity => "agy",
             Self::OpenCode => "opencode",
             Self::Pi => "pi",
@@ -224,7 +234,10 @@ impl ProviderKind {
 
     /// Whether this provider runs on the shared dialect-driven ACP engine.
     pub fn is_acp(&self) -> bool {
-        !matches!(self, Self::Claude | Self::Codex | Self::Pi)
+        !matches!(
+            self,
+            Self::Claude | Self::Codex | Self::ClaudeCloud | Self::CodexCloud | Self::Pi
+        )
     }
 }
 

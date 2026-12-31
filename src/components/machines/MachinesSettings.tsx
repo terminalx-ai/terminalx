@@ -555,11 +555,11 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
   const label = keyLabel(computer.keyId);
   const held = computer.disconnectedAt != null;
   return (
-    <li className={cn(card, "flex-wrap sm:flex-nowrap", confirming && "sm:flex-wrap")} data-testid="operating-computer">
+    <li className={cn(card, "flex-wrap")} data-testid="operating-computer">
       <span className={iconBox}>
         <PlatformIcon platform={computer.platform} className="size-4 text-muted-foreground" />
       </span>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 grow basis-48">
         <div className="flex min-w-0 items-center gap-2 text-xs font-medium">
           <span className="truncate text-sm">{computer.label}</span>
           {computer.connected && !held && (
@@ -588,7 +588,7 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
           </Button>
         </div>
       ) : (
-        <>
+        <div className="ms-auto flex shrink-0 items-center gap-3">
           {held ? (
             <Button size="sm" variant="outline" className="ml-1 shrink-0" disabled={busy} onClick={() => void letComputerBack(computer.id)}>
               Let back
@@ -603,7 +603,7 @@ function ComputerRow({ computer, busy }: { computer: PairedComputer; busy: boole
           <Button size="sm" variant="ghost" className="shrink-0" disabled={busy} onClick={() => setConfirming(true)}>
             Revoke
           </Button>
-        </>
+        </div>
       )}
     </li>
   );
