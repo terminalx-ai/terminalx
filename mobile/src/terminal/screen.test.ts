@@ -146,4 +146,67 @@ describe("the phone's terminal screen", () => {
     expect(afterMixed.at(-1)).toBe("M2");
     atCap.dispose();
   });
+
+  it("caches repeated viewport() reads and invalidates immediately on write, resize, reset, and alternate-screen transitions", async () => {
+    const screen = new TerminalScreen(20, 4, 20);
+    await screen.write("line-0\r\nline-1\r\nline-2\r\nline-3\r\nline-4\r\nline-5");
+
+    // First viewport() extracts only the 4 visible rows and caches them.
+    const beforeVp = screen.extractedRowsCount;
+    const vp1 = screen.viewport();
+    expect(screen.extractedRowsCount - beforeVp).toBe(4);
+    expect(vp1.map((r) => r.spans.map((s) => s.text).join("").trimEnd())).toEqual(["line-2", "line-3", "line-4", "line-5"]);
+
+    // Repeated viewport() returns the exact cached array with zero additional row extraction.
+    const vp2 = screen.viewport();
+    expect(vp2).toBe(vp1);
+    expect(screen.extractedRowsCount - beforeVp).toBe(4);
+
+    // Calling lines() right after viewport() must still return full scrollback + viewport (never stale)
+    // and reuse the cached viewport without re-extracting those 4 rows.
+    const beforeLines = screen.extractedRowsCount;
+    const allLines = screen.lines();
+    expect(allLines.map((r) => r.spans.map((s) => s.text).join("").trimEnd())).toEqual(["line-0", "line-1", "line-2", "line-3", "line-4", "line-5"]);
+    expect(screen.extractedRowsCount - beforeLines).toBe(2); // only the 2 scrollback rows
+
+    // 1. write() invalidates viewport() and lines() caches immediately.
+    await screen.write("\r\nline-6");
+    const vpAfterWrite = screen.viewport();
+    expect(vpAfterWrite).not.toBe(vp1);
+    expect(vpAfterWrite.map((r) => r.spans.map((s) => s.text).join("").trimEnd())).toEqual(["line-3", "line-4", "line-5", "line-6"]);
+    expect(screen.lines().at(-1)?.spans.map((s) => s.text).join("").trimEnd()).toBe("line-6");
+
+    // 2. Alternate-screen transition invalidates viewport() cache and caches the alternate viewport.
+    await screen.write("\x1b[?1049h\x1b[2J\x1b[1;1Halt-top\x1b[4;1Halt-bottom");
+    const altVp1 = screen.viewport();
+    expect(altVp1.map((r) => r.spans.map((s) => s.text).join("").trimEnd())).toEqual(["alt-top", "", "", "alt-bottom"]);
+    const afterAltExtract = screen.extractedRowsCount;
+    expect(screen.viewport()).toBe(altVp1);
+    expect(screen.extractedRowsCount).toBe(afterAltExtract);
+
+    // Leaving alternate screen invalidates again and restores the normal screen viewport.
+    await screen.write("\x1b[?1049l");
+    const backNormal = screen.viewport();
+    expect(backNormal).not.toBe(altVp1);
+    expect(backNormal.map((r) => r.spans.map((s) => s.text).join("").trimEnd())).toEqual(["line-3", "line-4", "line-5", "line-6"]);
+
+    // 3. resize() invalidates cached viewport immediately.
+    screen.resize(30, 6);
+    const resizedVp = screen.viewport();
+    expect(resizedVp).not.toBe(backNormal);
+    expect(resizedVp).toHaveLength(6);
+
+    // 4. reset() and RIS (\x1bc) both invalidate cached viewport immediately.
+    screen.reset();
+    const afterReset = screen.viewport();
+    expect(afterReset).not.toBe(resizedVp);
+    expect(afterReset.every((r) => r.spans.map((s) => s.text).join("").trim() === "")).toBe(true);
+
+    await screen.write("fresh content");
+    expect(screen.viewport()[0]?.spans.map((s) => s.text).join("").trimEnd()).toBe("fresh content");
+    await screen.write("\x1bc");
+    expect(screen.viewport().every((r) => r.spans.map((s) => s.text).join("").trim() === "")).toBe(true);
+
+    screen.dispose();
+  });
 });

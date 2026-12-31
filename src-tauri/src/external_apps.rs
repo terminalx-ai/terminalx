@@ -4,7 +4,6 @@
 #[cfg(target_os = "macos")]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 #[cfg(target_os = "macos")]
@@ -411,7 +410,7 @@ fn find_icns_in_bundle(bundle: &Path) -> Option<PathBuf> {
         return None;
     }
     let plist_path = bundle.join("Contents").join("Info.plist");
-    if let Ok(output) = Command::new("plutil")
+    if let Ok(output) = std::process::Command::new("plutil")
         .args(["-extract", "CFBundleIconFile", "raw", "-o", "-"])
         .arg(&plist_path)
         .output()
@@ -449,7 +448,7 @@ fn load_or_cache_icon(id: &str, bundle: &Path) -> Option<String> {
         let cached_png = cache_dir.join(format!("{id}.png"));
         if !cached_png.is_file() {
             let icns = find_icns_in_bundle(bundle)?;
-            let status = Command::new("sips")
+            let status = std::process::Command::new("sips")
                 .args(["-s", "format", "png", "-Z", "64"])
                 .arg(&icns)
                 .arg("--out")
@@ -769,7 +768,7 @@ pub fn open_in_external_app(app_id: &str, path: &str, line: Option<u32>, col: Op
         cfg!(target_os = "macos"),
     )?;
 
-    let mut cmd = Command::new(&plan.program);
+    let mut cmd = crate::binpath::command_for(&plan.program);
     cmd.args(&plan.args);
     if let Some(cwd) = &plan.cwd {
         cmd.current_dir(cwd);

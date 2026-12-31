@@ -70,12 +70,47 @@ pub struct Comment {
     pub author: Author,
     #[serde(default)]
     pub created_at: String,
+    /// The chat it was sent to last. Only that one's agent may answer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_to: Option<Recipient>,
+    /// What that agent wrote under it, oldest first. Only ever added to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Answer>,
+    /// The person has done with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resolved: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
     pub note: String,
     pub sent: bool,
     pub outdated: bool,
 }
+
+/// A chat of this computer a comment was sent to.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Recipient {
+    pub session_id: String,
+    pub tab_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Answer {
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub author: Author,
+    #[serde(default)]
+    pub at: String,
+}
+
+/// How many answers one comment takes.
+pub const MAX_ANSWERS: usize = 20;
+/// How long one answer may be. All comments of a workspace share one file with a limit, and answers must not use it up.
+pub const MAX_ANSWER_BYTES: usize = 4 * 1024;
+/// How much of a comment's id names it in a chat: its end, which is random.
+pub const NAME_LENGTH: usize = 8;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,6 +155,19 @@ pub enum Action {
     },
     Sent {
         comments: Vec<Revision>,
+        #[serde(default)]
+        to: Option<Recipient>,
+    },
+    Resolve {
+        expected: Revision,
+        resolved: bool,
+    },
+    /// Only trusted backend callers answer: see [`answer`].
+    #[serde(skip)]
+    Answer {
+        name: String,
+        from: Recipient,
+        answer: Answer,
     },
     Reconcile {
         path: String,
@@ -398,6 +446,16 @@ pub(crate) fn save_reviewer(
     saved.context("The saved review comment is missing")
 }
 
+/// Add what the agent of `from` wrote under the comment it calls `name`. Only
+/// one the person wrote and sent to that very chat takes an answer, and
+/// nothing else about it changes.
+pub(crate) fn answer(root: &Path, workspace: &str, name: &str, from: Recipient, author: Author, text: &str) -> Result<(Comment, Answer)> {
+    let answer = Answer { id: uuid::Uuid::now_v7().to_string(), text: text.trim().to_owned(), author, at: chrono::Utc::now().to_rfc3339() };
+    let mut saved = None;
+    apply_inner(root, workspace, Action::Answer { name: name.to_owned(), from, answer: answer.clone() }, None, &mut saved)?;
+    Ok((saved.context("The answered review comment is missing")?.0, answer))
+}
+
 pub fn apply(root: &Path, workspace: &str, action: Action) -> Result<Vec<Comment>> {
     apply_inner(root, workspace, action, None, &mut None)
 }
@@ -509,6 +567,9 @@ fn apply_inner(
                             context_after: anchor.context_after,
                             author,
                             created_at: chrono::Utc::now().to_rfc3339(),
+                            sent_to: None,
+                            answers: Vec::new(),
+                            resolved: false,
                             extra: BTreeMap::new(),
                             id: uuid::Uuid::now_v7().to_string(),
                             revision: 1,
@@ -537,13 +598,53 @@ fn apply_inner(
                         .context("This comment changed. Refresh before deleting it.")?;
                     comments.remove(index);
                 }
-                Action::Sent { comments: sent } => {
+                Action::Resolve { expected, resolved } => {
+                    let c = comments
+                        .iter_mut()
+                        .find(|c| c.id == expected.id && c.revision == expected.revision)
+                        .context("This comment changed. Refresh before resolving it.")?;
+                    changed = c.resolved != resolved;
+                    c.resolved = resolved;
+                }
+                Action::Answer { name, from, answer } => {
+                    if answer.text.is_empty() {
+                        bail!("An answer cannot be empty.");
+                    }
+                    if answer.text.len() > MAX_ANSWER_BYTES {
+                        bail!("An answer under a note can be {} KB at most. Answer in short there, and say the rest in the chat.", MAX_ANSWER_BYTES / 1024);
+                    }
+                    let known = name.len() == NAME_LENGTH && name.is_ascii();
+                    let mut named = comments.iter_mut().filter(|c| {
+                        known && c.id.ends_with(&name) && c.sent_to.as_ref() == Some(&from) && matches!(c.author.kind, AuthorKind::User)
+                    });
+                    let Some(c) = named.next() else {
+                        bail!("No note {name} is marked as sent to this chat. If you were just given it, try again in a moment.");
+                    };
+                    if named.next().is_some() {
+                        bail!("More than one note is called {name}. Answer in the chat instead.");
+                    }
+                    if c.answers.len() >= MAX_ANSWERS {
+                        bail!("This note has {MAX_ANSWERS} answers already. Go on in the chat.");
+                    }
+                    c.answers.push(answer);
+                    *saved = Some((c.clone(), true));
+                }
+                Action::Sent { comments: sent, to } => {
                     changed = false;
                     let sent_set: HashSet<(&str, u64)> =
                         sent.iter().map(|s| (s.id.as_str(), s.revision)).collect();
                     for c in comments.iter_mut() {
-                        if !c.sent && sent_set.contains(&(c.id.as_str(), c.revision)) {
+                        if !sent_set.contains(&(c.id.as_str(), c.revision)) {
+                            continue;
+                        }
+                        if !c.sent {
                             c.sent = true;
+                            changed = true;
+                        }
+                        // Sent once more to another chat, that one may answer, and the one before no longer: it does
+                        // not have what is written there now. Without a chat that can answer, none may.
+                        if c.sent_to != to {
+                            c.sent_to = to.clone();
                             changed = true;
                         }
                     }
@@ -657,6 +758,57 @@ mod tests {
         }
     }
     #[test]
+    fn only_the_chat_a_note_was_sent_to_answers_it_and_an_answer_only_adds() {
+        let root = tempfile::tempdir().unwrap();
+        let chat = |tab: &str| Recipient { session_id: "s".into(), tab_id: tab.into() };
+        let run = |action| apply(root.path(), "w", action).unwrap();
+        let note = run(save("rename", None)).remove(0);
+        // Written as before while it says nothing new.
+        let plain = serde_json::to_value(&note).unwrap();
+        assert!(["sentTo", "answers", "resolved"].iter().all(|key| plain.get(key).is_none()));
+        let name = note.id[note.id.len() - NAME_LENGTH..].to_owned();
+        let say = |tab: &str, name: &str, text: &str| answer(root.path(), "w", name, chat(tab), Author { kind: AuthorKind::Agent, ..Default::default() }, text);
+        assert!(say("a", &name, "Done.").unwrap_err().to_string().contains("try again in a moment"), "not sent yet");
+
+        run(Action::Sent { comments: vec![revision(&note)], to: Some(chat("a")) });
+        let (answered, first) = say("a", &name, " Renamed to total. ").unwrap();
+        assert_eq!((first.text.as_str(), answered.answers.len()), ("Renamed to total.", 1));
+        assert_eq!((answered.revision, answered.sent, answered.note.as_str()), (note.revision, true, "rename"));
+        for (tab, name, text) in [("b", name.as_str(), "x"), ("a", "00000000", "x"), ("a", "", "x"), ("a", &name[1..], "x"), ("a", name.as_str(), "  ")] {
+            assert!(say(tab, name, text).is_err(), "{tab} {name:?} {text:?}");
+        }
+        // An edit keeps the answers; sent to a second chat, that one answers and the first no longer.
+        let edited = run(save("rename again", Some(revision(&note)))).remove(0);
+        assert_eq!((edited.answers.len(), edited.sent), (1, false));
+        assert_eq!(run(Action::Sent { comments: vec![revision(&edited)], to: None })[0].sent_to, None);
+        assert!(say("a", &name, "to what it said before").is_err());
+        run(Action::Sent { comments: vec![revision(&edited)], to: Some(chat("b")) });
+        assert!(say("a", &name, "late").is_err());
+        assert!(say("b", &name, &"x".repeat(MAX_ANSWER_BYTES + 1)).unwrap_err().to_string().contains("4 KB"));
+        say("b", &name, &"x".repeat(MAX_ANSWER_BYTES)).unwrap();
+        for _ in 2..MAX_ANSWERS { say("b", &name, "more").unwrap(); }
+        assert!(say("b", &name, "too many").is_err());
+
+        let resolved = run(Action::Resolve { expected: revision(&edited), resolved: true }).remove(0);
+        assert!(resolved.resolved && resolved.answers.len() == MAX_ANSWERS);
+        assert!(!run(Action::Resolve { expected: revision(&edited), resolved: false })[0].resolved);
+        assert!(apply(root.path(), "w", Action::Resolve { expected: revision(&note), resolved: true }).is_err(), "an older revision");
+    }
+
+    #[test]
+    fn a_reviewer_agents_note_takes_no_answer_and_the_window_cannot_write_one() {
+        let root = tempfile::tempdir().unwrap();
+        let mut action = save("a finding", None);
+        if let Action::Save { author, .. } = &mut action { author.kind = AuthorKind::Agent; }
+        let note = apply(root.path(), "w", action).unwrap().remove(0);
+        let to = Recipient { session_id: "s".into(), tab_id: "a".into() };
+        apply(root.path(), "w", Action::Sent { comments: vec![revision(&note)], to: Some(to.clone()) }).unwrap();
+        assert!(answer(root.path(), "w", &note.id[note.id.len() - NAME_LENGTH..], to, Author::default(), "x").is_err());
+        let asked = serde_json::json!({"type":"answer","name":"x","from":{"sessionId":"s","tabId":"a"},"answer":{"id":"1","text":"x"}});
+        assert!(serde_json::from_value::<Action>(asked).is_err());
+    }
+
+    #[test]
     fn survives_reopen_isolates_workspaces_and_checks_revisions() {
         let root = tempfile::tempdir().unwrap();
         let c = apply(root.path(), "workspace-a", save("rename", None))
@@ -681,7 +833,8 @@ mod tests {
                 root.path(),
                 "workspace-a",
                 Action::Sent {
-                    comments: vec![revision(&c)]
+                    comments: vec![revision(&c)],
+                    to: None,
                 }
             )
             .unwrap()[0]
@@ -700,7 +853,8 @@ mod tests {
                 root.path(),
                 "workspace-a",
                 Action::Sent {
-                    comments: vec![revision(&edited)]
+                    comments: vec![revision(&edited)],
+                    to: None,
                 }
             )
             .unwrap()[0]
@@ -878,6 +1032,7 @@ mod tests {
             "w",
             Action::Sent {
                 comments: vec![revision(&saved)],
+                to: None,
             },
         )
         .unwrap();

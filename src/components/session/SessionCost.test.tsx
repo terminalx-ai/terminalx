@@ -55,7 +55,7 @@ const machineSession = { name: "Mac mini", sessionId: "rt-1", generation: "1" };
 
 beforeEach(() => {
   resetExperimentalSettingsForTests();
-  mocks.settings.mockReset().mockResolvedValue({ nativeCodex: false, sessionCost: true });
+  mocks.settings.mockReset().mockResolvedValue({ nativeCodex: false, showSessionCost: true });
   mocks.invoke.mockReset().mockResolvedValue(null);
   mocks.readiness.mockReset().mockImplementation(async (agent: string) => ({ state: "ready", checkedAt: null, version: null, loginMethod: agent === "claude" ? "Claude account" : "ChatGPT account" }));
   mocks.upsertSession.mockReset();
@@ -65,13 +65,13 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Session cost in the header (PRO-273)", () => {
-  it("stays out of the header until Settings → Experimental turns it on", async () => {
-    mocks.settings.mockResolvedValue({ nativeCodex: false, sessionCost: false });
+  it("stays out of the header while Settings → Experimental has it off", async () => {
+    mocks.settings.mockResolvedValue({ nativeCodex: false, showSessionCost: false });
     render(<SessionCost session={twoModels()} />);
     await waitFor(() => expect(mocks.settings).toHaveBeenCalled());
     expect(screen.queryByTestId("session-cost")).toBeNull();
     // Turned on elsewhere: the header follows at once.
-    act(() => mocks.listeners.get("experimental_settings_changed")!({ payload: { nativeCodex: false, sessionCost: true } }));
+    act(() => mocks.listeners.get("experimental_settings_changed")!({ payload: { nativeCodex: false, showSessionCost: true } }));
     await waitFor(() => expect(chip().textContent).toBe("≈ $0.84"));
   });
 

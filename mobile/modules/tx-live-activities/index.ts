@@ -37,8 +37,10 @@ export interface AgentLiveActivityPayload {
   redacted?: boolean;
   /** Inline Allow/Deny or answer buttons are only permitted when privacyMode === "everything". */
   allowInlineActions?: boolean;
-  /** Semantic status accent color matching TerminalX mobile Superdesign tokens (28.01-28.04). */
+  /** Semantic status accent color as the app draws it in the dark (`src/ui/theme.tsx`). */
   accentColorHex?: string;
+  /** The session's name alone, for a row beside others (omitted in "nothing" mode). */
+  sessionTitle?: string;
   /** Optional project name (omitted outside "everything" mode). */
   projectName?: string;
 }
@@ -48,6 +50,10 @@ export type LiveActivityDismissalPolicy = "default" | "immediate";
 export interface TxLiveActivitiesNativeModule {
   areActivitiesEnabled(): boolean;
   canPostPromotedNotifications?(): boolean;
+  /** Whether one activity can stand for every session (iOS; see `live-activity-group.ts`). */
+  showsAllSessions?(): boolean;
+  /** The computer has said that nothing changed for this session: what is shown is as true as that. Only the grouped activity asks for it. */
+  confirmActivity?(sessionId: string, heardAtMs: number): Promise<void>;
   startActivity(payload: Record<string, unknown>): Promise<string | null>;
   updateActivity(activityId: string, payload: Record<string, unknown>): Promise<boolean>;
   endActivity(activityId: string, dismissalPolicy: LiveActivityDismissalPolicy): Promise<boolean>;
@@ -90,7 +96,7 @@ export function shortChipForStatus(
   }
 }
 
-/** Returns the semantic accent color token for iOS Live Activities & Android 16 Live Updates (28.01-28.04). */
+/** The app's own colour for a state in the dark (`src/ui/theme.tsx`): the island and the card are black. */
 export function accentColorForStatus(
   status: AgentTurnStatus,
   privacyMode: LiveActivityPrivacyMode = "everything",
@@ -99,14 +105,14 @@ export function accentColorForStatus(
   switch (status) {
     case "starting":
     case "running":
-      return "#5b8def";
+      return "#7db0ff";
     case "waiting_for_approval":
     case "waiting_for_input":
-      return "#d6a744";
+      return "#f2b95a";
     case "completed":
-      return "#55b979";
+      return "#62d991";
     case "failed":
-      return "#db695f";
+      return "#ff7a7a";
     case "stale":
       return "#a0a0a6";
   }

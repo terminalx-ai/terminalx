@@ -132,6 +132,8 @@ export interface Prefs {
   mentionNotifications: boolean;
   /** A notice when an Autopilot pull request is ready for a person to merge. */
   readyToMergeNotifications: boolean;
+  /** The island beside the notch, and how much it says. macOS only; elsewhere it is kept and does nothing. */
+  island: "everything" | "sessionName" | "nothing" | "off";
   animations: boolean;
   fontScale: "sm" | "md" | "lg";
   /** App-wide webview zoom percentage (50–300 in 10% steps, PRO-165). */
@@ -386,6 +388,7 @@ const DEFAULTS: Prefs = {
   hideSycophanticOpener: false,
   mentionNotifications: true,
   readyToMergeNotifications: true,
+  island: "everything",
   animations: true,
   fontScale: "md",
   appZoom: 100,
@@ -619,6 +622,7 @@ function load(legacyOnly = false): Prefs {
     prefs.optionAsMeta = prefs.optionAsMeta !== false;
     prefs.followUps = prefs.followUps === "hold" ? "hold" : "now";
     prefs.sendKey = prefs.sendKey === "mod+enter" ? "mod+enter" : "enter";
+    prefs.island = prefs.island === "sessionName" || prefs.island === "nothing" || prefs.island === "off" ? prefs.island : "everything";
     prefs.completionSound = isCompletionSoundId(prefs.completionSound) ? prefs.completionSound : (prefs.sounds === false ? "none" : DEFAULT_COMPLETION_SOUND);
     prefs.soundVolume = typeof prefs.soundVolume === "number" && Number.isFinite(prefs.soundVolume)
       ? Math.max(0, Math.min(100, Math.round(prefs.soundVolume)))

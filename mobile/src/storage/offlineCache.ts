@@ -76,6 +76,9 @@ export interface KeyValueStorageAdapter {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
   removeItem(key: string): Promise<void>;
+  multiGet?(keys: readonly string[]): Promise<readonly (readonly [string, string | null])[]>;
+  multiSet?(keyValuePairs: ReadonlyArray<readonly [string, string]>): Promise<void>;
+  multiRemove?(keys: readonly string[]): Promise<void>;
 }
 
 const CREATE_META_SQL = `
@@ -96,8 +99,15 @@ const CREATE_ROWS_SQL = `
   )
 `;
 
+const textEncoder = new TextEncoder();
+const VALID_KINDS = new Set<OfflineCacheKind>(["session", "transcript", "workspace", "checkpoint"]);
+
+function isOfflineCacheKind(value: unknown): value is OfflineCacheKind {
+  return typeof value === "string" && VALID_KINDS.has(value as OfflineCacheKind);
+}
+
 function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
+  return textEncoder.encode(text).byteLength;
 }
 
 function rowCompositeKey(key: OfflineCacheKey): string {
@@ -307,9 +317,91 @@ interface SerializedFallbackStore {
   rows: (OfflineCacheRow & { updatedAtMs: number })[];
 }
 
+const SHARDED_INDEX_FORMAT = 2;
+
+interface ShardedFallbackIndex {
+  format: typeof SHARDED_INDEX_FORMAT;
+  schemaVersion: number;
+  entries: OfflineCacheRowSize[];
+}
+
+function indexStorageKey(prefix: string): string {
+  return `${prefix}:index`;
+}
+
+function rowStorageKey(prefix: string, key: OfflineCacheKey): string {
+  return `${prefix}:row:${JSON.stringify([key.hostId, key.kind, key.id])}`;
+}
+
+function isValidIndexEntry(entry: unknown): entry is OfflineCacheRowSize {
+  if (!entry || typeof entry !== "object") return false;
+  const candidate = entry as Partial<OfflineCacheRowSize>;
+  return (
+    typeof candidate.hostId === "string" &&
+    isOfflineCacheKind(candidate.kind) &&
+    typeof candidate.id === "string" &&
+    typeof candidate.bytes === "number" &&
+    Number.isFinite(candidate.bytes) &&
+    candidate.bytes >= 0 &&
+    typeof candidate.updatedAtMs === "number" &&
+    Number.isFinite(candidate.updatedAtMs)
+  );
+}
+
+async function storageMultiGet(
+  storage: KeyValueStorageAdapter,
+  keys: readonly string[],
+): Promise<readonly (readonly [string, string | null])[]> {
+  if (keys.length === 0) return [];
+  if (keys.length === 1) {
+    return [[keys[0], await storage.getItem(keys[0])]];
+  }
+  if (typeof storage.multiGet === "function") {
+    return storage.multiGet(keys);
+  }
+  return Promise.all(keys.map(async (key) => [key, await storage.getItem(key)] as const));
+}
+
+async function storageMultiSet(
+  storage: KeyValueStorageAdapter,
+  pairs: ReadonlyArray<readonly [string, string]>,
+): Promise<void> {
+  if (pairs.length === 0) return;
+  if (pairs.length === 1) {
+    await storage.setItem(pairs[0][0], pairs[0][1]);
+    return;
+  }
+  if (typeof storage.multiSet === "function") {
+    await storage.multiSet(pairs);
+    return;
+  }
+  await Promise.all(pairs.map(([key, value]) => storage.setItem(key, value)));
+}
+
+async function storageMultiRemove(
+  storage: KeyValueStorageAdapter,
+  keys: readonly string[],
+): Promise<void> {
+  if (keys.length === 0) return;
+  if (keys.length === 1) {
+    await storage.removeItem(keys[0]);
+    return;
+  }
+  if (typeof storage.multiRemove === "function") {
+    await storage.multiRemove(keys);
+    return;
+  }
+  await Promise.all(keys.map((key) => storage.removeItem(key)));
+}
+
 /**
- * In-memory or AsyncStorage-backed offline cache implementing the exact same
- * `OfflineCacheStore` contract as SQLite.
+ * In-memory or sharded AsyncStorage-backed offline cache implementing the exact
+ * same `OfflineCacheStore` contract as SQLite.
+ *
+ * When backed by `KeyValueStorageAdapter`, each cached row payload is stored
+ * under its own shard key and tracked by a small metadata index key so single
+ * updates, reads, and evictions never serialize or parse untouched entries.
+ * Legacy monolithic blobs are transparently migrated once on `open()`.
  */
 function createMapOfflineCache(options: {
   backend: "async-storage" | "memory";
@@ -320,49 +412,195 @@ function createMapOfflineCache(options: {
 }): OfflineCacheStore {
   const schemaVersion = options.schemaVersion ?? OFFLINE_CACHE_SCHEMA_VERSION;
   const storageKey = options.storageKey ?? DEFAULT_STORAGE_PREFIX;
+  const idxKey = indexStorageKey(storageKey);
   const now = options.now ?? (() => Date.now());
-  const rows = new Map<string, OfflineCacheRow & { updatedAtMs: number }>();
+  const storage = options.storage;
+  const index = new Map<string, OfflineCacheRowSize>();
+  const payloads = new Map<string, string>();
+  const generations = new Map<string, number>();
+  let storeEpoch = 0;
   let opened = false;
+  let opening: Promise<void> | null = null;
+  let writeChain: Promise<void> = Promise.resolve();
 
-  async function persist(): Promise<void> {
-    if (!options.storage) return;
-    const serialized: SerializedFallbackStore = {
+  function bumpGeneration(compositeKey: string): void {
+    generations.set(compositeKey, (generations.get(compositeKey) ?? 0) + 1);
+  }
+
+  function enqueueWrite<T>(operation: () => Promise<T>): Promise<T> {
+    const next = writeChain.then(operation, operation);
+    writeChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  async function persistIndex(entries: OfflineCacheRowSize[]): Promise<void> {
+    if (!storage) return;
+    const serialized: ShardedFallbackIndex = {
+      format: SHARDED_INDEX_FORMAT,
       schemaVersion,
-      rows: Array.from(rows.values()),
+      entries,
     };
-    await options.storage.setItem(storageKey, JSON.stringify(serialized));
+    await storage.setItem(idxKey, JSON.stringify(serialized));
+  }
+
+  async function bestEffortRemove(keys: readonly string[]): Promise<void> {
+    if (!storage || keys.length === 0) return;
+    try {
+      await storageMultiRemove(storage, keys);
+    } catch {
+      // Cleanup of stale shards or legacy keys must not mask recovery or committed state.
+    }
+  }
+
+  async function migrateLegacyBlob(): Promise<void> {
+    if (!storage) return;
+    let rawLegacy: string | null = null;
+    try {
+      rawLegacy = await storage.getItem(storageKey);
+    } catch {
+      return;
+    }
+    if (!rawLegacy) return;
+
+    let parsed: Partial<SerializedFallbackStore>;
+    try {
+      parsed = JSON.parse(rawLegacy) as Partial<SerializedFallbackStore>;
+    } catch {
+      index.clear();
+      payloads.clear();
+      await bestEffortRemove([storageKey]);
+      return;
+    }
+
+    if (parsed.schemaVersion !== schemaVersion || !Array.isArray(parsed.rows)) {
+      index.clear();
+      payloads.clear();
+      await bestEffortRemove([storageKey]);
+      try {
+        await persistIndex([]);
+      } catch {
+        // Leave empty in-memory state if storage is full during reset.
+      }
+      return;
+    }
+
+    const migratedEntries: OfflineCacheRowSize[] = [];
+    const shardPairs: [string, string][] = [];
+    index.clear();
+    payloads.clear();
+    for (const row of parsed.rows) {
+      if (
+        row &&
+        typeof row.hostId === "string" &&
+        isOfflineCacheKind(row.kind) &&
+        typeof row.id === "string" &&
+        typeof row.payload === "string"
+      ) {
+        const entry: OfflineCacheRowSize = {
+          hostId: row.hostId,
+          kind: row.kind,
+          id: row.id,
+          bytes: utf8ByteLength(row.payload),
+          updatedAtMs:
+            typeof row.updatedAtMs === "number" && Number.isFinite(row.updatedAtMs)
+              ? row.updatedAtMs
+              : now(),
+        };
+        const compositeKey = rowCompositeKey(entry);
+        index.set(compositeKey, entry);
+        payloads.set(compositeKey, row.payload);
+      }
+    }
+    for (const [compositeKey, entry] of index.entries()) {
+      migratedEntries.push(entry);
+      shardPairs.push([rowStorageKey(storageKey, entry), payloads.get(compositeKey)!]);
+    }
+
+    try {
+      await storageMultiSet(storage, shardPairs);
+      await persistIndex(migratedEntries);
+      // Only remove the legacy monolithic blob once every shard and the index are persisted.
+      await bestEffortRemove([storageKey]);
+    } catch {
+      // Preserve the legacy blob on storage failure so cached data is never lost.
+    }
   }
 
   async function open(): Promise<void> {
     if (opened) return;
-    if (options.storage) {
-      try {
-        const raw = await options.storage.getItem(storageKey);
-        if (raw) {
-          const parsed = JSON.parse(raw) as Partial<SerializedFallbackStore>;
-          if (parsed.schemaVersion === schemaVersion && Array.isArray(parsed.rows)) {
-            rows.clear();
-            for (const row of parsed.rows) {
-              if (row && typeof row.hostId === "string" && typeof row.kind === "string" && typeof row.id === "string" && typeof row.payload === "string") {
-                rows.set(rowCompositeKey(row), {
-                  hostId: row.hostId,
-                  kind: row.kind,
-                  id: row.id,
-                  payload: row.payload,
-                  updatedAtMs: typeof row.updatedAtMs === "number" ? row.updatedAtMs : now(),
-                });
+    opening ??= (async () => {
+      if (storage) {
+        let loadedFromShardedIndex = false;
+        try {
+          const rawIndex = await storage.getItem(idxKey);
+          if (rawIndex !== null) {
+            const parsed = JSON.parse(rawIndex) as Partial<ShardedFallbackIndex>;
+            if (parsed.format === SHARDED_INDEX_FORMAT && Array.isArray(parsed.entries)) {
+              loadedFromShardedIndex = true;
+              if (parsed.schemaVersion === schemaVersion) {
+                index.clear();
+                payloads.clear();
+                for (const entry of parsed.entries) {
+                  if (isValidIndexEntry(entry)) {
+                    index.set(rowCompositeKey(entry), {
+                      hostId: entry.hostId,
+                      kind: entry.kind,
+                      id: entry.id,
+                      bytes: entry.bytes,
+                      updatedAtMs: entry.updatedAtMs,
+                    });
+                  }
+                }
+              } else {
+                const staleShardKeys: string[] = [];
+                for (const entry of parsed.entries) {
+                  if (
+                    entry &&
+                    typeof entry.hostId === "string" &&
+                    isOfflineCacheKind(entry.kind) &&
+                    typeof entry.id === "string"
+                  ) {
+                    staleShardKeys.push(rowStorageKey(storageKey, entry));
+                  }
+                }
+                staleShardKeys.push(storageKey);
+                index.clear();
+                payloads.clear();
+                await bestEffortRemove(staleShardKeys);
+                try {
+                  await persistIndex([]);
+                } catch {
+                  // Leave clean empty in-memory state if storage rejects the empty index write.
+                }
               }
+            } else {
+              index.clear();
+              payloads.clear();
+              await bestEffortRemove([idxKey]);
             }
-          } else {
-            rows.clear();
-            await persist();
           }
+        } catch {
+          index.clear();
+          payloads.clear();
+          await bestEffortRemove([idxKey]);
         }
-      } catch {
-        rows.clear();
+
+        if (!loadedFromShardedIndex) {
+          await migrateLegacyBlob();
+        }
       }
+      opened = true;
+    })();
+
+    try {
+      await opening;
+    } catch (error) {
+      opening = null;
+      throw error;
     }
-    opened = true;
   }
 
   function ensureOpen(): void {
@@ -381,28 +619,75 @@ function createMapOfflineCache(options: {
     const kindSet = new Set(kinds);
     const idSet = ids ? new Set(ids) : null;
     const matched: OfflineCacheRow[] = [];
-    for (const row of rows.values()) {
-      if (row.hostId !== hostId) continue;
-      if (!kindSet.has(row.kind)) continue;
-      if (idSet && !idSet.has(row.id)) continue;
-      matched.push({ ...row });
+    const missing: { compositeKey: string; entry: OfflineCacheRowSize; generation: number; epoch: number }[] = [];
+
+    for (const [compositeKey, entry] of index.entries()) {
+      if (entry.hostId !== hostId) continue;
+      if (!kindSet.has(entry.kind)) continue;
+      if (idSet && !idSet.has(entry.id)) continue;
+      const cachedPayload = payloads.get(compositeKey);
+      if (cachedPayload !== undefined) {
+        matched.push({
+          hostId: entry.hostId,
+          kind: entry.kind,
+          id: entry.id,
+          payload: cachedPayload,
+          updatedAtMs: entry.updatedAtMs,
+        });
+      } else if (storage) {
+        missing.push({
+          compositeKey,
+          entry: { ...entry },
+          generation: generations.get(compositeKey) ?? 0,
+          epoch: storeEpoch,
+        });
+      }
     }
+
+    if (missing.length > 0 && storage) {
+      const shardKeys = missing.map((item) => rowStorageKey(storageKey, item.entry));
+      const fetched = await storageMultiGet(storage, shardKeys);
+      const valueByKey = new Map<string, string | null>();
+      for (const [key, value] of fetched) {
+        valueByKey.set(key, value);
+      }
+      for (let i = 0; i < missing.length; i++) {
+        const item = missing[i];
+        const value = valueByKey.get(shardKeys[i]) ?? null;
+        const stillCurrent =
+          storeEpoch === item.epoch &&
+          (generations.get(item.compositeKey) ?? 0) === item.generation &&
+          index.has(item.compositeKey);
+        if (value === null) {
+          if (stillCurrent) {
+            index.delete(item.compositeKey);
+            payloads.delete(item.compositeKey);
+          }
+          continue;
+        }
+        if (stillCurrent) {
+          payloads.set(item.compositeKey, value);
+        }
+        matched.push({
+          hostId: item.entry.hostId,
+          kind: item.entry.kind,
+          id: item.entry.id,
+          payload: value,
+          updatedAtMs: item.entry.updatedAtMs,
+        });
+      }
+    }
+
     return matched.sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
   }
 
   async function readIndex(): Promise<OfflineCacheHostIndex[]> {
     ensureOpen();
     const byHost = new Map<string, OfflineCacheRowSize[]>();
-    for (const row of rows.values()) {
-      const list = byHost.get(row.hostId) ?? [];
-      list.push({
-        hostId: row.hostId,
-        kind: row.kind,
-        id: row.id,
-        bytes: utf8ByteLength(row.payload),
-        updatedAtMs: row.updatedAtMs,
-      });
-      byHost.set(row.hostId, list);
+    for (const entry of index.values()) {
+      const list = byHost.get(entry.hostId) ?? [];
+      list.push({ ...entry });
+      byHost.set(entry.hostId, list);
     }
     return Array.from(byHost.entries())
       .sort(([a], [b]) => a.localeCompare(b))
@@ -412,53 +697,216 @@ function createMapOfflineCache(options: {
   async function apply(changes: OfflineCacheChanges): Promise<void> {
     ensureOpen();
     if (changes.deletes.length === 0 && changes.upserts.length === 0) return;
-    for (const key of changes.deletes) {
-      rows.delete(rowCompositeKey(key));
-    }
-    for (const row of changes.upserts) {
-      rows.set(rowCompositeKey(row), {
-        hostId: row.hostId,
-        kind: row.kind,
-        id: row.id,
-        payload: row.payload,
-        updatedAtMs: row.updatedAtMs ?? now(),
-      });
-    }
-    await persist();
+    await enqueueWrite(async () => {
+      const upsertsByKey = new Map<string, { entry: OfflineCacheRowSize; payload: string }>();
+      for (const row of changes.upserts) {
+        const compositeKey = rowCompositeKey(row);
+        upsertsByKey.set(compositeKey, {
+          entry: {
+            hostId: row.hostId,
+            kind: row.kind,
+            id: row.id,
+            bytes: utf8ByteLength(row.payload),
+            updatedAtMs: row.updatedAtMs ?? now(),
+          },
+          payload: row.payload,
+        });
+      }
+
+      const deletesByKey = new Map<string, OfflineCacheKey>();
+      for (const key of changes.deletes) {
+        const compositeKey = rowCompositeKey(key);
+        if (!upsertsByKey.has(compositeKey) && index.has(compositeKey)) {
+          deletesByKey.set(compositeKey, key);
+        }
+      }
+
+      if (upsertsByKey.size === 0 && deletesByKey.size === 0) return;
+
+      const nextEntries: OfflineCacheRowSize[] = [];
+      for (const [compositeKey, entry] of index.entries()) {
+        if (!deletesByKey.has(compositeKey) && !upsertsByKey.has(compositeKey)) {
+          nextEntries.push(entry);
+        }
+      }
+      for (const { entry } of upsertsByKey.values()) {
+        nextEntries.push(entry);
+      }
+
+      if (storage) {
+        const shardPairs: [string, string][] = [];
+        const newShardKeys: string[] = [];
+        for (const [compositeKey, { entry, payload }] of upsertsByKey.entries()) {
+          const shardKey = rowStorageKey(storageKey, entry);
+          shardPairs.push([shardKey, payload]);
+          if (!index.has(compositeKey)) {
+            newShardKeys.push(shardKey);
+          }
+        }
+
+        // Write changed shards before updating the index so the index never points to missing shards.
+        await storageMultiSet(storage, shardPairs);
+        try {
+          await persistIndex(nextEntries);
+        } catch (error) {
+          await bestEffortRemove(newShardKeys);
+          throw error;
+        }
+      }
+
+      for (const compositeKey of deletesByKey.keys()) {
+        index.delete(compositeKey);
+        payloads.delete(compositeKey);
+        bumpGeneration(compositeKey);
+      }
+      for (const [compositeKey, { entry, payload }] of upsertsByKey.entries()) {
+        index.set(compositeKey, entry);
+        payloads.set(compositeKey, payload);
+        bumpGeneration(compositeKey);
+      }
+
+      if (storage && deletesByKey.size > 0) {
+        const removedShardKeys = Array.from(deletesByKey.values(), (key) =>
+          rowStorageKey(storageKey, key),
+        );
+        await bestEffortRemove(removedShardKeys);
+      }
+    });
   }
 
   async function deleteHost(hostId: string): Promise<void> {
     ensureOpen();
-    let changed = false;
-    for (const [key, row] of rows.entries()) {
-      if (row.hostId === hostId) {
-        rows.delete(key);
-        changed = true;
+    await enqueueWrite(async () => {
+      const removed: { compositeKey: string; entry: OfflineCacheRowSize }[] = [];
+      const nextEntries: OfflineCacheRowSize[] = [];
+      for (const [compositeKey, entry] of index.entries()) {
+        if (entry.hostId === hostId) {
+          removed.push({ compositeKey, entry });
+        } else {
+          nextEntries.push(entry);
+        }
       }
-    }
-    if (changed) await persist();
+      if (removed.length === 0) return;
+
+      if (storage) {
+        await persistIndex(nextEntries);
+      }
+      for (const { compositeKey } of removed) {
+        index.delete(compositeKey);
+        payloads.delete(compositeKey);
+        bumpGeneration(compositeKey);
+      }
+      if (storage) {
+        await bestEffortRemove(removed.map(({ entry }) => rowStorageKey(storageKey, entry)));
+      }
+    });
   }
 
   async function renameHost(oldHostId: string, newHostId: string): Promise<void> {
     ensureOpen();
     if (oldHostId === newHostId) return;
-    const moved: (OfflineCacheRow & { updatedAtMs: number })[] = [];
-    for (const [key, row] of rows.entries()) {
-      if (row.hostId === oldHostId) {
-        moved.push({ ...row, hostId: newHostId });
-        rows.delete(key);
+    await enqueueWrite(async () => {
+      const toMove: { oldCompositeKey: string; entry: OfflineCacheRowSize }[] = [];
+      for (const [compositeKey, entry] of index.entries()) {
+        if (entry.hostId === oldHostId) {
+          toMove.push({ oldCompositeKey: compositeKey, entry });
+        }
       }
-    }
-    for (const row of moved) {
-      rows.set(rowCompositeKey(row), row);
-    }
-    if (moved.length > 0) await persist();
+      if (toMove.length === 0) return;
+
+      const missing = toMove.filter(({ oldCompositeKey }) => !payloads.has(oldCompositeKey));
+      const loadedPayloads = new Map<string, string>();
+      if (missing.length > 0 && storage) {
+        const missingShardKeys = missing.map(({ entry }) => rowStorageKey(storageKey, entry));
+        const fetched = await storageMultiGet(storage, missingShardKeys);
+        const valueByKey = new Map<string, string | null>();
+        for (const [key, value] of fetched) {
+          valueByKey.set(key, value);
+        }
+        for (let i = 0; i < missing.length; i++) {
+          const value = valueByKey.get(missingShardKeys[i]);
+          if (typeof value === "string") {
+            loadedPayloads.set(missing[i].oldCompositeKey, value);
+          }
+        }
+      }
+
+      const moved: {
+        oldCompositeKey: string;
+        oldEntry: OfflineCacheRowSize;
+        newCompositeKey: string;
+        newEntry: OfflineCacheRowSize;
+        payload: string;
+      }[] = [];
+      const oldKeysToRemove = new Set<string>();
+      const newEntriesByKey = new Map<string, OfflineCacheRowSize>();
+
+      for (const { oldCompositeKey, entry } of toMove) {
+        oldKeysToRemove.add(oldCompositeKey);
+        const payload = payloads.get(oldCompositeKey) ?? loadedPayloads.get(oldCompositeKey);
+        if (payload === undefined) continue;
+        const newEntry: OfflineCacheRowSize = { ...entry, hostId: newHostId };
+        const newCompositeKey = rowCompositeKey(newEntry);
+        moved.push({
+          oldCompositeKey,
+          oldEntry: entry,
+          newCompositeKey,
+          newEntry,
+          payload,
+        });
+        newEntriesByKey.set(newCompositeKey, newEntry);
+      }
+
+      const nextEntries: OfflineCacheRowSize[] = [];
+      for (const [compositeKey, entry] of index.entries()) {
+        if (!oldKeysToRemove.has(compositeKey) && !newEntriesByKey.has(compositeKey)) {
+          nextEntries.push(entry);
+        }
+      }
+      for (const newEntry of newEntriesByKey.values()) {
+        nextEntries.push(newEntry);
+      }
+
+      if (storage) {
+        const newShardPairs: [string, string][] = moved.map(({ newEntry, payload }) => [
+          rowStorageKey(storageKey, newEntry),
+          payload,
+        ]);
+        const brandNewShardKeys = moved
+          .filter(({ newCompositeKey }) => !index.has(newCompositeKey))
+          .map(({ newEntry }) => rowStorageKey(storageKey, newEntry));
+
+        await storageMultiSet(storage, newShardPairs);
+        try {
+          await persistIndex(nextEntries);
+        } catch (error) {
+          await bestEffortRemove(brandNewShardKeys);
+          throw error;
+        }
+      }
+
+      for (const oldCompositeKey of oldKeysToRemove) {
+        index.delete(oldCompositeKey);
+        payloads.delete(oldCompositeKey);
+        bumpGeneration(oldCompositeKey);
+      }
+      for (const { newCompositeKey, newEntry, payload } of moved) {
+        index.set(newCompositeKey, newEntry);
+        payloads.set(newCompositeKey, payload);
+        bumpGeneration(newCompositeKey);
+      }
+
+      if (storage) {
+        const staleShardKeys = toMove.map(({ entry }) => rowStorageKey(storageKey, entry));
+        await bestEffortRemove(staleShardKeys);
+      }
+    });
   }
 
   async function pruneToMaxBytes(maxBytes: number): Promise<number> {
     ensureOpen();
-    const index = await readIndex();
-    const all = index.flatMap((host) => host.rows);
+    const hostIndex = await readIndex();
+    const all = hostIndex.flatMap((host) => host.rows);
     let total = all.reduce((sum, item) => sum + item.bytes, 0);
     if (total <= maxBytes) return 0;
 
@@ -483,10 +931,20 @@ function createMapOfflineCache(options: {
 
   async function clear(): Promise<void> {
     ensureOpen();
-    rows.clear();
-    if (options.storage) {
-      await options.storage.removeItem(storageKey);
-    }
+    await enqueueWrite(async () => {
+      const keysToRemove: string[] = [];
+      for (const entry of index.values()) {
+        keysToRemove.push(rowStorageKey(storageKey, entry));
+      }
+      keysToRemove.push(idxKey, storageKey);
+      index.clear();
+      payloads.clear();
+      generations.clear();
+      storeEpoch++;
+      if (storage) {
+        await storageMultiRemove(storage, keysToRemove);
+      }
+    });
   }
 
   return {

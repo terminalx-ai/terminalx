@@ -813,7 +813,7 @@ pub fn run_sync(project: &Path, subcommand: Option<&str>) -> Result<SkillsSyncRe
     let npx = crate::binpath::resolve("npx")
         .ok_or_else(|| anyhow!("`npx` was not found on PATH. Install Node.js to sync skills."))?;
 
-    let mut cmd = Command::new(&npx);
+    let mut cmd = crate::binpath::command_for(&npx);
     cmd.current_dir(&canonical_project)
         .args(["--yes", "skills", sub])
         .env("PATH", crate::binpath::login_path())

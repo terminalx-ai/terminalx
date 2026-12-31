@@ -44,6 +44,19 @@ export function StatusBadge({ status, className, detail = false }: { status: Sta
   </span>;
 }
 
+/** States that share a label with a permission request or a plain "Needs you": what each one wants. */
+const WANTS: Record<string, string> = {
+  needs_answer: "Question",
+  review_plan: "Plan to read",
+  setup_failed: "Setup failed",
+  merge_conflict: "Merge conflict",
+};
+
+/** A row's state in words, for a screen reader and the hover card: a question is not called an approval there. */
+export function rowStatusText(status: StatusDescription): string {
+  return statusText({ label: WANTS[status.id] ?? status.label, pr: status.pr });
+}
+
 /** Full label for one session, or a collapsed row's sessions. */
 export function SessionStatus({ session, peers, className, detail }: { session: StatusSession; peers?: readonly StatusSession[]; className?: string; detail?: boolean }) {
   return <StatusBadge status={useSessionRowStatus(peers ?? [session])} className={className} detail={detail} />;

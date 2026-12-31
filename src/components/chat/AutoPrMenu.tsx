@@ -1,11 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { ChevronDown, GitMerge, GitPullRequestCreate, Eye, GitBranch } from "@/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/controls";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
-import { MergedCleanupSettings } from "@/components/settings/MergedCleanupSettings";
+const MergedCleanupSettings = lazy(() => import("@/components/settings/MergedCleanupSettings").then((m) => ({ default: m.MergedCleanupSettings })));
 import { isMachineKey } from "@/types/target";
 import { errorMessage } from "@/lib/api";
 import { autoPrLeftToPerson, autoPrStoppedBecause, autoPrUnavailable, useAutoPr, type AutoPrPlace } from "@/lib/autoPr";
@@ -321,9 +321,14 @@ export function LaunchAutoPrMenu({ launch, project, disabled, narrow }: { launch
       narrow={narrow}
       footer={unavailable ? undefined : <LaunchFooter launch={launch} on={on} project={project} disabled={disabled} onError={setError} onCleanup={() => setCleanupOpen(true)} />}
     />
-    <Dialog open={cleanupOpen} onOpenChange={setCleanupOpen}>
-      <DialogContent><DialogHeader><DialogTitle>After a merge</DialogTitle></DialogHeader><MergedCleanupSettings /></DialogContent>
-    </Dialog>
+    {cleanupOpen && (
+      <Dialog open={cleanupOpen} onOpenChange={setCleanupOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>After a merge</DialogTitle></DialogHeader>
+          <Suspense fallback={null}><MergedCleanupSettings /></Suspense>
+        </DialogContent>
+      </Dialog>
+    )}
     </>
   );
 }

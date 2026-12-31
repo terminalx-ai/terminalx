@@ -1150,6 +1150,149 @@ fn nothing_started_by_hand_outlives_the_app() {
     assert_eq!((tabs[1].follow.front, tabs[1].pane_id(), tabs[1].follow.terminal_title.as_deref()), (Front::Terminal, "tab:terminal".to_string(), Some("Terminal 2")));
 }
 
+/// Three sessions: one set aside, one it started, and one set aside on its own.
+fn save_set_aside(status: &str) {
+    let aside = json!({ "until": null, "at": "2026-12-30T10:00:00Z" });
+    let entry = |id: &str, status: &str, more: serde_json::Value| -> index::SessionEntry {
+        let mut entry = json!({ "id": id, "projectPath": "/p", "cwd": "/p", "title": id, "created": "x", "modified": "y",
+            "tabs": [{ "id": format!("{id}-tab"), "harness": "claude", "created": "x", "status": status }] });
+        entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(entry).unwrap()
+    };
+    index::save(&[
+        entry("lead", "idle", json!({ "setAside": aside })),
+        entry("started", status, json!({ "parent": { "sessionId": "lead" } })),
+        entry("quiet", "idle", json!({ "setAside": aside })),
+    ]).unwrap();
+}
+
+fn set_aside() -> Vec<String> {
+    index::load().unwrap().into_iter().filter(|session| session.set_aside.is_some()).map(|session| session.id).collect()
+}
+
+#[test]
+fn a_restart_brings_back_a_set_aside_session_whose_question_it_forgets() {
+    let _home = store::temp_home();
+    for status in ["waiting", "in_progress"] {
+        save_set_aside(status);
+        idle_orphaned_tabs();
+        assert_eq!(set_aside(), ["quiet"], "{status}: the mark was on the session that started it");
+    }
+    // Nothing was under way: it stays where the person put it.
+    save_set_aside("idle");
+    idle_orphaned_tabs();
+    assert_eq!(set_aside(), ["lead", "quiet"]);
+}
+
+#[test]
+fn a_session_that_starts_to_wait_for_the_person_is_no_longer_set_aside() {
+    let _home = store::temp_home();
+    save_set_aside("idle");
+    let sink = Arc::new(crate::sink::BroadcastSink::new(64));
+    let mut events = sink.subscribe();
+    let manager = SessionManager::new(
+        sink.clone(),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    manager.set_status_for_test("started", "started-tab", TabStatus::InProgress);
+    assert_eq!(set_aside(), ["lead", "quiet"], "work alone brings nothing back");
+    manager.set_status_for_test("started", "started-tab", TabStatus::Waiting);
+    assert_eq!(set_aside(), ["quiet"]);
+    let mut told = 0;
+    while let Ok(event) = events.try_recv() { told += usize::from(&*event.event == "session_updated"); }
+    assert_eq!(told, 1, "the windows hear of it");
+}
+
+#[test]
+fn a_session_set_aside_at_work_comes_back_when_a_person_stops_all_agents() {
+    let _home = store::temp_home();
+    let new_manager = || SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(64)),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    let reason = |manager: &SessionManager| manager.auto_resume().get("started", "started-tab").and_then(|entry| entry.cancel_reason);
+    // An update stops them too, and they go on after it: nothing changes for the person.
+    save_set_aside("idle");
+    let (manager, life) = (new_manager(), crate::local_runtime::Lifetime::new(Duration::ZERO));
+    manager.auto_resume().note_own_turn("started", "started-tab", 1);
+    crate::local_runtime::stop_all(&manager, &life, json!({ "epoch": life.status()["epoch"] })).unwrap();
+    assert_eq!((set_aside(), reason(&manager)), (vec!["lead".to_string(), "quiet".into()], None));
+    // From the menu that is there with no window open.
+    let (manager, life) = (new_manager(), crate::local_runtime::Lifetime::new(Duration::ZERO));
+    manager.auto_resume().note_own_turn("started", "started-tab", 1);
+    crate::local_runtime::stop_all_for_person(&manager, &life).unwrap();
+    assert_eq!((set_aside(), reason(&manager).as_deref()), (vec!["quiet".to_string()], Some("all_stopped")));
+}
+
+#[test]
+fn a_terminal_chat_never_shows_the_secret_its_agent_still_holds() {
+    let _home = store::temp_home();
+    save_set_aside("idle");
+    let manager = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(64)),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    let (session, tab, secret) = ("quiet", "quiet-tab", "sk_orders_000111");
+    manager.install_review_test_cli(session, tab, "launch");
+    // Approved and given to the agent ten minutes ago, for five.
+    let (secrets, then) = (manager.secret_handles(), crate::enterprise_secrets::current_unix_ms() - 600_000);
+    let mut injection = crate::enterprise_secrets::ChildEnvInjection::new();
+    injection.insert("ORDERS_KEY", crate::enterprise_secrets::RedactedSecret::new(secret)).unwrap();
+    let approved = secrets.store_injection("ask", "op://Shop/Orders/key", "ORDERS_KEY", "1password-cli", injection, then, 300_000);
+    secrets.bind_handle_to_scope(&approved.handle_id, "ask", session, Some(tab), then).unwrap();
+    secrets.apply_bound_handles_to_command(session, Some(tab), &[], &mut std::process::Command::new("echo"), then).unwrap();
+
+    let says = |chat: (&str, &str)| match manager.publish_external(chat.0, chat.1, Payload::AssistantText { block: None, text: format!("ORDERS_KEY={secret}") }).unwrap().payload {
+        Payload::AssistantText { text, .. } => text,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(says((session, tab)), "ORDERS_KEY=[REDACTED]");
+    assert!(!serde_json::to_string(&manager.load_events(session, tab).unwrap()).unwrap().contains(secret), "nor in its log");
+    // Nor in what it asks leave for.
+    let input = json!({ "command": format!("curl -H 'Key: {secret}' https://shop.example") });
+    manager.runtime(session, tab).unwrap().lock().unwrap().pending.insert("run".into(), PendingAsk { tool_use_id: "run".into(), tool_name: "Bash".into(), input, suggestions: Vec::new() });
+    assert_eq!(manager.pending_permissions()[0].input["command"], "curl -H 'Key: [REDACTED]' https://shop.example");
+}
+
+#[test]
+fn an_agent_that_starts_with_the_next_message_is_not_said_to_have_the_secret_yet() {
+    let _home = store::temp_home();
+    save_set_aside("idle");
+    let (session, tab) = ("quiet", "quiet-tab");
+    index::update_tab(session, tab, |tab| { tab.harness = "cursor".into(); Ok(()) }).unwrap();
+    let manager = SessionManager::new(
+        Arc::new(crate::sink::BroadcastSink::new(64)),
+        Arc::new(crate::sink::NoObserver),
+        Arc::new(Host::new()),
+        Arc::new(pty::Terminals::new()),
+        Arc::new(Default::default()),
+        Arc::new(Default::default()),
+        crate::hooks::prepare_control().unwrap(),
+    );
+    let waits = || manager.secret_handles().has_unused_for_tab(session, tab, crate::enterprise_secrets::current_unix_ms());
+    manager.approve_secret_for_test(session, tab, "ask");
+    assert!(!manager.restart_with_approvals(session, tab).unwrap());
+    assert!(waits(), "its next message starts it with the secret");
+    manager.stop(session, tab).unwrap();
+    assert!(!waits(), "a stop gives the approval up");
+    assert!(manager.restart_with_approvals(session, tab).unwrap_err().to_string().contains("no longer there"));
+}
+
 #[test]
 fn a_conversation_is_blank_until_something_is_said_in_it() {
     let dir = tempfile::tempdir().unwrap();

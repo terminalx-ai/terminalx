@@ -247,7 +247,7 @@ fn codex_version(program: &Path, patience: Duration, cancel: &AtomicBool) -> std
         }
     }
 
-    let mut probe = std::process::Command::new(program);
+    let mut probe = crate::binpath::command_for(program);
     probe.arg("--version").env("PATH", crate::binpath::login_path());
     if workspace { probe.env("CODEX_HOME", codex::home::native_root().map_err(|_| NoVersion::Refused)?); }
     let version = crate::git::output_within_until(probe, patience, cancel).map_err(|error| match error {
@@ -974,7 +974,8 @@ impl SessionManager {
         let policy = collaboration_v2::current();
         let _policy = policy.as_ref().map(|permit| permit.collaboration.enter_admission());
         if let Some(permit) = &policy { Self::check_collaboration_permit(permit, &rt_arc.lock().unwrap())?; }
-        let child = self.host.spawn(&key, SpawnSpec { program: &program, args: &native.args, cwd: Path::new(cwd), env: &env, unset: &native.unset }, sink);
+        // With the secrets the person approved for this tab, as every other agent starts.
+        let child = self.host.spawn_with_secret_scope(&key, SpawnSpec { program: &program, args: &native.args, cwd: Path::new(cwd), env: &env, unset: &native.unset }, session, Some(tab), sink);
         let Ok(child) = child else {
             return child.map(|_| ());
         };

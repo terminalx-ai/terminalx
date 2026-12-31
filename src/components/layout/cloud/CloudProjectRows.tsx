@@ -7,7 +7,7 @@ import { readOrganizationRoster, useOrganizationRoster } from "@/lib/organizatio
 import { CloudWorkspaceAttention } from "@/components/cloud/CloudWorkspaceAttention";
 import { resolveCloudAttention } from "@/lib/cloudAttention";
 import { StatusGroups } from "../StatusGroups";
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { AppWindow, Archive, ArchiveRestore, AtSign, BookOpen, Check, ChevronDown, Cloud, Columns2, Copy, EllipsisVertical, Folder, FolderGit2, FolderInput, FolderPlus, GitFork, GitPullRequest, Lock, Monitor, Pencil, Pin, PinOff, Plus, RefreshCw, Rows2, Square, Trash2, X } from "@/icons";
 import { copyText } from "@/lib/clipboard";
 import { confirmInApp } from "@/lib/confirm";
@@ -37,16 +37,16 @@ import {
 } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
 import { SIDEBAR_MENU_PLACEMENT } from "../sidebarMenu";
-import { StatusMarkIcon } from "@/components/ui/SessionStatus";
+import { rowStatusText, StatusMarkIcon } from "@/components/ui/SessionStatus";
 import { pinwheelForStatus, StatusPinwheel, WorkingIndicator } from "@/components/ui/StatusPinwheel";
-import { sessionStatus as detailedStatus, statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
+import { sessionStatus as detailedStatus, type StatusDescription } from "@terminalx/portable/sessionStatus";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { archiveLine, deletionLine } from "@/components/cloud/CloudWorkspaceLifecycle";
 import { archivingText, describeWorkspace } from "@/lib/cloudWorkspaceDescribe";
 import { ShareBadge } from "@/components/cloud/CloudCollab";
 import { WorkspaceActionItems, type LifecycleRequest } from "@/components/cloud/WorkspaceActions";
 import { CloudDiagnosticsDialog, CloudDiagnosticsMenuItem, offersCloudDiagnostics } from "@/components/cloud/CloudDiagnosticsDialog";
-import { CloudIssuePipelineSettingsDialog } from "@/components/issues/IssuePipelineSettingsDialog";
+const CloudIssuePipelineSettingsDialog = lazy(() => import("@/components/issues/IssuePipelineSettingsDialog").then((m) => ({ default: m.CloudIssuePipelineSettingsDialog })));
 import { errorMessage, type CloudWorkspaceListItem } from "@/lib/api";
 import { useAccount } from "@/lib/account";
 import { refreshCloudWorkspaces } from "@/lib/cloudCatalog";
@@ -444,7 +444,11 @@ export function CloudProjectGroup({ project, onLifecycle }: { project: CloudProj
       {only && <CloudWorkspaceAttention item={only.item} input={{ agentRan: onlyAgentRan, connection: onlyConnection.state }} compact />}
       {error && <p className="ml-8 text-xs text-destructive">{error}</p>}
       {diagnostics && <CloudDiagnosticsDialog request={{ orgId: project.orgId, workspaceId: only?.item.workspace.id ?? null }} onClose={() => setDiagnostics(false)} />}
-      {pipelineOpen && <CloudIssuePipelineSettingsDialog project={project} open onOpenChange={setPipelineOpen} />}
+      {pipelineOpen && (
+        <Suspense fallback={null}>
+          <CloudIssuePipelineSettingsDialog project={project} open onOpenChange={setPipelineOpen} />
+        </Suspense>
+      )}
       <div
         className={cn("grid", !reduced && "transition-[grid-template-rows,opacity] duration-200 ease-out", open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0")}
         aria-hidden={!open}
@@ -767,7 +771,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
   const mentioned = useMentionMarked(row.key);
   const { harnesses } = useSessionStore();
   // The local rows' hover card, with the lines a cloud row has (read when it opens); the workspace's own card follows as notes.
-  const cardFacts = () => cloudSessionCardFacts(row, { workspace: node.item.workspace.name, harnesses, frontTabId, status: rowStatus.label, unread });
+  const cardFacts = () => cloudSessionCardFacts(row, { workspace: node.item.workspace.name, harnesses, frontTabId, status: rowStatusText({ ...rowStatus, pr: null }), unread });
   const cardNotes = workspaceCard(node.item, activity).split("\n").slice(1).filter(Boolean);
   const menu = useRowMenu();
   const [renaming, setRenaming] = useState(false);
@@ -936,7 +940,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
         >
           {/* Leading status icons stay behind visibility.showStatusMarks to match local ConversationRow; multi-provider sessions show overlapping brand icons inline. */}
           {visibility.showStatusMarks ? <StatusMarkIcon status={rowStatus} decorative /> : null}
-          <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{statusText(rowStatus)}</span>
+          <span id={statusDescriptionId} hidden data-session-status={!visibility.showStatusMarks ? rowStatus.id : undefined}>{rowStatusText(rowStatus)}</span>
           {row.pinned && <Pin className="size-3 shrink-0 text-faint" />}
           <span data-row-title className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint", !row.archived && activity.tone === "stopped" && !selected && "text-muted-foreground", (unread || mentioned) && "text-foreground")}>{row.title}</span>
           {unread && <UnreadDot className={yieldsToRowActions} />}

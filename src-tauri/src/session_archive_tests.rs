@@ -76,6 +76,15 @@ fn a_session_quiet_past_the_limit_is_let_go_and_each_exclusion_keeps_one() {
     pinned.pinned = true;
     assert_eq!(facts.kept(&pinned, 7), Some(Kept::Pinned));
 
+    // Until later, until it needs the person, and back for less than the limit; then it is like any other.
+    let mut aside = session("aside", Some(30), now());
+    for (until, kept) in [(None, true), (Some(now() + chrono::Duration::days(1)), true), (Some(now() - chrono::Duration::days(6)), true), (Some(now() - chrono::Duration::days(8)), false)] {
+        aside.set_aside = Some(crate::store::index::SetAside { until: until.map(|at| at.to_rfc3339()), at: now().to_rfc3339() });
+        assert_eq!(facts.kept(&aside, 7), kept.then_some(Kept::SetAside), "{until:?}");
+    }
+    assert!(mark(&mut aside, true, By::Person, &now().to_rfc3339()));
+    assert_eq!(aside.set_aside, None, "the archive takes its place");
+
     facts.shown.insert("shown".into());
     assert_eq!(facts.kept(&session("shown", Some(30), now()), 7), Some(Kept::Shown));
 

@@ -1,9 +1,13 @@
+import { lazy, Suspense } from "react";
 import { Activity } from "@/icons";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/menu";
-import { OrganizationDiagnostics } from "@/components/settings/OrganizationDiagnostics";
 import { useAccount } from "@/lib/account";
 import type { AccountStatus } from "@/lib/api";
+
+const OrganizationDiagnostics = lazy(() =>
+  import("@/components/settings/OrganizationDiagnostics").then((m) => ({ default: m.OrganizationDiagnostics })),
+);
 
 /**
  * Cloud diagnostics (PRO-38) where cloud work shows: a cloud project's "…"
@@ -41,13 +45,15 @@ export function CloudDiagnosticsDialog({ request, onClose }: { request: Diagnost
           </DialogDescription>
         </DialogHeader>
         <div className="-mr-2 min-h-0 flex-1 overflow-y-auto pr-2">
-          <OrganizationDiagnostics
-            contextRevision={status.context?.revision ?? ""}
-            orgId={request.orgId}
-            workspaceId={request.workspaceId ?? null}
-            member={org?.role === "member"}
-            framed={false}
-          />
+          <Suspense fallback={null}>
+            <OrganizationDiagnostics
+              contextRevision={status.context?.revision ?? ""}
+              orgId={request.orgId}
+              workspaceId={request.workspaceId ?? null}
+              member={org?.role === "member"}
+              framed={false}
+            />
+          </Suspense>
         </div>
       </DialogContent>
     </Dialog>

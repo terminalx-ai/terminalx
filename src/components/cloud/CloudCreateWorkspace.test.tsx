@@ -658,7 +658,7 @@ describe("CloudCreateWorkspace launch settings", () => {
 });
 
 describe("CloudCreateWorkspace providers that fail to load (3.7)", () => {
-  it("says cloud workspaces are unavailable, retries providers and failed repositories on Try again, and uses flex-auto so macOS WKWebView never collapses the form inside an h-fit dialog", async () => {
+  it("says that cloud VMs could not be loaded, retries providers and failed repositories on Try again, and uses flex-auto so macOS WKWebView never collapses the form inside an h-fit dialog", async () => {
     mocked.cloudProviders.mockRejectedValueOnce({ code: "cloud_unreachable" });
     mocked.cloudWorkspaceRepositories.mockRejectedValueOnce({ code: "cloud_unreachable" });
     render(<CloudCreateWorkspace organizationId="org-1" onOpen={vi.fn()} />);
@@ -668,14 +668,14 @@ describe("CloudCreateWorkspace providers that fail to load (3.7)", () => {
     expect(form.className).not.toContain("flex-1");
     expect(scrollArea.className).toContain("flex-auto");
     expect(scrollArea.className).not.toContain("flex-1");
-    const alert = (await screen.findByText(/Cloud VMs are unavailable/)).closest("[role=alert]") as HTMLElement;
+    const alert = (await screen.findByText(/Cloud VMs could not be loaded/)).closest("[role=alert]") as HTMLElement;
     expect(alert.textContent).toContain("cloud_unreachable");
     const providersBefore = mocked.cloudProviders.mock.calls.length;
     const reposBefore = mocked.cloudWorkspaceRepositories.mock.calls.length;
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(mocked.cloudProviders.mock.calls.length).toBeGreaterThan(providersBefore));
     await waitFor(() => expect(mocked.cloudWorkspaceRepositories.mock.calls.length).toBeGreaterThan(reposBefore));
-    await waitFor(() => expect(screen.queryByText(/Cloud VMs are unavailable/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/Cloud VMs could not be loaded/)).toBeNull());
   });
 
   it("threads organizationId into setup, repositories, quote and create on multi-org servers and keeps footer pinned", async () => {

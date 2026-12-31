@@ -421,7 +421,7 @@ pub fn held(app: &AppHandle) -> bool {
                     // Authenticated, pinned to the owner generation. An unavailable
                     // owner must not be presented as a successful stop-all, but must
                     // never trap the user in an unclosable app either.
-                    match run_stop_all_bounded(STOP_ALL_TIMEOUT, move || runtime.stop_all_within(STOP_ALL_TIMEOUT)) {
+                    match run_stop_all_bounded(STOP_ALL_TIMEOUT, move || runtime.stop_all_for_person(STOP_ALL_TIMEOUT)) {
                         Ok(()) => true,
                         Err(error) => {
                             let alive = runtime_listener_alive();

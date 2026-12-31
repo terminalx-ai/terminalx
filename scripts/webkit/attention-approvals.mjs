@@ -10,23 +10,44 @@ const extra = `
   const stub = window.__PW_STUB__;
   stub.answers.list_sessions.slice(1).forEach(s => s.tabs[0].harness = "codex");
   stub.answers.list_harnesses.push({ id: "codex", name: "Codex", available: true });
+  // The list says what the events say, as the runtime's does: it is read again whenever the window gets the focus.
+  const listed = stub.answers.list_sessions;
+  stub.answers.list_sessions = () => structuredClone(listed);
+  window.__TAB_STATUS__ = (sessionId, tabId, status) => {
+    const tab = listed.find(s => s.id === sessionId)?.tabs.find(t => t.id === tabId);
+    if (tab) tab.status = status;
+    stub.emit("tab_status", { sessionId, tabId, status });
+  };
   window.__APPROVAL_ANSWERS__ = [];
   window.__NATIVE_NOTICES__ = [];
   stub.answers["plugin:notification|notify"] = args => window.__NATIVE_NOTICES__.push(args);
   stub.answers.respond_permission = args => {
     window.__APPROVAL_ANSWERS__.push(args);
-    stub.emit("tab_status", { sessionId: args.sessionId, tabId: args.tabId, status: "completed" });
+    window.__TAB_STATUS__(args.sessionId, args.tabId, "completed");
   };
 `;
 const painted = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-const notices = page => page.getByText(title, { exact: true });
+// A notice says that the agent needs attention until the chat's log is read, then what it asks, with the answers.
+const asking = page => page.locator("[data-ask-notice]");
+const notices = page => page.getByText(title, { exact: true }).or(asking(page));
+/** The answers of the request in the chat; a notice has answers of its own. */
+const inChat = (page, name) => page.getByRole("button", { name }).and(page.locator("button:not([data-ask-notice] *)")).filter({ visible: true });
+/** All four notices, each with its own chat, the whole command and a way into the chat. */
+async function fourAsk(page, why) {
+  await page.waitForFunction(() => document.querySelectorAll("[data-ask-notice]").length === 4);
+  assert.equal(await notices(page).count(), 4, why);
+  const cards = await asking(page).evaluateAll(all => all.map(card => ({ kind: card.dataset.askNotice, text: card.textContent, buttons: [...card.querySelectorAll('[role="group"] button')].map(button => button.textContent) })));
+  assert.deepEqual(cards.map(card => card.text.match(/Chat \d/)?.[0]).sort(), ["Chat 0", "Chat 1", "Chat 2", "Chat 3"], why);
+  for (const card of cards) {
+    assert.ok(card.kind === "answer" && card.text.includes("touch /tmp/asked"), `${why}: ${JSON.stringify(card)}`);
+    assert.ok(card.buttons.includes("Allow") && card.buttons.includes("Deny") && card.buttons.at(-1) === "Open chat", `${why}: ${JSON.stringify(card)}`);
+  }
+}
 async function raise(page) {
   await page.evaluate(() => {
     window.dispatchEvent(new Event("focus"));
     for (let i = 0; i < 4; i++) {
-      const tab = { sessionId: `many-s${i}`, tabId: `many-s${i}-t` };
-      window.__PW_STUB__.emit("tab_status", { ...tab, status: "in_progress" });
-      window.__PW_STUB__.emit("tab_status", { ...tab, status: "waiting" });
+      for (const status of ["in_progress", "waiting"]) window.__TAB_STATUS__(`many-s${i}`, `many-s${i}-t`, status);
     }
   });
   await painted(page);
@@ -63,12 +84,12 @@ try {
       }, zoom);
       if (order === "notification-first") {
         await raise(page);
-        assert.equal(await notices(page).count(), 4);
+        await fourAsk(page, "each chat that waits has one notice");
       }
       await openConversation(page, "Local long session");
       await openAgentTab(page, "gemini tab");
-      const allow = page.getByRole("button", { name: /^Allow/ }).filter({ visible: true });
-      const deny = page.getByRole("button", { name: /^Deny/ }).filter({ visible: true });
+      const allow = inChat(page, /^Allow/);
+      const deny = inChat(page, /^Deny/);
       const detail = page.getByTestId("permission-detail").filter({ visible: true });
       await allow.waitFor();
       await allow.focus();
@@ -124,14 +145,14 @@ try {
       else await page.keyboard.press("Enter");
       await page.waitForFunction(() => window.__APPROVAL_ANSWERS__.length === 1);
       await notices(page).first().waitFor();
-      assert.equal(await notices(page).count(), 4, "retained notices appear after answering, with no duplicates");
+      await fourAsk(page, "retained notices appear after answering, with no duplicates");
       assert.equal(await page.evaluate(() => window.__APPROVAL_ANSWERS__[0].optionId), "allow");
       assert.deepEqual(await page.evaluate(() => window.__NATIVE_NOTICES__), [], "the focused app used in-app toasts");
       // The other, hidden tab still has a pending approval. It must not defer these.
       // Hover the clubbed deck to expand all 4 retained notices before clicking the oldest one.
       await page.locator("[data-notice-stack]").hover();
       await page.waitForFunction(() => document.querySelector("[data-notice-stack]")?.getAttribute("data-notice-stack-state") === "expanded");
-      await notices(page).first().click();
+      await asking(page).filter({ hasText: "Chat 0" }).getByRole("button", { name: "Open chat" }).click();
       await page.locator('main header [data-testid="session-title"]').filter({ hasText: "Chat 0" }).waitFor();
       console.log(`ok ${label}: command and actions clear, focus and pointer/keyboard answers work, notices retained`);
       await page.close();
@@ -177,11 +198,11 @@ try {
       await page.evaluate(zoom => { document.documentElement.style.zoom = String(zoom); }, zoom);
       if (order === "notification-first") {
         await raise(page);
-        assert.equal(await notices(page).count(), 4);
+        await fourAsk(page, "each chat that waits has one notice");
       }
       await page.evaluate(() => window.__PW_GUEST_ASK__());
-      const allow = page.getByRole("button", { name: /^Allow/ }).filter({ visible: true });
-      const deny = page.getByRole("button", { name: /^Deny/ }).filter({ visible: true });
+      const allow = inChat(page, /^Allow/);
+      const deny = inChat(page, /^Deny/);
       await allow.waitFor();
       await allow.focus();
       await raise(page);
@@ -197,7 +218,7 @@ try {
       if (order === "approval-first") await allow.click({ position: { x: 8, y: 3 } });
       else await page.keyboard.press("Enter");
       await notices(page).first().waitFor();
-      assert.equal(await notices(page).count(), 4);
+      await fourAsk(page, "each chat that waits has one notice");
       assert.equal(await page.evaluate(() => window.__PW_SHARE_CALLS__.filter(call => call.method === "permission.respond").length), 1);
       console.log(`ok guest ${width}x${height}-${zoom}-${order}: controls clear, focus and answering work, notices resume`);
       await page.close();
@@ -224,9 +245,9 @@ try {
     const guest = page.getByRole("region", { name: "Shared session", exact: true });
     await guest.getByText("Check the guest approval", { exact: true }).waitFor();
     await painted(page);
-    assert.equal(await notices(page).count(), 4, "the covered local approval must release its retained notices");
+    await fourAsk(page, "the covered local approval must release its retained notices");
     await raise(page);
-    assert.equal(await notices(page).count(), 4, "new attention remains visible in the foreground guest session");
+    await fourAsk(page, "new attention remains visible in the foreground guest session");
     await page.evaluate(() => window.__PW_GUEST_ASK__());
     const guestAllow = guest.getByRole("button", { name: /^Allow/ });
     await guestAllow.waitFor();
@@ -234,14 +255,14 @@ try {
     await unobscured(guestAllow, "foreground guest Allow");
     await guestAllow.click();
     await notices(page).first().waitFor();
-    assert.equal(await notices(page).count(), 4);
+    await fourAsk(page, "each chat that waits has one notice");
     await guest.getByRole("button", { name: "Leave session" }).click();
     await guest.waitFor({ state: "detached" });
     assert.equal(await notices(page).count(), 0, "leaving restores protection for the still-pending local approval");
     await unobscured(localApproval, "restored local Allow");
     await localApproval.click();
     await notices(page).first().waitFor();
-    assert.equal(await notices(page).count(), 4);
+    await fourAsk(page, "each chat that waits has one notice");
     console.log("ok guest foreground: covered local approval releases notices; guest decisions and restored local decisions defer them");
     await page.close();
   }
@@ -250,15 +271,16 @@ try {
   for (const order of ["approval-first", "notification-first"]) {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1, localSession: true, localSessions: 4 }, { width: 760, height: 600 }, { extra: extra + `
       const load = stub.answers.load_tab_events;
-      stub.answers.load_tab_events = args => load(args).filter(e => e.payload.type !== "permission_requested");
-      stub.answers.list_sessions[0].tabs.forEach(t => t.status = "idle");
+      // The open chat asks nothing; the four others do.
+      stub.answers.load_tab_events = args => load(args).filter(e => !args.tabId.startsWith("lt-") || e.payload.type !== "permission_requested");
+      listed[0].tabs.forEach(t => t.status = "idle");
     ` });
     page.setDefaultTimeout(10_000);
     await openConversation(page, "Local long session");
     await openAgentTab(page, "gemini tab");
     if (order === "notification-first") {
       await raise(page);
-      assert.equal(await notices(page).count(), 4);
+      await fourAsk(page, "each chat that waits has one notice");
     }
     const modeButton = page.locator('main [role="tabpanel"]:not([aria-hidden="true"]) [data-testid="permission-mode"]').first();
     await modeButton.focus();
@@ -280,7 +302,7 @@ try {
     assert.ok(await dialog.evaluate(el => el.contains(document.activeElement)), "focus stays inside the modal");
     await cancel.click();
     await notices(page).first().waitFor();
-    assert.equal(await notices(page).count(), 4);
+    await fourAsk(page, "each chat that waits has one notice");
     console.log(`ok modal ${order}: confirmation controls clear, focus retained, notices resume`);
     await page.close();
   }

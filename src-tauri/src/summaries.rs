@@ -8,10 +8,12 @@
 //! has what a card shows; opening the dashboard on fifty sessions then costs
 //! about one block per tab rather than fifty whole transcripts.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::hash::Hash;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 use anyhow::Result;
@@ -195,9 +197,219 @@ fn keep_newer(slot: &mut Option<Said>, found: Option<Said>) {
     }
 }
 
+/// O(1) bounded LRU cache backed by an index-linked list so large accounts
+/// never suffer O(N) eviction scans or unbounded memory growth.
+struct LruNode<K, V> {
+    key: K,
+    value: V,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+struct LruCache<K, V> {
+    cap: usize,
+    map: HashMap<K, usize>,
+    nodes: Vec<Option<LruNode<K, V>>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+}
+
+impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            map: HashMap::new(),
+            nodes: Vec::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn detach(&mut self, idx: usize) {
+        let (prev, next) = {
+            let node = self.nodes[idx].as_mut().expect("lru node present");
+            (node.prev.take(), node.next.take())
+        };
+        if let Some(p) = prev {
+            self.nodes[p].as_mut().expect("lru prev present").next = next;
+        } else {
+            self.head = next;
+        }
+        if let Some(n) = next {
+            self.nodes[n].as_mut().expect("lru next present").prev = prev;
+        } else {
+            self.tail = prev;
+        }
+    }
+
+    fn push_front(&mut self, idx: usize) {
+        let old_head = self.head;
+        {
+            let node = self.nodes[idx].as_mut().expect("lru node present");
+            node.prev = None;
+            node.next = old_head;
+        }
+        if let Some(h) = old_head {
+            self.nodes[h].as_mut().expect("lru head present").prev = Some(idx);
+        } else {
+            self.tail = Some(idx);
+        }
+        self.head = Some(idx);
+    }
+
+    fn move_to_front(&mut self, idx: usize) {
+        if self.head == Some(idx) {
+            return;
+        }
+        self.detach(idx);
+        self.push_front(idx);
+    }
+
+    fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let &idx = self.map.get(key)?;
+        self.move_to_front(idx);
+        self.nodes[idx].as_mut().map(|node| &mut node.value)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        if self.cap == 0 {
+            return;
+        }
+        if let Some(&idx) = self.map.get(&key) {
+            if let Some(node) = self.nodes[idx].as_mut() {
+                node.value = value;
+            }
+            self.move_to_front(idx);
+            return;
+        }
+        if self.map.len() >= self.cap {
+            if let Some(oldest) = self.tail {
+                self.detach(oldest);
+                if let Some(evicted) = self.nodes[oldest].take() {
+                    self.map.remove(&evicted.key);
+                }
+                self.free.push(oldest);
+            }
+        }
+        let node = LruNode {
+            key: key.clone(),
+            value,
+            prev: None,
+            next: None,
+        };
+        let idx = if let Some(slot) = self.free.pop() {
+            self.nodes[slot] = Some(node);
+            slot
+        } else {
+            let slot = self.nodes.len();
+            self.nodes.push(Some(node));
+            slot
+        };
+        self.map.insert(key, idx);
+        self.push_front(idx);
+    }
+
+    fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let idx = self.map.remove(key)?;
+        self.detach(idx);
+        let removed = self.nodes[idx].take()?;
+        self.free.push(idx);
+        Some(removed.value)
+    }
+}
+
+/// Maximum number of tab tail summaries retained in memory. Each entry stores
+/// only tiny truncated snippet strings (never raw 4 MiB buffers), so 4,096
+/// entries stay under a few megabytes while covering large accounts without
+/// LRU thrashing.
+const MAX_TAIL_READS: usize = 4096;
+
+struct CachedTail {
+    stamp: store::FileStamp,
+    /// True when `tail.waiting_on` was evaluated for this stamp.
+    with_waiting: bool,
+    tail: LogTail,
+}
+
+static TAIL_CACHE: LazyLock<Mutex<LruCache<PathBuf, CachedTail>>> =
+    LazyLock::new(|| Mutex::new(LruCache::new(MAX_TAIL_READS)));
+
+#[cfg(test)]
+thread_local! {
+    static TEST_TAIL_DISK_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Read the tail of `path`. `waiting` says whether the tab is parked on an
 /// ask; when it is not, the ask bookkeeping is skipped entirely.
+///
+/// Results are cached per `(path, FileStamp)` so unchanged logs never re-open
+/// or re-scan up to 4 MiB from disk on repeated dashboard or phone polls.
 pub fn read_log_tail(path: &Path, waiting: bool) -> LogTail {
+    let stamp_before = match store::file_stamp(path) {
+        Ok(Some(stamp)) => stamp,
+        Ok(None) => {
+            TAIL_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(path);
+            return LogTail::default();
+        }
+        Err(_) => return read_log_tail_uncached(path, waiting).0,
+    };
+    {
+        let mut cache = TAIL_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = cache.get_mut(path) {
+            if entry.stamp == stamp_before {
+                if !waiting {
+                    return LogTail {
+                        last_prompt: entry.tail.last_prompt.clone(),
+                        last_reply: entry.tail.last_reply.clone(),
+                        waiting_on: None,
+                    };
+                }
+                if entry.with_waiting {
+                    return entry.tail.clone();
+                }
+            }
+        }
+    }
+    let (tail, cacheable) = read_log_tail_uncached(path, waiting);
+    if cacheable && store::file_stamp(path).ok().flatten() == Some(stamp_before) {
+        TAIL_CACHE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                path.to_path_buf(),
+                CachedTail {
+                    stamp: stamp_before,
+                    with_waiting: waiting,
+                    tail: tail.clone(),
+                },
+            );
+    }
+    tail
+}
+
+fn read_log_tail_uncached(path: &Path, waiting: bool) -> (LogTail, bool) {
+    #[cfg(test)]
+    TEST_TAIL_DISK_READS.with(|reads| reads.set(reads.get() + 1));
     let mut out = LogTail::default();
     let mut tail = match TailLines::open(path) {
         Ok(t) => t,
@@ -206,7 +418,7 @@ pub fn read_log_tail(path: &Path, waiting: bool) -> LogTail {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log");
                 log::warn!("summary tail {name}: {e}");
             }
-            return out;
+            return (out, false);
         }
     };
     // Asks are closed by a `permission_decided` carrying their request id, and
@@ -214,6 +426,7 @@ pub fn read_log_tail(path: &Path, waiting: bool) -> LogTail {
     // answered id is already known by the time its request comes past.
     let mut decided: HashSet<String> = HashSet::new();
     let mut recovery_seen = false;
+    let mut cacheable = true;
     while out.wants_more(waiting) {
         let line = match tail.next_line() {
             Ok(Some(l)) => l,
@@ -221,6 +434,7 @@ pub fn read_log_tail(path: &Path, waiting: bool) -> LogTail {
             Err(e) => {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log");
                 log::warn!("summary tail {name}: {e}");
+                cacheable = false;
                 break;
             }
         };
@@ -272,7 +486,7 @@ pub fn read_log_tail(path: &Path, waiting: bool) -> LogTail {
             _ => {}
         }
     }
-    out
+    (out, cacheable)
 }
 
 /// A permission summary never includes commands, provider titles or paths.
@@ -381,68 +595,48 @@ pub fn generated_tab_titles(session: &SessionEntry) -> BTreeMap<String, String> 
     out
 }
 
-/// A file as it stood when it was read: its length and when it last changed.
-/// Logs and transcripts are only appended to, so the same stamp means the
-/// same contents.
-type Stamp = (u64, Option<std::time::SystemTime>);
+/// A file as it stood when it was read: length, mtime, and (on Unix) inode and
+/// ctime, so same-size replacements invalidate cleanly.
+type Stamp = store::FileStamp;
 
 fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = fs::metadata(path).ok().filter(|meta| meta.is_file())?;
-    Some((meta.len(), meta.modified().ok()))
+    store::file_stamp(path).ok().flatten()
 }
 
-const MAX_NAME_READS: usize = 512;
+/// Sized for accounts with thousands of tabs without hitting the old 512-entry
+/// LRU thrashing cliff while keeping memory bounded to small title strings.
+const MAX_NAME_READS: usize = 4096;
 
 /// What was read for each tab's name, kept for the next list: the phone asks
 /// for one on every change, and reading each transcript's tail again would
-/// cost megabytes a time for names that seldom change. Bounded with LRU
+/// cost megabytes a time for names that seldom change. Bounded with O(1) LRU
 /// eviction so prompt strings are never retained unboundedly (P-60).
-type NameRequestKey = (std::path::PathBuf, Option<String>);
-type NameRequestEntry = (u64, Result<String, Stamp>);
+type NameRequestKey = (PathBuf, Option<String>);
+type NameRequestEntry = Result<String, Stamp>;
 
-#[derive(Default)]
 struct NameReads {
-    tick: u64,
-    /// By log and conversation: `(last_used_tick, first_request_or_stamp)`.
-    requests: HashMap<NameRequestKey, NameRequestEntry>,
-    /// By transcript: `(last_used_tick, stamp, ai_title)`.
-    titles: HashMap<std::path::PathBuf, (u64, Stamp, Option<String>)>,
+    /// By log and conversation: `first_request` or negative-cached `Stamp`.
+    requests: LruCache<NameRequestKey, NameRequestEntry>,
+    /// By transcript: `(stamp, ai_title)`.
+    titles: LruCache<PathBuf, (Stamp, Option<String>)>,
+}
+
+impl Default for NameReads {
+    fn default() -> Self {
+        Self {
+            requests: LruCache::new(MAX_NAME_READS),
+            titles: LruCache::new(MAX_NAME_READS),
+        }
+    }
 }
 
 impl NameReads {
-    fn next_tick(&mut self) -> u64 {
-        self.tick = self.tick.wrapping_add(1);
-        self.tick
+    fn insert_request(&mut self, key: NameRequestKey, value: NameRequestEntry) {
+        self.requests.insert(key, value);
     }
 
-    fn insert_request(&mut self, key: (std::path::PathBuf, Option<String>), value: Result<String, Stamp>) {
-        if !self.requests.contains_key(&key) && self.requests.len() >= MAX_NAME_READS {
-            if let Some(oldest) = self
-                .requests
-                .iter()
-                .min_by_key(|(_, (used, _))| *used)
-                .map(|(k, _)| k.clone())
-            {
-                self.requests.remove(&oldest);
-            }
-        }
-        let tick = self.next_tick();
-        self.requests.insert(key, (tick, value));
-    }
-
-    fn insert_title(&mut self, key: std::path::PathBuf, stamp: Stamp, title: Option<String>) {
-        if !self.titles.contains_key(&key) && self.titles.len() >= MAX_NAME_READS {
-            if let Some(oldest) = self
-                .titles
-                .iter()
-                .min_by_key(|(_, (used, _, _))| *used)
-                .map(|(k, _)| k.clone())
-            {
-                self.titles.remove(&oldest);
-            }
-        }
-        let tick = self.next_tick();
-        self.titles.insert(key, (tick, stamp, title));
+    fn insert_title(&mut self, key: PathBuf, stamp: Stamp, title: Option<String>) {
+        self.titles.insert(key, (stamp, title));
     }
 }
 
@@ -455,9 +649,7 @@ fn cached_first_request(path: &Path, conversation: Option<&str>) -> Option<Strin
     let now = stamp(path)?;
     {
         let mut cache = NAME_READS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let tick = cache.next_tick();
-        if let Some((used, entry)) = cache.requests.get_mut(&key) {
-            *used = tick;
+        if let Some(entry) = cache.requests.get_mut(&key) {
             match entry {
                 Ok(found) => return Some(found.clone()),
                 Err(seen) if *seen == now => return None,
@@ -466,10 +658,12 @@ fn cached_first_request(path: &Path, conversation: Option<&str>) -> Option<Strin
         }
     }
     let found = first_request(path, conversation);
-    NAME_READS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert_request(key, found.clone().ok_or(now));
+    if found.is_some() || stamp(path) == Some(now) {
+        NAME_READS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert_request(key, found.clone().ok_or(now));
+    }
     found
 }
 
@@ -478,19 +672,19 @@ fn cached_agent_title(path: &Path) -> Option<String> {
     let now = stamp(path)?;
     {
         let mut cache = NAME_READS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let tick = cache.next_tick();
-        if let Some((used, seen, title)) = cache.titles.get_mut(path) {
+        if let Some((seen, title)) = cache.titles.get_mut(path) {
             if *seen == now {
-                *used = tick;
                 return title.clone();
             }
         }
     }
     let title = crate::harness::claude::transcript::ai_title(path);
-    NAME_READS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert_title(path.to_path_buf(), now, title.clone());
+    if stamp(path) == Some(now) {
+        NAME_READS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert_title(path.to_path_buf(), now, title.clone());
+    }
     title
 }
 
@@ -524,21 +718,16 @@ fn first_request(path: &Path, conversation: Option<&str>) -> Option<String> {
     None
 }
 
-/// Summaries for the given sessions, or for every session when `None`.
-pub fn collect(session_ids: Option<Vec<String>>) -> Result<Vec<SessionSummary>> {
-    let wanted: Option<HashSet<String>> = session_ids.map(|ids| ids.into_iter().collect());
+fn collect_iter<'a>(sessions: impl Iterator<Item = &'a SessionEntry>) -> Result<Vec<SessionSummary>> {
     let root = store::root()?;
     let mut out = Vec::new();
-    for s in index::stored()?.iter() {
-        if wanted.as_ref().is_some_and(|w| !w.contains(&s.id)) {
-            continue;
-        }
+    for s in sessions {
         let Some(card) = card_tab(s) else { continue };
         // Every tab is tailed, not only the one the card speaks for. A session
         // often holds an older tab with the whole conversation beside a newer
         // one barely started, and the card should show what was last said
-        // wherever it was said. Each tail stops as soon as it has its lines, so
-        // a second tab costs about one block read.
+        // wherever it was said. Each tail stops as soon as it has its lines, and
+        // unchanged logs hit the FileStamp tail cache with zero disk reads.
         let mut merged = LogTail::default();
         for tab in &s.tabs {
             let path = store::log_path_for_tab(&root, &s.id, tab)?;
@@ -560,6 +749,24 @@ pub fn collect(session_ids: Option<Vec<String>>) -> Result<Vec<SessionSummary>> 
         });
     }
     Ok(out)
+}
+
+/// Summaries for the given already-loaded sessions, avoiding a redundant index
+/// reload and skipping archived or unrequested sessions completely.
+pub fn collect_for_sessions(sessions: &[SessionEntry]) -> Result<Vec<SessionSummary>> {
+    collect_iter(sessions.iter())
+}
+
+/// Summaries for the given sessions, or for every session when `None`.
+pub fn collect(session_ids: Option<Vec<String>>) -> Result<Vec<SessionSummary>> {
+    let sessions = index::stored()?;
+    match session_ids {
+        None => collect_iter(sessions.iter()),
+        Some(ids) => {
+            let wanted: HashSet<String> = ids.into_iter().collect();
+            collect_iter(sessions.iter().filter(|s| wanted.contains(&s.id)))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -762,7 +969,7 @@ mod tests {
             archived: false,
             archive: Default::default(),
             pinned: false,
-            manual_status: Default::default(),
+            manual_status: Default::default(), set_aside: None,
             active_tab: tabs.first().map(|t| t.id.clone()),
             link: None,
             parent: None,
@@ -951,19 +1158,227 @@ mod tests {
         assert!(tail.next_line().unwrap().is_none());
 
         // LRU cap on NameReads keeps memory bounded.
+        let sample_stamp = stamp(&p).unwrap();
         let mut cache = NameReads::default();
         for i in 0..(MAX_NAME_READS + 50) {
             cache.insert_request(
-                (std::path::PathBuf::from(format!("/tmp/log-{i}.jsonl")), None),
+                (PathBuf::from(format!("/tmp/log-{i}.jsonl")), None),
                 Ok(format!("prompt {i}")),
             );
             cache.insert_title(
-                std::path::PathBuf::from(format!("/tmp/tr-{i}.jsonl")),
-                (i as u64, None),
+                PathBuf::from(format!("/tmp/tr-{i}.jsonl")),
+                sample_stamp,
                 Some(format!("title {i}")),
             );
         }
         assert_eq!(cache.requests.len(), MAX_NAME_READS);
         assert_eq!(cache.titles.len(), MAX_NAME_READS);
+    }
+
+    fn tail_disk_reads() -> u64 {
+        TEST_TAIL_DISK_READS.with(|reads| reads.get())
+    }
+
+    fn reset_tail_disk_reads() {
+        TEST_TAIL_DISK_READS.with(|reads| reads.set(0));
+    }
+
+    #[test]
+    fn lru_cache_evicts_least_recently_used_and_handles_updates_and_removals() {
+        let mut cache: LruCache<u32, &'static str> = LruCache::new(3);
+        cache.insert(1, "a");
+        cache.insert(2, "b");
+        cache.insert(3, "c");
+        // Touch 1 so 2 becomes the oldest.
+        assert_eq!(cache.get_mut(&1).copied(), Some("a"));
+        cache.insert(4, "d");
+        assert_eq!(cache.len(), 3);
+        assert!(cache.get_mut(&2).is_none(), "least recently used entry should be evicted");
+        assert_eq!(cache.get_mut(&1).copied(), Some("a"));
+        assert_eq!(cache.get_mut(&3).copied(), Some("c"));
+        assert_eq!(cache.get_mut(&4).copied(), Some("d"));
+
+        // Updating an existing key promotes it without changing length.
+        cache.insert(1, "a2");
+        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.get_mut(&1).copied(), Some("a2"));
+
+        // Removing head, middle, and tail leaves an empty cache and reuses freed slots.
+        assert_eq!(cache.remove(&1), Some("a2"));
+        assert_eq!(cache.remove(&4), Some("d"));
+        assert_eq!(cache.remove(&3), Some("c"));
+        assert_eq!(cache.len(), 0);
+        cache.insert(9, "z");
+        assert_eq!(cache.get_mut(&9).copied(), Some("z"));
+    }
+
+    #[test]
+    fn tail_cache_reuses_unchanged_logs_and_invalidates_on_append_truncation_and_deletion() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("log.jsonl");
+        write(
+            &p,
+            &[
+                event_at("2026-03-01T00:00:00Z", serde_json::json!({"type": "user_message", "text": "hello"})),
+                event_at("2026-03-01T00:00:01Z", serde_json::json!({"type": "assistant_text", "text": "first reply"})),
+                event_at("2026-03-01T00:00:02Z", serde_json::json!({"type": "questions_asked", "requestId": "q1", "toolUseId": "u1", "questions": [{"question": "Continue?", "options": []}]})),
+            ],
+        );
+
+        reset_tail_disk_reads();
+        let first = read_log_tail(&p, false);
+        assert_eq!(text(&first.last_reply), Some("first reply"));
+        assert!(first.waiting_on.is_none());
+        assert_eq!(tail_disk_reads(), 1);
+
+        // Unchanged non-waiting read hits cache with zero disk reads.
+        let second = read_log_tail(&p, false);
+        assert_eq!(second, first);
+        assert_eq!(tail_disk_reads(), 1);
+
+        // Upgrading to waiting=true scans once, then serves both waiting=true and waiting=false from cache.
+        let waiting = read_log_tail(&p, true);
+        assert_eq!(waiting.waiting_on.as_deref(), Some("Continue?"));
+        assert_eq!(tail_disk_reads(), 2);
+        assert_eq!(read_log_tail(&p, true), waiting);
+        assert!(read_log_tail(&p, false).waiting_on.is_none());
+        assert_eq!(tail_disk_reads(), 2);
+
+        // Appending a new turn invalidates FileStamp immediately.
+        let mut f = fs::OpenOptions::new().append(true).open(&p).unwrap();
+        writeln!(f, "{}", event_at("2026-03-01T00:00:05Z", serde_json::json!({"type": "assistant_text", "text": "second reply"}))).unwrap();
+        drop(f);
+        let appended = read_log_tail(&p, false);
+        assert_eq!(text(&appended.last_reply), Some("second reply"));
+        assert_eq!(tail_disk_reads(), 3);
+
+        // Truncating / replacing with a shorter file invalidates FileStamp.
+        write(&p, &[event_at("2026-03-01T00:00:00Z", serde_json::json!({"type": "user_message", "text": "short"}))]);
+        let truncated = read_log_tail(&p, false);
+        assert_eq!(text(&truncated.last_prompt), Some("short"));
+        assert!(truncated.last_reply.is_none());
+        assert_eq!(tail_disk_reads(), 4);
+
+        // Deleting the file clears the cached entry without reading disk.
+        fs::remove_file(&p).unwrap();
+        assert_eq!(read_log_tail(&p, true), LogTail::default());
+        assert_eq!(tail_disk_reads(), 4);
+
+        // Directory / unreadable path does not cache an error and degrades to empty.
+        assert_eq!(read_log_tail(dir.path(), false), LogTail::default());
+    }
+
+    #[test]
+    fn tail_and_name_caches_handle_large_accounts_past_512_tabs_and_skip_unrequested() {
+        use std::io::Write;
+
+        let _home = store::temp_home();
+        let prompt = "Implement PRO-555: keep large accounts fast. Read the code and add tests.";
+        let base_lines = [
+            event_at("2026-03-01T00:00:00Z", serde_json::json!({"type": "user_message", "text": prompt})),
+            event_at("2026-03-01T00:00:01Z", serde_json::json!({"type": "assistant_text", "text": "Done."})),
+        ];
+
+        // 300 active 2-tab sessions (600 tabs > old 512 LRU cliff) + 50 archived sessions.
+        let mut sessions = Vec::with_capacity(350);
+        for i in 0..300 {
+            let sid = format!("active-{i:04}");
+            let mut t1 = a_tab("t1", TabStatus::Idle);
+            t1.harness = "codex".into();
+            let mut t2 = a_tab("t2", TabStatus::Idle);
+            t2.harness = "codex".into();
+            write(&store::log_path(&sid, "t1").unwrap(), &base_lines);
+            write(&store::log_path(&sid, "t2").unwrap(), &base_lines);
+            sessions.push(a_session(&sid, vec![t1, t2]));
+        }
+        for i in 0..50 {
+            let sid = format!("archived-{i:04}");
+            let mut t1 = a_tab("t1", TabStatus::Idle);
+            t1.harness = "codex".into();
+            let mut s = a_session(&sid, vec![t1]);
+            s.archived = true;
+            write(&store::log_path(&sid, "t1").unwrap(), &base_lines);
+            sessions.push(s);
+        }
+        index::save(&sessions).unwrap();
+
+        // collect_for_sessions on only active sessions never touches archived logs.
+        let active: Vec<SessionEntry> = sessions.iter().filter(|s| !s.archived).cloned().collect();
+        reset_tail_disk_reads();
+        let active_summaries = collect_for_sessions(&active).unwrap();
+        assert_eq!(active_summaries.len(), 300);
+        assert_eq!(tail_disk_reads(), 600, "only the 600 active tabs should be read");
+
+        // Second pass across all 600 tabs (> old 512 cliff) performs zero disk reads.
+        let repeat = collect_for_sessions(&active).unwrap();
+        assert_eq!(repeat.len(), 300);
+        assert_eq!(tail_disk_reads(), 600, "all 600 active tabs should stay warm past the old 512 cliff");
+
+        // Appending to one tab triggers exactly one disk read on the next collect.
+        let mutated = store::log_path("active-0000", "t1").unwrap();
+        let mut f = fs::OpenOptions::new().append(true).open(&mutated).unwrap();
+        writeln!(f, "{}", event_at("2026-03-02T00:00:00Z", serde_json::json!({"type": "assistant_text", "text": "Fresh reply"}))).unwrap();
+        drop(f);
+        let after_append = collect_for_sessions(&active).unwrap();
+        assert_eq!(after_append[0].last_reply.as_deref(), Some("Fresh reply"));
+        assert_eq!(tail_disk_reads(), 601, "only the single mutated tab should be re-read");
+
+        // NameReads also holds >512 tabs without thrashing.
+        for s in &active {
+            let titles = generated_tab_titles(s);
+            assert_eq!(titles.len(), 2);
+        }
+    }
+
+    #[test]
+    fn concurrent_collect_calls_are_safe_and_observe_appends() {
+        use std::io::Write;
+
+        let _home = store::temp_home();
+        let s = a_session("s1", vec![a_tab("t1", TabStatus::Idle)]);
+        index::save(&[s]).unwrap();
+        let log_path = store::log_path("s1", "t1").unwrap();
+        write(
+            &log_path,
+            &[
+                event_at("2026-03-01T00:00:00Z", serde_json::json!({"type": "user_message", "text": "start"})),
+                event_at("2026-03-01T00:00:01Z", serde_json::json!({"type": "assistant_text", "text": "reply-0"})),
+            ],
+        );
+
+        let writer_path = log_path.clone();
+        let writer = std::thread::spawn(move || {
+            for i in 1..=20 {
+                let mut f = fs::OpenOptions::new().append(true).open(&writer_path).unwrap();
+                writeln!(
+                    f,
+                    "{}",
+                    event_at(
+                        &format!("2026-03-01T00:01:{i:02}Z"),
+                        serde_json::json!({"type": "assistant_text", "text": format!("reply-{i}")})
+                    )
+                )
+                .unwrap();
+            }
+        });
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    for _ in 0..30 {
+                        let res = collect(None).unwrap();
+                        assert_eq!(res.len(), 1);
+                        assert!(res[0].last_reply.as_deref().is_some_and(|r| r.starts_with("reply-")));
+                    }
+                })
+            })
+            .collect();
+        writer.join().unwrap();
+        for reader in readers {
+            reader.join().unwrap();
+        }
+        let final_res = collect(None).unwrap();
+        assert_eq!(final_res[0].last_reply.as_deref(), Some("reply-20"));
     }
 }

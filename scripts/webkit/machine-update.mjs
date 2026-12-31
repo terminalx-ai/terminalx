@@ -40,7 +40,7 @@ const OLDER = ALL.filter((capability) => !["ports/1", "pipeline/2", "session-sta
 const fixture = (newer) => `(() => {
   const answers = window.__PW_STUB__.answers;
   const emit = window.__PW_STUB__.emit;
-  answers.experimental_settings = { nativeCodex: false, sessionCost: false, orchestratorRuns: false, localVmTasks: false };
+  answers.experimental_settings = { nativeCodex: false, showSessionCost: false, orchestratorRuns: false, localVmTasks: false };
   answers["plugin:app|version"] = "0.2.33";
   const machine = (patch) => ({ os: { family: "linux", version: "24.04" }, publicKeyB64: "a2V5", directEndpoints: [], route: "relayAndNearby",
     pairedAt: Date.parse("2026-11-12T09:00:00Z"), lastSeenAt: Date.now(), lastRoute: null, relay: null, ...patch });

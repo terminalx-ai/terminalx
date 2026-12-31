@@ -16,6 +16,25 @@ impl SessionManager {
         }
     }
 
+    /// The person approved a secret this tab's agent asked for.
+    pub(crate) fn approve_secret_for_test(&self, session: &str, tab: &str, request: &str) {
+        let now = crate::enterprise_secrets::current_unix_ms();
+        let mut injection = crate::enterprise_secrets::ChildEnvInjection::new();
+        injection.insert("ORDERS_KEY", crate::enterprise_secrets::RedactedSecret::new(format!("sk_{request}_000111"))).unwrap();
+        let approved = self.secret_handles.store_injection(request, "op://Shop/Orders/key", "ORDERS_KEY", "1password-cli", injection, now, 300_000);
+        self.secret_handles.bind_handle_to_scope(&approved.handle_id, request, session, Some(tab), now).unwrap();
+    }
+
+    /// The tab's agent runs over pipes, as in the chats a person opens, started with `token`.
+    pub(crate) fn install_review_test_pipes(&self, session: &str, tab: &str, token: &str) {
+        self.structured_chat.install_for_tests(session, tab, token);
+        self.runtime(session, tab).unwrap().lock().unwrap().engine = Engine::StructuredStdio(crate::structured_chat::TabStructuredState {
+            session_key: crate::structured_chat::tab_key(session, tab),
+            provider: crate::structured_chat::provider::ProviderKind::Claude,
+            provider_session_id: None,
+        });
+    }
+
     pub(crate) fn install_review_test_cli(&self, session: &str, tab: &str, token: &str) {
         self.runtime(session, tab).unwrap().lock().unwrap().engine = Engine::Cli(CliTab {
             usage_account: None,

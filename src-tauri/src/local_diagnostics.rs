@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -315,7 +315,7 @@ pub fn build_redacted_export(report: &LocalDiagnosticsReport) -> Value {
 
 /// Run a command with a tight timeout and return its trimmed first output line.
 pub fn run_command_first_line(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut child = Command::new(program)
+    let mut child = crate::binpath::command_for(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -349,7 +349,7 @@ pub fn run_command_first_line(program: &Path, args: &[&str], timeout: Duration) 
 }
 
 fn run_command_status(program: &Path, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
-    let mut child = Command::new(program)
+    let mut child = crate::binpath::command_for(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

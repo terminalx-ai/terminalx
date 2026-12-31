@@ -60,6 +60,7 @@ Something with an order of work uses `Steps`, one step open at a time. Something
 - A hairline inside a part goes between two rows of a list or a table, or between two areas that scroll by themselves. Never around them, never between columns.
 - `tx-control` is the fill of what you can press. A place in the sidebar, a tab or a view is a plain row until it is pointed at or picked.
 - Colour is for state only: blue works, amber needs you, green is done, red failed. A state is a word with a dot (`StateWord`), not a filled badge.
+- A session's row in the sidebar has only the mark, so that its name keeps the room; the word is in its hover card and for a screen reader. How many need you is one line above the list.
 - Four weights of button: solid, filled, plain, link. An icon alone needs a name in a tooltip, and is only for actions everyone knows.
 - Type: 24 for a page's name, 14 for what you read, 12 for what explains it. Nothing under 12. Code font only for code, paths, branches and commands.
 
@@ -110,6 +111,7 @@ One thing has one name, on the desktop, on the phone and in Settings. Look here 
 | Needs you | What waits for this person, one entry for each thing | Attention, inbox |
 | Ready to review | Finished work that wants a decision, with what proves it | Done, finished |
 | Prove it | Running a pull request's checks in a fresh copy and recording them (Verify PR) | Validate |
+| Island | What the sessions do, beside a notch or a phone's camera | Dynamic Island, notch, overlay |
 | Mark as read, Mark as unread | | Mark read, mark unread |
 
 - Sentence case everywhere, menus included. Capitals are for names of products, agents, people and organizations, for buttons quoted in a sentence, and for keys.

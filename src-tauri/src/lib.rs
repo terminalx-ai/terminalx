@@ -160,6 +160,8 @@ mod nudge_overlay;
 #[cfg(feature = "desktop")]
 mod floating;
 #[cfg(feature = "desktop")]
+mod island;
+#[cfg(feature = "desktop")]
 mod media;
 mod media_types;
 mod attachments;
@@ -1366,6 +1368,8 @@ pub fn run() {
             floating::floating_visible,
             floating::floating_take_pending,
             floating::floating_open_in_main,
+            island::island_show,
+            island::island_icons,
             commands::add_tab,
             commands::remove_tab,
             commands::reopen_tab,
@@ -1384,6 +1388,7 @@ pub fn run() {
             commands::set_shown_session,
             commands::archive_idle_sessions,
             commands::set_session_pinned,
+            commands::set_session_set_aside,
             commands::set_session_auto_pr,
             commands::set_session_status,
             commands::set_active_tab,
@@ -1420,6 +1425,7 @@ pub fn run() {
             commands::review_range,
             commands::file_contents_at,
             commands::review_comments,
+            commands::review_answers_allowed,
             commands::diff_media_content,
             commands::log_commits,
             commands::load_tab_events,
@@ -1438,6 +1444,7 @@ pub fn run() {
             commands::submit_waiting_prompt,
             commands::interrupt_turn,
             commands::stop_tab,
+            commands::restart_tab_with_approvals,
             commands::preview_reset_chat,
             commands::reset_chat,
             commands::tab_handoff,
@@ -2201,6 +2208,8 @@ pub(crate) fn is_main_window_only_command(command: &str) -> bool {
         "app_update_check"
             | "app_update_download"
             | "app_update_apply"
+            | "island_show"
+            | "island_icons"
             | "reveal_app_in_finder"
             | "local_runtime_restart"
             | "local_runtime_restart_for_window"
@@ -2434,6 +2443,8 @@ mod navigation_guard_tests {
             "external_mcp_generate_consent_pin",
             "external_mcp_rotate_token",
             "external_mcp_revoke_client",
+            "island_show",
+            "island_icons",
             "external_mcp_revoke_all_clients",
             "external_mcp_clear_audit",
             "external_mcp_tunnel_start",

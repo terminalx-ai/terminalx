@@ -171,6 +171,7 @@ import { visiblePaletteSessions } from "@/lib/organizationSessions";
 import {
   getPaletteIndex,
   openNewIssue,
+  openNewTeam,
   openWorkspace,
   refreshWorkspaces,
   selectProjectInSidebar,
@@ -276,6 +277,7 @@ const APP_ACTIONS_FIRST = [
   "command:local-section:create",
   "command:shortcut:app.addProject",
   "command:shortcut:app.automations",
+  "command:new-team",
   "command:shortcut:app.startFrom",
   "command:new-issue",
   "command:shortcut:app.home",
@@ -1079,6 +1081,7 @@ export function CommandPalette({
       indexPaletteItem({ id: "command:mode:light", group: "commands" as const, primary: "Appearance: light", secondary: theme.mode === "light" ? "Current" : "", recentAt: 4, icon: Sun, run: () => setMode("light") }),
       indexPaletteItem({ id: "command:mode:dark", group: "commands" as const, primary: "Appearance: dark", secondary: theme.mode === "dark" ? "Current" : "", recentAt: 3, icon: Moon, run: () => setMode("dark") }),
       indexPaletteItem({ id: "command:settings:search", group: "commands" as const, primary: "Search settings…", secondary: "Find a setting by name and open it", recentAt: 2, icon: Settings, keepOpen: true, run: () => { setScope("settings"); setQuery(""); setSelected(0); } }, ["preferences options configure"]),
+      indexPaletteItem({ id: "command:new-team", group: "commands" as const, primary: "New team", secondary: "Several agents share one task", recentAt: 2, icon: Network, run: () => openNewTeam() }, ["agent team swarm team mode several agents"]),
       indexPaletteItem({ id: "command:new-issue", group: "commands" as const, primary: "New issue…", secondary: "Create a GitHub or Linear issue for the project", recentAt: 2, icon: CircleDot, run: () => openNewIssue() }, ["issue create new bug feature github linear ticket"]),
       indexPaletteItem({ id: "command:pair-phone", group: "commands" as const, primary: "Pair a phone…", secondary: `Drive ${thisComputer}'s sessions from the TerminalX phone app`, recentAt: 2, icon: Smartphone, run: () => openPairPhone() }, ["phone iphone android mobile pair pairing device qr remote"]),
       indexPaletteItem({ id: "command:worktree-cleanup", group: "commands" as const, primary: "Clean up worktrees…", secondary: "Review and remove safe worktrees across open projects, here and on cloud VMs", recentAt: 2, icon: Trash2, run: () => openWorktreeCleanup() }, ["worktree workspace cleanup disk space remove delete prune"]),
@@ -1245,10 +1248,11 @@ export function CommandPalette({
     () => (open ? getPaletteIndex(store) : { sessions: [], tabs: [], workspaces: [], projects: [] }),
     [open, store.sessions, store.projects, store.workspaces, store.harnesses],
   );
+  const hasQuery = deferredQuery.trim().length > 0;
   const paletteIndex = useMemo(() => {
     if (!open) return basePaletteIndex;
     const projects = cloudProjects
-      .filter((org) => deferredQuery.trim() || visibleIds.has(org.orgId))
+      .filter((org) => hasQuery || visibleIds.has(org.orgId))
       .flatMap((org) => org.projects.map((project) => ({
         ...project,
         orgName: org.orgName,
@@ -1260,7 +1264,7 @@ export function CommandPalette({
           lastActivity: lastActivity(node.item.workspace),
         })),
       })));
-    const visibleCloud = visiblePaletteSessions(cloudSessions, visibleIds, deferredQuery);
+    const visibleCloud = visiblePaletteSessions(cloudSessions, visibleIds, hasQuery ? "1" : "");
     return withCloudProjects(
       withCloudSessions(
         basePaletteIndex,
@@ -1269,7 +1273,28 @@ export function CommandPalette({
       ),
       buildCloudPaletteProjects(projects),
     );
-  }, [open, basePaletteIndex, cloudSessions, machineSessions, cloudProjects, store.harnesses, visibleIds, deferredQuery]);
+  }, [open, basePaletteIndex, cloudSessions, machineSessions, cloudProjects, store.harnesses, visibleIds, hasQuery]);
+
+  const paletteTabsBySession = useMemo(() => {
+    const map = new Map<string, PaletteSessionTabItem[]>();
+    const allTabs = paletteIndex.tabs;
+    if (!allTabs?.length) return map;
+    for (let i = 0; i < allTabs.length; i++) {
+      const tab = allTabs[i];
+      let list = map.get(tab.sessionId);
+      if (!list) {
+        list = [];
+        map.set(tab.sessionId, list);
+      }
+      list.push(tab);
+    }
+    return map;
+  }, [paletteIndex.tabs]);
+
+  const paletteSessionById = useMemo(
+    () => new Map(paletteIndex.sessions.map((item) => [item.sessionId, item])),
+    [paletteIndex.sessions],
+  );
 
   const localSessionById = useMemo(() => new Map(store.sessions.map((session) => [session.id, session])), [store.sessions]);
   const cloudSessionByKey = useMemo(() => new Map(cloudSessions.map((session) => [session.key, session])), [cloudSessions]);
@@ -1386,6 +1411,24 @@ export function CommandPalette({
     return tab.modified ? `idle · ${relativeTime(tab.modified)}` : "idle";
   };
 
+  // Only depend on the un-deferred `query` while the Move-to-section subview is active;
+  // elsewhere `deferredQuery` drives filtering so typing avoids double recomputation per keystroke.
+  const moveQuery = moveIds ? query : "";
+
+  const orderedCommandEntries = useMemo(() => {
+    const sessionEntries = sessionTitle ? commandEntries.filter((entry) => entry.session) : [];
+    const appEntries = sessionTitle ? commandEntries.filter((entry) => !entry.session) : commandEntries;
+    // The project's own Run and Open entries lead the session's actions, as they did the list.
+    const projectActions = sessionEntries.filter((entry) => /^command:(run-action|open-preview):/.test(entry.id)).map((entry) => entry.id);
+    return {
+      sessionEntries: orderPaletteItems(sessionEntries, [...projectActions, ...SESSION_ACTIONS_FIRST]),
+      appEntries: orderPaletteItems(
+        [...appEntries.filter((entry) => !APP_ACTIONS_LAST.includes(entry.id)), ...APP_ACTIONS_LAST.flatMap((id) => appEntries.filter((entry) => entry.id === id))],
+        APP_ACTIONS_FIRST,
+      ),
+    };
+  }, [commandEntries, sessionTitle]);
+
   const groups = useMemo<PaletteGroup[]>(() => {
     if (confirmRemoveId) {
       const target = confirmRemoveSession;
@@ -1451,7 +1494,7 @@ export function CommandPalette({
     if (moveIds) {
       // Its own small list, filtered as typed: not deferred, so the row under the cursor is never a stale one.
       const listed = new Set(store.sessions.filter((session) => !session.archived).map((session) => session.id));
-      const { choices, createName } = sectionChoices(sections, moveIds, query, (id) => listed.has(id));
+      const { choices, createName } = sectionChoices(sections, moveIds, moveQuery, (id) => listed.has(id));
       const line = { kind: "command" as const, layout: "line" as const, primaryRanges: [], secondaryRanges: [], closeBefore: false };
       const sectionRows: PaletteRow[] = choices.map((choice) => ({
         ...line,
@@ -1466,7 +1509,7 @@ export function CommandPalette({
         // Already there: choosing it again changes nothing, so nothing is sent.
         run: () => (choice.current ? setOpen(false) : moveTo({ kind: "move", sessionIds: moveIds, sectionId: choice.section.id })),
       }));
-      if (query.trim()) {
+      if (moveQuery.trim()) {
         return [
           { id: "sections", label: "", rows: sectionRows },
           {
@@ -1509,10 +1552,148 @@ export function CommandPalette({
         },
       ];
     }
+    const searched = hasQuery;
+    const makeSessionRow = (match: PaletteMatch<typeof paletteIndex.sessions[number]>): PaletteRow => {
+      const { cloudKey, machineKey } = match.item;
+      const local = cloudKey || machineKey ? undefined : localSessionById.get(match.item.sessionId);
+      const project = cloudKey || machineKey ? undefined : projectByPath.get(match.item.projectPath);
+      const rowStatus = statusForSession(match.item.sessionId, cloudKey, machineKey);
+      const unread = unreadForSession(match.item.sessionId, cloudKey, machineKey);
+      return entityRow(
+        { ...match, item: { ...match.item, secondary: `${match.item.secondary} · ${relativeTime(match.item.modified)}` } },
+        "session",
+        // A cloud session is selected, never woken (PRO-23 CS-19).
+        () => (cloudKey ? openCloudSession(cloudKey) : machineKey ? openMachineSession(machineKey) : selectSession(match.item.sessionId)),
+        {
+          agentId: match.item.agentIds[0],
+          sessionId: match.item.sessionId,
+          cloudKey,
+          machineKey,
+          sessionStatus: rowStatus,
+          unread,
+          project,
+          issueId: local?.issue?.identifier,
+          ...(cloudKey ? { icon: Cloud } : {}),
+        },
+      );
+    };
+    const makeTabRow = (match: PaletteMatch<PaletteSessionTabItem>, nested = false): PaletteRow => ({
+      id: match.item.id,
+      kind: "session-tab",
+      sessionId: match.item.sessionId,
+      cloudKey: match.item.cloudKey,
+      machineKey: match.item.machineKey,
+      nested,
+      primary: nested ? `${match.item.harnessName}${match.item.model ? ` · ${match.item.model}` : match.item.tabTitle !== match.item.harnessName ? ` · ${match.item.tabTitle}` : ""}` : match.item.primary,
+      secondary: nested ? (match.item.tabTitle !== match.item.harnessName && match.item.model ? `${match.item.tabTitle} · ${tabStatusSummary(match.item)}` : tabStatusSummary(match.item)) : `${match.item.secondary} · ${tabStatusSummary(match.item)}`,
+      primaryRanges: nested ? [] : match.primaryRanges,
+      secondaryRanges: nested ? [] : match.secondaryRanges,
+      agentId: match.item.harness,
+      run: () => openSessionTab(match.item),
+    });
+
+    if (scope === "sessions" && !organizationMode) {
+      // Sessions tab (PRO-197, screen 07.03): filtered by saved chip, grouped by status, with nested tab rows under each session.
+      const sessionMatchesOnly = searched
+        ? searchPaletteIndex({ sessions: paletteIndex.sessions, tabs: paletteIndex.tabs, workspaces: [], projects: [] }, deferredQuery)
+        : null;
+      const sessionPool = sessionMatchesOnly
+        ? sessionMatchesOnly.sessions
+        : rankPaletteItems(paletteIndex.sessions, "");
+      const directMatchedSessionIds = new Set<string>();
+      for (let i = 0; i < sessionPool.length; i++) directMatchedSessionIds.add(sessionPool[i].item.sessionId);
+      const matchedTabsBySession = new Map<string, PaletteMatch<PaletteSessionTabItem>[]>();
+      if (sessionMatchesOnly) {
+        for (let i = 0; i < sessionMatchesOnly.tabs.length; i++) {
+          const tabMatch = sessionMatchesOnly.tabs[i];
+          let list = matchedTabsBySession.get(tabMatch.item.sessionId);
+          if (!list) {
+            list = [];
+            matchedTabsBySession.set(tabMatch.item.sessionId, list);
+          }
+          list.push(tabMatch);
+        }
+      }
+      // Include parent sessions whose tab matched the query even if the session title itself didn't.
+      const extraFromTabs: PaletteMatch<typeof paletteIndex.sessions[number]>[] = [];
+      if (searched) {
+        for (const [sessionId] of matchedTabsBySession) {
+          if (directMatchedSessionIds.has(sessionId)) continue;
+          const item = paletteSessionById.get(sessionId);
+          if (item) extraFromTabs.push({ item, score: 100, primaryRanges: [], secondaryRanges: [] });
+        }
+      }
+      const combined = extraFromTabs.length ? [...sessionPool, ...extraFromTabs] : sessionPool;
+      const byBucket = new Map<string, PaletteRow[]>();
+      for (let i = 0; i < combined.length; i++) {
+        const match = combined[i];
+        const elsewhere = match.item.cloudKey ?? match.item.machineKey;
+        const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey, match.item.machineKey);
+        const local = elsewhere ? undefined : localSessionById.get(match.item.sessionId);
+        const needsYou = needsYouIds.has(elsewhere ?? match.item.sessionId);
+        const isMine = !elsewhere ? !local?.bot && !local?.botStarted : true;
+        const passes = sessionMatchesFilterChip(
+          {
+            projectPath: match.item.projectPath,
+            archived: match.item.archived,
+            isLocal: !elsewhere,
+            isMine,
+            status: rowStatus,
+            needsYou,
+            searchText: `${match.item.primary} ${match.item.secondary}`,
+          },
+          activeSessionChipId,
+          filterState.saved,
+        );
+        if (!passes) continue;
+        const bucket = sessionStatusBucket(rowStatus, match.item.archived, needsYou);
+        let bucketRows = byBucket.get(bucket);
+        if (!bucketRows) {
+          bucketRows = [];
+          byBucket.set(bucket, bucketRows);
+        }
+        const childTabs = matchedTabsBySession.get(match.item.sessionId);
+        if (searched && !directMatchedSessionIds.has(match.item.sessionId) && childTabs && childTabs.length > 0) {
+          // Tab matched directly while session title did not: put the tab rows first so Enter opens the tab.
+          for (let j = 0; j < childTabs.length; j++) bucketRows.push(makeTabRow(childTabs[j], false));
+        } else {
+          bucketRows.push(makeSessionRow(match));
+          // Show nested tab rows under sessions (screen 07.03).
+          if (!match.item.archived) {
+            if (searched) {
+              if (childTabs) {
+                for (let j = 0; j < childTabs.length; j++) bucketRows.push(makeTabRow(childTabs[j], true));
+              }
+            } else {
+              const sessionTabs = paletteTabsBySession.get(match.item.sessionId);
+              if (sessionTabs) {
+                for (let j = 0; j < sessionTabs.length; j++) {
+                  bucketRows.push(makeTabRow({ item: sessionTabs[j], score: 0, primaryRanges: [], secondaryRanges: [] }, true));
+                }
+              }
+            }
+          }
+        }
+      }
+      return SESSION_STATUS_GROUPS
+        .map((group) => ({ id: `sessions-${group.id}`, label: group.label, rows: byBucket.get(group.id) ?? [] }))
+        .filter((group) => group.rows.length > 0);
+    }
+
+    if (scope === "cloud" && !organizationMode) {
+      const cloudMatches = searchPaletteIndex({ sessions: paletteIndex.sessions, tabs: [], workspaces: [], projects: [] }, deferredQuery);
+      const cloudRows: PaletteRow[] = [];
+      for (let i = 0; i < cloudMatches.sessions.length; i++) {
+        const match = cloudMatches.sessions[i];
+        if (match.item.cloudKey) cloudRows.push(makeSessionRow(match));
+      }
+      return [{ id: "sessions", label: "Cloud sessions", rows: cloudRows }];
+    }
+
     // Settings are found by row (PRO-127): a row opens Settings on that row and
     // highlights it. With nothing typed, the pages are listed instead.
     const settingsMatches = searchSettings(deferredQuery);
-    const settingsGroup: PaletteGroup = deferredQuery.trim()
+    const settingsGroup: PaletteGroup = searched
       ? {
           id: "settings",
           label: "Settings",
@@ -1564,16 +1745,12 @@ export function CommandPalette({
         run: () => requestProjectSettings(project.path),
       })),
     };
-    if (scope === "settings") return deferredQuery.trim() ? [settingsGroup] : [settingsGroup, settingsProjectsGroup];
+    if (scope === "settings") return searched ? [settingsGroup] : [settingsGroup, settingsProjectsGroup];
     const entityMatches = searchPaletteIndex(paletteIndex, deferredQuery);
     // With an open session its actions are a group of their own, under its title; without one, every action is the app's.
-    const sessionEntries = sessionTitle ? commandEntries.filter((entry) => entry.session) : [];
-    const appEntries = sessionTitle ? commandEntries.filter((entry) => !entry.session) : commandEntries;
-    // The project's own Run and Open entries lead the session's actions, as they did the list.
-    const projectActions = sessionEntries.filter((entry) => /^command:(run-action|open-preview):/.test(entry.id)).map((entry) => entry.id);
-    const sessionMatches = rankPaletteItems(orderPaletteItems(sessionEntries, [...projectActions, ...SESSION_ACTIONS_FIRST]), deferredQuery);
-    const appMatches = rankPaletteItems(orderPaletteItems([...appEntries.filter((entry) => !APP_ACTIONS_LAST.includes(entry.id)), ...APP_ACTIONS_LAST.flatMap((id) => appEntries.filter((entry) => entry.id === id))], APP_ACTIONS_FIRST), deferredQuery);
-    const rankedFiles = deferredQuery.trim() ? rankPaletteItems(fileEntries, deferredQuery) : [];
+    const sessionMatches = rankPaletteItems(orderedCommandEntries.sessionEntries, deferredQuery);
+    const appMatches = rankPaletteItems(orderedCommandEntries.appEntries, deferredQuery);
+    const rankedFiles = searched ? rankPaletteItems(fileEntries, deferredQuery) : [];
     const smartRows: PaletteRow[] = [];
 
     if (smartInput?.kind === "path") {
@@ -1600,7 +1777,7 @@ export function CommandPalette({
           id: `smart:session:${session.id}`,
           kind: "smart-session",
           primary: `Open ${session.title}`,
-          secondary: `${store.projects.find((project) => project.path === session.projectPath)?.name ?? session.projectPath} · active session`,
+          secondary: `${projectByPath.get(session.projectPath)?.name ?? session.projectPath} · active session`,
           primaryRanges: [],
           secondaryRanges: [],
           agentId: session.tabs[0]?.harness,
@@ -1623,51 +1800,11 @@ export function CommandPalette({
       }
     }
 
-    const makeSessionRow = (match: PaletteMatch<typeof paletteIndex.sessions[number]>): PaletteRow => {
-      const { cloudKey, machineKey } = match.item;
-      const local = cloudKey || machineKey ? undefined : localSessionById.get(match.item.sessionId);
-      const project = cloudKey || machineKey ? undefined : projectByPath.get(match.item.projectPath);
-      const rowStatus = statusForSession(match.item.sessionId, cloudKey, machineKey);
-      const unread = unreadForSession(match.item.sessionId, cloudKey, machineKey);
-      return entityRow(
-        { ...match, item: { ...match.item, secondary: `${match.item.secondary} · ${relativeTime(match.item.modified)}` } },
-        "session",
-        // A cloud session is selected, never woken (PRO-23 CS-19).
-        () => (cloudKey ? openCloudSession(cloudKey) : machineKey ? openMachineSession(machineKey) : selectSession(match.item.sessionId)),
-        {
-          agentId: match.item.agentIds[0],
-          sessionId: match.item.sessionId,
-          cloudKey,
-          machineKey,
-          sessionStatus: rowStatus,
-          unread,
-          project,
-          issueId: local?.issue?.identifier,
-          ...(cloudKey ? { icon: Cloud } : {}),
-        },
-      );
-    };
-    const makeTabRow = (match: PaletteMatch<PaletteSessionTabItem>, nested = false): PaletteRow => ({
-      id: match.item.id,
-      kind: "session-tab",
-      sessionId: match.item.sessionId,
-      cloudKey: match.item.cloudKey,
-      machineKey: match.item.machineKey,
-      nested,
-      primary: nested ? `${match.item.harnessName}${match.item.model ? ` · ${match.item.model}` : match.item.tabTitle !== match.item.harnessName ? ` · ${match.item.tabTitle}` : ""}` : match.item.primary,
-      secondary: nested ? (match.item.tabTitle !== match.item.harnessName && match.item.model ? `${match.item.tabTitle} · ${tabStatusSummary(match.item)}` : tabStatusSummary(match.item)) : `${match.item.secondary} · ${tabStatusSummary(match.item)}`,
-      primaryRanges: nested ? [] : match.primaryRanges,
-      secondaryRanges: nested ? [] : match.secondaryRanges,
-      agentId: match.item.harness,
-      run: () => openSessionTab(match.item),
-    });
-
-    const searched = !!deferredQuery.trim();
     const sessionRows = entityMatches.sessions.map(makeSessionRow);
     // On All tab, combine matching sessions and tab-level matches (ranking strong tab title matches ahead so Enter opens the tab directly).
     const allSessionRows: PaletteRow[] = searched
       ? [
-          ...entityMatches.sessions.map((match) => ({ score: match.score, recentAt: match.item.recentAt, row: makeSessionRow(match) })),
+          ...entityMatches.sessions.map((match, index) => ({ score: match.score, recentAt: match.item.recentAt, row: sessionRows[index] })),
           ...entityMatches.tabs.map((match) => ({ score: match.score, recentAt: match.item.recentAt, row: makeTabRow(match, false) })),
         ]
           .sort((a, b) => a.score - b.score || b.recentAt - a.recentAt)
@@ -1738,85 +1875,11 @@ export function CommandPalette({
         ] },
         {
           id: "sessions",
-          label: deferredQuery.trim() ? `Results for “${deferredQuery.trim()}” in ${sessionLocation}` : `Sessions in ${sessionLocation}`,
+          label: searched ? `Results for “${deferredQuery.trim()}” in ${sessionLocation}` : `Sessions in ${sessionLocation}`,
           rows: scopedSessions,
           emptyText: local ? `No sessions on ${thisComputer} match` : "No sessions on the server match",
         },
       ];
-    }
-    if (scope === "cloud") {
-      const cloudRows = entityMatches.sessions.flatMap((match, index) => (match.item.cloudKey ? [sessionRows[index]] : []));
-      return [{ id: "sessions", label: "Cloud sessions", rows: cloudRows }];
-    }
-    if (scope === "sessions") {
-      // Sessions tab (PRO-197, screen 07.03): filtered by saved chip, grouped by status, with nested tab rows under each session.
-      const sessionPool = searched
-        ? entityMatches.sessions
-        : rankPaletteItems(paletteIndex.sessions, "");
-      const matchedSessionIds = new Set(sessionPool.map((match) => match.item.sessionId));
-      const matchedTabsBySession = new Map<string, PaletteMatch<PaletteSessionTabItem>[]>();
-      for (const tabMatch of entityMatches.tabs) {
-        const list = matchedTabsBySession.get(tabMatch.item.sessionId) ?? [];
-        list.push(tabMatch);
-        matchedTabsBySession.set(tabMatch.item.sessionId, list);
-      }
-      // Include parent sessions whose tab matched the query even if the session title itself didn't.
-      const extraFromTabs: PaletteMatch<typeof paletteIndex.sessions[number]>[] = [];
-      if (searched) {
-        for (const [sessionId] of matchedTabsBySession) {
-          if (matchedSessionIds.has(sessionId)) continue;
-          const item = paletteIndex.sessions.find((candidate) => candidate.sessionId === sessionId);
-          if (item) {
-            extraFromTabs.push({ item, score: 100, primaryRanges: [], secondaryRanges: [] });
-            matchedSessionIds.add(sessionId);
-          }
-        }
-      }
-      const combined = [...sessionPool, ...extraFromTabs];
-      const byBucket = new Map<string, PaletteRow[]>();
-      for (const match of combined) {
-        const elsewhere = match.item.cloudKey ?? match.item.machineKey;
-        const rowStatus = statusForSession(match.item.sessionId, match.item.cloudKey, match.item.machineKey);
-        const local = elsewhere ? undefined : localSessionById.get(match.item.sessionId);
-        const needsYou = needsYouIds.has(elsewhere ?? match.item.sessionId);
-        const isMine = !elsewhere ? !local?.bot && !local?.botStarted : true;
-        const passes = sessionMatchesFilterChip(
-          {
-            projectPath: match.item.projectPath,
-            archived: match.item.archived,
-            isLocal: !elsewhere,
-            isMine,
-            status: rowStatus,
-            needsYou,
-            searchText: `${match.item.primary} ${match.item.secondary}`,
-          },
-          activeSessionChipId,
-          filterState.saved,
-        );
-        if (!passes) continue;
-        const bucket = sessionStatusBucket(rowStatus, match.item.archived, needsYou);
-        const bucketRows = byBucket.get(bucket) ?? [];
-        const childTabs = matchedTabsBySession.get(match.item.sessionId) ?? [];
-        if (searched && !sessionPool.some((entry) => entry.item.sessionId === match.item.sessionId) && childTabs.length > 0) {
-          // Tab matched directly while session title did not: put the tab rows first so Enter opens the tab.
-          for (const tabMatch of childTabs) bucketRows.push(makeTabRow(tabMatch, false));
-        } else {
-          bucketRows.push(makeSessionRow(match));
-          // Show nested tab rows under sessions (screen 07.03).
-          const tabsToNest = searched
-            ? childTabs
-            : (paletteIndex.tabs ?? [])
-                .filter((tab) => tab.sessionId === match.item.sessionId)
-                .map((tab): PaletteMatch<PaletteSessionTabItem> => ({ item: tab, score: 0, primaryRanges: [], secondaryRanges: [] }));
-          if (tabsToNest.length > 0 && !match.item.archived) {
-            for (const tabMatch of tabsToNest) bucketRows.push(makeTabRow(tabMatch, true));
-          }
-        }
-        byBucket.set(bucket, bucketRows);
-      }
-      return SESSION_STATUS_GROUPS
-        .map((group) => ({ id: `sessions-${group.id}`, label: group.label, rows: byBucket.get(group.id) ?? [] }))
-        .filter((group) => group.rows.length > 0);
     }
     // A strong settings match ("font") should beat a fuzzy command; an exact
     // command ("Home") should still win over incidental settings keywords.
@@ -1839,7 +1902,7 @@ export function CommandPalette({
       { id: "files", label: activeProject ? `Files · ${activeProject.name}` : "Files", rows: fileRows },
       ...(connectFirst ? [] : actionGroups),
     ].filter((group) => paletteScopeShows(scope, group.id));
-  }, [confirmRemoveId, confirmRemoveSession, runConfirmedRemoval, leaveSubview, moveIds, movedSession, moveTitle, moveTo, sections, query, sessionTitle, setOpen, scope, onOpenSettings, activeProject, commandEntries, deferredQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, localSessionById, projectByPath, statusForSession, unreadForSession, openSessionTab, activeSessionChipId, filterState.saved, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap]);
+  }, [confirmRemoveId, confirmRemoveSession, runConfirmedRemoval, leaveSubview, moveIds, movedSession, moveTitle, moveTo, sections, moveQuery, sessionTitle, setOpen, scope, onOpenSettings, activeProject, orderedCommandEntries, deferredQuery, hasQuery, fileEntries, openFileHit, resolvedWorkItem, smartInput, smartProject, startWorkItem, paletteIndex, paletteTabsBySession, paletteSessionById, basePaletteIndex, store.projects, store.sessions, workItemLoading, orchestratorRuns, localVmTasks, localSessionById, projectByPath, statusForSession, unreadForSession, openSessionTab, activeSessionChipId, filterState.saved, organizationMode, switchTargets, switchQuery, rosterCounts, account, currentOrganization, keymap, needsYouIds]);
 
   const renderedGroups = useMemo(() => {
     let offset = 0;
@@ -1876,7 +1939,7 @@ export function CommandPalette({
     // The sections are read as they are when the view opens or the query changes, not followed.
     const current = moveIds && !query ? sectionChoices(sections, moveIds, "", () => true).choices.findIndex((choice) => choice.current) : -1;
     setSelected(Math.max(0, current));
-    setExpanded({});
+    setExpanded((existing) => (Object.keys(existing).length ? {} : existing));
     listRef.current?.scrollTo(0, 0);
   }, [query, scope, moveIds]);
 

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -110,7 +110,7 @@ pub(crate) fn command_within(program: &str, args: &[String], env: &BTreeMap<Stri
     let path = crate::binpath::login_path();
     let resolved = if program.contains('/') { Some(std::path::PathBuf::from(program)) } else { crate::binpath::resolve(program) };
     let Some(resolved) = resolved else { return Status::Exited { code: Some(127) } };
-    let mut command = Command::new(resolved);
+    let mut command = crate::binpath::command_for(resolved);
     command.args(args).envs(env).env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(home) = dirs::home_dir() {
         command.current_dir(home);

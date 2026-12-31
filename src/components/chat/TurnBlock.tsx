@@ -65,7 +65,7 @@ import {
   type RemoteAuthRelayResult,
 } from "@/lib/recovery";
 import {
-  formatAutoResumeCountdown,
+  autoResumeText,
   isAutoResumePending,
   type AutoResumeControls,
 } from "@/lib/sessionAutoResume";
@@ -199,8 +199,6 @@ interface TurnProps {
   webLinksOnly?: boolean;
   /** Briefly highlights this turn after jumping to it from the prompt rail or prompt shortcuts. */
   highlighted?: boolean;
-  /** Tightens bottom padding when an inline status strip (e.g. running background tasks) immediately follows. */
-  compactBottom?: boolean;
 }
 
 function TurnBody({
@@ -255,7 +253,6 @@ function TurnBody({
   remote = false,
   webLinksOnly = false,
   highlighted = false,
-  compactBottom = false,
 }: TurnProps) {
   const prefs = usePrefs();
   const [expanded, setExpanded] = useDisclosure("fold");
@@ -706,7 +703,7 @@ function TurnBody({
     <div
       className={cn(
         "transcript-turn group/turn relative flow-root transition-opacity",
-        isStandaloneCancelledTaskTurn ? "pb-3" : compactBottom ? "pb-5" : "pb-9",
+        isStandaloneCancelledTaskTurn ? "pb-3" : "pb-9",
         highlighted && "turn-jump-highlight",
         undoPreviewAfter && "opacity-55",
       )}
@@ -740,6 +737,7 @@ function TurnBody({
       <div
         className={cn("transition-opacity", undoPreviewSelf && "opacity-55")}
         data-testid="turn-reply-content"
+        data-turn-reply
       >
 
       {liveFoldable ? (
@@ -1312,10 +1310,6 @@ function FailureCard({
     (isAutoResumePending(autoResume.entry) ||
       autoResume.entry.status === "dispatching" ||
       autoResume.entry.status === "exhausted");
-  const autoResumeCountdown =
-    showAutoResumeChip && isAutoResumePending(autoResume!.entry)
-      ? formatAutoResumeCountdown(autoResume!.entry.resumeAtMs, autoResumeNow)
-      : null;
   const hasActions = contextLimit || invalidRequest
     ? !!(onCompact || continueFresh || continueFreshOff || retry || backToOriginalAgent)
     : !!(canInvokeSignIn || retry || fresh || freshOff || backToOriginalAgent);
@@ -1435,13 +1429,7 @@ function FailureCard({
             >
               <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
                 <Clock aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                {autoResume.entry.status === "dispatching"
-                  ? "Auto-resuming now…"
-                  : autoResume.entry.status === "exhausted"
-                    ? `Auto-resume limit reached (${autoResume.entry.attemptsUsed}/${autoResume.entry.maxAttempts})`
-                    : autoResume.entry.status === "snoozed"
-                      ? `Snoozed · auto-resuming in ${autoResumeCountdown}`
-                      : `Auto-resuming in ${autoResumeCountdown}`}
+                {autoResumeText(autoResume, autoResumeNow)}
               </span>
               {autoResume.entry.capped && isAutoResumePending(autoResume.entry) && (
                 <span className="text-2xs text-muted-foreground">(capped at 24h)</span>
@@ -1469,7 +1457,7 @@ function FailureCard({
                       data-testid="turn-auto-resume-cancel"
                       onClick={() => void autoResume.onCancel?.()}
                     >
-                      Cancel
+                      Not now
                     </Button>
                   )}
                   {autoResume.onSwitchAccount && (
@@ -2088,7 +2076,7 @@ export function QueuedCard({
         {(onSendNow || onCancel) && (
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {onSendNow && (
-              <WithTooltip label="Interrupt the agent and send this now">
+              <WithTooltip label="Stop the agent and send this now">
                 <Button size="xs" variant="outline" className="shrink-0" onClick={onSendNow}>
                   <Send /> Send now
                 </Button>

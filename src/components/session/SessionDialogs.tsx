@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FolderGit2, FolderOpen } from "@/icons";
+import { homeShort, useHome } from "@/lib/homePath";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/ui/button";
@@ -275,6 +276,7 @@ function MoveToProjectDialog({ session, onClose }: { session: SessionEntry; onCl
   const projects = useSessionStore().projects.filter((project) => !project.archived);
   const [target, setTarget] = useState<string | null>(projects[0]?.path ?? null);
   /** A folder picked here that is not a project yet; moving adds it. */
+  const home = useHome();
   const [picked, setPicked] = useState<string | null>(null);
   const [scratch, setScratch] = useState<QuickChatScratch | null>(null);
   const [moving, setMoving] = useState(false);
@@ -336,13 +338,13 @@ function MoveToProjectDialog({ session, onClose }: { session: SessionEntry; onCl
             >
               {project.kind === "folder" ? <FolderOpen className="size-4 shrink-0" /> : <FolderGit2 className="size-4 shrink-0" />}
               <span className="min-w-0 flex-1 truncate">{project.name}</span>
-              <span className="min-w-0 max-w-[55%] truncate font-mono text-2xs text-faint" title={project.path}>{project.path}</span>
+              <span className="min-w-0 max-w-[55%] truncate font-mono text-2xs text-faint" title={project.path}>{homeShort(project.path, home)}</span>
             </button>
           ))}
           {picked && !projects.some((project) => project.path === picked) && (
             <button type="button" role="radio" aria-checked={target === picked} onClick={() => setTarget(picked)} className={cn(choice, target === picked && "bg-veil-strong text-foreground")}>
               <FolderOpen className="size-4 shrink-0" />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={picked}>{picked}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={picked}>{homeShort(picked, home)}</span>
               <span className="shrink-0 text-2xs text-faint">added as a project</span>
             </button>
           )}

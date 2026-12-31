@@ -29,7 +29,7 @@ use crate::structured_chat::runtime_request::RuntimeRequestResolution;
 /// OpenRouter / custom route environment variables.
 pub fn build_pi_command(config: &StructuredSessionConfig) -> Command {
     let binary = resolve_command_binary(config.binary.as_ref(), "pi");
-    let mut cmd = Command::new(&binary);
+    let mut cmd = crate::binpath::command_for(&binary);
     cmd.current_dir(&config.cwd);
     for arg in &config.extra_args {
         cmd.arg(arg);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { CornerNotice } from "@/components/ui/CornerNotice";
 import { CircleX } from "@/icons";
@@ -11,7 +11,7 @@ import { dismissSetup, revealSetup, setupFixPrompt, setupLog, setupRunKey, useWo
 import { isTerminalTab } from "@/lib/tabFront";
 import { appWindow } from "@/lib/appWindow";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { WorkspaceSetupPane } from "./WorkspaceSetupPane";
+const WorkspaceSetupPane = lazy(() => import("./WorkspaceSetupPane").then((m) => ({ default: m.WorkspaceSetupPane })));
 
 export function showSetupLog(sessionId: string) {
   selectSession(sessionId);
@@ -64,11 +64,13 @@ function SetupFailure({ run }: { run: WorkspaceSetup }) {
     >
       <span className="block truncate">{session?.title ?? "Workspace setup"}{run.exitCode != null && ` · Exited with code ${run.exitCode}`}</span>
     </CornerNotice>
-    <Dialog open={showLog} onOpenChange={setShowLog}>
-      <DialogContent className="max-w-3xl">
-        <DialogHeader><DialogTitle>Setup log</DialogTitle><DialogDescription>{session?.title ?? "Workspace setup"}</DialogDescription></DialogHeader>
-        <div className="h-[50vh] min-h-0"><WorkspaceSetupPane run={run} /></div>
-      </DialogContent>
-    </Dialog>
+    {showLog && (
+      <Dialog open={showLog} onOpenChange={setShowLog}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader><DialogTitle>Setup log</DialogTitle><DialogDescription>{session?.title ?? "Workspace setup"}</DialogDescription></DialogHeader>
+          <div className="h-[50vh] min-h-0"><Suspense fallback={null}><WorkspaceSetupPane run={run} /></Suspense></div>
+        </DialogContent>
+      </Dialog>
+    )}
   </>;
 }

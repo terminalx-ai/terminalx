@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Enforce commit message rules from AGENTS.md locally before the commit lands.
+set -euo pipefail
+node scripts/check-commit-msg.mjs "$1"

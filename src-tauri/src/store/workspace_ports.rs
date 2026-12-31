@@ -1,12 +1,24 @@
 //! Stable, machine-local port blocks. These are assignments, not listening
 //! sockets: commands must use TERMINALX_PORT (or a port from TERMINALX_PORTS).
-use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
+};
 use anyhow::{bail, ensure, Result};
-use super::{Change, IndexFile, SessionEntry};
+use super::{IndexFile, SerializeDelta, SessionEntry, Touched};
 
 const FIRST: u16 = 20000;
 const LAST: u16 = 49000;
 const COUNT: u16 = 10;
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread entered the cross-process locked allocation path.
+    pub(crate) static TEST_LOCKED_PORT_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How often this thread ran port relocation after an index mutation.
+    pub(crate) static TEST_RELOCATE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 fn canonical(path: &str) -> String {
     // A worktree has already moved when its sessions are renamed. Resolve its
@@ -20,6 +32,97 @@ fn canonical(path: &str) -> String {
     PathBuf::from(path).to_string_lossy().into_owned()
 }
 
+fn canonical_with_cache(path: &str, ancestor_cache: &mut HashMap<PathBuf, Option<PathBuf>>) -> String {
+    let path = Path::new(path);
+    for parent in path.ancestors() {
+        if let Some(cached) = ancestor_cache.get(parent) {
+            if let Some(root) = cached {
+                return root.join(path.strip_prefix(parent).unwrap()).to_string_lossy().into_owned();
+            }
+            continue;
+        }
+        match crate::paths::canonicalize(parent) {
+            Ok(root) => {
+                let resolved = root.join(path.strip_prefix(parent).unwrap()).to_string_lossy().into_owned();
+                ancestor_cache.insert(parent.to_path_buf(), Some(root));
+                return resolved;
+            }
+            Err(_) => {
+                ancestor_cache.insert(parent.to_path_buf(), None);
+            }
+        }
+    }
+    PathBuf::from(path).to_string_lossy().into_owned()
+}
+
+struct CanonicalWorkspaces {
+    /// Maps each canonical session `cwd` (`PathBuf`, compared by components) to
+    /// the longest canonical string key matching those components.
+    by_path: HashMap<PathBuf, String>,
+    /// Exact canonical strings present among live sessions.
+    canonical_set: HashSet<String>,
+}
+
+/// Lazily constructed workspace lookup attached to `INDEX_CACHE` snapshots and
+/// carried across non-structural writes (`update_tab`, unread/layout updates).
+pub(super) struct WorkspacePortsIndex {
+    workspaces: Arc<CanonicalWorkspaces>,
+    /// True when every entry in `file.workspace_ports` belongs to an active
+    /// session workspace and all assigned ports are valid, aligned, and distinct.
+    ports_clean: bool,
+}
+
+impl WorkspacePortsIndex {
+    pub(super) fn build(file: &IndexFile) -> Self {
+        let mut seen_raw: HashSet<&str> = HashSet::with_capacity(file.sessions.len().min(256));
+        let mut ancestor_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+        let mut canonical_set: HashSet<String> = HashSet::new();
+        let mut by_path: HashMap<PathBuf, String> = HashMap::new();
+
+        for session in &file.sessions {
+            if seen_raw.insert(session.cwd.as_str()) {
+                let canon = canonical_with_cache(&session.cwd, &mut ancestor_cache);
+                let path_key = PathBuf::from(&canon);
+                by_path
+                    .entry(path_key)
+                    .and_modify(|existing| {
+                        if canon.len() > existing.len() {
+                            *existing = canon.clone();
+                        }
+                    })
+                    .or_insert_with(|| canon.clone());
+                canonical_set.insert(canon);
+            }
+        }
+
+        let mut used_ports: HashSet<u16> = HashSet::with_capacity(file.workspace_ports.len());
+        let ports_clean = file.workspace_ports.iter().all(|(path, &port)| {
+            canonical_set.contains(path)
+                && (FIRST..=LAST).contains(&port)
+                && (port - FIRST).is_multiple_of(COUNT)
+                && used_ports.insert(port)
+        });
+
+        Self {
+            workspaces: Arc::new(CanonicalWorkspaces { by_path, canonical_set }),
+            ports_clean,
+        }
+    }
+
+    fn closest_workspace(&self, canon_cwd: &str) -> Option<&str> {
+        if self.workspaces.by_path.is_empty() {
+            return None;
+        }
+        for ancestor in Path::new(canon_cwd).ancestors() {
+            if let Some(workspace) = self.workspaces.by_path.get(ancestor) {
+                return Some(workspace.as_str());
+            }
+        }
+        // `Path::new("/abs").ancestors()` omits `""`, though `starts_with("")` is true.
+        self.workspaces.by_path.get(Path::new("")).map(String::as_str)
+    }
+}
+
 pub(super) fn locations(sessions: &[SessionEntry]) -> BTreeMap<String, String> {
     sessions.iter().map(|session| (session.id.clone(), session.cwd.clone())).collect()
 }
@@ -28,14 +131,52 @@ pub(super) fn locations(sessions: &[SessionEntry]) -> BTreeMap<String, String> {
 /// sessions back to main uses main's block. Blocks of removed sessions can be
 /// reclaimed on the next allocation; archived sessions retain theirs.
 pub(super) fn relocate(file: &mut IndexFile, previous: &BTreeMap<String, String>) {
+    #[cfg(test)]
+    TEST_RELOCATE_CALLS.with(|count| count.set(count.get() + 1));
+    if file.workspace_ports.is_empty() {
+        return;
+    }
     for session in &file.sessions {
         let Some(old) = previous.get(&session.id) else { continue };
         if old == &session.cwd || session.worktree_removed || file.sessions.iter().any(|s| &s.cwd == old) { continue; }
         let old = canonical(old);
-        if file.sessions.iter().any(|s| canonical(&s.cwd) == old) { continue; }
+        if !file.workspace_ports.contains_key(&old) { continue; }
+        let mut seen_raw = HashSet::new();
+        if file.sessions.iter().any(|s| seen_raw.insert(s.cwd.as_str()) && canonical(&s.cwd) == old) { continue; }
         if let Some(port) = file.workspace_ports.remove(&old) {
             file.workspace_ports.entry(canonical(&session.cwd)).or_insert(port);
         }
+    }
+}
+
+/// Single-session counterpart to [`relocate`] used by `update_session` when one
+/// session's `cwd` changed, avoiding cloning every session's `(id, cwd)` pair.
+pub(super) fn relocate_single(file: &mut IndexFile, old_cwd: &str, session_idx: usize) {
+    #[cfg(test)]
+    TEST_RELOCATE_CALLS.with(|count| count.set(count.get() + 1));
+    if file.workspace_ports.is_empty() {
+        return;
+    }
+    let Some(session) = file.sessions.get(session_idx) else {
+        return;
+    };
+    if old_cwd == session.cwd
+        || session.worktree_removed
+        || file.sessions.iter().any(|s| s.cwd == old_cwd)
+    {
+        return;
+    }
+    let old_canon = canonical(old_cwd);
+    if !file.workspace_ports.contains_key(&old_canon) {
+        return;
+    }
+    let mut seen_raw = HashSet::new();
+    if file.sessions.iter().any(|s| seen_raw.insert(s.cwd.as_str()) && canonical(&s.cwd) == old_canon) {
+        return;
+    }
+    if let Some(port) = file.workspace_ports.remove(&old_canon) {
+        let new_canon = canonical(&session.cwd);
+        file.workspace_ports.entry(new_canon).or_insert(port);
     }
 }
 
@@ -53,33 +194,74 @@ fn allocate(blocks: &mut BTreeMap<String, u16>, workspace: &str) -> Result<u16> 
     Ok(port)
 }
 
+fn first_port(cwd: &str) -> Result<Option<u16>> {
+    let canon_cwd = canonical(cwd);
+
+    // Lock-free O(1) fast path via `INDEX_CACHE`: zero cross-process lock,
+    // zero `SessionEntry` cloning, and zero disk reads when `file_stamp` matches.
+    {
+        let cached = super::load_cached_full()?;
+        let ports_index = cached
+            .workspace_ports_index
+            .get_or_init(|| WorkspacePortsIndex::build(&cached.file));
+        match ports_index.closest_workspace(&canon_cwd) {
+            None => return Ok(None),
+            Some(workspace) if ports_index.ports_clean => {
+                if let Some(&port) = cached.file.workspace_ports.get(workspace) {
+                    return Ok(Some(port));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    // Cold miss (unallocated workspace, stale entries to prune, or corrupt port
+    // map): acquire the cross-process index lock, re-check against the latest
+    // committed snapshot, and allocate/persist if needed.
+    let path = super::file_path()?;
+    super::commit::part(&path, &path.with_extension("lock"), super::TRANSACTION_TIMEOUT, |open| {
+        #[cfg(test)]
+        TEST_LOCKED_PORT_CALLS.with(|count| count.set(count.get() + 1));
+
+        // The lookup of the last write holds until sessions come, go or move.
+        let known = open.reuse.as_ref().filter(|_| !open.all).map(|reuse| Arc::clone(&reuse.workspace_ports_index)).unwrap_or_default();
+        let ports_index = known.get_or_init(|| WorkspacePortsIndex::build(&open.file));
+        let Some(workspace) = ports_index.closest_workspace(&canon_cwd) else {
+            return Ok((None, Touched { delta: SerializeDelta::NOTHING, ports: None, reset_logs: false }));
+        };
+        let workspaces = Arc::clone(&ports_index.workspaces);
+        let previous = open.file.workspace_ports.clone();
+        open.file.workspace_ports.retain(|path, _| workspaces.canonical_set.contains(path));
+        let first = allocate(&mut open.file.workspace_ports, workspace)?;
+        let (delta, ports) = if open.file.workspace_ports == previous { (SerializeDelta::NOTHING, None) } else {
+            let next = OnceLock::new();
+            let _ = next.set(WorkspacePortsIndex { workspaces, ports_clean: true });
+            (SerializeDelta::TailOnly, Some(Arc::new(next)))
+        };
+        Ok((Some(first), Touched { delta, ports, reset_logs: false }))
+    })
+}
+
 /// Allocate before launch and persist before returning. Re-read under the
 /// index lock so simultaneous launches (including in different runtimes) cannot
 /// choose the same block. Subdirectories inherit their closest workspace.
 pub fn environment(cwd: &str) -> Result<Vec<(String, String)>> {
-    super::update_file_if(|file| {
-        let cwd = canonical(cwd);
-        let paths: BTreeSet<_> = file.sessions.iter().map(|session| canonical(&session.cwd)).collect();
-        let Some(workspace) = paths.iter().filter(|path| Path::new(&cwd).starts_with(path))
-            .max_by_key(|path| path.len()) else { return Ok(Change::Nothing(Vec::new())); };
-        let previous = file.workspace_ports.clone();
-        file.workspace_ports.retain(|path, _| paths.contains(path));
-        let first = allocate(&mut file.workspace_ports, workspace)?;
-        let changed = file.workspace_ports != previous;
-        let environment = vec![
-            ("TERMINALX_PORT".into(), first.to_string()),
-            ("TERMINALX_PORTS".into(), (first..first + COUNT).map(|port| port.to_string()).collect::<Vec<_>>().join(",")),
-        ];
-        Ok(if changed { Change::Something(environment) } else { Change::Nothing(environment) })
-    })
+    let Some(first) = first_port(cwd)? else {
+        return Ok(Vec::new());
+    };
+    Ok(vec![
+        ("TERMINALX_PORT".into(), first.to_string()),
+        ("TERMINALX_PORTS".into(), (first..first + COUNT).map(|port| port.to_string()).collect::<Vec<_>>().join(",")),
+    ])
 }
 
 /// The workspace's port block as numbers, first port first: the same block
 /// `environment` gives its terminals as TERMINALX_PORTS (PRO-363 preview URLs).
 pub fn ports(cwd: &str) -> Result<Vec<u16>> {
-    let env = environment(cwd)?;
-    let Some((_, list)) = env.iter().find(|(name, _)| name == "TERMINALX_PORTS") else { return Ok(Vec::new()) };
-    Ok(list.split(',').filter_map(|port| port.parse().ok()).collect())
+    let Some(first) = first_port(cwd)? else {
+        return Ok(Vec::new());
+    };
+    Ok((first..first + COUNT).collect())
 }
 
 #[cfg(test)]
@@ -199,5 +381,74 @@ mod tests {
         let a = environment(root.to_str().unwrap()).unwrap();
         assert_eq!(environment(alias.to_str().unwrap()).unwrap(), a);
         assert_ne!(environment(nested.to_str().unwrap()).unwrap(), a);
+    }
+
+    #[test]
+    fn environment_and_ports_hit_cache_without_disk_io_and_observe_external_changes() {
+        let _home = crate::store::temp_home();
+        let mut s = session("a", "/repo/a");
+        s.tabs.push(serde_json::from_value(json!({"id": "t1", "harness": "claude", "created": "now"})).unwrap());
+        super::super::save(&[s, session("b", "/repo/b")]).unwrap();
+
+        // First call allocates and persists under the lock.
+        TEST_LOCKED_PORT_CALLS.with(|c| c.set(0));
+        super::super::TEST_WRITES.with(|c| c.set(0));
+        let a = environment("/repo/a").unwrap();
+        assert_eq!(TEST_LOCKED_PORT_CALLS.with(|c| c.get()), 1);
+        assert_eq!(super::super::TEST_WRITES.with(|c| c.get()), 1);
+
+        // Warm calls (exact workspace, subdirectory, ports(), and outside path) take zero locks, zero disk reads, zero writes.
+        TEST_LOCKED_PORT_CALLS.with(|c| c.set(0));
+        super::super::TEST_DISK_READS.with(|c| c.set(0));
+        super::super::TEST_WRITES.with(|c| c.set(0));
+        for _ in 0..20 {
+            assert_eq!(environment("/repo/a").unwrap(), a);
+            assert_eq!(environment("/repo/a/nested/dir").unwrap(), a);
+            assert_eq!(ports("/repo/a").unwrap().len(), COUNT as usize);
+            assert!(environment("/outside/every/session").unwrap().is_empty());
+        }
+        assert_eq!(TEST_LOCKED_PORT_CALLS.with(|c| c.get()), 0);
+        assert_eq!(super::super::TEST_DISK_READS.with(|c| c.get()), 0);
+        assert_eq!(super::super::TEST_WRITES.with(|c| c.get()), 0);
+
+        // Non-structural `update_tab` preserves `WorkspacePortsIndex` so the next lookup stays lock-free.
+        super::super::update_tab("a", "t1", |t| {
+            t.status = super::super::TabStatus::InProgress;
+            Ok(())
+        })
+        .unwrap();
+        TEST_LOCKED_PORT_CALLS.with(|c| c.set(0));
+        super::super::TEST_DISK_READS.with(|c| c.set(0));
+        super::super::TEST_WRITES.with(|c| c.set(0));
+        assert_eq!(environment("/repo/a").unwrap(), a);
+        assert_eq!(TEST_LOCKED_PORT_CALLS.with(|c| c.get()), 0);
+        assert_eq!(super::super::TEST_DISK_READS.with(|c| c.get()), 0);
+        assert_eq!(super::super::TEST_WRITES.with(|c| c.get()), 0);
+
+        // An external process rewriting `index.json` with a different port block is observed immediately.
+        let index_path = crate::store::sessions_dir().unwrap().join("index.json");
+        let mut raw: serde_json::Value = crate::store::read_json(&index_path).unwrap().unwrap();
+        raw["workspacePorts"] = json!({ canonical("/repo/a"): 25000 });
+        crate::store::write_json(&index_path, &raw).unwrap();
+        let updated = environment("/repo/a").unwrap();
+        assert_eq!(updated[0].1, "25000");
+        assert_eq!(ports("/repo/a").unwrap()[0], 25000);
+
+        // External corruption in `workspacePorts` still falls back to the locked path and errors.
+        raw["workspacePorts"] = json!({ canonical("/repo/a"): 65535 });
+        crate::store::write_json(&index_path, &raw).unwrap();
+        assert!(environment("/repo/a").is_err());
+
+        // Switching `TERMINALX_HOME` never serves cached port blocks from the previous home.
+        let other_home = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var_os("TERMINALX_HOME");
+        std::env::set_var("TERMINALX_HOME", other_home.path());
+        assert!(environment("/repo/a").unwrap().is_empty());
+        super::super::save(&[session("x", "/repo/x")]).unwrap();
+        let x = environment("/repo/x").unwrap();
+        assert_eq!(x[0].1, FIRST.to_string());
+        if let Some(prev) = prev_home {
+            std::env::set_var("TERMINALX_HOME", prev);
+        }
     }
 }

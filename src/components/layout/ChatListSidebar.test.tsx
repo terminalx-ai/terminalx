@@ -192,6 +192,7 @@ describe("renaming a chat in the list", () => {
       "Rename",
       expect.stringMatching(/^Pin$/),
       "Mark as unread",
+      "Set aside",
       "Fork into a new session",
       "Share…",
       "Move to section",

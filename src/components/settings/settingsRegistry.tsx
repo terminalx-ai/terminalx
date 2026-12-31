@@ -102,7 +102,7 @@ interface SettingDefinition {
    * (lib/settingsSections.ts `settingOffered`). A whole section behind a
    * switch is `settingsSectionOffered`'s.
    */
-  requires?: "orchestratorRuns" | "localVmTasks" | "opencode" | "bots" | "intro";
+  requires?: "orchestratorRuns" | "localVmTasks" | "bots" | "intro";
   /** Only a Mac has it, so elsewhere neither its page nor Settings search offers it. */
   macOnly?: boolean;
 }
@@ -457,7 +457,6 @@ export const SETTINGS_ROWS = [
     description: "Where OpenCode gets its models: providers with their keys, and the models the composer offers from them.",
     searchTerms: ["opencode", "providers", "models", "api key", "openrouter", "ollama", "groq", "picker", "logs", "update"], scope: "user",
     storage: { kind: "file", location: "~/.local/share/opencode/auth.json, ~/.config/opencode/opencode.json" }, layout: "content",
-    requires: "opencode",
   }),
   defineSetting({
     id: "agents.updates", section: "agents", title: "Agent updates",
@@ -844,21 +843,7 @@ export const SETTINGS_ROWS = [
     description: "What each session has cost so far, in its header.",
     detail: "Counted from its tokens, model by model. On a subscription it is what the tokens would cost at API prices, not what you are billed.",
     searchTerms: ["experimental", "session", "cost", "tokens", "usage", "spend", "price"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.sessionCost" },
-  }),
-  defineSetting({
-    id: "experimental.opencode", section: "experimental", title: "OpenCode",
-    description: "Another agent to choose, with its own providers and models.",
-    detail: "It is set up in Settings → Agents and models. Tabs already on OpenCode run whether this is on or off.",
-    searchTerms: ["experimental", "opencode", "open code", "providers", "models", "agent"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.opencode" },
-  }),
-  defineSetting({
-    id: "experimental.cursor", section: "experimental", title: "Cursor",
-    description: "Cursor’s agent, beside Claude Code and Codex.",
-    detail: "Install cursor-agent and sign in to it yourself; TerminalX does not. Tabs already on Cursor run whether this is on or off.",
-    searchTerms: ["experimental", "cursor", "cursor-agent", "acp", "agent"], scope: "user",
-    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.cursor" },
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#experimental.showSessionCost" },
   }),
   defineSetting({
     id: "experimental.customAgents", section: "experimental", title: "Custom ACP agents",
@@ -1236,6 +1221,12 @@ export const SETTINGS_ROWS = [
     description: "When Autopilot has a pull request ready for you to merge.",
     searchTerms: ["notifications", "general", "autopilot", "pipeline", "merge", "pull request", "ready"], scope: "user",
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.readyToMergeNotifications" },
+  }),
+  defineSetting({
+    id: "notifications.island", section: "notifications", title: "Island at the top of the screen", macOnly: true,
+    description: "Shows what your agents do beside the notch, and opens instead of a banner when one needs you.",
+    searchTerms: ["notch", "dynamic island", "menu bar", "approve", "allow", "banner", "overlay"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.island" },
   }),
   defineSetting({
     id: "general.sounds", section: "notifications", title: "Sounds",

@@ -1,6 +1,13 @@
 import { act, cleanup, fireEvent, render as baseRender, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createInlineDiffCommentStore, createReviewedFilesStore, type CombinedDiffFileInput } from "@/lib/diffReview";
+import {
+  createInlineDiffCommentStore,
+  createReviewedFilesStore,
+  REVIEWED_FILES_STORAGE_PREFIX,
+  type CombinedDiffFileInput,
+} from "@/lib/diffReview";
+import { VIEWED_KEY } from "@/lib/viewedChanges";
+import type { ChangedFile } from "@/types/session";
 import { CombinedDiffView } from "./CombinedDiffView";
 import { COMBINED_LINE_CHUNK, CombinedDiffWindow } from "./CombinedDiffWindow";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -248,5 +255,61 @@ describe("Combined review viewport bounds", () => {
     intersect(wrapper, false);
     const placeholder = container.querySelector('[data-combined-placeholder="no-ro"]') as HTMLElement;
     expect(placeholder.style.height).toBe("310px");
+  });
+
+  it("writes localStorage once instead of N times during bulk mark-all, reset, and viewed sync", () => {
+    const fileCount = 60;
+    const workspaceKey = `perf-bulk-storage-${Math.random()}`;
+    const files: CombinedDiffFileInput[] = Array.from({ length: fileCount }, (_, i) => added(`src/bulk-${i}.ts`, 3));
+    const changedFiles: ChangedFile[] = files.map((f, i) => ({
+      path: f.path,
+      status: "added",
+      additions: 3,
+      deletions: 0,
+      blobHash: `blob-${i}`,
+    }));
+
+    // Pre-seed half of the files as viewed in localStorage so initial mount syncs 30 files.
+    const initialViewed: Record<string, { blobHash: string; viewedAt: number }> = {};
+    const now = Date.now();
+    for (let i = 0; i < fileCount / 2; i++) {
+      initialViewed[JSON.stringify([workspaceKey, changedFiles[i].path])] = {
+        blobHash: changedFiles[i].blobHash!,
+        viewedAt: now,
+      };
+    }
+    localStorage.setItem(VIEWED_KEY, JSON.stringify(initialViewed));
+    window.dispatchEvent(new StorageEvent("storage", { key: VIEWED_KEY }));
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    render(
+      <CombinedDiffView
+        workspaceKey={workspaceKey}
+        files={files}
+        changedFiles={changedFiles}
+        commentStore={createInlineDiffCommentStore()}
+      />,
+    );
+
+    const reviewedKey = `${REVIEWED_FILES_STORAGE_PREFIX}${workspaceKey}`;
+    const syncReviewedWrites = setItemSpy.mock.calls.filter(([k]) => k === reviewedKey).length;
+    expect(syncReviewedWrites).toBe(1);
+    expect(screen.getByText(`30 of ${fileCount} viewed`)).toBeTruthy();
+
+    // Mark all as viewed should write changes-viewed:v1 once instead of 60 times.
+    setItemSpy.mockClear();
+    fireEvent.pointerDown(screen.getByTestId("combined-view-options"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(screen.getByTestId("combined-mark-all-reviewed"));
+    expect(setItemSpy.mock.calls.filter(([k]) => k === VIEWED_KEY)).toHaveLength(1);
+    expect(setItemSpy.mock.calls.filter(([k]) => k === reviewedKey)).toHaveLength(1);
+    expect(screen.getByText(`${fileCount} of ${fileCount} viewed`)).toBeTruthy();
+
+    // Reset all viewed marks should also write changes-viewed:v1 once instead of 60 times.
+    setItemSpy.mockClear();
+    fireEvent.pointerDown(screen.getByTestId("combined-view-options"), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(screen.getByTestId("combined-reset-reviewed"));
+    expect(setItemSpy.mock.calls.filter(([k]) => k === VIEWED_KEY)).toHaveLength(1);
+    expect(setItemSpy.mock.calls.filter(([k]) => k === reviewedKey)).toHaveLength(1);
+    expect(screen.getByText(`0 of ${fileCount} viewed`)).toBeTruthy();
   });
 });

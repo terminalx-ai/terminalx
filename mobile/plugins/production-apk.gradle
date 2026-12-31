@@ -1,0 +1,29 @@
+// The upload runner waits for assembleRelease. Verify the actual file, even when packaging is cached.
+def terminalxReleaseApks = layout.buildDirectory.dir('outputs/apk/release')
+def terminalxSignerPin = providers.environmentVariable('TERMINALX_ANDROID_APK_CERT_SHA256')
+
+tasks.matching { it.name == 'assembleRelease' }.configureEach {
+    doLast {
+        def apks = terminalxReleaseApks.get().asFile.listFiles()?.findAll { it.name.endsWith('.apk') }
+        if (apks?.size() != 1 || apks.first().name != 'app-release.apk') {
+            throw new GradleException('Expected just app-release.apk for production. Clean the release output and rebuild.')
+        }
+        def result = new com.android.apksig.ApkVerifier.Builder(apks.first()).build().verify()
+        if (!result.verified || result.signerCertificates.size() != 1) {
+            throw new GradleException('Production APK must have one verified signer.')
+        }
+        def signer = result.signerCertificates.first()
+        def subject = new javax.naming.ldap.LdapName(signer.subjectX500Principal.name)
+        if (subject.rdns.any { it.type.equalsIgnoreCase('CN') && it.value.toString().equalsIgnoreCase('Android Debug') }) {
+            throw new GradleException('Android Debug cannot sign a production APK. Configure release signing before uploading.')
+        }
+        def expected = terminalxSignerPin.getOrElse('').trim()
+        if (!(expected ==~ /(?i)[0-9a-f]{64}/)) {
+            throw new GradleException('Set TERMINALX_ANDROID_APK_CERT_SHA256 to the approved 64-digit certificate fingerprint.')
+        }
+        def actual = java.security.MessageDigest.getInstance('SHA-256').digest(signer.encoded).encodeHex().toString()
+        if (!expected.equalsIgnoreCase(actual)) {
+            throw new GradleException('Production APK signer does not match the approved certificate.')
+        }
+    }
+}

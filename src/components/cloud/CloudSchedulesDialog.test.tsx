@@ -762,21 +762,21 @@ describe("accepted raw cloud automations", () => {
     fireEvent.click(within(await row()).getByRole("button", { name: "Show runs" }));
     const unallocated = await screen.findByTestId("automation-run-unallocated");
     expect(unallocated.textContent).toContain("Creating VM");
-    expect(within(unallocated).getByText("Run VM not allocated.")).toBeTruthy();
+    expect(within(unallocated).getByText("No VM")).toBeTruthy();
     expect(within(unallocated).queryByRole("button")).toBeNull();
     const placeholder = within(screen.getByTestId("automation-run-placeholder"));
-    expect(placeholder.getByText("Run VM not allocated.")).toBeTruthy();
+    expect(placeholder.getByText("No VM")).toBeTruthy();
     expect(placeholder.queryByRole("button")).toBeNull();
     expect(screen.queryByText(/Template name|Previous run name/)).toBeNull();
     const allocated = screen.getByTestId("automation-run-allocated");
-    expect(within(allocated).getByText("VM ID fresh-ws-9")).toBeTruthy();
+    expect(within(allocated).getByTitle("fresh-ws-9")).toBeTruthy();
     expect(mocks.relistCatalog).toHaveBeenCalledWith("org-1");
     const refreshCatalog = (fields: Partial<OrgCatalog>) => {
       scope.catalog.orgs = { "org-1": { ...scope.catalog.orgs["org-1"], ...fields } };
       view.rerender(<CloudSchedulesDialog orgId="org-1" workspaceId="ws-1" name="Docs site" onClose={() => undefined} />);
     };
     refreshCatalog({ source: "cache", workspaces: [catalogRow("fresh-ws-9", "Cached run name")] });
-    expect(within(allocated).getByText("VM ID fresh-ws-9")).toBeTruthy();
+    expect(within(allocated).getByTitle("fresh-ws-9")).toBeTruthy();
     expect(screen.queryByText(/Cached run name/)).toBeNull();
     // Both lists were requested in the panel's opening millisecond.
     refreshCatalog({ source: "live", requestedAt, workspaces: [
@@ -786,13 +786,14 @@ describe("accepted raw cloud automations", () => {
     ] });
     expect(within(allocated).getByText("VM PR review VM")).toBeTruthy();
     expect(screen.queryByText(/Private run name|Other organization VM/)).toBeNull();
-    expect(within(screen.getByTestId("automation-run-denied")).getByText("VM ID fresh-ws-7")).toBeTruthy();
-    expect(within(screen.getByTestId("automation-run-other-org")).getByText("VM ID fresh-ws-6")).toBeTruthy();
-    expect(allocated.textContent).toContain("Archive due");
-    expect(allocated.textContent).toContain("archival not observed");
+    expect(within(screen.getByTestId("automation-run-denied")).getByTitle("fresh-ws-7")).toBeTruthy();
+    expect(within(screen.getByTestId("automation-run-other-org")).getByTitle("fresh-ws-6")).toBeTruthy();
+    expect(allocated.textContent).toContain("Was due for the archive");
+    expect(allocated.textContent).toContain("GitHub");
+    expect(allocated.textContent).not.toMatch(/observed|allocated|VM ID/);
     expect(allocated.textContent).not.toContain("Archived ");
     expect(screen.getByTestId("automation-run-archived").textContent).toContain("Archived ");
-    expect(within(screen.getByTestId("automation-run-archived")).getByText("VM ID fresh-ws-8")).toBeTruthy();
+    expect(within(screen.getByTestId("automation-run-archived")).getByTitle("fresh-ws-8")).toBeTruthy();
     fireEvent.click(within(allocated).getByRole("button", { name: "Open run VM" }));
     expect(mocks.openRun).toHaveBeenCalledWith("cloud:org-1:fresh-ws-9", "tab-9");
     fireEvent.click(within(screen.getByTestId("automation-run-archived")).getByRole("button", { name: "Open run VM" }));
@@ -801,7 +802,7 @@ describe("accepted raw cloud automations", () => {
     expect(mocks.setActive).not.toHaveBeenCalled();
     expect(mocks.estimate).not.toHaveBeenCalled();
     refreshCatalog({ error: "cloud_workspace_not_found" });
-    expect(within(allocated).getByText("VM ID fresh-ws-9")).toBeTruthy();
+    expect(within(allocated).getByTitle("fresh-ws-9")).toBeTruthy();
     expect(screen.queryByText(/PR review VM/)).toBeNull();
   });
 

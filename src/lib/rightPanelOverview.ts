@@ -23,6 +23,17 @@ import type {
 } from "@/components/layout/RightPanelNewTabHub";
 
 const PR_URL_RE = /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)/g;
+const PR_URL_SINGLE_RE = /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)/;
+const PR_ACTION_BEFORE_RE = /\b(merged|closed)\s+\[?(?:PR\s+)?#(\d+)\]?\s*\($/i;
+const PR_HASH_NUM_RE = /#(\d+)/g;
+const PR_MERGED_TAIL_RE = /^[^#\n]{0,80}\bmerged\b/i;
+const PR_CLOSED_TAIL_RE = /^[^#\n]{0,80}\bclosed\b/i;
+const PR_DRAFT_TAIL_RE = /^[\s\S][^\n]{0,80}\bdraft\b/i;
+const PR_INLINE_TITLE_TAIL_RE = /\s*[—–:-]\s*`?([^\n`*]+)/y;
+const PR_CREATING_DRAFT_RE = /Creating draft pull request/i;
+const PR_STATUS_DRAFT_RE = /Status:\s*Draft/i;
+const PR_DRAFT_WORD_RE = /draft/i;
+const PR_DRAFT_NUM_RE = /draft\s+pr\s+#?(\d+)/gi;
 const SUBAGENT_TOOL_NAMES = new Set(["invoke_subagent", "Agent", "Task", "spawn_agent"]);
 const SHELL_TOOL_NAMES = new Set(["execute", "run_command", "Bash", "bash", "execute_command", "shell"]);
 const ARTIFACT_WRITE_TOOLS = new Set(["write_file", "Write"]);
@@ -168,6 +179,7 @@ function* prJsonRows(blob: string): Generator<Record<string, unknown>> {
 }
 
 function* embeddedPrRows(text: string) {
+  if (!text.includes('"url"')) return;
   for (const fragment of text.matchAll(PR_JSON_OBJECT_RE)) {
     yield* (parsePrJson(fragment[0]) ?? []);
   }
@@ -274,6 +286,15 @@ function upsertPrEventEntry(
   return changed;
 }
 
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
 function scanPrEvent(
   event: AgentEvent,
   prCreateHints: Map<string, { title?: string; draft: boolean }>,
@@ -300,10 +321,10 @@ function scanPrEvent(
   let changed = false;
   const blobs = extractEventTextBlobs(payload);
   for (const blob of blobs) {
-    if (!blob.includes("/pull/")) continue;
+    if (!blob.includes("/pull/") || !blob.includes("https://github.com/")) continue;
     for (const row of prJsonRows(blob)) {
       if (typeof row.url !== "string") continue;
-      const parts = row.url.matchAll(PR_URL_RE).next().value;
+      const parts = PR_URL_SINGLE_RE.exec(row.url);
       if (!parts) continue;
       const [url, repo, number] = parts;
       if (upsertPrEventEntry(eventPrs, {
@@ -317,30 +338,100 @@ function scanPrEvent(
       }
     }
 
+    // Collect PR URL matches first so we scan #N status/title hints once per blob in O(|blob|)
+    // instead of compiling dynamic regular expressions and rescanning the full blob per URL.
+    let urlMatches: Array<{ url: string; repo: string; number: number; numStr: string; index: number }> | null = null;
+    let targetNumbers: Set<string> | null = null;
     for (const match of blob.matchAll(PR_URL_RE)) {
-      const repo = match[1];
       const number = Number(match[2]);
-      const url = match[0];
       if (!Number.isFinite(number)) continue;
-      const before = blob.slice(Math.max(0, match.index - 80), match.index);
-      const action = new RegExp(`\\b(merged|closed)\\s+\\[?(?:PR\\s+)?#${number}\\]?\\s*\\($`, "i").exec(before)?.[1].toLowerCase();
-      const mergedHint = action === "merged" || new RegExp(`#${number}\\b[^#\\n]{0,80}\\bmerged\\b`, "i").test(blob);
-      const closedHint = action === "closed" || new RegExp(`#${number}\\b[^#\\n]{0,80}\\bclosed\\b`, "i").test(blob);
+      const numStr = String(number);
+      (urlMatches ??= []).push({
+        url: match[0],
+        repo: match[1],
+        number,
+        numStr,
+        index: match.index,
+      });
+      (targetNumbers ??= new Set()).add(numStr);
+    }
+    if (!urlMatches || !targetNumbers) continue;
+
+    const needInlineTitle = !callHint?.title;
+    const blobHasDraftWord = PR_DRAFT_WORD_RE.test(blob);
+    const blobGlobalDraft =
+      callHint?.draft === true ||
+      (blobHasDraftWord && (PR_CREATING_DRAFT_RE.test(blob) || PR_STATUS_DRAFT_RE.test(blob)));
+
+    const mergedNums = new Set<string>();
+    const closedNums = new Set<string>();
+    const draftNums = new Set<string>();
+    const inlineTitles = new Map<string, string>();
+
+    if (blob.includes("#")) {
+      PR_HASH_NUM_RE.lastIndex = 0;
+      let hashMatch: RegExpExecArray | null;
+      while ((hashMatch = PR_HASH_NUM_RE.exec(blob)) !== null) {
+        const numStr = hashMatch[1];
+        if (!targetNumbers.has(numStr)) continue;
+        const afterNum = hashMatch.index + hashMatch[0].length;
+
+        if (needInlineTitle && !inlineTitles.has(numStr)) {
+          PR_INLINE_TITLE_TAIL_RE.lastIndex = afterNum;
+          const titleMatch = PR_INLINE_TITLE_TAIL_RE.exec(blob);
+          if (titleMatch) {
+            inlineTitles.set(numStr, titleMatch[1].trim());
+          }
+        }
+
+        const atWordBoundary = afterNum >= blob.length || !isWordCharCode(blob.charCodeAt(afterNum));
+        if (atWordBoundary && (!mergedNums.has(numStr) || !closedNums.has(numStr))) {
+          const tail = blob.slice(afterNum, afterNum + 87);
+          if (!mergedNums.has(numStr) && PR_MERGED_TAIL_RE.test(tail)) {
+            mergedNums.add(numStr);
+          }
+          if (!closedNums.has(numStr) && PR_CLOSED_TAIL_RE.test(tail)) {
+            closedNums.add(numStr);
+          }
+        }
+
+        if (blobHasDraftWord && !blobGlobalDraft && !draftNums.has(numStr)) {
+          // Include the trailing digit before `afterNum` so `\bdraft\b` cannot false-match `#42draft`.
+          const draftTail = blob.slice(afterNum - 1, afterNum + 86);
+          if (PR_DRAFT_TAIL_RE.test(draftTail)) {
+            draftNums.add(numStr);
+          }
+        }
+      }
+    }
+
+    if (blobHasDraftWord && !blobGlobalDraft) {
+      PR_DRAFT_NUM_RE.lastIndex = 0;
+      let draftMatch: RegExpExecArray | null;
+      while ((draftMatch = PR_DRAFT_NUM_RE.exec(blob)) !== null) {
+        const numStr = draftMatch[1];
+        if (targetNumbers.has(numStr)) draftNums.add(numStr);
+      }
+    }
+
+    for (const item of urlMatches) {
+      const before = blob.slice(Math.max(0, item.index - 80), item.index);
+      const actionMatch = PR_ACTION_BEFORE_RE.exec(before);
+      const action = actionMatch && actionMatch[2] === item.numStr ? actionMatch[1].toLowerCase() : undefined;
+      const mergedHint = action === "merged" || mergedNums.has(item.numStr);
+      const closedHint = action === "closed" || closedNums.has(item.numStr);
       const draftHint =
         !mergedHint &&
         !closedHint &&
-        (callHint?.draft === true ||
-          /Creating draft pull request/i.test(blob) ||
-          new RegExp(`(?:draft\\s+pr\\s+#?${number}|#${number}[^\\n]{0,80}\\bdraft\\b|Status:\\s*Draft)`, "i").test(blob));
-      const inlineTitleMatch = new RegExp(`#${number}\\s*[—–:-]\\s*\`?([^\\n\`*]+)`, "i").exec(blob);
-      const title = callHint?.title || inlineTitleMatch?.[1]?.trim() || repo;
+        (blobGlobalDraft || draftNums.has(item.numStr));
+      const title = callHint?.title || inlineTitles.get(item.numStr) || item.repo;
       if (upsertPrEventEntry(eventPrs, {
-        number,
+        number: item.number,
         title,
-        url,
+        url: item.url,
         state: mergedHint ? "merged" : closedHint ? "closed" : draftHint ? "draft" : undefined,
         source: callHint ? "created" : "mentioned",
-      }, repo)) {
+      }, item.repo)) {
         changed = true;
       }
     }

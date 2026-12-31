@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type KeyboardEvent, type RefObject } from
 import { Bookmark, FileText, SlashSquare } from "@/icons";
 import { files as filesApi, type FileHit } from "@/lib/api";
 import { localCommands } from "@/lib/localCommands";
-import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
+import { useActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePluginsState";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, matchSnippets, useSnippets } from "@/lib/snippets";
 import type { ComposerCommandList, ComposerFiles } from "@/lib/cloudComposer";
@@ -136,7 +136,7 @@ export function useNewSessionPicker({
   }, [mentionOpen, fileSourceKey, cwd, remoteFiles, mentionQuery, key]);
 
   const marketplacePlugins = useMarketplacePlugins();
-  const pluginCommands = useMemo(() => getActivePluginSlashCommands(marketplacePlugins), [marketplacePlugins]);
+  const pluginCommands = useActivePluginSlashCommands(marketplacePlugins);
   const commands = commandList?.commands ?? [];
   const open =
     enabled &&

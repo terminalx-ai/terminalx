@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use super::{commit, file_path, now, IndexFile, TabEntry, TRANSACTION_TIMEOUT};
+use super::{commit, file_path, now, OpenIndex, SerializeDelta, TabEntry, Touched, TRANSACTION_TIMEOUT};
 
 #[derive(Clone)]
 struct Kept {
@@ -109,24 +109,28 @@ fn save(path: &Path) -> Result<()> {
     })
 }
 
-/// Make the kept changes in `file` that came after `since`, and say up to which
+/// Make the kept changes in `open` that came after `since`, and say up to which
 /// one it holds them now.
-pub(super) fn absorb(path: &Path, file: &mut IndexFile, since: u64) -> u64 {
+pub(super) fn absorb(path: &Path, open: &mut OpenIndex, since: u64) -> u64 {
     let kept: Vec<Kept> = state().kept.iter().filter(|kept| kept.number > since && kept.path == path).cloned().collect();
     let mut last = since;
     for Kept { number, session, tab, change, .. } in kept {
         last = number;
-        let Some(session) = file.sessions.iter_mut().find(|entry| entry.id == session) else { continue };
-        // Closed meanwhile, it can still be opened again as it was.
-        let closed = file.closed_tabs.iter_mut().find(|closed| closed.session_id == session.id && closed.tab.id == tab).map(|closed| &mut closed.tab);
-        let open = session.tabs.iter().position(|entry| entry.id == tab);
-        let tab = match open {
-            Some(at) => { session.modified = now(); &mut session.tabs[at] }
-            None => match closed { Some(tab) => tab, None => continue },
+        let Some(at) = open.index_of(&session) else { continue };
+        let entry = &mut open.file.sessions[at];
+        let (tab, delta) = match entry.tabs.iter().position(|entry| entry.id == tab) {
+            Some(place) => { entry.modified = now(); (&mut entry.tabs[place], SerializeDelta::Sessions(vec![at])) }
+            // Closed meanwhile, it can still be opened again as it was.
+            None => match open.file.closed_tabs.iter_mut().find(|closed| closed.session_id == session && closed.tab.id == tab) {
+                Some(closed) => (&mut closed.tab, SerializeDelta::TailOnly),
+                None => continue,
+            },
         };
         let before = tab.clone();
         tab.modified = now();
-        if catch_unwind(AssertUnwindSafe(|| change(tab))).is_err() { *tab = before; }
+        if catch_unwind(AssertUnwindSafe(|| change(tab))).is_err() { *tab = before.clone(); }
+        let reset_logs = tab.unknown.get("resetLogId") != before.unknown.get("resetLogId");
+        open.touch(Touched { delta, ports: None, reset_logs });
     }
     last
 }

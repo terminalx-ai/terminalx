@@ -157,8 +157,7 @@ pub fn before_removal(project: &Path, path: &Path, sessions: &[SessionEntry], co
     let project = canonical(project);
     let path = canonical(path);
     let identity = checkout_identity(&path)?;
-    let listed = crate::workspaces::list(&project)?;
-    anyhow::ensure!(listed.iter().any(|tree| !tree.is_main && canonical(Path::new(&tree.path)) == path), "Not a removable worktree of this repository.");
+    anyhow::ensure!(crate::workspaces::is_removable_worktree(&project, &path)?, "Not a removable worktree of this repository.");
     if let Some(token) = confirmed.or(retry) {
         let receipt = receipts().lock().unwrap().remove(token);
         if let Some(receipt) = &receipt {
@@ -430,5 +429,66 @@ mod tests {
         assert!(RemovalLease::acquire(dir.path()).is_err());
         drop(lease);
         assert!(RemovalLease::acquire(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn before_removal_accepts_registered_worktree_and_refuses_main_forged_or_unregistered_paths() {
+        use std::process::{Command, Stdio};
+
+        fn git_quiet(cwd: &Path, args: &[&str]) {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("spawn git");
+            assert!(status.success(), "git {args:?}");
+        }
+
+        let _home = crate::store::temp_home();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = canonical(tmp.path());
+
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_quiet(&repo, &["init", "-q", "-b", "main"]);
+        git_quiet(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+
+        let wt = root.join("wt-valid");
+        git_quiet(&repo, &["worktree", "add", "-q", "--no-checkout", "-b", "valid", wt.to_str().unwrap()]);
+
+        let detached = root.join("wt-detached");
+        git_quiet(&repo, &["worktree", "add", "-q", "--no-checkout", "--detach", detached.to_str().unwrap()]);
+
+        let forged = root.join("forged");
+        std::fs::create_dir_all(&forged).unwrap();
+        std::fs::write(forged.join(".git"), std::fs::read_to_string(wt.join(".git")).unwrap()).unwrap();
+
+        let mv_orig = root.join("wt-mv-orig");
+        let mv_dest = root.join("wt-mv-dest");
+        git_quiet(&repo, &["worktree", "add", "-q", "--no-checkout", "-b", "mv", mv_orig.to_str().unwrap()]);
+        std::fs::rename(&mv_orig, &mv_dest).unwrap();
+
+        let project = crate::store::projects::add(&repo.to_string_lossy()).unwrap();
+        crate::store::projects::update(&project.path, crate::store::projects::ProjectPatch {
+            scripts: Some(crate::store::projects::RepositoryScripts { setup: String::new(), archive: "exit 0".into(), archive_timeout_minutes: None }),
+            ..Default::default()
+        }).unwrap();
+
+        let (terminals, sink) = runtime();
+        let runner = Some(Runner { terminals: &terminals, sink: &sink, unattended: false });
+
+        for refused in [&repo, &forged, &mv_dest] {
+            let err = format!("{:#}", before_removal(&repo, refused, &[], None, None, runner, &|| {}).unwrap_err());
+            assert!(err.contains("Not a removable worktree"), "expected refusal for {}, got: {err}", refused.display());
+        }
+
+        // Registered worktrees (normal and detached) pass verification and execute the hook.
+        assert!(before_removal(&repo, &wt, &[], None, None, runner, &|| {}).unwrap());
+        assert!(before_removal(&repo, &detached, &[], None, None, runner, &|| {}).unwrap());
+        terminals.kill_all();
     }
 }

@@ -101,7 +101,7 @@ pub fn check(raw: &str) -> Result<Checked, String> {
     if !usable(&path) {
         return Err(if path.is_dir() { format!("{shown} is a folder, not a program.") } else { format!("{shown} is not executable.") });
     }
-    let mut command = std::process::Command::new(&path);
+    let mut command = crate::binpath::command_for(&path);
     command.arg("--version").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
     let output = crate::git::capture_within(command, VERSION_TIMEOUT).map_err(|error| match error.kind() {
         std::io::ErrorKind::TimedOut => format!("{shown} --version did not answer within {} seconds.", VERSION_TIMEOUT.as_secs()),
@@ -123,7 +123,7 @@ pub fn check(raw: &str) -> Result<Checked, String> {
 /// The version `path` prints, or `None` when it prints none in `timeout`.
 #[cfg(unix)]
 pub(crate) fn version_within(path: &Path, timeout: Duration) -> Option<String> {
-    let mut command = std::process::Command::new(path);
+    let mut command = crate::binpath::command_for(path);
     command.arg("--version").env("PATH", crate::binpath::login_path()).env("NO_COLOR", "1");
     let output = crate::git::capture_within(command, timeout).ok().filter(|output| output.status.success())?;
     version_token(&String::from_utf8_lossy(&output.stdout))

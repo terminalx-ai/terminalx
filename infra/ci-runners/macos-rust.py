@@ -27,9 +27,9 @@ import tomllib
 
 APPLE_CFG = re.compile(rb'target_(?:os\s*=\s*"macos"|vendor\s*=\s*"apple")')
 
-# A change to the workflow, or to this selector and its policy tests, runs
+# A change to the workflows, or to this selector and its policy tests, runs
 # everything: nothing else would show that the jobs still work.
-EVERYTHING = (".github/workflows/ci.yml", "infra/ci-runners/")
+EVERYTHING = (".github/workflows/ci.yml", ".github/workflows/pr-ci.yml", "infra/ci-runners/")
 
 # Modules that are compiled only for Apple systems: a file or folder behind a
 # `#[cfg(target_os = "macos")] mod …;`, a file holding such a module inline, or
@@ -44,6 +44,7 @@ APPLE_ONLY = (
     "src-tauri/src/harness/codex/browser_use_macos",
     # The dormant approved-command executor and its policy (PRO-220): macOS enforcement, no caller yet.
     "src-tauri/src/host_command_",
+    "src-tauri/src/island/mac.rs",
     "src-tauri/src/local_runtime/platform",
     "src-tauri/src/machine_host/window_consent_tests.rs",
     "src-tauri/src/notifications_native.rs",
@@ -88,7 +89,7 @@ MACOS_FILTERS = (
     "cloud_mirror", "cloud_resources::", "commands::", "computer::", "container_vm::", "control::", "data_privacy::",
     "dictation::", "direct_endpoints::", "drag_text::", "editor_link::", "external_apps::", "floating::", "full_disk_access::",
     "git::", "github::", "github_process", "graphite::", "harness::codex::",
-    "harness::read_only", "harness::setup::", "hooks::", "host_command_policy::", "keep_awake::", "keychain::", "local_diagnostics::", "local_runtime::", "local_vm::", "machine_account::", "machine_host::",
+    "harness::read_only", "harness::setup::", "hooks::", "host_command_policy::", "island::", "keep_awake::", "keychain::", "local_diagnostics::", "local_runtime::", "local_vm::", "machine_account::", "machine_host::",
     "machine_name::", "machines::", "native_menu::", "notification_permission::", "notifications_native::", "orchestration_archive::",
     "os_sandbox::", "outside_apps::", "pairing::", "phone::", "power::", "pty::", "quit::", "remote::environment", "remote::machine", "remote::port_listeners",
     "secret_clipboard::", "serve::", "serve_cli::", "sidebar_activity::", "simulator::", "skills::", "startup::", "status::",

@@ -33,6 +33,7 @@ import {
   type AttentionFocusTarget,
 } from "@/lib/attentionPolicy";
 import { playCoalescedTone, type CoalescedChimeOptions } from "@/lib/notificationAudio";
+import { islandTakes, startIsland } from "@/lib/islandLive";
 import { flashNotificationTarget } from "@/lib/paneFlash";
 import { getTerminalState, selectSessionTab, setActiveTerminal, setSelectedAgent } from "@/lib/terminal";
 
@@ -67,6 +68,10 @@ export interface Notice {
   at: number;
   /** Opened, it also opens this on the session: Share, for someone waiting to be admitted. */
   opens?: "share";
+  /** A chat on this computer waits for an answer: the notice says what it asks, and may take the answer. */
+  asks?: true;
+  /** Shows an open request, so it does not go by itself. */
+  stays?: true;
   /** Drawn with an Open button under its text (21.09's "Mac mini needs you"), not as one clickable card. */
   action?: "open";
 }
@@ -86,7 +91,7 @@ function emit() {
 }
 
 function expireNotice(id: string) {
-  if (noticesDeferred()) return;
+  if (noticesDeferred() || notices.some((n) => n.id === id && n.stays)) return;
   expiryTimers.schedule(id, 8000, () => dismissNotice(id));
 }
 
@@ -105,6 +110,22 @@ export function useNotices(): Notice[] {
     visibleNotices,
     visibleNotices,
   );
+}
+
+/** The notice shows a request that is open: it stays until that is answered or the reader closes it. */
+export function holdNotice(id: string) {
+  expiryTimers.clear(id);
+  if (!notices.some((n) => n.id === id && !n.stays)) return;
+  notices = notices.map((n) => (n.id === id ? { ...n, stays: true } : n));
+  emit();
+}
+
+/** Nothing is open in it any more: it goes by itself again, after its usual time. */
+export function releaseNotice(id: string) {
+  if (!notices.some((n) => n.id === id && n.stays)) return;
+  notices = notices.map(({ stays, ...n }) => (n.id === id || !stays ? n : { ...n, stays }));
+  emit();
+  expireNotice(id);
 }
 
 export function dismissNotice(id: string) {
@@ -345,6 +366,8 @@ interface DesktopBannerOptions {
   body: string;
   target?: AttentionFocusTarget;
   kind?: AttentionKind;
+  /** The tone has been played already. */
+  silent?: boolean;
 }
 
 /**
@@ -352,7 +375,7 @@ interface DesktopBannerOptions {
  * passing `silent: true` when our coalesced Web Audio chime plays to prevent double-dinging.
  * Falls back cleanly to `tauri-plugin-notification` in bare dev binaries or unsupported platforms.
  */
-async function dispatchDesktopBanner({ title, subtitle, body, target, kind }: DesktopBannerOptions): Promise<void> {
+async function dispatchDesktopBanner({ title, subtitle, body, target, kind, silent }: DesktopBannerOptions): Promise<void> {
   if (systemWakeGrace.isSuppressed()) return;
   let chimePlayed = false;
   try {
@@ -361,7 +384,7 @@ async function dispatchDesktopBanner({ title, subtitle, body, target, kind }: De
         title,
         subtitle: subtitle ?? null,
         body,
-        silent: kind ? getPrefs().sounds : false,
+        silent: silent || (kind ? getPrefs().sounds : false),
         target: target
           ? {
               sessionId: target.sessionId,
@@ -495,20 +518,21 @@ export function noteStatusChange(session: SessionEntry, tab: TabEntry, prev: Tab
     // The other window has the reader, or this is not the window that sends banners.
     if (!sendsBanner()) return;
     raised = { sessionId: session.id, tabId: tab.id };
-    void dispatchDesktopBanner({
-      title,
-      subtitle: session.title,
-      body,
-      kind,
-      target: { sessionId: session.id, tabId: tab.id, paneId: tab.pane ?? null },
-    });
+    const banner = { title, subtitle: session.title, body, target: { sessionId: session.id, tabId: tab.id, paneId: tab.pane ?? null } };
+    // The island opens with the request itself, and a banner beside it would only say it again. Where no card can open
+    // it sends the banner after all.
+    if (kind === "waiting" && islandTakes(session.id, tab.id, () => void dispatchDesktopBanner({ ...banner, silent: true }))) {
+      if (!systemWakeGrace.isSuppressed()) playSound(kind);
+      return;
+    }
+    void dispatchDesktopBanner({ ...banner, kind });
     return;
   }
   if (systemWakeGrace.isSuppressed()) return;
   playSound(kind);
   if (onScreen) return;
   const id = `${session.id}:${tab.id}:${Date.now()}`;
-  notices = [...notices.filter((n) => !(n.sessionId === session.id && n.tabId === tab.id)), { id, sessionId: session.id, tabId: tab.id, kind, title, body, at: Date.now() }];
+  notices = [...notices.filter((n) => !(n.sessionId === session.id && n.tabId === tab.id)), { id, sessionId: session.id, tabId: tab.id, kind, title, body, at: Date.now(), asks: true }];
   emit();
   expireNotice(id);
 }
@@ -989,6 +1013,7 @@ export function startNotifications() {
     /* storage unavailable */
   }
   subscribeSessions(refreshBadge);
+  startIsland(() => !looking() && !presenceElsewhere()?.focused);
   // Join requests for any shared session, heard whichever session is on screen.
   // Only the main window listens, so one window speaks for each request.
   onJoinRequest(noteShareRequest);

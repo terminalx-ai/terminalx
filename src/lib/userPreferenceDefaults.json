@@ -17,6 +17,7 @@
   "hideSycophanticOpener": false,
   "mentionNotifications": true,
   "readyToMergeNotifications": true,
+  "island": "everything",
   "animations": true,
   "fontScale": "md",
   "appZoom": 100,

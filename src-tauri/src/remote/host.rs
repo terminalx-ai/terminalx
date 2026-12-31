@@ -65,6 +65,19 @@ const SESSION_POLL_INTERVAL: Duration = Duration::from_secs(5);
 static BRANCH_DIFF_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 // Commit history has separate slots, so a slow diff cannot hold up Create PR.
 static BRANCH_BASE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+// Concurrent off-loop RPCs allowed per connection so pipelined reads and slow
+// I/O run concurrently without letting one peer saturate the blocking pool.
+const PEER_SLOW_RPC_LIMIT: usize = 16;
+
+/// Closes a per-connection semaphore when `serve_rpc` exits or is dropped so
+/// tasks waiting for a permit abort promptly without starting work.
+struct CloseSemaphoreOnDrop(Arc<tokio::sync::Semaphore>);
+
+impl Drop for CloseSemaphoreOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
 
 fn try_branch_read_slot(slots: &tokio::sync::Semaphore, pending: bool) -> Option<tokio::sync::SemaphorePermit<'_>> {
     if pending { return None; }
@@ -129,6 +142,19 @@ const SLOW_METHODS: &[&str] = &[
     "workspace.remove",
     "runtime.agents",
     "fs.search",
+    // Independent read-only I/O: answered off the ordered loop (bounded per
+    // peer by `PEER_SLOW_RPC_LIMIT`) so large reads or directory/file scans
+    // never head-of-line block interactive calls, and pipelined `fs.read`
+    // chunks execute concurrently. `session.subscribe` stays inline so its
+    // response always flushes before buffered `session.event` notifications.
+    "fs.read",
+    "fs.list",
+    "fs.stat",
+    "session.list",
+    "session.get",
+    "session.files",
+    "transfer.read",
+    "transfer.readChunk",
     // Lists every file of every repository.
     "mirror.manifest",
     // Asks the relay for an invite (PRO-345).
@@ -2118,13 +2144,20 @@ async fn next_json(socket: &mut Socket) -> Result<Value> {
     }
 }
 
+pub(crate) async fn send_sealed_text<S>(socket: &mut S, session: &mut E2eeSession, text: &str) -> Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let frame = session.seal(text.as_bytes(), PayloadKind::Text)?;
+    socket.send(Message::Text(general_purpose::STANDARD.encode(frame).into())).await?;
+    Ok(())
+}
+
 pub(crate) async fn send_sealed<S>(socket: &mut S, session: &mut E2eeSession, value: &Value) -> Result<()>
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    let frame = session.seal(value.to_string().as_bytes(), PayloadKind::Text)?;
-    socket.send(Message::Text(general_purpose::STANDARD.encode(frame).into())).await?;
-    Ok(())
+    send_sealed_text(socket, session, &value.to_string()).await
 }
 
 async fn before_rpc_close<T>(
@@ -2146,10 +2179,11 @@ async fn before_rpc_close<T>(
 /// machine's direct listener (`machine_host`). `extra` answers the few
 /// requests a route serves itself, as the relay does `pairing.provisionRelay`.
 ///
-/// Slow mutations (Git network calls, agent prompts) answer from their own
-/// task, so the connection keeps reading, streaming and honouring a
-/// revocation meanwhile. Everything else is answered in order, which keeps
-/// terminal writes ordered.
+/// Slow mutations (Git network calls, agent prompts) and independent read-only
+/// I/O answer from their own task (bounded per peer by `PEER_SLOW_RPC_LIMIT`),
+/// so the connection keeps reading, streaming and honouring a revocation
+/// meanwhile. Everything else is answered in order, which keeps terminal
+/// writes and subscription replies ordered.
 pub(crate) async fn serve_rpc<S>(
     socket: &mut S,
     session: &mut E2eeSession,
@@ -2165,6 +2199,8 @@ where
         + Unpin,
 {
     let (answers_tx, mut answers) = mpsc::unbounded_channel::<(Value, Option<usize>)>();
+    let slow_slots = Arc::new(tokio::sync::Semaphore::new(PEER_SLOW_RPC_LIMIT));
+    let _close_slow_slots = CloseSemaphoreOnDrop(Arc::clone(&slow_slots));
     let mut branch_read_pending = [false; 2];
     let result = async {
         loop {
@@ -2178,9 +2214,9 @@ where
                     let _ = socket.close().await;
                     return Ok(());
                 }
-                notification = notifications.recv() => {
+                notification = notifications.recv_serialized() => {
                     let Some(notification) = notification else { return Ok(()) };
-                    send_sealed(socket, session, &notification).await?;
+                    send_sealed_text(socket, session, &notification).await?;
                 }
                 answer = answers.recv() => {
                     if let Some((answer, branch_read)) = answer {
@@ -2245,8 +2281,18 @@ where
                                     };
                                     let answer = rpc.handle_owned(peer.clone(), request);
                                     let answers = answers_tx.clone();
+                                    let slow_slots = Arc::clone(&slow_slots);
+                                    let task_peer = peer.clone();
                                     tokio::spawn(async move {
                                         let _slot = slot;
+                                        let _permit = tokio::select! {
+                                            biased;
+                                            _ = task_peer.closed() => return,
+                                            permit = slow_slots.acquire_owned() => match permit {
+                                                Ok(permit) => permit,
+                                                Err(_) => return,
+                                            },
+                                        };
                                         let _ = answers.send((answer.await, branch_read.map(|(index, _)| index)));
                                     });
                                     continue;
@@ -3370,5 +3416,224 @@ mod tests {
         assert_eq!(set.set.len(), MAX_TRACKED_HOST_EVENTS);
         assert!(!set.contains("id-0"));
         assert!(set.contains(&format!("id-{}", MAX_TRACKED_HOST_EVENTS + 9)));
+    }
+
+    async fn send_client_rpc<S>(socket: &mut S, session: &mut E2eeSession, value: &Value)
+    where
+        S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+    {
+        send_sealed(socket, session, value).await.unwrap();
+    }
+
+    async fn recv_client_rpc<S>(socket: &mut S, session: &mut E2eeSession) -> Value
+    where
+        S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    {
+        loop {
+            let msg = socket.next().await.expect("socket open").unwrap();
+            if let Message::Text(text) = msg {
+                let raw = general_purpose::STANDARD.decode(text.as_bytes()).unwrap();
+                let plain = session.open(&raw, PayloadKind::Text).unwrap();
+                let value: Value = serde_json::from_slice(&plain).unwrap();
+                if value.get("id").is_some() {
+                    return value;
+                }
+            }
+        }
+    }
+
+    async fn start_rpc_pair(
+        root: &Path,
+    ) -> (
+        Socket,
+        E2eeSession,
+        mpsc::UnboundedSender<()>,
+        tokio::task::JoinHandle<Result<()>>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let host_key = HostKeypair::from_secret([9u8; 32]);
+        let client_hs = crate::relay_e2ee::E2eeClientHandshake::new(&host_key.public_key_b64(), "direct", None).unwrap();
+        let (ready, mut host_session) = begin_e2ee_session(&host_key, client_hs.hello().clone(), "direct", None).unwrap();
+        let client_session = client_hs.accept_ready(&serde_json::to_string(&ready).unwrap()).unwrap();
+
+        let rpc = WorkspaceRpc::new(
+            root,
+            1,
+            Arc::new(crate::sink::BroadcastSink::new(16)),
+            Arc::new(crate::pty::Terminals::new()),
+            None,
+        )
+        .unwrap();
+        let (peer, notifications) = Peer::new("dev-test".into(), Authority::Manage);
+        let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            serve_rpc(&mut socket, &mut host_session, &rpc, &peer, notifications, &mut cancel_rx, |_| None).await
+        });
+
+        let (mut client_ws, _) = crate::data_privacy::connect(url.as_str(), None, true).await.unwrap();
+        let mut client_session = client_session;
+        send_client_rpc(
+            &mut client_ws,
+            &mut client_session,
+            &json!({
+                "id": "hello",
+                "method": "rpc.hello",
+                "params": {
+                    "protocol": protocol::PROTOCOL,
+                    "want": ["fs/1", "pty/1", "session/1"],
+                    "client": { "app": "terminalx-desktop" }
+                }
+            }),
+        )
+        .await;
+        let hello_reply = recv_client_rpc(&mut client_ws, &mut client_session).await;
+        assert_eq!(hello_reply["ok"], true, "{hello_reply}");
+
+        (client_ws, client_session, cancel_tx, server)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn read_only_io_never_head_of_line_blocks_interactive_rpcs() {
+        let root = tempfile::tempdir().unwrap();
+        // 32 MiB file forces a full SHA-256 hash on offset-0 `fs.read`.
+        let large = vec![0x5au8; 32 * 1024 * 1024];
+        std::fs::write(root.path().join("large.bin"), &large).unwrap();
+        // Large directory forces a multi-thousand-entry stat loop on `fs.list`.
+        let many = root.path().join("many");
+        std::fs::create_dir(&many).unwrap();
+        for i in 0..2500 {
+            std::fs::write(many.join(format!("f-{i:04}.txt")), b"x").unwrap();
+        }
+
+        let (mut client_ws, mut client_session, cancel_tx, server) = start_rpc_pair(root.path()).await;
+
+        // 1. Send `fs.read` (32 MiB) immediately followed by inline `pty.list`.
+        send_client_rpc(&mut client_ws, &mut client_session, &json!({ "id": "slow-read", "method": "fs.read", "params": { "path": "large.bin" } })).await;
+        let t_pty_start = Instant::now();
+        send_client_rpc(&mut client_ws, &mut client_session, &json!({ "id": "fast-pty-1", "method": "pty.list", "params": {} })).await;
+
+        let first = recv_client_rpc(&mut client_ws, &mut client_session).await;
+        let first_ms = t_pty_start.elapsed().as_secs_f64() * 1000.0;
+        let second = recv_client_rpc(&mut client_ws, &mut client_session).await;
+        let pty_after_read_ms = if first["id"] == "fast-pty-1" { first_ms } else { t_pty_start.elapsed().as_secs_f64() * 1000.0 };
+        assert_eq!(first["ok"], true, "{first}");
+        assert_eq!(second["ok"], true, "{second}");
+
+        // 2. Send `fs.list` (2500 files) immediately followed by inline `pty.list`.
+        send_client_rpc(&mut client_ws, &mut client_session, &json!({ "id": "slow-list", "method": "fs.list", "params": { "path": "many" } })).await;
+        let t_pty2_start = Instant::now();
+        send_client_rpc(&mut client_ws, &mut client_session, &json!({ "id": "fast-pty-2", "method": "pty.list", "params": {} })).await;
+
+        let list_first = recv_client_rpc(&mut client_ws, &mut client_session).await;
+        let list_first_ms = t_pty2_start.elapsed().as_secs_f64() * 1000.0;
+        let list_second = recv_client_rpc(&mut client_ws, &mut client_session).await;
+        let pty_after_list_ms = if list_first["id"] == "fast-pty-2" { list_first_ms } else { t_pty2_start.elapsed().as_secs_f64() * 1000.0 };
+        assert_eq!(list_first["ok"], true, "{list_first}");
+        assert_eq!(list_second["ok"], true, "{list_second}");
+
+        let _ = cancel_tx.send(());
+        let _ = server.await;
+
+        // Interactive `pty.list` must overtake `fs.read` instead of stalling behind it.
+        assert_eq!(first["id"], "fast-pty-1", "pty.list was head-of-line blocked behind fs.read ({pty_after_read_ms:.2}ms)");
+        assert_eq!(list_first["id"], "fast-pty-2", "pty.list was head-of-line blocked behind fs.list ({pty_after_list_ms:.2}ms)");
+    }
+
+    #[test]
+    fn read_only_io_methods_run_off_loop_while_ordered_and_mutating_methods_stay_inline() {
+        for method in SLOW_METHODS {
+            assert!(protocol::find_method(method).is_some(), "SLOW_METHODS entry must exist in protocol::METHODS: {method}");
+        }
+        for method in [
+            "fs.read",
+            "fs.list",
+            "fs.stat",
+            "session.list",
+            "session.get",
+            "session.files",
+            "transfer.read",
+            "transfer.readChunk",
+        ] {
+            assert!(protocol::find_method(method).is_some(), "{method}");
+            assert!(SLOW_METHODS.contains(&method), "expected read-only I/O method in SLOW_METHODS: {method}");
+        }
+        // Terminal, handshake, subscription, and ordered state-mutating methods stay inline.
+        assert!(!SLOW_METHODS.iter().any(|method| method.starts_with("pty.")));
+        assert!(!SLOW_METHODS.iter().any(|method| method.starts_with("rpc.")));
+        for method in [
+            "session.subscribe",
+            "session.unsubscribe",
+            "session.keepTurn",
+            "session.undoTurn",
+            "session.restoreUndo",
+            "session.markRead",
+            "fs.write",
+            "fs.writePart",
+            "fs.delete",
+            "fs.mkdir",
+            "fs.rename",
+            "fs.watch",
+            "fs.unwatch",
+            "transfer.writeChunk",
+            "transfer.close",
+        ] {
+            assert!(protocol::find_method(method).is_some(), "{method}");
+            assert!(!SLOW_METHODS.contains(&method), "ordered/mutating method must stay inline: {method}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn per_peer_slow_rpc_cap_bounds_concurrency_without_deadlock_or_hol_blocking() {
+        // Verify the drop guard wakes queued acquirers cleanly when a connection ends.
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let held = sem.clone().acquire_owned().await.unwrap();
+        let guard = CloseSemaphoreOnDrop(Arc::clone(&sem));
+        let waiter = tokio::spawn({
+            let sem = Arc::clone(&sem);
+            async move { sem.acquire_owned().await }
+        });
+        tokio::task::yield_now().await;
+        drop(guard);
+        assert!(waiter.await.unwrap().is_err(), "closing semaphore must unblock queued slow tasks");
+        drop(held);
+
+        // Saturate a real connection with more concurrent `fs.read` requests than
+        // `PEER_SLOW_RPC_LIMIT` plus an inline `pty.list`; all must finish cleanly.
+        let root = tempfile::tempdir().unwrap();
+        let size = crate::remote::files::PART_BYTES * 2 + 123;
+        std::fs::write(root.path().join("chunked.bin"), vec![0x42u8; size]).unwrap();
+        let (mut client_ws, mut client_session, cancel_tx, server) = start_rpc_pair(root.path()).await;
+
+        let burst = PEER_SLOW_RPC_LIMIT + 8;
+        for i in 0..burst {
+            let offset = if i % 2 == 0 { 0 } else { crate::remote::files::PART_BYTES };
+            send_client_rpc(
+                &mut client_ws,
+                &mut client_session,
+                &json!({ "id": format!("read-{i}"), "method": "fs.read", "params": { "path": "chunked.bin", "offset": offset } }),
+            )
+            .await;
+        }
+        send_client_rpc(&mut client_ws, &mut client_session, &json!({ "id": "pty-burst", "method": "pty.list", "params": {} })).await;
+
+        let mut seen = HashSet::new();
+        for _ in 0..=burst {
+            let reply = tokio::time::timeout(Duration::from_secs(10), recv_client_rpc(&mut client_ws, &mut client_session))
+                .await
+                .expect("bounded slow RPC burst must complete without deadlock");
+            assert_eq!(reply["ok"], true, "{reply}");
+            seen.insert(reply["id"].as_str().unwrap().to_string());
+        }
+        assert!(seen.contains("pty-burst"));
+        for i in 0..burst {
+            assert!(seen.contains(&format!("read-{i}")), "missing read-{i}");
+        }
+
+        let _ = cancel_tx.send(());
+        let _ = server.await;
     }
 }

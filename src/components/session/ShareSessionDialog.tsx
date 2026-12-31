@@ -1,7 +1,7 @@
 import { PrivacyImage } from "@/components/ui/privacy-image";
 import { thisComputer } from "@/lib/platform";
 import { useDataPrivacy, PRIVACY_MESSAGE } from "@/lib/dataPrivacy";
-import { PrivacyEmptyState } from "@/components/settings/DataPrivacySettings";
+import { PrivacyEmptyState } from "@/components/settings/PrivacyEmptyState";
 import { useEffect, useState } from "react";
 import { ChevronDown, Copy, Eye, Link2, Lock, Plus, RadioTower, ShieldAlert, ShieldCheck, StickyNote, Terminal, UserPlus, X } from "@/icons";
 import { Segmented, Switch } from "@/components/ui/controls";

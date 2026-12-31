@@ -5,7 +5,7 @@ import { buildCreatePrPrompt } from "@/lib/gitPrompts";
 import { useSharedPromptsFor, withActionPrompt } from "@/lib/sharedSetups";
 import { useTabRead } from "@/lib/useTabRead";
 import { HeldQueueTray } from "@/components/chat/HeldQueueTray";
-import { followUpRoute, heldQueueFrom, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
+import { followUpRoute, heldQueueFromFollowUps, type HeldQueueChange } from "@/lib/heldQueue";
 import { noteTabHeldCount } from "@/lib/idleUpdate";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { draftAiEditor, localAiEditor, remoteAiEditor } from "@/lib/aiEdit";
@@ -22,7 +22,7 @@ import type { HeldFollowUpInfo } from "@terminalx/portable/workspace";
 import { writeRemoteFile } from "@terminalx/portable/workspaceFiles";
 import { useConversationView } from "@/lib/conversationView";
 import { cancelComposerSend, clearComposerSendError, composerSendScope, dismissComposerSendNotice, hasArrived, useComposerSend } from "@/lib/composerSends";
-import { getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
+import { appendToDraftAndFocus, getDraft, notifyDraftInjected, setDraft, useDraft } from "@/lib/drafts";
 import { runTerminalOpen, showError } from "@/lib/errorToasts";
 import { useSessionIsGit } from "@/lib/quickChats";
 import { hasEscapeOverlay, useShortcut, useShortcutKeycaps } from "@/lib/hotkeys";
@@ -56,7 +56,7 @@ import { McpStatusControl } from "@/components/chat/mcp/McpStatusControl";
 import { terminalViewSlashCommand, type AppSlashCommandName } from "@/components/chat/slashCommands";
 import { LinkDirectoryDialog } from "@/components/chat/LinkDirectoryDialog";
 import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
-import { useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
+import { sayNoFavourite, useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
 import { isLateQuestionPutAway, lateQuestionKey, putLateQuestionAway } from "@/lib/lateQuestions";
 import {
   buildUnifiedModelChoices,
@@ -92,14 +92,15 @@ import { addTab, removeTab, useSessionSelector } from "@/lib/sessions";
 import { withAutoPr } from "@/lib/autoPr";
 import { SessionAutoPrMenu } from "@/components/chat/AutoPrMenu";
 import { SessionPipelineAttentionBanner } from "@/components/chat/PipelineAttentionBanner";
-import { checkoutRefusalNotice, classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, recoveryFromEvents, unsupportedCommandNotice } from "@/lib/recovery";
+import { checkoutRefusalNotice, classifyRecovery, CONTINUE_PROMPT, isContextLimitError, isInvalidRequestError, requestRefusalNotice, RECOVERY_MESSAGES, RECOVERY_PROMPT, unsupportedCommandNotice } from "@/lib/recovery";
 import { actionReports, inputOf, RecoveryReports, reporterFor, useExposure, type RecoveryAction, type Surface } from "@/lib/recoveryReports";
 import { contextMaxForUsage, type FileRef, type ImageRef, type RecoveryKind } from "@/types/events";
 import { RecoveryBanner } from "./RecoveryBanner";
 import { otherCodeNotice } from "@/lib/recovery";
 import { CutOffTurnNotice } from "./CutOffTurnNotice";
+import { noteSecretApproved } from "@/lib/secretApprovals";
 import { CodexProjectNotice } from "./CodexProjectNotice";
-import { DEFAULT_AUTO_RESUME_SNOOZE_MS, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
+import { DEFAULT_AUTO_RESUME_SNOOZE_MS, isAutoResumePending, useRemoteSessionAutoResume, useSessionAutoResume, type AutoResumeControls } from "@/lib/sessionAutoResume";
 import { switchTarget, useOrgLoginOwner, type OrgLimit } from "./OrgUsageLimitCard";
 import { getAccount, useAccount } from "@/lib/account";
 import { cloudSessionWebUrl } from "@/lib/cloudWorkspaceLinks";
@@ -419,7 +420,7 @@ export function TabView({
   // worked out again for it, and a new event costs as much in a long
   // conversation as in a short one.
   const view = useConversationView(log, conversation);
-  const events = view.events();
+  const eventVersion = view.eventVersion();
   const talked = view.conversationsWithMessages();
   // The ones before the current that have anything in them, newest first.
   // While older tail pages remain unloaded, keep recorded past conversations
@@ -428,7 +429,7 @@ export function TabView({
     () => (tab.history ?? []).filter((past) => log.hasMoreOlder || talked.has(past.id ?? null)).reverse(),
     [tab.history, talked, log.hasMoreOlder],
   );
-  const eventRecovery = useMemo(() => (readOnly ? null : recoveryFromEvents(events)), [events, readOnly]);
+  const eventRecovery = readOnly ? null : view.recovery();
   // PRO-30: on a shared cloud workspace, who may send, stop and answer here.
   const shared = backend.collab ?? null;
   const collab = useCollab(shared?.key ?? `local:${session.id}`);
@@ -487,12 +488,7 @@ export function TabView({
   const recovery = readOnly ? null
     : backend.caps.recovery ? eventRecovery ?? (tab.status !== "in_progress" ? currentLocalError?.recovery ?? null : null)
     : orgUsageLimit ? "usage_limit" : null;
-  const loginTurn = useMemo(() => {
-    for (let i = events.length - 1; i >= 0; i--) {
-      const ev = events[i];
-      if (!ev.subagent && ev.payload.type === "user_message" && !ev.payload.queued && ev.payload.text !== RECOVERY_PROMPT) return ev.seq;
-    }
-  }, [events]);
+  const loginTurn = view.lastUserTurnSeq();
 
   // One headless OAuth sign-in and one automatic authenticated retry belong to this turn.
   // Replacing or unmounting its view revokes even work already awaiting Stop.
@@ -664,7 +660,8 @@ export function TabView({
   useNoticeDeferral(active && (terminalMode || !readOnly) && (!!recovery || tab.status === "waiting"));
   // Whether the session's checkout differs from where the conversation
   // started, by tree diff, so a shell heredoc counts as much as an edit tool.
-  const range = useMemo(() => changeRange(events, session.baseRef), [events, session.baseRef]);
+  const changeEvents = view.changeRangeEvents();
+  const range = useMemo(() => changeRange(changeEvents, session.baseRef), [changeEvents, session.baseRef]);
   const changes = useChanges(local ? (session.cwd ? localGitSource(session.cwd) : undefined) : gitSource, range, isGit && active && !live && !optimistic);
 
   // What of this tab's warnings is on screen, and what is pressed about them (#815). A local tab's only: a
@@ -745,9 +742,12 @@ export function TabView({
   // A cloud or machine tab's runtime holds its follow-ups itself (#1328); a local tab's are in its events.
   const remoteFollowUps = backend.outbox?.followUps(tab.id) ?? NO_FOLLOW_UPS;
   const remoteFollowUpsPaused = backend.outbox?.followUpsPaused?.(tab.id) ?? false;
+  /** While the chat waits for its limit, only "Send now" in the queue goes past the wait, not a new message. */
+  const waitsForLimit = useRef(false);
+  const localHeldQueue = view.heldQueue();
   const heldQueue = useMemo(
-    () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : heldQueueFrom(events)),
-    [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, events],
+    () => (backend.outbox ? heldQueueFromFollowUps(remoteFollowUps, remoteFollowUpsPaused) : localHeldQueue),
+    [backend.outbox, remoteFollowUps, remoteFollowUpsPaused, localHeldQueue],
   );
   useEffect(() => {
     noteTabHeldCount(tab.id, heldQueue.items.length);
@@ -817,7 +817,9 @@ export function TabView({
       }
       // A held follow-up's files (PRO-290) are stored now and held by reference, like a sent message's.
       const currentFollowUps = getPrefs().followUps ?? followUps;
-      const route = files?.length && !backend.storeFiles ? "now" : followUpRoute(currentFollowUps, alternate);
+      const asked = followUpRoute(currentFollowUps, alternate);
+      // At the plan's limit a message sent now would only be refused, and end the wait: it joins the queue.
+      const route = files?.length && !backend.storeFiles ? "now" : asked === "now" && waitsForLimit.current ? "hold" : asked;
       // "Now" on a cloud or machine tab whose runtime holds follow-ups (#1328): into the running turn,
       // as a local CLI takes a message mid-turn. Words only: a command, a goal or an attachment is held.
       const steerNow = !local && !!backend.changeHeldQueue && backend.caps.steer && route === "now" && tab.status === "in_progress"
@@ -829,7 +831,7 @@ export function TabView({
         const out = steerNow
           ? await backend.steer(tab.id, text).then(() => ({ events: [], queued: true }))
           : held
-          ? await backend.changeHeldQueue!(tab.id, { type: "enqueue", text, images, ...(stored?.length ? { files: stored } : {}), sendNow: route === "interrupt" })
+          ? await backend.changeHeldQueue!(tab.id, { type: "enqueue", text, images, ...(stored?.length ? { files: stored } : {}), sendNow: route === "interrupt" && !waitsForLimit.current })
           : await (files?.length
             ? backend.send(tab.id, text, images, { pressedAt, files, ...(carriesHandoff ? { handoff: true } : {}) })
             : local
@@ -1082,7 +1084,10 @@ export function TabView({
   // The message being sent, until its own event is in the conversation: the
   // runtime's broadcast of it can come before its answer to the send.
   const pendingMessage = sendState.pending?.message ?? null;
-  const sending = useMemo(() => (pendingMessage && !readOnly && !hasArrived(events, pendingMessage) ? pendingMessage : null), [pendingMessage, events, readOnly]);
+  const sending = useMemo(
+    () => (pendingMessage && !readOnly && !hasArrived(view.events(), pendingMessage) ? pendingMessage : null),
+    [pendingMessage, view, eventVersion, readOnly],
+  );
   // "Copy link to turn" (G29): app link for local tabs; workspace web link with session/tab/turn for cloud tabs.
   const turnLinkFor = useMemo(() => {
     if (local) return (turnKey: string) => tabLinkFor(session.id, tab.id, turnKey);
@@ -1258,6 +1263,8 @@ export function TabView({
   const retry = (model?: string, surface: Surface = "banner", effort?: string | null) => {
     if (!model && recovery === "signed_out" && signInAgent && !loginIncident.cancelled) return requestSignIn();
     cancelLogin();
+    // The limit was the other model's: what waited for it follows this turn. A queue the person holds stays held.
+    const letGo = !!model && heldQueue.items.length > 0 && !heldQueue.paused && heldQueue.waitsForLimit?.until !== undefined;
     return recover(model ? "choose_model" : "retry", surface, async () => {
       // Await confirmed local exit before starting a replacement. Remote
       // outcomes remain unknown and the continuation asks to verify them.
@@ -1267,7 +1274,10 @@ export function TabView({
         if (effort !== undefined) await backend.setEffort(tab.id, effort);
         backend.patchTab(tab.id, { model, ...(effort !== undefined ? { effort } : {}) });
       }
-      return backend.send(tab.id, RECOVERY_PROMPT, []);
+      const out = await backend.send(tab.id, RECOVERY_PROMPT, []);
+      // The stop above paused the queue. Refused, it stays so, and shows Resume.
+      if (letGo) await changeHeldQueue({ type: "pause", paused: false }).catch(() => {});
+      return out;
     });
   };
 
@@ -1691,6 +1701,7 @@ export function TabView({
     ],
   );
 
+  const addToChat = useCallback((text: string) => { appendToDraftAndFocus(tab.id, text); }, [tab.id]);
   const applyFavouriteByIndex = useCallback(
     (index: number) => {
       const fav = getFavourites()[index];
@@ -1706,7 +1717,10 @@ export function TabView({
       }
       const slotNumber = (index + 1) as LoadoutSlotIndex;
       const loadout = getModelLoadoutSlot(slotNumber);
-      if (!loadout) return false;
+      if (!loadout) {
+        sayNoFavourite(index);
+        return true;
+      }
       void switchModel({
         provider: loadout.provider,
         model: loadout.model,
@@ -1750,6 +1764,8 @@ export function TabView({
           () => backend.respondPermission(tab.id, requestId, optionId, message, secretHandleId));
         if (outcome === "already_answered") {
           setPermissionNotice("This request was already answered or is no longer open.");
+        } else if (secretHandleId && local && outcome !== "sending") {
+          noteSecretApproved(secretHandleId, backend.logSessionId, tab.id);
         }
         return outcome;
       } catch (e) {
@@ -1958,7 +1974,8 @@ export function TabView({
     [transcript, outbox, outboxEntries, outboxFollowUps],
   );
   // #1291: a cloud tab's messages on their way, drawn at the transcript's end as Queued cards until the conversation has them.
-  const pendingMessages = usePendingCloudMessages(`${backend.key}:${tab.id}`, outboxEntries, outboxFollowUps, events, tab.historyRead !== false);
+  const cloudPendingEvents = outboxEntries.length > 0 || outboxFollowUps.length > 0 ? view.events() : view.tailEvents();
+  const pendingMessages = usePendingCloudMessages(`${backend.key}:${tab.id}`, outboxEntries, outboxFollowUps, cloudPendingEvents, tab.historyRead !== false);
   const chatPending = useMemo(() => (heldInTray ? pendingMessages.filter((message) => message.phase !== "held") : pendingMessages), [heldInTray, pendingMessages]);
   const resendCommand = useCallback((entry: OutboxEntry) => {
     if (!outbox) return;
@@ -2239,8 +2256,14 @@ export function TabView({
         switchAccountLabel: autoResumeSwitchTarget
           ? `Switch to ${autoResumeSwitchTarget.label}`
           : undefined,
+        queued: heldQueue.waitsForLimit?.until !== undefined && !heldQueue.paused ? heldQueue.items.length : 0,
       }
     : null;
+  // A message written while the chat waits for its limit joins the queue, and goes out when the limit resets.
+  const limitWaits = local && !working && isAutoResumePending(localAutoResumeState.entry) && !localAutoResumeState.entry?.cutOff;
+  waitsForLimit.current = limitWaits;
+  // The limit's card is above the queue then (`recoveryBanner`), and names the reset.
+  const limitSaid = recovery === "usage_limit" && !orgLimit && transcript.rateLimit?.resetsAt != null;
   const remoteMachineId = !local ? parseMachineKey(backend.key)?.machineId : undefined;
   const cloudWorkspaceName = cloudParsed
     ? (findCloudWorkspace(getCloudCatalog(), cloudParsed.orgId, cloudParsed.workspaceId)?.workspace.name ?? session.title ?? "Cloud VM")
@@ -2291,7 +2314,8 @@ export function TabView({
     && autoResumeControl?.entry.cutOff?.cause === "restarted" && !!lastTurn && Date.parse(lastTurn.ts) <= autoResumeControl.entry.armedAtMs // Not one that somebody began since.
     && (["armed", "snoozed", "dispatching", "exhausted"].includes(autoResumeControl.entry.status)
       // Restarted once more before it went on: only the person says whether it still should.
-      || autoResumeControl.entry.cancelReason === "restart_requires_confirmation");
+      || autoResumeControl.entry.cancelReason === "restart_requires_confirmation"
+      || autoResumeControl.entry.cancelReason === "all_stopped");
   const failureSignIn = signInAgent
     ? {
         label: "Sign in & retry",
@@ -2906,6 +2930,7 @@ export function TabView({
       onEnsureAllLoaded={local && !terminalTab ? handleEnsureAllLoaded : undefined}
       progressing={live && tab.status === "in_progress" && !recovery && !transcript.pendingAsks.length}
       answering={answering || deciding || recovering || !backend.caps.write}
+      onAddToChat={readOnly ? undefined : addToChat}
       onAnswerPermission={answerPermission}
       onAnswerQuestions={answerQuestions}
       onCancelAsk={interrupts ? interrupt : undefined}
@@ -3016,7 +3041,7 @@ export function TabView({
           tabId={tab.id}
           canSteer={canSteer}
           onSteer={steer}
-          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={working}
+          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={working} limitSaid={limitSaid}
             onEditingChange={setEditingHeldIndex}
             onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}
@@ -3067,6 +3092,7 @@ export function TabView({
             busy: working,
             canSteer: composerCanSteer,
             queuedCount: heldQueue.items.length,
+            waitsForLimit: limitWaits && !!backend.changeHeldQueue,
             onSendWithTrack: sendWithTrack,
             onAskSideQuestion: askSideQuestionResponder,
             onCancelSideQuestion: canAskSideQuestion ? cancelActiveSideQuestion : undefined,

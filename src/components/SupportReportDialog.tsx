@@ -20,20 +20,26 @@ const LABEL = "grid gap-1.5 text-xs font-medium text-foreground";
 const words = (part: string) => { const text = part.replaceAll("-", " "); return text.charAt(0).toUpperCase() + text.slice(1); };
 const moment = (at: number) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-const openEvent = "terminalx-open-support-report";
-export function openSupportReport() {
-  window.dispatchEvent(new Event(openEvent));
-}
+import {
+  consumePendingSupportReportOpen,
+  openSupportReport,
+  SUPPORT_REPORT_OPEN_EVENT,
+} from "@/lib/supportReportDialog";
+
+export { openSupportReport };
 
 export function SupportReportDialog() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => consumePendingSupportReportOpen());
   const [retainAttempt, setRetainAttempt] = useState(false);
   const account = useAccount();
   const revision = account.status.state === "signed-in" ? account.status.context?.revision : undefined;
   useEffect(() => {
-    const show = () => setOpen(true);
-    window.addEventListener(openEvent, show);
-    return () => window.removeEventListener(openEvent, show);
+    const show = () => {
+      consumePendingSupportReportOpen();
+      setOpen(true);
+    };
+    window.addEventListener(SUPPORT_REPORT_OPEN_EVENT, show);
+    return () => window.removeEventListener(SUPPORT_REPORT_OPEN_EVENT, show);
   }, []);
   return <Dialog open={open} onOpenChange={(value) => { if (value) setOpen(true); }}>
     {(open || retainAttempt) && <ReportForm key={revision} revision={revision} close={(keepAttempt) => {

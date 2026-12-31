@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ThisComputer } from "@/lib/platform";
 import { Check, ChevronDown, Cloud, Folder, Laptop, Plus, RefreshCw, Server } from "@/icons";
+import { homeLike } from "@/lib/homePath";
 import { compareProjectNames, focusProjectSearchOnArrowUp, keepProjectSearchFocus as keepSearchFocus, ProjectPickerSearch } from "./ProjectPickerSearch";
 import { WorkspaceRpcError, type MachineProject, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
 import { RemoteGit } from "@terminalx/portable/workspaceGit";
@@ -187,11 +188,6 @@ export function StartOnMachineMenu({ wantedProject, disabled, onPick, label = "S
   );
 }
 
-/** "~/code/terminalx": a home-relative path, as the screens write one. */
-function homePath(path: string): string {
-  return path.replace(/^\/Users\/[^/]+(?=\/|$)/, "~").replace(/^\/home\/[^/]+(?=\/|$)/, "~");
-}
-
 export interface CloudWhere {
   orgId: string;
   orgName: string;
@@ -280,7 +276,7 @@ export function WhereMenu({
                 <>
                   {" · "}
                   {localWorktree ? "New worktree in " : "In "}
-                  <span className="font-mono text-xs">{homePath(localProject.path)}</span>
+                  <span className="font-mono text-xs" title={localProject.path}>{homeLike(localProject.path)}</span>
                 </>
               )}
             </>

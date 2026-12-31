@@ -61,6 +61,12 @@ pub(crate) struct FileStamp {
     ctime_nsec: i64,
 }
 
+impl FileStamp {
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+}
+
 pub(crate) fn file_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
     match fs::metadata(path) {
         Ok(meta) => {
@@ -92,7 +98,16 @@ pub(crate) fn file_stamp(path: &Path) -> std::io::Result<Option<FileStamp>> {
 pub fn root() -> Result<PathBuf> {
     let root = match state_home_env() {
         Some(p) => PathBuf::from(p),
-        None => dirs::home_dir().context("no home directory")?.join(".raccoon"),
+        None => {
+            #[cfg(test)]
+            anyhow::bail!(
+                "refusing to use a live TerminalX data directory in tests; call crate::store::temp_home() or set an isolated TERMINALX_HOME"
+            );
+            #[cfg(not(test))]
+            {
+                dirs::home_dir().context("no home directory")?.join(".raccoon")
+            }
+        }
     };
     #[cfg(windows)]
     harden_root(&root)?;
@@ -127,8 +142,188 @@ fn harden_root(root: &Path) -> Result<()> {
 
 /// Resolve the state directory. TERMINALX_HOME is canonical; RACCOON_HOME is
 /// accepted during migration when the canonical variable is unset.
+///
+/// Under `cfg(test)`, a live TerminalX data directory (such as `~/.raccoon`,
+/// `~/.terminalx/data`, or an inherited `TERMINALX_HOME` belonging to a parent
+/// TerminalX runtime whose hook/control socket lives inside it) is ignored so
+/// unit tests run inside a TerminalX agent session can never mutate live state.
 pub fn state_home_env() -> Option<String> {
-    std::env::var("TERMINALX_HOME").ok().or_else(|| std::env::var("RACCOON_HOME").ok())
+    let value = std::env::var("TERMINALX_HOME")
+        .ok()
+        .or_else(|| std::env::var("RACCOON_HOME").ok())?;
+    #[cfg(test)]
+    if is_protected_live_home_in_test(Path::new(&value)) {
+        return None;
+    }
+    Some(value)
+}
+
+#[cfg(test)]
+static INHERITED_CONTROL_SOCKETS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
+    [crate::hooks::CONTROL_SOCKET_ENV, crate::hooks::SOCKET_ENV]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .collect()
+});
+
+#[cfg(test)]
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(component.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+fn same_path_or_canonical(a: &Path, b: &Path) -> bool {
+    if normalize_lexical(a) == normalize_lexical(b) {
+        return true;
+    }
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(ca), Ok(cb)) if ca == cb)
+}
+
+#[cfg(test)]
+fn dir_contains_path(dir: &Path, child: &Path) -> bool {
+    let lex_dir = normalize_lexical(dir);
+    let lex_child = normalize_lexical(child);
+    if lex_child.starts_with(&lex_dir) {
+        return true;
+    }
+    if let Ok(canon_dir) = fs::canonicalize(dir) {
+        if let Ok(canon_child) = fs::canonicalize(child) {
+            return canon_child.starts_with(&canon_dir);
+        }
+        if let Some(parent) = child.parent() {
+            if let Ok(canon_parent) = fs::canonicalize(parent) {
+                return canon_parent.starts_with(&canon_dir);
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+fn windows_pipe_prefix_for(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(path.to_string_lossy().to_lowercase().as_bytes());
+    format!(r"\\.\pipe\terminalx-{:x}", digest)
+}
+
+#[cfg(test)]
+fn socket_matches_windows_pipe(candidate: &Path, socket: &Path) -> bool {
+    let socket_str = socket.to_string_lossy().to_lowercase();
+    if !socket_str.starts_with(r"\\.\pipe\terminalx-") {
+        return false;
+    }
+    let matches_prefix = |prefix: String| {
+        socket_str == prefix
+            || socket_str
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.starts_with('-'))
+    };
+    if let Ok(canon) = crate::paths::Canonical::canonical(candidate) {
+        if matches_prefix(windows_pipe_prefix_for(&canon)) {
+            return true;
+        }
+    }
+    matches_prefix(windows_pipe_prefix_for(&normalize_lexical(candidate)))
+        || matches_prefix(windows_pipe_prefix_for(candidate))
+}
+
+#[cfg(test)]
+fn unix_long_path_socket_fallback(candidate: &Path, socket: &Path) -> bool {
+    // Match `hooks::own_socket_path`'s Unix temp-dir fallback: when
+    // `<candidate>/run/hooks-<suffix>.sock` exceeds `sun_path`, the live
+    // runtime listens at `<temp>/terminalx-<suffix>-<rand>/hooks.sock`.
+    if socket.file_name().and_then(|name| name.to_str()) != Some("hooks.sock") {
+        return false;
+    }
+    let Some(dir_name) = socket
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+    else {
+        return false;
+    };
+    let Some(rest) = dir_name.strip_prefix("terminalx-") else {
+        return false;
+    };
+    let Some((suffix, rand)) = rest.rsplit_once('-') else {
+        return false;
+    };
+    if suffix.is_empty()
+        || rand.is_empty()
+        || !suffix.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    {
+        return false;
+    }
+    const SUN_PATH: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+        108
+    } else {
+        104
+    };
+    let socket_name = format!("hooks-{suffix}.sock");
+    let lexical_len = normalize_lexical(candidate)
+        .join("run")
+        .join(&socket_name)
+        .to_string_lossy()
+        .len();
+    let canonical_len = fs::canonicalize(candidate)
+        .ok()
+        .map(|canon| {
+            canon
+                .join("run")
+                .join(&socket_name)
+                .to_string_lossy()
+                .len()
+        })
+        .unwrap_or(0);
+    lexical_len >= SUN_PATH || canonical_len >= SUN_PATH
+}
+
+#[cfg(test)]
+fn is_protected_live_home(
+    candidate: &Path,
+    user_home: Option<&Path>,
+    inherited_sockets: &[PathBuf],
+) -> bool {
+    if candidate.to_string_lossy().trim().is_empty() {
+        return true;
+    }
+    if let Some(home) = user_home {
+        for protected in [
+            home.join(".raccoon"),
+            home.join(".terminalx"),
+            home.join(".terminalx").join("data"),
+        ] {
+            if same_path_or_canonical(candidate, &protected) {
+                return true;
+            }
+        }
+    }
+    inherited_sockets.iter().any(|socket| {
+        dir_contains_path(candidate, socket)
+            || socket_matches_windows_pipe(candidate, socket)
+            || unix_long_path_socket_fallback(candidate, socket)
+    })
+}
+
+#[cfg(test)]
+fn is_protected_live_home_in_test(candidate: &Path) -> bool {
+    let home = dirs::home_dir();
+    is_protected_live_home(candidate, home.as_deref(), &INHERITED_CONTROL_SOCKETS)
 }
 
 pub fn ensure_dir(p: PathBuf) -> Result<PathBuf> {
@@ -204,6 +399,87 @@ fn invalidate_log_path_cache(path: &Path) {
     if path.file_name().is_some_and(|name| name == "index.json") {
         LOG_PATH_CACHE.lock().unwrap_or_else(|e| e.into_inner()).by_index.remove(path);
     }
+}
+
+fn classify_reset_log_value(val: Option<&serde_json::Value>) -> Option<ResetLogEntry> {
+    match val {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(id)) if uuid::Uuid::parse_str(id).is_ok() => {
+            Some(ResetLogEntry::Valid(id.clone()))
+        }
+        Some(_) => Some(ResetLogEntry::Invalid),
+    }
+}
+
+/// Advance a warm `LOG_PATH_CACHE` entry's stamp after an index write that left
+/// every tab's `resetLogId` untouched, avoiding a disk re-read and JSON re-parse
+/// on the next `log_path_in` call. Evicts the entry if stamps disagree.
+pub(crate) fn refresh_log_path_cache_stamp(
+    index_path: &Path,
+    prev_stamp: Option<FileStamp>,
+    post_stamp: Option<FileStamp>,
+) {
+    let mut cache = LOG_PATH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match (prev_stamp, post_stamp) {
+        (Some(prev), Some(post)) => {
+            if let Some(entry) = cache.by_index.get_mut(index_path) {
+                if entry.stamp == Some(prev) {
+                    entry.stamp = Some(post);
+                    return;
+                }
+                if entry.stamp == Some(post) {
+                    return;
+                }
+            }
+            cache.by_index.remove(index_path);
+        }
+        _ => {
+            cache.by_index.remove(index_path);
+        }
+    }
+}
+
+/// Refresh an existing `LOG_PATH_CACHE` entry directly from an already-in-memory
+/// index snapshot after writing `sessions/index.json` so `log_path_in` never
+/// re-reads and re-parses the file just written by this process.
+pub(crate) fn sync_log_path_cache_from_index(
+    index_path: &Path,
+    post_stamp: Option<FileStamp>,
+    sessions: &[index::SessionEntry],
+    closed_tabs: &[index::ClosedTab],
+) {
+    let mut cache = LOG_PATH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(stamp) = post_stamp else {
+        cache.by_index.remove(index_path);
+        return;
+    };
+    if !cache.by_index.contains_key(index_path) {
+        return;
+    }
+    let mut entries = HashMap::new();
+    // Active tabs take precedence over closed tabs, matching `parse_reset_log_entries`.
+    for session in sessions {
+        for tab in &session.tabs {
+            if let Some(entry) = classify_reset_log_value(tab.unknown.get("resetLogId")) {
+                entries.entry((session.id.clone(), tab.id.clone())).or_insert(entry);
+            }
+        }
+    }
+    for closed in closed_tabs {
+        if let Some(entry) = classify_reset_log_value(closed.tab.unknown.get("resetLogId")) {
+            entries.entry((closed.session_id.clone(), closed.tab.id.clone())).or_insert(entry);
+        }
+    }
+    cache.tick = cache.tick.wrapping_add(1);
+    let tick = cache.tick;
+    cache.by_index.insert(
+        index_path.to_path_buf(),
+        CachedLogPaths {
+            stamp: Some(stamp),
+            entries,
+            last_used: tick,
+        },
+    );
 }
 
 fn parse_reset_log_entries(index_path: &Path) -> Result<HashMap<(String, String), ResetLogEntry>> {
@@ -341,7 +617,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Atomic write+rename without `fsync`/`F_FULLFSYNC`, for derived or ephemeral
 /// caches that can be rebuilt on crash and must not stall on NVMe flush barriers.
 pub fn write_atomic_nosync(path: &Path, bytes: &[u8]) -> Result<()> {
-    write_atomic_inner(path, bytes, false, || false).map(|_| ())
+    write_atomic_inner(path, bytes, false, true, || false).map(|_| ())
 }
 
 /// [`write_atomic`], asking `abandon` once the new bytes are written and
@@ -351,14 +627,20 @@ pub fn write_atomic_nosync(path: &Path, bytes: &[u8]) -> Result<()> {
 /// which another program's write to `path` is lost: one landing after
 /// `abandon` answered and before the rename is still replaced.
 pub fn write_atomic_unless(path: &Path, bytes: &[u8], abandon: impl FnOnce() -> bool) -> Result<bool> {
-    write_atomic_inner(path, bytes, true, abandon)
+    write_atomic_inner(path, bytes, true, true, abandon)
 }
 
 fn temp_path(path: &Path) -> PathBuf {
     path.with_extension(format!("tmp.{}", std::process::id()))
 }
 
-fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, abandon: impl FnOnce() -> bool) -> Result<bool> {
+fn write_atomic_inner(
+    path: &Path,
+    bytes: &[u8],
+    sync: bool,
+    invalidate_log_cache: bool,
+    abandon: impl FnOnce() -> bool,
+) -> Result<bool> {
     let _guard = write_lock_for(path).lock().unwrap_or_else(|e| e.into_inner());
     let tmp = temp_path(path);
     let written = (|| -> Result<()> {
@@ -393,7 +675,9 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool, abandon: impl FnOnc
     if sync {
         sync_parent_dir(path);
     }
-    invalidate_log_path_cache(path);
+    if invalidate_log_cache {
+        invalidate_log_path_cache(path);
+    }
     Ok(true)
 }
 
@@ -511,6 +795,12 @@ fn create_private(path: &Path, _keep: Option<u32>) -> std::io::Result<fs::File> 
 pub fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(value)?;
     write_atomic(path, &bytes)
+}
+
+/// Write pre-serialized bytes atomically, optionally letting the caller manage
+/// `LOG_PATH_CACHE` synchronization for `sessions/index.json`.
+pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8], invalidate_log_cache: bool) -> Result<()> {
+    write_atomic_inner(path, bytes, true, invalidate_log_cache, || false).map(|_| ())
 }
 
 pub fn write_json_nosync<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -883,6 +1173,185 @@ mod tests {
             "denied",
         )));
         assert!(!is_ignorable_dir_sync_error(&std::io::Error::from_raw_os_error(libc::EIO)));
+    }
+
+    #[test]
+    fn protected_live_home_classifier_catches_default_and_inherited_runtime_homes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_home = dir.path().join("home");
+        let custom_live = dir.path().join("srv-terminalx-data");
+        let long_live = dir.path().join("a".repeat(95)).join("live-data");
+        let isolated_tmp = dir.path().join("iso");
+        fs::create_dir_all(fake_home.join(".raccoon")).unwrap();
+        fs::create_dir_all(fake_home.join(".terminalx/data")).unwrap();
+        fs::create_dir_all(custom_live.join("run")).unwrap();
+        fs::create_dir_all(long_live.join("run")).unwrap();
+        fs::create_dir_all(&isolated_tmp).unwrap();
+
+        let socket = custom_live.join("run/hooks-4242.sock");
+        let sockets = vec![socket];
+
+        assert!(is_protected_live_home(Path::new(""), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&fake_home.join(".raccoon"), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&fake_home.join(".raccoon/"), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&fake_home.join(".terminalx/data"), Some(&fake_home), &[]));
+        assert!(is_protected_live_home(&custom_live, Some(&fake_home), &sockets));
+        assert!(
+            !is_protected_live_home(&isolated_tmp, Some(&fake_home), &sockets),
+            "an explicit test tempdir must remain usable even when parent runtime sockets are inherited"
+        );
+
+        // Windows named pipes hash the home path into `\\.\pipe\terminalx-<sha256>[-<pid>]`.
+        let win_home = Path::new(r"C:\Users\Tester\CustomTerminalXData");
+        let win_other = Path::new(r"C:\Temp\IsolatedTestHome");
+        let shared_pipe = PathBuf::from(windows_pipe_prefix_for(win_home));
+        let launch_pipe = PathBuf::from(format!("{}-4242", windows_pipe_prefix_for(win_home)));
+        assert!(is_protected_live_home(win_home, Some(&fake_home), &[shared_pipe]));
+        assert!(is_protected_live_home(win_home, Some(&fake_home), std::slice::from_ref(&launch_pipe)));
+        assert!(
+            !is_protected_live_home(win_other, Some(&fake_home), std::slice::from_ref(&launch_pipe)),
+            "an isolated Windows tempdir must remain usable when a parent runtime pipe is inherited"
+        );
+
+        // Unix long-path socket fallbacks live under `<temp>/terminalx-<pid>-<rand>/hooks.sock`.
+        let fallback_socket = PathBuf::from("/tmp/terminalx-4242-abc123/hooks.sock");
+        assert!(is_protected_live_home(&long_live, Some(&fake_home), std::slice::from_ref(&fallback_socket)));
+        assert!(
+            !is_protected_live_home(&isolated_tmp, Some(&fake_home), std::slice::from_ref(&fallback_socket)),
+            "a short isolated tempdir must remain usable when a long-path fallback socket is inherited"
+        );
+    }
+
+    #[test]
+    fn eval_store_root_refuses_live_terminalx_home_in_tests() {
+        const CHILD_CASE: &str = "TERMINALX_TEST_STORE_LIVE_HOME_CASE";
+        if let Ok(case) = std::env::var(CHILD_CASE) {
+            match case.as_str() {
+                "unset"
+                | "live-socket"
+                | "live-windows-pipe"
+                | "live-unix-long-fallback"
+                | "default-raccoon"
+                | "default-terminalx-data" => {
+                    assert!(
+                        state_home_env().is_none(),
+                        "{case}: state_home_env() must ignore protected live home"
+                    );
+                    assert!(
+                        root().is_err(),
+                        "{case}: store::root() must refuse to touch live home"
+                    );
+                    assert!(
+                        crate::status::usage::pace::history_path().is_none(),
+                        "{case}: usage pace history_path() must not resolve into live home"
+                    );
+                    assert!(
+                        crate::agent_data::claude_projects_root().is_none(),
+                        "{case}: agent_data::claude_projects_root() must not resolve into live home"
+                    );
+                }
+                "isolated-with-parent-socket" | "isolated-with-parent-pipe" => {
+                    let expected = std::env::var("TERMINALX_TEST_EXPECTED_HOME").unwrap();
+                    assert_eq!(state_home_env().as_deref(), Some(expected.as_str()));
+                    assert_eq!(root().unwrap(), PathBuf::from(expected));
+                }
+                other => panic!("unexpected eval case: {other}"),
+            }
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let canary = dir.path().join("live-ssh-host-data");
+        let long_canary = dir.path().join("x".repeat(95)).join("live-data");
+        let isolated = dir.path().join("iso");
+        fs::create_dir_all(canary.join("run")).unwrap();
+        fs::create_dir_all(long_canary.join("run")).unwrap();
+        fs::create_dir_all(&isolated).unwrap();
+        let canary_socket = canary.join("run/hooks-12345.sock");
+        fs::write(&canary_socket, b"").unwrap();
+        let canary_pipe = PathBuf::from(format!(
+            "{}-12345",
+            windows_pipe_prefix_for(
+                &crate::paths::Canonical::canonical(&canary).unwrap_or_else(|_| canary.clone())
+            )
+        ));
+        let fallback_socket = PathBuf::from("/tmp/terminalx-12345-rand99/hooks.sock");
+
+        // On Unix, `dirs::home_dir()` honors `HOME`, so we test against a temp
+        // fake home. On Windows, `dirs::home_dir()` queries `FOLDERID_Profile`
+        // and ignores `HOME`/`USERPROFILE`, so we pass `<real_home>/.raccoon`
+        // without creating anything there (the guard rejects it before `ensure_dir`).
+        #[cfg(unix)]
+        let default_home = {
+            let fake_home = dir.path().join("fake-home");
+            fs::create_dir_all(fake_home.join(".raccoon")).unwrap();
+            fs::create_dir_all(fake_home.join(".terminalx/data")).unwrap();
+            fake_home
+        };
+        #[cfg(windows)]
+        let default_home = dirs::home_dir().expect("Windows user profile directory");
+
+        let exe = std::env::current_exe().unwrap();
+        let run_case = |case: &str, configure: &dyn Fn(&mut std::process::Command)| {
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.arg("--exact")
+                .arg("store::tests::eval_store_root_refuses_live_terminalx_home_in_tests")
+                .arg("--nocapture")
+                .env(CHILD_CASE, case)
+                .env_remove("TERMINALX_HOME")
+                .env_remove("RACCOON_HOME")
+                .env_remove(crate::hooks::CONTROL_SOCKET_ENV)
+                .env_remove(crate::hooks::SOCKET_ENV);
+            #[cfg(unix)]
+            cmd.env("HOME", &default_home);
+            configure(&mut cmd);
+            let output = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success(),
+                "eval case '{case}' failed:\nstdout:\n{stdout}\nstderr:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                stdout.contains("1 passed;"),
+                "eval case '{case}' ran 0 tests:\nstdout:\n{stdout}"
+            );
+        };
+
+        run_case("unset", &|_| {});
+        run_case("live-socket", &|cmd| {
+            cmd.env("TERMINALX_HOME", &canary)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_socket)
+                .env(crate::hooks::SOCKET_ENV, &canary_socket);
+        });
+        run_case("live-windows-pipe", &|cmd| {
+            cmd.env("TERMINALX_HOME", &canary)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_pipe)
+                .env(crate::hooks::SOCKET_ENV, &canary_pipe);
+        });
+        run_case("live-unix-long-fallback", &|cmd| {
+            cmd.env("TERMINALX_HOME", &long_canary)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &fallback_socket)
+                .env(crate::hooks::SOCKET_ENV, &fallback_socket);
+        });
+        run_case("default-raccoon", &|cmd| {
+            cmd.env("TERMINALX_HOME", default_home.join(".raccoon"));
+        });
+        run_case("default-terminalx-data", &|cmd| {
+            cmd.env("TERMINALX_HOME", default_home.join(".terminalx/data"));
+        });
+        run_case("isolated-with-parent-socket", &|cmd| {
+            cmd.env("TERMINALX_HOME", &isolated)
+                .env("TERMINALX_TEST_EXPECTED_HOME", &isolated)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_socket)
+                .env(crate::hooks::SOCKET_ENV, &canary_socket);
+        });
+        run_case("isolated-with-parent-pipe", &|cmd| {
+            cmd.env("TERMINALX_HOME", &isolated)
+                .env("TERMINALX_TEST_EXPECTED_HOME", &isolated)
+                .env(crate::hooks::CONTROL_SOCKET_ENV, &canary_pipe)
+                .env(crate::hooks::SOCKET_ENV, &canary_pipe);
+        });
     }
 }
 

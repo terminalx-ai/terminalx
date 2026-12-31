@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Result};
 
-use super::{save_file_at, transaction, unsaved, working_copy_at, workspace_ports, IndexFile, SessionEntry};
+use super::{load_for_update_at, snapshot_session_reset_logs, transaction, unsaved, workspace_ports, IndexFile, OpenIndex, SerializeDelta, SessionEntry, Touched};
 
 /// How long changes may keep joining one commit. Without an end, a stream of
 /// them would hold the lock, and the first caller, for as long as it lasted.
@@ -45,10 +45,10 @@ type Outcome = Mutex<Option<std::result::Result<(), Arc<str>>>>;
 struct Commit {
     /// The lock every process takes to write the index. Released by dropping it.
     _lock: File,
-    file: IndexFile,
-    /// Changes in `file` that are not on the disk yet.
+    open: OpenIndex,
+    /// Changes in `open` that are not on the disk yet.
     changes: usize,
-    /// The last kept change ([`unsaved`]) that is in `file`.
+    /// The last kept change ([`unsaved`]) that is in `open`.
     kept: u64,
     since: Instant,
     outcome: Arc<Outcome>,
@@ -57,15 +57,15 @@ struct Commit {
 impl Commit {
     fn begin(path: &Path, lock: &Path, deadline: Instant) -> Result<Self> {
         let lock = transaction::write_lock_until(lock, deadline)?;
-        let file = working_copy_at(path)?;
-        Ok(Self { _lock: lock, file, changes: 0, kept: 0, since: Instant::now(), outcome: Arc::default() })
+        let open = load_for_update_at(path)?;
+        Ok(Self { _lock: lock, open, changes: 0, kept: 0, since: Instant::now(), outcome: Arc::default() })
     }
 
     /// Save, let go of the lock and say what became of it.
     fn finish(self, path: &Path) {
-        let Self { _lock, file, changes, kept, outcome, .. } = self;
+        let Self { _lock, open, changes, kept, outcome, .. } = self;
         // Nothing changed, or every change failed: the file stays as it is.
-        let saved = if changes == 0 { Ok(()) } else { save_file_at(path, file).map_err(|error| format!("{error:#}")) };
+        let saved = if changes == 0 { Ok(()) } else { open.save_at(path).map_err(|error| format!("{error:#}")) };
         // Before the lock is let go of: the next commit must not take in again
         // what this one saved, over what someone else changed since.
         match &saved {
@@ -189,28 +189,36 @@ pub(super) fn kept_only(path: &Path, lock: &Path, timeout: Duration) -> Result<(
 }
 
 /// What a change did.
-pub(super) enum Change<R> { Something(R), Nothing(R) }
+enum Change<R> { Something(R), Nothing(R) }
 
 /// Apply `change` to the whole index.
 pub(super) fn whole<R>(path: &Path, lock: &Path, timeout: Duration, change: impl FnOnce(&mut IndexFile) -> Result<R>) -> Result<R> {
-    maybe(path, lock, timeout, |file| change(file).map(Change::Something))
+    part(path, lock, timeout, |open| {
+        let places = (!open.file.workspace_ports.is_empty()).then(|| workspace_ports::locations(&open.file.sessions));
+        let result = change(&mut open.file)?;
+        if let Some(places) = places { workspace_ports::relocate(&mut open.file, &places); }
+        Ok((result, Touched { delta: SerializeDelta::Full, ports: None, reset_logs: true }))
+    })
 }
 
-/// [`whole`], for a change that may find nothing to do: it says so, having left
-/// the file as it was, and nothing is saved for it.
-pub(super) fn maybe<R>(path: &Path, lock: &Path, timeout: Duration, change: impl FnOnce(&mut IndexFile) -> Result<Change<R>>) -> Result<R> {
+/// Apply a change that says what it touched, so that only that is written out
+/// anew. When that is nothing, nothing is saved for it.
+pub(super) fn part<R>(path: &Path, lock: &Path, timeout: Duration, change: impl FnOnce(&mut OpenIndex) -> Result<(R, Touched)>) -> Result<R> {
     run(path, lock, timeout, |commit| {
         // The first change needs no copy to go back to: with nothing else in
         // it, a commit whose change failed is thrown away.
-        let before = (commit.changes > 0).then(|| commit.file.clone());
-        let places = workspace_ports::locations(&commit.file.sessions);
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let result = change(&mut commit.file)?;
-            workspace_ports::relocate(&mut commit.file, &places);
-            Ok(result)
-        }));
-        if let (Err(_) | Ok(Err(_)), Some(before)) = (&result, before) { commit.file = before; }
-        result
+        let before = (commit.changes > 0).then(|| commit.open.file.clone());
+        match catch_unwind(AssertUnwindSafe(|| change(&mut commit.open))) {
+            Ok(Ok((result, touched))) => {
+                if matches!(&touched.delta, SerializeDelta::Sessions(at) if at.is_empty()) { return Ok(Ok(Change::Nothing(result))); }
+                commit.open.touch(touched);
+                Ok(Ok(Change::Something(result)))
+            }
+            failed => {
+                if let Some(before) = before { commit.open.file = before; }
+                Ok(Err(failed?.err().expect("the change that went well is above")))
+            }
+        }
     })
 }
 
@@ -218,14 +226,24 @@ pub(super) fn maybe<R>(path: &Path, lock: &Path, timeout: Duration, change: impl
 /// Only that session is copied to go back to: this is what happens often.
 pub(super) fn one<R>(path: &Path, lock: &Path, timeout: Duration, id: &str, change: impl FnOnce(&mut SessionEntry) -> Result<R>) -> Result<Option<R>> {
     let changed = run(path, lock, timeout, |commit| {
-        let Some(session) = commit.file.sessions.iter_mut().find(|session| session.id == id) else { return Ok(Err(None)) };
+        let open = &mut commit.open;
+        let Some(at) = open.index_of(id) else { return Ok(Err(None)) };
+        let session = &mut open.file.sessions[at];
         let before = session.clone();
         let result = catch_unwind(AssertUnwindSafe(|| change(session)));
         if !matches!(result, Ok(Ok(_))) {
             *session = before;
-        } else if session.cwd != before.cwd {
-            workspace_ports::relocate(&mut commit.file, &[(before.id, before.cwd)].into());
+            return result.map(|result| result.map(Change::Something).map_err(Some));
         }
+        let reset_logs = snapshot_session_reset_logs(session) != snapshot_session_reset_logs(&before);
+        let (renamed, moved) = (session.id != before.id, session.cwd != before.cwd);
+        if moved { workspace_ports::relocate_single(&mut open.file, &before.cwd, at); }
+        open.touch(Touched {
+            delta: if renamed { SerializeDelta::Full } else if moved { SerializeDelta::SessionsAndTail(vec![at]) } else { SerializeDelta::Sessions(vec![at]) },
+            // Looked up anew: this session's folder is another one now.
+            ports: moved.then(Default::default),
+            reset_logs: reset_logs || renamed,
+        });
         result.map(|result| result.map(Change::Something).map_err(Some))
     });
     match changed {
@@ -252,7 +270,7 @@ fn run<R, E: From<anyhow::Error>>(
     let mut turn = Turn::take(&queue, deadline)?;
     if turn.commit.is_none() { turn.commit = Some(Commit::begin(path, lock, deadline)?); }
     let commit = turn.commit.as_mut().expect("there is one: it was begun above");
-    let kept = unsaved::absorb(path, &mut commit.file, commit.kept);
+    let kept = unsaved::absorb(path, &mut commit.open, commit.kept);
     if kept != commit.kept {
         commit.kept = kept;
         commit.changes += 1;

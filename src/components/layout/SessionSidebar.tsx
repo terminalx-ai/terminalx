@@ -11,9 +11,9 @@ import { isUnread } from "@/lib/dashboard";
 import { keepFocusForNameField } from "@/lib/cloudSidebarSections";
 import { GroupHeader, LocalSidebarSections, MoveToLocalSectionItems, sectionRows } from "./LocalSidebarSections";
 import { groupLocalSessions, useLocalSections } from "@/lib/localSections";
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
-import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, CheckCircle2, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Monitor, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, X, PanelsTopLeft } from "@/icons";
-import { ProjectSharedMemoryDialog } from "@/components/project/ProjectSharedMemory";
+import { createContext, lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode, type RefObject, useSyncExternalStore } from "react";
+import { Archive, ArchiveRestore, ArrowLeft, ArrowLeftRight, BookOpen, CheckCircle2, ChevronDown, ChevronRight, CircleDot, CircleStop, Columns2, CommentDot, Copy, EllipsisVertical, ExternalLink, Eye, EyeOff, Folder, FolderInput, FolderOpen, FolderPlus, GitBranch, GitFork, GitMerge, GitPullRequest, GitPullRequestArrow, GitPullRequestDraft, Github, Laptop, Layers, Monitor, Moon, Palette, Pencil, PictureInPicture2, Pin, Plus, Rows2, Search, Settings, Share2, SquarePen, SquareTerminal, Trash2, Undo2, X, PanelsTopLeft } from "@/icons";
+const ProjectSharedMemoryDialog = lazy(() => import("@/components/project/ProjectSharedMemory").then((m) => ({ default: m.ProjectSharedMemoryDialog })));
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { confirmInApp } from "@/lib/confirm";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -62,7 +62,7 @@ import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/R
 import { AccountSidebarEntry } from "@/components/account/AccountSidebarEntry";
 import { AnnouncementCard } from "./AnnouncementCard";
 import { SidebarTitlebar, ViewMenu, passesSidebarViewFilters } from "./SidebarTitlebar";
-import { IssuePipelineSettingsDialog } from "@/components/issues/IssuePipelineSettingsDialog";
+const IssuePipelineSettingsDialog = lazy(() => import("@/components/issues/IssuePipelineSettingsDialog").then((m) => ({ default: m.IssuePipelineSettingsDialog })));
 import { openTransferDialog } from "@/components/transfer/transferDialogStore";
 import { cn } from "@/lib/cn";
 import { agent, errorMessage } from "@/lib/api";
@@ -85,7 +85,7 @@ import { openRenameSession, openWorktreeCleanup } from "@/lib/dialogs";
 import { LOCAL_HOST, mergedNote, useMergedCleanup, useMergedStatus, type HostedStatus } from "@/lib/mergedCleanup";
 import { useAccount } from "@/lib/account";
 import { copyShareLink } from "@/lib/localSharing";
-import { ContinuationDialog } from "@/components/session/ContinuationDialog";
+const ContinuationDialog = lazy(() => import("@/components/session/ContinuationDialog").then((m) => ({ default: m.ContinuationDialog })));
 import { openSettle, openWorkspaceRestore } from "@/lib/dialogs";
 import { confirmDeleteSession } from "@/lib/deleteSessionFlow";
 import { setSidebarFilter, useSidebarFilter } from "@/lib/sidebarFilter";
@@ -97,13 +97,13 @@ import { LeadGlyph, LeadHoverCard, LeadTrailing, QueuedPieceRow, RunFamiliesCont
 import { useExperimentalSettings } from "@/lib/experimentalSettings";
 import { showRunView, useRunsByLead } from "@/lib/orchestration";
 import { familyHolds, nestWorkers, workerTitle } from "@/lib/runFamily";
-import { rowMeta, StatusMarkIcon } from "@/components/ui/SessionStatus";
-import { statusText, type StatusDescription } from "@terminalx/portable/sessionStatus";
-import { useSessionRowStatus } from "@/lib/sessionRowStatus";
+import { rowMeta, rowStatusText, StatusMarkIcon } from "@/components/ui/SessionStatus";
+import type { StatusDescription } from "@terminalx/portable/sessionStatus";
+import { useSessionRowFacts, useSessionRowStatus } from "@/lib/sessionRowStatus";
 import { AppDestinations, ProjectAppearance, ProjectGlyph, SidebarVisibilityContext, useResolvedSidebarVisibility, useSidebarVisibility, type RailProps } from "./ProjectRail";
 import type { SettingsTab } from "@/components/settings/SettingsPage";
 import { MachinesSection } from "@/components/machines/MachinesSection";
-import { OpenSshHostDialog } from "@/components/machines/OpenSshHostDialog";
+const OpenSshHostDialog = lazy(() => import("@/components/machines/OpenSshHostDialog").then((m) => ({ default: m.OpenSshHostDialog })));
 import { CloudOrganizations, useHasCloudOrganizations } from "./CloudOrganizations";
 import { RenameBranchDialog } from "./RenameBranchDialog";
 import { isPlaceholderBranch } from "@/lib/worktreeNames";
@@ -111,12 +111,16 @@ import { IssueLinkContextItems, IssueLinkMenuItems } from "@/components/session/
 
 import { compareSidebarSessions, quickChatProject, type SidebarSort } from "@/lib/sidebarView";
 import { conversationTime } from "@/lib/messageActivity";
-import { helperActivity, legacyReviewerSessions, useIssuePipelines } from "@/lib/issuePipeline";
+import { helperActivity, legacyReviewerSessions, useIssuePipelines, useSessionPipelines } from "@/lib/issuePipeline";
 
 import { bySavedOrder, customSessionOrder, useSidebarOrder, type SidebarOrder } from "@/lib/sidebarOrder";
 import { SidebarSortList, SidebarSortGroup, SidebarOrderError, SortableStatusGroups, useSidebarSortable } from "./SidebarSort";
 import { NeedsYouLine } from "./NeedsYouLine";
 import { SidebarRowShapeContext, StatusGroupContext, statusGroupOfMark } from "./StatusGroups";
+import { InSetAside, SetAsideList } from "./SetAsideList";
+import { asideTime, tomorrowMorning, wantsPerson } from "@/lib/setAside";
+import { bringBack, setAsideWithUndo } from "@/lib/setAsideActions";
+import { useSetAside } from "@/lib/useSetAside";
 import { SessionHoverCard, sessionCardFacts } from "./SessionHoverCard";
 import { RowSignal, useRowSignal } from "@/components/ui/StatusSignal";
 
@@ -156,6 +160,11 @@ export { conversationTitle };
 export function orderConversations(sessions: SessionEntry[], selectedId: string | null, showArchived = false, sort: SidebarSort = "updated", order?: SidebarOrder): SessionEntry[] {
   const live = sessions.filter((session) => !session.archived || (!showArchived && session.id === selectedId));
   return order?.custom ? customSessionOrder(live, order) : live.sort((a, b) => compareSidebarSessions(a, b, sort));
+}
+
+/** The rows of the Set aside fold: the marked chats, without what they started and without the open one, which stays in the list. */
+export function asideRows(sessions: readonly SessionEntry[], aside: ReadonlySet<string>, selectedId: string | null): SessionEntry[] {
+  return sessions.filter((session) => aside.has(session.id) && !!session.setAside && session.id !== selectedId);
 }
 
 /** Archived conversations follow the same ordering choice as the live list. */
@@ -774,18 +783,24 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
     !prefs.sidebarShowPlugins;
   // Selection only affects view filtering when an active view filter could otherwise hide the selected row.
   const viewFilterSelectedId = hasViewFilter ? store.selectedSessionId : null;
+  const aside = useSetAside(store.sessions);
+  // Selection only affects what is set aside when the open chat is: then it stays in the list.
+  const asideSelectedId = store.selectedSessionId && aside.has(store.selectedSessionId) ? store.selectedSessionId : null;
   const listed = useMemo(
     () =>
       store.sessions.filter(
         (session) =>
+          // Set aside, it has its place at the end of the list; the open one never leaves the list.
+          (!aside.has(session.id) || session.id === asideSelectedId) &&
           !reviewers.has(session.id) &&
           !underBots.has(session.id) &&
           (visibility.showWorkerSessions || !isHiddenWorkerSession(session)) &&
           (!filter.active || filter.shows(session.id)) &&
           passesSidebarViewFilters(session, prefs, viewFilterSelectedId),
       ),
-    [filter, store.sessions, viewFilterSelectedId, reviewers, underBots, visibility.showWorkerSessions, prefs],
+    [aside, asideSelectedId, filter, store.sessions, viewFilterSelectedId, reviewers, underBots, visibility.showWorkerSessions, prefs],
   );
+  const setAsideList = useMemo(() => orderConversations(asideRows(store.sessions, aside, asideSelectedId), null, false, sidebarSort, order), [store.sessions, aside, asideSelectedId, sidebarSort, order]);
   // Selection only affects live list membership when the open session itself is archived.
   const archivedSelectedId = useMemo(() => {
     if (!store.selectedSessionId) return null;
@@ -1092,8 +1107,8 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
         )}
         {showArchived ? null : (
         <>
-        {/* Overview carries the same news as a dot; the line is for a sidebar without it. */}
-        {!visibility.showOverview && <NeedsYouLine />}
+        {/* How many wait, and the way to the first; the dot on Overview only says that some do. */}
+        <NeedsYouLine />
         {/* Bots (SuperDesign 45.01): expandable per-bot session tree when experimental Bots is enabled. */}
         {botsShown && <BotsSidebarSection groups={botGroups} />}
         <ListHeading
@@ -1173,6 +1188,7 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
             <CloudOrganizations onOpenOrganizations={() => onOpenSettings("organizations")} />
           </>
         )}
+        {showLocal && <SetAsideList sessions={setAsideList}>{(session) => sectionRow(session)}</SetAsideList>}
         </>
         )}
       </nav>
@@ -1180,15 +1196,21 @@ export const SessionSidebar = memo(function SessionSidebar({ onHide, onOpenSetti
       </QuickJumpContext.Provider>
       </SidebarVisibilityContext.Provider>
       {moving && (
-        <ContinuationDialog
-          session={moving.session}
-          source={moving.source}
-          into={{ project: moving.project, worktree: moving.worktree }}
-          onClose={() => setMoving(null)}
-          onLateError={setError}
-        />
+        <Suspense fallback={null}>
+          <ContinuationDialog
+            session={moving.session}
+            source={moving.source}
+            into={{ project: moving.project, worktree: moving.worktree }}
+            onClose={() => setMoving(null)}
+            onLateError={setError}
+          />
+        </Suspense>
       )}
-      <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
+      {sshHostOpen && (
+        <Suspense fallback={null}>
+          <OpenSshHostDialog open={sshHostOpen} onOpenChange={setSshHostOpen} />
+        </Suspense>
+      )}
 
       <AnnouncementCard />
       <SidebarBulkBar sessions={store.sessions} listRef={navRef} />
@@ -2168,14 +2190,20 @@ const ProjectGroup = memo(function ProjectGroup({
           </DropdownMenuItem>
         </DropdownMenuContent>
         {/* Mounted only while open: a row per project would otherwise each hold a dialog. */}
-        {pipelineOpen && group.project && <IssuePipelineSettingsDialog project={group.project} open onOpenChange={setPipelineOpen} />}
+        {pipelineOpen && group.project && (
+          <Suspense fallback={null}>
+            <IssuePipelineSettingsDialog project={group.project} open onOpenChange={setPipelineOpen} />
+          </Suspense>
+        )}
         {sharedMemoryOpen && (
-          <ProjectSharedMemoryDialog
-            open={sharedMemoryOpen}
-            onOpenChange={setSharedMemoryOpen}
-            projectPath={group.path}
-            projectName={group.name}
-          />
+          <Suspense fallback={null}>
+            <ProjectSharedMemoryDialog
+              open={sharedMemoryOpen}
+              onOpenChange={setSharedMemoryOpen}
+              projectPath={group.path}
+              projectName={group.name}
+            />
+          </Suspense>
         )}
       </DropdownMenu>
       {/* The branches slide open and closed: a grid row that grows from nothing to its content's height, which a height alone cannot animate. */}
@@ -2573,6 +2601,15 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
     openWorkspaceSplitPane(session.cwd, { direction, newKind: "chat", initialTitle: title, newTitle: "Chat" });
   };
 
+  // A bot's chats are listed under the bot, and a worker goes with its lead: neither has a place of its own to leave.
+  const canSetAside = !standing && !session.archived && !session.bot && !isHiddenWorkerSession(session);
+  const standsFor = ids.join(" ");
+  const stands = useMemo(() => store.sessions.filter((entry) => standsFor.split(" ").includes(entry.id)), [store.sessions, standsFor]);
+  const rowFacts = useSessionRowFacts(stands);
+  const pipelines = useSessionPipelines();
+  const wantsYou = stands.some((entry) => wantsPerson(entry, rowFacts[entry.id] ?? entry.rowStatus, pipelines.get(entry.id)));
+  const putAside = (until: Date | null) => void setAsideWithUndo(ids, until).catch(reportError(`Couldn't set “${title}” aside`));
+
   const stopRunning = async () => {
     for (const tab of runningTabs) {
       try {
@@ -2611,6 +2648,27 @@ export function ConversationMenuItems({ session, branch, rename, renameBranch, o
           <CommentDot /> {unread ? "Mark as read" : "Mark as unread"}
         </Item>
       )}
+      {canSetAside && (session.setAside ? (
+        <Item className="items-start" onSelect={() => void bringBack(ids).catch(reportError(`Couldn't bring back “${title}”`))}>
+          <Moon className="mt-0.5" /> <MenuItemText label="Bring back" hint={session.setAside.until ? `Set aside until ${asideTime(new Date(session.setAside.until))}` : "Set aside until it needs you"} />
+        </Item>
+      ) : wantsYou ? (
+        // It would come back at once: said in words, not a choice that seems to do nothing.
+        <Item disabled className="items-start">
+          <Moon className="mt-0.5" /> <MenuItemText label="Set aside" hint="Not while it needs you" />
+        </Item>
+      ) : (
+        <Sub>
+          <SubTrigger><Moon /> Set aside</SubTrigger>
+          <SubContent className="w-56">
+            <Item onSelect={() => putAside(tomorrowMorning(Date.now()))}>
+              <span className="min-w-0 flex-1 truncate">Until tomorrow</span>
+              <span className="shrink-0 pl-2 text-xs text-muted-foreground">{asideTime(tomorrowMorning(Date.now()))}</span>
+            </Item>
+            <Item onSelect={() => putAside(null)}>Until it needs me</Item>
+          </SubContent>
+        </Sub>
+      ))}
       {error && <span role="alert" className="block px-2 text-xs text-destructive">{error}</span>}
 
       <Separator />
@@ -2827,6 +2885,7 @@ export const ConversationRow = memo(function ConversationRow({
   const visibility = useSidebarVisibility();
   const prefs = usePrefs();
   const quickJump = useContext(QuickJumpContext);
+  const inSetAside = useContext(InSetAside);
   // A lead (PRO-281): its workers nest under it and fold with it; folded, their marks come up to its row. A lead
   // its coordinator started is one of its coordinator's rows and a lead too, with its own workers (PRO-364).
   const { workersOf } = useContext(RunFamiliesContext);
@@ -3053,7 +3112,7 @@ export const ConversationRow = memo(function ConversationRow({
             <span className="flex w-full min-w-0 items-center gap-2">
               {/* Leading status icons stay behind visibility.showStatusMarks; multi-provider sessions show overlapping brand icons inline instead of nested child rows. */}
               {runLead ? <LeadGlyph /> : worker ? <WorkerMark piece={earlierTry ? null : piece} status={rowStatus} /> : visibility.showStatusMarks && !repeatsGroup ? <StatusMarkIcon status={rowStatus} decorative /> : null}
-              <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{statusText(rowStatus)}{origin ? `. ${origin}` : ""}{botMark ? `. ${botMark.label}` : ""}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
+              <span id={statusDescriptionId} hidden>{unread && <span data-row-unread>Unread. </span>}{rowStatusText(rowStatus)}{origin ? `. ${origin}` : ""}{botMark ? `. ${botMark.label}` : ""}{runLead && summary?.needs.length ? `. Waiting on you: ${summary.needs.map((need) => need.text).join("; ")}` : ""}</span>
               {session.pinned && (!inPinned || !visibility.showPinnedHeader) && <Pin aria-label="Pinned" className="size-3 shrink-0 text-faint" />}
               <span data-row-title data-unread={unread ? "true" : undefined} className={cn("min-w-0 flex-1", shape || worker ? "truncate" : "line-clamp-2 leading-[1.35]", worker ? "text-xs" : "text-sm", earlierTry && "text-muted-foreground", unread && "text-foreground")}>{title}</span>
               {/* An idle row stays one line, so what a second line would say follows its title, giving way to it. */}
@@ -3122,7 +3181,11 @@ export const ConversationRow = memo(function ConversationRow({
           </button>)}
           {/* In the status and list layouts the actions take the fixed slot the time sits in. */}
           <RowActions open={menu.open} className={shape ? "right-2" : undefined}>
-            {!session.bot?.home && <ArchiveRowButton session={session} title={title} />}
+            {inSetAside ? (
+              <WithTooltip label="Bring back">
+                <Button variant="ghost" size="icon-xs" aria-label={`Bring back ${title}`} onClick={() => void bringBack([session.id]).catch(reportError(`Couldn't bring back “${title}”`))}><Undo2 /></Button>
+              </WithTooltip>
+            ) : !session.bot?.home && <ArchiveRowButton session={session} title={title} />}
             {session.archived && <UnarchiveButton session={session} title={title} />}
             {inArchive && session.archived && <DeleteArchivedButton session={session} title={title} />}
             <DropdownMenuTrigger asChild {...menu.trigger}>
@@ -3157,7 +3220,7 @@ export const ConversationRow = memo(function ConversationRow({
       return sessionCardFacts(session, {
         link: conversationLink(session, current.projects, current.chatsPath ? canon(current.chatsPath) : null, current.workspaces),
         harnesses: current.harnesses,
-        status: rowStatus.label,
+        status: rowStatusText({ ...rowStatus, pr: null }),
         unread,
       });
     };

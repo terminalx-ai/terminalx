@@ -6,7 +6,7 @@ import type { TerminalInstance } from "@/lib/terminal";
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
 
-const { TERMINAL_POLL_MS, attachAgentTerminal, cloudTerminalsOf, createCloudTerminal, detachAgentTerminal, followCloudTerminals, resetCloudTerminals, sessionTerminals, syncCloudTerminals } = await import("./cloudTerminals");
+const { TERMINAL_POLL_MS, attachAgentTerminal, cloudTerminalsOf, createCloudTerminal, detachAgentTerminal, followCloudTerminals, inputErrorText, resetCloudTerminals, sessionTerminals, syncCloudTerminals, terminalErrorText } = await import("./cloudTerminals");
 
 const WS = "cloud:org-a:w1";
 
@@ -245,5 +245,38 @@ describe("cursor preservation and live flag on attach", () => {
 
     // Detaching cancels any subsequent retry.
     detachAgentTerminal(WS, "tab-1");
+  });
+});
+
+describe("terminalErrorText", () => {
+  const refused = (code: string, message = code) => Object.assign(new Error(message), { code });
+  const CODES = ["unavailable", "not_controller", "forbidden", "not_found", "conflict", "busy", "timeout", "backpressure", "cloud_workspace_stopped"];
+
+  it.each(CODES)("never writes the code %s in the line a person reads", (code) => {
+    for (const act of ["open", "close", "list"] as const) {
+      const { text } = terminalErrorText(act, refused(code));
+      expect(text).toMatch(/^Couldn't /);
+      expect(text).not.toContain("_");
+      expect(text).not.toContain(code);
+    }
+    expect(inputErrorText(code)).not.toContain("_");
+  });
+
+  it("takes the most a VM allows from the server's own words", () => {
+    expect(terminalErrorText("open", refused("unavailable", "at most 9 terminals may run at once")).text)
+      .toBe("Couldn't open a terminal. 9 are open in this VM, which is the most. Close one, then try again.");
+    expect(terminalErrorText("open", refused("unavailable", "at most 9 terminals may run at once"), "Desk").text).toContain("9 are open on Desk");
+  });
+
+  it("knows the connection's own words, and tells the same code apart by the act", () => {
+    expect(terminalErrorText("open", new Error("Workspace runtime is reconnecting")).text).toBe("Couldn't open a terminal. The VM is not connected. Nothing in it is lost.");
+    expect(terminalErrorText("list", new Error("Workspace runtime did not reconnect"), "Desk").text).toBe("Couldn't read the terminals. Desk is not connected. Nothing in it is lost.");
+    expect(terminalErrorText("close", refused("unavailable", "the terminal has exited")).text).toBe("Couldn't close the terminal. Its shell has already ended.");
+  });
+
+  it("keeps what it does not know for the details, and shows a sentence as it is", () => {
+    expect(terminalErrorText("open", refused("new_refusal", "odd"))).toEqual({ text: "Couldn't open a terminal. Try again.", details: "new_refusal: odd" });
+    expect(terminalErrorText("open", { code: "new_refusal" })).toEqual({ text: "Couldn't open a terminal. Try again.", details: "new_refusal" });
+    expect(terminalErrorText("open", "The folder is gone")).toEqual({ text: "Couldn't open a terminal. The folder is gone.", details: null });
   });
 });

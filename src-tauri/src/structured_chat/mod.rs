@@ -1297,7 +1297,7 @@ impl StructuredChatEngine {
         if !has_user_auth && !has_managed_auth && !has_saved_key {
             return;
         }
-        let mut cmd = std::process::Command::new(&binary);
+        let mut cmd = crate::binpath::command_for(&binary);
         cmd.arg("--version")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -2967,6 +2967,56 @@ impl StructuredChatEngine {
         alive
     }
 
+    /// Whether `token` is the secret (`RACCOON_HOOK_TOKEN`) the tab's agent was started with. The one of an earlier
+    /// start proves nothing, and neither does any once the agent has ended.
+    pub(crate) fn runs_with_token(&self, session_id: &str, tab_id: &str, token: &str) -> bool {
+        let Some(entry) = self.entry_of(session_id, tab_id).filter(|entry| !entry.stopped.load(Ordering::SeqCst)) else { return false };
+        // The environment of an entry never changes: another start makes another entry.
+        let known = entry.config.lock().unwrap_or_else(|e| e.into_inner()).env.get(crate::hooks::TOKEN_ENV).cloned();
+        if !known.is_some_and(|known| crate::hooks::token_matches(&known, token)) { return false; }
+        let alive = entry.driver.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|driver| driver.is_alive());
+        alive
+    }
+
+    /// Stands a live agent, started with `token`, in the tab's place.
+    #[cfg(test)]
+    pub(crate) fn install_for_tests(&self, session_id: &str, tab_id: &str, token: &str) {
+        struct Running;
+        impl StructuredProvider for Running {
+            fn kind(&self) -> ProviderKind { ProviderKind::Claude }
+            fn capabilities(&self) -> ProviderCapabilities { unimplemented!("not asked in these tests") }
+            fn send_prompt(&self, _prompt: &str) -> anyhow::Result<()> { Ok(()) }
+            fn respond_request(&self, _request_id: &str, _resolution: &RuntimeRequestResolution) -> anyhow::Result<()> { Ok(()) }
+            fn cancel_turn(&self) -> anyhow::Result<bool> { Ok(false) }
+            fn close(&self) -> anyhow::Result<()> { Ok(()) }
+            fn provider_session_id(&self) -> Option<String> { None }
+            fn is_alive(&self) -> bool { true }
+        }
+        let config = StructuredSessionConfig {
+            session_id: session_id.into(), tab_id: tab_id.into(), provider: ProviderKind::Claude, cwd: PathBuf::new(), binary: None,
+            model: None, effort: None, permission_mode: None, provider_session_id: None, fork_from: None, account_key: "local".into(),
+            env: [(crate::hooks::TOKEN_ENV.to_string(), token.to_string())].into(), extra_args: Vec::new(), ollama: None, custom_route: None,
+            auth_method: None, api_key: None, gcp_project: None, gcp_location: None, system_prompt_append: None, mcp_servers: Vec::new(),
+        };
+        let driver: Arc<dyn StructuredProvider> = Arc::new(Running);
+        let entry = Arc::new(StructuredSessionEntry {
+            config: Mutex::new(config),
+            driver: Mutex::new(Some(driver)),
+            started_with: Mutex::new(None),
+            spool: Arc::new(ProviderRelaySpool::default()),
+            callback: Mutex::new(None),
+            last_activity: Mutex::new(Instant::now()),
+            has_redaction_snapshot: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            active_sidekick_cancels: Mutex::new(Vec::new()),
+            active_sidekick_drivers: Mutex::new(Vec::new()),
+            lent_grant: None,
+            instance_id: self.next_instance_id.fetch_add(1, Ordering::Relaxed),
+            adopted_by_foreground: AtomicBool::new(true),
+        });
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(tab_key(session_id, tab_id), entry);
+    }
+
     /// The process a structured session runs in, while it is alive.
     #[cfg(unix)]
     pub(crate) fn child_pid(&self, session_id: &str, tab_id: &str) -> Option<u32> {
@@ -4207,8 +4257,10 @@ pub(crate) mod tests {
         assert!(caps.providers.len() >= 5);
         for p in &caps.providers {
             assert!(!p.uses_pty, "provider {} must not use PTY", p.provider);
-            assert!(p.token_streaming);
-            assert!(p.structured_cancel);
+            // What runs in the vendor's own cloud answers in whole messages, and Claude's does not list stopping a turn as its own.
+            let cloud = [ProviderKind::ClaudeCloud, ProviderKind::CodexCloud].iter().any(|kind| kind.as_str() == p.provider);
+            assert_eq!(p.token_streaming, !cloud, "provider {}", p.provider);
+            assert_eq!(p.structured_cancel, p.provider != ProviderKind::ClaudeCloud.as_str(), "provider {}", p.provider);
         }
         assert!(caps
             .providers
