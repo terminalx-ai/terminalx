@@ -5,7 +5,7 @@ import { createCodePlugin, type CodeHighlighterPlugin } from "@streamdown/code";
 import "streamdown/styles.css";
 import { isCommonShikiLang, normalizeShikiLang } from "@/lib/shikiLanguages";
 import { shikiThemesFor, type CodeThemeId } from "@/lib/codeThemes";
-import { withOwnStore } from "@/lib/codeHighlight";
+import { tooLongForColours, withOwnStore } from "@/lib/codeHighlight";
 import { cn } from "@/lib/cn";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { useTheme } from "@/lib/theme";
@@ -277,8 +277,11 @@ const Block = memo(function Block({ text, streaming, mode, codeTheme, linkContex
       // A step's result pasted as JSON reads as the step, not as a block of JSON.
       const step = !webLinksOnly && (language === "json" || language === "text") ? parseStepResult(code) : null;
       if (step) return <StepResultRow result={step} linkContext={linkContext} />;
-      if (webLinksOnly || !textLinks(code).some((part) => part.href)) return cloneElement(child, { "data-block": "true" });
-      return <LinkedCode code={code} language={language} mode={mode} plugin={activeCodePlugin} context={linkContext} />;
+      const block = webLinksOnly || !textLinks(code).some((part) => part.href)
+        ? cloneElement(child, { "data-block": "true" })
+        : <LinkedCode code={code} language={language} mode={mode} plugin={activeCodePlugin} context={linkContext} />;
+      if (language === "text" || !tooLongForColours(code.trimEnd())) return block;
+      return <>{block}<p className="mt-1 text-xs text-faint">Too long for colours</p></>;
     },
   }), [linkContext, mode, remoteImages, webLinksOnly, activeCodePlugin, projectImages]);
   const rehypePlugins = useMemo(() => (projectImages ? projectRehypePlugins(projectImages.page) : hardenedRehypePlugins), [projectImages]);

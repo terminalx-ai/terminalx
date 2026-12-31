@@ -2,7 +2,7 @@
 import { createCodePlugin, type CodeHighlighterPlugin, type HighlightOptions, type HighlightResult } from "@streamdown/code";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codePlugin } from "@/components/chat/Markdown";
-import { MAX_KEPT_CODE, RECOLOUR_MS, withOwnStore } from "./codeHighlight";
+import { MAX_COLOURED_CODE, MAX_COLOURED_LINES, MAX_KEPT_CODE, RECOLOUR_MS, tooLongForColours, withOwnStore } from "./codeHighlight";
 
 const themes: HighlightOptions["themes"] = ["github-light", "github-dark"];
 const words = (result: HighlightResult | null | undefined) => result?.tokens.map((line) => line.map((token) => token.content).join("")).join("\n");
@@ -82,6 +82,25 @@ describe("a block being written", () => {
     for (const code of ["const a", "const a = 1;\nconst b = 2;"]) ask(plugin, code, (result) => { shown[code] = words(result); });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(shown).toEqual({ "const a": "const a", "const a = 1;\nconst b = 2;": "const a = 1;\nconst b = 2;" });
+  });
+
+  it("leaves a very long block plain, and keeps the colours a block had before it grew so long", async () => {
+    const { plugin, highlight } = library();
+    const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i}`).join("\n");
+    expect([lines(MAX_COLOURED_LINES), lines(MAX_COLOURED_LINES + 1), "x".repeat(MAX_COLOURED_CODE + 1)].map(tooLongForColours)).toEqual([false, true, true]);
+    const long = ask(plugin, lines(MAX_COLOURED_LINES + 1));
+    expect(words(long)).toBe(lines(MAX_COLOURED_LINES + 1));
+    expect(long!.tokens.flat().every((token) => token.color === "inherit")).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(highlight).not.toHaveBeenCalled();
+
+    ask(plugin, lines(MAX_COLOURED_LINES));
+    await vi.advanceTimersByTimeAsync(1_000);
+    const grown = ask(plugin, lines(MAX_COLOURED_LINES + 5));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(words(grown)).toBe(lines(MAX_COLOURED_LINES + 5));
+    expect([grown!.tokens[0][0].color, grown!.tokens.at(-1)![0].color]).toEqual(["red", "inherit"]);
+    expect(highlight).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a finished block for when it is drawn again, and no more than its limit", async () => {

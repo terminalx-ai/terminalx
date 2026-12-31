@@ -16,6 +16,9 @@ interface Block {
 
 /** Coloured code kept for blocks drawn again, in characters: its colours take some forty times that in bytes. */
 export const MAX_KEPT_CODE = 500_000;
+/** A longer block stays plain: it is coloured in one go, and the window stands still meanwhile, some 0.4 ms for each line. */
+export const MAX_COLOURED_LINES = 2_000;
+export const MAX_COLOURED_CODE = 200_000;
 /** A block being written is coloured again after this long, or after five times what the last colouring took. */
 export const RECOLOUR_MS = 120;
 const MAX_RECOLOUR_MS = 3_000;
@@ -24,6 +27,13 @@ const GIVEN_UP_MS = 10_000;
 
 const plain = (content: string): Line => (content ? [{ content, color: "inherit", offset: 0 }] : []);
 const linesOf = (code: string) => code.split(/\r?\n/);
+
+export function tooLongForColours(code: string): boolean {
+  if (code.length > MAX_COLOURED_CODE) return true;
+  let lines = 1;
+  for (let at = code.indexOf("\n"); at >= 0; at = code.indexOf("\n", at + 1)) if (++lines > MAX_COLOURED_LINES) return true;
+  return false;
+}
 
 /** A coloured line for `content`, which begins as it does or is its beginning: what is not coloured yet is plain. */
 function fitted(line: Line, content: string): Line {
@@ -105,6 +115,11 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
         ?? { kind, latest: code, asked: [] };
       blocks = [...blocks.filter((one) => one !== block), block];
       if (block.done?.code === code) return block.done.result;
+      if (tooLongForColours(code)) {
+        // The block as it was before it grew so long stays as it is, for its colours.
+        blocks = blocks.filter((one) => one !== block || !!one.done || one.asked.length > 0);
+        return block.done ? coloured(block.done, code) : { tokens: linesOf(code).map(plain) };
+      }
       block.latest = code;
       block.asked.push({ code, show });
       drop();

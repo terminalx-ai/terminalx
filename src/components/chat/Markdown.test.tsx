@@ -425,3 +425,11 @@ describe("step results in assistant text", () => {
     expect(screen.queryByTestId("step-result")).toBeNull();
   });
 });
+
+it("says under a very long block of code why it has no colours, and under no other", () => {
+  const block = (lines: number) => `\`\`\`ts\n${"const a = 1;\n".repeat(lines)}\`\`\``;
+  const view = render(<Markdown text={block(30)} />);
+  expect(view.container.textContent).not.toContain("Too long for colours");
+  view.rerender(<Markdown text={block(2_100)} />);
+  expect(view.container.textContent).toContain("Too long for colours");
+});
