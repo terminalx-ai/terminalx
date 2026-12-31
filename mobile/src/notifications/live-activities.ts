@@ -80,6 +80,8 @@ export interface LiveActivitiesController {
     hostId: string;
     hostName: string;
     sessions: readonly SessionSummary[];
+    /** When the computer itself last said that this is how things are. A saved list is no news, however late it is shown. */
+    heardAtMs?: number;
     settings?: NotificationSettings;
   }): Promise<void>;
   syncFromNotification(
@@ -558,6 +560,7 @@ export function createLiveActivitiesController(
 
     if (payloadDisplayEquals(existing.payload, payload)) {
       existing.input = input;
+      if (input.updatedAtMs !== undefined) await mod?.confirmActivity?.(existing.activityId, input.updatedAtMs).catch(() => undefined);
       return;
     }
 
@@ -658,6 +661,7 @@ export function createLiveActivitiesController(
               sessionTitle,
               state,
               detail,
+              ...(params.heardAtMs !== undefined ? { updatedAtMs: params.heardAtMs } : {}),
             },
             settings,
           );
@@ -773,6 +777,12 @@ export function createLiveActivitiesController(
 }
 
 /** Shared app-wide Live Activities runtime controller. */
+let askComputer: (() => void) | undefined;
+/** How to ask the connected computer for its sessions again, before what the activity shows runs out. */
+export function setLiveActivityRefresher(ask: (() => void) | undefined): void {
+  askComputer = ask;
+}
+
 let grouped: TxLiveActivitiesNativeModule | null | undefined;
 /**
  * iOS shows one activity for all sessions, where the installed app can draw it: its JavaScript may be newer than it is.
@@ -781,7 +791,7 @@ let grouped: TxLiveActivitiesNativeModule | null | undefined;
 function sharedNative(): TxLiveActivitiesNativeModule | null {
   if (grouped === undefined) {
     const native = getTxLiveActivitiesModule();
-    grouped = native?.showsAllSessions?.() ? groupLiveActivities(native) : native;
+    grouped = native?.showsAllSessions?.() ? groupLiveActivities(native, () => askComputer?.()) : native;
   }
   return grouped;
 }

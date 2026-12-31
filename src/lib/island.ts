@@ -1,5 +1,4 @@
-import { askChoices, askOpens, askSubject, askTitle, type AskChoice, type OpenWait } from "@/components/dashboard/askInPlace";
-import type { PendingAsk } from "@/lib/transcript";
+import { askChoices, askOpens, askSubject, askTitle, type AskChoice, type OpenAsk, type OpenWait, type RowAsk } from "@/components/dashboard/askInPlace";
 import type { SessionEntry, TabEntry } from "@/types/session";
 
 /**
@@ -32,7 +31,7 @@ export interface IslandList { word: string; tone: IslandTone; note?: string; row
 export interface IslandView { mark?: IslandTone; count?: number; card?: IslandCard; list?: IslandList }
 
 /** What a card is about, for the answer that comes back from it. */
-export interface IslandRequest { sessionId: string; tabId: string; ask: PendingAsk | null; choices: AskChoice[] | null }
+export interface IslandRequest { sessionId: string; tabId: string; open: OpenAsk | null; choices: AskChoice[] | null }
 
 export interface IslandWait extends OpenWait {
   tabId: string;
@@ -45,20 +44,18 @@ export interface IslandNews { sessionId: string; tabId: string; at: number; took
 export interface IslandInput {
   shows: IslandShows;
   sessions: readonly SessionEntry[];
-  /** What each waiting session asks, by its id. */
-  waits: ReadonlyMap<string, IslandWait>;
+  /** Everything each waiting tab asks, the oldest first, by `tabKey`. A tab that is not in it has not been read yet. */
+  waits: ReadonlyMap<string, readonly IslandWait[]>;
   /** When each working session began to, by its id. */
   workingSince: ReadonlyMap<string, number>;
   news: IslandNews | null;
   /** No window of the app has the reader. With one that has, the app's own notices speak. */
   away: boolean;
-  /** The system holds notifications back. */
-  quiet: boolean;
   /** Cards that were folded away, or already seen in the app. */
   put: ReadonlySet<string>;
   sending: { card: string; choice: string } | null;
-  /** The card whose answer could not be sent. */
-  unsent: string | null;
+  /** The card whose answer was not used, and why: it could not be sent, or the request was closed by then. */
+  failed: { card: string; late: boolean } | null;
   projectName: (session: SessionEntry) => string;
   sessionTitle: (session: SessionEntry) => string;
   muted: (session: SessionEntry, tabId: string) => boolean;
@@ -74,9 +71,12 @@ export function islandSessions(sessions: readonly SessionEntry[]): SessionEntry[
   return sessions.filter((session) => !session.archived && !session.parent);
 }
 
-export function waitingTab(session: SessionEntry, muted: IslandInput["muted"]): TabEntry | undefined {
-  return session.tabs.find((tab) => tab.status === "waiting" && !muted(session, tab.id));
+/** Every tab that waits: one that was folded away must not hide another. */
+export function waitingTabs(session: SessionEntry, muted: IslandInput["muted"]): TabEntry[] {
+  return session.tabs.filter((tab) => tab.status === "waiting" && !muted(session, tab.id));
 }
+
+export const tabKey = (sessionId: string, tabId: string): string => `${sessionId}/${tabId}`;
 
 export const isWorking = (session: SessionEntry): boolean => session.tabs.some((tab) => tab.status === "in_progress");
 
@@ -97,7 +97,7 @@ function took(ms: number | null): string | undefined {
 }
 
 /** The answers the island can offer whole, or null where the request opens its session instead. */
-export function islandChoices(ask: PendingAsk): AskChoice[] | null {
+export function islandChoices(ask: RowAsk): AskChoice[] | null {
   const choices = askChoices(ask);
   return choices?.every((choice) => choice.label.length <= LONGEST_ANSWER) ? choices : null;
 }
@@ -107,11 +107,11 @@ const detailOf = (input: IslandInput, session: SessionEntry) => `${input.session
 function requestCard(input: IslandInput, session: SessionEntry, wait: IslandWait, note: string | undefined): { card: IslandCard; request: IslandRequest } {
   const id = requestCardId(session.id, wait);
   const agent = session.tabs.find((tab) => tab.id === wait.tabId)?.harness ?? "";
-  const failed = setupFailed(session);
+  const failed = !wait.ask && setupFailed(session);
   const base: IslandCard = { id, tone: failed ? "failed" : "waiting", word: failed ? "Setup failed" : "Needs you", agent, title: "", ...(note ? { note } : {}) };
   const opens = (title: string, detail: string, label = "Open") => ({
     card: { ...base, title, detail, buttons: [{ id: "open", label, solid: true }] },
-    request: { sessionId: session.id, tabId: wait.tabId, ask: null, choices: null },
+    request: { sessionId: session.id, tabId: wait.tabId, open: null, choices: null },
   });
   if (input.shows === "nothing") return opens("An agent needs attention", "Open TerminalX to see it.");
   if (input.shows === "sessionName") return opens(input.sessionTitle(session), "Open TerminalX to see and answer.");
@@ -125,25 +125,28 @@ function requestCard(input: IslandInput, session: SessionEntry, wait: IslandWait
     card: {
       ...base,
       title: askTitle(ask),
-      detail: input.unsent === id ? "Not sent. Try again, or open the session." : detailOf(input, session),
+      detail: input.failed?.card !== id ? detailOf(input, session)
+        : input.failed.late ? "Already closed. Your answer came too late and was not used." : "Not sent. Try again, or open the session.",
       ...(command ? { command } : {}),
       buttons: choices.map((choice) => ({ id: choice.id, label: choice.label, ...(choice.id === "allow" ? { solid: true } : {}) })),
       ...(ask.kind === "questions" ? { stacked: true } : {}),
       ...(input.sending?.card === id ? { sending: input.sending.choice } : {}),
     },
-    request: { sessionId: session.id, tabId: wait.tabId, ask, choices },
+    request: { sessionId: session.id, tabId: wait.tabId, open: wait.ask, choices },
   };
 }
 
-function list(input: IslandInput, waiting: readonly { session: SessionEntry; wait: IslandWait | undefined }[], working: readonly SessionEntry[]): IslandList | undefined {
+interface Waiting { session: SessionEntry; tabs: TabEntry[]; waits: IslandWait[]; failed: boolean }
+
+function list(input: IslandInput, waiting: readonly Waiting[], working: readonly SessionEntry[]): IslandList | undefined {
   // Names are what the reader asked not to show; a list without them says no more than the mark.
   if (input.shows === "nothing" || (!waiting.length && !working.length)) return undefined;
   const row = (session: SessionEntry, tab: TabEntry | undefined, state: string, tone: IslandTone, since: number | null): IslandRow =>
     ({ id: session.id, agent: tab?.harness ?? "", title: input.sessionTitle(session), project: input.projectName(session), state, tone, since });
   const rows = [
-    ...waiting.map(({ session, wait }) => setupFailed(session)
-      ? row(session, waitingTab(session, input.muted), "Setup failed", "failed", wait?.since ?? null)
-      : row(session, waitingTab(session, input.muted), wait?.ask && input.shows === "everything" ? "Needs approval" : "Needs you", "waiting", wait?.since ?? null)),
+    ...waiting.map(({ session, tabs, waits, failed }) => failed
+      ? row(session, tabs[0], "Setup failed", "failed", waits[0]?.since ?? null)
+      : row(session, tabs[0], input.shows === "everything" && waits.some((wait) => wait.ask) ? "Needs approval" : "Needs you", "waiting", waits[0]?.since ?? null)),
     ...working.map((session) => row(session, session.tabs.find((tab) => tab.status === "in_progress"), "Working", "working", input.workingSince.get(session.id) ?? null)),
   ].slice(0, MOST_ROWS);
   const works = `${working.length} working`;
@@ -151,45 +154,55 @@ function list(input: IslandInput, waiting: readonly { session: SessionEntry; wai
   return { word: `${waiting.length} ${waiting.length === 1 ? "needs" : "need"} you`, tone: "waiting", ...(working.length ? { note: works } : {}), rows };
 }
 
-/** The whole island for this moment, and what its card is about. */
-export function islandView(input: IslandInput): { view: IslandView; request: IslandRequest | null } {
-  if (input.shows === "off") return { view: {}, request: null };
+export interface IslandPicture {
+  view: IslandView;
+  /** What the card is about. */
+  request: IslandRequest | null;
+  /** The tabs whose requests the card shows or counts, by `tabKey`. Their reader has been told. */
+  told: ReadonlySet<string>;
+}
+
+/** The whole island for this moment. Whether the system wants quiet is not known here: `islandLive.ts` holds the card back then. */
+export function islandView(input: IslandInput): IslandPicture {
+  if (input.shows === "off") return { view: {}, request: null, told: new Set() };
   const sessions = islandSessions(input.sessions);
-  const waiting = sessions
-    .filter((session) => waitingTab(session, input.muted))
-    .map((session) => ({ session, wait: input.waits.get(session.id) }))
-    // The oldest request first: it has kept its agent the longest.
-    .sort((a, b) => (a.wait?.since ?? Infinity) - (b.wait?.since ?? Infinity) || a.session.id.localeCompare(b.session.id));
-  const working = sessions.filter((session) => isWorking(session) && !waitingTab(session, input.muted));
+  const oldest = (waits: readonly IslandWait[]) => waits[0]?.since ?? Infinity;
+  const waiting: Waiting[] = sessions.flatMap((session) => {
+    const tabs = waitingTabs(session, input.muted);
+    if (!tabs.length) return [];
+    const waits = tabs.flatMap((tab) => input.waits.get(tabKey(session.id, tab.id)) ?? []).sort((a, b) => a.since - b.since);
+    return [{ session, tabs, waits, failed: setupFailed(session) && !waits.some((wait) => wait.ask) }];
+  });
+  // The oldest request first: it has kept its agent the longest.
+  waiting.sort((a, b) => oldest(a.waits) - oldest(b.waits) || a.session.id.localeCompare(b.session.id));
+  const working = sessions.filter((session) => isWorking(session) && !waitingTabs(session, input.muted).length);
 
   const view: IslandView = {};
-  let request: IslandRequest | null = null;
-  if (waiting.length) Object.assign(view, { mark: waiting.every(({ session }) => setupFailed(session)) ? "failed" : "waiting", count: waiting.length });
+  if (waiting.length) Object.assign(view, { mark: waiting.every(({ failed }) => failed) ? "failed" : "waiting", count: waiting.length });
   else if (working.length) Object.assign(view, { mark: "working", count: working.length });
   const rows = list(input, waiting, working);
   if (rows) view.list = rows;
-  if (!input.away || input.quiet) return { view, request };
+  if (!input.away) return { view, request: null, told: new Set() };
 
-  const open = waiting.flatMap(({ session, wait }) => (wait && !input.put.has(requestCardId(session.id, wait)) ? [{ session, wait }] : []));
+  const open = waiting
+    .flatMap(({ session, waits }) => waits.filter((wait) => !input.put.has(requestCardId(session.id, wait))).map((wait) => ({ session, wait })))
+    .sort((a, b) => a.wait.since - b.wait.since);
   if (open.length) {
     const made = requestCard(input, open[0].session, open[0].wait, open.length > 1 ? `1 of ${open.length}` : undefined);
     view.card = made.card;
-    request = made.request;
-    return { view, request };
+    return { view, request: made.request, told: new Set(open.map(({ session, wait }) => tabKey(session.id, wait.tabId))) };
   }
   const { news } = input;
   const finished = news && !input.put.has(newsCardId(news)) ? sessions.find((session) => session.id === news.sessionId) : undefined;
-  if (news && finished) {
-    const long = took(news.tookMs);
-    view.card = {
-      id: newsCardId(news), tone: "done", word: "Done", agent: finished.tabs.find((tab) => tab.id === news.tabId)?.harness ?? "",
-      title: input.shows === "nothing" ? "An agent finished" : input.sessionTitle(finished),
-      detail: input.shows === "nothing" ? "Open TerminalX to see it." : input.projectName(finished),
-      ...(long ? { note: long } : {}), buttons: [{ id: "open", label: "Open" }], leavesAfterMs: NEWS_MS,
-    };
-    // The green tick is all that says it while nothing else runs.
-    view.mark ??= "done";
-    request = { sessionId: news.sessionId, tabId: news.tabId, ask: null, choices: null };
-  }
-  return { view, request };
+  if (!news || !finished) return { view, request: null, told: new Set() };
+  const long = took(news.tookMs);
+  view.card = {
+    id: newsCardId(news), tone: "done", word: "Done", agent: finished.tabs.find((tab) => tab.id === news.tabId)?.harness ?? "",
+    title: input.shows === "nothing" ? "An agent finished" : input.sessionTitle(finished),
+    detail: input.shows === "nothing" ? "Open TerminalX to see it." : input.projectName(finished),
+    ...(long ? { note: long } : {}), buttons: [{ id: "open", label: "Open" }], leavesAfterMs: NEWS_MS,
+  };
+  // The green tick is all that says it while nothing else runs.
+  view.mark ??= "done";
+  return { view, request: { sessionId: news.sessionId, tabId: news.tabId, open: null, choices: null }, told: new Set() };
 }

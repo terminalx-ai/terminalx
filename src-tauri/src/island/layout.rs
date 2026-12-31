@@ -122,15 +122,17 @@ pub fn card(card: &Card, bar: f64, notch: f64, measure: &dyn Measure) -> Panel {
     let beside = card.command.is_none() && !card.stacked && card.buttons.len() == 1;
     let tail = if beside { (measure.width(&card.buttons[0].label, Font::Name) + 28.0).max(64.0) } else { 32.0 };
     let text_width = width - TEXT_X - tail - 12.0 - 20.0;
-    // A question is read whole before it is answered; anything else is a name and may end in an ellipsis.
-    let title_height = if card.stacked { measure.height(&card.title, Font::Title, text_width).max(20.0) } else { 20.0 };
+    // What is answered here is read whole first: a question, or a request that may name the folder it runs in. The title
+    // of anything else is a name, and may end in an ellipsis.
+    let whole = card.stacked || card.command.is_some();
+    let title_height = if whole { measure.height(&card.title, Font::Title, text_width).max(20.0) } else { 20.0 };
     let who = title_height + if card.detail.is_empty() { 0.0 } else { 18.0 };
     let line = who.max(32.0);
     items.push(Item { frame: Rect::new(20.0, y + (line - 20.0) / 2.0, 20.0, 20.0), kind: Kind::Agent(card.agent.clone()) });
     let top = y + (line - who) / 2.0;
     items.push(Item {
         frame: Rect::new(TEXT_X, top, text_width, title_height),
-        kind: Kind::Text { text: card.title.clone(), font: Font::Title, ink: Ink::Strong, wraps: card.stacked, at_end: false },
+        kind: Kind::Text { text: card.title.clone(), font: Font::Title, ink: Ink::Strong, wraps: whole, at_end: false },
     });
     if !card.detail.is_empty() {
         items.push(text(Rect::new(TEXT_X, top + title_height, text_width, 18.0), &card.detail, Font::Small, Ink::Muted));
@@ -265,6 +267,18 @@ mod tests {
             assert!(shown.frame.bottom() < allow.y);
             assert!(allow.bottom() < panel.height && panel.height < WINDOW.1);
         }
+    }
+
+    #[test]
+    fn the_folder_a_command_runs_in_is_never_cut_from_the_title() {
+        let mut one = ask(&"x".repeat(240));
+        // As long as `askInPlace` lets a title be.
+        one.title = format!("Run a command in /{}?", "deep/".repeat(43));
+        let panel = card(&one, 32.0, 185.0, &Ruler);
+        let title = panel.items.iter().find(|item| matches!(&item.kind, Kind::Text { font: Font::Title, .. })).unwrap();
+        assert!(matches!(&title.kind, Kind::Text { text, wraps: true, .. } if *text == one.title));
+        assert!(title.frame.h >= Ruler.height(&one.title, Font::Title, title.frame.w));
+        assert!(panel.height < WINDOW.1);
     }
 
     #[test]

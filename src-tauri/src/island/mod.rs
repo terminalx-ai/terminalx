@@ -44,11 +44,13 @@ fn on_island(app: &AppHandle, act: impl FnOnce(&mac::Island) + Send + 'static) -
                         mtm,
                         Box::new(move |action| {
                             use tauri::Emitter;
-                            if action.opens_the_app() {
-                                crate::account::focus_main_window(&handle);
-                            }
+                            // Told before the app comes forward: the window forgets a request once the reader is back
+                            // in it, and this one still has to be opened.
                             if let Err(error) = handle.emit_to("main", ACTION_EVENT, &action) {
                                 log::warn!("tell the window what was pressed on the island: {error}");
+                            }
+                            if action.opens_the_app() {
+                                crate::account::focus_main_window(&handle);
                             }
                         }),
                     ))

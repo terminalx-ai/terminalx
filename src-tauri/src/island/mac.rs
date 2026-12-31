@@ -27,7 +27,7 @@ use objc2_quartz_core::{
 use super::layout::{self, Font, Ink, Item, Kind, Look, Measure, Panel, Rect};
 use super::model::{Action, Tone, View};
 use super::shape::{self, Edge, Shape, Spring, WINDOW};
-use super::state::{Clock, Effect, Machine, Shown, GUARD_MS};
+use super::state::{Clock, Effect, Guard, Machine, Shown};
 
 /// Above the menu bar (24) and its extras, below what the system puts over everything.
 const LEVEL: isize = 27;
@@ -426,6 +426,8 @@ struct Seen {
 
 struct PressIvars {
     id: String,
+    /// The card it was drawn for, or none on the list. Held down while another card comes, it still means this one.
+    card: Option<String>,
     look: Look,
     off: bool,
 }
@@ -484,7 +486,7 @@ struct SurfaceIvars {
     icons: RefCell<HashMap<String, Retained<NSImage>>>,
     edge: Cell<Edge>,
     shape: Cell<Shape>,
-    opened: Cell<Option<Instant>>,
+    guard: RefCell<Guard>,
     tracking: RefCell<Option<Retained<NSTrackingArea>>>,
     /// What the mark was last told to be: it goes on with its movement while that stays the same.
     marked: Cell<Option<Tone>>,
@@ -555,9 +557,9 @@ define_class!(
 
         #[unsafe(method(islandCard:))]
         fn card_time(&self, _sender: Option<&AnyObject>) {
-            // It may have opened under a pointer that has not moved since, which nobody was told of.
-            let rests = self.pointer_is_in(&self.ivars().shape.get());
-            self.run(|machine| if rests { machine.pointer_in() } else { machine.rang(Clock::Card) });
+            // It may have opened under a pointer that has not moved since, which nobody was told of: it then stays, and
+            // its time begins again as the pointer leaves.
+            self.run(|machine| machine.rang(Clock::Card));
         }
 
         #[unsafe(method(islandGone:))]
@@ -576,9 +578,10 @@ define_class!(
 
         #[unsafe(method(islandPress:))]
         fn pressed(&self, sender: &Press) {
-            // The list opens because the reader points at it; only a card can open under a press meant for something else.
-            let by_itself = self.ivars().machine.borrow().shown == Shown::Card;
-            if by_itself && self.ivars().opened.get().is_some_and(|opened| opened.elapsed().as_millis() < GUARD_MS) {
+            if !self.ivars().guard.borrow().takes_press(Instant::now()) {
+                return;
+            }
+            if self.ivars().machine.borrow().card_shown() != sender.ivars().card.as_deref() {
                 return;
             }
             let id = sender.ivars().id.clone();
@@ -586,10 +589,7 @@ define_class!(
                 self.run(|machine| machine.fold());
                 return;
             }
-            let card = {
-                let machine = self.ivars().machine.borrow();
-                (machine.shown == Shown::Card).then(|| machine.view.card.as_ref().map(|card| card.id.clone())).flatten()
-            };
+            let card = sender.ivars().card.clone();
             if card.is_none() {
                 // The list has done its work once something on it was opened.
                 self.run(|machine| machine.fold());
@@ -623,7 +623,7 @@ impl Surface {
             icons: RefCell::default(),
             edge: Cell::new(edge),
             shape: Cell::new(Shape::of(Shown::Rest, edge, (0.0, 0.0))),
-            opened: Cell::new(None),
+            guard: RefCell::default(),
             tracking: RefCell::default(),
             marked: Cell::new(None),
             report,
@@ -671,8 +671,13 @@ impl Surface {
     }
 
     fn run(&self, step: impl FnOnce(&mut Machine) -> Vec<Effect>) {
+        let inside = self.pointer_is_in(&self.ivars().shape.get());
         // The machine is let go of before anything is drawn or reported: either may lead back here.
-        let effects = step(&mut self.ivars().machine.borrow_mut());
+        let effects = {
+            let mut machine = self.ivars().machine.borrow_mut();
+            machine.sees_pointer(inside);
+            step(&mut machine)
+        };
         for effect in effects {
             match effect {
                 Effect::Show(shown) => self.show(shown, true),
@@ -739,7 +744,9 @@ impl Surface {
         let delay = if had_panel && to.area() < from.area() { shape::CLOSE_DELAY } else { 0.0 };
         let layers = &ivars.layers;
         let seen = layers.seen();
-        let same_panel = *ivars.drawn.borrow() == panel;
+        // A card that takes another's place is new even where it looks the same: what was pressed was the other one.
+        let is_new = ivars.guard.borrow_mut().shows(ivars.machine.borrow().card_shown(), Instant::now());
+        let same_panel = !is_new && *ivars.drawn.borrow() == panel;
         let was_marked = layers.mark.opacity() > 0.5;
         at_once(|| {
             layers.set(&to);
@@ -763,7 +770,7 @@ impl Surface {
         });
         self.number(count, mark, &to, moves);
         if !same_panel {
-            self.fill(panel, &from, &to, spring, moves, !had_panel);
+            self.fill(panel, &from, &to, spring, moves, !had_panel, is_new);
             if may_move && !moves {
                 // Reduce Motion keeps the change and drops the movement.
                 if let Some(layer) = ivars.panel.borrow().as_ref().and_then(|panel| panel.layer()) {
@@ -797,11 +804,12 @@ impl Surface {
     }
 
     /// Put the open card's or list's content on the island, and take away what was there.
-    fn fill(&self, content: Option<Panel>, from: &Shape, to: &Shape, spring: Spring, moves: bool, opens: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn fill(&self, content: Option<Panel>, from: &Shape, to: &Shape, spring: Spring, moves: bool, opens: bool, is_new: bool) {
         let ivars = self.ivars();
         // The same card, only busy or answered: it is redrawn where it stands.
         let in_place = match (&*ivars.drawn.borrow(), &content) {
-            (Some(old), Some(new)) => old.items.len() == new.items.len() && old.items.iter().zip(&new.items).all(|(old, new)| old.frame == new.frame),
+            (Some(old), Some(new)) => !is_new && old.items.len() == new.items.len() && old.items.iter().zip(&new.items).all(|(old, new)| old.frame == new.frame),
             _ => false,
         };
         if let Some(old) = ivars.panel.take() {
@@ -849,8 +857,7 @@ impl Surface {
                 });
             }
         }
-        if !in_place {
-            ivars.opened.set(Some(Instant::now()));
+        if is_new {
             self.say();
         }
         ivars.panel.replace(Some(Retained::into_super(panel)));
@@ -943,7 +950,7 @@ impl Surface {
 
     fn press(&self, id: &str, label: &str, look: Look, busy: bool, off: bool, frame: NSRect) -> Retained<NSView> {
         let mtm = self.mtm();
-        let press = Press::alloc(mtm).set_ivars(PressIvars { id: id.into(), look, off: off || busy });
+        let press = Press::alloc(mtm).set_ivars(PressIvars { id: id.into(), card: self.ivars().machine.borrow().card_shown().map(str::to_owned), look, off: off || busy });
         // SAFETY: NSButton's initialiser.
         let press: Retained<Press> = unsafe { msg_send![super(press), initWithFrame: frame] };
         press.setBezelStyle(NSBezelStyle::Push);

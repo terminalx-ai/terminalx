@@ -1,6 +1,8 @@
 //! What the island does with news and with the pointer. A plain state machine: AppKit tells it what happened, and it
 //! says what to show and which clocks to run.
 
+use std::time::{Duration, Instant};
+
 use super::model::View;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,8 +39,31 @@ pub enum Effect {
 
 pub const DWELL_MS: u32 = 140;
 pub const LEAVE_MS: u32 = 280;
-/// A panel that opened under a moving pointer must not catch the press meant for what was there before.
-pub const GUARD_MS: u128 = 400;
+/// A card that opened under a pointer must not catch the press meant for what was there before.
+pub const GUARD: Duration = Duration::from_millis(400);
+
+/// Which card is open, and since when: a press counts only once that very card has been there for a moment. A request
+/// that takes the place of another looks the same and stands in the same place, so only its id tells them apart.
+#[derive(Default)]
+pub struct Guard {
+    card: Option<(String, Instant)>,
+}
+
+impl Guard {
+    /// Say what is open now. True for a card that was not open before: it is then drawn and read out as a new one.
+    pub fn shows(&mut self, card: Option<&str>, now: Instant) -> bool {
+        if self.card.as_ref().map(|(id, _)| id.as_str()) == card {
+            return false;
+        }
+        self.card = card.map(|id| (id.to_owned(), now));
+        self.card.is_some()
+    }
+
+    /// Whether a press is taken. The list is not guarded: it opens because the reader points at it.
+    pub fn takes_press(&self, now: Instant) -> bool {
+        self.card.as_ref().is_none_or(|(_, since)| now.duration_since(*since) >= GUARD)
+    }
+}
 
 pub struct Machine {
     pub view: View,
@@ -98,6 +123,17 @@ impl Machine {
             effects.push(Effect::Start(Clock::Card, ms));
         }
         effects
+    }
+
+    /// Where the pointer really is. The island shrinks away from under it without anyone being told that it left, and
+    /// opens under one that has not moved, so this is asked before each step.
+    pub fn sees_pointer(&mut self, inside: bool) {
+        self.pointer = inside;
+    }
+
+    /// The card that is open, by its id.
+    pub fn card_shown(&self) -> Option<&str> {
+        (self.shown == Shown::Card).then(|| self.open_card().map(|card| card.id.as_str())).flatten()
     }
 
     pub fn pointer_in(&mut self) -> Vec<Effect> {
@@ -272,6 +308,45 @@ mod tests {
         assert_eq!(shows(&island.tell(view(Some(Tone::Waiting), Some(card("a", None))))), Some(Shown::List));
         island.pointer_out();
         assert_eq!(shows(&island.rang(Clock::Leave)), Some(Shown::Card));
+    }
+
+    #[test]
+    fn a_request_that_replaces_another_takes_no_press_until_it_has_been_there_for_a_moment() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut guard = Guard::default();
+        assert!(guard.shows(Some("a"), at(0)));
+        assert!(!guard.takes_press(at(100)) && guard.takes_press(at(400)));
+        // The same card, now busy: nothing new, and nothing to wait for.
+        assert!(!guard.shows(Some("a"), at(1000)) && guard.takes_press(at(1000)));
+        // The second press of a double press on Allow falls on the next request.
+        assert!(guard.shows(Some("b"), at(1100)));
+        assert!(!guard.takes_press(at(1200)) && guard.takes_press(at(1500)));
+        // Folded and opened again it is a new card, and the list between them takes presses at once.
+        assert!(!guard.shows(None, at(2000)) && guard.takes_press(at(2000)));
+        assert!(guard.shows(Some("b"), at(2100)) && !guard.takes_press(at(2200)));
+    }
+
+    #[test]
+    fn news_after_a_card_that_closed_under_the_pointer_still_goes_by_itself() {
+        let mut island = Machine::default();
+        island.tell(view(Some(Tone::Waiting), Some(card("a", None))));
+        island.pointer_in();
+        // Answered: the island shrinks, and nobody says that the pointer is outside it now.
+        island.tell(view(Some(Tone::Working), None));
+        island.sees_pointer(false);
+        let effects = island.tell(view(Some(Tone::Working), Some(card("done", Some(5000)))));
+        assert!(effects.contains(&Effect::Start(Clock::Card, 5000)));
+    }
+
+    #[test]
+    fn the_card_that_is_shown_is_the_one_a_press_is_about() {
+        let mut island = Machine::default();
+        assert_eq!(island.card_shown(), None);
+        island.tell(view(Some(Tone::Waiting), Some(card("a", None))));
+        assert_eq!(island.card_shown(), Some("a"));
+        island.fold();
+        assert_eq!(island.card_shown(), None);
     }
 
     #[test]

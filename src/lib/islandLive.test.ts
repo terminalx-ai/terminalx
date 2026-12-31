@@ -6,6 +6,7 @@ const f = vi.hoisted(() => ({
   invoke: vi.fn(),
   heard: new Map<string, (event: { payload: unknown }) => void>(),
   respond: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  questions: vi.fn<(...args: unknown[]) => Promise<void>>(),
   sessions: { sessions: [] as unknown[], projects: [] as unknown[], chatsPath: null },
   changed: new Set<() => void>(),
   logs: new Map<string, { events: unknown[]; tell: Set<() => void> }>(),
@@ -16,7 +17,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: f.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: (event: { payload: unknown }) => void) => { f.heard.set(name, handler); return () => {}; } }));
 vi.mock("@/lib/platform", async (original) => ({ ...(await original<object>()), isMac: true }));
 vi.mock("@/lib/appWindow", () => ({ appWindow: () => "main", inAppWindow: () => true }));
-vi.mock("@/lib/api", async (original) => ({ ...(await original<object>()), agent: { respondPermission: f.respond, answerQuestions: vi.fn() } }));
+vi.mock("@/lib/api", async (original) => ({ ...(await original<object>()), agent: { respondPermission: f.respond, answerQuestions: f.questions } }));
 vi.mock("@/lib/sessions", () => ({
   getSessions: () => f.sessions, subscribeSessions: (listener: () => void) => { f.changed.add(listener); return () => f.changed.delete(listener); },
   conversationTitle: (session: SessionEntry) => session.title, openTarget: f.openTarget, openAgents: vi.fn(), openNewSession: vi.fn(),
@@ -24,34 +25,42 @@ vi.mock("@/lib/sessions", () => ({
 vi.mock("@/lib/tabLayouts", () => ({ isTabMuted: () => false }));
 vi.mock("@/lib/agentEvents", () => {
   const log = (session: string, tab: string) => f.logs.get(`${session}/${tab}`) ?? { events: [], tell: new Set<() => void>() };
+  // As `agentEvents` does: an answer the runtime refuses as too late is no error.
+  const late = /that request is no longer open/;
   return {
     getTabLog: log, loadTab: async () => {},
     subscribeTabLog: (session: string, tab: string, tell: () => void) => { const entry = log(session, tab); f.logs.set(`${session}/${tab}`, entry); entry.tell.add(tell); return () => entry.tell.delete(tell); },
-    respondPermissionOnce: async (_s: string, _t: string, _r: string, send: () => Promise<void>) => { await send(); return "sent"; },
+    respondPermissionOnce: async (_s: string, _t: string, _r: string, send: () => Promise<void>) => {
+      try { await send(); return "sent"; } catch (error) { if (late.test(String(error))) return "already_answered"; throw error; }
+    },
   };
 });
 
 const event = (seq: number, payload: object) => ({ id: `e${seq}`, sessionId: "s", tabId: "t", harness: "codex", seq, ts: "2026-12-31T09:41:00Z", payload }) as unknown as AgentEvent;
-const asks = (requestId: string, command: string, seq = 1) => event(seq, {
+const asks = (requestId: string, command: string, seq = 1, more: object = {}) => event(seq, {
   type: "permission_requested", requestId, toolUseId: requestId, toolName: "Bash", input: { command },
-  options: [{ id: "yes", label: "Allow", kind: "allow_once" }, { id: "no", label: "Deny", kind: "deny" }],
+  options: [{ id: "yes", label: "Allow", kind: "allow_once" }, { id: "no", label: "Deny", kind: "deny" }], ...more,
 });
+const answered = (requestId: string, seq = 1) => event(seq, { type: "permission_decided", requestId, optionId: "yes", label: "Allow", by: "terminal" });
 
 const realAdd = window.addEventListener.bind(window);
 const added: [string, EventListenerOrEventListenerObject][] = [];
 let away = true;
-const status = (to: TabStatus) => {
-  f.sessions.sessions = [{ id: "s", title: "Fix cart", projectPath: "/work/storefront", cwd: "/work/storefront", archived: false, activeTab: "t", tabs: [{ id: "t", harness: "codex", status: to }] }];
+let takes: typeof import("./islandLive").islandTakes;
+const status = (to: TabStatus, second?: TabStatus) => {
+  const tabs = [{ id: "t", harness: "codex", status: to }, ...(second ? [{ id: "u", harness: "codex", status: second }] : [])];
+  f.sessions.sessions = [{ id: "s", title: "Fix cart", projectPath: "/work/storefront", cwd: "/work/storefront", archived: false, activeTab: "t", tabs }];
   for (const tell of f.changed) tell();
 };
-const log = (...events: AgentEvent[]) => {
-  const entry = f.logs.get("s/t") ?? { events: [], tell: new Set<() => void>() };
+const log = (...events: AgentEvent[]) => logOf("t", ...events);
+const logOf = (tab: string, ...events: AgentEvent[]) => {
+  const entry = f.logs.get(`s/${tab}`) ?? { events: [], tell: new Set<() => void>() };
   entry.events = events;
-  f.logs.set("s/t", entry);
+  f.logs.set(`s/${tab}`, entry);
   for (const tell of entry.tell) tell();
 };
 const settle = () => vi.advanceTimersByTimeAsync(150);
-const views = () => f.invoke.mock.calls.filter(([command]) => command === "island_show").map(([, args]) => (args as { view: { mark?: string; card?: { id: string; command?: string; sending?: string; detail?: string; word?: string } } }).view);
+const views = () => f.invoke.mock.calls.filter(([command]) => command === "island_show").map(([, args]) => (args as { view: { mark?: string; card?: { id: string; title?: string; command?: string; sending?: string; detail?: string; word?: string; buttons?: { id: string }[] } } }).view);
 const press = (card: string | null, action: string) => f.heard.get("island_action")!({ payload: { card, action } });
 
 beforeEach(async () => {
@@ -69,7 +78,9 @@ beforeEach(async () => {
   away = true;
   f.respond.mockResolvedValue(undefined);
   f.invoke.mockImplementation(async (command: string) => (command === "island_show" ? true : command === "notification_os_status" ? { doNotDisturb: f.dnd } : undefined));
-  const { startIsland } = await import("./islandLive");
+  f.questions.mockResolvedValue(undefined);
+  const { startIsland, islandTakes } = await import("./islandLive");
+  takes = islandTakes;
   startIsland(() => away);
 });
 afterEach(() => {
@@ -119,7 +130,7 @@ describe("the island in step with the app", () => {
     log(asks("r1", "ls"));
     await settle();
     const old = views().at(-1)!.card!.id;
-    log(event(1, { type: "permission_decided", requestId: "r1", optionId: "yes", label: "Allow", by: "terminal" }), asks("r2", "rm -rf build", 2));
+    log(answered("r1"), asks("r2", "rm -rf build", 2));
     press(old, "allow");
     await settle();
     expect(views().at(-1)?.card?.command).toBe("rm -rf build");
@@ -150,7 +161,7 @@ describe("the island in step with the app", () => {
     await settle();
     expect(views().at(-1)).toMatchObject({ mark: "waiting" });
     expect(views().at(-1)?.card).toBeUndefined();
-    log(event(1, { type: "permission_decided", requestId: "r1", optionId: "yes", label: "Allow", by: "terminal" }), asks("r2", "pwd", 2));
+    log(answered("r1"), asks("r2", "pwd", 2));
     away = false;
     window.dispatchEvent(new Event("focus"));
     await settle();
@@ -169,13 +180,117 @@ describe("the island in step with the app", () => {
     warned.mockRestore();
   });
 
-  it("opens nothing during a Focus", async () => {
+  it("shows no card during a Focus, not even for a moment, and sends the banner the system keeps for later", async () => {
+    f.dnd = true;
+    const banner = vi.fn();
+    status("waiting");
+    expect(takes("s", "t", banner)).toBe(true);
+    log(asks("r1", "ls"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(views().at(-1)).toMatchObject({ mark: "waiting" });
+    expect(views().filter((view) => view.card)).toEqual([]);
+    expect(banner).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens cards again once the Focus is over", async () => {
     f.dnd = true;
     status("waiting");
     log(asks("r1", "ls"));
     await vi.advanceTimersByTimeAsync(400);
-    expect(views().at(-1)).toMatchObject({ mark: "waiting" });
+    f.dnd = false;
+    log(answered("r1"), asks("r2", "pwd", 2));
+    await settle();
+    expect(views().at(-1)?.card?.command).toBe("pwd");
+  });
+
+  it("opens a request that is still there after the Focus with the next thing that happens", async () => {
+    f.dnd = true;
+    status("waiting");
+    log(asks("r1", "ls"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    f.dnd = false;
+    status("waiting");
+    await settle();
+    expect(views().at(-1)?.card?.command).toBe("ls");
+  });
+
+  it("tells of a request by its card alone, and by a banner when no card can come", async () => {
+    const banner = vi.fn();
+    status("waiting");
+    takes("s", "t", banner);
+    log(asks("r1", "ls"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(views().at(-1)?.card?.command).toBe("ls");
+    expect(banner).not.toHaveBeenCalled();
+    // Of this tab the island never hears, as of one that is muted meanwhile.
+    takes("other", "t", banner);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(banner).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the request of a second tab when that of the first was folded away", async () => {
+    const banner = vi.fn();
+    status("waiting", "idle");
+    log(asks("r1", "ls"));
+    await settle();
+    press(views().at(-1)!.card!.id, "fold");
+    await settle();
+    status("waiting", "waiting");
+    takes("s", "u", banner);
+    logOf("u", asks("r2", "pwd"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(views().at(-1)?.card?.command).toBe("pwd");
+    expect(banner).not.toHaveBeenCalled();
+  });
+
+  it("says in which other folder a command would run", async () => {
+    status("waiting");
+    log(asks("r1", "rm -rf build", 1, { cwd: "/work/other" }));
+    await settle();
+    expect(views().at(-1)?.card).toMatchObject({ title: "Run a command in /work/other?", command: "rm -rf build" });
+    log(asks("r1", "ls", 1, { cwd: "/work/storefront" }));
+    await settle();
+    expect(views().at(-1)?.card?.title).toBe("Run a command?");
+  });
+
+  it("opens the session although the app came forward first", async () => {
+    status("waiting");
+    log(asks("r1", "ls"));
+    await settle();
+    const card = views().at(-1)!.card!.id;
+    away = false;
+    window.dispatchEvent(new Event("focus"));
+    await settle();
     expect(views().at(-1)?.card).toBeUndefined();
+    press(card, "open");
+    expect(f.openTarget).toHaveBeenCalledWith({ sessionId: "s", tabId: "t" });
+  });
+
+  it("says that an answer came too late, and is free for the next one", async () => {
+    f.respond.mockRejectedValueOnce(new Error("that request is no longer open"));
+    status("waiting");
+    log(asks("r1", "ls"));
+    await settle();
+    press(views().at(-1)!.card!.id, "allow");
+    await settle();
+    expect(views().at(-1)?.card?.sending).toBeUndefined();
+    expect(views().at(-1)?.card?.detail).toMatch(/^Already closed\./);
+    log(answered("r1"), asks("r2", "pwd", 2));
+    await settle();
+    press(views().at(-1)!.card!.id, "allow");
+    await settle();
+    expect(f.respond).toHaveBeenLastCalledWith("s", "t", "r2", "yes");
+  });
+
+  it("says the same of a question", async () => {
+    f.questions.mockRejectedValueOnce(new Error("the agent stopped waiting for that request"));
+    status("waiting");
+    log(event(1, { type: "questions_asked", requestId: "q1", toolUseId: "q1", questions: [{ question: "Which total?", header: "Total", multiSelect: false, options: [{ label: "Items", description: "" }, { label: "All", description: "" }] }] }));
+    await settle();
+    press(views().at(-1)!.card!.id, "1");
+    await settle();
+    expect(f.questions).toHaveBeenCalledWith("s", "t", "q1", { "Which total?": "All" });
+    expect(views().at(-1)?.card?.detail).toMatch(/^Already closed\./);
   });
 
   it("tells of a turn that ended while the reader was away, and of none they watched", async () => {

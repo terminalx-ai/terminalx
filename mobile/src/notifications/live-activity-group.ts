@@ -32,7 +32,7 @@ interface Entry { payload: AgentLiveActivityPayload; sinceMs: number }
 const MOST_ROWS = 3;
 /** Without an update for this long, what is shown may be wrong, and says so. */
 export const STALE_AFTER_MS = 15 * 60_000;
-/** While the app runs it says that nothing has changed before that time is up. */
+/** While the app runs the computer is asked again before that time is up. Only its answer makes the activity newer. */
 const RENEW_AFTER_MS = 10 * 60_000;
 /** Timers stand still in the background, so on return this one notices soon that a renewal is due. */
 const LOOK_EVERY_MS = 60_000;
@@ -49,6 +49,8 @@ export function groupPayload(entries: readonly Entry[], now: number): GroupPaylo
   if (!lead) return null;
   // Without names a list says no more than its numbers do.
   const named = order.every(({ payload }) => payload.privacyMode !== "nothing");
+  // As old as the oldest thing on it: a computer that answers does not speak for one that does not.
+  const heardAt = Math.min(...order.map(({ payload }) => payload.updatedAtMs ?? now));
   return {
     ...lead.payload,
     // Fixed for the life of the activity, and seen on the Lock Screen: it never names a computer.
@@ -56,16 +58,19 @@ export function groupPayload(entries: readonly Entry[], now: number): GroupPaylo
     waiting: order.filter(({ payload }) => waits(payload.status)).length,
     working: order.filter(({ payload }) => works(payload.status)).length,
     sinceMs: lead.sinceMs,
-    updatedAtMs: now,
-    staleAtMs: now + STALE_AFTER_MS,
+    updatedAtMs: heardAt,
+    staleAtMs: heardAt + STALE_AFTER_MS,
     rows: named && order.length > 1
       ? order.slice(0, MOST_ROWS).map(({ payload, sinceMs }) => ({ sessionId: payload.sessionId, title: payload.sessionTitle ?? payload.title, status: payload.status, sinceMs }))
       : [],
   };
 }
 
-/** `native`, as if each session had an activity of its own. */
-export function groupLiveActivities(native: TxLiveActivitiesNativeModule, now: () => number = Date.now): TxLiveActivitiesNativeModule {
+/**
+ * `native`, as if each session had an activity of its own. `ask` asks the computer for its sessions; when that brings
+ * an answer the controller passes it on, and when it brings none the activity is left to say that it is not updated.
+ */
+export function groupLiveActivities(native: TxLiveActivitiesNativeModule, ask: () => void = () => undefined, now: () => number = Date.now): TxLiveActivitiesNativeModule {
   const entries = new Map<string, Entry>();
   let shown: string | null = null;
   let sentAt = 0;
@@ -80,10 +85,7 @@ export function groupLiveActivities(native: TxLiveActivitiesNativeModule, now: (
   };
   const watch = () => {
     timer ??= setInterval(() => {
-      const next = shown && now() - sentAt >= RENEW_AFTER_MS ? payload() : null;
-      if (!shown || !next) return;
-      sentAt = now();
-      void native.updateActivity(shown, next).catch(() => undefined);
+      if (now() - sentAt >= RENEW_AFTER_MS) ask();
     }, LOOK_EVERY_MS);
   };
   const put = (sessionId: string, next: AgentLiveActivityPayload) => {
@@ -129,6 +131,13 @@ export function groupLiveActivities(native: TxLiveActivitiesNativeModule, now: (
       if (!entries.has(sessionId)) return false;
       put(sessionId, given as unknown as AgentLiveActivityPayload);
       return update();
+    },
+    async confirmActivity(sessionId, heardAtMs) {
+      const entry = entries.get(sessionId);
+      if (!entry) return;
+      entry.payload = { ...entry.payload, updatedAtMs: Math.max(entry.payload.updatedAtMs ?? 0, heardAtMs) };
+      // The answer is worth an update only when the shown one is about to run out.
+      if (now() - sentAt >= RENEW_AFTER_MS) await update();
     },
     async endActivity(sessionId: string, policy: LiveActivityDismissalPolicy) {
       if (!entries.delete(sessionId)) return false;

@@ -1,16 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { lookupAgent } from "@terminalx/portable/agentMarks";
-import { agent } from "@/lib/api";
-import { getTabLog, loadTab, respondPermissionOnce, subscribeTabLog } from "@/lib/agentEvents";
+import { openWaits, sendAnswer } from "@/components/dashboard/askInPlace";
+import { getTabLog, loadTab, subscribeTabLog } from "@/lib/agentEvents";
 import { appWindow, inAppWindow } from "@/lib/appWindow";
-import { islandSessions, islandView, isWorking, newsCardId, requestCardId, waitingTab, type IslandNews, type IslandRequest, type IslandView, type IslandWait } from "@/lib/island";
+import { islandSessions, islandView, isWorking, newsCardId, requestCardId, tabKey, waitingTabs, type IslandNews, type IslandRequest, type IslandView, type IslandWait } from "@/lib/island";
 import { isMac } from "@/lib/platform";
 import { getPrefs, subscribePrefs } from "@/lib/prefs";
 import { sessionProjectName } from "@/lib/quickChats";
 import { conversationTitle, getSessions, openAgents, openNewSession, openTarget, subscribeSessions } from "@/lib/sessions";
 import { isTabMuted } from "@/lib/tabLayouts";
-import { buildTranscript } from "@/lib/transcript";
 import type { SessionEntry, TabStatus } from "@/types/session";
 
 /**
@@ -24,9 +23,14 @@ const EVERY_MS = 100;
 const UNREAD_MS = 900;
 /** News that had to wait behind a request this long is no news any more. */
 const OLD_NEWS_MS = 10_000;
+/** A request that no card has told of by then is told of by a banner. Longer than `UNREAD_MS`, after which a card always comes. */
+const BANNER_MS = 2_000;
+/** What the system said about a Focus is asked again after this, when there is something to show. */
+const FOCUS_MS = 30_000;
 
 interface Action { card: string | null; action: string }
-interface Watched { tabId: string; since: number; events: unknown; wait: IslandWait; stop: () => void; late: boolean }
+interface Drawn { card: string; is: IslandRequest }
+interface Watched { sessionId: string; tabId: string; cwd: string; since: number; events: unknown; waits: IslandWait[]; stop: () => void; late: boolean }
 
 const watched = new Map<string, Watched>();
 const workingSince = new Map<string, number>();
@@ -35,11 +39,18 @@ const put = new Set<string>();
 const drawnIcons = new Set<string>();
 let news: IslandNews | null = null;
 let sending: { card: string; choice: string } | null = null;
-let unsent: string | null = null;
-let quiet = false;
+let failed: { card: string; late: boolean } | null = null;
+/** What the system said about a Focus, and for which card it was asked. A card is held back until it is known. */
+let focus: { card: string; quiet: boolean; at: number } | null = null;
+let asking = false;
 let supported = true;
 let shown = "{}";
-let request: { card: string; is: IslandRequest } | null = null;
+/** The card on the island. */
+let request: Drawn | null = null;
+/** The last one there was: opening it still works when the app came forward first and the card has gone. */
+let drawn: Drawn | null = null;
+/** Banners held back for a card, by tab. */
+const banners = new Map<string, { send: () => void; timer: ReturnType<typeof setTimeout> }>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let sentAt = -Infinity;
 let away: () => boolean = () => false;
@@ -47,9 +58,28 @@ let started = false;
 
 const muted = (session: SessionEntry, tabId: string) => isTabMuted(session, tabId, getSessions().chatsPath);
 
-/** Whether the island tells the reader about a request, so that no banner has to say it a second time. */
-export function islandSpeaks(): boolean {
-  return started && supported && !quiet && getPrefs().island !== "off";
+/**
+ * A tab waits while another app is in front. True when the island takes that on: it opens a card, or, where it cannot
+ * (a Focus, a card that did not come), calls `banner`. A request is always told of once, by one of the two.
+ */
+export function islandTakes(sessionId: string, tabId: string, banner: () => void): boolean {
+  if (!started || !supported || getPrefs().island === "off") return false;
+  const key = tabKey(sessionId, tabId);
+  dropBanner(key);
+  banners.set(key, { send: banner, timer: setTimeout(() => sendBanner(key), BANNER_MS) });
+  schedule();
+  return true;
+}
+
+function dropBanner(key: string) {
+  clearTimeout(banners.get(key)?.timer);
+  banners.delete(key);
+}
+
+function sendBanner(key: string) {
+  const held = banners.get(key);
+  dropBanner(key);
+  held?.send();
 }
 
 function schedule() {
@@ -68,47 +98,44 @@ function refresh() {
   }
 }
 
-/** What a waiting tab asks, read from its log as the Overview reads it. */
-function readWait(sessionId: string, entry: Watched) {
-  const { events } = getTabLog(sessionId, entry.tabId);
+/** What a waiting tab asks, read from its log by the Overview's own reader. */
+function readWaits(entry: Watched) {
+  const { events } = getTabLog(entry.sessionId, entry.tabId);
   if (entry.events === events) return;
   entry.events = events;
-  const { pendingAsks: [ask], terminalPrompt } = buildTranscript(events, true);
-  entry.wait = {
-    tabId: entry.tabId,
-    since: entry.since,
-    ask: ask ? { sessionId, tabId: entry.tabId, ask } : null,
-    terminal: !ask && terminalPrompt ? terminalPrompt.title?.trim() || "Asks something in its terminal" : null,
-  };
+  entry.waits = openWaits(events, entry.sessionId, entry.tabId, entry.cwd).map((wait) => ({ ...wait, tabId: entry.tabId, since: entry.since }));
 }
 
 function follow(sessions: readonly SessionEntry[]) {
   const now = Date.now();
   const waiting = new Set<string>();
   for (const session of sessions) {
-    const tab = waitingTab(session, muted);
-    if (!tab) continue;
-    waiting.add(session.id);
-    const before = watched.get(session.id);
-    if (before?.tabId === tab.id) continue;
-    before?.stop();
-    const entry: Watched = { tabId: tab.id, since: now, events: null, wait: { tabId: tab.id, since: now, ask: null, terminal: null }, stop: () => {}, late: false };
-    const unsubscribe = subscribeTabLog(session.id, tab.id, schedule);
-    const unread = setTimeout(() => { entry.late = true; schedule(); }, UNREAD_MS);
-    entry.stop = () => { unsubscribe(); clearTimeout(unread); };
-    watched.set(session.id, entry);
-    // A log that cannot be read leaves a card that opens the session.
-    void loadTab(session.id, tab.id).catch(() => {}).finally(schedule);
+    for (const tab of waitingTabs(session, muted)) {
+      const key = tabKey(session.id, tab.id);
+      waiting.add(key);
+      const before = watched.get(key);
+      // Its folder is part of what a request says, so a session that has moved is read again.
+      if (before?.cwd === session.cwd) continue;
+      before?.stop();
+      const entry: Watched = { sessionId: session.id, tabId: tab.id, cwd: session.cwd, since: before?.since ?? now, events: null, waits: [], stop: () => {}, late: false };
+      const unsubscribe = subscribeTabLog(session.id, tab.id, schedule);
+      const unread = setTimeout(() => { entry.late = true; schedule(); }, UNREAD_MS);
+      entry.stop = () => { unsubscribe(); clearTimeout(unread); };
+      watched.set(key, entry);
+      // A log that cannot be read leaves a card that opens the session.
+      void loadTab(session.id, tab.id).catch(() => {}).finally(schedule);
+    }
   }
-  for (const [id, entry] of watched) {
-    if (waiting.has(id)) continue;
+  for (const [key, entry] of watched) {
+    if (waiting.has(key)) continue;
     entry.stop();
-    watched.delete(id);
+    watched.delete(key);
+    dropBanner(key);
   }
   const seen = new Set<string>();
   for (const session of sessions) {
     for (const tab of session.tabs) {
-      const key = `${session.id}/${tab.id}`;
+      const key = tabKey(session.id, tab.id);
       seen.add(key);
       const before = statuses.get(key);
       statuses.set(key, tab.status);
@@ -129,34 +156,69 @@ function flush() {
   sentAt = performance.now();
   const { sessions, projects } = getSessions();
   follow(islandSessions(sessions));
-  for (const [id, entry] of watched) readWait(id, entry);
+  for (const entry of watched.values()) readWaits(entry);
   // What is asked has to be known before a card opens, or it would open twice.
-  const waits = new Map([...watched].flatMap(([id, { wait, late }]) => (wait.ask || wait.terminal || late ? [[id, wait] as const] : [])));
+  const waits = new Map<string, IslandWait[]>();
+  for (const [key, { waits: read, tabId, since, late }] of watched) {
+    if (read.length) waits.set(key, read);
+    else if (late) waits.set(key, [{ tabId, since, ask: null, terminal: null }]);
+  }
+  const open = new Map([...watched].flatMap(([key, { sessionId }]) => (waits.get(key) ?? []).map((wait) => [requestCardId(sessionId, wait), key] as const)));
   const names = new Map(projects.map((project) => [project.path, project]));
   const isAway = away();
   if (!isAway) {
     // Back in the app the reader sees for themselves: what was open does not open again when they leave.
-    for (const [id, wait] of waits) put.add(requestCardId(id, wait));
+    for (const card of open.keys()) put.add(card);
+    for (const key of [...banners.keys()]) dropBanner(key);
     news = null;
   }
   if (news && Date.now() - news.at > OLD_NEWS_MS && request?.card !== newsCardId(news)) news = null;
-  const open = new Set([...waits].map(([id, wait]) => requestCardId(id, wait)));
   // A request still open in a watched tab is remembered even while its log is read again.
-  for (const id of put) if (!open.has(id) && !watched.has(id.slice(0, id.indexOf(":"))) && !(news && newsCardId(news) === id)) put.delete(id);
+  const unread = [...watched].filter(([key]) => !waits.has(key)).map(([, { sessionId, tabId }]) => `${sessionId}:${tabId}:`);
+  for (const card of put) if (!open.has(card) && !unread.some((start) => card.startsWith(start)) && !(news && newsCardId(news) === card)) put.delete(card);
   if (sending && !open.has(sending.card)) sending = null;
-  if (unsent && !open.has(unsent)) unsent = null;
-  const made = islandView({
-    shows: getPrefs().island, sessions, waits, workingSince, news, away: isAway, quiet, put, sending, unsent, muted,
+  if (failed && !open.has(failed.card)) failed = null;
+  const { view, request: about, told } = islandView({
+    shows: getPrefs().island, sessions, waits, workingSince, news, away: isAway, put, sending, failed, muted,
     projectName: (session) => sessionProjectName(session, names.get(session.projectPath)),
     sessionTitle: conversationTitle,
   });
-  const before = request?.card;
-  request = made.view.card && made.request ? { card: made.view.card.id, is: made.request } : null;
-  if (request && request.card !== before) void askQuiet();
-  const text = JSON.stringify(made.view);
+  const card = view.card;
+  if (card && !mayOpen(card.id)) {
+    delete view.card;
+    if (view.mark === "done") delete view.mark;
+  }
+  if (view.card) for (const key of told) dropBanner(key);
+  request = view.card && about ? { card: view.card.id, is: about } : null;
+  if (request) drawn = request;
+  const text = JSON.stringify(view);
   if (text === shown) return;
   shown = text;
-  void send(made.view);
+  void send(view);
+}
+
+/** Whether this card may open now. Until the system has said that no Focus is on it is held back, and never seen. */
+function mayOpen(card: string): boolean {
+  const known = focus?.card === card && (!focus.quiet || Date.now() - focus.at < FOCUS_MS);
+  if (!known) void askFocus(card);
+  return focus?.card === card && !focus.quiet;
+}
+
+async function askFocus(card: string) {
+  if (asking) return;
+  asking = true;
+  let quiet = false;
+  try {
+    quiet = (await invoke<{ doNotDisturb: boolean }>("notification_os_status")).doNotDisturb;
+  } catch {
+    /* unknown is not quiet */
+  }
+  asking = false;
+  focus = { card, quiet, at: Date.now() };
+  // The system keeps a banner for after the Focus, which the island cannot.
+  if (quiet) for (const key of [...banners.keys()]) sendBanner(key);
+  // Somebody waits for this card: it does not wait for the next picture.
+  refresh();
 }
 
 async function send(view: IslandView) {
@@ -167,18 +229,6 @@ async function send(view: IslandView) {
     // The next change is sent whole again, so nothing is lost but this picture.
     shown = "";
     console.warn("island:", error);
-  }
-}
-
-/** During a Focus nothing opens by itself. Asked when something is about to, and kept for the next. */
-async function askQuiet() {
-  try {
-    const { doNotDisturb } = await invoke<{ doNotDisturb: boolean }>("notification_os_status");
-    if (quiet === doNotDisturb) return;
-    quiet = doNotDisturb;
-    schedule();
-  } catch {
-    /* unknown is not quiet */
   }
 }
 
@@ -209,22 +259,25 @@ async function icons(view: IslandView) {
   if (Object.keys(made).length) await invoke("island_icons", { icons: made });
 }
 
-function answer(card: string, choiceId: string, { sessionId, tabId, ask, choices }: IslandRequest) {
+function answer(card: string, choiceId: string, { open, choices }: IslandRequest) {
   const choice = choices?.find((candidate) => candidate.id === choiceId);
-  if (!ask || !choice || sending) return;
-  sending = { card, choice: choiceId };
-  unsent = null;
+  if (!open || !choice || sending) return;
+  const mine = { card, choice: choiceId };
+  sending = mine;
+  failed = null;
   schedule();
-  const { answer: given } = choice;
-  const sent = "option" in given
-    ? respondPermissionOnce(sessionId, tabId, ask.requestId, () => agent.respondPermission(sessionId, tabId, ask.requestId, given.option))
-    : agent.answerQuestions(sessionId, tabId, ask.requestId, { [given.question]: given.text });
-  // Sent, it stays busy until the session itself says that it goes on: only then is it answered.
-  Promise.resolve(sent).catch(() => {
+  const over = (why: typeof failed) => {
+    // Another answer may be on its way by now, and is not this one's to end.
+    if (sending !== mine) return;
     sending = null;
-    unsent = card;
+    failed = why;
     schedule();
-  });
+  };
+  sendAnswer(open, choice).then(
+    // Sent, it stays busy until the session itself says that it goes on: only then is it answered.
+    (outcome) => { if (outcome !== "sent") over(outcome === "already_answered" ? { card, late: true } : null); },
+    () => over({ card, late: false }),
+  );
 }
 
 function act({ card, action }: Action) {
@@ -234,14 +287,18 @@ function act({ card, action }: Action) {
     else if (action !== "fold") openTarget({ sessionId: action });
     return;
   }
-  // As things are now, not as they were last drawn: a press on a card that has been replaced since answers nothing.
-  refresh();
   if (action === "fold" || action === "left") put.add(card);
-  else if (request?.card !== card) return;
   else if (action === "open") {
+    // The app may have come forward first, and the card with it gone: it is opened all the same.
+    if (drawn?.card !== card) return;
     put.add(card);
-    openTarget({ sessionId: request.is.sessionId, tabId: request.is.tabId });
-  } else answer(card, action, request.is);
+    openTarget({ sessionId: drawn.is.sessionId, tabId: drawn.is.tabId });
+  } else {
+    // As things are now, not as they were last drawn: a press on a card that has been replaced since answers nothing.
+    refresh();
+    if (request?.card !== card) return;
+    answer(card, action, request.is);
+  }
   schedule();
 }
 

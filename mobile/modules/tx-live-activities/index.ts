@@ -52,6 +52,8 @@ export interface TxLiveActivitiesNativeModule {
   canPostPromotedNotifications?(): boolean;
   /** Whether one activity can stand for every session (iOS; see `live-activity-group.ts`). */
   showsAllSessions?(): boolean;
+  /** The computer has said that nothing changed for this session: what is shown is as true as that. Only the grouped activity asks for it. */
+  confirmActivity?(sessionId: string, heardAtMs: number): Promise<void>;
   startActivity(payload: Record<string, unknown>): Promise<string | null>;
   updateActivity(activityId: string, payload: Record<string, unknown>): Promise<boolean>;
   endActivity(activityId: string, dismissalPolicy: LiveActivityDismissalPolicy): Promise<boolean>;

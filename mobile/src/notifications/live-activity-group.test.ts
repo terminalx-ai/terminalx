@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TxLiveActivitiesNativeModule } from "../../modules/tx-live-activities";
-import { buildLiveActivityPayload, type LiveActivitySessionInput } from "./live-activities";
+import { buildLiveActivityPayload, createLiveActivitiesController, type LiveActivitySessionInput } from "./live-activities";
 import { groupLiveActivities, STALE_AFTER_MS, type GroupPayload } from "./live-activity-group";
-import type { LockScreenShow } from "./model";
+import { defaultSettings, type LockScreenShow } from "./model";
 
 vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
 vi.mock("./store", () => ({ loadNotificationSettings: async () => ({}) }));
@@ -75,12 +75,51 @@ describe("one live activity for every session", () => {
     expect(await group.endActivity("b", "default")).toBe(false);
   });
 
-  it("says when it may no longer be true, and renews that only while the app runs", async () => {
+  it("says when it may no longer be true, and asks the computer before that, but does not renew itself", async () => {
+    const ask = vi.fn();
+    group = groupLiveActivities(native as unknown as TxLiveActivitiesNativeModule, ask);
     await group.startActivity(make("a", "working"));
-    expect(native.started[0].staleAtMs).toBe(Date.now() + STALE_AFTER_MS);
-    await vi.advanceTimersByTimeAsync(STALE_AFTER_MS - 60_000);
-    expect(native.updated).toHaveLength(1);
-    expect(last().staleAtMs).toBeGreaterThan(Date.now());
+    const until = native.started[0].staleAtMs;
+    expect(until).toBe(Date.now() + STALE_AFTER_MS);
+    await vi.advanceTimersByTimeAsync(STALE_AFTER_MS + 60_000);
+    expect(ask).toHaveBeenCalled();
+    // No answer came: what is on the Lock Screen has run out, and nothing has said otherwise.
+    expect(native.updated).toEqual([]);
+    expect(until).toBeLessThan(Date.now());
+  });
+
+  it("is renewed by the computer's answer that nothing has changed, when that is due", async () => {
+    await group.startActivity(make("a", "working"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await group.confirmActivity!("a", Date.now());
+    expect(native.updated).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await group.confirmActivity!("a", Date.now());
+    expect(last()).toMatchObject({ updatedAtMs: Date.now(), staleAtMs: Date.now() + STALE_AFTER_MS });
+  });
+
+  it("is no newer than the oldest thing on it", async () => {
+    await group.startActivity(make("silent", "working"));
+    const heard = Date.now();
+    await vi.advanceTimersByTimeAsync(12 * 60_000);
+    await group.startActivity(make("b", "working"));
+    expect(last().staleAtMs).toBe(heard + STALE_AFTER_MS);
+  });
+
+  it("passes on when the computer was heard, and a changed setting does not count as that", async () => {
+    const controller = createLiveActivitiesController({ nativeModule: group, loadSettings: async () => defaultSettings() });
+    const settings = { ...defaultSettings(), allow: true, sessions: "all" as const };
+    const heard = Date.now();
+    const sessions = [{ id: "a", title: "Work", branch: "work", project: "storefront", worktree: "/w", modified: "2026-12-11T10:25:00Z", tabs: [{ id: "t", harness: "claude", status: "in_progress" as const }] }];
+    const sync = (heardAtMs: number) => controller.syncSessions({ hostId: "h", hostName: "Studio", sessions, heardAtMs, settings });
+    await sync(heard);
+    expect(native.started[0].staleAtMs).toBe(heard + STALE_AFTER_MS);
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    await controller.syncSettings({ ...settings, lockScreen: { ...settings.lockScreen, show: "sessionName" } });
+    expect((native.updated.at(-1) ?? native.started.at(-1))!.staleAtMs).toBe(heard + STALE_AFTER_MS);
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    await sync(Date.now());
+    expect((native.updated.at(-1) ?? native.started.at(-1))!.staleAtMs).toBe(Date.now() + STALE_AFTER_MS);
   });
 
   it("comes back whole when the person had dismissed it", async () => {

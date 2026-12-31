@@ -25,10 +25,10 @@ const wait = (ask: PendingAsk | null, since = 1, terminal: string | null = null)
 });
 
 const input = (more: Partial<IslandInput>): IslandInput => ({
-  shows: "everything", sessions: [], waits: new Map(), workingSince: new Map(), news: null, away: true, quiet: false, put: new Set(), sending: null, unsent: null,
+  shows: "everything", sessions: [], waits: new Map(), workingSince: new Map(), news: null, away: true, put: new Set(), sending: null, failed: null,
   projectName: () => "storefront", sessionTitle: (s) => s.title, muted: () => false, ...more,
 });
-const waiting = (ask: PendingAsk | null, more: Partial<IslandInput> = {}) => input({ sessions: [session("s", "waiting")], waits: new Map([["s", wait(ask)]]), ...more });
+const waiting = (ask: PendingAsk | null, more: Partial<IslandInput> = {}) => input({ sessions: [session("s", "waiting")], waits: new Map([["s/t", [wait(ask)]]]), ...more });
 const text = (view: IslandView) => JSON.stringify(view);
 
 describe("what the island says", () => {
@@ -82,16 +82,16 @@ describe("what the island says", () => {
 
   it("opens the oldest request first and says how many wait", () => {
     const sessions = [session("new", "waiting"), session("old", "waiting")];
-    const waits = new Map([["new", wait(command("ls"), 20)], ["old", wait(command("pwd"), 10)]]);
+    const waits = new Map([["new/t", [wait(command("ls"), 20)]], ["old/t", [wait(command("pwd"), 10)]]]);
     const { view } = islandView(input({ sessions, waits }));
     expect(view.card).toMatchObject({ note: "1 of 2", command: "pwd" });
-    const put = new Set([requestCardId("old", waits.get("old")!)]);
+    const put = new Set([requestCardId("old", waits.get("old/t")![0])]);
     expect(islandView(input({ sessions, waits, put })).view.card).toMatchObject({ command: "ls" });
   });
 
-  it("opens nothing in front of the app itself, in a Focus, or for what was folded away, but keeps its mark", () => {
+  it("opens nothing in front of the app itself or for what was folded away, but keeps its mark", () => {
     const put = new Set([requestCardId("s", wait(command("ls")))]);
-    for (const more of [{ away: false }, { quiet: true }, { put }]) {
+    for (const more of [{ away: false }, { put }]) {
       const { view, request } = islandView(waiting(command("ls"), more));
       expect(view.card).toBeUndefined();
       expect(request).toBeNull();
@@ -103,24 +103,48 @@ describe("what the island says", () => {
     const news = { sessionId: "done", tabId: "t", at: 5, tookMs: 12 * 60_000 };
     const sessions = [session("done", "completed"), session("s", "waiting")];
     expect(islandView(input({ sessions: sessions.slice(0, 1), news })).view).toMatchObject({ mark: "done", card: { word: "Done", note: "12m", leavesAfterMs: 5000 } });
-    expect(islandView(input({ sessions, news, waits: new Map([["s", wait(command("ls"))]]) })).view.card?.word).toBe("Needs you");
+    expect(islandView(input({ sessions, news, waits: new Map([["s/t", [wait(command("ls"))]]]) })).view.card?.word).toBe("Needs you");
     expect(islandView(input({ sessions: sessions.slice(0, 1), news, put: new Set([newsCardId(news)]) })).view).toEqual({});
   });
 
-  it("keeps the pressed answer busy, and says when it was not sent", () => {
+  it("lets no folded request hide another, in the same tab or in another tab of its session", () => {
+    const two = session("s", "waiting", { tabs: [{ id: "t", harness: "codex", status: "waiting" }, { id: "u", harness: "claude", status: "waiting" }] } as unknown as Partial<SessionEntry>);
+    const first = wait(command("ls"));
+    const next = wait(command("pwd", { requestId: "r2" }));
+    const other = { ...wait(command("whoami", { requestId: "r3" }), 2), tabId: "u" };
+    const waits = new Map([["s/t", [first, next]], ["s/u", [other]]]);
+    const shown = (...folded: IslandWait[]) => islandView(input({ sessions: [two], waits, put: new Set(folded.map((one) => requestCardId("s", one))) }));
+    expect(shown().view.card).toMatchObject({ command: "ls", note: "1 of 3" });
+    expect(shown(first).view.card).toMatchObject({ command: "pwd", note: "1 of 2" });
+    expect(shown(first, next).view.card).toMatchObject({ command: "whoami", agent: "claude" });
+    expect([...shown(first, next).told]).toEqual(["s/u"]);
+    // It is still one session that needs the reader.
+    expect(shown().view.count).toBe(1);
+  });
+
+  it("names the folder a command runs in when that is not the session's own", () => {
+    const { view } = islandView(waiting({ ...command("rm -rf build"), folder: "/work/other" } as PendingAsk));
+    expect(view.card).toMatchObject({ title: "Run a command in /work/other?", command: "rm -rf build" });
+    // One that reads as another folder than it is has to be opened.
+    const disguised = islandView(waiting({ ...command("rm -rf build"), folder: "/work/s\u0430fe" } as PendingAsk));
+    expect(disguised.view.card?.buttons?.map((button) => button.id)).toEqual(["open"]);
+  });
+
+  it("keeps the pressed answer busy, and says when it was not used", () => {
     const card = requestCardId("s", wait(command("ls")));
     expect(islandView(waiting(command("ls"), { sending: { card, choice: "allow" } })).view.card?.sending).toBe("allow");
-    expect(islandView(waiting(command("ls"), { unsent: card })).view.card?.detail).toBe("Not sent. Try again, or open the session.");
+    expect(islandView(waiting(command("ls"), { failed: { card, late: false } })).view.card?.detail).toBe("Not sent. Try again, or open the session.");
+    expect(islandView(waiting(command("ls"), { failed: { card, late: true } })).view.card?.detail).toMatch(/^Already closed\./);
   });
 
   it("names a broken setup as one", () => {
     const broken = session("s", "waiting", { rowStatus: { tabs: [{ status: "waiting", activity: "setup_failed" }] } } as Partial<SessionEntry>);
-    expect(islandView(input({ sessions: [broken], waits: new Map([["s", wait(null)]]) })).view).toMatchObject({ mark: "failed", card: { tone: "failed", word: "Setup failed" }, list: { rows: [{ state: "Setup failed" }] } });
+    expect(islandView(input({ sessions: [broken], waits: new Map([["s/t", [wait(null)]]]) })).view).toMatchObject({ mark: "failed", card: { tone: "failed", word: "Setup failed" }, list: { rows: [{ state: "Setup failed" }] } });
   });
 
   it("sends the fields the native side reads", () => {
     const sessions = [session("s", "waiting"), session("w", "in_progress")];
-    const { view } = islandView(input({ sessions, waits: new Map([["s", wait(command("pnpm vitest run cart-drawer"))]]) }));
+    const { view } = islandView(input({ sessions, waits: new Map([["s/t", [wait(command("pnpm vitest run cart-drawer"))]]]) }));
     const keys = (value: object) => Object.keys(value).sort();
     expect(keys(view)).toEqual(keys(example));
     expect(keys(view.card!)).toEqual(keys(example.card));
