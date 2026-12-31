@@ -184,7 +184,8 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
     <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
     {(count > 0 || queue.error) && <section ref={section} aria-label="Held follow-ups" className="group/tray mb-2 flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-panel border border-border-subtle bg-composer/95 px-3 py-2.5 text-xs" data-held-tray="">
     <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      {/* When it goes out is always whole: in a narrow chat it takes a line of its own, and so do the buttons. */}
+      <div className={cn("flex min-w-0 flex-1 items-center gap-2", (goesAtReset || limitPaused) && "basis-56 flex-wrap gap-y-0.5")}>
         <span className="shrink-0 text-xs font-medium text-foreground/90">Queued messages</span>
         <span
           data-testid="held-count"
