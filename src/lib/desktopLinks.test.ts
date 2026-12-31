@@ -54,6 +54,8 @@ const { getErrorToasts, dismissError, runErrorAction } = await import("@/lib/err
 
 const ping = () => { for (const handler of native.listeners.get(DESKTOP_LINK_REQUESTED) ?? []) handler(); };
 const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
+/** The list of settings is loaded with the first link that needs it, which takes longer than `settle`. */
+const followed = (check: () => void) => vi.waitFor(check, { timeout: 4_000 });
 const routes = () => ({ openSettingsAt: vi.fn() });
 
 beforeEach(() => {
@@ -76,7 +78,7 @@ describe("the link router (PRO-130)", () => {
     ];
     const open = routes();
     const stop = bootDesktopLinks(open);
-    await settle();
+    await followed(() => expect(app.activate).toHaveBeenCalled());
     expect(native.order).toEqual([`listen:${DESKTOP_LINK_REQUESTED}`, "take"]);
     expect(open.openSettingsAt).toHaveBeenCalledExactlyOnceWith("general.sounds");
     expect(app.select).toHaveBeenCalledWith("s1");
@@ -92,8 +94,7 @@ describe("the link router (PRO-130)", () => {
 
     native.pending = [{ kind: "settings", id: "general.promptMap", enable: false }];
     ping();
-    await settle();
-    expect(open.openSettingsAt).toHaveBeenLastCalledWith("general.promptMap");
+    await followed(() => expect(open.openSettingsAt).toHaveBeenLastCalledWith("general.promptMap"));
 
     ping();
     await settle();
