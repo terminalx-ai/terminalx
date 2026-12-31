@@ -509,6 +509,7 @@ impl SessionManager {
             let rt = rt_arc.lock().unwrap();
             (is_tab_running(&rt), rt.log_path.clone())
         };
+        store::unsaved::save_log(&current_log)?;
         let current_text = read(&current_log)?;
         let current_events = log_events(&current_text)?;
         let (retained, dropped) = slice_events_for_reset(&current_events, end_seq, boundary)?;
@@ -592,6 +593,7 @@ impl SessionManager {
         if !was_running {
             anyhow::ensure!(self.background_work(session_id, tab_id).is_none(), "Stop the agent's background work before resetting this chat.");
         }
+        store::unsaved::save_log(&current_log)?;
         let mut current_text = read(&current_log)?;
         let current_events = log_events(&current_text)?;
         let generation = uuid::Uuid::new_v4().to_string();
@@ -673,6 +675,7 @@ impl SessionManager {
         // If the turn was actively running when confirmed, refresh the backup
         // log and re-plan file reset against the settled post-stop checkout.
         let final_files = if was_running {
+            store::unsaved::save_log(&current_log)?;
             if let Ok(settled_text) = read(&current_log) {
                 current_text = settled_text;
             }
@@ -708,6 +711,7 @@ impl SessionManager {
             {
                 anyhow::ensure!(read(src_path)? == src_text, "The native conversation changed during reset. Nothing was reset; try again.");
             }
+            store::unsaved::save_log(&current_log)?;
             let settled = log_events(&read(&current_log)?)?;
             anyhow::ensure!(
                 settled

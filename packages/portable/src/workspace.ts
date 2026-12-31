@@ -1195,6 +1195,7 @@ export interface RuntimeSwarmSnapshot {
   workers: RuntimeSwarmMember[];
   threads: RuntimeSwarmThread[];
   messages: RuntimeSwarmMessage[];
+  earlierMessages?: number;
   tasks: RuntimeSwarmPlanTask[];
   lastReadSeq: number;
   overview?: Record<string, unknown> | null;
@@ -2947,8 +2948,12 @@ export class WorkspaceRpcClient {
     return result.swarms ?? [];
   }
 
-  /** `swarm/1`: read a full swarm snapshot by id. */
-  async getSwarmSnapshot(swarmId: string, params: { projectId?: string } = {}): Promise<RuntimeSwarmSnapshot> {
+  /**
+   * `swarm/1`: read a full swarm snapshot by id. With `withMessages: false` it has the newest message alone; an older
+   * runtime sends them all. A long board comes in pieces: `earlierMessages` says how many are older than those given,
+   * and `before` asks for the ones before that message.
+   */
+  async getSwarmSnapshot(swarmId: string, params: { projectId?: string; withMessages?: false; before?: number } = {}): Promise<RuntimeSwarmSnapshot> {
     const result = await this.call<{ snapshot: RuntimeSwarmSnapshot }>("swarm.getSnapshot", { swarmId, ...params });
     return result.snapshot;
   }

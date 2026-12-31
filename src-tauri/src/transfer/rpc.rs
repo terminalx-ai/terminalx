@@ -686,6 +686,7 @@ mod tests {
 
     #[test]
     fn store_roundtrip_streams_chunks_enforces_limits_and_cleans_up_slots() {
+        let _home = crate::store::temp_home();
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("chunk-proj");
         std::fs::create_dir_all(&src).unwrap();

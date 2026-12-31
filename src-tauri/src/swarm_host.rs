@@ -105,7 +105,10 @@ pub fn worker_dispatch_prompt_with_workspace(
 
 /// What a worker on this computer is told after its brief. Nothing it only writes in its chat is
 /// seen by the coordinator; a worker elsewhere is told its own way, since its answers are relayed.
-const REPORT_ON_THE_BOARD: &str = "@coordinator sees only what you post on the board, not this chat. When you are finished, call post_message with a short report that begins with [done] @coordinator. If you are stuck, post what you need, beginning with [blocked] @coordinator. Then call swarm_wait and end your turn.";
+const REPORT_ON_THE_BOARD: &str = "@coordinator sees only what you post on the board, not this chat. When you are finished, call post_message with a short report that begins with [done] @coordinator. If you are stuck, post what you need, beginning with [blocked] @coordinator. If you tried and could not do it, say what you tried and what stands now, beginning with [failed] @coordinator. Then call swarm_wait and end your turn.";
+
+/// The same in short, with each message that wakes it.
+const REPORT_AGAIN: &str = "When you stop, post your report on the board: begin it with [done] @coordinator, with [blocked] @coordinator if you are stuck, or with [failed] @coordinator if you could not do it.";
 
 /// Posted for a worker on this computer that did not get to the end of its turn.
 const STOPPED_AND_OFF: &str = "@coordinator My turn was stopped before it finished, and I was taken off the team.";
@@ -156,6 +159,13 @@ pub fn wake_prompt(through: u64) -> String {
     format!(
         "Swarm wake through sequence {through}. Read the board, respond to relevant messages, and continue your assigned work."
     )
+}
+
+/// [`wake_prompt`] for `member` on this computer. A worker hears again how it reports: it was told once, with its first
+/// brief, and an agent that condenses a long conversation can lose that.
+fn local_wake_prompt(member: &str, through: u64) -> String {
+    let wake = wake_prompt(through);
+    if member == "coordinator" { wake } else { format!("{wake} {REPORT_AGAIN}") }
 }
 
 /// Said where a team is led from a cloud VM or a server: only an app knows other machines.
@@ -230,7 +240,7 @@ fn remote_wake_prompt(member: &str, messages: &[SwarmBoardMessage], through: u64
         if later > 0 {
             all.push(format!("{later} more message(s) for you did not fit in here and come after this turn."));
         }
-        all.push("Continue your assigned work and begin your report with [done], or with [blocked] if you are stuck.".to_string());
+        all.push("Continue your assigned work and begin your report with [done], with [blocked] if you are stuck, or with [failed] if you could not do it.".to_string());
         all.join("\n")
     };
     let start = |msg: &SwarmBoardMessage| format!("#{} @{}: ", msg.seq, msg.sender);
@@ -960,7 +970,7 @@ impl SwarmHost {
         if let Some((swarm_id, member_name)) =
             self.manager.lookup_member_by_tab(session_id, tab_id)
         {
-            let snap = self.manager.get_swarm_snapshot(&swarm_id)?;
+            let snap = self.manager.get_swarm_team(&swarm_id)?;
             if let Some(raw) = root_dir.map(str::trim).filter(|s| !s.is_empty()) {
                 let base_cwd = self
                     .driver
@@ -2660,7 +2670,7 @@ impl SwarmHost {
                 .or_else(|| self.manager.member_machine_target(swarm_id, &wake.member))
                 .unwrap_or_default();
             let dispatch_result = if target.kind.is_local() {
-                self.driver.send_swarm_wake(&sid, &tid, wake_prompt(wake.through))
+                self.driver.send_swarm_wake(&sid, &tid, local_wake_prompt(&wake.member, wake.through))
             } else if let Some(ref d) = dispatcher {
                 // Remote workers do not share the coordinator's local board store, so peek
                 // their scoped unread messages WITHOUT advancing `last_read_seq`; commit the
@@ -2770,7 +2780,7 @@ impl SwarmHost {
                 let tab_id = params["tabId"].as_str().map(str::to_owned);
                 let new_task = params["newTask"].as_bool().unwrap_or(false);
                 let force = params["force"].as_bool().unwrap_or(false);
-                let mut snap = match (
+                let snap = match (
                     session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                     tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 ) {
@@ -2808,9 +2818,9 @@ impl SwarmHost {
                         coordinator_agent,
                         coordinator_effort,
                     )?;
-                    snap = self.manager.get_swarm_snapshot(&snap.swarm_id)?;
                 }
-                Ok(to_value(snap)?)
+                // The team this tab already leads may have a long board.
+                Ok(to_value(self.manager.get_swarm_page(&snap.swarm_id, None, crate::swarm_board::BOARD_PAGE_BYTES)?)?)
             }
             "remoteTurnCompleted" => {
                 let session_id = params["sessionId"]
@@ -2847,7 +2857,11 @@ impl SwarmHost {
                 let swarm_id = params["swarmId"]
                     .as_str()
                     .ok_or_else(|| anyhow!("swarmId is required"))?;
-                let snap: SwarmSnapshot = self.manager.get_swarm_snapshot(swarm_id)?;
+                let snap: SwarmSnapshot = if params["withMessages"].as_bool() == Some(false) {
+                    self.manager.get_swarm_team(swarm_id)?
+                } else {
+                    self.manager.get_swarm_page(swarm_id, params["before"].as_u64(), crate::swarm_board::BOARD_PAGE_BYTES)?
+                };
                 Ok(to_value(snap)?)
             }
             "addWorker" => {
@@ -3993,6 +4007,33 @@ mod tests {
         host.kill_worker(&swarm_id, "w").unwrap();
         assert_eq!(driver.cancelled_tabs().len(), 1, "it was asked to stop");
         assert!(wt.join("README.md").exists(), "a worker that did not exit keeps its worktree");
+    }
+
+    /// The coordinator can take the work over only when it hears where it is.
+    #[test]
+    fn a_stopped_workers_worktree_with_work_in_it_is_named_with_the_reason() {
+        let stopped = |work: &dyn Fn(&std::path::Path)| {
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = git_repo(tmp.path())?;
+            let (host, _mgr, _driver, swarm_id) = host_with_coordinator(&tmp, &repo);
+            let wt = branch_worker(&host, &swarm_id);
+            work(&wt);
+            let killed = host.kill_worker_reported(&swarm_id, "w").unwrap();
+            assert!(killed.still_running.is_none());
+            assert_eq!(killed.kept_worktree.is_some(), wt.exists());
+            assert!(killed.kept_worktree.is_none_or(|path| std::path::Path::new(&path) == wt));
+            Some(killed.kept_because)
+        };
+        let Some(nothing) = stopped(&|_| {}) else { return };
+        assert_eq!(nothing, None);
+        let write = |wt: &std::path::Path| std::fs::write(wt.join("new.txt"), "x").unwrap();
+        assert_eq!(stopped(&write), Some(Some("it has files that are not committed")));
+        let commit = |wt: &std::path::Path| {
+            write(wt);
+            git_in(wt, &["add", "new.txt"]);
+            git_in(wt, &["commit", "-q", "-m", "work"]);
+        };
+        assert_eq!(stopped(&commit), Some(Some("it has commits that are on no other branch")));
     }
 
     /// A swarm's root accepts the top of a git work tree as well as non-git folders (including
@@ -5657,11 +5698,21 @@ mod tests {
     #[test]
     fn a_worker_on_this_computer_is_told_to_report_on_the_board() {
         let tmp = tempfile::tempdir().unwrap();
-        let (_host, _mgr, driver, _swarm_id) = host_with_parked_coordinator(&tmp);
+        let (host, mgr, driver, swarm_id) = host_with_parked_coordinator(&tmp);
         let prompts = driver.dispatched_prompts();
         let first = &prompts[0].2;
         assert!(first.contains("Backend slice"), "{first}");
         assert!(first.ends_with(REPORT_ON_THE_BOARD), "{first}");
+
+        // And again with each message: hours later it may have lost what it was told at the start.
+        let (sid, tid) = mgr.get_swarm_team(&swarm_id).unwrap().workers.into_iter().find(|m| m.name == "backend")
+            .and_then(|m| m.session_id.zip(m.tab_id)).unwrap();
+        driver.set_busy(&sid, &tid, false);
+        host.on_turn_completed(&sid, &tid, None).unwrap();
+        let next = host.post_message_and_pump(&swarm_id, "user", "@backend one more thing".into(), PostMessageOptions::default()).unwrap();
+        let (_, tab, woken) = driver.dispatched_prompts().last().unwrap().clone();
+        assert_eq!(tab, tid);
+        assert_eq!(woken, format!("{} {REPORT_AGAIN}", wake_prompt(next.seq)));
 
         // One elsewhere has no board to post on: what it answers is relayed.
         let _home = crate::store::temp_home();

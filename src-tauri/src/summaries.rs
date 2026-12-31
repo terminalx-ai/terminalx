@@ -14,7 +14,7 @@ use std::fs;
 use std::hash::Hash;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::Result;
 use serde::Serialize;
@@ -50,7 +50,8 @@ pub struct SessionSummary {
 /// block are scanned once, and lines spanning multiple blocks accumulate chunks
 /// without quadratic copying or rescanning (P-60).
 pub struct TailLines {
-    file: fs::File,
+    /// None where there is no file yet, and all there is waits to be saved.
+    file: Option<fs::File>,
     /// Offset of the earliest byte read; the next block is taken from before it.
     start: u64,
     /// Current block buffer; unread bytes occupy `block[..cursor]`.
@@ -61,6 +62,8 @@ pub struct TailLines {
     tail_chunks: Vec<Vec<u8>>,
     scanned: u64,
     max_scan: Option<u64>,
+    /// What waits to be saved behind the end of the file, oldest first.
+    unsaved: Vec<Arc<str>>,
 }
 
 impl TailLines {
@@ -79,8 +82,8 @@ impl TailLines {
     /// the file's length) so cursor-based tail paging can seek directly to a
     /// line boundary instead of re-reading from EOF.
     pub fn open_at_offset(path: &Path, offset: u64) -> io::Result<Self> {
-        let file = fs::File::open(path)?;
-        let start = offset.min(file.metadata()?.len());
+        let (file, end, unsaved) = Self::open_end(path)?;
+        let start = offset.min(end);
         Ok(Self {
             file,
             start,
@@ -89,12 +92,25 @@ impl TailLines {
             tail_chunks: Vec::new(),
             scanned: 0,
             max_scan: None,
+            unsaved,
         })
     }
 
+    fn open_end(path: &Path) -> io::Result<(Option<fs::File>, u64, Vec<Arc<str>>)> {
+        let (opened, unsaved) = crate::store::unsaved::with(path, || {
+            let file = fs::File::open(path)?;
+            let end = file.metadata()?.len();
+            Ok::<_, io::Error>((file, end))
+        });
+        match opened {
+            Ok((file, end)) => Ok((Some(file), end, unsaved)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !unsaved.is_empty() => Ok((None, 0, unsaved)),
+            Err(error) => Err(error),
+        }
+    }
+
     fn open_with_limit(path: &Path, max_scan: Option<u64>) -> io::Result<Self> {
-        let file = fs::File::open(path)?;
-        let start = file.metadata()?.len();
+        let (file, start, unsaved) = Self::open_end(path)?;
         Ok(Self {
             file,
             start,
@@ -103,6 +119,7 @@ impl TailLines {
             tail_chunks: Vec::new(),
             scanned: 0,
             max_scan,
+            unsaved,
         })
     }
 
@@ -129,6 +146,9 @@ impl TailLines {
     /// The next line counting back from the end, or `None` at the start of the
     /// file or once the scan cap is reached. Blank lines are skipped.
     pub fn next_line(&mut self) -> io::Result<Option<String>> {
+        if let Some(line) = self.unsaved.pop() {
+            return Ok(Some(line.to_string()));
+        }
         loop {
             if let Some(i) = self.block[..self.cursor].iter().rposition(|b| *b == b'\n') {
                 let end = self.cursor;
@@ -157,8 +177,10 @@ impl TailLines {
             let take = BLOCK.min(self.start).min(remaining);
             self.start -= take;
             self.block.resize(take as usize, 0);
-            self.file.seek(SeekFrom::Start(self.start))?;
-            self.file.read_exact(&mut self.block)?;
+            if let Some(file) = &mut self.file {
+                file.seek(SeekFrom::Start(self.start))?;
+                file.read_exact(&mut self.block)?;
+            }
             self.cursor = take as usize;
             self.scanned += take;
         }
@@ -360,6 +382,10 @@ thread_local! {
 /// Results are cached per `(path, FileStamp)` so unchanged logs never re-open
 /// or re-scan up to 4 MiB from disk on repeated dashboard or phone polls.
 pub fn read_log_tail(path: &Path, waiting: bool) -> LogTail {
+    // The newest are not in the file, whose stamp says nothing of them.
+    if store::unsaved::waiting(path).is_some() {
+        return read_log_tail_uncached(path, waiting).0;
+    }
     let stamp_before = match store::file_stamp(path) {
         Ok(Some(stamp)) => stamp,
         Ok(None) => {
@@ -391,7 +417,7 @@ pub fn read_log_tail(path: &Path, waiting: bool) -> LogTail {
         }
     }
     let (tail, cacheable) = read_log_tail_uncached(path, waiting);
-    if cacheable && store::file_stamp(path).ok().flatten() == Some(stamp_before) {
+    if cacheable && store::unsaved::waiting(path).is_none() && store::file_stamp(path).ok().flatten() == Some(stamp_before) {
         TAIL_CACHE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -645,6 +671,10 @@ static NAME_READS: LazyLock<Mutex<NameReads>> = LazyLock::new(Default::default);
 /// [`first_request`], read once a conversation has one, and otherwise again
 /// only when its log has grown.
 fn cached_first_request(path: &Path, conversation: Option<&str>) -> Option<String> {
+    // Nothing found is not remembered by a file that does not change while the request waits to be saved.
+    if store::unsaved::waiting(path).is_some() {
+        return first_request(path, conversation);
+    }
     let key = (path.to_path_buf(), conversation.map(String::from));
     let now = stamp(path)?;
     {
@@ -694,11 +724,8 @@ fn cached_agent_title(path: &Path) -> Option<String> {
 /// head of a log is read: a conversation that begins further in than that
 /// gets no name here, and its tab keeps its own title.
 fn first_request(path: &Path, conversation: Option<&str>) -> Option<String> {
-    use std::io::BufRead;
-    let reader = io::BufReader::new(fs::File::open(path).ok()?.take(MAX_SCAN));
     let mut under: Option<String> = None;
-    for line in reader.lines() {
-        let line = line.ok()?;
+    for line in crate::store::log_lines(path, MAX_SCAN).ok()? {
         if !line.contains(r#""type":"user_message""#) && !line.contains(r#""type":"conversation""#) {
             continue;
         }

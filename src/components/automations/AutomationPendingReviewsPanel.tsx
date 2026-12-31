@@ -5,6 +5,7 @@ import { Notice, StateWord } from "@/components/ui/page";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { ProcessingMark } from "@/components/ui/StatusPinwheel";
 import { Button } from "@/components/ui/button";
+import { useMinute } from "@/lib/statusTime";
 import { errorMessage } from "@/lib/api";
 import {
   AGENTS_HELD_TO_OWN_TOOLS,
@@ -529,6 +530,7 @@ function PendingReviewCard({
   onApprove: (item: AutomationPendingReview) => void;
   onReject: (item: AutomationPendingReview) => void;
 }) {
+  useMinute();
   const { review } = item;
   const provenance = useMemo(() => formatTaintProvenance(review.assessment), [review.assessment]);
   const preview = useMemo(() => sanitizePayloadPreview(review.payloadSummary), [review.payloadSummary]);

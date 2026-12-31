@@ -3346,11 +3346,13 @@ mod fast_list_tests {
         let _home = crate::store::temp_home();
         let (_dir, base, git) = setup_worktree_repo(12);
 
-        // Add a locked worktree and a worktree whose name ends in a space.
+        // Add a locked worktree and a worktree whose name ends in a space (has one, where no name can end so).
         let locked = base.join("wts/locked");
         run_git_ok(&git.root, &["worktree", "add", "-q", "-b", "locked-branch", "--no-checkout", locked.to_str().unwrap()]);
         run_git_ok(&git.root, &["worktree", "lock", locked.to_str().unwrap()]);
-        let trailing_space = base.join("wts/topic ");
+        let trailing_space = base.join(if cfg!(windows) { "wts/topic space" } else { "wts/topic " });
+        // As paths: Windows takes both slashes for the same.
+        let names = |repo: &Value, path: &Path| repo["repo"].as_str().is_some_and(|name| Path::new(name) == path);
         run_git_ok(&git.root, &["worktree", "add", "-q", "-b", "topic-space", "--no-checkout", trailing_space.to_str().unwrap()]);
 
         RUN_BOUNDED_CALLS.with(|c| c.set(0));
@@ -3370,8 +3372,8 @@ mod fast_list_tests {
             assert_eq!(entry, &expected, "mismatch for repo {name}");
         }
         assert!(repos.iter().any(|r| r["branch"].is_null() && r["head"].is_string()), "detached worktree represented");
-        assert!(repos.iter().any(|r| r["repo"] == json!(trailing_space)), "trailing-space worktree listed");
-        assert!(repos.iter().any(|r| r["repo"] == json!(locked) && r["branch"] == "locked-branch"), "locked worktree listed");
+        assert!(repos.iter().any(|r| names(r, &trailing_space)), "trailing-space worktree listed");
+        assert!(repos.iter().any(|r| names(r, &locked) && r["branch"] == "locked-branch"), "locked worktree listed");
 
         // Redirected worktree via `extensions.worktreeConfig` + `core.worktree` is excluded.
         let other = base.join("other-dir");
@@ -3381,9 +3383,9 @@ mod fast_list_tests {
         let after_redirect = git.list(&json!({}));
         let after_repos = after_redirect["repositories"].as_array().unwrap();
         assert_eq!(after_repos.len(), 14);
-        assert!(after_repos.iter().all(|r| r["repo"] != json!(locked)), "redirected worktree must be excluded");
+        assert!(after_repos.iter().all(|r| !names(r, &locked)), "redirected worktree must be excluded");
         let (listed_names, _) = git.listed_project_repositories(None);
-        assert!(listed_names.iter().all(|n| n != locked.to_str().unwrap()));
+        assert!(listed_names.iter().all(|n| Path::new(n) != locked));
     }
 
     #[test]
@@ -3468,7 +3470,14 @@ mod fast_list_tests {
 
         // Warmup + measure median across 10 fast commands: must be well under the old 10 ms sleep floor.
         let mut times = Vec::with_capacity(10);
+        // Windows takes longer than that to start any program: there it is measured against the same command run plainly.
+        let mut plain = Vec::with_capacity(10);
         for _ in 0..10 {
+            if cfg!(windows) {
+                let t0 = Instant::now();
+                assert!(git_command(&root).args(["rev-parse", "--is-inside-work-tree"]).output().unwrap().status.success());
+                plain.push(t0.elapsed());
+            }
             let mut cmd = git_command(&root);
             cmd.args(["rev-parse", "--is-inside-work-tree"]);
             let t0 = Instant::now();
@@ -3478,9 +3487,11 @@ mod fast_list_tests {
             assert_eq!(ran.stdout.trim(), "true");
         }
         times.sort();
+        plain.sort();
+        let limit = plain.get(plain.len() / 2).copied().unwrap_or_default() + Duration::from_millis(8);
         assert!(
-            times[times.len() / 2] < Duration::from_millis(8),
-            "median fast git command took {:?}, expected < 8 ms without 10 ms sleep floor",
+            times[times.len() / 2] < limit,
+            "median fast git command took {:?}, expected < {limit:?} without 10 ms sleep floor",
             times[times.len() / 2]
         );
 

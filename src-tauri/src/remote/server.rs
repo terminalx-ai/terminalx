@@ -341,7 +341,7 @@ fn shrink_payload_for_wire(payload: &mut crate::events::Payload, max: usize) {
             Delta::InputDelta { partial_json, .. } => {
                 *partial_json = bounded_text(std::mem::take(partial_json), max).0;
             }
-            Delta::BlockStart { .. } | Delta::BlockStop { .. } => {}
+            Delta::BlockStart { .. } | Delta::BlockStop { .. } | Delta::Unsaved { .. } => {}
         },
         _ => {}
     }
@@ -1841,12 +1841,13 @@ impl WorkspaceRpc {
         if targets.is_empty() {
             return;
         }
+        let cut = crate::swarm_board::event_cut_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
         let frame = SerializedFrame::from_event(
             protocol::SWARM_EVENT,
             json!({
                 "swarmId": swarm_id,
                 "seq": seq,
-                "event": event,
+                "event": cut.as_ref().unwrap_or(event),
             }),
         );
         for peer in targets {
@@ -5298,29 +5299,6 @@ impl WorkspaceRpc {
         Ok((host, meta))
     }
 
-    fn own_swarm(&self, peer: &Peer, params: &Value, swarm_id: &str) -> Result<(Arc<crate::swarm_host::SwarmHost>, crate::swarm_board::SwarmSnapshot), RpcError> {
-        let host = self.swarm_host()?;
-        let snap = host
-            .manager()
-            .get_swarm_snapshot(swarm_id)
-            .map_err(|_| RpcError::not_found(format!("swarm '{swarm_id}' not found")))?;
-        if !self.owns_swarm_parts(
-            &snap.root_dir,
-            snap.workers.iter().filter_map(|w| w.session_id.as_deref()),
-            None,
-        ) {
-            return Err(RpcError::not_found(format!("swarm '{swarm_id}' not found")));
-        }
-        self.check_swarm_project_param(
-            peer,
-            params,
-            swarm_id,
-            &snap.root_dir,
-            snap.workers.iter().filter_map(|w| w.session_id.as_deref()),
-        )?;
-        Ok((host, snap))
-    }
-
     fn resolve_owned_swarm_dir(
         &self,
         raw: &str,
@@ -5510,7 +5488,13 @@ impl WorkspaceRpc {
             return Err(RpcError::forbidden("swarm.getSnapshot needs view access"));
         }
         let swarm_id = required_str(&params, "swarmId")?;
-        let (_, snap) = self.own_swarm(peer, &params, swarm_id)?;
+        let (host, _) = self.own_swarm_meta(peer, &params, swarm_id)?;
+        if params["withMessages"].as_bool() == Some(false) {
+            let team = host.manager().get_swarm_team(swarm_id).map_err(Self::swarm_error)?;
+            return Ok(json!({ "snapshot": team }));
+        }
+        // The newest that fit in one frame, whatever this device asks for: a longer answer ends the connection.
+        let snap = host.manager().get_swarm_page(swarm_id, params["before"].as_u64(), MAX_SESSION_REPLAY_PAGE_BYTES).map_err(Self::swarm_error)?;
         Ok(json!({ "snapshot": snap }))
     }
 
@@ -5608,6 +5592,9 @@ impl WorkspaceRpc {
                 .get_swarm_snapshot(&snap.swarm_id)
                 .map_err(Self::swarm_error)?;
         }
+        // The team this tab already leads may have a long board: whole, it would not fit in one frame, and the team
+        // would seem not to be there.
+        let snap = host.manager().get_swarm_page(&snap.swarm_id, None, MAX_SESSION_REPLAY_PAGE_BYTES).map_err(Self::swarm_error)?;
         Ok(json!({ "snapshot": snap }))
     }
 

@@ -1,4 +1,5 @@
 import { CircleDot, Link2 } from "@/icons";
+import { useMinute } from "@/lib/statusTime";
 import { cn } from "@/lib/cn";
 import { relativeTime } from "@/lib/time";
 import type { Issue } from "@/lib/api";
@@ -46,6 +47,7 @@ export function IssueListItem({
   now?: number;
   onSelect?: () => void;
 }) {
+  useMinute();
   const assignees = issue.assignees ?? (issue.assignee ? [issue.assignee] : []);
   // The pipeline already describes its author, wherever that session runs.
   const workers = pipeline ? work.filter((worker) => !isPipelineAuthor(worker, pipeline)) : work;

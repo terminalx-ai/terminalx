@@ -22,6 +22,7 @@ pub mod workstreams;
 pub mod environment;
 pub mod configuration;
 mod config_files;
+pub mod unsaved;
 pub(crate) mod managed_configuration;
 // Dormant transactional journal primitive; no live event publisher uses it.
 #[allow(dead_code)]
@@ -930,28 +931,83 @@ pub fn read_json_or_quarantine<T: serde::de::DeserializeOwned + Default>(path: &
     Ok(read_json_opt_or_quarantine(path)?.unwrap_or_default())
 }
 
+/// Whether something could not be saved yet and is in this process alone.
+pub fn has_unsaved() -> bool {
+    unsaved::has_kept() || index::has_kept()
+}
+
+/// Put all of that on the disk now, or say why it cannot be done. For a
+/// program about to end, or to hand over to another one.
+pub fn save_unsaved() -> Result<()> {
+    // Both are tried, though one of them fails.
+    let chats = unsaved::save_now();
+    index::save_kept().context("Sessions could not be saved")?;
+    anyhow::ensure!(chats, "A chat can't be saved right now");
+    Ok(())
+}
+
 /// Append one line to an event log.
 pub fn append_line(path: &Path, line: &str) -> Result<()> {
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(path)?;
-    f.write_all(line.as_bytes())?;
-    f.write_all(b"\n")?;
+    unsaved::append(path, line, false)
+}
+
+/// [`append_line`], on the disk before it returns.
+pub fn append_line_durable(path: &Path, line: &str) -> Result<()> {
+    unsaved::append(path, line, true)
+}
+
+/// [`append_line`] for an entry of a chat, which has happened whether it can be saved or not: kept until it can.
+pub fn append_or_keep(path: &Path, line: &str) {
+    unsaved::append_or_keep(path, line);
+}
+
+/// A line that could not be written whole is taken off again, and one that was cut short earlier (a full disk, a power
+/// cut) is ended first: the next one glued to it would be lost with it.
+fn append_raw(path: &Path, line: &str, durable: bool) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
+    let before = f.metadata()?.len();
+    let mut bytes = Vec::with_capacity(line.len() + 2);
+    if before > 0 {
+        let mut last = [0u8];
+        f.seek(SeekFrom::End(-1))?;
+        f.read_exact(&mut last)?;
+        if last != *b"\n" {
+            bytes.push(b'\n');
+        }
+    }
+    bytes.extend_from_slice(line.as_bytes());
+    bytes.push(b'\n');
+    let written = f.write_all(&bytes).and_then(|()| if durable { f.sync_data() } else { Ok(()) });
+    if let Err(error) = written {
+        // Windows does not shorten a file that is open for appending.
+        drop(f);
+        if let Ok(f) = fs::OpenOptions::new().write(true).open(path) {
+            if f.metadata().is_ok_and(|now| now.len() <= before + bytes.len() as u64) {
+                let _ = f.set_len(before);
+            }
+        }
+        return Err(error.into());
+    }
     Ok(())
 }
 
 /// Read every line of a log as `T`, skipping lines that no longer parse so one
-/// event written by a newer build can't hide the whole conversation.
+/// event written by a newer build can't hide the whole conversation, nor one cut
+/// short in the middle of a character.
 pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    let (bytes, kept) = unsaved::with(path, || fs::read(path));
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.into()),
     };
     let mut out = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() {
+    for line in bytes.split(|byte| *byte == b'\n').chain(kept.iter().map(|line| line.as_bytes())) {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        match serde_json::from_str::<T>(line) {
+        match serde_json::from_slice::<T>(line) {
             Ok(v) => out.push(v),
             Err(e) => {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("log");
@@ -962,30 +1018,59 @@ pub fn read_lines<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>>
     Ok(out)
 }
 
+/// The lines of a log as text, the first `max` bytes of it, and what waits to be saved behind it, also when nothing is. A line that was cut
+/// short within a character is one that cannot be read, and not the end of the log.
+pub fn log_lines(path: &Path, max: u64) -> std::io::Result<impl Iterator<Item = String>> {
+    use std::io::{BufRead, Read};
+    let (opened, kept) = unsaved::with(path, || {
+        let file = fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok::<_, std::io::Error>((file, len))
+    });
+    let read: Box<dyn Read> = match opened {
+        // Kept entries that are written meanwhile are not read twice.
+        Ok((file, len)) => Box::new(file.take(if kept.is_empty() { max } else { max.min(len) })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !kept.is_empty() => Box::new(std::io::empty()),
+        Err(error) => return Err(error),
+    };
+    let lines = std::io::BufReader::new(read).split(b'\n').map_while(std::result::Result::ok);
+    Ok(lines.map(|line| String::from_utf8_lossy(&line).into_owned()).chain(kept.into_iter().map(|line| line.to_string())))
+}
+
 /// The last `seq` in a log, read from the tail so a long log is not parsed whole
-/// just to continue the counter.
+/// just to continue the counter: further back only while no whole line with a number is found.
 pub fn last_seq(path: &Path) -> Result<u64> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = match fs::File::open(path) {
+    #[derive(serde::Deserialize)]
+    struct Numbered {
+        seq: u64,
+    }
+    let (f, kept) = unsaved::with(path, || fs::File::open(path));
+    if let Some(last) = kept.iter().rev().find_map(|line| serde_json::from_str::<Numbered>(line).ok()) {
+        return Ok(last.seq);
+    }
+    let mut f = match f {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e.into()),
     };
     let len = f.metadata()?.len();
-    let window = len.min(64 * 1024);
-    f.seek(SeekFrom::Start(len - window))?;
-    let mut buf = String::new();
-    f.read_to_string(&mut buf)?;
-    let mut best = 0u64;
-    for line in buf.lines().rev() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-            if let Some(seq) = v.get("seq").and_then(|s| s.as_u64()) {
-                best = seq;
-                break;
-            }
+    let mut window = 64 * 1024u64;
+    let mut buf = Vec::new();
+    loop {
+        let from = len.saturating_sub(window);
+        f.seek(SeekFrom::Start(from))?;
+        buf.clear();
+        f.read_to_end(&mut buf)?;
+        let last = buf.split(|byte| *byte == b'\n').rev().find_map(|line| serde_json::from_slice::<Numbered>(line).ok());
+        if let Some(last) = last {
+            return Ok(last.seq);
         }
+        if from == 0 {
+            return Ok(0);
+        }
+        window = window.saturating_mul(8);
     }
-    Ok(best)
 }
 
 /// Tests that touch `~/.raccoon` point it at a temp dir. The env var is
@@ -1079,6 +1164,44 @@ mod tests {
         }
         assert_eq!(last_seq(&p).unwrap(), 500);
         assert_eq!(last_seq(&dir.path().join("none")).unwrap(), 0);
+
+        // One entry that is longer than what is read first, and special characters where that begins.
+        append_line(&p, &format!("{{\"seq\":501,\"pad\":\"{}\"}}", "ü".repeat(400_000))).unwrap();
+        assert_eq!(last_seq(&p).unwrap(), 501);
+        for more in 0..3 {
+            append_line(&p, &format!("{{\"seq\":{},\"pad\":\"{}{}\"}}", 502 + more, "x".repeat(more), "€".repeat(30_000))).unwrap();
+            assert_eq!(last_seq(&p).unwrap(), 502 + more as u64);
+        }
+        // The last line was cut short: the one before it counts.
+        fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"seq\":505,\"pad\":\"").unwrap();
+        assert_eq!(last_seq(&p).unwrap(), 504);
+    }
+
+    #[test]
+    fn a_line_cut_short_costs_only_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("log.jsonl");
+        append_line(&p, "{\"seq\":1}").unwrap();
+        // The disk was full, or the power went, in the middle of a character.
+        let whole = "{\"seq\":2,\"text\":\"ü".as_bytes();
+        fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(&whole[..whole.len() - 1]).unwrap();
+        let seqs = || read_lines::<serde_json::Value>(&p).unwrap().iter().map(|v| v["seq"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(seqs(), [1], "the rest can still be read");
+        append_line(&p, "{\"seq\":3}").unwrap();
+        append_line_durable(&p, "{\"seq\":4}").unwrap();
+        assert_eq!(seqs(), [1, 3, 4], "what comes after it is whole");
+        assert!(!fs::read(&p).unwrap().windows(2).any(|two| two == b"\n\n"), "no empty lines in between");
+        // As text, too: the cut one can't be read, and the others are there behind it.
+        let lines: Vec<String> = log_lines(&p, u64::MAX).unwrap().collect();
+        assert_eq!((lines.len(), lines[0].as_str(), lines[3].as_str()), (4, "{\"seq\":1}", "{\"seq\":4}"));
+        assert_eq!(log_lines(&p, 10).unwrap().count(), 1, "no further than asked");
+        unsaved::keep(&p, "{\"seq\":5}", true);
+        assert_eq!(log_lines(&p, u64::MAX).unwrap().last().unwrap(), "{\"seq\":5}");
+        // Nor is a chat empty of which nothing could be saved yet.
+        let new = dir.path().join("new.jsonl");
+        assert!(log_lines(&new, u64::MAX).is_err());
+        unsaved::keep(&new, "{\"seq\":1}", true);
+        assert_eq!(log_lines(&new, u64::MAX).unwrap().collect::<Vec<_>>(), ["{\"seq\":1}"]);
     }
 
     #[test]

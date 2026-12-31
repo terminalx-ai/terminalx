@@ -4,6 +4,7 @@ import { AgentMark } from "@/components/AgentMark";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/menu";
 import { NeedsYou, Row, Rows, Section, StateWord, type NeedsYouItem } from "@/components/ui/page";
+import { useMinute } from "@/lib/statusTime";
 import type { SessionSummary } from "@/lib/api";
 import { archiveWithUndo } from "@/lib/archiveNotices";
 import { cn } from "@/lib/cn";
@@ -84,6 +85,7 @@ function NeedsActions({ entry, context }: { entry: OverviewEntry; context: Entry
 }
 
 function EntryRow({ entry, context, quiet }: { entry: OverviewEntry; context: EntryContext; quiet?: boolean }) {
+  useMinute();
   const { session, ticket } = entry;
   const state = session ? stateFact(session) : ticketState(ticket);
   const line = session ? sessionLine(session, context.summaryOf(entry.id)) : ticket.ticket.note;

@@ -158,14 +158,40 @@ impl Drop for Rig { fn drop(&mut self) { self.manager.host.kill_all(); } }
 #[test]
 fn provider_integration_e_original_queue_remote_refused_and_local_runs_under_unrelated_tls() {
     let rig = Rig::new(None); rig.ready();
-    rig.queue(2, "old remote", rig.context(2, Some(rig.permit("actor", Right::Drive))));
-    rig.queue(3, "independent local", rig.context(3, None));
+    // Both were asked for before the revision. They are queued behind it: a thread of the turn before may still be
+    // emptying the queue. It would take the first one while it is allowed, have it refused as it is written, and turn
+    // to the second only then, with nothing under way in between, which is what `done` waits for.
+    let (remote, local) = (rig.context(2, Some(rig.permit("actor", Right::Drive))), rig.context(3, None));
     rig.revision("2", "explicit");
+    rig.queue(2, "old remote", remote);
+    rig.queue(3, "independent local", local);
     let unrelated = rig.permit("approver", Right::Approve);
     unrelated.with(|| rig.manager.drain_carried_acp_queue(&rig.rt)); rig.done();
     let requests = rig.requests();
     assert!(!requests.iter().any(|r| r["body"]["parts"][0]["text"]=="old remote"));
     assert_eq!(requests.iter().filter(|r| r["body"]["parts"][0]["text"]=="independent local").count(), 1);
+}
+
+/// The first of two waiting messages is taken while it is allowed, and refused as it is written. The app itself goes on
+/// with the second: nobody empties the queue by hand after the refusal.
+#[test]
+fn provider_integration_e_a_message_refused_as_it_is_written_lets_the_next_one_out() {
+    let rig = Rig::new(None); rig.ready();
+    let (seen, release) = rig.barrier();
+    rig.queue(2, "old remote", rig.context(2, Some(rig.permit("actor", Right::Drive))));
+    rig.queue(3, "independent local", rig.context(3, None));
+    rig.manager.drain_carried_acp_queue(&rig.rt);
+    seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(rig.rt.lock().unwrap().queued.len(), 1, "the first is about to be written, the second waits");
+    rig.revision("2", "explicit");
+    release.send(()).unwrap();
+    // Not `done`: for a moment nothing is under way before the second is taken.
+    let sent = |text: &str| rig.requests().iter().filter(|r| r["body"]["parts"][0]["text"] == text).count();
+    until(|| sent("independent local") > 0);
+    rig.done();
+    assert_eq!((sent("old remote"), sent("independent local")), (0, 1));
+    assert!(!String::from_utf8_lossy(&std::fs::read(rig.dir.path().join("bytes")).unwrap()).contains("old remote"), "not one byte of it");
+    assert!(rig.rt.lock().unwrap().queued.is_empty());
 }
 
 #[test]

@@ -23,6 +23,7 @@ import {
   parseDoneMarker,
   taskStateWord,
   workerStateWord,
+  workerWord,
   type SwarmGoalThread,
   type SwarmMessage,
   type SwarmOverview,
@@ -502,7 +503,7 @@ function buildHiveClusterCells(
       rawCells.push({
         id: `worker-${handle}`,
         title: handle === "coordinator" ? "Main agent" : `@${shortHandle(handle, 12)}`,
-        subtitle: workerStateWord(w.state),
+        subtitle: workerWord(w),
         // The green line counts finished work: how far a working agent is, nobody knows.
         progressRatio: w.state === "done" ? 1 : 0,
         isHub: handle === "coordinator",
@@ -1142,7 +1143,7 @@ export function SwarmHoneycombGraph({
                     className="tx-control inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-foreground transition-colors"
                   >
                     <span className="font-mono">@{w.name}</span>
-                    <span className="text-muted-foreground">· {workerStateWord(w.state)}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""}</span>
+                    <span className="text-muted-foreground">· {workerWord(w)}{placeOf?.(w) ? ` · ${placeOf(w)}` : ""}</span>
                   </button>
                 ))}
               </div>
@@ -1470,7 +1471,7 @@ export function SwarmHiveGraph({
                   onClick={() => onSelectWorker?.(node.worker)}
                 >
                   <title>
-                    @{node.worker.name} ({workerStateWord(node.worker.state)}
+                    @{node.worker.name} ({workerWord(node.worker)}
                     {effectiveModel ? ` · ${effectiveModel}` : ""}{placeOf?.(node.worker) ? ` · ${placeOf(node.worker)}` : ""})
                   </title>
 

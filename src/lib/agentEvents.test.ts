@@ -331,7 +331,9 @@ describe("loadAllOlderTabEvents batching and edge cases", () => {
     mocks.loadEventsTail
       .mockResolvedValueOnce({ events: [makeEvent(5)], hasMoreOlder: true, oldestSeq: 5 })
       .mockImplementationOnce(() => new Promise<EventsTailPage>((resolve) => { resolveOlder = resolve; }))
-      .mockResolvedValueOnce({ events: [makeEvent(20), makeEvent(21)], hasMoreOlder: true, oldestSeq: 20 });
+      .mockResolvedValueOnce({ events: [makeEvent(20), makeEvent(21)], hasMoreOlder: true, oldestSeq: 20 })
+      // Whoever asked for all of the chat still gets it: it is read on from the newer tail.
+      .mockResolvedValueOnce({ events: [makeEvent(10)], hasMoreOlder: false, oldestSeq: 10 });
 
     await store.loadTab("s1", "t1");
     const loadingAll = store.loadAllOlderTabEvents("s1", "t1");
@@ -345,8 +347,8 @@ describe("loadAllOlderTabEvents batching and edge cases", () => {
     // Late resolution from the invalidated loadAllOlderTabEvents must be discarded.
     resolveOlder({ events: [makeEvent(1), makeEvent(2)], hasMoreOlder: false, oldestSeq: 1 });
     await loadingAll;
-    expect(store.getTabLog("s1", "t1").events.map((ev) => ev.seq)).toEqual([20, 21]);
-    expect(store.getTabLog("s1", "t1").hasMoreOlder).toBe(true);
+    expect(store.getTabLog("s1", "t1").events.map((ev) => ev.seq)).toEqual([10, 20, 21]);
+    expect(store.getTabLog("s1", "t1").hasMoreOlder).toBe(false);
     unsub();
   });
 });

@@ -20,6 +20,7 @@ import { isCompactWindow } from "@/lib/appWindow";
 import { listenForChatWindowDrafts } from "@/lib/chatWindowHandoff";
 import { scheduleIdle } from "@/lib/idle";
 import { clearDrafts, getDraft, setDraft } from "@/lib/drafts";
+import { forgetComposerDrafts } from "@/lib/composerDrafts";
 import {
   isOptimisticSessionId,
   registerOptimisticSessionHost,
@@ -879,6 +880,7 @@ export function removeSessions(ids: string[]) {
   const gone = new Set(ids);
   dropEditors((e) => gone.has(e.sessionId));
   dropSessionTerminals(ids);
+  forgetComposerDrafts(state.sessions.filter((session) => gone.has(session.id)).flatMap((session) => session.tabs.map((tab) => tab.id)));
   const selectedGone = !!state.selectedSessionId && gone.has(state.selectedSessionId);
   const remaining: SessionEntry[] = [];
   const removedTabs: string[] = [];

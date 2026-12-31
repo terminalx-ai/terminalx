@@ -64,6 +64,7 @@ import { subscribeTabPty } from "@/lib/tabViews";
 import { subscribeTerminals } from "@/lib/terminal";
 import { initSimulatorEvents, useSimulator } from "@/lib/simulator";
 import { useDialogs } from "@/lib/dialogs";
+import { useLocalSections } from "@/lib/localSections";
 import { useImageViewer } from "@/lib/imageViewer";
 import { useLinkSessionRequest } from "@/lib/linkSessionStart";
 import { useProjectStartDialog } from "@/lib/projectStart";
@@ -1038,6 +1039,7 @@ function UnselectedWorkspace({
  */
 function AppShellDialogHosts() {
   const dialogs = useDialogs();
+  const { dialog: sectionDialog } = useLocalSections();
   const linkRequest = useLinkSessionRequest();
   const imageViewer = useImageViewer();
   const projectStart = useProjectStartDialog();
@@ -1048,7 +1050,12 @@ function AppShellDialogHosts() {
   const newCloudWorkspace = useNewCloudWorkspaceDialog();
   const signInLinkOpen = !!account.pasteLink && account.status.state === "signing-in";
 
-  const sessionDialogsOpen = !!(dialogs.renameSession || dialogs.moveToProject || dialogs.linkIssue || dialogs.linkPr);
+  // `SessionDialogs` holds the dialogs about tabs and about sections too: one that is not named here never opens.
+  const sessionDialogsOpen = !!(
+    dialogs.renameSession || dialogs.moveToProject || dialogs.linkIssue || dialogs.linkPr ||
+    dialogs.renameTab || dialogs.closeTabs || dialogs.agentHandoff ||
+    sectionDialog
+  );
 
   return (
     <>

@@ -517,7 +517,7 @@ export async function followRemoteWorkers(): Promise<void> {
   let remote = false;
   for (const swarm of swarms) {
     if (swarm.workerCount < 2) continue;
-    const snapshot = await getSwarmSnapshot(swarm.swarmId).catch(() => {
+    const snapshot = await getSwarmSnapshot(swarm.swarmId, undefined, { withMessages: false }).catch(() => {
       followSoon();
       return null;
     });
