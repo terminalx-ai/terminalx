@@ -33,6 +33,8 @@ export interface PooledHostSnapshot {
   sessions: readonly SessionSummary[];
   features: HostFeatures | null;
   lastUpdatedAt: number | null;
+  /** Its list was read, or found unchanged, on the connection there is now. What it said on an earlier one may be hours old. */
+  listed: boolean;
   error: string | null;
   /** True only for secondary hosts that hold lightweight summary+notification subscriptions. */
   lightweight: boolean;
@@ -115,6 +117,7 @@ interface ManagedEntry {
   sessions: SessionSummary[];
   features: HostFeatures | null;
   lastUpdatedAt: number | null;
+  listed: boolean;
   error: string | null;
   unsubscribers: (() => void)[];
   notificationsUnsub: (() => void) | null;
@@ -300,6 +303,8 @@ export class HostConnectionPool {
     if (!entry) return;
     entry.sessions = [...sessions];
     entry.lastUpdatedAt = this.now();
+    // The foreground's list may be the one kept from before. Whether it was read is the app's to say (`sessionsRead`).
+    entry.listed = false;
     entry.error = null;
     if (stage !== undefined) entry.stage = stage;
     this.scheduleEmit();
@@ -481,6 +486,7 @@ export class HostConnectionPool {
       sessions: [],
       features: null,
       lastUpdatedAt: null,
+      listed: false,
       error: null,
       unsubscribers: [],
       notificationsUnsub: null,
@@ -498,6 +504,7 @@ export class HostConnectionPool {
         if (this.entries.get(host.id) !== entry) return;
         entry.stage = stage;
         entry.attempt = attempt;
+        if (stage !== "connected") entry.listed = false;
         if (stage === "connected") {
           entry.error = null;
           if (entry.role === "secondary") {
@@ -612,18 +619,20 @@ export class HostConnectionPool {
         ]);
         if (this.disposed || this.entries.get(entry.hostId) !== entry) return;
         if (features) entry.features = features;
-        if (!result.notModified && result.sessions) {
-          entry.sessions = result.sessions;
+        if (result.notModified || result.sessions) {
+          // An unchanged list says as much as a new one: that this is how it stands now.
+          const news = !result.notModified || !entry.listed || entry.error !== null;
+          if (!result.notModified && result.sessions) entry.sessions = result.sessions;
           entry.lastUpdatedAt = this.now();
+          entry.listed = entry.stage === "connected";
           entry.error = null;
-          this.scheduleEmit();
-        } else if (result.notModified) {
-          entry.lastUpdatedAt = this.now();
+          if (news) this.scheduleEmit();
         }
       } while (entry.refreshQueued && !this.disposed && this.appState === "active" && this.entries.get(entry.hostId) === entry);
     } catch (cause: unknown) {
       if (this.entries.get(entry.hostId) === entry) {
         entry.error = cause instanceof Error ? cause.message : "Failed to refresh sessions";
+        entry.listed = false;
         this.scheduleEmit();
       }
     } finally {
@@ -724,6 +733,7 @@ export class HostConnectionPool {
         sessions: entry.sessions,
         features: entry.features,
         lastUpdatedAt: entry.lastUpdatedAt,
+        listed: entry.listed,
         error: entry.error,
         lightweight: entry.role === "secondary",
       };

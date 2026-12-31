@@ -115,6 +115,12 @@ export function useCollab(key: string): CollabSnapshot {
   return useSyncExternalStore(subscribe, snapshot, () => EMPTY);
 }
 
+/** Hear of a change in who may do what in any of these workspaces. */
+export function subscribeCollab(keys: readonly string[], listener: () => void): () => void {
+  const stops = keys.map((key) => subscribeTo(key, listener));
+  return () => stops.forEach((stop) => stop());
+}
+
 export function getCollab(key: string): CollabSnapshot {
   return store(key).snapshot;
 }

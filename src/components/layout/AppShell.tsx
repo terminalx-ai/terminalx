@@ -49,6 +49,7 @@ import { toggleMode } from "@/lib/theme";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { AgentUpdateDialogHost, AgentUpdatesCard } from "./AgentUpdates";
 import { startAgentUpdateChecks } from "@/lib/agentUpdates";
+import { UnsavedSessionsNotice } from "./UnsavedSessionsNotice";
 import { UpdateNotice } from "./UpdateNotice";
 import { checkForUpdate, startUpdateChecks } from "@/lib/updates";
 import { getSessionStore, bootSessions, closeNewSession, openNewSession, openHome, openAgents, openPortfolio, openAutomations, openIssues, openSkills, startIdleArchive, useSessionStore } from "@/lib/sessions";
@@ -577,6 +578,7 @@ export function AppShell() {
           clean-up indicator is last, so the toasts stack with it. */}
       <NoticeColumn>
         <UpdateNotice />
+        <UnsavedSessionsNotice />
         <AgentUpdatesCard />
         <MergedCleanupNotices />
         <CloseUndoNotices />

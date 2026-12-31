@@ -217,20 +217,48 @@ impl SessionManager {
     }
 
     pub(crate) fn annotate_row_statuses(&self, sessions: &mut [index::SessionEntry]) {
-        let stored = index::load().unwrap_or_default();
-        self.annotate_row_statuses_among(sessions, &stored);
+        let peers = index::stored().and_then(|stored| branch_peers(&stored, sessions)).unwrap_or_default();
+        self.annotate_row_statuses_among(sessions, &peers);
+    }
+
+    /// The row statuses of the sessions `ids` names.
+    pub(crate) fn row_statuses_of(&self, ids: &[String]) -> anyhow::Result<BTreeMap<String, Value>> {
+        let ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let stored = index::stored()?;
+        let sessions = stored.pick(|session| ids.contains(session.id.as_str()))?;
+        let peers = branch_peers(&stored, &sessions)?;
+        Ok(self.row_statuses_among(&sessions, &peers))
     }
 
     /// As [`Self::annotate_row_statuses`], with the index the caller just read.
     pub(crate) fn annotate_row_statuses_among(&self, sessions: &mut [index::SessionEntry], stored: &[index::SessionEntry]) {
         let facts = self.row_statuses_among(sessions, stored);
-        for session in sessions {
-            if let Some(input) = facts.get(&session.id) {
-                session.unknown.insert("rowStatus".into(), input.clone());
-                session.unknown.insert("detailedStatus".into(), select(input));
-            }
+        write_row_statuses(sessions, &facts);
+    }
+
+    /// As [`Self::annotate_row_statuses_among`], when the sessions themselves are every one that matters.
+    pub(crate) fn annotate_all_row_statuses(&self, sessions: &mut [index::SessionEntry]) {
+        let facts = self.row_statuses_among(sessions, &[]);
+        write_row_statuses(sessions, &facts);
+    }
+}
+
+fn write_row_statuses(sessions: &mut [index::SessionEntry], facts: &BTreeMap<String, Value>) {
+    for session in sessions {
+        if let Some(input) = facts.get(&session.id) {
+            session.unknown.insert("rowStatus".into(), input.clone());
+            session.unknown.insert("detailedStatus".into(), select(input));
         }
     }
+}
+
+/// The sessions outside `sessions` that can have a say in their rows: the live
+/// ones on a branch of the same name. [`branch_sharing`] looks at no other, so
+/// the rest of the index is not copied for it.
+fn branch_peers(stored: &index::Stored, sessions: &[index::SessionEntry]) -> anyhow::Result<Vec<index::SessionEntry>> {
+    let requested: HashSet<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+    let branches: HashSet<&str> = sessions.iter().filter_map(|session| session.branch.as_deref()).collect();
+    stored.pick(|session| !session.archived && !requested.contains(session.id.as_str()) && session.branch.as_deref().is_some_and(|branch| branches.contains(branch)))
 }
 
 fn project_key(path: &str) -> String {

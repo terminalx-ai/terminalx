@@ -21,7 +21,7 @@ import { pruneCloudPins } from "@/lib/cloudPins";
 import { showError } from "@/lib/errorToasts";
 import { resetCloudFiles, resetCloudFilesIn } from "@/lib/workspaceFiles";
 
-interface AccountState {
+export interface AccountState {
   status: AccountStatus;
   ready: boolean;
   busy: boolean;

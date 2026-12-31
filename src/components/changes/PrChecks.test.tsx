@@ -7,7 +7,8 @@ import { type PullRequest } from "@/lib/api";
 import type { PrConversation, PrConversationAction } from "@terminalx/portable/workspaceGit";
 import { localGitSource } from "@/lib/gitSource";
 import { runSignature, withPendingChecks } from "@/lib/checks";
-import { mergeReadiness, PrPanel } from "./PrPanel";
+import { mergeReadiness } from "@/lib/prMerge";
+import { PrPanel } from "./PrPanel";
 import { dropEditors, getEditors } from "@/lib/editors";
 import { dismissError, getErrorToasts } from "@/lib/errorToasts";
 

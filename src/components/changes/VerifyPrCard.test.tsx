@@ -45,7 +45,8 @@ vi.mock("@/lib/clipboard", () => ({
   copyText: mocks.copyText,
 }));
 
-const { VerifyPrCard, parseGithubPrTarget } = await import("./VerifyPrCard");
+const { VerifyPrCard } = await import("./VerifyPrCard");
+const { parseGithubPrTarget } = await import("@/lib/verifyPr");
 
 const DEFAULT_PROPS = {
   repoSlug: "acme/runtime-gateway",

@@ -282,9 +282,9 @@ impl WorkClaims {
 
     /// Link what the linker finds, and find the issues of the cloud sessions.
     fn link_pass(&self, linker: &mut Linker, lookup: &dyn Lookup) {
-        let sessions = index::load().unwrap_or_default();
+        let stored = index::stored().ok();
         let Ok(reviewers) = crate::issue_pipeline::store::reviewer_sessions() else { return };
-        let pass = linker.pass(lookup, &sessions, &reviewers);
+        let pass = linker.pass(lookup, stored.as_deref().unwrap_or_default(), &reviewers);
         for session_id in pass.unlinks {
             match unlink_issue(&session_id) {
                 Ok(session) => self.announce(&session),
@@ -351,9 +351,9 @@ impl WorkClaims {
         }
         let Some(device_id) = self.device_id() else { return true };
         let label = crate::pairing::PairingManager::host_name(&context.user_id);
-        let sessions = index::load().unwrap_or_default();
+        let stored = index::stored().ok();
         let Ok(reviewers) = crate::issue_pipeline::store::reviewer_sessions() else { return false };
-        let sessions: Vec<_> = sessions.into_iter().filter(|session| !reviewers.contains(&session.id)).collect();
+        let sessions = stored.as_deref().unwrap_or_default().iter().filter(|session| !reviewers.contains(&session.id));
         let settings = crate::store::settings::load();
         let now = chrono::Utc::now();
         let cloud: Vec<(CloudSession, IssueRef)> = {
@@ -368,7 +368,7 @@ impl WorkClaims {
         let remote = |path: &str| self.remote(path);
         let pull_request = |session_id: &str| linker.pull_request(session_id);
         let inputs = Inputs { now, share_with_team: settings.work_status.share_with_team, remote: &remote, pull_request: &pull_request };
-        let claims = claims::claims(&sessions, &cloud, &inputs);
+        let claims = claims::claims(sessions, &cloud, &inputs);
         let shape: Vec<(Claim, i64)> = claims.iter().map(|claim| claim.shape(now)).collect();
         // Preparation above can read disk/git. Do not make sign-out wait for it.
         // A queued publisher never waits behind sign-out with a stale token.

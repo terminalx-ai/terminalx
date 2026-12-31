@@ -664,7 +664,7 @@ impl Host for LocalHost {
             let owner = self.session(&reservation.author.session_id)?;
             if super::admission::same_checkout(Path::new(&owner.cwd), &cwd) { return Ok(false); }
         }
-        for session in index::load()? {
+        for session in index::stored()?.iter() {
             if !super::admission::same_checkout(Path::new(&session.cwd), &cwd) { continue; }
             for tab in &session.tabs {
                 if !matches!(tab.status, index::TabStatus::Idle | index::TabStatus::Completed)
@@ -679,7 +679,7 @@ impl Host for LocalHost {
     }
 
     fn resolver_failure(&self, who: &SessionRef) -> Result<Option<super::engine::ResolverEnd>> {
-        let Some(session) = index::load()?.into_iter().find(|session| session.id == who.session_id && session.tab(&who.tab_id).is_some()) else {
+        let Some(session) = index::find(&who.session_id)?.filter(|session| session.tab(&who.tab_id).is_some()) else {
             return Ok(Some(super::engine::ResolverEnd::closed()));
         };
         // A resolver that cannot finish on its own (signed out, at a limit,
@@ -689,14 +689,14 @@ impl Host for LocalHost {
     }
 
     fn stop_resolver(&self, who: &SessionRef) -> Result<()> {
-        if index::load()?.iter().any(|session| session.id == who.session_id && session.tab(&who.tab_id).is_some()) {
+        if index::find(&who.session_id)?.is_some_and(|session| session.tab(&who.tab_id).is_some()) {
             self.manager.stop(&who.session_id, &who.tab_id)?;
         }
         Ok(())
     }
 
     fn close_resolver(&self, who: &SessionRef) -> Result<()> {
-        if index::load()?.iter().any(|session| session.id == who.session_id && session.tab(&who.tab_id).is_some()) {
+        if index::find(&who.session_id)?.is_some_and(|session| session.tab(&who.tab_id).is_some()) {
             self.manager.close_tab(&who.session_id, &who.tab_id)?;
         }
         Ok(())

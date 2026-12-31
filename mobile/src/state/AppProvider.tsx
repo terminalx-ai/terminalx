@@ -108,6 +108,8 @@ interface AppContextValue {
   sessions: SessionSummary[];
   /** The selected host has no saved list and its first read has not finished. */
   loadingSessions: boolean;
+  /** The list was read on the connection there is now. False while what is shown is what the computer said before. */
+  sessionsRead: boolean;
   /** A pairing or discovery is under way. Never drawn as a spinner: only a pull to refresh shows one (#983). */
   loadingMachines: boolean;
   error: string | null;
@@ -321,6 +323,7 @@ export function AppProvider({ children }: PropsWithChildren) {
   // On iOS it gives back the last reachability callback's reading, not a new one, so it cannot mend a stale reading there.
   const refreshNetwork = useCallback(() => { void Promise.resolve().then(() => NetInfo.refresh()).catch(() => undefined); }, []);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  const [sessionsRead, setSessionsRead] = useState(false);
   const [sessions, setSessionsState] = useState<SessionSummary[]>([]);
   const sessionsRef = useRef<SessionSummary[]>([]);
   const setSessions = useCallback((next: SessionSummary[]) => {
@@ -465,12 +468,16 @@ export function AppProvider({ children }: PropsWithChildren) {
             if (typeof api.summariesWithStatus === "function") {
               const result = await api.summariesWithStatus();
               if (selectionGeneration.current === generation && activeHostRef.current?.id === host) {
+                if (result.sessions && connectionStageRef.current === "connected") setSessionsRead(true);
                 if (result.notModified && result.sessions === sessionsRef.current) continue;
                 if (result.sessions) showSessions(host, result.sessions, epoch);
               }
             } else {
               const values = await api.summaries();
-              if (values && selectionGeneration.current === generation && activeHostRef.current?.id === host) showSessions(host, values, epoch);
+              if (values && selectionGeneration.current === generation && activeHostRef.current?.id === host) {
+                if (connectionStageRef.current === "connected") setSessionsRead(true);
+                showSessions(host, values, epoch);
+              }
             }
           } catch (cause) {
             // The connection's own failure is shown as the connection state, not as an error (#983).
@@ -587,6 +594,7 @@ export function AppProvider({ children }: PropsWithChildren) {
       activeHostRef.current = targetHost;
       setActiveHost(targetHost);
       setSessions([]);
+      setSessionsRead(false);
       setLoadingSessions(true);
       const current = (): boolean => !signal?.aborted && activeHostRef.current?.id === targetHost.id && restoringSessions.current === restore;
       const shown = list.then((saved) => {
@@ -719,6 +727,7 @@ export function AppProvider({ children }: PropsWithChildren) {
     const stage = connection.onStage((next, attempt) => {
       connectionStageRef.current = next;
       setConnectionStage(next);
+      if (next !== "connected") setSessionsRead(false);
       setConnectionAttempt(attempt);
       for (const listener of foregroundListenersRef.current.stage) listener(next, attempt);
       // Counting starts when the phone starts trying; connected, stopped or held on the Mac, it is not trying.
@@ -1226,11 +1235,11 @@ export function AppProvider({ children }: PropsWithChildren) {
   const value = useMemo<AppContextValue>(() => ({
     ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode,
     ...connectionState,
-    sessions, loadingSessions, loadingMachines, error,
+    sessions, loadingSessions, sessionsRead, loadingMachines, error,
     get logs() { return connectionLogStore.getSnapshot(); },
     ...actions,
     signingIn, accessCode, pairingProgress,
-  }), [ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode, connectionState, sessions, loadingSessions, loadingMachines, error, actions, signingIn, accessCode, pairingProgress]);
+  }), [ready, session, hosts, accountHosts, availableHosts, accountMachinePrefs, installationState, activeHost, dashboardMode, connectionState, sessions, loadingSessions, sessionsRead, loadingMachines, error, actions, signingIn, accessCode, pairingProgress]);
 
   return (
     <AppActionsContext.Provider value={actions}>

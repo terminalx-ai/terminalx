@@ -63,7 +63,6 @@ vi.mock("@mobile/ui/Spinner", () => ({
   Spinner: ({ testID }: { testID?: string }) => <span data-testid={testID ?? "spinner"} />,
 }));
 vi.mock("@mobile/pairing/account", () => ({ accountHostIdentityMatches: () => true }));
-vi.mock("@terminalx/portable/dashboard", () => ({}));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }),
 }));
@@ -199,6 +198,7 @@ vi.mock("react-native", () => {
   };
 });
 
+import { hostIdForPublicKey } from "@mobile/pairing/contracts";
 import SessionsScreen from "../app/(tabs)/sessions";
 import MachinesScreen from "../app/(tabs)/index";
 import { TransferWorkspaceSheet } from "@mobile/components/fleet/TransferWorkspaceSheet";
@@ -460,6 +460,7 @@ function setupApp(options: {
           sessions,
           features: null,
           lastUpdatedAt: Date.now(),
+          listed: true,
           error: null,
           lightweight: false,
         },
@@ -485,6 +486,7 @@ function setupApp(options: {
           ],
           features: null,
           lastUpdatedAt: Date.now(),
+          listed: true,
           error: null,
           lightweight: true,
         },
@@ -504,6 +506,7 @@ function setupApp(options: {
           ],
           features: null,
           lastUpdatedAt: Date.now() - 600_000,
+          listed: false,
           error: null,
           lightweight: true,
         },
@@ -688,16 +691,17 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
     setupApp({ dashboardMode: "all" });
     await render(<SessionsScreen />);
 
-    // Verify all 4 lanes exist in exact priority order
+    // What needs the person is the front desk's, over the lanes, which keep their order.
+    expect(byTestId("front-desk")).not.toBeNull();
     const sections = [...container.querySelectorAll("[data-section]")].map((el) =>
       el.getAttribute("data-section"),
     );
-    expect(sections).toEqual(["lane:needs_you", "lane:working", "lane:in_review", "lane:done"]);
+    expect(sections).toEqual(["lane:working", "lane:in_review", "lane:done"]);
 
     // Verify origin pills across local Mac, Linux server, Cloud Running, and Cloud Stopped
-    expect(byTestId("origin-pill-host:host-mac-studio:s-mac-1")?.textContent).toContain("Mac Studio");
+    expect(byTestId("waiting-row-s-mac-1")?.textContent).toContain("Mac Studio");
     expect(byTestId("origin-pill-host:host-prod-runner:s-linux-1")?.textContent).toContain("prod-runner-01");
-    expect(byTestId("origin-pill-cloud:org-1:ws-live-1")?.textContent).toContain("Cloud · Running");
+    expect(byTestId("waiting-row-cloud:ws-live-1")?.textContent).toContain("cloud");
     expect(byTestId("origin-pill-cloud:org-1:ws-stopped-2")?.textContent).toContain("Cloud · Stopped");
     expect(byTestId("no-auto-wake-cloud:org-1:ws-stopped-2")?.textContent).toContain("No auto-wake");
 
@@ -736,7 +740,72 @@ describe("PRO-637 Unified All Machines & Cloud Dashboard + MachineSwitcher (37.0
     const statusSections = [...container.querySelectorAll("[data-section]")].map((el) =>
       el.getAttribute("data-section"),
     );
-    expect(statusSections).toEqual(["lane:needs_you", "lane:working", "lane:in_review", "lane:done"]);
+    expect(statusSections).toEqual(["lane:working", "lane:in_review", "lane:done"]);
+  });
+
+  it("asks and answers in place for a computer that is not the one in use, and names the one that is away", async () => {
+    setupApp({ dashboardMode: "all" });
+    const { hostPool } = mocks.app;
+    const snapshot = hostPool.getSnapshot();
+    const waiting = makeSession("s-far", { title: "Nightly build", tabs: [{ id: "t-far", harness: "claude", status: "waiting" }], rowStatus: { tabs: [{ status: "waiting", activity: "needs_permission" }] } });
+    const away = { ...snapshot, hosts: { ...snapshot.hosts, [HOST_LINUX.id]: { ...snapshot.hosts[HOST_LINUX.id], sessions: [waiting] } } };
+    const respondPermission = vi.fn(async () => ({ answered: true }));
+    const far = {
+      features: async () => ({ questions: 1 }), canDrive: async () => true, respondPermission,
+      tail: async () => ({ hasMore: false, events: [{ id: "e", sessionId: "s-far", tabId: "t-far", harness: "claude", seq: 1, ts: 1, payload: { type: "permission_requested", requestId: "r", toolUseId: "t", toolName: "Bash", input: { command: "pnpm install" }, options: [{ id: "yes", label: "Allow once", kind: "allow_once" }] } }] }),
+    };
+    mocks.app.hostPool = { ...hostPool, getSnapshot: () => away, getApi: (id: string) => (id === HOST_LINUX.id ? far : null) };
+    await render(<SessionsScreen />);
+    const row = byTestId("waiting-row-s-far");
+    expect(row?.textContent).toContain("Nightly build · prod-runner-01");
+    expect(row?.textContent).toContain("pnpm install");
+    expect(byTestId("desk-note")?.textContent).toContain("gpu-box-02");
+    await clickTestId("allow-s-far");
+    expect(respondPermission).toHaveBeenCalledExactlyOnceWith("s-far", "t-far", "r", "yes");
+    // Its row is on the desk, and not in a lane as well.
+    expect(byTestId(`unified-row-host:${HOST_LINUX.id}:s-far`)).toBeNull();
+  });
+
+  it("says quietly that the only other computer is offline, and offers no look at it", async () => {
+    setupApp({ dashboardMode: "host" });
+    // The account's word on a computer counts only under the id that its key gives.
+    const attic = { ...HOST_OFFLINE, publicKeyB64: "b2ZmbGluZS1rZXk=", id: hostIdForPublicKey("b2ZmbGluZS1rZXk=") };
+    mocks.app.hosts = [HOST_MAC, attic];
+    mocks.app.accountHosts = [{ hostId: attic.id, displayName: "gpu-box-02", platform: "linux", hostPublicKeyB64: attic.publicKeyB64, capabilities: [], reachability: "exited", lastSeenAt: null }];
+    mocks.app.sessions = [makeSession("s-quiet", { title: "Quiet", tabs: [{ id: "t", harness: "claude", status: "idle" }] })];
+    mocks.cloudSnapshot = { ...mocks.cloudSnapshot, organizations: [] };
+    await render(<SessionsScreen />);
+    expect(byTestId("desk-title")?.textContent).toBe("Nothing needs you so far");
+    expect(byTestId("desk-note")?.textContent).toBe("gpu-box-02 is not connected, so what waits there is not known.");
+    expect(byTestId("desk-look-at-all")).toBeNull();
+    expect(byTestId("desk-look-again")).toBeNull();
+  });
+
+  it("does not say that nothing needs the person on one computer while there are others, and leads to all of them", async () => {
+    setupApp({ dashboardMode: "host" });
+    mocks.app.sessions = [makeSession("s-quiet", { title: "Quiet", tabs: [{ id: "t", harness: "claude", status: "idle" }] })];
+    mocks.cloudSnapshot = { ...mocks.cloudSnapshot, organizations: [] };
+    await render(<SessionsScreen />);
+    expect(byTestId("desk-title")?.textContent).toBe("Nothing needs you, as far as can be seen");
+    expect(byTestId("desk-note")?.textContent).toContain("prod-runner-01");
+    await clickTestId("desk-look-at-all");
+    expect(mocks.app.setDashboardMode).toHaveBeenCalledWith("all");
+  });
+
+  it("keeps New session off the rows where somebody decides: beside search then, over the list otherwise", async () => {
+    setupApp({ dashboardMode: "host" });
+    const labels = () => [...container.querySelectorAll("button")].map((item) => item.getAttribute("aria-label")).filter((label): label is string => ["Try again", "New session", "Search sessions", "View and more"].includes(label ?? ""));
+    const asks = makeSession("s-asks", { title: "Asks", tabs: [{ id: "t", harness: "claude", status: "waiting" }] });
+    const quiet = makeSession("s-quiet", { title: "Quiet", tabs: [{ id: "t", harness: "claude", status: "idle" }] });
+    mocks.cloudSnapshot = { ...mocks.cloudSnapshot, organizations: [] };
+    mocks.app = { ...mocks.app, sessions: [asks], connectionStage: "unreachable", connectionWaiting: true };
+    await render(<SessionsScreen key="asks" />);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+    // In the order they are read aloud; Try again is a mark there, for want of room, and keeps its name.
+    expect(labels()).toEqual(["Try again", "New session", "Search sessions", "View and more"]);
+    mocks.app = { ...mocks.app, sessions: [quiet], connectionStage: "connected", connectionWaiting: false };
+    await render(<SessionsScreen key="quiet" />);
+    expect(labels()).toEqual(["Search sessions", "View and more", "New session"]);
   });
 
   it("activates secondary paired host seamlessly when tapping its session in Unified Dashboard", async () => {

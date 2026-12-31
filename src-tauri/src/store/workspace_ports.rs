@@ -202,7 +202,7 @@ fn first_port(cwd: &str) -> Result<Option<u16>> {
     {
         let cached = super::load_cached_full()?;
         let ports_index = cached
-            .workspace_ports_index
+            .ports_index
             .get_or_init(|| WorkspacePortsIndex::build(&cached.file));
         match ports_index.closest_workspace(&canon_cwd) {
             None => return Ok(None),
@@ -218,45 +218,20 @@ fn first_port(cwd: &str) -> Result<Option<u16>> {
     // Cold miss (unallocated workspace, stale entries to prune, or corrupt port
     // map): acquire the cross-process index lock, re-check against the latest
     // committed snapshot, and allocate/persist if needed.
-    super::with_locked_path(|path| {
+    super::edit_file(|edit| {
         #[cfg(test)]
         TEST_LOCKED_PORT_CALLS.with(|count| count.set(count.get() + 1));
 
-        let (mut file, prev_stamp, reuse) = super::load_for_update_or_quarantine_at(path)?;
-        let built_index;
-        let ports_index = if let Some(existing) = reuse.as_ref().and_then(|r| r.workspace_ports_index.get()) {
-            existing
-        } else {
-            built_index = WorkspacePortsIndex::build(&file);
-            &built_index
-        };
+        let known = edit.ports_index().unwrap_or_default();
+        let ports_index = known.get_or_init(|| WorkspacePortsIndex::build(edit.file()));
         let Some(workspace) = ports_index.closest_workspace(&canon_cwd) else {
             return Ok(None);
         };
-        let workspace = workspace.to_string();
-        let workspaces = Arc::clone(&ports_index.workspaces);
-        let previous = file.workspace_ports.clone();
-        file.workspace_ports.retain(|path, _| workspaces.canonical_set.contains(path));
-        let first = allocate(&mut file.workspace_ports, &workspace)?;
-        if file.workspace_ports != previous {
-            let next_ports_index = OnceLock::new();
-            let _ = next_ports_index.set(WorkspacePortsIndex {
-                workspaces,
-                ports_clean: true,
-            });
-            super::save_file_with_options_at(
-                path,
-                file,
-                super::SaveOptions {
-                    prev_stamp,
-                    reuse_by_id: reuse.as_ref().map(|r| Arc::clone(&r.by_id)),
-                    reuse_ports_index: Some(Arc::new(next_ports_index)),
-                    prev_serialized: reuse.as_ref().and_then(|r| r.serialized.clone()),
-                    dirty: super::SerializeDelta::TailOnly,
-                    already_normalized: reuse.as_ref().is_some_and(|r| r.normalized),
-                    reset_log_unchanged: true,
-                },
-            )?;
+        let mut blocks = edit.file().workspace_ports.clone();
+        blocks.retain(|path, _| ports_index.workspaces.canonical_set.contains(path));
+        let first = allocate(&mut blocks, workspace)?;
+        if blocks != edit.file().workspace_ports {
+            edit.port_blocks(blocks, WorkspacePortsIndex { workspaces: Arc::clone(&ports_index.workspaces), ports_clean: true });
         }
         Ok(Some(first))
     })

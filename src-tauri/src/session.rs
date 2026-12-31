@@ -4920,12 +4920,11 @@ impl SessionManager {
             inherited.sort();
             inherited.dedup();
         }
-        let _ = index::update_tab(session_id, tab_id, |t| {
+        index::keep_tab_change(session_id, tab_id, "fork", move |t| {
             t.fork_from = None;
             if !inherited.is_empty() {
                 t.unknown.insert("forkInheritedUuids".into(), serde_json::json!(inherited));
             }
-            Ok(())
         });
     }
 
@@ -5269,10 +5268,7 @@ impl SessionManager {
                     None,
                 );
             }
-            let _ = index::update_tab(&session_id, &tab_id, |t| {
-                t.fork_from = None;
-                Ok(())
-            });
+            index::keep_tab_change(&session_id, &tab_id, "fork lost", |t| t.fork_from = None);
         }
 
         // Propagate explicit env removals into `StructuredSessionConfig::env` via
@@ -5505,10 +5501,8 @@ impl SessionManager {
                     .as_deref()
                     != Some(psid.as_str());
                 if needs_index_update {
-                    let _ = index::update_tab(session_id, tab_id, |t| {
-                        t.provider_session_id = Some(psid.clone());
-                        Ok(())
-                    });
+                    let psid = psid.to_string();
+                    index::keep_tab_change(session_id, tab_id, "conversation", move |t| t.provider_session_id = Some(psid.clone()));
                 }
                 Self::clear_fork_from_if_materialized(session_id, tab_id);
             }
@@ -6107,11 +6101,11 @@ impl SessionManager {
                 {
                     Ok(Some(info)) => {
                         if let Some(minted) = minted_provider_session_id.as_ref() {
-                            let _ = index::update_tab(&entry.id, &tab.id, |t| {
+                            let minted = minted.clone();
+                            index::keep_tab_change(&entry.id, &tab.id, "first conversation", move |t| {
                                 if t.provider_session_id.is_none() {
                                     t.provider_session_id = Some(minted.clone());
                                 }
-                                Ok(())
                             });
                         }
                         let mut latest_provider_session_id = None;
@@ -6272,11 +6266,11 @@ impl SessionManager {
             {
                 Ok(info) => {
                     if let Some(minted) = minted_provider_session_id.as_ref() {
-                        let _ = index::update_tab(&session_id, &tab_id, |t| {
+                        let minted = minted.clone();
+                        index::keep_tab_change(&session_id, &tab_id, "first conversation", move |t| {
                             if t.provider_session_id.is_none() {
                                 t.provider_session_id = Some(minted.clone());
                             }
-                            Ok(())
                         });
                     }
                     info
@@ -6668,10 +6662,7 @@ impl SessionManager {
                 || crate::structured_chat::vendor_cloud::is_vendor_cloud_harness(&tab.harness))
         {
             tab.transport = index::AgentTransport::StructuredStdio;
-            let _ = index::update_tab(session_id, tab_id, |t| {
-                t.transport = index::AgentTransport::StructuredStdio;
-                Ok(())
-            });
+            index::keep_tab_change(session_id, tab_id, "transport", |t| t.transport = index::AgentTransport::StructuredStdio);
         }
     }
 
@@ -6691,6 +6682,8 @@ impl SessionManager {
         let structured_chat = Arc::new(
             crate::structured_chat::StructuredChatEngine::with_secret_handles(Arc::clone(&secret_handles)),
         );
+        let windows = Arc::clone(&sink);
+        index::on_trouble(move |problem| windows.emit("sessions_unsaved", &serde_json::json!({ "problem": problem })));
         let manager = Self {
             row_prs: Arc::default(),
             mobile: Arc::new(crate::local_runtime::mobile::Registry::default()),
@@ -8676,19 +8669,14 @@ impl SessionManager {
         let (sid, tid) = (rt.session_id.clone(), rt.tab_id.clone());
         // Serialize status writes under the runtime lock so an old running
         // write cannot overwrite a newer waiting/idle state.
-        let _ = index::update_tab(&sid, &tid, |t| {
-            t.status = status;
-            Ok(())
-        });
+        index::keep_tab_change(&sid, &tid, "status", move |t| t.status = status);
         if status == TabStatus::Waiting { self.bring_back(&sid); }
     }
 
     /// A session that wants the person is no longer set aside. Done here and
     /// not in a window: a question can come and go with none open.
     pub(crate) fn bring_back(&self, session_id: &str) {
-        // Most sessions are not: nothing is written for them.
-        if !index::load().is_ok_and(|mut sessions| !index::bring_back(&mut sessions, session_id).is_empty()) { return; }
-        match index::update(|sessions| Ok(index::bring_back(sessions, session_id))) {
+        match index::bring_back_now(session_id) {
             Ok(back) => for id in back {
                 if let Ok(session) = index::get(&id) { self.sink.emit("session_updated", &session); }
             },
@@ -12588,11 +12576,11 @@ impl SessionManager {
                     {
                         Ok(Some(info)) => {
                             if let Some(minted) = minted_provider_session_id.as_ref() {
-                                let _ = index::update_tab(session_id, tab_id, |t| {
+                                let minted = minted.clone();
+                                index::keep_tab_change(session_id, tab_id, "first conversation", move |t| {
                                     if t.provider_session_id.is_none() {
                                         t.provider_session_id = Some(minted.clone());
                                     }
-                                    Ok(())
                                 });
                             }
                             let mut rt = rt_arc.lock().unwrap();
@@ -19650,12 +19638,7 @@ impl SessionManager {
         // only edits the index value and never reacquires runtime.
         let rt = rt_arc.lock().unwrap();
         if !Self::has_tail(&rt, tail) { return; }
-        let _ = index::update_tab(&rt.session_id, &rt.tab_id, |t| {
-            if t.provider_session_id.as_deref() != Some(&id) {
-                t.provider_session_id = Some(id);
-            }
-            Ok(())
-        });
+        index::keep_tab_change(&rt.session_id, &rt.tab_id, "conversation", move |t| t.provider_session_id = Some(id.clone()));
     }
 
     /// Turn a permission hook into the chat's own card and wait for it to be
@@ -20272,12 +20255,7 @@ impl SessionManager {
             Payload::TurnStarted { provider_session_id: Some(pid), .. } => {
                 let (s, t, pid) = (rt.session_id.clone(), rt.tab_id.clone(), pid.clone());
                 std::thread::spawn(move || {
-                    let _ = index::update_tab(&s, &t, |tab| {
-                        if tab.provider_session_id.as_deref() != Some(&pid) {
-                            tab.provider_session_id = Some(pid);
-                        }
-                        Ok(())
-                    });
+                    index::keep_tab_change(&s, &t, "conversation", move |tab| tab.provider_session_id = Some(pid.clone()));
                 });
             }
             Payload::PermissionRequested { request_id, tool_use_id, tool_name, input, .. } => {

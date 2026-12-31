@@ -10,7 +10,7 @@ import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
 import { automates, launchOptions, usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
 import { ArrowUp, AtSign, Bug, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, FileText, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Network, Paperclip, Plus, Settings, ShieldCheck, SlashSquare, X, Zap } from "@/icons";
 import { compareProjectNames, focusProjectSearchOnArrowUp, keepProjectSearchFocus as keepSearchFocus, ProjectPickerSearch } from "./ProjectPickerSearch";
@@ -82,6 +82,8 @@ import { AgentSetupNotice } from "./AgentSetup";
 import { AccountRadioItems } from "./SessionAgentControls";
 import { StartFromPicker, type BranchTarget, type StartFromTab } from "./StartFromPicker";
 import { BaseBranchMenu } from "./BaseBranchMenu";
+import type { DeskBox } from "@/components/desk/FrontDesk";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { usePrMention } from "@/components/chat/usePrMention";
 import { CaretPopover } from "@/components/chat/CaretPopover";
 import { PickerMenu, type PickerItem } from "@/components/chat/PickerMenu";
@@ -527,7 +529,7 @@ export function NewSessionView({
   modal = false,
   onOpenSettings,
   externalError,
-  footer,
+  desk,
 }: {
   /** `files`: attached files besides images (PRO-290), passed only when there are any, to be stored once the session exists. */
   onCreated?: (sessionId: string, tabId: string, firstPrompt: string, images: ImageInput[], files?: FileInput[]) => void;
@@ -543,8 +545,12 @@ export function NewSessionView({
   onOpenSettings?: (tab?: "agents" | "shortcuts") => void;
   /** Optional host-level error banner (e.g. invalid folder drop on Home). */
   externalError?: string | null;
-  /** Quiet content under the composer (Home's recent and found projects). */
-  footer?: import("react").ReactNode;
+  /**
+   * Home's page above the composer, given the greeting to show while it is calm. It scrolls by itself and the composer
+   * stands under it, so that nothing it loads ever moves the box somebody types in. Keep the function the same between
+   * renders: the page is drawn anew when it changes, and not for each letter typed.
+   */
+  desk?: (greeting: import("react").ReactNode, box: DeskBox) => import("react").ReactNode;
 }) {
   const store = useSessionStore();
   const quick = quickOverride ?? false;
@@ -2258,27 +2264,47 @@ export function NewSessionView({
     });
   };
 
+  // Centered monochrome emblem + greeting in full-screen Home / New Session view.
+  const greeted = !compact && !modal;
+  const greeting = useMemo(() => greeted && (
+    <header className={cn("flex flex-col items-center text-center", !desk && "mb-7")} data-testid="new-session-heading">
+      <TerminalXEmblem className="mb-3 size-10 text-foreground" />
+      <h1 className="text-2xl font-semibold tracking-tight text-balance text-foreground">
+        {homeGreeting}
+      </h1>
+    </header>
+  ), [greeted, homeGreeting, desk]);
+  // In a low window the box is one line until somebody presses it or writes, while the desk has something to show: the
+  // room is needed for that. That it has the focus from the start says nothing, it always has.
+  const lowWindow = useMediaQuery("(max-height: 640px)");
+  const [boxPressed, setBoxPressed] = useState(false);
+  const [deskBusy, setDeskBusy] = useState(false);
+  // In a very low page the desk and the box scroll as one, and the field that takes the focus as it is drawn has just
+  // scrolled itself into sight. The page opens at its first sentence.
+  const page = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { if (page.current) page.current.scrollTop = 0; }, []);
+  const oneLine = deskBusy && lowWindow && !boxPressed && !text && !busy && !picked && !hasImages;
+  const deskPage = useMemo(() => desk?.(greeting, { field: ref, onBusy: setDeskBusy }), [desk, greeting]);
+
   if (launchProgress) return <div className={cn("flex min-h-64 flex-col", !modal && "h-full")}><CloudStartSession start={launchProgress} /></div>;
 
   return (
-    <div className={cn("relative flex min-h-0 flex-col", !modal && "h-full overflow-hidden")} data-quick-start={quick ? "" : undefined}>
+    <div ref={page} className={cn("relative flex min-h-0 flex-col", !modal && "h-full overflow-hidden", desk && "[@media(max-height:420px)]:overflow-y-auto")} data-quick-start={quick ? "" : undefined}>
+      {deskPage}
       <div
         className={cn(
-          "@container relative flex min-h-0 flex-1 flex-col",
+          "@container relative flex min-h-0 flex-col",
+          // Under the desk it is as high as it needs to be, up to most of a low window, where it scrolls.
+          desk ? "max-h-[75%] shrink-0 [@media(max-height:420px)]:max-h-none [@media(max-height:420px)]:overflow-visible" : "flex-1",
+          // There the page and the box scroll as one, and the field's own focus would open the page at its end: as one
+          // line the box stays in sight instead.
+          oneLine && "[@media(max-height:420px)]:sticky [@media(max-height:420px)]:bottom-0 [@media(max-height:420px)]:z-10 [@media(max-height:420px)]:bg-background",
           !modal && "overflow-y-scroll scrollbar-gutter-stable scrollbar-visible",
           modal ? "" : compact ? "justify-center p-3" : "",
         )}
       >
-        <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)]", !compact && !modal && "my-auto px-6 py-8 @max-[520px]:px-3.5")}>
-          {/* Centered monochrome emblem + greeting in full-screen Home / New Session view. */}
-          {!compact && !modal && (
-            <header className="mb-7 flex flex-col items-center text-center" data-testid="new-session-heading">
-              <TerminalXEmblem className="mb-3 size-10 text-foreground" />
-              <h1 className="text-2xl font-semibold tracking-tight text-balance text-foreground">
-                {homeGreeting}
-              </h1>
-            </header>
-          )}
+        <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)]", !compact && !modal && (desk ? "px-6 pt-2 pb-4 @max-[520px]:px-3.5" : "my-auto px-6 py-8 @max-[520px]:px-3.5"))}>
+          {!desk && greeting}
           <DictationStatus dictation={dictation} />
 
           {/* One surface: where it runs at the top, the prompt, then how it runs. Only spacing keeps them apart. */}
@@ -2289,12 +2315,14 @@ export function NewSessionView({
               attach.dragging && "border-accent/60 ring-2 ring-inset ring-accent/35",
             )}
             data-composer-box
+            data-one-line={oneLine || undefined}
+            onClick={oneLine ? () => setBoxPressed(true) : undefined}
             {...attach.dropZoneProps}
           >
             <DropHint dragging={attach.dragging} mentionFiles={attachAnyFile} />
 
             {/* Where: the computer, the project, the branch it starts from, and what was picked to start from. */}
-            <div className="flex min-h-9 flex-wrap items-center gap-0.5 px-2 pt-2" data-testid="new-session-header">
+            <div className={cn("flex min-h-9 flex-wrap items-center gap-0.5 px-2 pt-2", oneLine && "hidden")} data-testid="new-session-header">
               {whereMenu}
               {machine ? (
                 <>
@@ -2616,7 +2644,7 @@ export function NewSessionView({
                       insertNewLine(e.currentTarget);
                     }
                   }}
-                  rows={compact ? 2 : 3}
+                  rows={oneLine ? 1 : compact ? 2 : 3}
                   placeholder={
                     machine && !machine.project
                       ? `Add a project on ${machine.name} to get started`
@@ -2639,7 +2667,7 @@ export function NewSessionView({
               </div>
 
               {/* How: what to add, the model, Auto PR; then permissions, the microphone and send. */}
-              <div className="flex flex-wrap items-center gap-1 px-2.5 pb-2.5 pt-1" data-testid="new-session-toolbar">
+              <div className={cn("flex flex-wrap items-center gap-1 px-2.5 pb-2.5 pt-1", oneLine && "hidden")} data-testid="new-session-toolbar">
                 {attachAllowed && <AttachButton attach={attach} disabled={busy} hideButton />}
                 <Popover.Root open={plusMenuOpen} onOpenChange={setPlusMenuOpen}>
                   <WithTooltip label="Add context and options" side="top">
@@ -2964,7 +2992,9 @@ export function NewSessionView({
           )}
           {!compact && !modal && !(machine && !machine.project) && (
             // Gone once something is written: a suggestion would replace it. The row keeps its height, so nothing jumps.
-            <div className={cn("mt-4 flex flex-wrap items-center justify-center gap-1 transition-opacity", text.trim() && "invisible opacity-0")} data-testid="home-starter-prompts">
+            <div className={cn("mt-4 flex flex-wrap items-center justify-center gap-1 transition-opacity", text.trim() && "invisible opacity-0",
+              // In a low window the room is the desk's: what waits comes before what could be begun.
+              desk && "mt-2 [@media(max-height:640px)]:hidden")} data-testid="home-starter-prompts">
               {starters.map((item) => {
                 const Icon = STARTER_ICONS[item.id];
                 return (
@@ -2975,7 +3005,6 @@ export function NewSessionView({
               })}
             </div>
           )}
-          {footer}
         </div>
       </div>
       {whereShown && <AddMachineDialog open={addingMachine} onOpenChange={setAddingMachine} onPaired={() => void refreshPairedMachines()} />}

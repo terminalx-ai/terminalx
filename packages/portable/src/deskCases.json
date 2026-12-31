@@ -1,0 +1,54 @@
+{
+  "queue": [
+    { "name": "what holds up more comes before what waits longer", "entries": [
+      { "id": "old-question", "kind": "answer", "about": ["session:a"], "holds": 1, "since": 1 },
+      { "id": "plan", "kind": "plan", "about": ["run:r"], "holds": 6, "since": 50 }
+    ], "order": ["plan", "old-question"] },
+    { "name": "among equals a word somebody waits for comes before a plan, and a plan before something that stopped", "entries": [
+      { "id": "stopped", "kind": "stopped", "about": ["session:a"], "holds": 1, "since": 1 },
+      { "id": "plan", "kind": "plan", "about": ["session:b"], "holds": 1, "since": 2 },
+      { "id": "allow", "kind": "allow", "about": ["session:c"], "holds": 1, "since": 4 },
+      { "id": "answer", "kind": "answer", "about": ["session:d"], "holds": 1, "since": 3 }
+    ], "order": ["answer", "allow", "plan", "stopped"] },
+    { "name": "the longest wait goes first, one with no time last, and the id settles a tie", "entries": [
+      { "id": "undated", "kind": "answer", "about": ["session:a"], "holds": 1, "since": null },
+      { "id": "z", "kind": "answer", "about": ["session:b"], "holds": 1, "since": 5 },
+      { "id": "b", "kind": "answer", "about": ["session:c"], "holds": 1, "since": 9 },
+      { "id": "a", "kind": "answer", "about": ["session:d"], "holds": 1, "since": 9 }
+    ], "order": ["z", "a", "b", "undated"] },
+    { "name": "one thing told by two sources is one entry, with the longer wait and the larger hold", "entries": [
+      { "id": "chat", "kind": "allow", "about": ["session:a"], "holds": 1, "since": 20 },
+      { "id": "other", "kind": "allow", "about": ["session:b"], "holds": 2, "since": 1 },
+      { "id": "ticket", "kind": "stopped", "about": ["ticket:t", "session:a"], "holds": 3, "since": 10 },
+      { "id": "bot", "kind": "allow", "about": ["session:a"], "holds": 1, "since": null }
+    ], "order": ["chat", "other"], "kept": { "id": "chat", "kind": "allow", "about": ["session:a"], "holds": 3, "since": 10 } },
+    { "name": "what a second source adds to a name is the same thing for a third", "entries": [
+      { "id": "chat", "kind": "answer", "about": ["session:a"], "holds": 1, "since": 1 },
+      { "id": "ticket", "kind": "stopped", "about": ["session:a", "ticket:t"], "holds": 1, "since": 1 },
+      { "id": "cloud", "kind": "stopped", "about": ["ticket:t"], "holds": 1, "since": 1 }
+    ], "order": ["chat"] },
+    { "name": "nothing waits", "entries": [], "order": [] }
+  ],
+  "words": [
+    { "facts": { "needs": [], "ready": 0, "loading": false, "unread": [] }, "title": "Nothing needs you", "note": null, "ready": null },
+    { "facts": { "needs": [], "ready": 2, "loading": false, "unread": [] }, "title": "Nothing needs you", "note": null, "ready": "Two finished pieces of work to look at" },
+    { "facts": { "needs": [], "ready": 0, "loading": true, "unread": [] }, "title": null, "note": null, "ready": null },
+    { "facts": { "needs": [], "ready": 1, "loading": false, "unread": ["build-01"] }, "title": "Nothing needs you, as far as can be seen", "note": "Could not look at build-01. What waits there is not known.", "ready": "One finished piece of work to look at" },
+    { "facts": { "needs": [], "ready": 0, "loading": true, "unread": ["build-01"] }, "title": null, "note": "Could not look at build-01, so more may wait there.", "ready": null },
+    { "facts": { "needs": ["allow"], "ready": 0, "loading": false, "unread": [] }, "title": "One answer and you are clear", "note": null, "ready": null },
+    { "facts": { "needs": ["allow", "plan"], "ready": 0, "loading": false, "unread": [] }, "title": "Two answers and you are clear", "note": null, "ready": null },
+    { "facts": { "needs": ["answer", "allow"], "ready": 1, "loading": false, "unread": [] }, "title": "Two answers needed from you", "note": null, "ready": "One finished piece of work to look at" },
+    { "facts": { "needs": ["answer"], "ready": 0, "loading": true, "unread": [] }, "title": "One answer needed from you", "note": "Still looking for more.", "ready": null },
+    { "facts": { "needs": ["answer", "stopped"], "ready": 0, "loading": false, "unread": [] }, "title": "Two things need you", "note": null, "ready": null },
+    { "facts": { "needs": ["stopped"], "ready": 0, "loading": false, "unread": ["build-01", "Acme"] }, "title": "One thing needs you", "note": "Could not look at build-01 and Acme, so more may wait there.", "ready": null },
+    { "facts": { "needs": ["answer", "answer", "answer", "answer", "answer", "answer", "answer", "answer", "answer", "answer", "answer"], "ready": 0, "loading": false, "unread": [] }, "title": "11 answers and you are clear", "note": null, "ready": null },
+    { "facts": { "needs": ["answer"], "ready": 0, "loading": false, "unread": ["a", "b", "c", "d"] }, "title": "One answer needed from you", "note": "Could not look at a, b and 2 more places, so more may wait there.", "ready": null },
+    { "facts": { "needs": [], "ready": 0, "loading": false, "unread": [], "off": ["build-01"] }, "title": "Nothing needs you so far", "note": "build-01 is not connected, so what waits there is not known.", "ready": null },
+    { "facts": { "needs": [], "ready": 2, "loading": false, "unread": [], "off": ["build-01", "attic"] }, "title": "Nothing needs you so far", "note": "build-01 and attic are not connected, so what waits there is not known.", "ready": "Two finished pieces of work to look at" },
+    { "facts": { "needs": ["answer"], "ready": 0, "loading": false, "unread": [], "off": ["build-01"] }, "title": "One answer needed from you", "note": "build-01 is not connected, so more may wait there.", "ready": null },
+    { "facts": { "needs": [], "ready": 0, "loading": false, "unread": ["Acme"], "off": ["build-01"] }, "title": "Nothing needs you, as far as can be seen", "note": "Could not look at Acme. build-01 is not connected. What waits there is not known.", "ready": null },
+    { "facts": { "needs": ["answer"], "ready": 0, "loading": false, "unread": ["Acme"], "off": ["build-01"] }, "title": "One answer needed from you", "note": "Could not look at Acme. build-01 is not connected. More may wait there.", "ready": null },
+    { "facts": { "needs": [], "ready": 0, "loading": true, "unread": [], "off": ["build-01"] }, "title": null, "note": null, "ready": null },
+    { "facts": { "needs": ["answer"], "ready": 0, "loading": true, "unread": [], "off": ["build-01"] }, "title": "One answer needed from you", "note": "Still looking for more.", "ready": null }
+  ]
+}
