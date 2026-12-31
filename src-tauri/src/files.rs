@@ -491,6 +491,9 @@ pub struct TextFile {
     pub size: u64,
     pub binary: bool,
     pub truncated: bool,
+    /// The file is not UTF-8: `content` holds replacement characters where its bytes could not be read,
+    /// so writing `content` back would damage it.
+    pub lossy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -514,6 +517,12 @@ pub enum LocalPathKind {
 
 const MAX_TEXT: u64 = 4 * 1024 * 1024;
 
+/// Whether reading `bytes` as text loses something. A character cut in half at the end of a truncated
+/// read is the cut's doing, not the file's.
+fn is_lossy(bytes: &[u8], truncated: bool) -> bool {
+    std::str::from_utf8(bytes).is_err_and(|error| !(truncated && error.error_len().is_none()))
+}
+
 fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
     meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -534,7 +543,8 @@ pub fn read_text(path: &Path) -> Result<TextFile> {
     };
     let binary = bytes.iter().take(8192).any(|&b| b == 0);
     let content = if binary { String::new() } else { String::from_utf8_lossy(&bytes).into_owned() };
-    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated: size > MAX_TEXT })
+    let truncated = size > MAX_TEXT;
+    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated, lossy: !binary && is_lossy(&bytes, truncated) })
 }
 
 /// The most a file tab copies to the clipboard (PRO-297): far past what the
@@ -1431,6 +1441,12 @@ fn resolve_write_target_in(path: &Path, allowed_roots: &[PathBuf]) -> Result<(Pa
 /// Write `bytes` to `target` inside `root` without following symlinks in any
 /// ancestor or the leaf file (`O_NOFOLLOW` on Unix; final-path handle check on Windows).
 pub fn write_bytes_in_root(root: &Path, target: &Path, bytes: &[u8], create_new: bool) -> Result<u64> {
+    write_version_in_root(root, target, bytes, create_new, None)
+}
+
+/// Write a file whole. With `base_mtime_ms`, only over the version of that time: nothing is emptied, or made,
+/// before the open file itself has been compared with it.
+fn write_version_in_root(root: &Path, target: &Path, bytes: &[u8], create_new: bool, base_mtime_ms: Option<u64>) -> Result<u64> {
     use std::io::Write;
     let relative = target
         .strip_prefix(root)
@@ -1480,11 +1496,11 @@ pub fn write_bytes_in_root(root: &Path, target: &Path, bytes: &[u8], create_new:
             dir = unsafe { std::fs::File::from_raw_fd(fd) };
         }
         let c_leaf = std::ffi::CString::new(leaf.as_bytes())?;
-        let mut flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let mut flags = libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         if create_new {
-            flags |= libc::O_EXCL;
-        } else {
-            flags |= libc::O_TRUNC;
+            flags |= libc::O_CREAT | libc::O_EXCL;
+        } else if base_mtime_ms.is_none() {
+            flags |= libc::O_CREAT;
         }
         let fd = unsafe { libc::openat(dir.as_raw_fd(), c_leaf.as_ptr(), flags, 0o644 as libc::c_uint) };
         if fd < 0 {
@@ -1492,10 +1508,16 @@ pub fn write_bytes_in_root(root: &Path, target: &Path, bytes: &[u8], create_new:
             if create_new && error.kind() == std::io::ErrorKind::AlreadyExists {
                 anyhow::bail!("A file with that name already exists.");
             }
+            anyhow::ensure!(base_mtime_ms.is_none() || error.kind() != std::io::ErrorKind::NotFound, CHANGED_SINCE_READ);
             return Err(error.into());
         }
         let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-        anyhow::ensure!(file.metadata()?.is_file(), "Write target is not a regular file");
+        let meta = file.metadata()?;
+        anyhow::ensure!(meta.is_file(), "Write target is not a regular file");
+        anyhow::ensure!(base_mtime_ms.is_none_or(|base| base == mtime_ms(&meta)), CHANGED_SINCE_READ);
+        if !create_new {
+            file.set_len(0)?;
+        }
         file.write_all(bytes)?;
         Ok(mtime_ms(&file.metadata()?))
     }
@@ -1526,12 +1548,15 @@ pub fn write_bytes_in_root(root: &Path, target: &Path, bytes: &[u8], create_new:
             opts.create_new(true);
         } else {
             // Do not truncate before `final_path` confirms confinement inside `root`.
-            opts.create(true);
+            opts.create(base_mtime_ms.is_none());
         }
         let mut file = match opts.open(target) {
             Ok(file) => file,
             Err(error) if create_new && error.kind() == std::io::ErrorKind::AlreadyExists => {
                 anyhow::bail!("A file with that name already exists.");
+            }
+            Err(error) if base_mtime_ms.is_some() && error.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!(CHANGED_SINCE_READ);
             }
             Err(error) => return Err(error.into()),
         };
@@ -1541,6 +1566,8 @@ pub fn write_bytes_in_root(root: &Path, target: &Path, bytes: &[u8], create_new:
             actual.starts_with(crate::paths::simplified(root)),
             "Write target escaped workspace root"
         );
+        let meta = file.metadata()?;
+        anyhow::ensure!(base_mtime_ms.is_none_or(|base| base == mtime_ms(&meta)), CHANGED_SINCE_READ);
         if !create_new {
             file.set_len(0)?;
         }
@@ -1594,7 +1621,8 @@ fn read_text_from_file(mut file: std::fs::File) -> Result<TextFile> {
     file.by_ref().take(MAX_TEXT).read_to_end(&mut bytes)?;
     let binary = bytes.iter().take(8192).any(|&b| b == 0);
     let content = if binary { String::new() } else { String::from_utf8_lossy(&bytes).into_owned() };
-    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated: size > MAX_TEXT })
+    let truncated = size > MAX_TEXT;
+    Ok(TextFile { content, mtime_ms: mtime_ms(&meta), size, binary, truncated, lossy: !binary && is_lossy(&bytes, truncated) })
 }
 
 fn read_whole_text_from_file(mut file: std::fs::File) -> Result<String> {
@@ -1655,14 +1683,54 @@ pub fn read_whole_text_confined(path: &Path, allow_link_grants: bool) -> Result<
     read_whole_text_from_file(file)
 }
 
-pub fn write_text_confined_in(path: &Path, content: &str, allowed_roots: &[PathBuf]) -> Result<u64> {
-    anyhow::ensure!(crate::media_types::media_type(path).is_none(), "Media files are read-only in the file pane");
-    let (root, target) = resolve_write_target_in(path, allowed_roots)?;
-    write_bytes_in_root(&root, &target, content.as_bytes(), false)
+/// What a save answers when the file is not the one the editor read. `localFileSource` in
+/// `src/lib/workspaceFiles.ts` recognises this text and shows the conflict: change both together.
+const CHANGED_SINCE_READ: &str = "The file changed on disk since it was read, so it was not saved.";
+
+/// One save, or one file of a replacement, at a time in this process: two views of a file, or two windows,
+/// must not both find it unchanged and then write over each other.
+static SAVING: Mutex<()> = Mutex::new(());
+
+/// Refuse to replace a file an editor cannot have read whole: one that changed (or went away) since
+/// `base_mtime_ms`, or one that is not UTF-8, whose text in the editor already lost characters.
+fn ensure_replaceable(root: &Path, target: &Path, base_mtime_ms: Option<u64>) -> Result<()> {
+    use std::io::Read;
+    let mut file = match crate::workspace_file::open(root, target) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::ensure!(base_mtime_ms.is_none(), CHANGED_SINCE_READ);
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let meta = file.metadata()?;
+    anyhow::ensure!(meta.is_file(), "Write target is not a regular file");
+    anyhow::ensure!(base_mtime_ms.is_none_or(|base| base == mtime_ms(&meta)), CHANGED_SINCE_READ);
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    anyhow::ensure!(
+        !is_lossy(&bytes, false),
+        "This file is not UTF-8 text. Saving it here would damage its special characters, so it was not saved."
+    );
+    Ok(())
 }
 
-pub fn write_text_confined(path: &Path, content: &str) -> Result<u64> {
-    write_text_confined_in(path, content, &registered_workspace_roots())
+/// Save an editor's text. `base_mtime_ms` is the version it was read at; without one, the current version is replaced.
+fn save_text_confined_in(path: &Path, content: &str, base_mtime_ms: Option<u64>, allowed_roots: &[PathBuf]) -> Result<u64> {
+    anyhow::ensure!(crate::media_types::media_type(path).is_none(), "Media files are read-only in the file pane");
+    let (root, target) = resolve_write_target_in(path, allowed_roots)?;
+    let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    ensure_replaceable(&root, &target, base_mtime_ms)?;
+    write_version_in_root(&root, &target, content.as_bytes(), false, base_mtime_ms)
+}
+
+#[cfg(test)]
+pub fn write_text_confined_in(path: &Path, content: &str, allowed_roots: &[PathBuf]) -> Result<u64> {
+    save_text_confined_in(path, content, None, allowed_roots)
+}
+
+pub fn write_text_confined(path: &Path, content: &str, base_mtime_ms: Option<u64>) -> Result<u64> {
+    save_text_confined_in(path, content, base_mtime_ms, &registered_workspace_roots())
 }
 
 pub fn create_text_confined_in(path: &Path, content: &str, allowed_roots: &[PathBuf]) -> Result<u64> {
@@ -2188,6 +2256,7 @@ pub fn replace_text(
     };
     let mut report = ReplaceReport { files: 0, replacements: 0 };
     for (path, lines) in jobs {
+        let _turn = SAVING.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(file) = crate::workspace_file::open(&root, &path) else { continue };
         let Some(bytes) = searchable_bytes_from_file(file) else { continue };
         let Ok(text) = String::from_utf8(bytes) else { continue };
@@ -2562,6 +2631,66 @@ mod tree_tests {
             assert!(create_text_confined_in(&dangling_dir.join("child.txt"), "pwn", &roots).is_err());
             assert!(!outside_missing_dir.exists(), "dangling dir symlink must not create outside dir");
         }
+    }
+
+    #[test]
+    fn a_save_refuses_a_version_the_editor_never_read() {
+        let workspace = tempfile::tempdir().unwrap();
+        let roots = vec![workspace.path().canonical().unwrap()];
+        let path = workspace.path().join("notes.txt");
+        std::fs::write(&path, "read").unwrap();
+        let base = read_text_confined_in(&path, &roots).unwrap().mtime_ms;
+
+        // Someone else writes it, a second later.
+        std::fs::write(&path, "theirs").unwrap();
+        let later = std::time::UNIX_EPOCH + std::time::Duration::from_millis(base + 1000);
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        let error = save_text_confined_in(&path, "mine", Some(base), &roots).unwrap_err();
+        // The window knows the refusal by these words.
+        assert!(error.to_string().contains("changed on disk since it was read"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+
+        // Changed after the first look: the write itself still finds out, before it empties the file.
+        let (root, target) = resolve_write_target_in(&path, &roots).unwrap();
+        assert_eq!(write_version_in_root(&root, &target, b"mine", false, Some(base)).unwrap_err().to_string(), CHANGED_SINCE_READ);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+
+        // On the version that is there, the save goes through, and the next one follows from its answer.
+        let saved = save_text_confined_in(&path, "mine", Some(base + 1000), &roots).unwrap();
+        assert_eq!(stat_mtime(&path), Some(saved));
+        save_text_confined_in(&path, "mine again", Some(saved), &roots).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine again");
+
+        // Deleted meanwhile: not brought back without asking.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(save_text_confined_in(&path, "mine", Some(saved), &roots).unwrap_err().to_string(), CHANGED_SINCE_READ);
+        assert_eq!(write_version_in_root(&root, &target, b"mine", false, Some(saved)).unwrap_err().to_string(), CHANGED_SINCE_READ);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_reported_and_never_replaced() {
+        let workspace = tempfile::tempdir().unwrap();
+        let roots = vec![workspace.path().canonical().unwrap()];
+        let latin = workspace.path().join("latin.txt");
+        std::fs::write(&latin, [0x63, 0x61, 0x66, 0xe9]).unwrap();
+        let read = read_text_confined_in(&latin, &roots).unwrap();
+        assert!(read.lossy && !read.binary && !read.truncated);
+        for base in [Some(read.mtime_ms), None] {
+            assert!(save_text_confined_in(&latin, &read.content, base, &roots).unwrap_err().to_string().contains("not UTF-8"));
+        }
+        assert_eq!(std::fs::read(&latin).unwrap(), [0x63, 0x61, 0x66, 0xe9]);
+
+        // UTF-8 with a replacement character of its own is ordinary text.
+        let utf8 = workspace.path().join("utf8.txt");
+        std::fs::write(&utf8, "caf\u{e9} \u{fffd}").unwrap();
+        assert!(!read_text_confined_in(&utf8, &roots).unwrap().lossy);
+
+        // A character that only the 4 MB cut splits does not make the file unreadable text.
+        let big = workspace.path().join("big.txt");
+        std::fs::write(&big, format!("{}\u{e9} and more", "a".repeat(MAX_TEXT as usize - 1))).unwrap();
+        let read = read_text_confined_in(&big, &roots).unwrap();
+        assert!(read.truncated && !read.lossy);
     }
 
     #[test]

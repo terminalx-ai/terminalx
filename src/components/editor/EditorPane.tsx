@@ -33,7 +33,7 @@ import { useTheme } from "@/lib/theme";
 import { syncTufteSidenotes } from "@/lib/tufteSidenotes";
 import { diffLines } from "@/lib/diff";
 import { clearJump, editorLinkContext, getEditors, isExcalidraw, isMarkdown, setEditorDirty, setViewMode, type FileEditorEntry } from "@/lib/editors";
-import { changedSince, fileErrorText, isConflict, stashBuffer, takeStashedBuffer, useFileSource, type FileState } from "@/lib/workspaceFiles";
+import { changedSince, fileErrorText, isConflict, saveBase, stashBuffer, takeStashedBuffer, useFileSource, type FileForm, type FileState, type SourceText } from "@/lib/workspaceFiles";
 import { useShortcut, useShortcutKeys } from "@/lib/hotkeys";
 import { cn } from "@/lib/cn";
 import { EditorToolbar } from "./EditorToolbar";
@@ -132,6 +132,36 @@ export function docEqualsString(doc: Text, target: string): boolean {
   return offset === target.length;
 }
 
+const BOM = "\uFEFF";
+
+/**
+ * A file's text as the buffer holds it. CodeMirror keeps lines, not line
+ * endings, so they become plain `\n`; a byte order mark would be an invisible
+ * first character that typing could end up in front of.
+ */
+const toBuffer = (content: string) => (content.startsWith(BOM) ? content.slice(1) : content).replace(/\r\n?/g, "\n");
+
+const PLAIN: FileForm = { eol: "\n", bom: false, mixed: false };
+
+/** What `toBuffer` leaves out, to write the file back with: the line ending most of its lines have, and its mark. */
+function formOf(content: string): FileForm {
+  const crlf = content.match(/\r\n/g)?.length ?? 0;
+  const cr = (content.match(/\r/g)?.length ?? 0) - crlf;
+  const lf = (content.match(/\n/g)?.length ?? 0) - crlf;
+  const eol = crlf > lf && crlf >= cr ? "\r\n" : cr > lf ? "\r" : "\n";
+  return { eol, bom: content.startsWith(BOM), mixed: [crlf, cr, lf].filter(Boolean).length > 1 };
+}
+
+/** Why the buffer is not the whole file. Such a buffer is never written: it would replace the file with what was read of it. */
+type Lock = "truncated" | "encoding" | "binary";
+const lockOf = (file: SourceText): Lock | null => (file.binary ? "binary" : file.truncated ? "truncated" : file.lossy ? "encoding" : null);
+const LOCK_REASON: Partial<Record<Lock, string>> = {
+  truncated: "Read-only: this file is over 4 MB and only its start is shown. Copy file contents and Download take the whole file.",
+  encoding: "Read-only: this file is not UTF-8 text, so saving it here would damage its special characters.",
+};
+
+const editing = (on: boolean): Extension => [EditorState.readOnly.of(!on), EditorView.editable.of(on)];
+
 /** The file name a download suggests: the file's own. */
 const downloadName = (rel: string) => rel.slice(rel.lastIndexOf("/") + 1) || "file";
 
@@ -141,10 +171,11 @@ const downloadName = (rel: string) => rel.slice(rel.lastIndexOf("/") + 1) || "fi
  * every two seconds; a cloud workspace's file (PRO-24) is re-checked when
  * the runtime reports it changed, and after every reconnect. A clean buffer
  * follows the file silently, a dirty one shows a banner and lets the reader
- * choose. A cloud save is conditional on the content the buffer was based
- * on, so an edit made meanwhile (by an agent, or another device) is never
+ * choose. A save is conditional on the file the buffer was based on, so an
+ * edit made meanwhile (by an agent, or another device) is never
  * overwritten without an explicit choice, and an unsaved cloud buffer
- * survives reconnects and the workspace page closing.
+ * survives reconnects and the workspace page closing. A file that could not
+ * be read whole (too large, not UTF-8) is shown but never written.
  */
 export function EditorPane({ entry, visible, embedded = false }: { entry: FileEditorEntry; visible: boolean; embedded?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
@@ -156,10 +187,16 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const [error, setError] = useState<string | null>(null);
   const [tooLarge, setTooLarge] = useState(false);
   const [changedOnDisk, setChangedOnDisk] = useState(false);
-  // A cloud save was refused: the file changed since the buffer was read.
+  // A save was refused: the file changed since the buffer was read.
   const [conflict, setConflict] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [truncated, setTruncated] = useState(false);
+  const [lock, setLock] = useState<Lock | null>(null);
+  const lockRef = useRef<Lock | null>(null);
+  const truncated = lock === "truncated";
+  const form = useRef<FileForm>(PLAIN);
+  // One save at a time, each based on the one before it.
+  const saves = useRef<Promise<unknown>>(Promise.resolve());
+  const unregisterLive = useRef<(() => void) | undefined>(undefined);
   // The ⌘F bar while it is open; its element belongs to CodeMirror, its contents to React.
   const [find, setFind] = useState<FindPanelHandle | null>(null);
   // The buffer as text, for the markdown preview; refreshed a beat after edits.
@@ -172,6 +209,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const whitespaceSlot = useRef(new Compartment()).current;
   const codeThemeSlot = useRef(new Compartment()).current;
   const tabSlot = useRef(new Compartment()).current;
+  const editSlot = useRef(new Compartment()).current;
   const tabMovesFocusRef = useRef(false);
   const escapeTabRef = useRef(false);
   const { editorWrap, editorShowWhitespace, codeTheme, markdownStyle } = usePrefs();
@@ -206,14 +244,29 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
     view.dispatch({ effects: setMarks.of(gitMarks(headDoc.current, view.state.doc.toString())) });
   }, []);
 
+  /** The buffer as the file holds it, with the file's own line endings and byte order mark. */
+  const fileText = useCallback((text: string) => {
+    const { eol, bom } = form.current;
+    return (bom ? BOM : "") + (eol === "\n" ? text : text.replaceAll("\n", eol));
+  }, []);
+
+  const flash = useCallback((text: string) => {
+    setNotice(text);
+    window.setTimeout(() => setNotice((now) => (now === text ? null : now)), 2500);
+  }, []);
+
   const markSaved = useCallback(
     (text: string, state: FileState) => {
       fileState.current = state;
       savedDoc.current = text;
-      dirtyRef.current = false;
+      // What was typed while the save was on its way is still unsaved.
+      const view = viewRef.current;
+      const typed = !!view && !docEqualsString(view.state.doc, text);
+      dirtyRef.current = typed;
       setRevision((n) => n + 1);
-      setDirty(false);
-      setEditorDirty(entry.id, false);
+      setDirty(typed);
+      // A view that went away meanwhile left its text with the entry, which stays marked until it is shown again.
+      if (view) setEditorDirty(entry.id, typed);
       setChangedOnDisk(false);
       setConflict(false);
       setError(null);
@@ -221,23 +274,70 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
     [entry.id],
   );
 
-  /** `base`: the content hash the save is conditional on (null: the file must not exist). */
+  /**
+   * Answers whether the file holds the buffer now. `base`: the file the save
+   * is conditional on (null: it must not exist). Left out, the one the buffer
+   * was last read from or saved to.
+   */
   const write = useCallback(
-    async (base: string | null | undefined) => {
+    (base?: string | null): Promise<boolean> => {
       const view = viewRef.current;
-      if (!view || !source || readOnly) return;
+      if (!view || !source || readOnly || lockRef.current) return Promise.resolve(false);
       const text = view.state.doc.toString();
-      try {
-        markSaved(text, await source.writeText(entry.rel, text, base));
-      } catch (e) {
-        if (isConflict(e)) setConflict(true);
-        else setError(describeError(e));
-      }
+      const turn = saves.current.then(async (): Promise<boolean> => {
+        // The file may have been read again, and locked, while this save waited for its turn.
+        if (lockRef.current) return false;
+        // Nothing to save: writing would only touch the file, or even out its line endings.
+        if (base === undefined && text === savedDoc.current) return true;
+        const written = fileText(text);
+        try {
+          markSaved(text, await source.writeText(entry.rel, written, base === undefined ? saveBase(source, fileState.current) : base));
+          if (form.current.mixed) {
+            form.current = { ...form.current, mixed: false };
+            flash("Saved. The file mixed different line endings; now they are all the same");
+          }
+          return true;
+        } catch (e) {
+          if (!isConflict(e)) {
+            setError(describeError(e));
+            return false;
+          }
+          // Another view, or an agent, may have written this very text: then there is nothing to choose.
+          const now = await source.readText(entry.rel).catch(() => null);
+          if (now && !lockOf(now) && now.content === written) {
+            markSaved(text, { version: now.version, etag: now.etag });
+            return true;
+          }
+          setConflict(true);
+          return false;
+        }
+      });
+      saves.current = turn;
+      return turn;
     },
-    [source, entry.rel, readOnly, markSaved, describeError],
+    [source, entry.rel, readOnly, markSaved, fileText, flash, describeError],
   );
 
-  const save = useCallback(() => write(fileState.current.etag), [write]);
+  const save = useCallback(() => write(), [write]);
+
+  /**
+   * Lock or unlock the buffer after each read. A locked one takes no edits,
+   * and leaves the open editors that a replacement across files writes through.
+   */
+  const applyLock = useCallback(
+    (view: EditorView, next: Lock | null) => {
+      lockRef.current = next;
+      setLock(next);
+      view.dispatch({ effects: editSlot.reconfigure(editing(!readOnly && !next)) });
+      if (next) {
+        unregisterLive.current?.();
+        unregisterLive.current = undefined;
+      } else {
+        unregisterLive.current ??= registerLiveEditor(abs, { view, isDirty: () => !docEqualsString(view.state.doc, savedDoc.current), save });
+      }
+    },
+    [abs, readOnly, save, editSlot],
+  );
 
   // Save and Find are the reader's shortcuts, not CodeMirror's fixed keys. They act on the editor that has the focus.
   const saveKeys = useShortcutKeys("files.save");
@@ -253,11 +353,6 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   }, []);
   useShortcut("files.save", saveFocused, { enabled: visible });
   useShortcut("files.find", findFocused, { enabled: visible });
-
-  const flash = useCallback((text: string) => {
-    setNotice(text);
-    window.setTimeout(() => setNotice((now) => (now === text ? null : now)), 2500);
-  }, []);
 
   /**
    * The whole file as the reader has it: the buffer, unsaved edits and all,
@@ -297,14 +392,14 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         await fs.exportFile(to, { content: new TextDecoder().decode(bytes) });
       } else if (view) {
         const unsaved = !docEqualsString(view.state.doc, savedDoc.current);
-        await fs.exportFile(to, source.kind === "local" && !entry.readOnly && (!unsaved || truncated) ? { from: abs } : { content: view.state.doc.toString() });
+        await fs.exportFile(to, source.kind === "local" && !entry.readOnly && (!unsaved || !!lock) ? { from: abs } : { content: fileText(view.state.doc.toString()) });
       }
       setError(null);
       flash(`Saved a copy to ${to}`);
     } catch (e) {
       setError(`Could not download the file: ${describeError(e)}`);
     }
-  }, [source, entry.rel, entry.readOnly, abs, truncated, tooLarge, flash, describeError]);
+  }, [source, entry.rel, entry.readOnly, abs, lock, fileText, tooLarge, flash, describeError]);
 
   // ⌥⌘C acts on the file tab that has the focus, in Preview as in Source.
   const copyFocused = useCallback(() => (status === "ready" && paneRef.current?.contains(document.activeElement) ? (void copyContents(), true) : false), [status, copyContents]);
@@ -329,12 +424,26 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         return;
       }
       // Gone meanwhile: recreate it, refusing if it reappears first (a
-      // cloud save conditional on "must not exist").
-      await write(now ? now.etag : null);
+      // save conditional on "must not exist").
+      await write(now ? saveBase(source, now) : null);
     } catch (e) {
       setError(describeError(e));
     }
   }, [source, entry.rel, write, describeError]);
+
+  /**
+   * Keep the buffer over a change on disk: what the file holds now becomes
+   * the version it is based on, so neither the next look nor the save asks
+   * about it again. A file that is gone or cannot be read whole is left to the save.
+   */
+  const keepMine = useCallback(() => {
+    setChangedOnDisk(false);
+    if (!source) return;
+    saves.current = saves.current.then(async () => {
+      const now = await source.readText(entry.rel).catch(() => null);
+      if (now && !lockOf(now) && viewRef.current) markSaved(toBuffer(now.content), { version: now.version, etag: now.etag });
+    });
+  }, [source, entry.rel, markSaved]);
 
   const reloadFromDisk = useCallback(async (force = false) => {
     const view = viewRef.current;
@@ -351,14 +460,22 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         setChangedOnDisk(true);
         return;
       }
-      currentView.dispatch({ changes: { from: 0, to: currentView.state.doc.length, insert: f.content } });
-      if (previewRef.current) setDocText(f.content);
-      markSaved(f.content, { version: f.version, etag: f.etag });
+      const text = toBuffer(f.content);
+      form.current = formOf(f.content);
+      applyLock(currentView, lockOf(f));
+      savedDoc.current = text;
+      currentView.dispatch({ changes: { from: 0, to: currentView.state.doc.length, insert: text } });
+      if (previewRef.current) setDocText(text);
+      markSaved(text, { version: f.version, etag: f.etag });
+      if (f.binary) {
+        setStatus("binary");
+        return;
+      }
       updateMarks();
     } catch (e) {
       setError(describeError(e));
     }
-  }, [source, entry.rel, markSaved, updateMarks, describeError]);
+  }, [source, entry.rel, applyLock, markSaved, updateMarks, describeError]);
 
   // Mount: read the file (or restore an unsaved cloud buffer), build the
   // editor, fetch HEAD for the gutter.
@@ -372,14 +489,16 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
     let cancelled = false;
     let markTimer: number | undefined;
     let textTimer: number | undefined;
-    let unregister: (() => void) | undefined;
     setTooLarge(false);
+    setLock(null);
     (async () => {
       try {
         const stash = source.kind === "cloud" || embedded || entry.placement === "panel" ? takeStashedBuffer(entry.id) : undefined;
         let doc: string;
+        let locked: Lock | null = null;
         if (stash) {
           doc = stash.text;
+          form.current = stash.form;
           savedDoc.current = stash.saved;
           fileState.current = stash.state;
         } else {
@@ -389,10 +508,11 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
             setStatus("binary");
             return;
           }
-          doc = f.content;
-          savedDoc.current = f.content;
+          doc = toBuffer(f.content);
+          form.current = formOf(f.content);
+          savedDoc.current = doc;
           fileState.current = { version: f.version, etag: f.etag };
-          setTruncated(f.truncated);
+          locked = lockOf(f);
         }
         if (previewRef.current) setDocText(doc);
         const restoredDirty = doc !== savedDoc.current;
@@ -418,8 +538,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           langSlot.of(initialLang),
           wrapSlot.of(wrapExtension(getPrefs().editorWrap)),
           whitespaceSlot.of(whitespaceExtension(getPrefs().editorShowWhitespace)),
-          EditorState.readOnly.of(readOnly),
-          EditorView.editable.of(!readOnly),
+          editSlot.of(editing(!readOnly && !locked)),
           EditorView.contentAttributes.of({
             "aria-description": "Press Escape then Tab, or Control+M, to move focus out of the editor.",
           }),
@@ -503,12 +622,18 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
             }
           }).catch(() => { /* loadLanguageFor logs the failure; the file stays plain text. */ });
         }
-        unregister = registerLiveEditor(abs, { view, isDirty: () => !docEqualsString(view.state.doc, savedDoc.current), save });
+        applyLock(view, locked);
         setStatus("ready");
         if (stash) {
           // Restored after being away: the file may have moved on meanwhile.
           const now = await source.stat(entry.rel).catch(() => fileState.current);
-          if (!cancelled && changedSince(fileState.current, now)) setChangedOnDisk(true);
+          if (!cancelled && changedSince(fileState.current, now)) {
+            // A save that ended after the view went away: the file already holds this text.
+            const held = await source.readText(entry.rel).catch(() => null);
+            if (cancelled) return;
+            if (held && !lockOf(held) && held.content === fileText(view.state.doc.toString())) markSaved(view.state.doc.toString(), { version: held.version, etag: held.etag });
+            else setChangedOnDisk(true);
+          }
         }
         if (source.kind !== "local" || attachment || entry.readOnly) return;
         try {
@@ -516,7 +641,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           if (cancelled || !tree) return;
           const pair = await api.fileContentsAt(entry.root, entry.rel, tree, null);
           if (cancelled) return;
-          headDoc.current = pair.before ?? "";
+          headDoc.current = toBuffer(pair.before ?? "");
           updateMarks();
         } catch {
           headDoc.current = null;
@@ -534,18 +659,19 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       cancelled = true;
       window.clearTimeout(markTimer);
       window.clearTimeout(textTimer);
-      unregister?.();
+      unregisterLive.current?.();
+      unregisterLive.current = undefined;
       const view = viewRef.current;
       // A review or right-panel file can unmount when switching sessions or toggling the panel.
       // Like cloud buffers, its unsaved text must outlive that unmounted view.
-      if (view && (source.kind === "cloud" || embedded || entry.placement === "panel") && !docEqualsString(view.state.doc, savedDoc.current) && getEditors().editors.some((e) => e.id === entry.id)) {
-        stashBuffer(entry.id, { text: view.state.doc.toString(), saved: savedDoc.current, state: fileState.current });
+      if (view && !lockRef.current && (source.kind === "cloud" || embedded || entry.placement === "panel") && !docEqualsString(view.state.doc, savedDoc.current) && getEditors().editors.some((e) => e.id === entry.id)) {
+        stashBuffer(entry.id, { text: view.state.doc.toString(), saved: savedDoc.current, state: fileState.current, form: form.current });
       }
       view?.destroy();
       viewRef.current = null;
       setFind(null);
     };
-  }, [abs, entry.id, entry.rel, entry.root, entry.placement, entry.readOnly, readOnly, source, save, updateMarks, describeError, embedded, attachment, wrapSlot, whitespaceSlot, codeThemeSlot, tabSlot, flash]);
+  }, [abs, entry.id, entry.rel, entry.root, entry.placement, entry.readOnly, readOnly, source, applyLock, markSaved, fileText, updateMarks, describeError, embedded, attachment, wrapSlot, whitespaceSlot, codeThemeSlot, tabSlot, editSlot, flash]);
 
   useEffect(() => {
     viewRef.current?.dispatch({ effects: codeThemeSlot.reconfigure(codeMirrorThemeExtension(codeTheme, resolvedMode)) });
@@ -651,10 +777,10 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
         viewMode={entry.viewMode}
         onViewModeChange={(mode) => setViewMode(entry.id, mode)}
         cloud={cloud}
-        readOnly={readOnly}
+        readOnly={readOnly || !!lock}
         dirty={dirty}
         truncated={truncated}
-        saveDisabled={!dirty || readOnly || !source}
+        saveDisabled={!dirty || readOnly || !!lock || !source}
         saveKeys={saveKeys}
         onSave={() => void save()}
         copyKeys={copyKeys}
@@ -686,10 +812,13 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
           <Button variant="outline" size="xs" className="ml-auto" onClick={() => void reloadFromDisk(true)}>
             Reload from disk
           </Button>
-          <Button variant="ghost" size="xs" onClick={() => setChangedOnDisk(false)}>
+          <Button variant="ghost" size="xs" onClick={keepMine}>
             Keep mine
           </Button>
         </div>
+      )}
+      {lock && !readOnly && status === "ready" && LOCK_REASON[lock] && (
+        <div className="shrink-0 bg-warning/10 px-3 py-1.5 text-xs text-foreground" data-testid="editor-locked">{LOCK_REASON[lock]}</div>
       )}
       {error && <div className="shrink-0 px-3 py-1.5 text-xs text-destructive">{error}</div>}
       {tooLarge && cloud && source?.readBytes && (

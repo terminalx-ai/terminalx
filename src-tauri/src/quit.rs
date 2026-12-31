@@ -9,6 +9,7 @@
 //! Quitting from the Dock, logging out or shutting down ends the process
 //! without asking it. A restart for an update is not held back either.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -29,6 +30,8 @@ static EXPLICIT_STOP: AtomicBool = AtomicBool::new(false);
 
 const QUIT: &str = "Quit Anyway";
 const STAY: &str = "Keep Running";
+const CLOSE: &str = "Close Anyway";
+const KEEP_OPEN: &str = "Keep Open";
 const PROMPT_DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 const PROMPT_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound on waiting for `runtime.stop_all()` during quit so a wedged
@@ -158,9 +161,13 @@ pub fn reply_to_quit_prompt(window: WebviewWindow, id: String, reply: PromptRepl
     PROMPT.reply(window.label(), &id, reply)
 }
 
-/// A navigation or destruction invalidates the old card and wakes the quit worker.
-pub fn main_view_lost() {
-    PROMPT.clear();
+/// A window's page went away, by a reload or with its window: what it said was under way went with it. For the
+/// main window that also invalidates the old card and wakes the quit worker.
+pub fn view_lost(label: &str) {
+    GUARD.forget(label);
+    if label == "main" {
+        PROMPT.clear();
+    }
 }
 
 impl Question {
@@ -221,6 +228,10 @@ impl Question {
 
 fn guarded_question(title: String, body: String) -> Question {
     Question { title, body, action: QUIT, cancel: STAY, alternative: None, destructive: true }
+}
+
+fn close_question(body: String) -> Question {
+    Question { title: "Close this window?".into(), body, action: CLOSE, cancel: KEEP_OPEN, alternative: None, destructive: true }
 }
 
 fn force_quit_question(reason: String) -> Question {
@@ -318,22 +329,47 @@ fn runtime_question() -> Question {
 /// What quitting now would cut short.
 #[derive(Default)]
 pub struct QuitGuard {
-    /// In words for the person. `None`: nothing is under way.
-    warning: Mutex<Option<String>>,
+    /// In words for the person, by the label of the window that said it. Every window runs the same code, so one
+    /// that is done must not take back what another said.
+    warnings: Mutex<BTreeMap<String, String>>,
     /// The question is on screen.
     asking: AtomicBool,
     /// They said to quit anyway.
     agreed: AtomicBool,
 }
 
-static GUARD: QuitGuard = QuitGuard { warning: Mutex::new(None), asking: AtomicBool::new(false), agreed: AtomicBool::new(false) };
+static GUARD: QuitGuard = QuitGuard { warnings: Mutex::new(BTreeMap::new()), asking: AtomicBool::new(false), agreed: AtomicBool::new(false) };
 
 impl QuitGuard {
-    /// Say what is under way, or with `None` that it is over.
-    pub fn set(&self, warning: Option<String>) {
-        *self.warning.lock().unwrap() = warning.filter(|warning| !warning.trim().is_empty());
+    /// Say what is under way in one window, or with `None` that it is over.
+    pub fn set(&self, window: &str, warning: Option<String>) {
+        match warning.filter(|warning| !warning.trim().is_empty()) {
+            Some(warning) => { self.warnings.lock().unwrap().insert(window.to_string(), warning); }
+            None => self.forget(window),
+        }
         // An answer was about the work that was under way then.
         self.agreed.store(false, Ordering::SeqCst);
+    }
+
+    fn forget(&self, window: &str) {
+        self.warnings.lock().unwrap().remove(window);
+    }
+
+    /// What is under way in one window.
+    fn of(&self, window: &str) -> Option<String> {
+        self.warnings.lock().unwrap().get(window).cloned()
+    }
+
+    /// What is under way in any window, each thing once.
+    fn all(&self) -> Option<String> {
+        let warnings = self.warnings.lock().unwrap();
+        let mut texts: Vec<&str> = Vec::new();
+        for text in warnings.values() {
+            if !texts.contains(&text.as_str()) {
+                texts.push(text);
+            }
+        }
+        (!texts.is_empty()).then(|| texts.join("\n\n"))
     }
 
     /// What to ask before quitting now. `None` when nothing is under way, or
@@ -342,14 +378,46 @@ impl QuitGuard {
         if self.agreed.load(Ordering::SeqCst) {
             return None;
         }
-        self.warning.lock().unwrap().clone()
+        self.all()
     }
 }
 
 /// The web view names the work that quitting would cut short, or clears it.
 #[tauri::command]
-pub fn set_quit_warning(warning: Option<String>) {
-    GUARD.set(warning);
+pub fn set_quit_warning(webview: tauri::Webview, warning: Option<String>) {
+    GUARD.set(webview.label(), warning);
+}
+
+/// What quitting now would cut short in any window, for a restart that asks for itself.
+#[tauri::command]
+pub fn quit_warning() -> Option<String> {
+    GUARD.all()
+}
+
+/// The chat windows whose close question is on screen.
+static CLOSING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Whether closing this window, which leaves the app running, is held back: something in it would be lost. The
+/// person is asked once however often they try, and agreeing closes it.
+pub fn close_held(window: &tauri::Window) -> bool {
+    let label = window.label().to_string();
+    let Some(warning) = GUARD.of(&label) else { return false };
+    if !CLOSING.lock().unwrap().insert(label.clone()) {
+        return true;
+    }
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let question = close_question(warning);
+        let reply = question.native_reply(question.ask_native(&app));
+        CLOSING.lock().unwrap().remove(&label);
+        if reply == PromptReply::Action {
+            if let Some(window) = app.get_webview_window(&label) {
+                // Not `close`, which would ask again.
+                let _ = window.destroy();
+            }
+        }
+    });
+    true
 }
 
 /// Whether a quit, or a close of the main window, is held back for now. When
@@ -589,18 +657,38 @@ mod tests {
     fn a_quit_is_asked_about_only_while_something_is_under_way() {
         let guard = QuitGuard::default();
         assert_eq!(guard.pending(), None);
-        guard.set(Some("A worktree clean-up is still running.".into()));
+        guard.set("main", Some("A worktree clean-up is still running.".into()));
         assert_eq!(guard.pending().as_deref(), Some("A worktree clean-up is still running."));
         // Once they agreed, the quit that follows is not asked about again.
         guard.agreed.store(true, Ordering::SeqCst);
         assert_eq!(guard.pending(), None);
         // That answer does not cover the next piece of work.
-        guard.set(Some("Another one is running.".into()));
+        guard.set("main", Some("Another one is running.".into()));
         assert!(guard.pending().is_some());
-        guard.set(None);
+        guard.set("main", None);
         assert_eq!(guard.pending(), None);
-        guard.set(Some("  ".into()));
+        guard.set("main", Some("  ".into()));
         assert_eq!(guard.pending(), None, "nothing to say is nothing under way");
+    }
+
+    #[test]
+    fn a_window_that_is_done_does_not_take_back_what_another_said() {
+        let guard = QuitGuard::default();
+        guard.set("main", Some("notes.txt has unsaved changes.".into()));
+        guard.set("chat-1", Some("app.ts has unsaved changes.".into()));
+        assert_eq!(guard.pending().as_deref(), Some("app.ts has unsaved changes.\n\nnotes.txt has unsaved changes."));
+        assert_eq!(guard.of("chat-1").as_deref(), Some("app.ts has unsaved changes."));
+        // Saved in the chat window: the main window's file is still unsaved.
+        guard.set("chat-1", None);
+        assert_eq!(guard.of("chat-1"), None);
+        assert_eq!(guard.pending().as_deref(), Some("notes.txt has unsaved changes."));
+        // The same words from two windows are said once.
+        guard.set("chat-2", Some("notes.txt has unsaved changes.".into()));
+        assert_eq!(guard.pending().as_deref(), Some("notes.txt has unsaved changes."));
+        // A window that went away leaves nothing behind.
+        guard.forget("chat-2");
+        guard.forget("main");
+        assert_eq!(guard.pending(), None);
     }
 
     #[test]

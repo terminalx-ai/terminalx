@@ -905,6 +905,8 @@ export const api = {
   worktreeCleanupStop: (run: string) => invoke<void>("worktree_cleanup_stop", { run }),
   /** Say what quitting now would cut short, so the app asks first; null when it is over. */
   setQuitWarning: (warning: string | null) => invoke<void>("set_quit_warning", { warning }),
+  /** What quitting now would cut short in any window; null when nothing would be. */
+  quitWarning: () => invoke<string | null>("quit_warning"),
   workspaceSize: (projectPath: string, path: string) => invoke<number>("workspace_size", { projectPath, path }),
   /**
    * What a workspace holds. With `fetch`, the default branch is fetched and
@@ -995,6 +997,8 @@ export const api = {
   /** Give an agent tab the reader's own title. It stays the tab's name whatever runs in the tab (#437); `null` gives the naming back. */
   renameTab: (sessionId: string, tabId: string, title: string | null) => invoke<void>("rename_tab", { sessionId, tabId, title }),
   tabState: () => invoke<TabState>("tab_state"),
+  /** What became of a damaged session list since this was last asked; null when it never was damaged. */
+  takeSessionListNotice: () => invoke<{ restored: boolean; setAside: string } | null>("take_session_list_notice"),
   /** Save one workspace's tab order, pins, mutes and titles for every window and device. */
   setTabLayout: (workspace: string, layout: TabLayout) => invoke<void>("set_tab_layout", { workspace, layout }),
   renameSession: (sessionId: string, title: string) => invoke<void>("rename_session", { sessionId, title }),
@@ -1075,7 +1079,7 @@ export const api = {
   /** `base`: the ref the session's worktree was made from, read against instead of the default branch. */
   branchOverview: (cwd: string, base?: string | null, localOnly = false) => invoke<BranchOverview>("branch_overview", { cwd, base: base ?? null, localOnly }),
   projectForge: (cwd: string) => invoke<ProjectForge>("project_forge", { cwd }),
-  /** Brings the remote's branches up to date; false when it could not (offline, no remote). */
+  /** Brings the remote's branches up to date; false without a remote, rejected with the reason when it could not. */
   branchFetch: (cwd: string) => invoke<boolean>("branch_fetch", { cwd }),
   /** Retained for command clients; the Branch panel sends an agent prompt instead. */
   branchMergeInto: (cwd: string, into: string) => invoke<string>("branch_merge_into", { cwd, into }),
@@ -3486,7 +3490,11 @@ export interface EventsTailPage {
   leadingConversation?: string | null;
   /** The newest page only: the text of an answer still being written. An older runtime sends none. */
   live?: LiveText;
+  /** The newest page only: the held follow-ups as of `seq`; the change that says so can be older than the page. */
+  held?: HeldSnapshot;
 }
+
+export interface HeldSnapshot { seq: number; held: import("@/types/events").HeldQueue }
 
 export const agent = {
   /** `portable`: for a session on another computer (PRO-348): no path of this Mac, the bounded recent capture instead. */
@@ -4310,6 +4318,8 @@ export interface TextFile {
   size: number;
   binary: boolean;
   truncated: boolean;
+  /** Not UTF-8: `content` lost characters, so it must not be written back. */
+  lossy?: boolean;
 }
 export interface TextHit {
   path: string;
@@ -4358,7 +4368,8 @@ export const fs = {
   closeMedia: (token: string) => invoke<void>("close_media_file", { token }),
   listDir: (root: string, rel: string) => invoke<DirEntry[]>("list_dir", { root, rel }),
   readText: (path: string) => invoke<TextFile>("read_text_file", { path }),
-  writeText: (path: string, content: string) => invoke<number>("write_text_file", { path, content }),
+  /** `baseMtimeMs`: refuse when the file is no longer the version read at that time. */
+  writeText: (path: string, content: string, baseMtimeMs?: number) => invoke<number>("write_text_file", { path, content, baseMtimeMs }),
   /** Exclusive create: rejects when the path already exists, leaving that file as it is. */
   createText: (path: string, content: string) => invoke<number>("create_text_file", { path, content }),
   /** A file's whole text, past the 4 MB the editor shows (the file tab's Copy file contents). */

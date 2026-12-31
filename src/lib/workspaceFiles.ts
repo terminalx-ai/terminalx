@@ -33,11 +33,11 @@ export interface FileSource {
   listDir(rel: string): Promise<SourceEntry[]>;
   readText(rel: string): Promise<SourceText>;
   /**
-   * Replace a file's text. `baseEtag` is the content the buffer was based
-   * on: a cloud workspace refuses the save with a conflict if the file
-   * changed since. Null: the file must not exist. Undefined overwrites.
+   * Replace a file's text. `base` is the file the buffer was based on
+   * (`saveBase`): the save is refused with a conflict if it changed since.
+   * Null: the file must not exist. Undefined overwrites.
    */
-  writeText(rel: string, text: string, baseEtag: string | null | undefined): Promise<FileState>;
+  writeText(rel: string, text: string, base: string | null | undefined): Promise<FileState>;
   /**
    * The file's current state, or null when it is gone. `etag` asks for the
    * content hash even of a large file (a cloud save needs it).
@@ -116,6 +116,8 @@ export interface SourceText extends FileState {
   size: number;
   binary: boolean;
   truncated: boolean;
+  /** Not UTF-8: the content lost characters. Only a local file is read this way. */
+  lossy?: boolean;
 }
 
 /** Text files larger than this are not opened for editing remotely. */
@@ -128,6 +130,14 @@ export function changedSince(before: FileState, now: FileState | null): boolean 
   if (now.version === before.version) return false;
   return !(before.etag && now.etag && before.etag === now.etag);
 }
+
+/** What a save is conditional on: the content hash in the cloud, the version of a local file, which has no hash. */
+export function saveBase(source: FileSource, state: FileState): string | undefined {
+  return state.etag ?? (source.kind === "local" ? state.version : undefined);
+}
+
+/** How the backend refuses a save over a version nobody read: `CHANGED_SINCE_READ` in `src-tauri/src/files.rs`. */
+const CHANGED_SINCE_READ = "changed on disk since it was read";
 
 /** The local checkout, exactly as the editor used it before cloud workspaces. */
 export function localFileSource(root: string): FileSource {
@@ -142,7 +152,16 @@ export function localFileSource(root: string): FileSource {
       return { ...file, version: String(file.mtimeMs) };
     },
     // A null base means the file must not exist: an exclusive create, so a file made in the meantime is never emptied.
-    writeText: async (rel, text, baseEtag) => ({ version: String(await (baseEtag === null ? fs.createText(abs(rel), text) : fs.writeText(abs(rel), text))) }),
+    writeText: async (rel, text, base) => {
+      if (base === null) return { version: String(await fs.createText(abs(rel), text)) };
+      if (base === undefined) return { version: String(await fs.writeText(abs(rel), text)) };
+      try {
+        return { version: String(await fs.writeText(abs(rel), text, Number(base))) };
+      } catch (error) {
+        if (String(error).includes(CHANGED_SINCE_READ)) throw Object.assign(new Error(String(error)), { code: "conflict" });
+        throw error;
+      }
+    },
     stat: async (rel) => {
       const mtime = await fs.mtime(abs(rel));
       return mtime == null ? null : { version: String(mtime) };
@@ -600,11 +619,22 @@ export function onFileSourcesChanged(listener: () => void): () => void {
 
 // ---- unsaved cloud buffers, kept while their view is away
 
+/** What a file holds besides its lines, which the editor keeps apart from the text to write it back unchanged. */
+export interface FileForm {
+  eol: string;
+  /** It starts with a byte order mark. */
+  bom: boolean;
+  /** Its lines did not all end the same way; a save gives them all `eol`. */
+  mixed: boolean;
+}
+
 /** An editor's unsaved text and the file state it was based on. */
 export interface StashedBuffer {
   text: string;
   saved: string;
   state: FileState;
+  /** `text` and `saved` are without it: lines joined by plain `\n`, no byte order mark. */
+  form: FileForm;
 }
 
 const stashed = new Map<string, StashedBuffer>();
