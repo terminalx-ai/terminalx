@@ -76,7 +76,6 @@ vi.mock("expo-speech-recognition", () => ({
   },
 }));
 vi.mock("@mobile/pairing/account", () => ({ accountHostIdentityMatches: () => true }));
-vi.mock("@terminalx/portable/dashboard", () => ({}));
 vi.mock("@mobile/ui/glass", () => ({
   GlassIconButton: ({ label, onPress, testID }: any) => <button data-testid={testID} aria-label={label} onClick={onPress} />,
   LargeTitle: ({ title }: any) => <h1>{title}</h1>,

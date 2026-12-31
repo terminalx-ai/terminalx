@@ -264,6 +264,23 @@ const REPO_SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const HEX_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
 const VM_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+const GITHUB_PR_URL_RE =
+  /^https?:\/\/([^/]+)\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/\d+(?:[/?#].*)?$/;
+
+/** Extracts `owner/repo` and optional GitHub Enterprise hostname from a GitHub PR URL. */
+export function parseGithubPrTarget(
+  prUrl: string,
+): { repoSlug: string; githubHost: string | null } | null {
+  const match = prUrl.trim().match(GITHUB_PR_URL_RE);
+  if (!match) return null;
+  const host = match[1]!;
+  const repoSlug = match[2]!;
+  return {
+    repoSlug,
+    githubHost: host.toLowerCase() === "github.com" ? null : host,
+  };
+}
+
 export function isTerminalVerifyState(state: VerifyPrRunState): boolean {
   return state === "passed" || state === "failed" || state === "cancelled";
 }

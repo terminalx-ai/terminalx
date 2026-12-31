@@ -12,6 +12,7 @@ import { answer, intentOf } from "@mobile/notification-actions";
 import { dismissDeliveredNotificationsForSession } from "@mobile/notifications/dismissal";
 import { readNativeNotificationData } from "@mobile/notifications/native-data";
 import { AppProvider, useApp } from "@mobile/state/AppProvider";
+import { opensOnDesk } from "@mobile/state/launch-page";
 import { RowActionSheetHost } from "@mobile/ui/RowActionSheetHost";
 import { textSizeScreenLayout, TextSizeProvider } from "@mobile/ui/text-size";
 import { ThemeProvider, useTheme } from "@mobile/ui/theme";
@@ -35,6 +36,13 @@ const SETUP_PAGES = ["cloud/setup/index", "cloud/setup/organization", "cloud/set
 
 export default function RootLayout() {
   return <SafeAreaProvider><ThemeProvider><TextSizeProvider><AppProvider><CloudProvider><Navigation /></CloudProvider></AppProvider></TextSizeProvider></ThemeProvider></SafeAreaProvider>;
+}
+
+/** The page a launch argument names, in a development build only: a released app takes none (S-57). */
+function launchRoute(): Href | null {
+  if (typeof __DEV__ === "undefined" || !__DEV__) return null;
+  const route: unknown = Platform.OS === "ios" ? Settings.get("openRoute") : undefined;
+  return typeof route === "string" && route.startsWith("/") ? route as Href : null;
 }
 
 function Navigation() {
@@ -128,18 +136,20 @@ function Navigation() {
   // `-openWorkspace`): one pushed from here at launch can be dropped.
   const navigationReady = Boolean(useRootNavigationState()?.key) && app.ready;
   const opened = useRef(false);
-  useEffect(() => {
-    if (typeof __DEV__ === "undefined" || !__DEV__) return;
-    if (!navigationReady || opened.current) return;
-    opened.current = true;
-    const route = Platform.OS === "ios" ? Settings.get("openRoute") : undefined;
-    if (typeof route === "string" && route.startsWith("/")) router.navigate(route as Href);
-  }, [navigationReady, router]);
   // A sign-in held at the private beta (PRO-551): its page comes up over whichever tab the person signed in
   // from, once for each hold. When the hold ends it closes: onto the Cloud tab's first run once signed in,
   // back where it came from otherwise. The page reached with no hold sends the person on too.
   const pathname = usePathname();
   const holdId = app.accessCode?.id ?? null;
+  // With a computer the phone remembers, the app opens on what needs the person there, not on the list of computers.
+  // Once at launch, and only where nothing else chose a page: a link, a notification, a held sign-in, the argument above.
+  useEffect(() => {
+    if (!navigationReady || opened.current || response === undefined) return;
+    opened.current = true;
+    const route = launchRoute();
+    if (route) router.navigate(route);
+    else if (opensOnDesk({ pathname, remembersComputer: app.activeHost !== null, fromNotification: response !== null, held: holdId !== null })) router.navigate("/(tabs)/sessions");
+  }, [app.activeHost, holdId, navigationReady, pathname, response, router]);
   const shownFor = useRef<number | null>(null);
   useEffect(() => {
     if (!navigationReady) return;

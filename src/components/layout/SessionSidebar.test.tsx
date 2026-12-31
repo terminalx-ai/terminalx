@@ -24,7 +24,7 @@ vi.mock("@/lib/confirm", () => ({ confirmInApp: vi.fn(), chooseInApp: vi.fn() })
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: vi.fn() }));
 vi.mock("./AppShell", () => ({ TITLEBAR_INSET: 78 }));
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: ({ compact }: { compact?: boolean }) => (compact ? <span data-testid="sidebar-account-compact" /> : null) }));
-vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [], runs: {} }) }));
+vi.mock("@/lib/automations", () => ({ getAutomationStore: () => ({ automations: [], runs: {}, loaded: true }), loadAutomationRuns: vi.fn(async () => {}), subscribeAutomationStore: () => () => {}, useAutomationStore: () => ({ automations: [], runs: {} }) }));
 
 const { ProjectRail } = await import("./ProjectRail");
 const { orderConversations, rowStatusPill } = await import("./SessionSidebar");
@@ -230,14 +230,14 @@ describe("what says that sessions wait for you", () => {
     act(() => store.selectSession(null));
     mount();
     expect(screen.getByRole("button", { name: /^Overview, .*needs? you/i }).querySelector(".bg-warning")).toBeTruthy();
-    expect(screen.getByTestId("needs-you-line").textContent).toContain("3 sessions need you");
+    expect(screen.getByTestId("needs-you-line").textContent).toContain("3 things need you");
   });
 
   it("is the line alone where the sidebar has no Overview", async () => {
     await boot([waiting()]);
     mount({ showOverview: false });
     expect(screen.queryByRole("button", { name: /^Overview/ })).toBeNull();
-    expect(screen.getByTestId("needs-you-line").textContent).toContain("1 session needs you");
+    expect(screen.getByTestId("needs-you-line").textContent).toContain("1 thing needs you");
   });
 });
 

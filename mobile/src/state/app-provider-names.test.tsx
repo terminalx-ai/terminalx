@@ -639,3 +639,19 @@ it("hides a forgotten machine that is still on the account, and only that one", 
   await act(async () => app.forgetHost(other.id));
   expect(app.accountMachinePrefs).toEqual({ [onAccount.hostId]: { hidden: true } });
 });
+
+it("says that the list was read only for the connection there is now: what was kept, or read before it broke, is not that", async () => {
+  expect(app.sessionsRead).toBe(false);
+  let finish!: (values: unknown) => void;
+  fake.summaries.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  await connected();
+  expect(app.sessionsRead).toBe(false);
+  await act(async () => finish([]));
+  expect(app.sessionsRead).toBe(true);
+  await act(async () => fake.stage!("reconnecting", 1));
+  expect(app.sessionsRead).toBe(false);
+  await connected();
+  expect(app.sessionsRead).toBe(false);
+  await act(async () => finish([]));
+  expect(app.sessionsRead).toBe(true);
+});

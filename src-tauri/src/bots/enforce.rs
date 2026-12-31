@@ -10,8 +10,8 @@ use crate::store::index::{self, SessionEntry, TabEntry};
 use super::chat::{self, acting_bot, session_bot};
 
 fn sessions(matching: impl Fn(&SessionEntry) -> bool) -> Vec<SessionEntry> {
-    match index::load() {
-        Ok(sessions) => sessions.into_iter().filter(|entry| matching(entry)).collect(),
+    match index::matching(matching) {
+        Ok(sessions) => sessions,
         Err(error) => {
             log::warn!("read the sessions to hold bots' sessions to their bots: {error:#}");
             Vec::new()

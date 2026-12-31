@@ -31,7 +31,7 @@ const painted = page => page.evaluate(() => new Promise(resolve => requestAnimat
 const asking = page => page.locator("[data-ask-notice]");
 const notices = page => page.getByText(title, { exact: true }).or(asking(page));
 /** The answers of the request in the chat; a notice has answers of its own. */
-const inChat = (page, name) => page.getByRole("button", { name }).and(page.locator("button:not([data-ask-notice] *)")).filter({ visible: true });
+const inChat = (page, name, scope = page) => scope.getByRole("button", { name }).and(page.locator("button:not([data-ask-notice] *)")).filter({ visible: true });
 /** All four notices, each with its own chat, the whole command and a way into the chat. */
 async function fourAsk(page, why) {
   await page.waitForFunction(() => document.querySelectorAll("[data-ask-notice]").length === 4);
@@ -201,8 +201,10 @@ try {
         await fourAsk(page, "each chat that waits has one notice");
       }
       await page.evaluate(() => window.__PW_GUEST_ASK__());
-      const allow = inChat(page, /^Allow/);
-      const deny = inChat(page, /^Deny/);
+      // The shared chat covers the window. Behind it Home is still there, with the same answers in its rows.
+      const shared = page.getByRole("region", { name: "Shared session" });
+      const allow = inChat(page, /^Allow/, shared);
+      const deny = inChat(page, /^Deny/, shared);
       await allow.waitFor();
       await allow.focus();
       await raise(page);

@@ -73,23 +73,6 @@ const RUNTIMES: { id: VerifyTargetRuntime; label: string; about: string }[] = [
 ];
 const runtimeOf = (id: VerifyTargetRuntime) => RUNTIMES.find((runtime) => runtime.id === id)!;
 
-const GITHUB_PR_URL_RE =
-  /^https?:\/\/([^/]+)\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/\d+(?:[/?#].*)?$/;
-
-/** Extracts `owner/repo` and optional GitHub Enterprise hostname from a GitHub PR URL. */
-export function parseGithubPrTarget(
-  prUrl: string,
-): { repoSlug: string; githubHost: string | null } | null {
-  const match = prUrl.trim().match(GITHUB_PR_URL_RE);
-  if (!match) return null;
-  const host = match[1]!;
-  const repoSlug = match[2]!;
-  return {
-    repoSlug,
-    githubHost: host.toLowerCase() === "github.com" ? null : host,
-  };
-}
-
 function formatClockMs(ms: number): string {
   const safeSecs = Math.max(0, Math.floor(ms / 1_000));
   const mins = Math.floor(safeSecs / 60);

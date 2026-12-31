@@ -18,6 +18,7 @@
     "test": "vitest run",
     "check": "tsc --noEmit && vitest run",
     "hooks:install": "node scripts/install-hooks.mjs",
+    "check:changed": "node scripts/check-changed.mjs",
     "lint:type-scale": "node scripts/lint-type-scale.mjs",
     "codemod:type-scale": "node scripts/codemods/type-scale.mjs",
     "preview": "vite preview",

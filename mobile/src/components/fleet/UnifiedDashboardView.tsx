@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
+import { memo, useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { Platform, Pressable, SectionList, StyleSheet, Text, View } from "react-native";
 import {
   ChevronDown,
@@ -39,6 +39,8 @@ export interface UnifiedDashboardViewProps {
   onTransferHostSession?(item: UnifiedDashboardItem): void;
   canTransfer?: boolean;
   query?: string;
+  /** The front desk, over the lanes. */
+  intro?: ReactNode;
   contentPaddingTop: number;
   contentPaddingBottom: number;
   scrollIndicatorTop: number;
@@ -89,6 +91,7 @@ export function UnifiedDashboardView({
   onTransferHostSession,
   canTransfer = false,
   query = "",
+  intro = null,
   contentPaddingTop,
   contentPaddingBottom,
   scrollIndicatorTop,
@@ -121,6 +124,8 @@ export function UnifiedDashboardView({
   );
 
   const listHeader = (
+    <>
+    {intro}
     <View style={styles.listHeader}>
       {/* Which machines this list is missing, or still waiting for */}
       {model.hostBanners.length > 0 ? (
@@ -131,6 +136,7 @@ export function UnifiedDashboardView({
         </View>
       ) : null}
     </View>
+    </>
   );
 
   const empty = query.trim().length > 0 ? (
@@ -195,7 +201,7 @@ export function UnifiedDashboardView({
           }
         />
       )}
-      ListEmptyComponent={empty}
+      ListEmptyComponent={intro ? undefined : empty}
     />
   );
 }

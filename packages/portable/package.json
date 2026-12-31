@@ -17,6 +17,7 @@
     "./launchTimer": "./src/launchTimer.ts",
     "./continuation": "./src/continuation.ts",
     "./dashboard": "./src/dashboard.ts",
+    "./desk": "./src/desk.ts",
     "./events": "./src/events.ts",
     "./grokBuild": "./src/grokBuild.ts",
     "./pipelineSummary": "./src/pipelineSummary.ts",

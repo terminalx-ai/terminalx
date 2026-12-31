@@ -501,14 +501,14 @@ fn canonical_path(path: &Path) -> PathBuf {
 /// `git worktree list` across every unrelated project on the machine.
 fn is_tracked_pr_branch(cwd: &Path, branch: &str) -> Result<bool> {
     let target = canonical_path(cwd);
-    for session in crate::store::index::load()? {
+    for session in crate::store::index::stored()?.iter() {
         if session.branch.as_deref() == Some(branch) {
             let session_cwd = if Path::new(&session.cwd).exists() { &session.cwd } else { &session.project_path };
             if canonical_path(Path::new(session_cwd)) == target {
                 return Ok(true);
             }
         }
-        if let Some(removed) = session.removed_workspace {
+        if let Some(removed) = &session.removed_workspace {
             if removed.branch.as_deref() == Some(branch) && canonical_path(Path::new(&session.project_path)) == target {
                 return Ok(true);
             }
@@ -540,14 +540,14 @@ fn is_tracked_pr_branch(cwd: &Path, branch: &str) -> Result<bool> {
 
 fn tracked_pr_branches() -> Result<BTreeSet<(PathBuf, String)>> {
     let mut branches = BTreeSet::new();
-    for session in crate::store::index::load()? {
-        if let Some(branch) = session.branch {
+    for session in crate::store::index::stored()?.iter() {
+        if let Some(branch) = &session.branch {
             let cwd = if Path::new(&session.cwd).exists() { &session.cwd } else { &session.project_path };
-            branches.insert((canonical_path(Path::new(cwd)), branch));
+            branches.insert((canonical_path(Path::new(cwd)), branch.clone()));
         }
-        if let Some(removed) = session.removed_workspace {
-            if let Some(branch) = removed.branch {
-                branches.insert((canonical_path(Path::new(&session.project_path)), branch));
+        if let Some(removed) = &session.removed_workspace {
+            if let Some(branch) = &removed.branch {
+                branches.insert((canonical_path(Path::new(&session.project_path)), branch.clone()));
             }
         }
     }

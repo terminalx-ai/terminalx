@@ -48,7 +48,7 @@ vi.mock("@/components/raccoon/Raccoon", () => ({ RaccoonRunner: () => null, Racc
 vi.mock("@/components/chat/Composer", () => ({ Composer: () => <div data-testid="composer" /> }));
 // The real sidebar, without what it shows beside the conversations.
 vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry: () => null }));
-vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }) }));
+vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [] }), getAutomationStore: () => ({ automations: [], runs: [] }), subscribeAutomationStore: () => () => {} }));
 
 const { backend, FEATURE, MAIN, PROJECT, page: browserPage, session: sessionEntry, tab: tabEntry } = await import("@/test/tabsBackend");
 const { bootSessions, refreshSessions, getSessionStore, useSessionStore } = await import("@/lib/sessions");

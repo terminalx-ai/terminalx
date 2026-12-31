@@ -18,7 +18,6 @@ vi.mock("@mobile/cloud/CloudProvider", () => ({ useCloudCatalog: () => mocks.cat
 vi.mock("expo-router", () => ({ useFocusEffect: (effect: () => void | (() => void)) => useEffect(effect, [effect]), useRouter: () => ({ navigate: vi.fn(), push: vi.fn() }), useSitemap: () => null }));
 vi.mock("expo-camera", () => ({ useCameraPermissions: () => [{ granted: true }, vi.fn()], CameraView: () => null }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
-vi.mock("@terminalx/portable/dashboard", () => ({}));
 vi.mock("react-native", () => {
   const Box = ({ children, accessibilityLabel }: { children?: ReactNode; accessibilityLabel?: string }) => <div aria-label={accessibilityLabel}>{children}</div>;
   // The top bar (#984) fades in and out; here it only needs to exist.
