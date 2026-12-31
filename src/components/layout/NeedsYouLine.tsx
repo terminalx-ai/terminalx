@@ -35,7 +35,7 @@ function place(things: readonly DeskThing[], selected: string | null, last: Open
 }
 
 function Line({ selected, last, onOpen }: { selected: string | null; last: Opened | null; onOpen: (opened: Opened) => void }) {
-  const { things } = useDesk();
+  const { things } = useDesk({ withReady: false });
   if (!things.length) return null;
   const at = place(things, selected, last);
   // The one that is open is already being looked at: with nothing else waiting there is nowhere to go.

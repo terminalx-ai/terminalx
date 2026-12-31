@@ -8,7 +8,7 @@ import { DrawnTick } from "@/components/ui/CopySwap";
 import { errorMessage } from "@/lib/api";
 import { isCloudDashboardSession } from "@/lib/cloudDashboard";
 import { cn } from "@/lib/cn";
-import type { ReadyThing } from "@/lib/desk";
+import { openPrOf, type ReadyThing } from "@/lib/desk";
 import { checksFact, proofFact, sizeFact, statusChecksFact, uncommittedFact, type Fact, type FactTone } from "@/lib/deskProof";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { isMergeRequestUrl } from "@/lib/forgeWords";
@@ -55,7 +55,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   /** Far down the list: GitHub is asked about it less often. */
   further?: boolean;
   /** Merged from here. */
-  onMerged?: () => void;
+  onMerged?: (number: number) => void;
 }) {
   const { session, view } = thing;
   const prefs = usePrefs();
@@ -65,7 +65,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   const [place, setPlace] = useState<HTMLElement | null>(null);
   const seen = useInSight(place);
   const status = (session?.rowStatus ?? null) as SessionStatusInput | null;
-  const known = status?.branchStatus?.pr?.state === "OPEN" ? status.branchStatus.pr.number : session?.pipeline?.pr?.state === "open" ? session.pipeline.pr.number : null;
+  const known = session ? openPrOf(session) : null;
   const { row, pr, stacked, stackUnread, proof, recorded, empty, fresh, error, again } = useReadyWork(local && known !== null ? local : null, { seen, further });
   const [proving, setProving] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -95,7 +95,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
         try { await source.deleteMergedBranch(pr.number, row.association?.url); } catch (cause) { kept = ` Its branch was kept: ${source.errorMessage(cause)}`; }
       }
       setDone({ ok: true, text: `Merged #${asked.number}${kept && `.${kept}`}` });
-      onMerged?.();
+      onMerged?.(asked.number);
       // What was ticked is kept to before the sweep looks: it would archive a session that was to stay.
       if (archives && afterMerge(true, choices, mergedCleanupOn(getMergedCleanup().settings, local.projectPath)) === "hold") await holdMergedWorkspace(LOCAL_HOST, local.cwd, true).catch(() => {});
       await requestMergedSweep();

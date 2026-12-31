@@ -164,7 +164,8 @@ fn callers_that_give_up_waiting_never_strand_the_change_of_another() {
     std::thread::scope(|scope| {
         for i in 0..16 {
             let (path, lock, saved, gave_up) = (&path, &lock, &saved, &gave_up);
-            scope.spawn(move || for _ in 0..60 {
+            // A fast disk may answer all of the first rounds in time: then it goes on until somebody gave up.
+            scope.spawn(move || for _ in (0..5_000).take_while(|round| *round < 60 || gave_up.load(Ordering::SeqCst) == 0) {
                 // Hardly any patience: many give up just as a commit is left to them.
                 match one(path, lock, Duration::from_micros(300), &format!("s{i}"), |session| { session.title.push('+'); Ok(()) }) {
                     Ok(done) => { done.unwrap(); saved.fetch_add(1, Ordering::SeqCst); }
