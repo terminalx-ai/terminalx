@@ -1188,11 +1188,11 @@ export function SwarmHoneycombGraph({
       {/* Quiet bottom legend matching reference */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-support text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-[6px] bg-add" />
+          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-sm bg-add" />
           Tasks done
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-[6px] bg-accent" />
+          <span aria-hidden className="inline-block h-0.5 w-3.5 rounded-sm bg-accent" />
           Message just sent
         </span>
         <span className="inline-flex items-center gap-1.5">
@@ -1561,7 +1561,7 @@ export function SwarmHiveGraph({
         </span>
         {broadcastCount > 0 && (
           <span className="inline-flex items-center gap-1.5">
-            <span className="rounded-[6px] bg-well px-1.5 py-0.5 font-mono text-code font-medium text-foreground">
+            <span className="rounded-sm bg-well px-1.5 py-0.5 font-mono text-code font-medium text-foreground">
               @all {broadcastCount}
             </span>
             <span>@all posts{expandAll ? "" : ", drawn by Expand @all"}</span>

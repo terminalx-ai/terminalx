@@ -161,7 +161,7 @@ export function BrowserSettingsTab({
                     }
                   }}
                   placeholder="e.g. Work, Staging"
-                  className="tx-field h-8 min-w-40 flex-1 rounded-[10px] px-3 text-body outline-none"
+                  className="tx-field h-8 min-w-40 flex-1 rounded-lg px-3 text-body outline-none"
                 />
                 <Button size="xs" disabled={!newProfileLabel.trim() || profileBusy} onClick={() => void handleCreateProfile()}>
                   Create

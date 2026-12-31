@@ -41,7 +41,7 @@ const DEFAULT_DRAFT: RemoteProxyDraft = {
   label: "",
 };
 
-const FIELD_CLASS = "tx-field mt-1.5 h-8 w-full rounded-[10px] bg-transparent px-3 text-body font-normal text-foreground outline-none placeholder:text-faint";
+const FIELD_CLASS = "tx-field mt-1.5 h-8 w-full rounded-lg bg-transparent px-3 text-body font-normal text-foreground outline-none placeholder:text-faint";
 
 const CONTROL_OR_SPACE_RE = /\s|[\u0000-\u001f\u007f]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);

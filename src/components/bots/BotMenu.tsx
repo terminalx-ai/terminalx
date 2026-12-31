@@ -100,7 +100,7 @@ function SmallDialog({ title, note, children, onClose, busy }: { title: string; 
   );
 }
 
-const FIELD = "tx-field h-9 w-full min-w-0 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none disabled:opacity-60";
+const FIELD = "tx-field h-9 w-full min-w-0 rounded-lg bg-transparent px-3 text-body text-foreground outline-none disabled:opacity-60";
 
 function AgentDialog({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   const harnesses = useSessionStore().harnesses;

@@ -393,7 +393,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                   role="radio"
                   aria-checked={current}
                   className={cn(
-                    "tx-pressable inline-flex h-8 min-w-0 items-center gap-2 rounded-[10px] px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+                    "tx-pressable inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
                     current ? "bg-(--control) font-medium text-foreground" : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
                   )}
                   onClick={() => {
@@ -486,7 +486,7 @@ export function GithubStep({ organization, onContinue, pollIntervalMs = CONNECT_
                                     <span
                                       aria-hidden
                                       className={cn(
-                                        "grid size-4 shrink-0 place-items-center rounded-[4px] peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40",
+                                        "grid size-4 shrink-0 place-items-center rounded-xs peer-focus-visible:ring-2 peer-focus-visible:ring-ring/40",
                                         on ? "bg-accent text-accent-foreground" : "border border-hairline bg-card",
                                       )}
                                     >

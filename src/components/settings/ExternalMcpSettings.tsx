@@ -31,7 +31,7 @@ import { SETTINGS_CARD_CONTAINER_CLASS, SettingsFold } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
 const inputClass =
-  "tx-field h-8 w-full rounded-[10px] bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-50";
+  "tx-field h-8 w-full rounded-lg bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-50";
 
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message;

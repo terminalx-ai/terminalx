@@ -1998,7 +1998,7 @@ export function Composer({
 
   return (
     // A column that may shrink (`min-h-0`) when the chat is too short for it: the microphone row gives up its height and scrolls.
-    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 @max-[520px]:px-3.5" data-tab-composer={tab.id}>
+    <div ref={containerRef} className="@container mx-auto flex min-h-0 w-full max-w-[var(--conversation-max-width,780px)] flex-col justify-end px-6 pb-4 pt-2 max-[900px]:px-4" data-tab-composer={tab.id}>
       {disabledReason && (
         <div className="mb-2 flex items-start gap-2 rounded-md px-3 py-2 text-body text-warning bg-warning/8">
           <span className="min-w-0 flex-1">{disabledReason}</span>
@@ -2177,7 +2177,7 @@ export function Composer({
                   onDraftChange(h.prompt);
                   requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
                 }}
-                className="rounded-[6px] bg-veil-raised px-2.5 py-0.5 text-body text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+                className="rounded-sm bg-veil-raised px-2.5 py-0.5 text-body text-muted-foreground transition-colors hover:bg-veil-strong hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
               >
                 {h.label}
               </button>
@@ -2617,7 +2617,7 @@ export function Composer({
                       : "Use a cheaper model for the legwork"
                   }
                   className={cn(
-                    "inline-flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-[9px] border px-2 text-support font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
+                    "inline-flex h-7 max-w-44 shrink-0 items-center gap-1 rounded-md border px-2 text-support font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
                     sidekickSettings.enabled
                       ? "border-card-edge bg-veil-raised text-foreground hover:bg-veil-strong"
                       : "border-hairline bg-transparent text-muted-foreground hover:bg-veil-raised hover:text-foreground",

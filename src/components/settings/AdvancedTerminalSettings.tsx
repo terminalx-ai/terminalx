@@ -153,7 +153,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                 const value = Number(event.target.value);
                 if (!Number.isNaN(value)) void commitScrollback(value);
               }}
-              className="tx-field h-8 w-16 rounded-[10px] px-2 text-right font-mono text-code tabular-nums text-foreground outline-none"
+              className="tx-field h-8 w-16 rounded-lg px-2 text-right font-mono text-code tabular-nums text-foreground outline-none"
             />
             <span className="text-support text-muted-foreground">MB</span>
           </div>
@@ -166,7 +166,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
       )}
 
       <RegisteredSetting setting="advanced.newTabPresets">
-        <div className={inCard ? "px-4 py-3.5" : "border-b border-hairline py-3.5"} data-testid="new-tab-presets-editor">
+        <div className={inCard ? "px-4 py-2" : "border-b border-hairline py-2"} data-testid="new-tab-presets-editor">
           <div className="flex items-start justify-between gap-4">
             <div className="min-w-0">
               <div className={inCard ? "text-body font-medium text-foreground" : "text-body font-medium text-foreground"}>Saved commands</div>
@@ -236,7 +236,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                     maxLength={80}
                     onChange={(event) => setDraftName(event.target.value)}
                     placeholder="e.g. Tail logs"
-                    className="tx-field h-8 rounded-[10px] px-3 text-body text-foreground outline-none"
+                    className="tx-field h-8 rounded-lg px-3 text-body text-foreground outline-none"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
@@ -255,7 +255,7 @@ export function AdvancedTerminalSettings({ inCard = false }: { inCard?: boolean 
                     }}
                     placeholder="e.g. pnpm dev"
                     spellCheck={false}
-                    className="tx-field h-8 rounded-[10px] px-3 font-mono text-code text-foreground outline-none"
+                    className="tx-field h-8 rounded-lg px-3 font-mono text-code text-foreground outline-none"
                   />
                 </label>
               </div>

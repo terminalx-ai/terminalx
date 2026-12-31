@@ -6,7 +6,7 @@ export function UnsavedChatNotice({ sessionId, tabId }: { sessionId: string; tab
   const unsaved = useUnsavedChat(sessionId, tabId);
   if (!unsaved) return null;
   return (
-    <section aria-label="Chat not saved" data-testid="chat-unsaved" className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
+    <section aria-label="Chat not saved" data-testid="chat-unsaved" className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 max-[900px]:px-4">
       <Notice tone="attention" title="This chat can't be saved right now.">
         {unsaved.full
           ? "Free some disk space and keep TerminalX open. What is missing is saved as soon as there is room."

@@ -225,7 +225,7 @@ export function AboutUpdatesSection({
     <>
       <SettingsCardGroup title="Updates">
         <RegisteredSetting setting="about.checkUpdates">
-          <div className="flex flex-col gap-2.5 px-4 py-3.5">
+          <div className="flex flex-col gap-2.5 px-4 py-2">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <RegisteredSetting setting="about.version"><div className="w-fit text-body font-medium text-foreground">TerminalX <span className="font-normal tabular-nums text-muted-foreground">{version || "…"}</span></div></RegisteredSetting>
@@ -344,7 +344,7 @@ export function AboutUpdatesSection({
 export function AboutHelpSection() {
   return (
     <RegisteredSetting setting="about.help">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3.5" data-testid="about-help-group">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2" data-testid="about-help-group">
         <div className="min-w-0 flex-1 basis-40">
           <div className="text-body font-medium text-foreground">Read or tell us</div>
           <p className="mt-0.5 text-support text-muted-foreground">The guide opens in your browser.</p>

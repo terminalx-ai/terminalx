@@ -210,7 +210,7 @@ export function RepositoryGitPage({ project }: { project: Project }) {
     <div className="flex flex-col gap-6" data-testid="repository-git-page">
       <section aria-label="Branches and remote">
         <h3 className="mb-2 text-body font-medium text-foreground">Branches and remote</h3>
-        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>.border-hairline-strong]:border-b-0 [&>[data-setting-id]>.border-hairline-strong]:px-4 [&>[data-setting-id]>.border-hairline-strong]:py-3.5">
+        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>.border-hairline-strong]:border-b-0 [&>[data-setting-id]>.border-hairline-strong]:px-4 [&>[data-setting-id]>.border-hairline-strong]:py-2">
           <RegisteredSetting
             setting="repositories.defaultBaseBranch"
             instance={project.path}
@@ -250,7 +250,7 @@ export function RepositoryGitPage({ project }: { project: Project }) {
           />
 
           <RegisteredSetting setting="repositories.branchPrefix" instance={project.path}>
-            <section className="flex flex-col gap-2.5 px-4 py-3.5" aria-labelledby={prefixGroupId}>
+            <section className="flex flex-col gap-2.5 px-4 py-2" aria-labelledby={prefixGroupId}>
               <div className="flex flex-wrap items-center gap-2">
                 <span id={prefixGroupId} className="text-body font-medium text-foreground">Branch name prefix</span>
                 {prefixEntry && (
@@ -339,7 +339,7 @@ export function RepositoryGitPage({ project }: { project: Project }) {
 
       <section aria-label="Workspace removal">
         <h3 className="mb-2 text-body font-medium text-foreground">Workspace removal</h3>
-        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>.border-hairline-strong]:border-b-0 [&>[data-setting-id]>.border-hairline-strong]:px-4 [&>[data-setting-id]>.border-hairline-strong]:py-3.5">
+        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>.border-hairline-strong]:border-b-0 [&>[data-setting-id]>.border-hairline-strong]:px-4 [&>[data-setting-id]>.border-hairline-strong]:py-2">
           <RegisteredSetting
             setting="repositories.removeWorkspaceBehavior"
             instance={project.path}

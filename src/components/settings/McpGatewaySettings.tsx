@@ -35,7 +35,7 @@ import { SETTINGS_CARD_CONTAINER_CLASS, SettingsFold } from "./SettingsCard";
 import { RegisteredSetting } from "./settingsRegistry";
 
 const inputClass =
-  "tx-field h-8 rounded-[10px] bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-50";
+  "tx-field h-8 rounded-lg bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-50";
 const selectClass =
   "h-7 rounded-md border border-hairline bg-background px-2 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
 
@@ -458,7 +458,7 @@ export function McpGatewaySettings() {
             }
           />
 
-          <div className="px-4 py-3.5">
+          <div className="px-4 py-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="text-body font-medium text-foreground">

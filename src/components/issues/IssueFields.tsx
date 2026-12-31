@@ -478,7 +478,7 @@ export function IssueLabels({
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1" data-testid="issue-labels">
       {labels.map((label) => (
-        <span key={labelId(label)} className="flex max-w-full items-center gap-1 rounded-[8px] bg-veil-raised px-2 py-0.5 text-support text-muted-foreground">
+        <span key={labelId(label)} className="flex max-w-full items-center gap-1 rounded-md bg-veil-raised px-2 py-0.5 text-support text-muted-foreground">
           <LabelDot color={label.color} />
           <span className="truncate">{label.name}</span>
         </span>

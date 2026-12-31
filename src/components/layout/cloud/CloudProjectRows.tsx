@@ -946,7 +946,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
           {unread && <UnreadDot className={yieldsToRowActions} />}
           {mentioned && (
             // 13.16: a teammate mentioned you here and it is not read yet.
-            <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-[10px] bg-mention/15 text-mention">
+            <span role="img" aria-label="Mentioned you" title="Mentioned you" data-testid="mention-mark" className="flex size-4 shrink-0 items-center justify-center rounded-lg bg-mention/15 text-mention">
               <AtSign aria-hidden className="size-2.5" />
             </span>
           )}

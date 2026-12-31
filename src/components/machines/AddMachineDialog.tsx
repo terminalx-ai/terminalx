@@ -98,7 +98,7 @@ function AddMachine({ onClose, onPaired, onOpenSshHost }: { onClose: () => void;
                 tabIndex={tab === t.value ? 0 : -1}
                 onClick={() => choose(t.value)}
                 className={cn(
-                  "flex h-7 items-center whitespace-nowrap rounded-[9px] px-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+                  "flex h-7 items-center whitespace-nowrap rounded-md px-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
                   tab === t.value ? "bg-(--control) text-foreground" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -177,7 +177,7 @@ function PairingCodeTab({ pairing, onClose, onDone }: { pairing: MachinePairing;
               aria-invalid={step.kind === "invalid" || (step.kind === "failed" && step.reason === "invalid-code") ? true : undefined}
               onChange={(event) => void changeCode(event.target.value)}
               className={cn(
-                "tx-field w-full resize-none overflow-hidden break-all rounded-[10px] bg-transparent px-3 py-2 font-mono text-code leading-[1.4] outline-none placeholder:text-faint",
+                "tx-field w-full resize-none overflow-hidden break-all rounded-lg bg-transparent px-3 py-2 font-mono text-code leading-[1.4] outline-none placeholder:text-faint",
                 codeLocked && "text-muted-foreground",
               )}
             />

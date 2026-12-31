@@ -140,7 +140,7 @@ export function LocalArtifactViewer({
             }))}
           />
         ) : (
-          <span className="tx-quiet rounded-[6px] px-2 py-0.5 font-mono text-code text-muted-foreground">
+          <span className="tx-quiet rounded-sm px-2 py-0.5 font-mono text-code text-muted-foreground">
             v{shownVersion}
           </span>
         )}

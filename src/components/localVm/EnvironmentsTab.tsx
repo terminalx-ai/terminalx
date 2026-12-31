@@ -71,7 +71,7 @@ export function EnvironmentsTab() {
       <Section fold title="Compatibility" note={`whether ${thisComputer} can run one`}>
         <p className="text-muted-foreground">Checks virtualization and the tools it needs. A VM that runs does not yet prove that its agent, sign-in and desktop work.</p>
         <Button size="sm" variant="secondary" className="mt-2" disabled={busy} onClick={() => void run(async () => setDoctor(await localVmRequest("doctor", {})))}>Run compatibility checks</Button>
-        {doctor !== undefined ? <pre aria-label="Cua doctor output" className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-[10px] bg-(--control) p-3">{JSON.stringify(doctor, null, 2)}</pre> : null}
+        {doctor !== undefined ? <pre aria-label="Cua doctor output" className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-(--control) p-3">{JSON.stringify(doctor, null, 2)}</pre> : null}
       </Section>
     </div>
   );
@@ -128,7 +128,7 @@ function EnvironmentCard({ environment, tasks, setupEnabled }: { environment: Lo
       </> : null}
       {busy ? <p role="status">{busy}…</p> : null}
       {error ? <p role="alert" className="text-destructive">{error}</p> : null}
-      {result !== undefined && result !== null ? <details><summary>Environment action diagnostics</summary><pre aria-label="Environment action result" className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-[10px] bg-(--control) p-2">{JSON.stringify(result, null, 2)}</pre></details> : null}
+      {result !== undefined && result !== null ? <details><summary>Environment action diagnostics</summary><pre aria-label="Environment action result" className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-(--control) p-2">{JSON.stringify(result, null, 2)}</pre></details> : null}
       <Dialog open={stopOpen && !deleted} onOpenChange={setStopOpen}>
         <DialogContent>
           <DialogHeader><DialogTitle>Stop {environment.name}?</DialogTitle><DialogDescription>This stops the whole VM and affects every task using it, including tasks from other conversations. It does not delete the retained task history.</DialogDescription></DialogHeader>
@@ -143,8 +143,8 @@ function EnvironmentCard({ environment, tasks, setupEnabled }: { environment: Lo
         <div className="max-h-[45vh] space-y-3 overflow-y-auto text-body">
           {deletion ? <>
             <p role="status" className={deletion.canDelete ? "text-muted-foreground" : "text-warning"}>{deletion.reason ?? (deletion.canDelete ? "The host permits deletion based on this inspection. Confirmation checks again." : "The host does not permit deletion.")}</p>
-            <section aria-label="Retained task and provider resume identities" className="space-y-2"><h4 className="font-medium">Retained task and provider resume identities</h4>{deletion.tasks.length ? deletion.tasks.map((task) => <dl key={task.target.taskId} className="space-y-1 break-all rounded-[10px] bg-(--control) p-2"><dt>Task / status</dt><dd>{task.target.taskId} / {task.status}</dd><dt>Environment / generation / workspace</dt><dd>{task.target.environmentId} / {task.target.generation} / {task.target.workspaceId}</dd><dt>Guest agent session / tab</dt><dd>{task.workerSessionId ?? "Not recorded"} / {task.workerTabId ?? "Not recorded"}</dd><dt>Provider resume ID</dt><dd>{task.providerConversationId ?? "Not recorded"}</dd><dt>Guest directory</dt><dd>{task.guestCwd}</dd></dl>) : <p>No retained tasks reported.</p>}</section>
-            <section aria-label="Guest work deletion inspection" className="space-y-1"><h4 className="font-medium">Guest work and uncommitted changes</h4><pre className="whitespace-pre-wrap break-all rounded-[10px] bg-(--control) p-2">{JSON.stringify(deletion.guestWork, null, 2)}</pre></section>
+            <section aria-label="Retained task and provider resume identities" className="space-y-2"><h4 className="font-medium">Retained task and provider resume identities</h4>{deletion.tasks.length ? deletion.tasks.map((task) => <dl key={task.target.taskId} className="space-y-1 break-all rounded-lg bg-(--control) p-2"><dt>Task / status</dt><dd>{task.target.taskId} / {task.status}</dd><dt>Environment / generation / workspace</dt><dd>{task.target.environmentId} / {task.target.generation} / {task.target.workspaceId}</dd><dt>Guest agent session / tab</dt><dd>{task.workerSessionId ?? "Not recorded"} / {task.workerTabId ?? "Not recorded"}</dd><dt>Provider resume ID</dt><dd>{task.providerConversationId ?? "Not recorded"}</dd><dt>Guest directory</dt><dd>{task.guestCwd}</dd></dl>) : <p>No retained tasks reported.</p>}</section>
+            <section aria-label="Guest work deletion inspection" className="space-y-1"><h4 className="font-medium">Guest work and uncommitted changes</h4><pre className="whitespace-pre-wrap break-all rounded-lg bg-(--control) p-2">{JSON.stringify(deletion.guestWork, null, 2)}</pre></section>
           </> : <p role="alert" className="text-warning">Deletion inspection is unavailable for this environment generation. Refresh the environment and inspect again.</p>}
         </div>
         <DialogFooter><Button variant="ghost" onClick={() => setDeleteOpen(false)}>Keep VM</Button><Button variant="destructive" disabled={deleted || !!busy || deletion?.canDelete !== true || tasks.length > 0} onClick={() => {

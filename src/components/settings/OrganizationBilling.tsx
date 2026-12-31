@@ -141,8 +141,8 @@ export function OrganizationBilling({ organization, contextRevision }: { organiz
               <dt className="text-support text-muted-foreground">Running compute hours</dt>
               <dd className="mt-1 tabular-nums">{managed.runningHoursUsed} of {managed.runningHoursIncluded} h used</dd>
               <dd className="mt-0.5 text-support text-muted-foreground tabular-nums">{managed.runningHoursRemaining} h remaining</dd>
-              <dd className="mt-2 h-1 overflow-hidden rounded-[6px] bg-veil-strong" aria-hidden>
-                <div className={managed.quotaExceeded ? "h-full rounded-[6px] bg-warning" : "h-full rounded-[6px] bg-accent"} style={{ width: `${managedShare}%` }} />
+              <dd className="mt-2 h-1 overflow-hidden rounded-sm bg-veil-strong" aria-hidden>
+                <div className={managed.quotaExceeded ? "h-full rounded-sm bg-warning" : "h-full rounded-sm bg-accent"} style={{ width: `${managedShare}%` }} />
               </dd>
             </div>
             <div>

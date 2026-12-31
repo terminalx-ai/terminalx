@@ -398,7 +398,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                   onClick={() => setOnly((current) => (current === bot.id ? null : bot.id))}
                   title={bot.name}
                   aria-label={bot.name}
-                  className={cn("tx-pressable inline-flex h-7 max-w-36 items-center gap-1.5 rounded-[9px] text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40", named ? "ps-1.5 pe-2.5" : "px-1.5", only === bot.id ? "bg-(--control-hover) text-foreground" : "text-muted-foreground hover:bg-(--control) hover:text-foreground", only && only !== bot.id && "opacity-60")}
+                  className={cn("tx-pressable inline-flex h-7 max-w-36 items-center gap-1.5 rounded-md text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40", named ? "ps-1.5 pe-2.5" : "px-1.5", only === bot.id ? "bg-(--control-hover) text-foreground" : "text-muted-foreground hover:bg-(--control) hover:text-foreground", only && only !== bot.id && "opacity-60")}
                   data-testid="calendar-filter-bot"
                 >
                   <BotAvatar botId={bot.id} roleTemplateId={bot.roleTemplateId} size="xs" paused={!!bot.paused} />
@@ -452,7 +452,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                 {data.days.map((ymd, day) => (
                   <div key={ymd} className={cn("flex h-9 min-w-0 items-center gap-1.5 border-l border-hairline px-2 text-body", day === today ? "font-medium text-foreground" : "text-muted-foreground")} data-testid="calendar-day-head">
                     {dayName(day)}
-                    <span className={day === today ? "inline-grid size-5 place-items-center rounded-[11px] bg-primary text-body text-primary-foreground" : "text-faint"}>{dayNumber(ymd)}</span>
+                    <span className={day === today ? "inline-grid size-5 place-items-center rounded-lg bg-primary text-body text-primary-foreground" : "text-faint"}>{dayNumber(ymd)}</span>
                   </div>
                 ))}
               </div>
@@ -546,7 +546,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                               onKeyDown={(event) => onBlockKey(event, index)}
                               onBlur={() => setDrag((current) => (current?.pointer === KEYBOARD && current.index === index ? null : current))}
                               className={cn(
-                                "pointer-events-auto absolute flex items-center gap-1 overflow-hidden rounded-[5px] px-1.5 text-left text-body leading-[1.4] whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+                                "pointer-events-auto absolute flex items-center gap-1 overflow-hidden rounded-sm px-1.5 text-left text-body leading-[1.4] whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
                                 block.state === "next" && !block.deleted ? "cursor-grab touch-none" : "cursor-pointer",
                                 blockLook(block.state, bot),
                                 // A deleted duty's run: dimmed, and it cannot be moved.
@@ -578,7 +578,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                                 <button
                                   type="button"
                                   aria-label={`${label}: ${more.members.map((index) => dutyName(blocks[index].dutyId)).join(", ")}`}
-                                  className="pointer-events-auto absolute flex items-start justify-center overflow-hidden rounded-[5px] border border-hairline bg-card px-1 text-body leading-[1.4] whitespace-nowrap text-muted-foreground outline-none hover:bg-veil focus-visible:ring-2 focus-visible:ring-ring/50"
+                                  className="pointer-events-auto absolute flex items-start justify-center overflow-hidden rounded-sm border border-hairline bg-card px-1 text-body leading-[1.4] whitespace-nowrap text-muted-foreground outline-none hover:bg-veil focus-visible:ring-2 focus-visible:ring-ring/50"
                                   style={{ top: more.top, height: more.height, left: `calc(${(more.lane / more.of) * 100}% + 3px)`, width: `calc(${100 / more.of}% - 6px)` }}
                                   data-testid="calendar-more"
                                 >
@@ -607,7 +607,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
                           );
                         })}
                         {dragged && drag?.to?.day === day && (
-                          <div aria-hidden className={cn("pointer-events-none absolute right-[3px] left-[3px] truncate rounded-[5px] px-1.5 text-body leading-[1.4]", blockLook("next", byId.get(dragged.botId)))} style={blockBox({ minute: drag.to.minute })} data-testid="calendar-drop">
+                          <div aria-hidden className={cn("pointer-events-none absolute right-[3px] left-[3px] truncate rounded-sm px-1.5 text-body leading-[1.4]", blockLook("next", byId.get(dragged.botId)))} style={blockBox({ minute: drag.to.minute })} data-testid="calendar-drop">
                             {clock(drag.to.minute)} {dutyName(dragged.dutyId)}
                           </div>
                         )}
@@ -658,7 +658,7 @@ export function DutiesCalendar({ bots, single, lead, onAdd, onOpenDuty, onOpenSe
             <ul className="pt-1" data-testid="calendar-key">
               {[...KEY_ALWAYS, ...KEY_SOMETIMES.filter((state) => states.has(state))].map((state) => (
                 <li key={state} className="flex h-7 items-center gap-2.5 text-support text-muted-foreground" data-testid="calendar-key-row">
-                  <span className={cn("h-3.5 w-9 shrink-0 rounded-[4px]", blockLook(state, single ?? (only ? byId.get(only) : undefined) ?? bots[0]))} />
+                  <span className={cn("h-3.5 w-9 shrink-0 rounded-xs", blockLook(state, single ?? (only ? byId.get(only) : undefined) ?? bots[0]))} />
                   {STATE_WORDS[state]}
                 </li>
               ))}

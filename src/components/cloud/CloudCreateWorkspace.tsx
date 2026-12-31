@@ -61,7 +61,7 @@ import { usePromptTextProps } from "@/lib/autocorrect";
 type FormFields = Omit<CreateForm, "agent" | "model" | "effort" | "mode">;
 
 const POLL_MS = 500;
-const inputBaseClass = "tx-field min-w-0 rounded-[10px] bg-transparent px-3 outline-none placeholder:text-faint";
+const inputBaseClass = "tx-field min-w-0 rounded-lg bg-transparent px-3 outline-none placeholder:text-faint";
 const inputClass = `${inputBaseClass} h-9 text-body`;
 
 const STEP_TEXT: Record<CreateStep, string> = {

@@ -114,6 +114,7 @@
   --color-pill-neutral-fg: var(--pill-neutral-fg);
   --color-pill-neutral-border: var(--pill-neutral-border);
 
+  --radius-xs: 0.25rem;
   --radius-sm: var(--radius-sm);
   --radius-md: var(--radius-md);
   --radius-lg: var(--radius-lg);

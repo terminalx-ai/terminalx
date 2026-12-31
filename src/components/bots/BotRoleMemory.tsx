@@ -177,7 +177,7 @@ function Problem({ children, testId }: { children: ReactNode; testId?: string })
   return <p data-tone="attention" className="tx-notice min-w-0 rounded-xl px-4 py-3 text-body break-words text-foreground" data-testid={testId}>{children}</p>;
 }
 
-const fieldClass = "tx-field h-8 w-full min-w-0 rounded-[10px] bg-transparent px-3 text-body outline-none disabled:opacity-50";
+const fieldClass = "tx-field h-8 w-full min-w-0 rounded-lg bg-transparent px-3 text-body outline-none disabled:opacity-50";
 
 function kb(bytes: number) {
   return `${Math.ceil(bytes / 1024)} KB`;

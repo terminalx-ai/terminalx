@@ -573,8 +573,8 @@ function ManagedComputePanel({ summary, organizationId }: { summary: ManagedComp
           {summary.activeWorkspaces} / {summary.concurrentLimit}
         </dd>
       </dl>
-      <div className="mt-2 h-1 overflow-hidden rounded-[6px] bg-veil-strong" aria-hidden>
-        <div className={summary.quotaExceeded ? "h-full rounded-[6px] bg-warning" : "h-full rounded-[6px] bg-accent"} style={{ width: `${runningShare}%` }} />
+      <div className="mt-2 h-1 overflow-hidden rounded-sm bg-veil-strong" aria-hidden>
+        <div className={summary.quotaExceeded ? "h-full rounded-sm bg-warning" : "h-full rounded-sm bg-accent"} style={{ width: `${runningShare}%` }} />
       </div>
       {summary.quotaExceeded && (
         <div className="mt-2">

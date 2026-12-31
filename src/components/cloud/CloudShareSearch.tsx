@@ -53,7 +53,7 @@ export function CloudShareSearch({ orgId, organization, contextRevision, people,
       data-cloud-share-search-open={open && !disabled ? "" : undefined}
       className="flex min-w-0 flex-col gap-1.5"
     >
-      <label className="tx-field flex h-9 min-w-0 items-center gap-2 rounded-[11px] px-3">
+      <label className="tx-field flex h-9 min-w-0 items-center gap-2 rounded-lg px-3">
         <Search className="size-4 shrink-0 text-faint" aria-hidden />
         <input type="search" className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint" aria-label={label}
           placeholder={label} maxLength={120} value={query} disabled={disabled}

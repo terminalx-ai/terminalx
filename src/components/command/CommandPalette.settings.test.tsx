@@ -294,7 +294,7 @@ describe("settings in the command palette", () => {
   it("renders a 16px opaque popover overlay with persistent thin scrollbar and bottom scroll fade", async () => {
     palette();
     const dialog = await screen.findByTestId("command-palette-dialog");
-    expect(dialog.className).toContain("rounded-[16px]");
+    expect(dialog.className).toContain("rounded-xl");
     expect(dialog.className).toContain("bg-popover");
     expect(dialog.className).not.toContain("bg-popover/95");
     expect(screen.getByRole("listbox", { name: "Results" }).className).toContain("scrollbar-thin");

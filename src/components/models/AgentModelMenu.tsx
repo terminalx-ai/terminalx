@@ -123,7 +123,7 @@ export const VISIBLE_MODEL_PICKER_AGENTS: ReadonlySet<string> = new Set([
 ]);
 
 const EFFORT_ITEM =
-  "flex-1 justify-center rounded-[8px] px-1.5 py-1 text-body text-muted-foreground data-[state=checked]:bg-(--surface-thumb) data-[state=checked]:font-medium data-[state=checked]:text-foreground data-[state=checked]:shadow-button [&>.absolute]:hidden";
+  "flex-1 justify-center rounded-md px-1.5 py-1 text-body text-muted-foreground data-[state=checked]:bg-(--surface-thumb) data-[state=checked]:font-medium data-[state=checked]:text-foreground data-[state=checked]:shadow-button [&>.absolute]:hidden";
 
 /** Shared search state for any host mounting `AgentModelMenu`. */
 export function useAgentModelMenu() {
@@ -503,7 +503,7 @@ export function AgentModelMenu({
         data-testid={`${testIdPrefix}-agent-${lower}`}
         onClick={() => handleRailAgentClick(agent)}
         className={cn(
-          "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-[9px] px-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40",
+          "inline-flex h-7 min-w-0 items-center gap-1.5 rounded-md px-2 text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40",
           isBrowsed ? "bg-(--control) font-medium text-foreground" : "text-muted-foreground hover:bg-(--control-hover) hover:text-foreground",
           isUninstalled && !isBrowsed && "opacity-55 hover:opacity-100",
         )}
@@ -940,7 +940,7 @@ export function AgentModelMenu({
                   aria-label={effortGroupLabel ?? "Effort"}
                   value={current.effort ?? (allowDefaultEffort ? "" : defaultEffort ?? "")}
                   onValueChange={(v) => onPickEffort(v === "" ? null : v)}
-                  className="flex flex-wrap rounded-[10px] bg-(--control) p-0.5"
+                  className="flex flex-wrap rounded-lg bg-(--control) p-0.5"
                 >
                   {allowDefaultEffort && <DropdownMenuRadioItem value="" disabled={disabled} className={EFFORT_ITEM}>{defaultEffortLabel ?? "Default"}</DropdownMenuRadioItem>}
                   {efforts.map((e) => (

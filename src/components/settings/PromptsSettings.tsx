@@ -54,7 +54,7 @@ function PromptRow({ title, description, saved, held, open, onToggle, chips, foo
     try { await onSave(draft); } finally { setSaving(false); }
   };
   return (
-    <li className="border-b border-hairline py-3.5">
+    <li className="border-b border-hairline py-2">
       <button type="button" className="flex w-full items-center gap-3 text-left" aria-expanded={open} onClick={onToggle}>
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-1.5 text-body font-medium">

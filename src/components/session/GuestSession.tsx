@@ -450,7 +450,7 @@ function GuestSession({ link, leave }: { link: string; leave: () => void }) {
                   {...textProps}
                   value={note}
                   onChange={(event) => setNote(event.target.value)}
-                  className="tx-field w-full rounded-[10px] bg-transparent p-2 text-body outline-none placeholder:text-faint"
+                  className="tx-field w-full rounded-lg bg-transparent p-2 text-body outline-none placeholder:text-faint"
                 />
                 <Button size="sm" disabled={!note.trim()} type="submit">
                   Post note

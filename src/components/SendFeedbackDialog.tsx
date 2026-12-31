@@ -133,7 +133,7 @@ export function SendFeedbackDialog() {
           <DialogDescription>A bug, or something that would make TerminalX better. Goes with your version: <span data-testid="feedback-version">TerminalX {version || "…"} on {profile.osName}</span>.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4 text-body">
-          <div className="tx-field rounded-[12px]">
+          <div className="tx-field rounded-lg">
             <textarea
               autoFocus
               aria-label="Message"
@@ -163,7 +163,7 @@ export function SendFeedbackDialog() {
                 <ul className="contents" aria-label="Attached images">
                   {attachments.map((item, index) => (
                     <li key={`${item.name}:${index}`}>
-                      <button type="button" aria-label={`Remove ${item.name}`} title={`Remove ${item.name}`} disabled={busy} onClick={() => removeAttachment(index)} className="tx-control tx-pressable inline-flex h-6.5 max-w-44 items-center gap-1 rounded-[8px] ps-2.5 pe-1.5 text-body text-foreground">
+                      <button type="button" aria-label={`Remove ${item.name}`} title={`Remove ${item.name}`} disabled={busy} onClick={() => removeAttachment(index)} className="tx-control tx-pressable inline-flex h-6.5 max-w-44 items-center gap-1 rounded-md ps-2.5 pe-1.5 text-body text-foreground">
                         <span className="truncate">{item.name}</span><X aria-hidden className="size-3 shrink-0 text-faint" />
                       </button>
                     </li>

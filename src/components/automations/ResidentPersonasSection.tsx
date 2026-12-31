@@ -264,7 +264,7 @@ function PersonaCard({
         aria-label={`${spoken} for ${persona.name}`}
         value={rotation[key]}
         onChange={(event) => setRotation((prev) => ({ ...prev, [key]: event.target.value }))}
-        className="tx-field h-8 w-full rounded-[10px] bg-transparent px-2.5 font-mono text-code text-foreground outline-none"
+        className="tx-field h-8 w-full rounded-lg bg-transparent px-2.5 font-mono text-code text-foreground outline-none"
       />
     </label>
   );

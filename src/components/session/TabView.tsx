@@ -2372,7 +2372,7 @@ export function TabView({
         aside={<Button size="sm" variant="ghost" className="text-muted-foreground" disabled={recovering || !backend.caps.write} onClick={() => stop("banner")}>Stop session</Button>} />
     </div>
   ) : placement === "composer" && (mayContinueCutOff || restartedTurn) ? (
-    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 @max-[520px]:px-3.5">
+    <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 max-[900px]:px-4">
       <CutOffTurnNotice busy={recovering} onContinue={() => void sendContinue()} automatic={restartedTurn ? autoResumeControl : null} />
     </div>
   ) : (placement === "composer" && (asksInChat || failureCardHandlesRecovery) ? null :
@@ -2397,7 +2397,7 @@ export function TabView({
     <>
       {recoveryBanner("composer")}
       {lateQuestion && !terminalPrompt && (
-        <div data-testid="late-question" className="mx-auto max-h-[60vh] min-h-24 w-full max-w-[var(--conversation-max-width,780px)] shrink overflow-y-auto bg-chat px-6 pb-2 @max-[520px]:px-3.5">
+        <div data-testid="late-question" className="mx-auto max-h-[60vh] min-h-24 w-full max-w-[var(--conversation-max-width,780px)] shrink overflow-y-auto bg-chat px-6 pb-2 max-[900px]:px-4">
           <AnswerTab value={null}><QuestionCard key={lateQuestion.requestId} ask={lateQuestion} busy={recovering} takesKeys={false}
             expiredNote="The agent went on without an answer. You can still give one: it is sent as a message."
             onAnswer={async (answers) => {
@@ -3023,7 +3023,7 @@ export function TabView({
         {
         readOnly ? (
           // A conversation that is not running is read, and resumed from here: there is nobody to send to.
-          <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-wrap items-center gap-x-3 gap-y-2 px-6 pb-4 pt-2 text-support text-muted-foreground @max-[520px]:px-3.5" role="status" data-testid="conversation-read-only">
+          <div className="mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-wrap items-center gap-x-3 gap-y-2 px-6 pb-4 pt-2 text-support text-muted-foreground max-[900px]:px-4" role="status" data-testid="conversation-read-only">
             <span className="min-w-0 flex-1">
               {viewing
                 ? `An earlier conversation in this tab, with ${agentName(viewing.harness)}. It is kept as it was.`
@@ -3047,7 +3047,7 @@ export function TabView({
         {recovery !== "signed_out" && <AccountGoneNotice gone={accountSwitch.gone} targets={tab.providerSessionId ? accountSwitch.targets : []} switching={accountSwitch.switching} error={accountSwitch.error} onSwitch={(account) => void accountSwitch.switchTo(account)} />}
         {composerBanners}
         {local && !readOnly && tab.harness === "codex" && (
-          <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden @max-[520px]:px-3.5">
+          <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] shrink-0 bg-chat px-6 pb-2 empty:hidden max-[900px]:px-4">
             <CodexProjectNotice sessionId={session.id} tabId={tab.id} moved={tab.status} />
           </div>
         )}
@@ -3056,7 +3056,7 @@ export function TabView({
           tabId={tab.id}
           canSteer={canSteer}
           onSteer={steer}
-          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 @max-[520px]:px-3.5"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={working} limitSaid={limitSaid}
+          heldTray={backend.changeHeldQueue ? <div className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 max-[900px]:px-4"><HeldQueueTray key={tab.id} scope={tab.id} queue={heldQueue} onChange={changeHeldQueue} disabled={!!gate?.blocked || optimistic} busy={working} limitSaid={limitSaid}
             onEditingChange={setEditingHeldIndex}
             onOpenTerminal={ptyFirst ? () => void enterTerminalView(session, tab) : undefined}
             unavailable={local ? undefined : { move: backend.unavailable?.moveHeld, pause: backend.unavailable?.pauseHeld }} row={local ? undefined : heldRow} /></div> : null}

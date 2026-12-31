@@ -64,7 +64,7 @@ export function AddMachineProjectDialog({
           <DialogDescription className="text-support text-muted-foreground">New sessions make their worktrees next to it, on {where}. Only folder names are read, and only while you browse.</DialogDescription>
         </DialogHeader>
         <div>
-          <div role="tablist" aria-label="How to add the project" className="inline-flex max-w-full gap-0.5 rounded-[10px] bg-(--control) p-0.5" onKeyDown={onTabKey}>
+          <div role="tablist" aria-label="How to add the project" className="inline-flex max-w-full gap-0.5 rounded-lg bg-(--control) p-0.5" onKeyDown={onTabKey}>
             {tabs.map((t) => (
               <button
                 key={t.value}
@@ -80,7 +80,7 @@ export function AddMachineProjectDialog({
                 disabled={cloning && tab !== t.value}
                 onClick={() => setTab(t.value)}
                 className={cn(
-                  "flex h-6.5 min-w-0 items-center rounded-[8px] px-3 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:opacity-50",
+                  "flex h-6.5 min-w-0 items-center rounded-md px-3 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/45 disabled:opacity-50",
                   tab === t.value ? "bg-(--surface-thumb) text-foreground shadow-button" : "text-muted-foreground hover:text-foreground",
                 )}
               >
@@ -318,7 +318,7 @@ function CloneTab({
             onKeyDown={(event) => {
               if (event.key === "Enter" && destination && !running) void start();
             }}
-            className="tx-field h-8 w-full min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-code outline-none placeholder:font-sans placeholder:text-faint disabled:opacity-60"
+            className="tx-field h-8 w-full min-w-0 rounded-lg bg-transparent px-3 font-mono text-code outline-none placeholder:font-sans placeholder:text-faint disabled:opacity-60"
           />
           <p className="text-support text-faint">Cloned with {machine.name}’s own Git sign-in.</p>
         </div>

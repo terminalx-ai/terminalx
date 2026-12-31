@@ -179,12 +179,12 @@ function RemovedList({ changes }: { changes: number }) {
     <RegisteredSetting setting="storage.removed"><div data-testid="merged-cleanup-records">
       <h3 className="mb-2 text-body font-medium text-foreground">Removed automatically</h3>
       {hosts === null ? (
-        <div className="tx-quiet overflow-hidden rounded-xl px-4 py-3.5">
+        <div className="tx-quiet overflow-hidden rounded-xl px-4 py-2">
           <p className="text-support text-muted-foreground">Looking…</p>
         </div>
       ) : null}
       {hosts !== null && rows.length === 0 ? (
-        <div className="tx-quiet overflow-hidden rounded-xl px-4 py-3.5">
+        <div className="tx-quiet overflow-hidden rounded-xl px-4 py-2">
           <p className="text-support text-muted-foreground">Nothing has been removed yet.</p>
         </div>
       ) : null}
@@ -284,7 +284,7 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
     const problem = mergedCleanupOn(settings, project.path) ? unread(unreadable[statusKey(LOCAL_HOST, project.path)]) : null;
     return (
       <RegisteredSetting setting="repositories.mergedCleanup" instance={project.path}>
-        <section className="flex flex-col gap-2.5 px-4 py-3.5" aria-label="Repository workspace cleanup">
+        <section className="flex flex-col gap-2.5 px-4 py-2" aria-label="Repository workspace cleanup">
           {project.kind === "folder" ? (
             <div>
               <h4 className="text-body font-medium text-foreground">Delete workspaces once merged</h4>
@@ -328,7 +328,7 @@ export function MergedCleanupSettings({ projectPath }: { projectPath?: string } 
         <h3 id="merged-cleanup-title" className="mb-2 text-body font-medium text-foreground">
           When a pull request is merged
         </h3>
-        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-3.5">
+        <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:px-4 [&>[data-setting-id]>div]:py-2">
           <RegisteredSetting setting="storage.mergedCleanup"
             control={<Switch aria-label="Delete a workspace once its pull request is merged" checked={settings.enabled} disabled={!ready} onCheckedChange={(enabled) => save({ enabled })} />}
           />

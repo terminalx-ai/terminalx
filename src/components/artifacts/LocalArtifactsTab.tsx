@@ -266,7 +266,7 @@ export function LocalArtifactsTab({
       </button>
 
       {(artifacts.length > 8 || query) && (
-        <div className="mt-2.5 flex h-8 shrink-0 items-center gap-2 rounded-[10px] border border-hairline bg-well px-3 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20">
+        <div className="mt-2.5 flex h-8 shrink-0 items-center gap-2 rounded-lg border border-hairline bg-well px-3 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20">
           <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
           <input
             type="text"
@@ -282,7 +282,7 @@ export function LocalArtifactsTab({
               type="button"
               aria-label="Clear artifact filter"
               onClick={() => setQuery("")}
-              className="grid size-4 shrink-0 place-items-center rounded-[10px] text-faint hover:bg-veil-strong hover:text-foreground"
+              className="grid size-4 shrink-0 place-items-center rounded-lg text-faint hover:bg-veil-strong hover:text-foreground"
             >
               <X aria-hidden className="size-3" />
             </button>

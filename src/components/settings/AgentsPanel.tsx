@@ -429,7 +429,7 @@ function KeyedAgent({ harness, checkRun, readiness, checking, refresh, recheck, 
             <ChoiceCard selected={chosen === "subscription"} icon={<SquareTerminal />} title={subscription.title} hint={subscription.hint} disabled={!!busy} onSelect={() => void choose("subscription")} />
             <ChoiceCard selected={chosen === "api_key"} icon={<KeyRound />} title="API key" hint={status?.variable ?? "ANTHROPIC_API_KEY"} disabled={!!busy} onSelect={() => void choose("api_key")} />
           </div>
-          {chosen === "api_key" && <div className="tx-quiet mt-3 rounded-xl px-4 py-3.5">
+          {chosen === "api_key" && <div className="tx-quiet mt-3 rounded-xl px-4 py-2">
             <div className="mb-1.5 flex items-center text-body font-medium text-foreground">
               {KEY_LABEL[harness.id]}
               <GetKey harness={harness.id} label="Get a key" />

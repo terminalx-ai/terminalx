@@ -223,7 +223,7 @@ const STARTER_ICONS: Record<StarterTask["id"], typeof FileCode2> = {
 function PlusRow({ icon: Icon, label, hint, on, className, ...props }: { icon: typeof FileCode2; label: string; hint?: string; on?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button type="button" aria-pressed={on} {...props}
-      className={cn("flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-body outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50", className)}>
+      className={cn("flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50", className)}>
       <Icon className={cn("size-4 shrink-0", on ? "text-foreground" : "text-muted-foreground")} aria-hidden />
       <span className="min-w-0 flex-1">{label}</span>
       {hint && <span className="font-mono text-code text-faint">{hint}</span>}
@@ -2303,7 +2303,7 @@ export function NewSessionView({
           modal ? "" : compact ? "justify-center p-3" : "",
         )}
       >
-        <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)]", !compact && !modal && (desk ? "px-6 pt-2 pb-4 @max-[520px]:px-3.5" : "my-auto px-6 py-8 @max-[520px]:px-3.5"))}>
+        <div className={cn("mx-auto w-full max-w-[var(--conversation-max-width,780px)]", !compact && !modal && (desk ? "px-6 pt-2 pb-4 max-[900px]:px-4" : "my-auto px-6 py-8 max-[900px]:px-4"))}>
           {!desk && greeting}
           <DictationStatus dictation={dictation} />
 
@@ -2678,7 +2678,7 @@ export function NewSessionView({
                         size="icon-sm"
                         aria-label="Add context and options"
                         data-testid="new-session-add-context"
-                        className="relative size-7 shrink-0 rounded-[9px] text-muted-foreground hover:bg-veil-raised hover:text-foreground"
+                        className="relative size-7 shrink-0 rounded-md text-muted-foreground hover:bg-veil-raised hover:text-foreground"
                         disabled={busy}
                       >
                         <Plus className="size-4" />
@@ -2693,7 +2693,7 @@ export function NewSessionView({
                       collisionPadding={12}
                       sticky="always"
                       data-testid="new-session-plus-popover"
-                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-[14px] bg-popover p-1.5 text-body text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
+                      className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl bg-popover p-1.5 text-body text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
                     >
                       {attachAllowed && <PlusRow icon={Paperclip} label={attachAnyFile ? "Attach files or images" : "Attach images"} data-testid="new-session-attach-action" onClick={() => { setPlusMenuOpen(false); void attach.chooseFiles(); }} />}
                       {(remote ? !!remoteFiles : projectless ? !!quickCwd : !!project) && (
@@ -2776,7 +2776,7 @@ export function NewSessionView({
                       data-testid="agent-menu"
                       aria-label={`${modelText}${effortText ? ` ${effortText}` : ""}${menuSelection.account ? ` on ${menuSelection.account.label}` : ""}`}
                       title={`${menuSelection.harness?.name ?? "Agent"}${menuSelection.account ? ` · ${menuSelection.account.label}` : ""} · ${modeText}`}
-                      className="flex h-8 min-w-0 items-center gap-1.5 rounded-[9px] px-2 text-body text-muted-foreground outline-none transition-colors hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
+                      className="flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-body text-muted-foreground outline-none transition-colors hover:bg-(--control) hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:opacity-50"
                     >
                       {menuSelection.harness && <AgentMark id={menuSelection.harness.id} className="size-3.5 shrink-0" decorative brand />}
                       <span className="truncate font-medium text-foreground/90" data-testid="agent-model">{modelText}</span>

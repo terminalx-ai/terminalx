@@ -84,7 +84,7 @@ function AntigravityCode({ signIn }: { signIn: ReturnType<typeof useAntigravityS
             aria-label="Sign-in code"
             placeholder="Code or address"
             data-testid="setup-agy-code"
-            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+            className="tx-field h-8 min-w-0 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
           />
           <Button variant="secondary" disabled={busy || !code.trim()} data-testid="setup-agy-submit" onClick={send}>Finish sign-in</Button>
         </div>

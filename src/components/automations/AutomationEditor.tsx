@@ -958,7 +958,7 @@ export function AutomationEditor({
   if (!open) return null;
 
   const canvasBody = (
-    <div className={cn("mx-auto w-full", presentation === "inline" ? "max-w-4xl px-4 @min-[640px]/page:px-8" : "max-w-3xl")}>
+    <div className={cn("mx-auto w-full", presentation === "inline" ? "max-w-4xl px-4 min-[900px]:px-6" : "max-w-3xl")}>
       {/* Row 1: Borderless large inline Title + amber Required pill + Cancel/Create actions */}
       <div className="flex min-h-9 flex-wrap items-center justify-between gap-3">
         <div className="flex min-h-9 min-w-[min(100%,14rem)] flex-1 flex-wrap items-center gap-2.5">
@@ -1032,7 +1032,7 @@ export function AutomationEditor({
                   key={token}
                   type="button"
                   onClick={() => insertPromptToken(token)}
-                  className="tx-control tx-pressable rounded-[8px] px-2 py-0.5 font-mono text-code text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45"
+                  className="tx-control tx-pressable rounded-md px-2 py-0.5 font-mono text-code text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45"
                 >
                   {token}
                 </button>
@@ -1251,7 +1251,7 @@ export function AutomationEditor({
                         }
                       }}
                       placeholder="YYYY-MM-DD"
-                      className="tx-field h-8 w-28 rounded-[10px] bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60"
+                      className="tx-field h-8 w-28 rounded-lg bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60"
                     />
                     <span>at</span>
                     <OnyxTimePicker

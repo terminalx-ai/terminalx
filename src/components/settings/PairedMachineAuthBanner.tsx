@@ -249,7 +249,7 @@ function PairedMachineAuthRow({
                   onChange={(e) => setExchangeCode(e.target.value)}
                   placeholder="Paste authorization code"
                   aria-label="Authorization code"
-                  className="h-8 flex-1 basis-48 rounded-[10px]"
+                  className="h-8 flex-1 basis-48 rounded-lg"
                 />
                 <Button size="sm" variant="outline" disabled={!exchangeCode.trim()} onClick={() => void submitCodeExchange()}>
                   Complete sign-in

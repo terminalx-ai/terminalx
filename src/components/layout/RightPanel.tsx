@@ -1971,7 +1971,7 @@ export const RightPanel = memo(function RightPanel({
         <span
           aria-hidden
           className={cn(
-            "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-[9px] border border-hairline-strong bg-popover shadow-surface transition-opacity duration-150",
+            "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-md border border-hairline-strong bg-popover shadow-surface transition-opacity duration-150",
             isResizing
               ? "border-accent bg-accent opacity-100"
               : "opacity-0 group-hover/sash:opacity-90 group-focus-visible/sash:border-accent group-focus-visible/sash:bg-accent group-focus-visible/sash:opacity-100",

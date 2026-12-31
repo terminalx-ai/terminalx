@@ -180,7 +180,7 @@ export function BotHostPicker({
           >
             {showSearch && (
               <div className="border-b border-hairline p-2">
-                <label className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-2.5 text-body">
+                <label className="tx-field flex h-8 items-center gap-2 rounded-lg px-2.5 text-body">
                   <Search className="size-3.5 shrink-0 text-faint" />
                   <input
                     ref={searchRef}
@@ -250,7 +250,7 @@ export function BotHostPicker({
         aria-expanded={open}
         aria-invalid={Boolean(errorText) || undefined}
         className={cn(
-          "tx-control tx-pressable flex h-9 w-full items-center gap-2.5 rounded-[10px] px-3 text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 text-foreground",
+          "tx-control tx-pressable flex h-9 w-full items-center gap-2.5 rounded-lg px-3 text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 text-foreground",
           errorText && "ring-2 ring-destructive/45",
         )}
         data-testid="new-bot-host-trigger"

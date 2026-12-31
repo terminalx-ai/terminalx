@@ -182,7 +182,7 @@ export function SideQuestionDrawer({
 
       <form
         onSubmit={(event) => void submit(event)}
-        className="mx-3 mb-2 flex h-9 items-center gap-1.5 rounded-[10px] pr-1 pl-3 tx-field"
+        className="mx-3 mb-2 flex h-9 items-center gap-1.5 rounded-lg pr-1 pl-3 tx-field"
       >
         <input
           ref={inputRef}

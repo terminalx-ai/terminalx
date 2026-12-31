@@ -667,7 +667,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
               </button>
             </div>
             {turnSearchOpen && (
-              <div className="flex min-w-0 flex-1 basis-28 max-w-52 items-center gap-1 tx-search rounded-[8px] px-2 py-0.5 transition-colors focus-within:ring-2 focus-within:ring-ring/40">
+              <div className="flex min-w-0 flex-1 basis-28 max-w-52 items-center gap-1 tx-search rounded-md px-2 py-0.5 transition-colors focus-within:ring-2 focus-within:ring-ring/40">
                 <Search aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                 <input
                   type="text"
@@ -683,7 +683,7 @@ function ScopedChanges({ openFileAction: hostOpenFileAction, source, events, ver
                     type="button"
                     aria-label="Clear file filter"
                     onClick={() => setTurnSearchQuery("")}
-                    className="grid size-4 shrink-0 place-items-center rounded-[8px] text-muted-foreground outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
+                    className="grid size-4 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
                   >
                     <X aria-hidden className="size-3" />
                   </button>

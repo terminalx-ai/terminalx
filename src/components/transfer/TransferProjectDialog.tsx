@@ -570,7 +570,7 @@ export function TransferProjectDialog({
                         autoComplete="off"
                         placeholder={DEFAULT_REMOTE_PARENT}
                         onChange={(event) => setRemoteParent(event.target.value)}
-                        className="tx-field h-8 w-full min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-code outline-none placeholder:text-faint disabled:opacity-60"
+                        className="tx-field h-8 w-full min-w-0 rounded-lg bg-transparent px-3 font-mono text-code outline-none placeholder:text-faint disabled:opacity-60"
                       />
                     </div>
                   )}

@@ -24,7 +24,7 @@ import { confirmInApp } from "@/lib/confirm";
 import { cn } from "@/lib/cn";
 
 const ROUNDS = ["1", "2", "3", "4", "5"];
-const COMMAND_INPUT = "h-8 w-full min-w-0 tx-field rounded-[10px] px-2.5 font-mono text-code text-foreground outline-none placeholder:text-placeholder @[480px]:w-56";
+const COMMAND_INPUT = "h-8 w-full min-w-0 tx-field rounded-lg px-2.5 font-mono text-code text-foreground outline-none placeholder:text-placeholder @[480px]:w-56";
 
 const LINES_INPUT = "resize-y rounded-md bg-well px-2 py-1.5 font-mono text-code outline-none placeholder:text-placeholder focus-visible:ring-2 focus-visible:ring-ring/40";
 const linesOf = (typed: string) => typed.split("\n").map((line) => line.trim()).filter(Boolean);

@@ -144,7 +144,7 @@ export function TaskDagDock({
               <input
                 type="text" value={gateReasons[node.id] ?? ""} onChange={(event) => setGateReasons((prev) => ({ ...prev, [node.id]: event.target.value }))}
                 placeholder="Add a note, if you like" aria-label={`Note on ${node.title}`} data-testid={`dag-gate-reason-${node.id}`}
-                className="tx-field h-7 rounded-[9px] bg-transparent px-2.5 text-body text-foreground outline-none placeholder:text-faint"
+                className="tx-field h-7 rounded-md bg-transparent px-2.5 text-body text-foreground outline-none placeholder:text-faint"
               />
               <div className="flex items-center gap-1.5">
                 <Button size="sm" variant="accent" data-testid={`dag-gate-approve-${node.id}`} onClick={() => submitGateDecision(node.id, "approved")}>Approve</Button>

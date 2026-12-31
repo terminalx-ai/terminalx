@@ -114,7 +114,7 @@ export function NeedsBadge({ needs, className }: { needs: readonly Need[]; class
   const reasons = needs.map((need) => need.text).join("\n");
   return (
     <span role="img" aria-label={`${label}: ${needs.length}`} title={`${label}\n${reasons}`} data-needs={kind} data-testid="lead-needs"
-      className={cn("inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] bg-warning/14 px-1.5 text-body font-medium tabular-nums text-warning", className)}>
+      className={cn("inline-flex h-[18px] shrink-0 items-center gap-1 rounded-sm bg-warning/14 px-1.5 text-body font-medium tabular-nums text-warning", className)}>
       <Icon aria-hidden className="size-3" />{needs.length}
     </span>
   );

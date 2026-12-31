@@ -165,7 +165,7 @@ export function TurnTrackPill({
             }}
             onKeyDown={(event) => handleKeyDown(event, option.id)}
             className={cn(
-              "inline-flex items-center gap-1 rounded-[6px] px-2.5 py-0.5 font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
+              "inline-flex items-center gap-1 rounded-sm px-2.5 py-0.5 font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50",
               checked ? activeTone : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
               isDisabled && "cursor-not-allowed opacity-45 hover:bg-transparent hover:text-muted-foreground",
             )}
@@ -175,7 +175,7 @@ export function TurnTrackPill({
             {option.id === "queue" && queuedCount > 0 && (
               <span
                 data-testid="turn-track-queue-count"
-                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-[6px] bg-veil-strong px-1 font-mono text-code leading-tight text-foreground tabular-nums"
+                className="ml-0.5 inline-flex min-w-4 items-center justify-center rounded-sm bg-veil-strong px-1 font-mono text-code leading-tight text-foreground tabular-nums"
               >
                 {queuedCount}
               </span>
@@ -226,7 +226,7 @@ export function TurnTrackChip({
           <Icon aria-hidden className="size-3.5 shrink-0" />
           <span>{current.label}</span>
           {effectiveValue === "queue" && queuedCount > 0 && (
-            <span className="inline-flex min-w-4 items-center justify-center rounded-[9px] bg-veil-strong px-1 font-mono text-support leading-tight text-foreground tabular-nums">{queuedCount}</span>
+            <span className="inline-flex min-w-4 items-center justify-center rounded-md bg-veil-strong px-1 font-mono text-support leading-tight text-foreground tabular-nums">{queuedCount}</span>
           )}
           <ChevronDown aria-hidden className="size-3 text-faint" />
         </Button>

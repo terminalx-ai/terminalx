@@ -191,7 +191,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
         <span className="shrink-0 text-body font-medium text-foreground/90">Queued messages</span>
         <span
           data-testid="held-count"
-          className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-[8px] bg-veil-strong px-1.5 text-support font-medium tabular-nums text-muted-foreground"
+          className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-md bg-veil-strong px-1.5 text-support font-medium tabular-nums text-muted-foreground"
         >
           {count}
         </span>
@@ -292,7 +292,7 @@ export function HeldQueueTray({ queue, onChange, disabled, busy, scope = "held",
             {attachment.image ? <Image aria-hidden className="size-3 shrink-0" /> : <FileText aria-hidden className="size-3 shrink-0" />}
             <span className="truncate">{attachment.name}</span>
           </span>)}
-          {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-[6px] bg-pill-waiting-bg px-1.5 text-support text-pill-waiting-fg" data-testid="held-moved-back">
+          {wentBack && <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-pill-waiting-bg px-1.5 text-support text-pill-waiting-fg" data-testid="held-moved-back">
             <Undo2 aria-hidden className="size-2.5" />moved back
           </span>}
           <span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">

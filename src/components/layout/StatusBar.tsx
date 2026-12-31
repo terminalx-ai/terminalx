@@ -1126,8 +1126,8 @@ function AgentUsageDetail({
           return (
             <div key={window.key}>
               <div className="mb-1.5 text-dense font-medium">{detailWindowLabel(window)}</div>
-              <div className="h-1.5 overflow-hidden rounded-[8px] bg-hairline-strong">
-                <div className={cn("h-full rounded-[8px]", usageMeterClass(window, now))} style={{ width: `${shownPercent(window, percent)}%` }} />
+              <div className="h-1.5 overflow-hidden rounded-md bg-hairline-strong">
+                <div className={cn("h-full rounded-md", usageMeterClass(window, now))} style={{ width: `${shownPercent(window, percent)}%` }} />
               </div>
               <div className="mt-1 flex items-center justify-between gap-3 text-support tabular-nums text-muted-foreground">
                 <span>{shown}% {percent}{usageStale(window, now) ? " (last known)" : ""}</span>

@@ -346,7 +346,7 @@ export function CheckLogTab({ entry, visible }: { entry: CheckLogEditorEntry; vi
 
 function Segment({ selected, onSelect, children }: { selected: boolean; onSelect: () => void; children: ReactNode }) {
   return <button type="button" role="radio" aria-checked={selected} onClick={onSelect}
-    className={cn("flex h-6 items-center rounded-[5px] px-2 text-dense whitespace-nowrap", selected ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:text-foreground")}>{children}</button>;
+    className={cn("flex h-6 items-center rounded-sm px-2 text-dense whitespace-nowrap", selected ? "bg-veil-strong text-foreground" : "text-muted-foreground hover:text-foreground")}>{children}</button>;
 }
 
 /** A memoized log line in its terminal colours, with what Find in log looks for marked. */

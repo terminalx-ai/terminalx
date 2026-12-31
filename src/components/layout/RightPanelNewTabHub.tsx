@@ -210,7 +210,7 @@ export function RightPanelSubagentTab({
             </div>
           </div>
         </div>
-        <span className="tx-quiet shrink-0 rounded-[6px] px-2 py-0.5 font-mono text-code text-muted-foreground">
+        <span className="tx-quiet shrink-0 rounded-sm px-2 py-0.5 font-mono text-code text-muted-foreground">
           {worker.model || "inherited"}
         </span>
       </div>
@@ -706,7 +706,7 @@ export function RightPanelNewTabHub({
       {/* Search or a URL, with the rest of the panel's actions in the menu beside it */}
       <div className="flex items-center gap-1 px-0.5">
         <form onSubmit={handleSubmit} className="flex min-w-0 flex-1 items-center">
-          <div className="flex h-8 min-w-0 flex-1 items-center gap-2 tx-search rounded-[10px] px-2.5 transition-colors focus-within:ring-2 focus-within:ring-ring/40">
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-2 tx-search rounded-lg px-2.5 transition-colors focus-within:ring-2 focus-within:ring-ring/40">
             <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
             <input
               type="text"
@@ -722,7 +722,7 @@ export function RightPanelNewTabHub({
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setQuery("")}
-                className="grid size-4 shrink-0 place-items-center rounded-[10px] text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
+                className="grid size-4 shrink-0 place-items-center rounded-lg text-faint outline-none hover:bg-veil-strong hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50"
               >
                 <X aria-hidden className="size-3" />
               </button>
@@ -1329,7 +1329,7 @@ export function RightPanelSideQuestionTab({
                 data-testid="side-question-snapshot-toggle"
                 aria-expanded={showSnapshot}
                 onClick={() => setShowSnapshot((prev) => !prev)}
-                className="tx-control inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-support text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                className="tx-control inline-flex items-center gap-1 rounded-sm px-2 py-0.5 text-support text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                 title="Inspect inherited session context snapshot"
               >
                 <span className="tabular-nums">
@@ -1444,7 +1444,7 @@ export function RightPanelSideQuestionTab({
                   aria-label="Copy side question"
                   data-testid={`side-question-copy-${msg.id}`}
                   onClick={() => handleCopy(msg.id, msg.text)}
-                  className="inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-muted-foreground transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+                  className="inline-flex items-center gap-1 rounded-sm px-2 py-0.5 text-muted-foreground transition-colors outline-none hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   {copiedId === msg.id ? (
                     <Check aria-hidden className="size-3 text-add" />
@@ -1458,7 +1458,7 @@ export function RightPanelSideQuestionTab({
                     type="button"
                     data-testid={`side-question-insert-${msg.id}`}
                     onClick={() => handleInsertIntoChat(msg.id, msg.text)}
-                    className="tx-control inline-flex items-center gap-1 rounded-[6px] px-2.5 py-0.5 font-medium text-foreground transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    className="tx-control inline-flex items-center gap-1 rounded-sm px-2.5 py-0.5 font-medium text-foreground transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                   >
                     {insertedId === msg.id ? (
                       <Check aria-hidden className="size-3 text-add" />
@@ -1713,7 +1713,7 @@ export function RightPanelPluginsTab({
           </Button>
         </div>
 
-        <div className="flex h-8 min-w-0 items-center gap-2 rounded-[12px] border border-hairline bg-well px-3 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20">
+        <div className="flex h-8 min-w-0 items-center gap-2 rounded-lg border border-hairline bg-well px-3 transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20">
           <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
           <input
             type="text"
@@ -1729,7 +1729,7 @@ export function RightPanelPluginsTab({
               type="button"
               aria-label="Clear plugin search"
               onClick={() => setQuery("")}
-              className="grid size-4 shrink-0 place-items-center rounded-[12px] text-faint hover:bg-veil-strong hover:text-foreground"
+              className="grid size-4 shrink-0 place-items-center rounded-lg text-faint hover:bg-veil-strong hover:text-foreground"
             >
               <X aria-hidden className="size-3" />
             </button>

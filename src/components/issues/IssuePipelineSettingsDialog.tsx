@@ -37,7 +37,7 @@ function SwitchDefaultControl({ choice, onChange, disabled, "aria-label": ariaLa
 }
 
 const REVIEWER_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
-const LOCAL_CMD_INPUT = "h-8 min-w-0 tx-field rounded-[10px] px-2.5 text-body text-foreground outline-none disabled:opacity-60";
+const LOCAL_CMD_INPUT = "h-8 min-w-0 tx-field rounded-lg px-2.5 text-body text-foreground outline-none disabled:opacity-60";
 
 const REVIEWER_AGENTS = [
   { id: "claude", name: "Claude Code" },

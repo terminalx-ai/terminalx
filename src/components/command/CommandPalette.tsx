@@ -2078,7 +2078,7 @@ export function CommandPalette({
         overlayClassName="bg-(--scrim)"
         data-testid="command-palette-dialog"
         className={cn(
-          "bottom-auto top-24 max-h-[min(40rem,calc(100dvh-8rem))] gap-0 overflow-hidden rounded-[16px] border-0 bg-popover p-0 shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]",
+          "bottom-auto top-24 max-h-[min(40rem,calc(100dvh-8rem))] gap-0 overflow-hidden rounded-xl border-0 bg-popover p-0 shadow-[0_24px_80px_rgba(0,0,0,0.52),inset_0_0_0_0.5px_var(--border)]",
           orgFooter && "flex flex-col",
         )}
         onOpenAutoFocus={(event) => {
@@ -2146,7 +2146,7 @@ export function CommandPalette({
                   aria-selected={tab === item.id}
                   tabIndex={-1}
                   className={cn(
-                    "flex h-7 shrink-0 items-center rounded-[9px] px-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "flex h-7 shrink-0 items-center rounded-md px-2.5 text-body font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                     tab === item.id
                       ? "bg-(--control-hover) text-foreground"
                       : "text-muted-foreground hover:bg-veil-raised hover:text-foreground",

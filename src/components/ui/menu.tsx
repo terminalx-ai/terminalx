@@ -38,7 +38,7 @@ export const DropdownMenuRadioGroup = Prim.RadioGroup;
 const COLLISION_PADDING = 12;
 
 const contentClass =
-  "z-(--z-menu) min-w-[10rem] overflow-x-hidden overflow-y-auto overscroll-contain rounded-[14px] bg-popover p-1.5 text-popover-foreground shadow-elevated hairline scrollbar-thin animate-menu-in";
+  "z-(--z-menu) min-w-[10rem] overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl bg-popover p-1.5 text-popover-foreground shadow-elevated hairline scrollbar-thin animate-menu-in";
 
 const dropdownHeightClass =
   "max-h-[min(var(--radix-dropdown-menu-content-available-height),32rem,calc(100dvh-24px))] max-w-[min(var(--radix-dropdown-menu-content-available-width),calc(100vw-24px))]";
@@ -152,7 +152,7 @@ export function DropdownMenuSearch({ onKeyDownCapture, ...props }: React.InputHT
 }
 
 const itemClass =
-  "relative flex cursor-default select-none items-center gap-2.5 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-body outline-none data-[highlighted]:bg-(--control-hover) data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
+  "relative flex cursor-default select-none items-center gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-body outline-none data-[highlighted]:bg-(--control-hover) data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
 
 /** A row that opens a submenu, styled as an item; the arrow at its end says so. */
 export const DropdownMenuSubTrigger = React.forwardRef<
@@ -160,7 +160,7 @@ export const DropdownMenuSubTrigger = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof Prim.SubTrigger>
 >(({ className, children, ...props }, ref) => (
   <Prim.SubTrigger ref={ref} className={cn(itemClass, "data-[state=open]:bg-(--control)", className)} {...props}>
-    <span className="flex min-w-0 flex-1 items-center gap-2.5">{children}</span>
+    <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
     <ChevronRight className="shrink-0 size-3.5! text-faint!" />
   </Prim.SubTrigger>
 ));
@@ -187,7 +187,7 @@ export const DropdownMenuCheckboxItem = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof Prim.CheckboxItem> & { indicator?: "end" | "box" }
 >(({ className, children, indicator = "end", ...props }, ref) => indicator === "box" ? (
   <Prim.CheckboxItem ref={ref} className={cn(itemClass, "group/check", className)} {...props}>
-    <span aria-hidden className="grid size-3.5 shrink-0 place-items-center rounded-[4px] border border-muted-foreground/60 group-data-[state=checked]/check:border-transparent group-data-[state=checked]/check:bg-accent">
+    <span aria-hidden className="grid size-3.5 shrink-0 place-items-center rounded-xs border border-muted-foreground/60 group-data-[state=checked]/check:border-transparent group-data-[state=checked]/check:bg-accent">
       <Prim.ItemIndicator className="contents">
         <Check className="size-2.5! text-accent-foreground!" />
       </Prim.ItemIndicator>
@@ -218,7 +218,7 @@ export const DropdownMenuRadioItem = React.forwardRef<
 DropdownMenuRadioItem.displayName = "DropdownMenuRadioItem";
 
 export function DropdownMenuLabel({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("px-2.5 pb-1 pt-1.5 text-support font-medium text-faint", className)} {...props} />;
+  return <div className={cn("px-2 pb-1 pt-1.5 text-support font-medium text-faint", className)} {...props} />;
 }
 
 export function DropdownMenuSeparator({ className }: { className?: string }) {
@@ -341,7 +341,7 @@ export const ContextMenuSubTrigger = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof Ctx.SubTrigger>
 >(({ className, children, ...props }, ref) => (
   <Ctx.SubTrigger ref={ref} className={cn(itemClass, "data-[state=open]:bg-(--control)", className)} {...props}>
-    <span className="flex min-w-0 flex-1 items-center gap-2.5">{children}</span>
+    <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
     <ChevronRight className="shrink-0 size-3.5! text-faint!" />
   </Ctx.SubTrigger>
 ));

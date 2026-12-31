@@ -84,7 +84,7 @@ export function AppearanceTypographyRows() {
                       }
                     }}
                     placeholder="For example JetBrains Mono"
-                    className="tx-field h-8 min-w-44 flex-1 rounded-[10px] px-3 text-body text-foreground outline-none placeholder:text-faint"
+                    className="tx-field h-8 min-w-44 flex-1 rounded-lg px-3 text-body text-foreground outline-none placeholder:text-faint"
                   />
                   <Button size="sm" variant="outline" onClick={applyCodeCustom}>
                     Apply
@@ -147,7 +147,7 @@ export function AppearanceTypographyRows() {
                   if (sanitizeFontName(terminalDraft) !== prefs.terminalFont) applyTerminalFont();
                 }}
                 placeholder="Leave empty for Geist Mono"
-                className="tx-field h-8 min-w-0 flex-1 rounded-[10px] px-3 text-body text-foreground outline-none placeholder:text-faint"
+                className="tx-field h-8 min-w-0 flex-1 rounded-lg px-3 text-body text-foreground outline-none placeholder:text-faint"
               />
               <Button size="sm" variant="outline" onClick={applyTerminalFont}>
                 Apply

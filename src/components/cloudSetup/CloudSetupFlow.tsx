@@ -153,7 +153,7 @@ export function CloudSetupFlow({ target, onExit, onDone }: { target: CloudSetupT
           style={{ paddingLeft: unscaledTitlebarInset(isMac ? 78 : 14) }}
         >
           <div className="flex min-w-0 items-center gap-2">
-            <span className="grid size-5 shrink-0 place-items-center rounded-[5px] bg-foreground font-mono text-code font-bold text-background" aria-hidden>
+            <span className="grid size-5 shrink-0 place-items-center rounded-sm bg-foreground font-mono text-code font-bold text-background" aria-hidden>
               {">_"}
             </span>
             <span className="shrink-0 text-body font-medium text-foreground">Cloud setup</span>

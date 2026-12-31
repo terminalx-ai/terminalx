@@ -258,13 +258,13 @@ export function SwarmPostMessageCard({ call, defaultOpen, linkContext }: ToolCar
         {mentions.slice(0, 2).map((mention) => (
           <span
             key={mention}
-            className="shrink-0 rounded-[6px] bg-surface-subtle px-2 py-0.5 font-mono text-code text-foreground/90"
+            className="shrink-0 rounded-sm bg-surface-subtle px-2 py-0.5 font-mono text-code text-foreground/90"
           >
             {mention}
           </span>
         ))}
         {isDonePost && (
-          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] bg-pill-success-bg px-2 py-0.5 text-body font-medium text-pill-success-fg">
+          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-sm bg-pill-success-bg px-2 py-0.5 text-body font-medium text-pill-success-fg">
             <Check className="size-3 shrink-0" aria-hidden />
             Done
           </span>

@@ -76,7 +76,7 @@ export function FastModeMenuRow({
             aria-hidden
             data-testid="fast-mode-state"
             className={cn(
-              "inline-flex h-4 w-7 shrink-0 items-center rounded-[8px] p-0.5 transition-colors",
+              "inline-flex h-4 w-7 shrink-0 items-center rounded-md p-0.5 transition-colors",
               effectiveOn ? "justify-end bg-accent" : "justify-start bg-veil-strong",
               !supported && "opacity-40",
             )}

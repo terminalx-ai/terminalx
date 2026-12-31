@@ -67,6 +67,10 @@ Something with an order of work uses `Steps`, one step open at a time. Something
 - An answer uses prose (15/24, pretty wrapping, about 72 characters per line). Code, paths, branches and commands use `text-code` (13/20). Geist Mono leads by default. Keep file trees, diffs and compact tables in `text-dense` (13/18).
 - Use the shared scale in `typeScale.css`. Leading follows the letters and the interface floor is 12 even on Small. Phone roles live in `ui/typography.ts`, exported by the theme, on the system face with Dynamic Type. Leave editable phone inputs at native sizes.
 
+- Space follows 4, 8, 12, 16, 24, 32 and 48. Keep a mark 6–8 from its word, lines of a row 2–4 apart. A tight 2 or 6 belongs inside a control. Stack rows without a gap, with 8–10 padding above and below. Leave 8 after a heading and 32 between sections.
+- Use a 24 page inset (16 below 900). Align page names, headings, row contents and the message box. Hold marks in a 16 or 20 column and times at the far edge. Button heights are 24 for a compact icon, 28 for a row or toolbar, 32 by default and 40 for a dialog or touch.
+- Use named corners. For a nested control subtract the inset from the outer radius. Run `pnpm lint:spacing` and lower the saved limits with `--tighten` when removing exceptions.
+
 ## Motion
 
 - A press answers within a frame. A button that waits shows it in place (`busy`) and keeps its width.

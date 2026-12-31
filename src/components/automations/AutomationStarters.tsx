@@ -76,7 +76,7 @@ function LabelInput({ value, onChange, name }: { value: string; onChange: (next:
       autoCorrect="off"
       aria-invalid={!!labelProblem(value, TICKET_LABEL_LIMIT) || undefined}
       onChange={(event) => onChange(event.target.value)}
-      className="tx-field h-8 min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-code text-foreground outline-none aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60"
+      className="tx-field h-8 min-w-0 rounded-lg bg-transparent px-3 font-mono text-code text-foreground outline-none aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60"
     />
   );
 }

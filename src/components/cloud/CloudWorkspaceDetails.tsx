@@ -174,7 +174,7 @@ function WorkspaceDetailsControl({ item }: { item: CloudWorkspaceListItem }) {
   const [restart, setRestart] = useState(false);
   return <>
     {workspaceRestarting(item) && <span role="status" title="TerminalX will try to reattach open tabs when the VM is back." data-testid="cloud-workspace-restarting"
-      className="flex shrink-0 items-center gap-1 rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-support text-muted-foreground">
+      className="flex shrink-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-0.5 text-support text-muted-foreground">
       <ProcessingMark tone="current" decorative className="size-3" /> Restarting
     </span>}
     <Popover.Root open={open} onOpenChange={setOpen}>

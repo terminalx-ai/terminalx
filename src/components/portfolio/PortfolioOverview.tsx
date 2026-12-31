@@ -84,7 +84,7 @@ export function PortfolioOverview({ rows, hostOptions, hostFilter, onHostFilterC
       }}
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setCreating(false); } }}
     >
-      <input autoFocus aria-label="New workstream name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Release readiness" className="tx-field h-8 min-w-40 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint" />
+      <input autoFocus aria-label="New workstream name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Release readiness" className="tx-field h-8 min-w-40 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint" />
       <Button type="submit" variant="secondary" busy={busy === "create"} disabled={!name.trim()}>Create</Button>
       <Button variant="ghost" onClick={() => { setCreating(false); setName(""); }}>Cancel</Button>
     </form>

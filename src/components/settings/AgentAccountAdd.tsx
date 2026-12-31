@@ -85,7 +85,7 @@ function KeyForm({ harness, agentName, onAdded, onClose }: { harness: AgentAccou
     }
   };
   return <div className="mt-3 grid max-w-md gap-2">
-    <div className="tx-field flex h-9 min-w-0 items-center gap-1 rounded-[11px] ps-3 pe-1.5">
+    <div className="tx-field flex h-9 min-w-0 items-center gap-1 rounded-lg ps-3 pe-1.5">
       <input aria-label={KEY_LABEL[harness]} type={shown ? "text" : "password"} value={key} autoComplete="off" spellCheck={false} placeholder={KEY_PLACEHOLDER[harness]}
         onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(); }}
         className="min-w-0 flex-1 bg-transparent font-mono text-code outline-none placeholder:text-faint" />

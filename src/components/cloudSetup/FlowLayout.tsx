@@ -91,4 +91,4 @@ export function StepFold({ title, answer, defaultOpen, children, ...props }: { t
 }
 
 /** The look of every place to type in the setup. */
-export const FIELD_CLASS = "tx-field h-9 max-w-full rounded-[10px] bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-60";
+export const FIELD_CLASS = "tx-field h-9 max-w-full rounded-lg bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-60";

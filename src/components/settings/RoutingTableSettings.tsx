@@ -140,7 +140,7 @@ export function RoutingTableSettings({ settings, project, save }: {
         {PIECE_KINDS.map(({ kind, usedFor }) => (
           <div key={kind} role="row" data-kind={kind} className={cn("grid items-center gap-x-3 border-b border-hairline px-4 py-1.5 last:border-b-0", grid)}>
             <div role="cell" className="min-w-0" title={usedFor}>
-              <span className="inline-flex h-5 items-center rounded-[5px] bg-veil-raised px-1.5 font-mono text-dense text-muted-foreground">{kind}</span>
+              <span className="inline-flex h-5 items-center rounded-sm bg-veil-raised px-1.5 font-mono text-dense text-muted-foreground">{kind}</span>
               {!project && <span className="mt-0.5 block text-support leading-4 text-faint @[860px]/routing:hidden">{usedFor}</span>}
             </div>
             <div role="cell" className="hidden truncate text-support text-muted-foreground @[860px]/routing:block">{usedFor}</div>

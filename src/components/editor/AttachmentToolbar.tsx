@@ -91,7 +91,7 @@ export function AttachmentToolbar({ path, name, sentAt, markdown = false, viewMo
             <span className="min-w-0 max-w-full shrink-0 truncate">{shown.slice(slash)}</span>
           </span>
           {sent && (
-            <span className="hidden shrink-0 rounded-[10px] bg-veil-raised px-1.5 py-px text-support whitespace-nowrap text-muted-foreground @min-[600px]/editor-toolbar:inline" data-testid="attachment-sent">
+            <span className="hidden shrink-0 rounded-lg bg-veil-raised px-1.5 py-px text-support whitespace-nowrap text-muted-foreground @min-[600px]/editor-toolbar:inline" data-testid="attachment-sent">
               {sent}
             </span>
           )}

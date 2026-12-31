@@ -31,6 +31,6 @@ export function TerminalMoveButton({ id, docked }: { id: string; docked: boolean
   return <>
     {/* Beside the button in its own row, never over the terminal's output. */}
     {error && <span role="alert" title={error} className="min-w-0 max-w-80 truncate text-dense text-destructive">{error}</span>}
-    <button type="button" disabled={pending} onClick={() => void move()} className="tx-control flex h-7 shrink-0 items-center gap-1.5 rounded-[9px] px-2.5 text-dense font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50">{docked ? <LayoutPanelBottomUndock className="size-3.5" aria-hidden /> : <LayoutPanelBottomDock className="size-3.5" aria-hidden />}{docked ? "Move to tab" : "Move to dock"}</button>
+    <button type="button" disabled={pending} onClick={() => void move()} className="tx-control flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-dense font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50">{docked ? <LayoutPanelBottomUndock className="size-3.5" aria-hidden /> : <LayoutPanelBottomDock className="size-3.5" aria-hidden />}{docked ? "Move to tab" : "Move to dock"}</button>
   </>;
 }

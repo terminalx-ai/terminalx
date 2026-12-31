@@ -96,7 +96,7 @@ export function IssueListFilters(props: IssueFilterProps) {
         <Popover.Portal>
           <Popover.Content ref={panel} onCloseAutoFocus={returnFocusAfterKeyboardOnly} onKeyDown={moveBetweenLines} aria-label={page ? PAGE_NAME[page] : "Filter issues"} sideOffset={4} align="end" collisionPadding={12} sticky="always" className={popoverClass}>
             {page && (
-              <button type="button" onClick={() => turn(null)} className="m-1.5 mb-0 flex h-7 shrink-0 items-center gap-1 self-start rounded-[8px] pe-2.5 ps-1.5 text-body text-muted-foreground outline-none hover:bg-(--control-hover) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
+              <button type="button" onClick={() => turn(null)} className="m-1.5 mb-0 flex h-7 shrink-0 items-center gap-1 self-start rounded-md pe-2.5 ps-1.5 text-body text-muted-foreground outline-none hover:bg-(--control-hover) hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45">
                 <ChevronLeft aria-hidden className="size-3.5" />All filters
               </button>
             )}
@@ -124,7 +124,7 @@ export function IssueListFilters(props: IssueFilterProps) {
   );
 }
 
-const lineClass = "flex w-full items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-start text-body outline-none hover:bg-(--control-hover) focus-visible:bg-(--control-hover)";
+const lineClass = "flex w-full items-center gap-1.5 rounded-md px-2.5 py-1.5 text-start text-body outline-none hover:bg-(--control-hover) focus-visible:bg-(--control-hover)";
 
 /** Up and Down go from line to line, as in a menu. A text field keeps them for its own list. */
 function moveBetweenLines(event: KeyboardEvent<HTMLDivElement>) {
@@ -241,7 +241,7 @@ function JiraProjectFilter({ filter, teams, onChange }: { filter: IssueListFilte
     );
   }
   return (
-    <label className="tx-field flex h-8 items-center gap-1.5 rounded-[10px] px-3 text-body text-muted-foreground">
+    <label className="tx-field flex h-8 items-center gap-1.5 rounded-lg px-3 text-body text-muted-foreground">
       Project
       <input
         aria-label="Jira project key"
@@ -260,7 +260,7 @@ function JiraProjectFilter({ filter, teams, onChange }: { filter: IssueListFilte
   );
 }
 
-const popoverClass = "z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),26rem,calc(100dvh-24px))] w-72 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[14px] bg-popover text-popover-foreground shadow-elevated hairline outline-none animate-menu-in";
+const popoverClass = "z-(--z-menu) flex max-h-[min(var(--radix-popover-content-available-height),26rem,calc(100dvh-24px))] w-72 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-elevated hairline outline-none animate-menu-in";
 
 function AssigneeChoices({ filter, onChange, choices, viewer }: { filter: IssueListFilter; onChange: (assignee: IssueListFilter["assignee"]) => void; choices: FilterChoices; viewer?: IssueUser | null }) {
   const { assignee } = filter;

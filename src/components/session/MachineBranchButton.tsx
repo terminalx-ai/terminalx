@@ -460,8 +460,8 @@ export function MachineBranchButton({ branch, workspace, keysOnly = false }: { b
               {where}
             </DialogDescription>
           </DialogHeader>
-          {needsMessage && <label className="block text-body font-medium">{pending?.action === "createPr" ? "PR title" : "Commit message"}<input autoFocus className="tx-field mt-1.5 h-9 w-full rounded-[10px] bg-transparent px-3 text-body font-normal outline-none" value={message} onChange={(event) => setMessage(event.target.value)} /></label>}
-          {pending?.action === "createPr" && <label className="mt-3 block text-body font-medium">Description<textarea className="tx-field mt-1.5 min-h-24 w-full rounded-[10px] bg-transparent px-3 py-2 text-body font-normal outline-none" value={body} onChange={(event) => setBody(event.target.value)} /></label>}
+          {needsMessage && <label className="block text-body font-medium">{pending?.action === "createPr" ? "PR title" : "Commit message"}<input autoFocus className="tx-field mt-1.5 h-9 w-full rounded-lg bg-transparent px-3 text-body font-normal outline-none" value={message} onChange={(event) => setMessage(event.target.value)} /></label>}
+          {pending?.action === "createPr" && <label className="mt-3 block text-body font-medium">Description<textarea className="tx-field mt-1.5 min-h-24 w-full rounded-lg bg-transparent px-3 py-2 text-body font-normal outline-none" value={body} onChange={(event) => setBody(event.target.value)} /></label>}
           <DialogFooter>
             <Button variant="ghost" onClick={() => setPending(null)}>Cancel</Button>
             <Button disabled={!pending || (needsMessage && !message.trim())} onClick={() => {

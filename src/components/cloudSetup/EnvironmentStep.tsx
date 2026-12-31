@@ -409,7 +409,7 @@ function SharedVariables({ disabled, onDirtyChange }: { disabled: boolean; onDir
         <>
           <textarea
             aria-label="Shared environment variables, one NAME=value per line"
-            className="tx-field min-h-24 w-full rounded-[10px] bg-transparent px-3 py-2 font-mono text-code leading-5 outline-none"
+            className="tx-field min-h-24 w-full rounded-lg bg-transparent px-3 py-2 font-mono text-code leading-5 outline-none"
             rows={Math.max(3, draft.split("\n").length + 1)}
             spellCheck={false}
             value={draft}
@@ -799,7 +799,7 @@ export function EnvironmentStep(props: StepProps) {
         </FieldLabel>
         <textarea
           id="cloud-setup-install-script"
-          className="tx-field w-full rounded-[10px] bg-transparent px-3.5 py-3 font-mono text-code leading-5 outline-none placeholder:text-faint disabled:opacity-60"
+          className="tx-field w-full rounded-lg bg-transparent px-3.5 py-3 font-mono text-code leading-5 outline-none placeholder:text-faint disabled:opacity-60"
           rows={Math.max(5, draft.installScript.split("\n").length + 1)}
           spellCheck={false}
           placeholder="# Tools every repository needs, for example: apt-get install -y postgresql-client"

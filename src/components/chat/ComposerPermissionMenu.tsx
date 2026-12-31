@@ -180,7 +180,7 @@ export function ComposerPermissionMenu({
                   <span className="flex flex-wrap items-center gap-1.5 text-body font-medium text-foreground">
                     <span>{m.label}</span>
                     {fromSettings && (
-                      <span className="rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-support font-normal text-muted-foreground">
+                      <span className="rounded-sm bg-veil-raised px-1.5 py-0.5 text-support font-normal text-muted-foreground">
                         From settings
                       </span>
                     )}

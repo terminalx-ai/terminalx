@@ -599,7 +599,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                     key={item.id}
                     title={item.label}
                     className={cn(
-                      "grid size-6 place-items-center rounded-[11px] border-2 has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring/40",
+                      "grid size-6 place-items-center rounded-lg border-2 has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring/40",
                       current ? "border-foreground" : "border-transparent",
                       canEdit ? "cursor-pointer" : "cursor-default",
                     )}
@@ -616,7 +616,7 @@ export function ComputeStep({ organization, record, onRecord, contextRevision, o
                         setSaveError(null);
                       }}
                     />
-                    <span aria-hidden className="size-[18px] rounded-[11px]" style={{ background: item.css }} />
+                    <span aria-hidden className="size-[18px] rounded-lg" style={{ background: item.css }} />
                   </label>
                 );
               })}

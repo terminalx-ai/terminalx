@@ -264,7 +264,7 @@ export function SwarmConfigControl({
             data-testid={testId}
             aria-pressed={resolved.enabled}
             className={cn(
-              "h-7 max-w-[200px] gap-1.5 rounded-[9px] px-2 text-body font-medium transition-colors",
+              "h-7 max-w-[200px] gap-1.5 rounded-md px-2 text-body font-medium transition-colors",
               resolved.enabled
                 ? "bg-accent/15 text-accent hover:bg-accent/20"
                 : "text-muted-foreground hover:text-foreground",

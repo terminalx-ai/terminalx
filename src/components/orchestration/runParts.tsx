@@ -16,7 +16,7 @@ import type { CommandRun, Run, RunPiece, RunPlanPiece, Tier } from "@/types/orch
 export type Act = (name: string, work: () => Promise<Run | null>) => Promise<boolean>;
 
 export const codeClass = "rounded bg-veil-raised px-1 font-mono text-code";
-export const fieldClass = "tx-field w-full rounded-[10px] bg-transparent px-3 py-2 text-body text-foreground outline-none placeholder:text-faint disabled:opacity-60";
+export const fieldClass = "tx-field w-full rounded-lg bg-transparent px-3 py-2 text-body text-foreground outline-none placeholder:text-faint disabled:opacity-60";
 
 /**
  * A path, branch or command that may wrap only where a reader would break it: after a `/` and at its spaces,
@@ -110,7 +110,7 @@ export function ModelAndEffort({ piece, disabled, onChange }: { piece: RunPiece;
           type="button" disabled={disabled} data-testid="piece-model-pill"
           aria-label={`Model and effort of ${piece.title}`}
           title={fromKind ? `The ${fromKind} ${fromKind.includes(" and ") ? "were" : "was"} chosen for this kind of work, from Settings` : undefined}
-          className="tx-pressable inline-flex h-7 min-w-0 max-w-full items-center justify-between gap-1 rounded-[9px] px-2 text-body text-foreground outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-60 data-[state=open]:bg-(--control)"
+          className="tx-pressable inline-flex h-7 min-w-0 max-w-full items-center justify-between gap-1 rounded-md px-2 text-body text-foreground outline-none hover:bg-(--control) focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-60 data-[state=open]:bg-(--control)"
         >
           <span className="min-w-0 truncate"><ModelName piece={{ ...piece, tier }} /></span>
           <ChevronDown aria-hidden className="size-3 shrink-0 text-faint" />

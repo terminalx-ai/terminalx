@@ -325,7 +325,7 @@ function TextAction({ className, ...props }: ButtonHTMLAttributes<HTMLButtonElem
 const TINT = { info: "bg-info/15 text-info", accent: "bg-accent/15 text-accent", merged: "bg-merged/15 text-merged", add: "bg-add/15 text-add" } as const;
 
 function Avatar({ login }: { login: string }) {
-  return <span aria-hidden className={cn("grid size-5 shrink-0 place-items-center rounded-[6px] text-support font-semibold", TINT[authorTint(login)])}>{authorInitials(login.split("/").pop() ?? login)}</span>;
+  return <span aria-hidden className={cn("grid size-5 shrink-0 place-items-center rounded-sm text-support font-semibold", TINT[authorTint(login)])}>{authorInitials(login.split("/").pop() ?? login)}</span>;
 }
 
 /** "2h", "18h", "Nov 3": an age at the end of a row. */

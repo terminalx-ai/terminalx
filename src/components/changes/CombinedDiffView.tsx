@@ -804,7 +804,7 @@ export function CombinedDiffView({
           )}
           {reviewViewMode === "flat" && effectiveFilter !== "all" && (
             <button type="button" data-testid="reviewed-filter-clear" aria-label={`Remove filter: ${effectiveFilter === "stale" ? "Changed since viewed" : "Not viewed yet"}`} onClick={() => setReviewedFilter("all")}
-              className="tx-control tx-pressable inline-flex h-6 items-center gap-1 rounded-[8px] ps-2 pe-1.5 text-foreground">
+              className="tx-control tx-pressable inline-flex h-6 items-center gap-1 rounded-md ps-2 pe-1.5 text-foreground">
               {effectiveFilter === "stale" ? "Changed since viewed" : "Not viewed yet"}<X aria-hidden className="size-3 text-faint" />
             </button>
           )}
@@ -882,7 +882,7 @@ export function CombinedDiffView({
                   onClick={() => jumpToFile(idx)}
                   title={file.path}
                   className={cn(
-                    "inline-flex shrink-0 items-center gap-1.5 rounded-[8px] border px-2.5 py-0.5 font-mono text-dense transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                    "inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-0.5 font-mono text-dense transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                     isActive
                       ? "border-accent/50 bg-accent/12 font-medium text-foreground"
                       : status.reviewed

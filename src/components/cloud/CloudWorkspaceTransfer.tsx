@@ -296,7 +296,7 @@ export function CloudWorkspaceTransfer({ cloud, sessionId, tabId, accountRevisio
         <ol className="flex flex-col gap-4 border-b border-hairline px-5 py-4" aria-label="What moves">
           {steps.map((step, index) => (
             <li key={step.title} className="flex items-start gap-3">
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-[8px] bg-muted text-body font-medium">
+              <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-body font-medium">
                 {imported ? <Check className="size-3.5" aria-label="Done" /> : index + 1}
               </span>
               <div className="flex min-w-0 flex-col">

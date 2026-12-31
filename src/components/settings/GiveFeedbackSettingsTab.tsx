@@ -256,7 +256,7 @@ export function GiveFeedbackSettingsTab() {
           maxLength={8000}
           disabled={busy}
           placeholder={selectedSpec.placeholder}
-          className="w-full resize-y tx-field rounded-[10px] bg-transparent px-3 py-2.5 text-body leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint"
+          className="w-full resize-y tx-field rounded-lg bg-transparent px-3 py-2.5 text-body leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint"
         />
       </div>
 
@@ -275,7 +275,7 @@ export function GiveFeedbackSettingsTab() {
             maxLength={4000}
             disabled={busy}
             placeholder="Please list the steps to reproduce the issue"
-            className="w-full resize-y tx-field rounded-[10px] bg-transparent px-3 py-2.5 text-body leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint"
+            className="w-full resize-y tx-field rounded-lg bg-transparent px-3 py-2.5 text-body leading-relaxed text-foreground outline-none transition-colors placeholder:text-faint"
           />
         </div>
       )}

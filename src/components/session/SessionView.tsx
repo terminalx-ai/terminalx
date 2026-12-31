@@ -915,7 +915,7 @@ function CloudLocation({
       {!cloud.locked && (
         <span
           className={cn(
-            "tx-quiet ml-1 flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-support",
+            "tx-quiet ml-1 flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-support",
             connection.tone === "live" ? "text-foreground" : "text-muted-foreground",
           )}
           data-testid="session-connection"
@@ -1735,7 +1735,7 @@ export const SessionView = memo(function SessionView({
                   aria-label={sandboxPill.ariaLabel}
                   onClick={() => openSettingRow("securitySandbox.profile")}
                   className={cn(
-                    "mr-1 inline-flex h-6 max-w-52 shrink-0 items-center gap-1.5 rounded-[8px] border px-2.5 text-support outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "mr-1 inline-flex h-6 max-w-52 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-support outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                     sandboxPill.dotTone === "error"
                       ? "border-pill-error-border bg-pill-error-bg text-pill-error-fg hover:bg-pill-error-bg/80"
                       : "border-hairline-strong bg-card text-secondary-foreground hover:bg-selected hover:text-foreground",

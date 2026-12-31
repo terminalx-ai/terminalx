@@ -223,7 +223,7 @@ export function CloudAgentSessions({
           {machine ? `Agent sessions on ${machine.name}` : "Agent sessions in this VM"}
         </span>
         {rows.length > 0 && (
-          <span className="rounded-[8px] bg-well px-1.5 py-0.5 font-mono text-code tabular-nums text-muted-foreground">
+          <span className="rounded-md bg-well px-1.5 py-0.5 font-mono text-code tabular-nums text-muted-foreground">
             {rows.length}
           </span>
         )}
@@ -311,7 +311,7 @@ export function CloudAgentSessions({
                 <Bot className="size-3.5 shrink-0 text-faint" aria-hidden />
                 <span className="min-w-0 flex-1 truncate font-medium text-foreground">{session.title}</span>
                 {replicaStale && (
-                  <span className="tx-quiet shrink-0 rounded-[8px] px-1.5 py-0.5 text-support text-muted-foreground">
+                  <span className="tx-quiet shrink-0 rounded-md px-1.5 py-0.5 text-support text-muted-foreground">
                     Cached
                   </span>
                 )}

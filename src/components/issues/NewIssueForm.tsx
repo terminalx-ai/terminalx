@@ -388,7 +388,7 @@ export function NewIssueForm({
     );
   }
 
-  const chip = "tx-control tx-pressable flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-[9px] px-2.5 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-45";
+  const chip = "tx-control tx-pressable flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-45";
 
   return (
     <div ref={box} className="flex min-h-0 flex-1 flex-col" data-testid="new-issue">
@@ -517,7 +517,7 @@ export function NewIssueForm({
                 if (e.metaKey || e.ctrlKey) submit();
               }
             }}
-            className="tx-field w-full min-w-0 rounded-[10px] px-3 py-2 text-body font-medium outline-none placeholder:font-normal placeholder:text-faint read-only:opacity-60"
+            className="tx-field w-full min-w-0 rounded-lg px-3 py-2 text-body font-medium outline-none placeholder:font-normal placeholder:text-faint read-only:opacity-60"
           />
 
           <MarkdownEditor
@@ -601,7 +601,7 @@ export function NewIssueForm({
                 <button type="button" className={chip} aria-label={shownLabels.length ? `Labels: ${shownLabels.map((id) => known(id)?.name ?? id).join(", ")}` : "Add labels"}>
                   {shownLabels.length ? (
                     shownLabels.map((id) => (
-                      <span key={id} className="flex min-w-0 items-center gap-1 rounded-[6px] bg-veil-raised px-1.5 py-px">
+                      <span key={id} className="flex min-w-0 items-center gap-1 rounded-sm bg-veil-raised px-1.5 py-px">
                         <LabelDot color={known(id)?.color} />
                         <span className="truncate">{known(id)?.name ?? id}</span>
                       </span>

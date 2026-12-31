@@ -226,7 +226,7 @@ export function AgentConfigsDialog({ onClose }: { onClose: () => void }) {
           disabled={!possible || applying}
           onClick={() => toggle(item)}
           className={cn(
-            "grid size-4 shrink-0 place-items-center rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50 [&_svg]:size-3",
+            "grid size-4 shrink-0 place-items-center rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50 [&_svg]:size-3",
             direction ? "bg-accent text-accent-foreground" : "border border-border",
           )}
         >

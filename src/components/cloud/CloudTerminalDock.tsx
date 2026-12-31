@@ -131,7 +131,7 @@ export function CloudTerminalDock({ cloud, onHideDock }: { cloud: CloudSessionMo
           aria-label={open ? "Hide terminal" : "Show terminal"}
           aria-expanded={open}
           onClick={toggle}
-          className="shrink-0 rounded-[6px] text-muted-foreground"
+          className="shrink-0 rounded-sm text-muted-foreground"
         >
           {open ? <ChevronDown /> : <ChevronUp />}
         </Button>

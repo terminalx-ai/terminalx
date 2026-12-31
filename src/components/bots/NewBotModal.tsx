@@ -422,7 +422,7 @@ export function NewBotModal({
                 placeholder="Read every pull request for security problems and tell me what it finds"
                 aria-invalid={purposeTooLong || purposeMissing || undefined}
                 rows={3}
-                className="tx-field block min-h-20 w-full resize-none rounded-[10px] bg-transparent px-3 py-2.5 text-body leading-relaxed text-foreground outline-none placeholder:text-faint disabled:opacity-60"
+                className="tx-field block min-h-20 w-full resize-none rounded-lg bg-transparent px-3 py-2.5 text-body leading-relaxed text-foreground outline-none placeholder:text-faint disabled:opacity-60"
                 data-testid="new-bot-description"
               />
               {purposeMissing && <p role="alert" className="mt-1.5 text-body text-destructive" data-testid="new-bot-purpose-error">Say what it should do, or start from a role.</p>}
@@ -492,7 +492,7 @@ export function NewBotModal({
                   aria-invalid={Boolean(nameError) || undefined}
                   spellCheck={false}
                   autoComplete="off"
-                  className="tx-field h-9 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint disabled:opacity-60"
+                  className="tx-field h-9 min-w-0 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint disabled:opacity-60"
                   data-testid="bots-hire-name"
                 />
               </div>

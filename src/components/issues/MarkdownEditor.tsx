@@ -84,7 +84,7 @@ export function MarkdownEditor({
   );
 
   return (
-    <div className={cn("flex min-w-0 flex-col rounded-[12px] tx-field", (disabled || readOnly) && "opacity-70", className)}>
+    <div className={cn("flex min-w-0 flex-col rounded-lg tx-field", (disabled || readOnly) && "opacity-70", className)}>
       <div role="tablist" aria-label={`${label} mode`} className="flex items-center gap-0.5 px-1.5 pt-1.5">
         {tab("write", "Write")}
         {tab("preview", "Preview")}

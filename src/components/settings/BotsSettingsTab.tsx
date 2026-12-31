@@ -721,7 +721,7 @@ export function BotsSettingsTab({
   );
 }
 
-const FIELD = "tx-field h-8 min-w-56 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint";
+const FIELD = "tx-field h-8 min-w-56 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint";
 
 function Connected({ children }: { children: string }) {
   return <span className="inline-flex max-w-full items-center gap-1.5"><CheckCircle2 aria-hidden className="size-3.5 shrink-0 text-add" /><span className="truncate">{children}</span></span>;

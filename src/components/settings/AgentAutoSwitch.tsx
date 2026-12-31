@@ -112,7 +112,7 @@ export function AgentAutoSwitch({ harness, agentName, view, onView }: {
             className="w-28 accent-(--color-accent)" />
           <span className="w-10 text-right text-support tabular-nums">{threshold}%</span>
         </div>} />
-      <div className="border-b border-hairline-strong py-3.5">
+      <div className="border-b border-hairline-strong py-2">
         <div className="text-body font-medium" id={`${harness}-auto-switch-accounts`}>Accounts to use</div>
         <p className="text-support text-muted-foreground">Checked accounts may be switched onto, first to last in this order. Others never are.</p>
         <ul aria-labelledby={`${harness}-auto-switch-accounts`} className="mt-1.5">
@@ -160,7 +160,7 @@ export function SwitchLog({ harness }: { harness: AgentAccountAgent }) {
     return () => { live = false; };
   }, [harness]);
   const shown = entries ? (all ? entries : entries.slice(0, SHOWN)) : [];
-  return <div className="py-3.5">
+  return <div className="py-2">
     <div className="text-body font-medium" id={`${harness}-switch-log`}>Switch log</div>
     <p className="text-support text-muted-foreground">The last 30 days, on {thisComputer}.</p>
     {error && <p role="alert" className="mt-1 text-body text-destructive">{error}</p>}

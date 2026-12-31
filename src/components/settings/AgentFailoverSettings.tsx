@@ -193,7 +193,7 @@ export function AgentFailoverSettings() {
       />
 
       {config?.enabled && (
-        <div className="mx-4 flex flex-col gap-3 border-t border-hairline py-3.5">
+        <div className="mx-4 flex flex-col gap-3 border-t border-hairline py-2">
           <div>
             <div className="text-body font-medium text-foreground" id="agent-failover-chain-heading">
               Who takes over
@@ -257,7 +257,7 @@ export function AgentFailoverSettings() {
                             );
                             void save({ ...config, chain: nextChain });
                           }}
-                          className="min-w-[9rem] flex-1 tx-field h-7 rounded-[9px] bg-transparent px-2 text-body text-foreground outline-none"
+                          className="min-w-[9rem] flex-1 tx-field h-7 rounded-md bg-transparent px-2 text-body text-foreground outline-none"
                         >
                           <option value="">Default model</option>
                           {hasCustomSaved && (
@@ -283,7 +283,7 @@ export function AgentFailoverSettings() {
                               e.currentTarget.blur();
                             }
                           }}
-                          className="min-w-[8rem] flex-1 tx-field h-7 rounded-[9px] bg-transparent px-2 text-body text-foreground placeholder:text-faint outline-none"
+                          className="min-w-[8rem] flex-1 tx-field h-7 rounded-md bg-transparent px-2 text-body text-foreground placeholder:text-faint outline-none"
                         />
                       )}
                       {efforts.length > 0 && (
@@ -298,7 +298,7 @@ export function AgentFailoverSettings() {
                             );
                             void save({ ...config, chain: nextChain });
                           }}
-                          className="tx-field h-7 rounded-[9px] bg-transparent px-2 text-body text-foreground outline-none"
+                          className="tx-field h-7 rounded-md bg-transparent px-2 text-body text-foreground outline-none"
                         >
                           <option value="">Default effort</option>
                           {efforts.map((effort) => (
@@ -355,7 +355,7 @@ export function AgentFailoverSettings() {
                   value={addHarnessId}
                   disabled={busy}
                   onChange={(e) => setAddHarnessId(e.target.value)}
-                  className="tx-field h-7 rounded-[9px] bg-transparent px-2 text-body text-foreground outline-none"
+                  className="tx-field h-7 rounded-md bg-transparent px-2 text-body text-foreground outline-none"
                 >
                   {addableHarnesses.map((h) => (
                     <option key={h.id} value={h.id}>

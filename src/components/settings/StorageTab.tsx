@@ -114,7 +114,7 @@ export function StorageTab() {
     <RegisteredSetting setting="storage.leftovers"><div className="flex flex-col gap-6">
       <section aria-label="Worktree clean-up">
         <h3 className="mb-2 text-body font-medium text-foreground">Workspaces you may be done with</h3>
-        <div className="tx-quiet flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl px-4 py-3.5">
+        <div className="tx-quiet flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl px-4 py-2">
           <div className="min-w-0 flex-1">
             <div className="text-body font-medium text-foreground">Go through your workspaces</div>
             <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
@@ -130,7 +130,7 @@ export function StorageTab() {
       <section aria-label="Leftovers">
         <h3 className="mb-2 text-body font-medium text-foreground">Left behind</h3>
         <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
-          <div className="px-4 py-3.5">
+          <div className="px-4 py-2">
             <p className="max-w-[62ch] text-support leading-relaxed text-muted-foreground">
               Workspaces no session uses, chats of workspaces that are gone, and branches without one. Only what is clean and merged can be deleted here, and it is deleted for good.
               <RowDetail text="The rest says why it is kept, and can still be deleted from the sidebar, which asks a second time. Agent conversations are matched to a removed workspace by the folder they say they were written in. If another install of the app (a development build, for example) still has a session from that workspace, its conversations are among them." />
@@ -156,7 +156,7 @@ export function StorageTab() {
       </section>
 
       {progress && (
-        <div className="tx-quiet rounded-xl px-4 py-3.5" aria-label="Deleting leftovers">
+        <div className="tx-quiet rounded-xl px-4 py-2" aria-label="Deleting leftovers">
           <div
             role="progressbar"
             aria-label="Leftovers deleted"

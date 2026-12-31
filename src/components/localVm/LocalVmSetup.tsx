@@ -137,7 +137,7 @@ export function LocalVmSetupProgress({ report }: { report: LocalVmSetupReport })
     <div><h5 className="font-medium">{report.taskMode === "shellFiles" ? "Set up Linux tasks" : "Set up your guest Mac"} · {report.harness === "codex" ? "Codex" : "Claude"}</h5><p role="status" aria-label="VM setup status">{setupStatusLabel(report)}</p></div>
     {report.detail ? <p className="whitespace-pre-wrap break-words">{report.detail}</p> : null}
     {report.action?.detail ? <p className="whitespace-pre-wrap break-words">{report.action.detail}</p> : null}
-    <ol aria-label="VM setup steps" className="space-y-2">{report.steps.map((step) => <li key={step.id} className="rounded-[10px] bg-(--control) px-3 py-2">
+    <ol aria-label="VM setup steps" className="space-y-2">{report.steps.map((step) => <li key={step.id} className="rounded-lg bg-(--control) px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-medium">{step.label}</span><span>{STEP_LABELS[step.state] ?? "Not verified"}</span></div>
       {step.detail ? <p className="whitespace-pre-wrap break-words text-muted-foreground">{step.detail}</p> : null}
     </li>)}</ol>

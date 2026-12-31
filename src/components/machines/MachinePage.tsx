@@ -444,7 +444,7 @@ function RenameForm({ machine, onDone }: { machine: PairedMachine; onDone: () =>
           onKeyDown={(event) => {
             if (event.key === "Escape") onDone();
           }}
-          className="tx-field h-8 w-64 min-w-0 rounded-[10px] bg-transparent px-3 text-body outline-none"
+          className="tx-field h-8 w-64 min-w-0 rounded-lg bg-transparent px-3 text-body outline-none"
         />
         <Button type="submit" size="sm" variant="secondary" disabled={saving || !typed || typed === machine.name}>
           {saving ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save

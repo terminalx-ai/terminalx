@@ -280,10 +280,10 @@ const PROJECT_DEFAULTS: readonly { section: SettingsSection; label: string }[] =
   { section: "projects", label: "Templates" },
 ];
 
-const navSectionHeadingClass = "px-2.5 pb-1 text-support font-medium text-faint";
+const navSectionHeadingClass = "px-2 pb-1 text-support font-medium text-faint";
 
 const navClass = (selected: boolean) => cn(
-  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-[9px] px-2.5 text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+  "flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
   selected
     ? "bg-selected font-medium text-foreground"
     : "text-foreground/85 hover:bg-surface-hover hover:text-foreground",
@@ -297,7 +297,7 @@ const projectNavClass = (selected: boolean) => cn(
 );
 
 const subTabClass = (active: boolean) => cn(
-  "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-body font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+  "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-body font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
   active
     ? "bg-selected text-foreground"
     : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",
@@ -728,7 +728,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
     <div
       data-testid={compactHeader ? "settings-narrow-search" : "settings-nav-search"}
       className={cn(
-        "flex h-8 w-full min-w-0 items-center gap-2 tx-search rounded-[10px] px-3 text-left text-body transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
+        "flex h-8 w-full min-w-0 items-center gap-2 tx-search rounded-lg px-3 text-left text-body transition-colors focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/40",
         searchOpen || searching
           ? "bg-selected text-foreground"
           : "text-muted-foreground",
@@ -767,7 +767,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           variant="ghost"
           size="icon-sm"
           aria-label="Clear settings search"
-          className="-mr-1.5 size-6 rounded-[10px]"
+          className="-mr-1.5 size-6 rounded-lg"
           onClick={() => {
             changeQuery("");
             inputRef.current?.focus();
@@ -780,7 +780,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
           variant="ghost"
           size="icon-sm"
           aria-label="Close settings search"
-          className="-mr-1.5 size-6 rounded-[10px]"
+          className="-mr-1.5 size-6 rounded-lg"
           onClick={() => {
             setNarrowSearchOpen(false);
             setSearchOpen(false);
@@ -930,7 +930,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                       {!projectsOpen && (
                         <span
                           aria-hidden
-                          className="ml-auto shrink-0 rounded-[10px] bg-well px-1.5 py-0.5 text-body font-medium leading-none tabular-nums text-faint"
+                          className="ml-auto shrink-0 rounded-lg bg-well px-1.5 py-0.5 text-body font-medium leading-none tabular-nums text-faint"
                         >
                           {repositories.length}
                         </span>
@@ -1017,7 +1017,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                           {pendingInvites > 0 && <InviteBadge count={pendingInvites} />}
                           <span
                             aria-hidden
-                            className="shrink-0 rounded-[10px] bg-well px-1.5 py-0.5 text-body font-medium leading-none tabular-nums text-faint"
+                            className="shrink-0 rounded-lg bg-well px-1.5 py-0.5 text-body font-medium leading-none tabular-nums text-faint"
                           >
                             {memberships.length}
                           </span>
@@ -1101,13 +1101,13 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                     aria-current={!searching && primaryTab === "account" ? "page" : undefined}
                     onClick={() => choosePrimaryTab(accountTabSpec)}
                     className={cn(
-                      "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                      "flex h-9 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                       !searching && primaryTab === "account"
                         ? "bg-selected font-medium text-foreground"
                         : "text-foreground/90 hover:bg-surface-hover hover:text-foreground",
                     )}
                   >
-                    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-[10px] bg-well text-body font-medium text-muted-foreground">
+                    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-well text-body font-medium text-muted-foreground">
                       {accountInitial ?? <UserRound className="size-3.5" />}
                     </span>
                     <span className="truncate">Account</span>
@@ -1123,7 +1123,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
             aria-label="Close Settings"
             aria-keyshortcuts="Escape"
             onClick={close}
-            className="absolute right-3 top-2 z-20 flex size-8 items-center justify-center rounded-[10px] text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 min-[720px]:right-4 min-[720px]:top-3"
+            className="absolute right-3 top-2 z-20 flex size-8 items-center justify-center rounded-lg text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 min-[720px]:right-4 min-[720px]:top-3"
           >
             <X aria-hidden className="size-4" />
           </button>
@@ -1170,11 +1170,11 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                 )}
                 aria-labelledby="settings-section-title"
               >
-                <div className="mx-auto w-full max-w-[44rem] px-5 pt-3 empty:hidden min-[720px]:px-10"><SettingsFileError /></div>
+                <div className="mx-auto w-full max-w-[44rem] px-4 pt-3 empty:hidden min-[900px]:px-6"><SettingsFileError /></div>
 
                 {searching && (
                   <>
-                    <div className="mx-auto w-full max-w-[44rem] px-5 pb-10 pt-5 min-[720px]:px-10 min-[720px]:pb-12 min-[720px]:pt-9">
+                    <div className="mx-auto w-full max-w-[44rem] px-4 pb-8 pt-5 min-[900px]:px-6 min-[720px]:pb-12 min-[720px]:pt-9">
                       <div className="mb-4 pr-8">
                         <h2 id="settings-section-title" className="break-words text-title outline-none">
                           Search results
@@ -1209,12 +1209,12 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                                         current ? "bg-selected ring-1 ring-inset ring-accent/35" : "hover:bg-surface-hover",
                                       )}
                                     >
-                                      <div role="gridcell" className="flex min-w-[14rem] flex-1 items-center gap-2.5 pt-0.5">
+                                      <div role="gridcell" className="flex min-w-[14rem] flex-1 items-center gap-2 pt-0.5">
                                         <button
                                           type="button"
                                           tabIndex={-1}
                                           onClick={(event) => { event.stopPropagation(); open(match); }}
-                                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none"
+                                          className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none"
                                         >
                                           <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                                           <span className="flex min-w-0 flex-1 flex-col [&_mark]:rounded-[3px] [&_mark]:bg-accent/25 [&_mark]:px-px [&_mark]:[font-weight:inherit]">
@@ -1265,7 +1265,7 @@ export function SettingsPage({ onBack, initialTab = DEFAULT_SETTINGS_TAB, initia
                   hidden={searching}
                   aria-hidden={searching || undefined}
                   className={cn(
-                    "mx-auto w-full px-5 pb-10 min-[720px]:px-10 min-[720px]:pb-12",
+                    "mx-auto w-full px-4 pb-8 min-[900px]:px-6 min-[720px]:pb-12",
                     showStickySubTabs ? "pt-5 min-[720px]:pt-6" : "pt-5 min-[720px]:pt-9",
                     !dedicated && section === "stats" ? "max-w-[58rem]" : "max-w-[44rem]",
                   )}

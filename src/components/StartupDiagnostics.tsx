@@ -181,7 +181,7 @@ function Policy({ policy, busy, onSave }: { policy: StartupPolicy; busy: boolean
   const [suspect, setSuspect] = useState(policy.suspectAfterSeconds);
   const [escalate, setEscalate] = useState(policy.escalateAfterSeconds);
   const valid = [suspect, escalate].every((value) => Number.isInteger(value) && value >= 15 && value <= 3600);
-  const field = "tx-field h-8 w-20 rounded-[10px] bg-transparent px-2.5 text-body tabular-nums outline-none";
+  const field = "tx-field h-8 w-20 rounded-lg bg-transparent px-2.5 text-body tabular-nums outline-none";
   return <fieldset className="space-y-3 text-body">
     <legend className="sr-only">Startup thresholds</legend>
     <label className="flex items-center justify-between gap-3">Seconds without progress before it counts as stuck<input aria-label="Suspect after seconds" className={field} type="number" min={15} max={3600} value={suspect} onChange={(event) => setSuspect(event.target.valueAsNumber)} /></label>

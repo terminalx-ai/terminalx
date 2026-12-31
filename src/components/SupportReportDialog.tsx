@@ -130,7 +130,7 @@ function ReportForm({ revision, close }: { revision?: string; close: (keepAttemp
       </DialogFooter>
     </> : <>
       {!preview && <fieldset disabled={busy} className="grid gap-5 text-body">
-        {attach ? <label className={LABEL}>Support reference<input autoFocus className="tx-field h-9 rounded-[11px] bg-transparent px-3 font-mono text-code font-normal outline-none" value={reference} onChange={(event) => setReference(event.target.value)} maxLength={36} /></label> :
+        {attach ? <label className={LABEL}>Support reference<input autoFocus className="tx-field h-9 rounded-lg bg-transparent px-3 font-mono text-code font-normal outline-none" value={reference} onChange={(event) => setReference(event.target.value)} maxLength={36} /></label> :
           <div className="grid gap-4 sm:grid-cols-2">
             <div className={`${LABEL} sm:col-span-2`}><span id="support-feature">Where is the problem?</span><OnyxSelect aria-labelledby="support-feature" disabled={busy} value={problem.feature} onValueChange={(feature) => setProblem({ ...problem, feature: feature as Problem["feature"] })} options={features.map((part) => ({ value: part, label: words(part) }))} /></div>
             <div className={LABEL}><span id="support-symptom">What happened?</span><OnyxSelect aria-labelledby="support-symptom" disabled={busy} value={problem.symptom} onValueChange={(symptom) => setProblem({ ...problem, symptom: symptom as Problem["symptom"] })} options={symptoms.map((part) => ({ value: part, label: words(part) }))} /></div>

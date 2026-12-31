@@ -16,14 +16,14 @@ export const SETTINGS_CARD_CONTAINER_CLASS =
   "tx-setting-rows -mx-4 divide-y divide-hairline "
   + "[&_[data-setting-id]>.border-hairline-strong]:border-b-0 "
   + "[&_[data-setting-id]>.border-hairline-strong]:px-4 "
-  + "[&_[data-setting-id]>.border-hairline-strong]:py-3.5";
+  + "[&_[data-setting-id]>.border-hairline-strong]:py-2";
 
 /** Standard row padding and alignment inside a SettingsCardGroup. */
-export const SETTINGS_CARD_ROW_CLASS = "flex items-center justify-between gap-4 px-4 py-3.5";
+export const SETTINGS_CARD_ROW_CLASS = "flex items-center justify-between gap-4 px-4 py-2";
 
 /** The frame of every pull-down in Settings. */
 export const SETTINGS_PILL_SELECT_WRAPPER_CLASS =
-  "tx-field relative inline-flex h-8 min-w-[8.75rem] max-w-full items-center rounded-[10px] text-body";
+  "tx-field relative inline-flex h-8 min-w-[8.75rem] max-w-full items-center rounded-lg text-body";
 
 /** Native select element styled cleanly inside SETTINGS_PILL_SELECT_WRAPPER_CLASS. */
 export const SETTINGS_PILL_SELECT_CLASS =
@@ -107,7 +107,7 @@ export function SettingsFold({ title, note, children, defaultOpen = false, open:
         {note && !open && <span className="min-w-0 truncate text-muted-foreground">{note}</span>}
       </button>
       {/* Room inside the clip for a focus ring, given back outside it so the cards keep the page's edge. */}
-      <FoldBody open={open} className="-mx-1 px-1 pb-1"><div className="flex flex-col gap-6 pt-3">{children}</div></FoldBody>
+      <FoldBody open={open} className="-mx-1 px-1 pb-1"><div className="flex flex-col gap-8 pt-2">{children}</div></FoldBody>
     </section>
   );
 }
@@ -141,7 +141,7 @@ export function SettingsCardRow({
   tabIndex?: number;
 }) {
   return (
-    <div {...anchor} className={cn("flex flex-col gap-2 px-4 py-3.5 outline-none", disabled && "opacity-60", className)}>
+    <div {...anchor} className={cn("flex flex-col gap-2 px-4 py-2 outline-none", disabled && "opacity-60", className)}>
       <div className={cn("flex items-center justify-between gap-4", wrap && "flex-wrap")}>
         <div className={cn("min-w-0", wrap && "flex-1 basis-56")}>
           <div className="text-body font-medium text-foreground">{label}</div>

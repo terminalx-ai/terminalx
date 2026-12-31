@@ -778,7 +778,7 @@ export function VisualAnnotatorOverlay({
           <div className="flex h-9 shrink-0 items-center justify-between px-3">
             <span className="flex items-center gap-1.5 text-body font-medium text-foreground">
               <span>Annotations</span>
-              <span className="rounded-[8px] bg-well px-1.5 py-0.5 font-mono text-support tabular-nums text-muted-foreground">
+              <span className="rounded-md bg-well px-1.5 py-0.5 font-mono text-support tabular-nums text-muted-foreground">
                 {annotations.length}
               </span>
             </span>

@@ -482,7 +482,7 @@ export function IssuePipelinePanel({ pipeline }: { pipeline: IssuePipeline }) {
                 value={planFeedback}
                 placeholder="Describe what should change before starting a branch"
                 onChange={(event) => setPlanFeedback(event.target.value)}
-                className="tx-field w-full resize-y rounded-[10px] bg-transparent px-3 py-2 text-body text-foreground outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="tx-field w-full resize-y rounded-lg bg-transparent px-3 py-2 text-body text-foreground outline-none placeholder:text-faint focus-visible:ring-2 focus-visible:ring-ring/40"
               />
               <div className="flex flex-wrap items-center justify-end gap-1.5">
                 <Button size="sm" variant="ghost" disabled={busy != null} onClick={() => { setAskingChanges(false); setPlanFeedback(""); }}>

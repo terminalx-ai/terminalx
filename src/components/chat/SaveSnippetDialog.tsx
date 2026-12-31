@@ -78,7 +78,7 @@ export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string
       <form className="my-4 space-y-3 text-body" onSubmit={(event) => { event.preventDefault(); save(); }}>
         <label className="block space-y-1">
           <span className="text-support text-muted-foreground">Name</span>
-          <div className="tx-field flex h-9 items-center rounded-[10px] px-3">
+          <div className="tx-field flex h-9 items-center rounded-lg px-3">
             <span className="font-mono text-muted-foreground">/</span>
             <input autoFocus className="w-full bg-transparent font-mono outline-none" value={name} maxLength={40} autoComplete="off" spellCheck={false}
               onChange={(event) => setName(event.target.value)} aria-describedby="snippet-name-hint" />
@@ -87,7 +87,7 @@ export function SaveSnippetDialog({ prompt, editing, onClose }: { prompt: string
         </label>
         <label className="block space-y-1">
           <span className="text-support text-muted-foreground">Text</span>
-          <textarea {...textProps} className="tx-field max-h-60 min-h-24 w-full resize-y rounded-[10px] bg-transparent px-3 py-2 outline-none" value={text} onChange={(event) => setText(event.target.value)} />
+          <textarea {...textProps} className="tx-field max-h-60 min-h-24 w-full resize-y rounded-lg bg-transparent px-3 py-2 outline-none" value={text} onChange={(event) => setText(event.target.value)} />
         </label>
         {org && !editing && (
           <div ref={setScopeHost} className="flex flex-wrap items-center gap-3">

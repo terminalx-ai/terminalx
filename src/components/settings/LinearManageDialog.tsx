@@ -349,7 +349,7 @@ export function LinearAccountRow({
       : "Connect your Linear workspace with OAuth to open issues as sessions.";
 
   return (
-    <div className={variant === "account" ? "px-4 py-3.5" : "py-3"} data-testid={`linear-row-${variant}`}>
+    <div className={variant === "account" ? "px-4 py-2" : "py-3"} data-testid={`linear-row-${variant}`}>
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <div className={variant === "account" ? "flex items-center gap-2 text-body font-medium text-foreground" : "flex items-center gap-2 text-body font-medium"}>

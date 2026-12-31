@@ -385,7 +385,7 @@ export function CloudShareEditor({
     });
   };
 
-  const selectClass = "h-8 max-w-full rounded-[10px] px-2.5 text-body focus-visible:ring-2 focus-visible:ring-ring/50";
+  const selectClass = "h-8 max-w-full rounded-lg px-2.5 text-body focus-visible:ring-2 focus-visible:ring-ring/50";
   if (showingLegacy) return fallback;
   const title = paused ? "VM access" : (listed ? manage : canManage) ? `Share ${name}` : "Who has access";
   const pendingLabel = `${pending.length} unsaved ${pending.length === 1 ? "change" : "changes"}`;

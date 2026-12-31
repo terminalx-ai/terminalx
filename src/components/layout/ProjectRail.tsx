@@ -377,9 +377,9 @@ function DestinationList({ active, destinations, showKeycaps = false }: { active
             className={cn(
               "w-full min-w-0 justify-start gap-2.5 rounded-lg px-2.5 text-body font-normal transition-colors focus-visible:border-transparent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 [&_svg]:size-4",
               destination.primary
-                ? cn("h-8 rounded-[9px] border-transparent font-medium text-foreground hover:bg-surface-hover", pressed && "bg-selected")
+                ? cn("h-8 rounded-md border-transparent font-medium text-foreground hover:bg-surface-hover", pressed && "bg-selected")
                 : cn(
-                    "h-8 rounded-[9px] border-transparent",
+                    "h-8 rounded-md border-transparent",
                     pressed
                       ? "bg-selected font-medium text-foreground"
                       : "text-muted-foreground hover:bg-surface-hover hover:text-foreground",

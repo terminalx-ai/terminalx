@@ -48,7 +48,7 @@ function Line({ selected, last, onOpen }: { selected: string | null; last: Opene
       type="button"
       data-testid="needs-you-line"
       onClick={() => { onOpen({ id: next.id, from: selected }); openThing(next); }}
-      className="tx-pressable mb-2 flex h-8 w-full min-w-0 items-center gap-2 rounded-[9px] px-2.5 text-left text-body font-medium text-foreground outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+      className="tx-pressable mb-2 flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2.5 text-left text-body font-medium text-foreground outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
     >
       <StatusPinwheel state="needs-you" decorative />
       <span className="min-w-0 flex-1 truncate">{label}</span>

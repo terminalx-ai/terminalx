@@ -140,7 +140,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
 }
 
 function SearchField({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) {
-  return <label className="flex h-8 min-w-0 shrink-0 grow items-center gap-2 tx-field rounded-[10px] px-3 text-body">
+  return <label className="flex h-8 min-w-0 shrink-0 grow items-center gap-2 tx-field rounded-lg px-3 text-body">
     <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
     <input type="search" aria-label={placeholder} placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint [&::-webkit-search-cancel-button]:hidden" />
     {value && <button type="button" aria-label="Clear" onClick={() => onChange("")} className="text-faint hover:text-foreground"><X aria-hidden className="size-3.5" /></button>}

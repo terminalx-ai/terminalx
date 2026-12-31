@@ -38,21 +38,21 @@ export function ReviewChips({ reviews, onShow, onRemove }: {
         const place = placeOf(review);
         const [head, tail] = pieces(place);
         return (
-          <span key={`${review.workspace} ${review.id} ${review.revision}`} data-testid="review-chip" className="inline-flex h-6 min-w-0 max-w-56 items-center rounded-[7px] bg-(--control) text-foreground">
+          <span key={`${review.workspace} ${review.id} ${review.revision}`} data-testid="review-chip" className="inline-flex h-6 min-w-0 max-w-56 items-center rounded-sm bg-(--control) text-foreground">
             <WithTooltip label={place}>
-              <button type="button" aria-label={`Show the comment on ${place} in the message`} onClick={() => onShow(review)} className="flex h-6 min-w-0 items-center rounded-s-[7px] ps-2 pe-1 font-mono outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
+              <button type="button" aria-label={`Show the comment on ${place} in the message`} onClick={() => onShow(review)} className="flex h-6 min-w-0 items-center rounded-s-sm ps-2 pe-1 font-mono outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
                 {head && <span className="min-w-0 truncate">{head}</span>}
                 <span className="shrink-0">{tail}</span>
               </button>
             </WithTooltip>
-            <button type="button" aria-label={`Remove the comment on ${place}`} onClick={() => onRemove(review)} className="grid size-6 shrink-0 place-items-center rounded-e-[7px] text-muted-foreground outline-none hover:bg-(--control-hover) hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
+            <button type="button" aria-label={`Remove the comment on ${place}`} onClick={() => onRemove(review)} className="grid size-6 shrink-0 place-items-center rounded-e-sm text-muted-foreground outline-none hover:bg-(--control-hover) hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
               <X aria-hidden className="size-3" />
             </button>
           </span>
         );
       })}
       {reviews.length > SHOWN && (
-        <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="h-6 shrink-0 rounded-[7px] px-2 outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
+        <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="h-6 shrink-0 rounded-sm px-2 outline-none hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40">
           {all ? "Show fewer" : `+${more} more`}
         </button>
       )}

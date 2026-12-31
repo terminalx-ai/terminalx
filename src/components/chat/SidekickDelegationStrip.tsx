@@ -91,7 +91,7 @@ export function SidekickDelegationStrip({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <span
               data-testid="sidekick-delegation-badge"
-              className="inline-flex items-center gap-1 rounded-[6px] border border-thinking/30 bg-thinking/15 px-2 py-0.5 text-body font-medium text-thinking"
+              className="inline-flex items-center gap-1 rounded-sm border border-thinking/30 bg-thinking/15 px-2 py-0.5 text-body font-medium text-thinking"
             >
               <GitFork aria-hidden className="size-3 shrink-0" />
               <span>{sidekickLabel} helped</span>

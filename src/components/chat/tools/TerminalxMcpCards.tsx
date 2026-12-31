@@ -146,7 +146,7 @@ export function ProgressCard({ call, progressUpdateCount }: ToolCardProps) {
           </p>
         )}
         <div
-          className="h-1.5 w-full overflow-hidden rounded-[6px] bg-hairline-strong"
+          className="h-1.5 w-full overflow-hidden rounded-sm bg-hairline-strong"
           role="progressbar"
           aria-valuenow={percent}
           aria-valuemin={0}

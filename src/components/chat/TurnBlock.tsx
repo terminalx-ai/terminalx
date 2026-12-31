@@ -1497,7 +1497,7 @@ function FailureCard({
                     data-recommended="true"
                   >
                     Continue in a new chat
-                    <span className="ml-0.5 rounded-[6px] bg-accent-foreground/15 px-1.5 py-0.5 text-support font-medium">Recommended</span>
+                    <span className="ml-0.5 rounded-sm bg-accent-foreground/15 px-1.5 py-0.5 text-support font-medium">Recommended</span>
                   </Button>
                 )}
                 {continueFreshOff && (
@@ -2205,7 +2205,7 @@ export function SendingMessage({
               type="button"
               onClick={onCancel}
               data-testid="sending-cancel"
-              className="rounded-[6px] px-2 py-0.5 text-body font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+              className="rounded-sm px-2 py-0.5 text-body font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
             >
               Cancel
             </button>
@@ -2455,7 +2455,7 @@ function ReaderMessageBody({
         <div
           data-testid="inline-edit-bubble"
           className={cn(
-            "min-w-0 rounded-[18px] border border-ring bg-composer px-4 pt-3 pb-2.5 text-(length:--type-prose) leading-relaxed ring-2 ring-ring/30",
+            "min-w-0 rounded-composer border border-ring bg-composer px-4 pt-3 pb-2.5 text-(length:--type-prose) leading-relaxed ring-2 ring-ring/30",
             layout === "chat" ? "w-full max-w-[min(85%,560px)]" : "w-full",
           )}
         >
@@ -2558,7 +2558,7 @@ function ReaderMessageBody({
       ) : (
         <div
           className={cn(
-            "min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-[18px] rounded-br-[6px] border-[0.5px] bg-(--control) px-4 py-2.5 text-(length:--type-prose) leading-relaxed",
+            "min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-composer rounded-br-sm border-[0.5px] bg-(--control) px-4 py-2.5 text-(length:--type-prose) leading-relaxed",
             layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
             steered ? "border-info/40" : "border-transparent",
           )}

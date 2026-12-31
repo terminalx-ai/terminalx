@@ -157,7 +157,7 @@ export function OpenSettingsFileButton({ projectPath }: { projectPath?: string |
         {OPEN_IN.map((app, index) => {
           const Icon = app.icon;
           return <DropdownMenuItem key={app.label} onSelect={() => openIn(index)}>
-            <span aria-hidden className="grid size-[18px] shrink-0 place-items-center rounded-[4px] bg-veil-strong"><Icon className={cn("size-[11px]!", app.tone)} /></span>
+            <span aria-hidden className="grid size-[18px] shrink-0 place-items-center rounded-xs bg-veil-strong"><Icon className={cn("size-[11px]!", app.tone)} /></span>
             {app.label}
             <span aria-hidden className="ml-auto pl-4 text-support text-faint">{index + 1}</span>
           </DropdownMenuItem>;

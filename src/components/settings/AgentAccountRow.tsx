@@ -142,7 +142,7 @@ export function AgentAccountRow({ harness, agentName, account, localReadiness, l
   return <li aria-label={account.label} className="tx-row relative min-w-0 rounded-lg px-3 py-2.5">
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
       {editing ? <form className="flex min-w-0 flex-1 items-center gap-1.5" onSubmit={(event) => { event.preventDefault(); void saveLabel(); }}>
-        <TextField ref={input} aria-label={`Label for ${account.label}`} value={draft} maxLength={60} disabled={busy === "label"} className="h-8 max-w-xs flex-1 rounded-[10px]"
+        <TextField ref={input} aria-label={`Label for ${account.label}`} value={draft} maxLength={60} disabled={busy === "label"} className="h-8 max-w-xs flex-1 rounded-lg"
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void saveLabel(); } if (e.key === "Escape") { setEditing(false); setDraft(account.label); } }} />
         <Button type="submit" size="sm" variant="secondary" disabled={busy === "label"}>{busy === "label" ? <ProcessingMark size="icon" tone="current" decorative /> : null} Save</Button>

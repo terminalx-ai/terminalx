@@ -23,7 +23,7 @@ import { RoutingTableSettings } from "./RoutingTableSettings";
 const MAX_PIECES = 50;
 /** The modes a worker may start in (`WORKER_MODES` in store/settings.rs), in the picker's own words. */
 const WORKER_MODES = ["plan", "manual", "acceptEdits", "auto", "bypassPermissions"];
-const selectClass = "tx-field h-8 rounded-[10px] bg-transparent px-2.5 text-body text-foreground outline-none disabled:opacity-50";
+const selectClass = "tx-field h-8 rounded-lg bg-transparent px-2.5 text-body text-foreground outline-none disabled:opacity-50";
 const numberClass = "h-7 w-16 rounded-md border border-hairline bg-background px-2 text-right text-support tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60";
 
 const SWARM_WORKSPACE_MODES = [
@@ -230,7 +230,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
 /** One row of a card, with a single crisp hairline between rows. */
 function CardRow({ children }: { children: ReactNode }) {
   return (
-    <div className="min-w-0 border-b border-hairline px-4 last:border-b-0 [&_[data-setting-id]>.border-hairline-strong]:border-b-0 [&_[data-setting-id]>.border-hairline-strong]:py-3.5">
+    <div className="min-w-0 border-b border-hairline px-4 last:border-b-0 [&_[data-setting-id]>.border-hairline-strong]:border-b-0 [&_[data-setting-id]>.border-hairline-strong]:py-2">
       {children}
     </div>
   );

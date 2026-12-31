@@ -287,7 +287,7 @@ export function TerminalDock({
       )}
       <div className="flex h-10 shrink-0 items-center gap-0.5 px-1 @[340px]:gap-1 @[340px]:px-2">
         {!drawer && <WithTooltip label={showConnectedDevices ? toggleLabel : undefined}>
-          <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} aria-expanded={open} onClick={toggle} className="relative shrink-0 rounded-[6px] text-muted-foreground">
+          <Button variant="ghost" size="icon-xs" aria-label={toggleLabel} aria-expanded={open} onClick={toggle} className="relative shrink-0 rounded-sm text-muted-foreground">
             {open ? <ChevronDown /> : <ChevronUp />}
             {showConnectedDevices && (
               <span className="absolute -right-0.5 -top-0.5 rounded-full bg-chat text-add" aria-hidden="true">
@@ -428,7 +428,7 @@ export function TerminalDock({
                   ? <TerminalView id={pane.id} visible={drawer.open && visible} focused={drawer.open && isPrimary} redraw={false} shell />
                   : <TerminalView id={pane.id} visible={visible} focused={isPrimary} redraw={false} moveToTab />}
                 {pane.exited && isHere(pane.id) && (
-                  <span className="absolute bottom-2.5 left-3 rounded-[8px] bg-popover px-2.5 py-1 text-support text-muted-foreground shadow-elevated hairline">
+                  <span className="absolute bottom-2.5 left-3 rounded-md bg-popover px-2.5 py-1 text-support text-muted-foreground shadow-elevated hairline">
                     Process exited{pane.exitCode != null ? ` (${pane.exitCode})` : ""}.
                   </span>
                 )}

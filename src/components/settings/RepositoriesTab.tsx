@@ -61,7 +61,7 @@ const CARD_CLASS = "tx-setting-rows -mx-4 divide-y divide-hairline";
 const DANGER_CARD_CLASS = "tx-setting-rows -mx-4 divide-y divide-hairline";
 const PROJECT_ACCOUNTS_CARD_CLASS = cn(
   CARD_CLASS,
-  "[&>[aria-labelledby='project-agent-accounts']]:border-b-0 [&>[aria-labelledby='project-agent-accounts']]:px-4 [&>[aria-labelledby='project-agent-accounts']]:py-3.5",
+  "[&>[aria-labelledby='project-agent-accounts']]:border-b-0 [&>[aria-labelledby='project-agent-accounts']]:px-4 [&>[aria-labelledby='project-agent-accounts']]:py-2",
 );
 
 export function RepositoriesTab({ projectPath, page = "general" }: { projectPath?: string; page?: ProjectPage }) {
@@ -106,14 +106,14 @@ export function RepositoriesTab({ projectPath, page = "general" }: { projectPath
       <section aria-label="Agent teams">
         <h3 className={CARD_HEADING}>Agent teams</h3>
         <div className={CARD_CLASS}>
-          <div className="px-4 py-3.5"><RepositorySwarmSettings projectPath={project.path} /></div>
+          <div className="px-4 py-2"><RepositorySwarmSettings projectPath={project.path} /></div>
         </div>
       </section>
       {orchestratorRuns && (
         <section aria-label="Runs">
           <h3 className={CARD_HEADING}>Runs</h3>
           <div className={CARD_CLASS}>
-            <div className="px-4 py-3.5"><RepositoryOrchestratorSettings projectPath={project.path} /></div>
+            <div className="px-4 py-2"><RepositoryOrchestratorSettings projectPath={project.path} /></div>
           </div>
         </section>
       )}
@@ -152,7 +152,7 @@ const canon = (path: string) => path.replace(/\/+$/, "");
 
 /** One row inside a project card: a 14px title, a 12px description, an optional action on the right and content below. */
 function ProjectRow({ title, description, action, children }: { title: string; description: ReactNode; action?: ReactNode; children?: ReactNode }) {
-  return <div className="min-w-0 px-4 py-3.5">
+  return <div className="min-w-0 px-4 py-2">
     <div className="flex items-center gap-6">
       <div className="min-w-0 flex-1">
         <h4 className="text-body font-medium text-foreground">{title}</h4>
@@ -314,16 +314,16 @@ export function RepositorySettingsPage({ project }: { project: Project }) {
         <div className={CARD_CLASS}>
           <RegisteredSetting setting="repositories.sparseCheckout" instance={project.path}><SparseCheckoutRow project={project} /></RegisteredSetting>
           <RegisteredSetting setting="repositories.previewUrls" instance={project.path}>
-            <div className="px-4 py-3.5"><RepositoryPreviewUrlsPage projectPath={project.path} /></div>
+            <div className="px-4 py-2"><RepositoryPreviewUrlsPage projectPath={project.path} /></div>
           </RegisteredSetting>
           <RegisteredSetting setting="repositories.filesToCopy" instance={project.path}>
-            <section aria-label="Files to copy" className="px-4 py-3.5">
+            <section aria-label="Files to copy" className="px-4 py-2">
               <h4 className="text-body font-medium text-foreground"><label htmlFor="repository-copy-patterns">Files to copy</label></h4>
           <p className="mt-0.5 text-support leading-[1.4] text-muted-foreground">Files git ignores that a new workspace needs all the same, such as .env. One pattern on each line.</p>
           {preview?.fromIncludeFile && <p role="status" className="mt-1 text-support text-muted-foreground">Patterns come from this repository's .worktreeinclude</p>}
           <textarea
             id="repository-copy-patterns"
-            className={cn("tx-field mt-2.5 min-h-[66px] w-full rounded-[10px] bg-transparent px-3 py-2 font-mono text-code leading-5 outline-none", nothingMatches && "outline-1 -outline-offset-1 outline-warning/60")}
+            className={cn("tx-field mt-2.5 min-h-[66px] w-full rounded-lg bg-transparent px-3 py-2 font-mono text-code leading-5 outline-none", nothingMatches && "outline-1 -outline-offset-1 outline-warning/60")}
             rows={Math.min(Math.max(lines(text).length + 1, 3), 10)}
             placeholder={".env*\nconfig/local/**"}
             spellCheck={false}

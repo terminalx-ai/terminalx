@@ -306,7 +306,7 @@ export function ComposerAiEditor({
             <Button
               variant="ghost"
               size="icon-sm"
-              className="size-7 shrink-0 rounded-[9px] text-muted-foreground hover:bg-veil-raised hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
+              className="size-7 shrink-0 rounded-md text-muted-foreground hover:bg-veil-raised hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-50 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
               aria-label="AI editor"
               aria-disabled={disabled || undefined}
               data-testid="ai-editor"
@@ -353,7 +353,7 @@ export function ComposerAiEditor({
                 title={option.hint}
                 onClick={() => { stop(); setStyle(option.value); setRun({ state: "idle" }); }}
                 className={cn(
-                  "rounded-[9px] px-2.5 py-0.5 text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                  "rounded-md px-2.5 py-0.5 text-body transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                   style === option.value
                     ? "bg-accent text-accent-foreground"
                     : "bg-veil-raised text-muted-foreground hover:bg-veil-strong hover:text-foreground",

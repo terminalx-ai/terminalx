@@ -50,7 +50,7 @@ export function Page({ width = "list", className, scrollRef, children, ...props 
 }) {
   return (
     <div ref={scrollRef} {...props} className="@container/page min-h-0 min-w-0 flex-1 overflow-y-scroll scrollbar-gutter-stable scrollbar-thin">
-      <div className={cn("mx-auto flex w-full flex-col gap-8 px-4 pt-6 pb-16 @min-[640px]/page:px-8 @min-[640px]/page:pt-10", WIDTHS[width], className)}>
+      <div className={cn("mx-auto flex w-full flex-col gap-8 px-4 pt-6 pb-16 min-[900px]:px-6 @min-[640px]/page:pt-10", WIDTHS[width], className)}>
         {children}
       </div>
     </div>
@@ -83,7 +83,7 @@ export function PageHeader({ title, lead, back, icon, accessory, actions, focus 
   return (
     <header className={cn("flex flex-col gap-4", className)}>
       {back && (
-        <Button variant="ghost" size="sm" className="-ms-2.5 -mb-2 self-start" onClick={back.onBack}>
+        <Button variant="ghost" size="sm" className="-ms-3 -mb-2 self-start" onClick={back.onBack}>
           <ChevronLeft aria-hidden />{back.label}
         </Button>
       )}
@@ -237,9 +237,9 @@ export function Row({ lead, title, note, meta, state, actions, keepActions = fal
   "data-testid"?: string;
 }) {
   return (
-    <li {...props} data-selected={selected || undefined} className={cn("tx-row group/row relative min-w-0 rounded-lg px-3 py-2.5", onOpen && "tx-row-opens", muted && "opacity-60", className)}>
+    <li {...props} data-selected={selected || undefined} className={cn("tx-row group/row relative min-w-0 rounded-lg px-2 py-2", onOpen && "tx-row-opens", muted && "opacity-60", className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 @min-[480px]/page:flex-nowrap">
-        {lead && <span className="flex shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">{lead}</span>}
+        {lead && <span className="flex shrink-0 items-center w-5 justify-center text-muted-foreground [&>svg]:size-4">{lead}</span>}
         <div className="min-w-0 flex-1 basis-40">
           {onOpen ? (
             <button type="button" aria-label={openLabel} aria-current={selected || undefined} aria-expanded={expanded} onClick={onOpen} className="tx-row-target block max-w-full truncate text-start text-body font-medium text-foreground outline-none">{title}</button>
@@ -272,7 +272,7 @@ export function Toolbar({ search, onSearch, placeholder = "Search", searchRef, s
     <div className={cn("flex flex-col gap-2", className)}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {onSearch && (
-          <label className="flex h-8 min-w-40 flex-1 basis-56 items-center gap-2 tx-search rounded-[10px] px-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50">
+          <label className="flex h-8 min-w-40 flex-1 basis-56 items-center gap-2 tx-search rounded-lg px-3 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/50">
             <Search aria-hidden className="size-4 shrink-0 text-faint" />
             <input
               ref={searchRef}
@@ -294,7 +294,7 @@ export function Toolbar({ search, onSearch, placeholder = "Search", searchRef, s
       {!!filters?.length && (
         <div className="tx-unfold flex flex-wrap items-center gap-1.5">
           {filters.map((filter) => (
-            <button key={filter.id} type="button" onClick={filter.onRemove} aria-label={`Remove filter: ${filter.label}`} className="tx-control tx-pressable inline-flex h-6.5 items-center gap-1 rounded-[8px] ps-2.5 pe-1.5 text-body text-foreground">
+            <button key={filter.id} type="button" onClick={filter.onRemove} aria-label={`Remove filter: ${filter.label}`} className="tx-control tx-pressable inline-flex h-6.5 items-center gap-1 rounded-md ps-2.5 pe-1.5 text-body text-foreground">
               {filter.label}<X aria-hidden className="size-3 text-faint" />
             </button>
           ))}

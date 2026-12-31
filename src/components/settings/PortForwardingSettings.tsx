@@ -246,7 +246,7 @@ export function PortForwardingSettings({ revision }: { revision?: number }) {
       />
 
       <RegisteredSetting setting="integrations.portForwardingFixedMappings">
-        <div className="px-4 py-3.5" data-testid="fixed-mappings-section">
+        <div className="px-4 py-2" data-testid="fixed-mappings-section">
           <div className="text-body font-medium text-foreground">Fixed mappings</div>
           <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
             Pin a workspace port to a specific local port on {thisComputer} every time it is forwarded.

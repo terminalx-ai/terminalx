@@ -42,7 +42,7 @@ export function ComposerHistorySearch({ history, onPick, onClose }: { history: r
     <DialogContent>
       <DialogTitle>Search this chat's messages</DialogTitle>
       <DialogDescription className="sr-only">Type to filter, use the arrows to choose, and Enter to put a message in the composer.</DialogDescription>
-      <label className="tx-field mt-3 flex h-9 items-center gap-2 rounded-[10px] px-3">
+      <label className="tx-field mt-3 flex h-9 items-center gap-2 rounded-lg px-3">
       <Search aria-hidden className="size-4 shrink-0 text-faint" />
       <input
         autoFocus

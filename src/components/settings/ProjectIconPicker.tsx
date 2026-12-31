@@ -388,7 +388,7 @@ export function ProjectIconPicker({
 export function ProjectIconRow({ project }: { project: Project }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="min-w-0 px-4 py-3.5" data-testid="project-icon-row">
+    <div className="min-w-0 px-4 py-2" data-testid="project-icon-row">
       <div className="flex items-center gap-6">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <span className="tx-quiet flex size-9 shrink-0 items-center justify-center rounded-md">

@@ -60,7 +60,7 @@ export function IconPicker({ value, onChange, disabled = false, label = "Icon" }
   return (
     <fieldset disabled={disabled} className="min-w-0 space-y-2">
       <legend className="mb-1 text-body font-medium">{label}</legend>
-      <label htmlFor={id} className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-3">
+      <label htmlFor={id} className="tx-field flex h-8 items-center gap-2 rounded-lg px-3">
         <Search aria-hidden className="size-4 shrink-0 text-faint" />
         <input id={id} type="search" aria-label="Search icons" placeholder="Search icons…" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
           if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) event.preventDefault();

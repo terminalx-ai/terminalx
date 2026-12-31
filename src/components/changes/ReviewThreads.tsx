@@ -120,7 +120,7 @@ export function ReviewThreadCard({ thread, prUrl, tabId, disabled, onResolve, on
   return <article tabIndex={-1} data-review-thread={thread.id} aria-label={`Review thread ${githubReviewLocation(thread)}`}
     className="tx-quiet min-w-0 rounded-lg text-dense font-sans whitespace-normal select-text [overflow-wrap:anywhere] outline-none focus-visible:ring-1 focus-visible:ring-ring">
     <div className="flex h-9 min-w-0 items-center gap-2 px-3">
-      <span aria-hidden className="flex size-5 shrink-0 items-center justify-center rounded-[11px] bg-info/15 text-support font-semibold text-info">{threadInitials(name)}</span>
+      <span aria-hidden className="flex size-5 shrink-0 items-center justify-center rounded-lg bg-info/15 text-support font-semibold text-info">{threadInitials(name)}</span>
       <span className="min-w-0 shrink-0 font-medium text-foreground">{name}</span>
       <span className="min-w-0 truncate text-faint">on GitHub · {githubThreadLines(thread)}</span>
       <span className="ml-auto flex shrink-0 items-center gap-2">

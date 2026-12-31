@@ -1105,7 +1105,7 @@ export const Chat = memo(function Chat({
           role={screenReaderMode ? "log" : undefined}
           aria-live={screenReaderMode ? "polite" : undefined}
           aria-relevant={screenReaderMode ? "additions text" : undefined}
-          className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 pb-5 pt-6 @max-[520px]/chat-scroll:px-3.5"
+          className="mx-auto w-full max-w-[var(--conversation-max-width,780px)] px-6 pb-5 pt-6 max-[900px]:px-4"
         >
           <DisclosureMemory value={disclosures}>
           <DisclosureBulk value={bulkDisclosures}>
@@ -1330,7 +1330,7 @@ export const Chat = memo(function Chat({
             // Solid, on the popover's opaque surface: it floats over the transcript, and text must not show through it. The
             // hover is a tint, so it is laid over that surface and does not take its place.
             className={cn(
-              "gap-1.5 rounded-[6px] border bg-popover px-3 shadow-elevated transition-colors hover:bg-[linear-gradient(var(--surface-hover),var(--surface-hover))] hover:text-foreground",
+              "gap-1.5 rounded-sm border bg-popover px-3 shadow-elevated transition-colors hover:bg-[linear-gradient(var(--surface-hover),var(--surface-hover))] hover:text-foreground",
               atBottom ? "pointer-events-none" : "pointer-events-auto",
               latestState === "pending"
                 ? "border-warning/45 text-foreground"
@@ -1358,7 +1358,7 @@ export const Chat = memo(function Chat({
             {unreadCount > 0 && (
               <span
                 data-testid="latest-unread-count"
-                className="rounded-[6px] bg-veil-raised px-1.5 py-0.5 text-support font-medium tabular-nums text-foreground"
+                className="rounded-sm bg-veil-raised px-1.5 py-0.5 text-support font-medium tabular-nums text-foreground"
               >
                 {unreadCount} new
               </span>
@@ -1562,7 +1562,7 @@ function RunningTasksIndicator({
   const label = count === 1 ? "1 task running" : `${count} tasks running`;
   return (
     // The list comes after its button in the page, so Tab goes from one into the other, and is drawn above it.
-    <div className="relative z-10 mx-auto flex min-h-8 w-full max-w-[var(--conversation-max-width,780px)] shrink-[999] flex-col-reverse px-6 pt-1 @max-[520px]:px-3.5" data-testid="chat-background-tasks" role="status" aria-live="polite">
+    <div className="relative z-10 mx-auto flex min-h-8 w-full max-w-[var(--conversation-max-width,780px)] shrink-[999] flex-col-reverse px-6 pt-1 max-[900px]:px-4" data-testid="chat-background-tasks" role="status" aria-live="polite">
       <button
         type="button"
         onClick={() => setOpen((was) => !was)}

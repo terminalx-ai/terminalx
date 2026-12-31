@@ -689,13 +689,13 @@ export function ContinueOnDeviceDialog({
             {/* Source summary chip */}
             <div className="flex flex-wrap items-center gap-2 text-body">
               <span className="text-faint">From</span>
-              <span className="tx-quiet inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[8px] px-2.5 py-0.5 text-foreground">
+              <span className="tx-quiet inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 py-0.5 text-foreground">
                 <span className="truncate font-medium">{sourceOriginLabel(source)}</span>
                 <span aria-hidden className="text-faint">·</span>
                 <span className="truncate font-mono text-muted-foreground">{source.projectName}</span>
               </span>
               {source.branch && (
-                <span className="tx-quiet inline-flex max-w-[14rem] items-center gap-1 rounded-[8px] px-2 py-0.5 font-mono text-support text-muted-foreground">
+                <span className="tx-quiet inline-flex max-w-[14rem] items-center gap-1 rounded-md px-2 py-0.5 font-mono text-support text-muted-foreground">
                   <GitBranch className="size-3 shrink-0 text-faint" aria-hidden />
                   <span className="truncate">{source.branch}</span>
                 </span>
@@ -748,7 +748,7 @@ export function ContinueOnDeviceDialog({
                         Auto — best available device
                       </span>
                       {recommendedCandidate && (
-                        <span className="rounded-[8px] bg-accent/15 px-1.5 py-0.5 text-support font-medium text-accent">
+                        <span className="rounded-md bg-accent/15 px-1.5 py-0.5 text-support font-medium text-accent">
                           {recommendedCandidate.label}
                         </span>
                       )}

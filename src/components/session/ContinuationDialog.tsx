@@ -453,7 +453,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
         </p>}
         {runsOnShown && <label className="mt-4 flex flex-col gap-2 text-body font-medium">
           Runs on
-          <select aria-label="Runs on" data-testid="handoff-runs-on" className="tx-field h-8 rounded-[10px] bg-background px-2.5 text-body" disabled={locked} value={runsOn ?? ""} onChange={(event) => setRunsOn(event.target.value || null)}>
+          <select aria-label="Runs on" data-testid="handoff-runs-on" className="tx-field h-8 rounded-lg bg-background px-2.5 text-body" disabled={locked} value={runsOn ?? ""} onChange={(event) => setRunsOn(event.target.value || null)}>
             <option value="">{ThisComputer}</option>
             {connections.machines.map((machine) => {
               const { state } = machineConnection(connections, machine.machineId);
@@ -467,7 +467,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
         </p>}
         {!onMachine && !into && !hasPrompt && <label className="mt-4 flex flex-col gap-2 text-body font-medium">
           Project
-          <select aria-label="Project" className="tx-field h-8 rounded-[10px] bg-background px-2.5 text-body" disabled={locked} value={inferProject && !discoveryReady ? "__resolving__" : selectedProject ?? ""} onChange={(event) => { setProjectChoice(event.target.value || null); setWorkspaceRevision((n) => n + 1); setWorktree(false); }}>
+          <select aria-label="Project" className="tx-field h-8 rounded-lg bg-background px-2.5 text-body" disabled={locked} value={inferProject && !discoveryReady ? "__resolving__" : selectedProject ?? ""} onChange={(event) => { setProjectChoice(event.target.value || null); setWorkspaceRevision((n) => n + 1); setWorktree(false); }}>
             {inferProject && !discoveryReady && <option disabled value="__resolving__">Choose a project or wait for workspace discovery</option>}
             <option value="">No project (quick chat)</option>
             {selectedProject && !projects.some((project) => project.path === selectedProject) && <option value={selectedProject}>{selectedProject}</option>}
@@ -536,7 +536,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
           </div>
           <fieldset disabled={locked} className="mt-4 flex flex-col gap-2">
             <legend className="mb-2 text-body font-medium text-foreground">Context</legend>
-            <div className="grid h-8 grid-cols-2 gap-0.5 rounded-[10px] bg-(--control) p-0.5 text-body">
+            <div className="grid h-8 grid-cols-2 gap-0.5 rounded-lg bg-(--control) p-0.5 text-body">
               <Choice name="continuation-mode" checked={mode === "focused"} onChange={() => setMode("focused")} label="Recent context" />
               <Choice name="continuation-mode" checked={mode === "full"} disabled={!fullAvailable(context)} onChange={() => setMode("full")} label="Full transcript" />
             </div>
@@ -579,7 +579,7 @@ export function ContinuationDialog({ session, source, into, initialHarness, init
 /** One side of a two-way choice drawn as a segmented control; a real radio underneath. */
 function Choice({ name, checked, disabled, onChange, label }: { name: string; checked: boolean; disabled?: boolean; onChange: () => void; label: string }) {
   return (
-    <label className={cn("flex cursor-pointer items-center justify-center rounded-[8px] text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-(--surface-thumb) font-medium text-foreground shadow-button", disabled && "cursor-not-allowed opacity-50")}>
+    <label className={cn("flex cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-(--surface-thumb) font-medium text-foreground shadow-button", disabled && "cursor-not-allowed opacity-50")}>
       <input type="radio" name={name} checked={checked} disabled={disabled} onChange={onChange} aria-describedby="full-context-help" className="sr-only" />
       {label}
     </label>

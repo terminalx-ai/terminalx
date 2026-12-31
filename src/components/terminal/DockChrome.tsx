@@ -24,7 +24,7 @@ const TAB_TONE = {
 
 /** A tab that is always there and cannot be closed: Setup, Run, Device. */
 export const dockTabClass = (selected: boolean) =>
-  cn("flex h-6 shrink-0 items-center gap-1 rounded-[6px] px-1 transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 @[340px]:px-1.5 @[440px]:px-2", TAB_TEXT, selected ? TAB_TONE.selected : TAB_TONE.idle);
+  cn("flex h-6 shrink-0 items-center gap-1 rounded-sm px-1 transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 @[340px]:px-1.5 @[440px]:px-2", TAB_TEXT, selected ? TAB_TONE.selected : TAB_TONE.idle);
 
 /** The icon before a fixed tab's name, given up first where the row is narrow. */
 export const dockTabIconClass = "hidden size-3 shrink-0 @[440px]:block";
@@ -47,7 +47,7 @@ export function DockShellTab({ label, selected, secondary = false, tabIndex, onS
   return (
     <div
       data-dock-tab={selected ? "selected" : ""}
-      className={cn("relative flex h-6 shrink-0 rounded-[6px] transition-colors", selected ? TAB_TONE.selected : secondary ? TAB_TONE.secondary : TAB_TONE.idle)}
+      className={cn("relative flex h-6 shrink-0 rounded-sm transition-colors", selected ? TAB_TONE.selected : secondary ? TAB_TONE.secondary : TAB_TONE.idle)}
     >
       <button
         type="button"
@@ -55,7 +55,7 @@ export function DockShellTab({ label, selected, secondary = false, tabIndex, onS
         aria-selected={selected}
         tabIndex={tabIndex}
         onClick={onSelect}
-        className={cn("flex items-center gap-0.5 rounded-[6px] pr-1.5 pl-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @[440px]:pr-2 @[440px]:pl-1.5", TAB_TEXT)}
+        className={cn("flex items-center gap-0.5 rounded-sm pr-1.5 pl-1 whitespace-nowrap focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset @[440px]:pr-2 @[440px]:pl-1.5", TAB_TEXT)}
       >
         <span aria-hidden className="flex size-4 shrink-0 items-center justify-center">
           <SquareTerminal className={cn("size-3", onClose && "dock-close:invisible")} />
@@ -91,7 +91,7 @@ export function DockAction({ label, tooltip = label, className, ...props }: { la
         size="icon-xs"
         aria-label={label}
         className={cn(
-          "relative rounded-[6px] border-0 focus-visible:z-10 focus-visible:ring-ring/50 focus-visible:ring-inset aria-pressed:bg-veil-strong aria-pressed:text-foreground [&_svg]:size-[13px]",
+          "relative rounded-sm border-0 focus-visible:z-10 focus-visible:ring-ring/50 focus-visible:ring-inset aria-pressed:bg-veil-strong aria-pressed:text-foreground [&_svg]:size-[13px]",
           className,
         )}
         {...props}

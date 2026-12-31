@@ -77,7 +77,7 @@ function AccountListingRow({ listing, email }: { listing: AccountListing; email:
   if (listing.state === "off") return null;
   const listed = listing.state === "listed";
   return (
-    <div className="px-4 py-3.5" data-testid="account-listing" data-state={listing.state}>
+    <div className="px-4 py-2" data-testid="account-listing" data-state={listing.state}>
       <div className="text-body font-medium text-foreground">{listed ? "On your account’s machine list" : "Not on your account’s machine list"}</div>
       {listed ? (
         <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
@@ -211,7 +211,7 @@ export function AccountTab() {
               <WorkStatusSettings />
               {/* An organization's own settings, agent logins among them, are on its page (PRO-107); creating one is under Organizations. */}
               {identity.organization && activeId && (
-                <RegisteredSetting setting="account.organizationSettings"><div className="flex items-center justify-between gap-4 px-4 py-3.5" data-testid="account-organization-settings">
+                <RegisteredSetting setting="account.organizationSettings"><div className="flex items-center justify-between gap-4 px-4 py-2" data-testid="account-organization-settings">
                   <div className="min-w-0">
                     <div className="truncate text-body font-medium text-foreground">{identity.organization} settings</div>
                     <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">
@@ -233,7 +233,7 @@ export function AccountTab() {
             <div className={CARD_CLASS}>
               <DataPrivacySettings inCard />
               {pairing.status.host && (
-                <RegisteredSetting setting="account.sharing"><details className="px-4 py-3.5">
+                <RegisteredSetting setting="account.sharing"><details className="px-4 py-2">
                   <summary className="cursor-pointer text-body font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/40">What {thisComputer} shares with your account</summary>
                   <p className="mt-2 text-support leading-relaxed text-muted-foreground">
                     Only the seven things below, so that your phone can find {thisComputer}. Never your sessions, projects, files, chats or device passwords. If you show your team what you are working on, they get the issue, the session’s title and branch, its state and when it was last active.
@@ -253,7 +253,7 @@ export function AccountTab() {
                   </p>
                 </details></RegisteredSetting>
               )}
-              <RegisteredSetting setting="account.signOut"><div className="px-4 py-3.5" data-testid="account-sign-out">
+              <RegisteredSetting setting="account.signOut"><div className="px-4 py-2" data-testid="account-sign-out">
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <div className="text-body font-medium text-foreground">Sign out</div>

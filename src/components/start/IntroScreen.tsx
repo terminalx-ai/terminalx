@@ -121,7 +121,7 @@ function Stepper({ step, onGo }: { step: number; onGo: (step: number) => void })
     <div className="mt-10 flex max-w-[600px] flex-wrap items-center gap-4 sm:gap-6">
       <div aria-hidden className="flex w-12 shrink-0 items-center gap-1">
         {SLIDES.map((_, index) => (
-          <span key={index} className={cn("h-1 rounded-[6px] transition-all", index === step ? "w-6 bg-accent" : "w-1 bg-muted-foreground/60")} />
+          <span key={index} className={cn("h-1 rounded-sm transition-all", index === step ? "w-6 bg-accent" : "w-1 bg-muted-foreground/60")} />
         ))}
       </div>
       <ol aria-label="Slides" className="grid min-w-0 flex-1 gap-1.5">

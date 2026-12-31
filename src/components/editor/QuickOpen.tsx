@@ -231,7 +231,7 @@ export function QuickOpen({ sessionId, root, source, branch, initialOpen = false
         showClose={false}
         width="max-w-[38.5rem]"
         overlayClassName="bg-black/55 backdrop-blur-[2px]"
-        className="bottom-auto top-12 gap-0 overflow-hidden rounded-[16px] border border-card-edge bg-popover/95 p-0 shadow-elevated backdrop-blur-xl"
+        className="bottom-auto top-12 gap-0 overflow-hidden rounded-xl border border-card-edge bg-popover/95 p-0 shadow-elevated backdrop-blur-xl"
         data-testid="quick-open-dialog"
         onOpenAutoFocus={(e) => e.preventDefault()}
       >

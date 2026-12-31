@@ -294,7 +294,7 @@ export function LeadSidekickLoadoutCard({
       aria-label="Cheaper model for the legwork"
       data-testid="lead-sidekick-loadout-card"
       data-preset={presetKey}
-      className={cn("flex w-full max-w-[24rem] flex-col gap-4 rounded-[14px] bg-popover p-4 text-body text-popover-foreground shadow-elevated hairline", className)}
+      className={cn("flex w-full max-w-[24rem] flex-col gap-4 rounded-xl bg-popover p-4 text-body text-popover-foreground shadow-elevated hairline", className)}
     >
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
@@ -324,7 +324,7 @@ export function LeadSidekickLoadoutCard({
               const active = effectiveRules[key];
               return (
                 <button key={key} type="button" disabled={saving} aria-pressed={active} data-testid={testId} onClick={() => toggleRule(key)}
-                  className={cn("tx-pressable inline-flex h-7 items-center gap-1.5 rounded-[9px] px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-60", active ? "tx-control text-foreground" : "text-faint hover:text-foreground")}>
+                  className={cn("tx-pressable inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:opacity-60", active ? "tx-control text-foreground" : "text-faint hover:text-foreground")}>
                   {active ? <Check aria-hidden className="size-3.5 shrink-0" /> : <Icon aria-hidden className="size-3.5 shrink-0" />}{key === "delegateTestLoops" && effectiveRules.readOnlySidekick ? "Read test results" : label}
                 </button>
               );

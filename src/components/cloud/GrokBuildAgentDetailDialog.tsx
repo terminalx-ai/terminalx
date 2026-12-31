@@ -407,7 +407,7 @@ export function GrokBuildAgentDetailDialog({
                 disabled={active || busy !== null}
                 onChange={(e) => setFollowUp(e.target.value)}
                 placeholder="What should it do next?"
-                className="tx-field h-9 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-50"
+                className="tx-field h-9 min-w-0 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-50"
                 data-testid="grok-build-followup-input"
               />
               <Button type="submit" variant="accent" busy={busy === "followup"} disabled={active || !followUp.trim() || busy !== null} data-testid="grok-build-followup-submit">Send</Button>

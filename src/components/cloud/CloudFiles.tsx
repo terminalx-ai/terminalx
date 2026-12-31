@@ -91,7 +91,7 @@ export function CloudFilesView({
           <Button size="xs" role="tab" aria-selected={panel === "search"} variant={panel === "search" ? "secondary" : "ghost"} onClick={() => setPanel("search")}>
             <Search className="size-3.5" /> Search
           </Button>
-          {readOnly && connected && <span className="tx-quiet ml-auto rounded-[8px] px-1.5 py-0.5 text-support text-muted-foreground">read-only</span>}
+          {readOnly && connected && <span className="tx-quiet ml-auto rounded-md px-1.5 py-0.5 text-support text-muted-foreground">read-only</span>}
         </div>
         <div className={cn("min-h-0 flex-1", panel !== "files" && "hidden")}>
           <FileTreeView

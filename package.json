@@ -19,6 +19,7 @@
     "check": "tsc --noEmit && vitest run",
     "check:changed": "node scripts/check-changed.mjs",
     "hooks:install": "node scripts/install-hooks.mjs",
+    "lint:spacing": "node scripts/lint-spacing.mjs",
     "lint:type-scale": "node scripts/lint-type-scale.mjs",
     "codemod:type-scale": "node scripts/codemods/type-scale.mjs",
     "preview": "vite preview",

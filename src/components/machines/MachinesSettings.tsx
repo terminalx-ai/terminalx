@@ -309,7 +309,7 @@ function PairingCode() {
       </div>
       {live && left > 0 && (
         <div className="grid gap-1.5" data-testid="machine-pairing-code">
-          <code className="block break-all rounded-[10px] bg-(--control) px-3 py-2 font-mono text-code leading-[1.4]">{live.code}</code>
+          <code className="block break-all rounded-lg bg-(--control) px-3 py-2 font-mono text-code leading-[1.4]">{live.code}</code>
           <div className="flex items-center gap-2 text-support text-muted-foreground">
             <span>Expires in {minutesSeconds(left)} · works once</span>
             <span className="sr-only" aria-live="polite">

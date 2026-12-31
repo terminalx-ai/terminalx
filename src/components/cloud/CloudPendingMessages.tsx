@@ -213,7 +213,7 @@ export function CloudPendingMessages({
               <div className={cn("mb-3 flex flex-col", layout === "chat" ? "items-end" : "items-stretch")}>
                 <div
                   className={cn(
-                    "tx-quiet min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-[16px] px-4 pt-3 pb-2.5 text-body leading-relaxed",
+                    "tx-quiet min-w-0 select-text whitespace-pre-wrap wrap-anywhere flex flex-col prompt-bubble rounded-xl px-4 pt-3 pb-2.5 text-body leading-relaxed",
                     layout === "chat" ? "max-w-[min(85%,560px)]" : "w-full",
                   )}
                 >

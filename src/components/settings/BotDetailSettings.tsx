@@ -1323,7 +1323,7 @@ export function BotDetailSettings({
                     aria-label="Look around cadence"
                     value={prefs.lookAroundEvery}
                     onChange={(event) => updateLocal({ lookAroundEvery: event.target.value })}
-                    className="tx-control h-8 max-w-56 appearance-none truncate rounded-[10px] pl-3 pr-8 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+                    className="tx-control h-8 max-w-56 appearance-none truncate rounded-lg pl-3 pr-8 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
                   >
                     {LOOK_AROUND_INTERVALS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -1410,7 +1410,7 @@ export function BotDetailSettings({
                       onChange={(event) =>
                         updateLocal({ memoryUpkeepEvery: event.target.value as "daily" | "weekly" })
                       }
-                      className="tx-control h-8 max-w-56 appearance-none truncate rounded-[10px] pl-3 pr-8 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+                      className="tx-control h-8 max-w-56 appearance-none truncate rounded-lg pl-3 pr-8 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
                     >
                       <option value="daily">Every day</option>
                       <option value="weekly">Every week</option>
@@ -1423,7 +1423,7 @@ export function BotDetailSettings({
                       aria-label="Memory upkeep time"
                       value={prefs.memoryUpkeepAt}
                       onChange={(event) => updateLocal({ memoryUpkeepAt: event.target.value })}
-                      className="tx-control h-8 max-w-56 appearance-none truncate rounded-[10px] pl-3 pr-8 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+                      className="tx-control h-8 max-w-56 appearance-none truncate rounded-lg pl-3 pr-8 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
                     >
                       {MEMORY_UPKEEP_TIMES.map((opt) => (
                         <option key={opt.value} value={opt.value}>
@@ -1518,7 +1518,7 @@ export function BotDetailSettings({
             value={newAskerInput}
             onChange={(event) => setNewAskerInput(event.target.value)}
             placeholder="Add email, @github handle, or teammate name…"
-            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+            className="tx-field h-8 min-w-0 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
           />
           <Button
             type="submit"
@@ -2059,7 +2059,7 @@ export function BotDetailSettings({
               }
             }}
             placeholder={`Teach ${bot.name} something to remember…`}
-            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+            className="tx-field h-8 min-w-0 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
           />
           <Button
             size="sm"
@@ -2126,7 +2126,7 @@ export function BotDetailSettings({
               }
             }}
             placeholder="Add a skill name (e.g. code-review)"
-            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+            className="tx-field h-8 min-w-0 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
           />
           <Button
             size="sm"
@@ -2318,7 +2318,7 @@ export function BotDetailSettings({
               aria-label="Bound project"
               value={prefs.boundProject}
               onChange={(event) => updateLocal({ boundProject: event.target.value })}
-              className="tx-control h-8 max-w-56 appearance-none truncate rounded-[10px] pl-3 pr-8 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+              className="tx-control h-8 max-w-56 appearance-none truncate rounded-lg pl-3 pr-8 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
             >
               <option value="">No project</option>
               {sessions.projects.map((project) => (
@@ -2363,7 +2363,7 @@ export function BotDetailSettings({
               aria-label="Stale after"
               value={prefs.staleAfter}
               onChange={(event) => updateLocal({ staleAfter: event.target.value })}
-              className="tx-control h-8 max-w-56 appearance-none truncate rounded-[10px] pl-3 pr-8 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+              className="tx-control h-8 max-w-56 appearance-none truncate rounded-lg pl-3 pr-8 text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
             >
               {STALE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>

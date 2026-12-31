@@ -46,7 +46,7 @@ export function useTerminalKey(chord: string, frame: RefObject<HTMLElement | nul
   useHotkey(chord, handler, { enabled, global: true, priority: 10 });
 }
 
-const kbd = "rounded-[6px] bg-veil-strong px-1.5 py-px font-sans text-support font-medium text-foreground/80";
+const kbd = "rounded-sm bg-veil-strong px-1.5 py-px font-sans text-support font-medium text-foreground/80";
 
 type Toggle = "caseSensitive" | "wholeWord" | "regex";
 const TOGGLES: { key: Toggle; label: string; text: string }[] = [
@@ -227,7 +227,7 @@ export function TerminalTools({ id, shown, frame }: { id: string; shown: boolean
           <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Search options">
             {TOGGLES.map((toggle) => <button key={toggle.key} type="button" aria-label={toggle.label} title={toggle.key === "caseSensitive" ? `${toggle.label} (${TERMINAL_KEYS.matchCase.label})` : toggle.label} aria-pressed={options[toggle.key]}
               onClick={() => setOptions((current) => ({ ...current, [toggle.key]: !current[toggle.key] }))}
-              className="h-6 min-w-6 rounded-[8px] px-1.5 font-mono text-support text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-pressed:bg-selected aria-pressed:text-foreground aria-pressed:shadow-hairline">{toggle.text}</button>)}
+              className="h-6 min-w-6 rounded-md px-1.5 font-mono text-support text-muted-foreground outline-none transition-colors hover:bg-veil-raised hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-pressed:bg-selected aria-pressed:text-foreground aria-pressed:shadow-hairline">{toggle.text}</button>)}
           </div>
           <span className="mx-0.5 h-4 w-px shrink-0 bg-hairline" aria-hidden />
           <button type="button" aria-label="Previous match" disabled={!query} onClick={() => run("previous")} className="rounded-full p-1 outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"><ChevronUp className="size-3.5" /></button>

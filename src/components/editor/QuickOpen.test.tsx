@@ -86,7 +86,7 @@ describe("QuickOpen", () => {
     expect(rows).not.toContain("  gone.ts");
     expect(recentFiles(KEY)).not.toContain("gone.ts");
     expect(screen.getByText("Recent files first · 7 files in this worktree")).toBeTruthy();
-    expect(screen.getByTestId("quick-open-dialog").className).toContain("rounded-[16px]");
+    expect(screen.getByTestId("quick-open-dialog").className).toContain("rounded-xl");
     expect(screen.getByRole("listbox", { name: "Files" }).className).toContain("scrollbar-thin");
   });
 

@@ -90,7 +90,7 @@ export function ConversationsSettingsTab() {
               control={<textarea aria-label="When fixing failed checks" value={prefs.fixErrorsInstructions} maxLength={8000} rows={3}
                 onChange={(event) => setPrefs({ fixErrorsInstructions: event.target.value })}
                 placeholder="For example: run the affected tests before committing."
-                className="tx-field w-full resize-y rounded-[10px] px-3 py-2 text-body outline-none placeholder:text-faint" />}
+                className="tx-field w-full resize-y rounded-lg px-3 py-2 text-body outline-none placeholder:text-faint" />}
             />
             <HideSycophanticOpenerRow />
             <RegisteredSetting setting="general.animations"

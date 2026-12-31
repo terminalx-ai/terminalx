@@ -40,7 +40,7 @@ export function WorkStatusSettings() {
   };
 
   return (
-    <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5" data-testid="work-status-settings">
+    <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-2" data-testid="work-status-settings">
       <RegisteredSetting setting="account.workStatus"
         control={<Switch aria-label="Show my team what I’m working on" checked={shareWithTeam ?? true} disabled={shareWithTeam === null} onCheckedChange={(on) => void changeShare(on)} />}
       />
@@ -143,7 +143,7 @@ function OrganizationSwitch({ organization }: { organization: OrganizationSummar
                 placeholder="acme"
                 spellCheck={false}
                 onChange={(event) => setWorkspaces(event.target.value)}
-                className="h-8 max-w-sm flex-1 rounded-[10px] font-mono"
+                className="h-8 max-w-sm flex-1 rounded-lg font-mono"
               />
               <Button type="submit" size="sm" variant="secondary" disabled={saving || !keys || typed === declared}>
                 Save

@@ -520,7 +520,7 @@ function OverviewSection({
         </span>
         <span
           data-testid={`overview-section-count-${sectionKey}`}
-          className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-[10px] bg-veil-raised px-1.5 py-0.5 font-mono text-support font-medium tabular-nums text-muted-foreground"
+          className="inline-flex min-w-5 shrink-0 items-center justify-center rounded-lg bg-veil-raised px-1.5 py-0.5 font-mono text-support font-medium tabular-nums text-muted-foreground"
         >
           {count}
         </span>
@@ -1285,7 +1285,7 @@ export function SessionOverviewMenu({
             aria-label="Session overview"
             aria-expanded={open}
             className={cn(
-              "rounded-[9px] transition-colors",
+              "rounded-md transition-colors",
               open
                 ? "bg-veil-strong text-foreground ring-1 ring-hairline-strong"
                 : calmHeader

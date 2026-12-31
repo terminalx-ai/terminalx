@@ -90,7 +90,7 @@ export function AgentExecutableRow({ harness, agentName, title = "Program", rese
     if (typeof picked === "string") { setDraft(shortPath(picked) ?? picked); await commit(picked); }
   };
   const label = `${agentName} executable`;
-  return <div className={inCard ? "flex flex-col gap-2 px-4 py-3.5" : cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-executable-${harness}`}>
+  return <div className={inCard ? "flex flex-col gap-2 px-4 py-2" : cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-executable-${harness}`}>
     <div className="min-w-0">
       <div className={inCard ? "text-body font-medium text-foreground" : "text-body font-medium"}>{title}</div>
       <div className="mt-0.5 text-support leading-[1.4] text-muted-foreground">
@@ -156,7 +156,7 @@ export function AgentConfigFileRow({ harness, title, last, inCard }: { harness: 
   const open = (editor: "cursor" | "vscode" | "zed" | null, label?: string) => void agentConfigFiles.open(harness, editor)
     .then(() => agentConfigFiles.get(harness).then(setFile), (e: unknown) => showError(label ? `Couldn’t open ${file.displayPath} in ${label}` : `Couldn’t open ${file.displayPath}`, e));
   const reveal = () => void agentConfigFiles.reveal(harness).catch((e: unknown) => showError(`Couldn’t show ${file.displayPath} in ${fileManager}`, e));
-  return <div className={inCard ? "flex flex-col gap-1.5 border-t border-hairline px-4 py-3.5" : cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-config-${harness}`}>
+  return <div className={inCard ? "flex flex-col gap-1.5 border-t border-hairline px-4 py-2" : cn(SETTING_ROW_CLASS, last && "border-b-0")} data-testid={`agent-config-${harness}`}>
     <div className="flex items-center gap-6">
       <div className="min-w-0 flex-1">
         <div className={inCard ? "text-body font-medium text-foreground" : "text-body font-medium"}>{title}</div>
@@ -177,7 +177,7 @@ export function AgentConfigFileRow({ harness, title, last, inCard }: { harness: 
           {OPEN_IN.map((app) => {
             const Icon = app.icon;
             return <DropdownMenuItem key={app.label} onSelect={() => app.editor ? open(app.editor, app.label) : reveal()}>
-              <span aria-hidden className="grid size-[18px] shrink-0 place-items-center rounded-[4px] bg-veil-strong"><Icon className={cn("size-[11px]!", app.tone)} /></span>
+              <span aria-hidden className="grid size-[18px] shrink-0 place-items-center rounded-xs bg-veil-strong"><Icon className={cn("size-[11px]!", app.tone)} /></span>
               {app.label}
             </DropdownMenuItem>;
           })}

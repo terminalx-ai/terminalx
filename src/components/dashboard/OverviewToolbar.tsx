@@ -34,10 +34,10 @@ export function isActive(person: OverviewPerson, now = Date.now()): boolean {
 /** Initials in a round face; the dot says they are active now. */
 export function PersonFace({ name, size = 22, active = false, className }: { name: string; size?: number; active?: boolean; className?: string }) {
   return (
-    <span aria-hidden className={cn("relative inline-grid shrink-0 place-items-center rounded-[9px] bg-veil-strong font-semibold leading-none text-foreground", className)}
+    <span aria-hidden className={cn("relative inline-grid shrink-0 place-items-center rounded-md bg-veil-strong font-semibold leading-none text-foreground", className)}
       style={{ width: size, height: size, fontSize: Math.round(size * 0.4) }}>
       {name === "You" ? <UserRound className="size-[60%]" /> : initials(name)}
-      {active && <span className="absolute -bottom-px -right-px size-[7px] rounded-[9px] border-2 border-background bg-add" />}
+      {active && <span className="absolute -bottom-px -right-px size-[7px] rounded-md border-2 border-background bg-add" />}
     </span>
   );
 }
@@ -143,7 +143,7 @@ export function OwnerItems({ filter: { people, selected, choose, saved }, title 
   return <>
     <DropdownMenuLabel>{title}</DropdownMenuLabel>
     {people.length >= SEARCH_FROM && (
-      <div className="tx-field mx-1 mb-1 flex h-7 items-center rounded-[8px] px-2">
+      <div className="tx-field mx-1 mb-1 flex h-7 items-center rounded-md px-2">
         <DropdownMenuSearch {...NO_AUTOCORRECT_INPUT_PROPS} aria-label="Filter people" placeholder="Find a person" value={query} onChange={(event) => setQuery(event.target.value)}
           className="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-faint" />
       </div>

@@ -170,7 +170,7 @@ export function ShortcutsTab() {
       {/* PRO-138: filter by action/key name or press keys to find, with inline reset */}
       <div className="flex flex-col gap-2" data-testid="shortcuts-search-bar">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="tx-field flex h-8 min-w-44 flex-1 items-center gap-2 rounded-[10px] px-3">
+          <div className="tx-field flex h-8 min-w-44 flex-1 items-center gap-2 rounded-lg px-3">
             <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
             <input
               ref={searchInputRef}

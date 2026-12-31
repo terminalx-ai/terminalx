@@ -141,7 +141,7 @@ function Choice({ selected, onSelect, label, disabled, children }: { selected: b
         onSelect();
       }}
       className={cn(
-        "-mx-2 flex cursor-default items-start gap-2.5 rounded-[10px] px-2 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
+        "-mx-2 flex cursor-default items-start gap-2.5 rounded-lg px-2 py-2 outline-none focus-visible:ring-2 focus-visible:ring-ring/45",
         !selected && !disabled && "hover:bg-(--control)",
       )}
     >

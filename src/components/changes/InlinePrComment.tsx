@@ -49,7 +49,7 @@ export function InlinePrCommentComposer({ anchorKey, prNumber, filePath, line, s
   const shownError = error ?? (tooLong ? `This comment is too long to post (${size}). Shorten it.` : null);
   return (
     <div data-testid={`${testIdPrefix}-composer-${anchorKey}`} className="tx-unfold mt-2">
-      <div className="tx-field rounded-[10px]">
+      <div className="tx-field rounded-lg">
         <textarea
           autoFocus
           data-testid={`${testIdPrefix}-textarea-${anchorKey}`}

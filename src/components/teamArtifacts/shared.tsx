@@ -200,7 +200,7 @@ export function PublishDialog({ orgId, onClose, onPublished }: { orgId: string; 
           {template && (
             <label className="flex flex-col gap-1.5">
               <span className="font-medium text-foreground">Inserted as</span>
-              <span className="tx-field flex h-9 items-center rounded-[11px] px-3 font-mono text-code font-normal">
+              <span className="tx-field flex h-9 items-center rounded-lg px-3 font-mono text-code font-normal">
                 <span className="text-faint">@</span>
                 <input value={slug} placeholder={slugify(title)} onChange={(event) => { setSlug(event.target.value.toLowerCase()); setAsVersion(false); }} maxLength={64} spellCheck={false}
                   aria-label="Template slug" className="min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-faint" />

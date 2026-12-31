@@ -73,7 +73,7 @@ export function SessionFilterChips({
                 onReturnFocus();
               }}
               className={cn(
-                "inline-flex h-6 items-center gap-1.5 rounded-[8px] border px-2.5 text-dense outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                "inline-flex h-6 items-center gap-1.5 rounded-md border px-2.5 text-dense outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
                 chip.kind === "saved" && "rounded-r-none border-r-0",
                 active
                   ? "border-border bg-selected text-foreground"

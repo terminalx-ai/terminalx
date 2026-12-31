@@ -304,7 +304,7 @@ function ModelCard({
   action: React.ReactNode;
 }) {
   return (
-    <div className={cn("px-4 py-3.5", selected && "bg-selected/50")}>
+    <div className={cn("px-4 py-2", selected && "bg-selected/50")}>
       <div className="flex items-start gap-3">
         <button
           type="button"
@@ -324,7 +324,7 @@ function ModelCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className="text-body font-medium">{name}</span>
-            {badge && <span className="rounded-[6px] bg-veil-strong px-2 py-0.5 text-support text-muted-foreground">{badge}</span>}
+            {badge && <span className="rounded-sm bg-veil-strong px-2 py-0.5 text-support text-muted-foreground">{badge}</span>}
             {selected && <span className="text-support text-faint">in use</span>}
           </div>
           <p className="mt-0.5 text-support text-muted-foreground">{description}</p>

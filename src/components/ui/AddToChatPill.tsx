@@ -52,7 +52,7 @@ export function AddToChatPill({ ref, testId, place, className, onAdd, pending = 
         className="flex items-center gap-1.5 rounded-full py-1 pr-1 pl-2 whitespace-nowrap outline-none hover:bg-veil-raised focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-50">
         <MessageSquarePlus className="size-3.5 shrink-0" aria-hidden />
         <span>{pending ? "Adding…" : "Add to chat"}</span>
-        <kbd className="rounded-[6px] bg-veil-strong px-1.5 py-px font-sans text-support font-medium text-foreground/80" aria-hidden>{bindingText(ADD_TO_CHAT_CHORD)}</kbd>
+        <kbd className="rounded-sm bg-veil-strong px-1.5 py-px font-sans text-support font-medium text-foreground/80" aria-hidden>{bindingText(ADD_TO_CHAT_CHORD)}</kbd>
       </button>}
       {notice && <span role="status" className="px-2 py-1">{notice}</span>}
       {error && <p role="alert" className="px-2 py-1 text-destructive">{error}</p>}

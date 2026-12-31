@@ -36,13 +36,13 @@ export const possessive = (name: string) => {
 
 function SlotCell({ slot, theirs }: { slot: FavouriteSlot | null; theirs?: boolean }) {
   if (!slot) {
-    return <div className="flex h-9 items-center justify-center rounded-[10px] text-support text-faint shadow-[inset_0_0_0_1px_var(--hairline)]">Empty</div>;
+    return <div className="flex h-9 items-center justify-center rounded-lg text-support text-faint shadow-[inset_0_0_0_1px_var(--hairline)]">Empty</div>;
   }
   const { model, effort } = slotLabel(slot);
   const Icon = slot.agent === "claude" ? Sparkles : Bot;
   const agent = AGENT_NAMES[slot.agent] ?? slot.agent;
   return (
-    <div className={cn("flex h-9 min-w-0 items-center gap-2 rounded-[10px] px-2.5 text-body", theirs ? "bg-(--control)" : "text-muted-foreground shadow-[inset_0_0_0_1px_var(--hairline)]")}
+    <div className={cn("flex h-9 min-w-0 items-center gap-2 rounded-lg px-2.5 text-body", theirs ? "bg-(--control)" : "text-muted-foreground shadow-[inset_0_0_0_1px_var(--hairline)]")}
       title={[agent, model, effort, slot.fast ? "Fast" : null, slot.mode ? modeLabel(slot.mode) : null].filter(Boolean).join(" · ")}>
       <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       <span className="shrink-0 text-muted-foreground">{agent}</span>

@@ -31,7 +31,7 @@ function DevicesTabContent() {
       <section aria-label="Remote Control">
         <h3 className="mb-2 text-body font-medium text-foreground">Remote Control</h3>
         <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
-          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
+          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-2">
             <RegisteredSetting
               setting="devices.remoteControl"
               control={
@@ -70,7 +70,7 @@ function DevicesTabContent() {
             )}
           </div>
 
-          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
+          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-2">
             <RegisteredSetting
               setting="devices.keepAwake"
               disabled={!isMac}
@@ -86,7 +86,7 @@ function DevicesTabContent() {
             />
           </div>
 
-          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-3.5">
+          <div className="px-4 [&>[data-setting-id]>div]:border-b-0 [&>[data-setting-id]>div]:py-2">
             <RegisteredSetting
               setting="devices.guestsMayApprove"
               control={
@@ -104,7 +104,7 @@ function DevicesTabContent() {
 
       <RegisteredSetting setting="devices.pairing"><section aria-label="Pair a phone">
         <h3 className="mb-2 text-body font-medium text-foreground">Pair a phone</h3>
-        <div className="tx-quiet flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl px-4 py-3.5">
+        <div className="tx-quiet flex flex-wrap items-center justify-between gap-4 overflow-hidden rounded-xl px-4 py-2">
           <div className="min-w-0 flex-1">
             <div className="text-body font-medium text-foreground">Connect a mobile device</div>
             <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">

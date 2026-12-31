@@ -91,7 +91,7 @@ export function PluginAuthCard({ auth, pluginTitle, added, accounts, signingIn, 
                       onChange={(event) => setLabel(event.target.value)}
                       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); event.preventDefault(); setEditing(null); } }}
                       placeholder="Work, personal"
-                      className="tx-field h-7 w-36 rounded-[9px] bg-transparent px-2.5 text-body text-foreground outline-none placeholder:text-faint"
+                      className="tx-field h-7 w-36 rounded-md bg-transparent px-2.5 text-body text-foreground outline-none placeholder:text-faint"
                     />
                     <Button type="submit" size="sm" variant="secondary">Save</Button>
                     <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
@@ -205,7 +205,7 @@ export function PluginApiKeyCard({ spec, saved, busy, onSave, onRemove }: {
             placeholder="Paste key"
             aria-label={`Paste ${spec.label} API key`}
             disabled={busy}
-            className="tx-field h-7 w-40 rounded-[9px] bg-transparent px-2.5 text-body text-foreground outline-none placeholder:text-faint disabled:opacity-50"
+            className="tx-field h-7 w-40 rounded-md bg-transparent px-2.5 text-body text-foreground outline-none placeholder:text-faint disabled:opacity-50"
           />
           <Button type="submit" variant="secondary" size="sm" busy={busy} disabled={!draft.trim()}>Save key</Button>
         </form>

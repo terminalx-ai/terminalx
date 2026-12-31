@@ -293,7 +293,7 @@ export function BrowserAnnotationOverlay({
               }}
               data-testid={`annotation-tool-${id}`}
               className={cn(
-                "flex h-6 shrink-0 items-center gap-1 rounded-[8px] px-2 text-body font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @[440px]:px-2.5",
+                "flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-body font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @[440px]:px-2.5",
                 tool === id ? "bg-selected text-foreground shadow-hairline" : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -305,7 +305,7 @@ export function BrowserAnnotationOverlay({
         {hoveredSelector && (
           <span
             data-testid="annotation-hovered-selector"
-            className="hidden min-w-0 max-w-48 truncate rounded-[8px] bg-veil px-2 py-0.5 font-mono text-code text-muted-foreground @[480px]:inline-block"
+            className="hidden min-w-0 max-w-48 truncate rounded-md bg-veil px-2 py-0.5 font-mono text-code text-muted-foreground @[480px]:inline-block"
             title={hoveredSelector}
           >
             {hoveredSelector}
@@ -435,7 +435,7 @@ export function BrowserAnnotationOverlay({
                   left: `clamp(10px, ${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.x, item.end.x) : item.start.x) * 100}%, calc(100% - 10px))`,
                   top: `clamp(10px, ${(item.tool === "box" || item.tool === "element" ? Math.min(item.start.y, item.end.y) : item.start.y) * 100}%, calc(100% - 10px))`,
                 }}
-                className="absolute -translate-x-1/2 -translate-y-1/2 grid size-5 place-items-center rounded-[11px] border border-background bg-destructive font-mono text-code font-semibold text-destructive-foreground shadow-sm hover:scale-110"
+                className="absolute -translate-x-1/2 -translate-y-1/2 grid size-5 place-items-center rounded-lg border border-background bg-destructive font-mono text-code font-semibold text-destructive-foreground shadow-sm hover:scale-110"
               >
                 {item.number}
               </button>
@@ -449,7 +449,7 @@ export function BrowserAnnotationOverlay({
               className="absolute inset-x-3 bottom-3 z-30 mx-auto max-w-md rounded-2xl border border-card-edge bg-popover/95 p-3.5 shadow-elevated backdrop-blur-md"
             >
               <div className="mb-1.5 flex items-center gap-2 text-body">
-                <span className="grid size-5 shrink-0 place-items-center rounded-[11px] bg-destructive font-mono text-code font-semibold text-destructive-foreground">
+                <span className="grid size-5 shrink-0 place-items-center rounded-lg bg-destructive font-mono text-code font-semibold text-destructive-foreground">
                   {draft.editingId ? notes.find((n) => n.id === draft.editingId)?.number ?? notes.length : notes.length + 1}
                 </span>
                 <span className="font-medium capitalize text-foreground">{draft.tool}</span>

@@ -42,7 +42,7 @@ export function chatAppRow(bot: Pick<Bot, "name">, service: ChatAppService, view
   return { state: view.state === "connecting" ? "Connecting…" : "Connected", on: view.state !== "connecting", detail: places.length ? `${where} · ${how}` : `${view.account?.name ?? ""} · ${where}` };
 }
 
-const FIELD = "tx-field h-9 w-full min-w-0 rounded-[11px] bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint";
+const FIELD = "tx-field h-9 w-full min-w-0 rounded-lg bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint";
 
 const STEPS: Record<ChatAppService, { title: string; steps: string[]; fields: { key: string; label: string; placeholder: string }[] }> = {
   telegram: {

@@ -235,7 +235,7 @@ function ResizeHandle({
       <span
         aria-hidden
         className={cn(
-          "pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-[9px] border border-hairline-strong bg-popover shadow-surface opacity-0",
+          "pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-md border border-hairline-strong bg-popover shadow-surface opacity-0",
           !reducedMotion && "transition-opacity duration-150",
           isHorizontal ? "h-7 w-1" : "h-1 w-7",
           dragging
@@ -568,7 +568,7 @@ export function SplitPaneTree({
             <span className="truncate font-medium text-foreground">
               {zoomedLeaf.title ?? zoomedLeaf.kind}
             </span>
-            <span className="tx-quiet shrink-0 rounded-[6px] px-1.5 py-0.5 font-mono text-support tabular-nums text-muted-foreground">
+            <span className="tx-quiet shrink-0 rounded-sm px-1.5 py-0.5 font-mono text-support tabular-nums text-muted-foreground">
               {hiddenCount} {hiddenCount === 1 ? "pane hidden" : "panes hidden"}
             </span>
           </div>

@@ -233,7 +233,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
       {/* Scrolling moves the rows under the pointer as well: a press right after it was not meant for what came there. */}
       <div ref={page} data-testid="front-desk" data-desk-scroll data-calm={calm || undefined} onScroll={() => { queue.moved(); look(); }}
         className="@container relative flex min-h-0 flex-1 flex-col overflow-y-scroll scrollbar-gutter-stable scrollbar-visible [@media(max-height:420px)]:overflow-visible">
-        <div data-desk-page onKeyDown={keys} className={cn("mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-col px-6 pt-10 pb-4 @max-[520px]:px-3.5 @max-[520px]:pt-6 [@media(max-height:640px)]:pt-4",
+        <div data-desk-page onKeyDown={keys} className={cn("mx-auto flex w-full max-w-[var(--conversation-max-width,780px)] flex-col px-6 pt-10 pb-4 max-[900px]:px-4 @max-[520px]:pt-6 [@media(max-height:640px)]:pt-4",
           // Held by its top, not by its middle: what is read later comes under it, and the greeting stays where it is.
           calm && "pt-[18vh] @max-[520px]:pt-[10vh] [@media(max-height:640px)]:pt-6")}>
           {calm ? <>

@@ -80,7 +80,7 @@ export function TranscriptionNoiseGuard() {
       }
     }
   }
-  return <RegisteredSetting setting="transcription.detector"><div className="space-y-2 px-4 py-3.5 text-support text-muted-foreground">
+  return <RegisteredSetting setting="transcription.detector"><div className="space-y-2 px-4 py-2 text-support text-muted-foreground">
     <p>Ignoring noise needs a speech detector of 1.24 MB. It is downloaded only when you press the button. The built-in model has its own.</p>
     {error && <p role="alert" className="text-destructive">{error}</p>}
     {model && <div className="flex flex-wrap items-center gap-2">

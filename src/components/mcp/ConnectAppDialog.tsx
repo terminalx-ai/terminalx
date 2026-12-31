@@ -137,7 +137,7 @@ function AppCards({ groups, chosen, onChoose, state }: { groups: { label: string
               const on = app.id === chosen;
               return (
                 <button key={app.id} ref={(node) => { if (node) cards.current.set(app.id, node); else cards.current.delete(app.id); }} type="button" role="radio" aria-checked={on} tabIndex={on || (!chosen && app.id === order[0]) ? 0 : -1} onClick={() => onChoose(app.id)}
-                  className={cn("tx-control flex h-11 min-w-0 items-center gap-2.5 rounded-[11px] px-3 text-start text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45", on && "ring-2 ring-accent")}>
+                  className={cn("tx-control flex h-11 min-w-0 items-center gap-2.5 rounded-lg px-3 text-start text-body text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/45", on && "ring-2 ring-accent")}>
                   <AgentMark id={app.mark} decorative className="size-4" />
                   <span className="min-w-0 flex-1 truncate">{app.name}</span>
                   {state(app.id)}

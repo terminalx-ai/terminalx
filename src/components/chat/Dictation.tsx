@@ -637,7 +637,7 @@ export function MicButton({ dictation, disabled = false }: { dictation: Dictatio
           data-dictation-phase={dictating ? state.phase : "idle"}
           data-dictation-ptt={dictating && held ? "true" : undefined}
           className={cn(
-            "h-7 shrink-0 rounded-[9px] transition-colors",
+            "h-7 shrink-0 rounded-md transition-colors",
             dictating
               ? held
                 ? "gap-1.5 border border-accent/60 bg-accent/10 px-2.5 text-foreground hover:bg-accent/15"

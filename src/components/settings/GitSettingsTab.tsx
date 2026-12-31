@@ -235,7 +235,7 @@ export function GitSettingsTab() {
         />
 
         <RegisteredSetting setting="git.branchPrefix">
-          <section className="flex flex-col gap-2 px-4 py-3.5" aria-labelledby={prefixGroupId}>
+          <section className="flex flex-col gap-2 px-4 py-2" aria-labelledby={prefixGroupId}>
             <div className="flex flex-wrap items-center gap-2">
               <span id={prefixGroupId} className="text-body font-medium text-foreground">Branch name prefix</span>
             {prefixEntry && (
@@ -295,7 +295,7 @@ export function GitSettingsTab() {
       </RegisteredSetting>
 
         <RegisteredSetting setting="git.createPrInstructions">
-          <section className="flex flex-col gap-2 px-4 py-3.5">
+          <section className="flex flex-col gap-2 px-4 py-2">
             <label htmlFor="git-create-pr-instructions" className="text-body font-medium text-foreground">Create PR instructions</label>
             <p className="-mt-1 text-support leading-relaxed text-muted-foreground">Extra instructions appended when the agent writes a pull request title and description.</p>
             <textarea

@@ -222,7 +222,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
       disabled={saving}
       onClick={onToggle}
       className={cn(
-        "grid size-4 shrink-0 place-items-center rounded-[4px] outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3",
+        "grid size-4 shrink-0 place-items-center rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:size-3",
         state === "empty" ? "border border-muted-foreground/60" : "bg-accent text-accent-foreground",
       )}
     >
@@ -259,7 +259,7 @@ export function SparseCheckoutDialog({ project, value, onClose, onSaved }: {
           <DialogDescription id="sparse-checkout-subtitle" className="mt-1 break-words">{subtitle}</DialogDescription>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-5">
-          <label className="tx-field flex h-8 min-w-40 flex-1 items-center gap-2 rounded-[10px] px-3 text-body [&_svg]:size-4">
+          <label className="tx-field flex h-8 min-w-40 flex-1 items-center gap-2 rounded-lg px-3 text-body [&_svg]:size-4">
             <Search aria-hidden className="shrink-0 text-faint" />
             <input type="search" aria-label="Filter folders" placeholder="Filter folders" value={filter} onChange={(event) => setFilter(event.target.value)} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint" />
           </label>

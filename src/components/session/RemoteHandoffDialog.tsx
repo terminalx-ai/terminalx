@@ -219,7 +219,7 @@ export function RemoteHandoffDialog({ handoff, source, agent, agents, initialMod
             </div>
             <fieldset disabled={starting || !!made} className="mt-4 flex flex-col gap-2">
               <legend className="mb-2 text-body font-medium text-foreground">Context</legend>
-              <div className="grid h-8 grid-cols-2 gap-0.5 rounded-[10px] bg-(--control) p-0.5 text-body">
+              <div className="grid h-8 grid-cols-2 gap-0.5 rounded-lg bg-(--control) p-0.5 text-body">
                 <Choice checked={mode === "focused"} onChange={() => setMode("focused")} label="Recent context" />
                 <Choice checked={mode === "full"} disabled={!context.transcriptPath} onChange={() => setMode("full")} label="Full transcript" />
               </div>
@@ -256,7 +256,7 @@ function newHandoffRequest(): string {
 
 function Choice({ checked, disabled, onChange, label }: { checked: boolean; disabled?: boolean; onChange: () => void; label: string }) {
   return (
-    <label className={cn("flex cursor-pointer items-center justify-center rounded-[8px] text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-(--surface-thumb) font-medium text-foreground shadow-button", disabled && "cursor-not-allowed opacity-50")}>
+    <label className={cn("flex cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40", checked && "bg-(--surface-thumb) font-medium text-foreground shadow-button", disabled && "cursor-not-allowed opacity-50")}>
       <input type="radio" name="remote-continuation-mode" checked={checked} disabled={disabled} onChange={onChange} aria-describedby="remote-full-context-help" className="sr-only" />
       {label}
     </label>

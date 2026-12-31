@@ -77,7 +77,7 @@ export function ExecutionLocation({ provider, name, className }: { provider: str
   useCloudProviderDescriptors();
   return (
     <span
-      className={cn("tx-quiet inline-flex shrink-0 items-center gap-1 rounded-[6px] px-2 py-0.5 text-support text-muted-foreground", className)}
+      className={cn("tx-quiet inline-flex shrink-0 items-center gap-1 rounded-sm px-2 py-0.5 text-support text-muted-foreground", className)}
       data-testid="cloud-execution-location"
       title={`Commands run in the cloud VM ${name} (${providerName(provider)}), not on this computer.`}
     >

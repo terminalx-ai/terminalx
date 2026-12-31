@@ -99,14 +99,14 @@ export function CrossAgentSwitchDialog({
         {(fromProvider || toProvider) && (
           <div className="mb-2 flex items-center gap-2 text-support text-muted-foreground" data-testid="cross-agent-logos">
             {fromProvider && (
-              <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-veil-raised px-2 py-0.5 text-foreground/90">
+              <span className="inline-flex items-center gap-1.5 rounded-sm bg-veil-raised px-2 py-0.5 text-foreground/90">
                 <AgentMark id={fromProvider} className="size-3.5 shrink-0" decorative brand />
                 <span>{fromAgent}</span>
               </span>
             )}
             {fromProvider && toProvider && <ArrowRight className="size-3 shrink-0 text-faint" aria-hidden />}
             {toProvider && (
-              <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-veil-raised px-2 py-0.5 font-medium text-foreground">
+              <span className="inline-flex items-center gap-1.5 rounded-sm bg-veil-raised px-2 py-0.5 font-medium text-foreground">
                 <AgentMark id={toProvider} className="size-3.5 shrink-0" decorative brand />
                 <span>{toAgent}</span>
               </span>

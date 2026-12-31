@@ -384,7 +384,7 @@ function LimitField({ label, value, min, max, step = 1, prefix, suffix, disabled
     if (draft.trim() !== "" && Number.isFinite(next) && next >= min && next <= max && next !== value) onSave(next);
   };
   return (
-    <label className="tx-field inline-flex h-7 items-center gap-1 rounded-[9px] px-2.5 text-body">
+    <label className="tx-field inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-body">
       {prefix && <span className="text-muted-foreground">{prefix}</span>}
       {/* No stepper arrows, and as wide as what it holds. */}
       <input

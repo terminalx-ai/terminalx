@@ -837,7 +837,7 @@ export function VerifyPrCard({
             role="radiogroup"
             aria-label="Verification runtime"
             data-testid="verify-runtime-picker"
-            className="inline-flex max-w-full flex-wrap gap-0.5 rounded-[10px] bg-(--control) p-0.5"
+            className="inline-flex max-w-full flex-wrap gap-0.5 rounded-lg bg-(--control) p-0.5"
           >
             {RUNTIMES.map(({ id, label, about }) => {
               const selected = runtime === id;
@@ -867,7 +867,7 @@ export function VerifyPrCard({
                     setRuntime(id);
                   }}
                   className={cn(
-                    "h-6.5 rounded-[8px] px-3 text-dense font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-40",
+                    "h-6.5 rounded-md px-3 text-dense font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-40",
                     selected
                       ? "bg-(--surface-thumb) text-foreground shadow-button"
                       : "text-muted-foreground enabled:hover:text-foreground",

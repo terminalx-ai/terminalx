@@ -248,10 +248,10 @@ export function VoiceModeBar({
             aria-valuemax={100}
             aria-valuenow={levelPercent}
             title={isPtt ? "Hold to talk · release to send" : "Speak naturally · stop it at any time"}
-            className="hidden h-1.5 w-20 shrink-0 overflow-hidden rounded-[8px] bg-well ring-1 ring-border-subtle sm:block"
+            className="hidden h-1.5 w-20 shrink-0 overflow-hidden rounded-md bg-well ring-1 ring-border-subtle sm:block"
           >
             <div
-              className="h-full rounded-[8px] bg-accent transition-[width] duration-75"
+              className="h-full rounded-md bg-accent transition-[width] duration-75"
               style={{ width: `${levelPercent}%` }}
             />
           </div>

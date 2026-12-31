@@ -276,7 +276,7 @@ export function BranchPanel({
             {branch ?? "Detached HEAD"}
           </h3>
           {localOnly && (
-            <span className="ml-auto shrink-0 rounded-[8px] bg-veil-raised px-2.5 py-0.5 text-support text-muted-foreground" title="GitHub pull requests are unavailable for this project" data-testid="branch-local-only">
+            <span className="ml-auto shrink-0 rounded-md bg-veil-raised px-2.5 py-0.5 text-support text-muted-foreground" title="GitHub pull requests are unavailable for this project" data-testid="branch-local-only">
               Local merge
             </span>
           )}

@@ -5,7 +5,7 @@ import { cn } from "@/lib/cn";
 import { moveRepositoryEntry, validatePreviewUrl, type RepositoryPreviewUrl } from "@/lib/repositoryActions";
 import { RepositoryFieldError, useRepositoryMutation } from "./repositoryEditor";
 
-const fieldClass = "tx-field h-8 min-w-0 rounded-[10px] bg-transparent px-3 text-body outline-none disabled:opacity-50 aria-invalid:text-destructive";
+const fieldClass = "tx-field h-8 min-w-0 rounded-lg bg-transparent px-3 text-body outline-none disabled:opacity-50 aria-invalid:text-destructive";
 
 /**
  * Design 11.02: each preview URL is a name and a URL field side by side, with ↑ ↓ × beside them. A row is saved when

@@ -245,8 +245,8 @@ export function ReleaseRolloutCard({
                 variant={showChannelSwitch ? "outline" : "ghost"}
                 className={
                   showChannelSwitch
-                    ? "rounded-[9px] border-border-control bg-background/75 hover:bg-surface-hover"
-                    : "h-7 rounded-[9px] px-2.5 text-body text-muted-foreground hover:bg-surface-hover hover:text-foreground"
+                    ? "rounded-md border-border-control bg-background/75 hover:bg-surface-hover"
+                    : "h-7 rounded-md px-2.5 text-body text-muted-foreground hover:bg-surface-hover hover:text-foreground"
                 }
                 onClick={onCheckRollout}
               >
@@ -285,7 +285,7 @@ export function ReleaseRolloutCard({
             >
               Keep {currentChannel === "beta" ? "Beta" : "Stable"}
             </Button>
-            <Button size="sm" variant="destructive" className="rounded-[9px]" onClick={confirmDowngrade}>
+            <Button size="sm" variant="destructive" className="rounded-md" onClick={confirmDowngrade}>
               Switch anyway
             </Button>
           </div>

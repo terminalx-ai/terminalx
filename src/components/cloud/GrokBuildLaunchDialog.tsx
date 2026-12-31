@@ -28,7 +28,7 @@ const DEFAULT_PLATFORMS: readonly GrokBuildPlatformDescriptor[] = [
   { id: "macos", label: "macOS", beta: true, branchSelection: false },
 ];
 
-const FIELD = "tx-field w-full min-w-0 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint";
+const FIELD = "tx-field w-full min-w-0 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint";
 
 function createIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {

@@ -547,7 +547,7 @@ function InviteStepContent(props: InviteStepProps) {
               <FieldLabel htmlFor="cloud-setup-invite-email">Invite by email</FieldLabel>
               <div className="flex flex-wrap items-start gap-2">
                 <div
-                  className="tx-field flex min-h-9 min-w-[260px] flex-1 cursor-text flex-wrap content-start gap-1.5 rounded-[10px] p-1"
+                  className="tx-field flex min-h-9 min-w-[260px] flex-1 cursor-text flex-wrap content-start gap-1.5 rounded-lg p-1"
                   onClick={() => input.current?.focus()}
                 >
                   {chips.map((chip) => {
@@ -557,7 +557,7 @@ function InviteStepContent(props: InviteStepProps) {
                         key={chip.email}
                         title={problem ?? undefined}
                         className={cn(
-                          "inline-flex h-7 max-w-full items-center gap-1.5 rounded-[8px] pr-1 pl-1.5 text-body",
+                          "inline-flex h-7 max-w-full items-center gap-1.5 rounded-md pr-1 pl-1.5 text-body",
                           problem ? "bg-destructive/14 text-destructive" : "bg-(--control)",
                         )}
                       >

@@ -104,7 +104,7 @@ export function ArtifactViewer({ open, history, onHistory }: { open: OpenArtifac
         {artifact && versions.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button type="button" aria-label="Version" className="tx-control flex h-6 shrink-0 items-center gap-1 rounded-[8px] px-2 text-body text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40">
+              <button type="button" aria-label="Version" className="tx-control flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-body text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40">
                 v{shownVersion}<ChevronDown className="size-3 text-faint" />
               </button>
             </DropdownMenuTrigger>
@@ -210,7 +210,7 @@ export function ArtifactHistory({ open, onClose }: { open: OpenArtifact; onClose
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-2">
                     <span className="min-w-0 truncate text-body text-foreground">{version.note ?? `Version ${version.version}`}</span>
-                    {version.version === artifact?.version && <span className="shrink-0 rounded-[6px] bg-add/15 px-1.5 py-px text-body text-add">Current</span>}
+                    {version.version === artifact?.version && <span className="shrink-0 rounded-sm bg-add/15 px-1.5 py-px text-body text-add">Current</span>}
                   </span>
                   <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-support text-faint">
                     <Face name={nameOf(version.author)} size={14} />

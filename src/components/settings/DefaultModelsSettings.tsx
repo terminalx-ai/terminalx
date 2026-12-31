@@ -271,7 +271,7 @@ export function DefaultModelsSettings() {
         <section aria-label="Favourites">
           <h3 className="mb-2 text-body font-medium text-foreground">Favourites</h3>
           <div className="tx-quiet divide-y divide-hairline overflow-hidden rounded-xl">
-            <div className="flex items-start justify-between gap-3 px-4 py-3.5">
+            <div className="flex items-start justify-between gap-3 px-4 py-2">
               <div className="min-w-0 flex-1">
                 <div className="text-body font-medium text-foreground">Models one key away</div>
                 <p className="mt-0.5 text-support text-muted-foreground">

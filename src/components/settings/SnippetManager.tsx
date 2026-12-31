@@ -34,7 +34,7 @@ export function SnippetManager() {
   const own = scope === "org" ? [] : prefs.promptSnippets;
   const shared = org && scope !== "me" ? orgSnippets : [];
   return <RegisteredSetting setting="general.snippets">
-    <section className="flex min-w-0 flex-col gap-2 px-4 py-3.5 outline-none">
+    <section className="flex min-w-0 flex-col gap-2 px-4 py-2 outline-none">
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <h4 className="text-body font-medium">Saved prompts</h4>

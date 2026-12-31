@@ -85,7 +85,7 @@ export function SystemShortcutSection() {
     <RegisteredSetting setting="shortcuts.systemWide"><section aria-label="System-wide shortcuts" data-testid="system-shortcuts">
       <div className={SHORTCUT_GROUP_TITLE}>System-wide</div>
       <div className={SHORTCUT_CARD}>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3.5" data-system-shortcut="floating.toggle">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2" data-system-shortcut="floating.toggle">
         <div className="min-w-0 flex-1 basis-56">
           <div className="text-body font-medium text-foreground">Show or hide the floating chat window</div>
           <div className="mt-0.5 text-support leading-relaxed text-muted-foreground">Works from any app, whether or not TerminalX has the focus.</div>

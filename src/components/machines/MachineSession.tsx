@@ -265,7 +265,7 @@ export function MachineTerminalDock({ cloud, onHideDock }: { cloud: CloudSession
         />
       )}
       <div className="flex h-10 shrink-0 items-center gap-0.5 px-1 @[340px]:gap-1 @[340px]:px-2">
-        <Button variant="ghost" size="icon-xs" aria-label={open ? "Hide terminal" : "Show terminal"} aria-expanded={open} onClick={toggle} className="shrink-0 rounded-[6px] text-muted-foreground">
+        <Button variant="ghost" size="icon-xs" aria-label={open ? "Hide terminal" : "Show terminal"} aria-expanded={open} onClick={toggle} className="shrink-0 rounded-sm text-muted-foreground">
           {open ? <ChevronDown /> : <ChevronUp />}
         </Button>
         <div role="tablist" aria-label="Terminals" className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-x-auto scrollbar-thin">

@@ -22,7 +22,7 @@ export function LayeredConfiguration() {
   const [project, setProject] = useState("");
   const repositoryId = useId();
   const local = projects.filter((p) => p.kind !== "folder" && isLocalKey(p.path) && !p.archived);
-  return <RegisteredSetting setting="general.layeredConfiguration"><section className="flex flex-col gap-3 px-4 py-3.5" aria-label="Layered configuration">
+  return <RegisteredSetting setting="general.layeredConfiguration"><section className="flex flex-col gap-3 px-4 py-2" aria-label="Layered configuration">
     {/* Its one “…” sits beside Branch prefix, the value it sets (design 09.23). */}
     <h4 className="text-body font-medium text-foreground">Branch prefix by project</h4>
     <p className="-mt-2.5 text-support leading-relaxed text-muted-foreground">What new branches start with. A project’s own files win over yours, and your organization’s rules win over both.</p>

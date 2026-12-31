@@ -52,7 +52,7 @@ function CommandBox({ command, label }: { command: string; label: string }) {
     timer.current = window.setTimeout(() => setCopied(false), 1500);
   };
   return (
-    <div data-command className="flex h-9 min-w-0 items-center gap-2 rounded-[10px] bg-(--control) pl-3 pr-1.5 font-mono text-code">
+    <div data-command className="flex h-9 min-w-0 items-center gap-2 rounded-lg bg-(--control) pl-3 pr-1.5 font-mono text-code">
       <span className="text-faint" aria-hidden>$</span>
       <code className="-mr-1 min-w-0 flex-1 truncate" title={command}>{command}</code>
       <Button variant="ghost" size="icon-xs" aria-label={copied ? `${label} copied` : `Copy ${label}`} onClick={() => void copy()} >
@@ -164,7 +164,7 @@ export function HeadlessServerTab({ pairing, onClose, onDone }: { pairing: Machi
                   placeholder="txm2.…"
                   aria-invalid={step.kind === "invalid" || (step.kind === "failed" && step.reason === "invalid-code") ? true : undefined}
                   onChange={(event) => void changeCode(event.target.value)}
-                  className={cn("tx-field h-9 w-full min-w-0 rounded-[10px] bg-transparent px-3 font-mono text-code outline-none placeholder:text-faint", codeLocked && "text-muted-foreground")}
+                  className={cn("tx-field h-9 w-full min-w-0 rounded-lg bg-transparent px-3 font-mono text-code outline-none placeholder:text-faint", codeLocked && "text-muted-foreground")}
                 />
                 <CodeStatus pairing={pairing} name={name} />
               </StepRow>

@@ -25,7 +25,7 @@ export function CloudGeneralAccessControls({ mode, pending, everyone, editable, 
           <OnyxSelect
             variant="pill"
             aria-label="General access"
-            className="h-8 max-w-full rounded-[10px] px-2.5 text-body focus-visible:ring-2 focus-visible:ring-ring/50"
+            className="h-8 max-w-full rounded-lg px-2.5 text-body focus-visible:ring-2 focus-visible:ring-ring/50"
             value={selected}
             disabled={disabled}
             onValueChange={(value) => onChoose(value === "organisation" ? "organisation" : "invited_only")}

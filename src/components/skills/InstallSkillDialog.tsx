@@ -9,7 +9,7 @@ import { cn } from "@/lib/cn";
 import { thisComputer } from "@/lib/platform";
 import type { RepoSkill, SkillInstallAgent, SkillInstalled, SkillInstallPreview } from "@/types/skills";
 
-const FIELD = "tx-field h-9 w-full rounded-[10px] bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint disabled:opacity-60";
+const FIELD = "tx-field h-9 w-full rounded-lg bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint disabled:opacity-60";
 
 const AGENT_LABEL: Record<SkillInstallAgent, string> = { claude: "Claude Code", codex: "Codex" };
 
@@ -198,7 +198,7 @@ export function InstallSkillDialog({ onClose, onInstalled }: { onClose: () => vo
                       aria-checked={item.folder === chosen}
                       onClick={() => setChosen(item.folder)}
                       className={cn(
-                        "tx-pressable flex h-6.5 items-center rounded-[8px] px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
+                        "tx-pressable flex h-6.5 items-center rounded-md px-2.5 text-body outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40",
                         item.folder === chosen ? "tx-control text-foreground" : "text-muted-foreground hover:text-foreground",
                         item.problem && "text-destructive",
                       )}

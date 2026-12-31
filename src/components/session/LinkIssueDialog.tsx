@@ -147,11 +147,11 @@ export function LinkIssueDialog({
                 onChange={(e) => setJiraProject(e.target.value.toUpperCase())}
                 placeholder="ENG"
                 spellCheck={false}
-                className="h-8 w-20 rounded-[10px] font-mono text-code"
+                className="h-8 w-20 rounded-lg font-mono text-code"
               />
             )
           )}
-          <label className="tx-field flex h-8 min-w-0 flex-1 basis-40 items-center gap-2 rounded-[10px] px-3">
+          <label className="tx-field flex h-8 min-w-0 flex-1 basis-40 items-center gap-2 rounded-lg px-3">
             <Search aria-hidden className="size-4 shrink-0 text-faint" />
             <input
               autoFocus

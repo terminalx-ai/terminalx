@@ -365,7 +365,7 @@ export function ImageRegionAnnotator({
                 left: `${Math.min(88, Math.max(4, (draftRect.x + draftRect.width) * 100))}%`,
                 top: `${Math.min(92, Math.max(4, (draftRect.y + draftRect.height) * 100))}%`,
               }}
-              className="pointer-events-none absolute z-20 -translate-x-full translate-y-1.5 rounded-[6px] border border-hairline-strong bg-popover/95 px-2 py-0.5 font-mono text-dense font-medium text-popover-foreground shadow-card backdrop-blur-xs tabular-nums"
+              className="pointer-events-none absolute z-20 -translate-x-full translate-y-1.5 rounded-sm border border-hairline-strong bg-popover/95 px-2 py-0.5 font-mono text-dense font-medium text-popover-foreground shadow-card backdrop-blur-xs tabular-nums"
             >
               {formatRegionCoordinates(draftRect, naturalSize)}
             </div>

@@ -400,7 +400,7 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
         onKeyDown={(event) => { if (event.key === "Escape") onClose(); }}
         placeholder="Your note: what you want from it (optional)"
         aria-label="Your note"
-        className="tx-field min-w-0 resize-none rounded-[10px] bg-transparent px-3 py-2 text-body text-foreground outline-none placeholder:text-faint"
+        className="tx-field min-w-0 resize-none rounded-lg bg-transparent px-3 py-2 text-body text-foreground outline-none placeholder:text-faint"
       />
       <input
         spellCheck={false}
@@ -409,7 +409,7 @@ export function HandToBot({ bot, item, onClose, onHanded }: { bot: Bot; item: Bo
         onChange={(event) => setDue(event.target.value)}
         placeholder="When the answer is due (optional)"
         aria-label="When the answer is due"
-        className="tx-field h-8 min-w-0 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+        className="tx-field h-8 min-w-0 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
       />
       <p className="min-w-0 text-support text-faint">
         {target?.name ?? "It"} gets a chat of its own for it, under its own access{target?.paused ? ", once you resume it" : ""}. The item's text goes as {bot.name}'s words; your note goes as yours. Its answer comes back to {bot.name}.

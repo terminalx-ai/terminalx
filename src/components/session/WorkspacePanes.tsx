@@ -223,7 +223,7 @@ export function SplitPaneMenuItems({ workspace, remote = false, initialKind = "c
         <>
           <DropdownMenuLabel className="flex items-center justify-between gap-2">
             <span>Workbench split</span>
-            <span className="tx-quiet rounded-[9px] px-2 py-0.5 font-mono text-support tabular-nums text-muted-foreground">
+            <span className="tx-quiet rounded-md px-2 py-0.5 font-mono text-support tabular-nums text-muted-foreground">
               {leafCount} {leafCount === 1 ? "pane" : "panes"}
             </span>
           </DropdownMenuLabel>
@@ -1047,7 +1047,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
                     e.stopPropagation();
                     setWorkspaceSplitTree(row.workspace, null);
                   }}
-                  className="tx-control rounded-[8px] px-2.5 py-0.5 text-support font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="tx-control rounded-md px-2.5 py-0.5 text-support font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
                 >
                   Exit split
                 </button>
@@ -1195,7 +1195,7 @@ export const WorkspacePanes = memo(function WorkspacePanes({ session, selected, 
             <span
               aria-hidden
               className={cn(
-                "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-[9px] border border-hairline-strong bg-popover opacity-0 shadow-surface",
+                "pointer-events-none absolute left-1/2 top-1/2 h-7 w-1 -translate-x-1/2 -translate-y-1/2 rounded-md border border-hairline-strong bg-popover opacity-0 shadow-surface",
                 !reducedMotion && "transition-opacity duration-150",
                 resizing !== null
                   ? "border-accent bg-accent opacity-100"

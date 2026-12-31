@@ -745,7 +745,7 @@ function QuickGiveTask({ bot }: { bot: Bot }) {
   };
   return (
     <form onSubmit={submit} className="flex min-w-0 flex-col gap-1" data-testid="inspector-give-task">
-      <div className="tx-field mb-1 flex h-8 min-w-0 items-center gap-1.5 rounded-[10px] ps-3 pe-1">
+      <div className="tx-field mb-1 flex h-8 min-w-0 items-center gap-1.5 rounded-lg ps-3 pe-1">
         <input
           spellCheck={false}
           maxLength={200}

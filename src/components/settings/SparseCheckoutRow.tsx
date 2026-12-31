@@ -46,7 +46,7 @@ export const SparseCheckoutRow = forwardRef<HTMLDivElement, { project: Project }
 
   const choice = value === undefined || folders === null ? null : describeChoice(folders, value);
   return (
-    <div ref={ref} {...anchor} className={className ?? "min-w-0 px-4 py-3.5 outline-none"}>
+    <div ref={ref} {...anchor} className={className ?? "min-w-0 px-4 py-2 outline-none"}>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         <div className="min-w-0 flex-1 basis-56">
           <h4 className="text-body font-medium text-foreground">{setting.title}</h4>

@@ -60,7 +60,7 @@ export interface ProjectSharedMemoryProps {
 }
 
 const ABOUT = "Notes that every agent working in this project reads.";
-const FIELD = "tx-field h-8 w-full rounded-[10px] bg-transparent px-3 text-body font-normal text-foreground outline-none placeholder:text-faint disabled:opacity-60";
+const FIELD = "tx-field h-8 w-full rounded-lg bg-transparent px-3 text-body font-normal text-foreground outline-none placeholder:text-faint disabled:opacity-60";
 
 /**
  * Project-wide shared memory shared across all agents (Claude, Codex, local

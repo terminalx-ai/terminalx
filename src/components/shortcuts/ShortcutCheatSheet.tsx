@@ -88,7 +88,7 @@ export function ShortcutCheatSheet({
         </div>
 
         <div className="border-b border-hairline px-5 pt-1 pb-3">
-          <div className="tx-field flex h-8 items-center gap-2 rounded-[10px] px-3">
+          <div className="tx-field flex h-8 items-center gap-2 rounded-lg px-3">
             <Search aria-hidden className="size-3.5 shrink-0 text-faint" />
             <input
               ref={inputRef}

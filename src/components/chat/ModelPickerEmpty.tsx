@@ -37,8 +37,8 @@ export function ModelPickerEmpty({ agent, signIn, other, loading, retrying, onRe
         </div>
       </div>
       <div className="flex flex-wrap gap-1 px-1.5 pb-1.5 pl-7">
-        <DropdownMenuItem onSelect={onOpenSettings} className="tx-control rounded-[8px] px-2.5 py-1 text-body">Open Settings → Agents</DropdownMenuItem>
-        <DropdownMenuItem onSelect={(e) => { e.preventDefault(); onRetry(); }} className="rounded-[8px] px-2.5 py-1 text-body">Retry</DropdownMenuItem>
+        <DropdownMenuItem onSelect={onOpenSettings} className="tx-control rounded-md px-2.5 py-1 text-body">Open Settings → Agents</DropdownMenuItem>
+        <DropdownMenuItem onSelect={(e) => { e.preventDefault(); onRetry(); }} className="rounded-md px-2.5 py-1 text-body">Retry</DropdownMenuItem>
       </div>
       {other ? <p className="border-t border-hairline px-2.5 pb-1.5 pt-2 text-support text-muted-foreground">{other} models still work. Pick {other} under Agent; it opens in a new tab.</p> : null}
     </div>

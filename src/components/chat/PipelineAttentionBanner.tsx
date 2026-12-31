@@ -196,7 +196,7 @@ export function PipelineAttentionBanner({
     <div
       role="status"
       data-testid="pipeline-attention-banner"
-      className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-body @max-[520px]:px-3.5"
+      className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-body max-[900px]:px-4"
     >
       <div className={cn("tx-quiet rounded-xl px-3 py-2.5", TONE_BOX[attention.tone])}>
         <div className="flex items-start gap-2">
@@ -364,7 +364,7 @@ function ActiveSessionPipelineAttentionBanner({
     <div
       role="status"
       data-testid="checkout-reservation-banner"
-      className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-body @max-[520px]:px-3.5"
+      className="mx-auto mb-2 w-full max-w-[var(--conversation-max-width,780px)] px-6 text-body max-[900px]:px-4"
     >
       <div className={cn("tx-quiet rounded-xl px-3 py-2.5", TONE_BOX.warning)}>
         <div className="flex items-start gap-2">

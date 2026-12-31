@@ -148,7 +148,7 @@ export function CloudMirrorDialog({ request, onClose }: { request: MirrorRequest
             </span>
             {viewOnly && (
               <span
-                className="tx-quiet rounded-[6px] px-2 py-0.5 text-support text-muted-foreground"
+                className="tx-quiet rounded-sm px-2 py-0.5 text-support text-muted-foreground"
                 data-testid="cloud-mirror-view-only"
               >
                 One-way (view only)
@@ -386,7 +386,7 @@ export function CloudMirrorChip({ orgId, workspaceId, onOpen }: { orgId: string;
       type="button"
       onClick={onOpen}
       className={cn(
-        "ml-1 flex shrink-0 items-center gap-1 rounded-[6px] px-1.5 py-0.5 text-body hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+        "ml-1 flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-body hairline outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
         attention ? "text-warning" : "text-muted-foreground hover:text-foreground",
       )}
       data-testid="cloud-mirror-chip"

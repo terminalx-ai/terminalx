@@ -296,7 +296,7 @@ export function ProjectSearch({ sessionId, root, source, initialOpen }: { sessio
         showClose={false}
         width="max-w-[38.5rem]"
         overlayClassName="bg-black/55 backdrop-blur-[2px]"
-        className="bottom-auto top-12 gap-0 overflow-hidden rounded-[16px] border border-card-edge bg-popover p-0 shadow-elevated"
+        className="bottom-auto top-12 gap-0 overflow-hidden rounded-xl border border-card-edge bg-popover p-0 shadow-elevated"
         onOpenAutoFocus={(e) => e.preventDefault()}
       >
         <DialogTitle className="sr-only">Search in project</DialogTitle>

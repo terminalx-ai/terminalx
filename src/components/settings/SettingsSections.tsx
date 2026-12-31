@@ -386,7 +386,7 @@ export function IntegrationsTab() {
     <div className="flex flex-col gap-6">
       <SettingsCardGroup title="Services">
         <RegisteredSetting setting="integrations.github">
-          <div className="px-4 py-3.5" data-testid="account-github-row">
+          <div className="px-4 py-2" data-testid="account-github-row">
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
               <div className="min-w-0 flex-1 basis-56">
                 <div className="text-body font-medium text-foreground">GitHub</div>
@@ -418,7 +418,7 @@ export function IntegrationsTab() {
         </RegisteredSetting>
         {gitlabOn && (
           <RegisteredSetting setting="integrations.gitlab">
-            <div className="px-4 py-3.5">
+            <div className="px-4 py-2">
               <div className="text-body font-medium text-foreground">GitLab</div>
               <p className="mt-0.5 text-support leading-relaxed text-muted-foreground">Merge requests go through the GitLab CLI. Sign in with <code className="font-mono">glab auth login</code> in a terminal.</p>
               <LocalGitLabConnection />

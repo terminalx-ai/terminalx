@@ -708,7 +708,7 @@ function OpenSshHostModal({
             autoComplete="off"
             spellCheck={false}
             autoFocus
-            className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+            className="tx-field h-8 min-w-0 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
           />
           <Button type="submit" variant={added || connectState.phase === "hostKeyConfirm" ? "secondary" : "default"} busy={busy} disabled={!trimmedInput}>Connect</Button>
         </form>
@@ -792,7 +792,7 @@ function OpenSshHostModal({
             <div>
               <label htmlFor="ssh-identity-file" className="font-medium text-foreground">Identity file</label>
               <div className="mt-1.5 flex items-center gap-2">
-                <span className="tx-field flex h-8 min-w-0 flex-1 items-center gap-1 rounded-[10px] ps-3 pe-1">
+                <span className="tx-field flex h-8 min-w-0 flex-1 items-center gap-1 rounded-lg ps-3 pe-1">
                   <input
                     id="ssh-identity-file"
                     type="text"
@@ -841,7 +841,7 @@ function CommandLine({ command, label, copiedLabel }: { command: string; label: 
     timer.current = window.setTimeout(() => setCopied(false), 1500);
   };
   return (
-    <div className="mt-2 flex items-center gap-1 rounded-[10px] bg-(--control) py-1 ps-3 pe-1">
+    <div className="mt-2 flex items-center gap-1 rounded-lg bg-(--control) py-1 ps-3 pe-1">
       <code className="min-w-0 flex-1 truncate font-mono text-code text-foreground" title={command}>{command}</code>
       <Button size="xs" variant="ghost" onClick={() => void copy()} aria-label={copied ? copiedLabel : label}>{copied ? <><Check className="tx-tick" />Copied</> : "Copy"}</Button>
     </div>
@@ -936,7 +936,7 @@ function InlineManualPairBox({
           aria-label="Pairing code"
           autoComplete="off"
           spellCheck={false}
-          className="tx-field h-8 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint"
+          className="tx-field h-8 min-w-0 flex-1 rounded-lg bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint"
         />
         <Button variant="ghost" onClick={() => { pairing.cancel(); onCancel(); }}>Cancel</Button>
         <Button busy={waiting} disabled={!pairing.inspected} onClick={() => pairing.ask()}>Pair</Button>

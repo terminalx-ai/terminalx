@@ -1389,7 +1389,7 @@ export function AddBotAppsModal({
                       value={variableValue}
                       onChange={(event) => setVariableValue(event.target.value)}
                       placeholder={view.item.variable.placeholder}
-                      className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+                      className="tx-field h-9 w-full rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                     />
                     <p className="text-support text-muted-foreground">{view.item.variable.hint}</p>
                   </>
@@ -1631,7 +1631,7 @@ export function AddBotAppsModal({
                   value={composioKeyInput}
                   onChange={(event) => setComposioKeyInput(event.target.value)}
                   placeholder="Paste your key"
-                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+                  className="tx-field h-9 w-full rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                 />
                 <p className="text-support text-muted-foreground">
                   Stored on this computer; bots never see it. Composio holds your app sign-ins.
@@ -1682,7 +1682,7 @@ export function AddBotAppsModal({
                   onChange={(event) => setCustomName(event.target.value)}
                   placeholder="App name (e.g. Internal Docs)"
                   aria-label="Custom MCP app name"
-                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+                  className="tx-field h-9 w-full rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                 />
                 <input
                   type="url"
@@ -1691,7 +1691,7 @@ export function AddBotAppsModal({
                   onChange={(event) => setCustomUrl(event.target.value)}
                   placeholder="https://mcp.example.com/mcp"
                   aria-label="Custom MCP server URL"
-                  className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+                  className="tx-field h-9 w-full rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                 />
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
                   <span className="text-body font-medium text-muted-foreground">Authentication:</span>
@@ -1701,7 +1701,7 @@ export function AddBotAppsModal({
                       type="button"
                       onClick={() => setCustomAuth(mode)}
                       className={cn(
-                        "rounded-[8px] px-2.5 py-1 text-body font-medium",
+                        "rounded-md px-2.5 py-1 text-body font-medium",
                         customAuth === mode ? "bg-(--control-hover) text-foreground" : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
                       )}
                     >
@@ -1716,7 +1716,7 @@ export function AddBotAppsModal({
                     onChange={(event) => setCustomToken(event.target.value)}
                     placeholder={`Bearer token (kept in ${secretStoreShort})`}
                     aria-label="Custom MCP Bearer token"
-                    className="tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+                    className="tx-field h-9 w-full rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                   />
                 )}
               </div>
@@ -1980,7 +1980,7 @@ export function AddBotAppsModal({
                             value={tokenInput}
                             onChange={(event) => setTokenInput(event.target.value)}
                             placeholder="Paste API key or Bearer token"
-                            className="tx-field h-9 min-w-0 flex-1 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
+                            className="tx-field h-9 min-w-0 flex-1 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint"
                           />
                           <button
                             type="button"
@@ -2266,7 +2266,7 @@ export function AddBotAppsModal({
                       onChange={(event) => setQuery(event.target.value)}
                       placeholder="Search apps"
                       aria-label="Search apps"
-                      className="tx-field h-8 w-full rounded-[10px] bg-transparent pr-3 pl-9.5 text-body text-foreground outline-none placeholder:text-faint"
+                      className="tx-field h-8 w-full rounded-lg bg-transparent pr-3 pl-9.5 text-body text-foreground outline-none placeholder:text-faint"
                       data-testid="add-bot-apps-search"
                     />
                   </div>
@@ -2297,7 +2297,7 @@ export function AddBotAppsModal({
                         type="button"
                         onClick={() => setCategory(chip.id)}
                         className={cn(
-                          "inline-flex h-7 items-center gap-1 rounded-[9px] px-2.5 text-body font-medium",
+                          "inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-body font-medium",
                           active
                             ? "bg-(--control-hover) text-foreground"
                             : "text-muted-foreground hover:bg-(--control) hover:text-foreground",

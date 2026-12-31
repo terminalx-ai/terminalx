@@ -164,7 +164,7 @@ export function BotTemplatesModal({
           {/* Left column: search, category pills, grouped list */}
           <div className="flex min-h-0 flex-1 flex-col border-b border-hairline md:border-r md:border-b-0">
             <div className="shrink-0 space-y-2.5 px-4 py-3">
-              <label className="tx-field flex h-9 items-center gap-2 rounded-[10px] px-3 text-body">
+              <label className="tx-field flex h-9 items-center gap-2 rounded-lg px-3 text-body">
                 <Search className="size-3.5 shrink-0 text-faint" />
                 <input
                   ref={searchRef}
@@ -199,7 +199,7 @@ export function BotTemplatesModal({
                     aria-pressed={category === null}
                     data-testid="bot-templates-cat-all"
                     className={cn(
-                      "rounded-[10px] px-2.5 py-1 text-body font-medium transition-colors",
+                      "rounded-lg px-2.5 py-1 text-body font-medium transition-colors",
                       category === null
                         ? "bg-(--control-hover) text-foreground"
                         : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
@@ -217,7 +217,7 @@ export function BotTemplatesModal({
                         aria-pressed={active}
                         data-testid={`bot-templates-cat-${cat.toLowerCase()}`}
                         className={cn(
-                          "rounded-[8px] px-2.5 py-1 text-body font-medium transition-colors",
+                          "rounded-md px-2.5 py-1 text-body font-medium transition-colors",
                           active
                             ? "bg-(--control-hover) text-foreground"
                             : "text-muted-foreground hover:bg-(--control) hover:text-foreground",
@@ -298,7 +298,7 @@ export function BotTemplatesModal({
                                   {tpl.title}
                                 </span>
                                 {restricted && (
-                                  <span className="tx-quiet shrink-0 rounded-[6px] px-1.5 py-px text-support text-muted-foreground">
+                                  <span className="tx-quiet shrink-0 rounded-sm px-1.5 py-px text-support text-muted-foreground">
                                     {accessLabel(restricted)}
                                   </span>
                                 )}

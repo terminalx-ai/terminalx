@@ -236,7 +236,7 @@ export function OpenInSplitButton({
       data-testid="open-in-split-button"
       className={cn(
         "flex w-fit shrink-0 items-stretch overflow-hidden",
-        isHeader ? "border-r border-hairline" : "tx-control rounded-[9px]",
+        isHeader ? "border-r border-hairline" : "tx-control rounded-md",
         className,
       )}
     >

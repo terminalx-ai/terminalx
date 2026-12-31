@@ -410,7 +410,7 @@ export function BrowserConsoleDrawer({
               data-testid={`browser-console-filter-${item.id}`}
               onClick={() => setFilter(item.id)}
               className={cn(
-                "flex h-5 shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-body font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @[400px]/console-header:px-2",
+                "flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 text-body font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring @[400px]/console-header:px-2",
                 filter === item.id
                   ? "bg-selected text-foreground shadow-hairline"
                   : "text-muted-foreground hover:text-foreground",
@@ -434,7 +434,7 @@ export function BrowserConsoleDrawer({
               disabled={sendableEntries.length === 0}
               data-testid="browser-console-send-chat"
               onClick={() => onSendToChat(sendableEntries)}
-              className="h-6 gap-1 rounded-[6px] px-1.5 text-dense @[420px]/console-header:px-2"
+              className="h-6 gap-1 rounded-sm px-1.5 text-dense @[420px]/console-header:px-2"
             >
               <Send className="size-3 shrink-0" />
               <span className="hidden @[440px]/console-header:inline">{sendLabel}</span>
@@ -531,7 +531,7 @@ export function BrowserConsoleDrawer({
               data-testid={`browser-network-filter-${pill.id}`}
               onClick={() => setNetworkTypeFilter(pill.id)}
               className={cn(
-                "rounded-[8px] px-2 py-0.5 text-body font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                "rounded-md px-2 py-0.5 text-body font-medium transition-colors outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                 networkTypeFilter === pill.id
                   ? "bg-selected text-foreground shadow-hairline"
                   : "text-muted-foreground hover:text-foreground",
@@ -566,7 +566,7 @@ export function BrowserConsoleDrawer({
                 data-testid="browser-inspector-refresh"
                 disabled={snapshotLoading}
                 onClick={() => void loadSnapshot()}
-                className="shrink-0 gap-1 rounded-[8px]"
+                className="shrink-0 gap-1 rounded-md"
               >
                 {snapshotLoading ? <ProcessingMark size={12} tone="current" decorative /> : <RefreshCw className="size-3" />}
                 <span>Refresh</span>
@@ -850,7 +850,7 @@ export function BrowserConsoleDrawer({
             size="xs"
             data-testid="browser-console-jump-latest"
             onClick={jumpToLatest}
-            className="absolute right-3 bottom-2 z-10 h-6 gap-1 rounded-[8px] px-2 text-dense shadow-card"
+            className="absolute right-3 bottom-2 z-10 h-6 gap-1 rounded-md px-2 text-dense shadow-card"
           >
             <ArrowDown className="size-3" />
             <span>Jump to latest</span>

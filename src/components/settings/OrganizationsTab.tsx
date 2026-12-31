@@ -134,8 +134,8 @@ function OrganizationsTabContent({ organizationId, page, onOpenOrganization }: O
           </div>
         }
       />
-      <p className="px-4 py-3.5 text-support text-muted-foreground">Needs you, notifications, and the dock badge include every organization. Working, Done, the command palette, and sidebar keyboard navigation follow the visible organizations; search can find hidden sessions by name. {switchingEnabled && prefs.organizationDisplay === "one" ? "Open sessions stay open when you switch." : "Opening a hidden session shows its organization while selected."} New cloud sessions can use any available organization.</p>
-      {prefs.organizationDisplay === "one" && <p className="px-4 py-3.5 text-support text-muted-foreground">Show in sidebar toggles apply in All organizations mode. Switching back restores your choices.</p>}
+      <p className="px-4 py-2 text-support text-muted-foreground">Needs you, notifications, and the dock badge include every organization. Working, Done, the command palette, and sidebar keyboard navigation follow the visible organizations; search can find hidden sessions by name. {switchingEnabled && prefs.organizationDisplay === "one" ? "Open sessions stay open when you switch." : "Opening a hidden session shows its organization while selected."} New cloud sessions can use any available organization.</p>
+      {prefs.organizationDisplay === "one" && <p className="px-4 py-2 text-support text-muted-foreground">Show in sidebar toggles apply in All organizations mode. Switching back restores your choices.</p>}
         </div>
       </SettingsFold>
       <OrganizationDeleteBulk />

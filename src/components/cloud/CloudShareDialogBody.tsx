@@ -432,7 +432,7 @@ function LegacyCloudShareDialog({
   // A private workspace cannot be shared by someone who may not make it visible.
   const addBlocked = isPrivate && !mayChangeVisibility;
 
-  const selectClass = "h-8 rounded-[10px] px-2.5 text-body focus-visible:ring-2 focus-visible:ring-ring/50";
+  const selectClass = "h-8 rounded-lg px-2.5 text-body focus-visible:ring-2 focus-visible:ring-ring/50";
   const candidateOptions = useMemo(
     () => [
       { value: "", label: "Add person…" },

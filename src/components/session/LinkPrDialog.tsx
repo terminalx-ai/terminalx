@@ -189,7 +189,7 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
                     </div>
                     <span className={cn("whitespace-nowrap text-body", BADGE[badge.tone])}>{badge.text}</span>
                     {pr.author && (
-                      <span title={pr.author} className={cn("grid size-5 shrink-0 place-items-center rounded-[11px] text-support font-semibold", TINT[authorTint(pr.author)])}>
+                      <span title={pr.author} className={cn("grid size-5 shrink-0 place-items-center rounded-lg text-support font-semibold", TINT[authorTint(pr.author)])}>
                         {authorInitials(pr.author)}
                       </span>
                     )}
@@ -221,7 +221,7 @@ export function LinkPrDialog({ session, onClose }: { session: SessionEntry; onCl
             <Button type="submit" variant="accent" className="h-8 rounded-md px-3 text-body font-semibold" disabled={!selected || linking}>
               {linking && <ProcessingMark size="icon" tone="current" decorative />}
               {selected ? `Link #${selected.number}` : "Link"}
-              <kbd className="ml-1.5 rounded-[5px] border border-accent-foreground/30 px-1 py-0.5 font-mono text-support leading-none text-accent-foreground">↵</kbd>
+              <kbd className="ml-1.5 rounded-sm border border-accent-foreground/30 px-1 py-0.5 font-mono text-support leading-none text-accent-foreground">↵</kbd>
             </Button>
           </div>
         </form>

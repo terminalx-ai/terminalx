@@ -383,7 +383,7 @@ export function RepoSetupView({ path }: { path: string }) {
                 value={secretValue}
                 onChange={(event) => setSecretValue(event.target.value)}
                 placeholder={secretTarget?.envKey ?? "Value"}
-                className="tx-field h-8 w-full rounded-[10px] bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint"
+                className="tx-field h-8 w-full rounded-lg bg-transparent px-3 font-mono text-code text-foreground outline-none placeholder:text-faint"
               />
             </div>
             {secretError && <p role="alert" className="text-body text-destructive">{secretError}</p>}

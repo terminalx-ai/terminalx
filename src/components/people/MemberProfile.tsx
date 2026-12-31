@@ -43,7 +43,7 @@ export function MemberProfile({ member, online, open, onOpenChange, className, e
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger asChild>
-        <button type="button" aria-label={`View profile: ${name}`} className={cn("relative inline-flex size-7 shrink-0 rounded-[9px] outline-none focus-visible:ring-2 focus-visible:ring-accent", className)} {...buttonProps}>
+        <button type="button" aria-label={`View profile: ${name}`} className={cn("relative inline-flex size-7 shrink-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent", className)} {...buttonProps}>
           <Photo member={member} className="size-full" />
           {online && <span aria-label="Online" className="absolute bottom-0 right-0 size-1.5 rounded-full bg-add ring-1 ring-background" />}
         </button>

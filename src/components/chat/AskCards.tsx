@@ -80,7 +80,7 @@ const AskShell = forwardRef<HTMLDivElement, { icon: ReactNode; label: string; to
         tabIndex={-1}
         data-ask-card
         onKeyDown={onKeyDown}
-        className="animate-fade-in overflow-hidden rounded-[16px] border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        className="animate-fade-in overflow-hidden rounded-xl border border-border-control bg-popover shadow-elevated outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         {heading ? (
           <>
@@ -319,7 +319,7 @@ export function PermissionCard({
       {(detail || workdir || agentNote || note) && (
         <div className="space-y-2 px-4 py-2.5">
           {detail && (
-            <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-[10px] bg-well px-3 py-2.5 font-mono text-code leading-relaxed text-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
+            <pre className="max-h-60 max-w-full overflow-auto scrollbar-thin whitespace-pre-wrap rounded-lg bg-well px-3 py-2.5 font-mono text-code leading-relaxed text-foreground [overflow-wrap:anywhere]" data-testid="permission-detail"><code>{detail}</code></pre>
           )}
           {workdir && <p className="break-words text-support text-muted-foreground">Working directory: <code>{workdir}</code></p>}
           {agentNote && (
@@ -942,7 +942,7 @@ export function QuestionCard({
                   disabled={primaryDisabled}
                   title={primaryHint}
                   data-testid="question-primary-action"
-                  className={cn("rounded-[6px] px-3.5", blocked && "text-muted-foreground")}
+                  className={cn("rounded-sm px-3.5", blocked && "text-muted-foreground")}
                 >
                   {hasNext ? "Continue" : "Answer"}
                   {!blocked && <Return className="size-3 opacity-80" aria-hidden />}

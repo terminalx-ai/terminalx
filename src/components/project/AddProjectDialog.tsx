@@ -8,7 +8,7 @@ import { chordOf } from "@/lib/shortcuts";
 import { attachProject, openLocalProject, startFailure, type ProjectStartDialog } from "@/lib/projectStart";
 
 /** A text field of the dialog. */
-export const PROJECT_FIELD = "tx-field h-9 w-full rounded-[10px] bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-60";
+export const PROJECT_FIELD = "tx-field h-9 w-full rounded-lg bg-transparent px-3 text-body outline-none placeholder:text-faint disabled:opacity-60";
 
 const LEAD: Record<ProjectStartDialog, string> = {
   local: "A folder that is already on this computer.",

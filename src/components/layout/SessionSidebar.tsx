@@ -1243,7 +1243,7 @@ export function ArchivedFooterEntry({ count, onOpen }: { count: number; onOpen: 
       <span className="min-w-0 flex-1 truncate text-left">Archived</span>
       <span
         data-testid="sidebar-archived-count"
-        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-[8px] bg-veil-raised px-1.5 font-mono text-code tabular-nums text-muted-foreground"
+        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-veil-raised px-1.5 font-mono text-code tabular-nums text-muted-foreground"
       >
         {count}
       </span>
@@ -3045,7 +3045,7 @@ export const ConversationRow = memo(function ConversationRow({
           className={cn(
             actionRow,
             // Clean single-line session row indented under its project folder, with soft rounded selection fill.
-            "relative flex items-center gap-2 rounded-[9px] pl-[calc(0.75rem+var(--indent,0px))] pr-2",
+            "relative flex items-center gap-2 rounded-md pl-[calc(0.75rem+var(--indent,0px))] pr-2",
             shape === "two" ? "h-11.5" : "min-h-8 py-1.5",
             highlightRow ? "bg-selected text-foreground" : "text-foreground/85 hover:bg-surface-hover",
             picked && "bg-pill-working-bg ring-1 ring-inset ring-pill-working-border",

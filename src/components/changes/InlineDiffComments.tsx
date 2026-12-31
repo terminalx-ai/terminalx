@@ -272,7 +272,7 @@ export function InlineCommentComposer({
             {range.filePath}
           </span>
           {range.side === "old" && (
-            <span className="shrink-0 rounded-[8px] bg-destructive/12 px-1.5 py-0.5 font-mono text-dense text-destructive">
+            <span className="shrink-0 rounded-md bg-destructive/12 px-1.5 py-0.5 font-mono text-dense text-destructive">
               before
             </span>
           )}

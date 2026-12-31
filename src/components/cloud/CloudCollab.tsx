@@ -71,12 +71,12 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
         return (
           <span
             key={person.userId}
-            className="tx-quiet inline-flex items-center gap-1 rounded-[6px] py-0.5 pl-0.5 pr-2 text-body"
+            className="tx-quiet inline-flex items-center gap-1 rounded-sm py-0.5 pl-0.5 pr-2 text-body"
             data-testid="cloud-participant"
             title={describe(person)}
           >
             {profiles ? <MemberProfile member={memberOf(person.userId)} online className={cn("size-5 text-body", typing && "ring-1 ring-accent")} /> : (
-              <span className={cn("flex size-5 items-center justify-center rounded-[6px] bg-well text-body font-medium", typing && "ring-1 ring-accent")}>{initials(nameOf(person.userId))}</span>
+              <span className={cn("flex size-5 items-center justify-center rounded-sm bg-well text-body font-medium", typing && "ring-1 ring-accent")}>{initials(nameOf(person.userId))}</span>
             )}
             <span className="max-w-24 truncate">{name}</span>
             <span className="rounded bg-well px-1 text-support text-muted-foreground">{ROLE_BADGE[person.role] ?? person.role}</span>
@@ -92,7 +92,7 @@ export function ParticipantsBar({ collabKey, you, tabLabel }: { collabKey: strin
       })}
       {overflow.length > 0 && (
         <span
-          className="tx-quiet inline-flex h-5 shrink-0 items-center rounded-[6px] px-1.5 text-support tabular-nums text-muted-foreground"
+          className="tx-quiet inline-flex h-5 shrink-0 items-center rounded-sm px-1.5 text-support tabular-nums text-muted-foreground"
           data-testid="cloud-participants-overflow"
           title={overflow.map(describe).join("\n")}
           aria-label={`${overflow.length} more ${overflow.length === 1 ? "person" : "people"} in this VM`}
@@ -140,13 +140,13 @@ export function PresenceAvatars({ collabKey, you, tabLabel, nudgeSession }: { co
           title={describe(person)}
           data-testid="session-presence-person"
         /> : (
-          <span key={person.userId} className={cn("flex size-5 items-center justify-center rounded-[6px] bg-veil-strong text-body font-medium text-foreground ring-2 ring-chrome", person.activity === "typing" && "ring-accent")} title={describe(person)} data-testid="session-presence-person">
+          <span key={person.userId} className={cn("flex size-5 items-center justify-center rounded-sm bg-veil-strong text-body font-medium text-foreground ring-2 ring-chrome", person.activity === "typing" && "ring-accent")} title={describe(person)} data-testid="session-presence-person">
             {initials(nameOf(person.userId))}
           </span>
         )
       ))}
       {others.length > shown.length && (
-        <span className="flex h-5 items-center rounded-[6px] bg-veil-strong px-1 text-support tabular-nums text-muted-foreground ring-2 ring-chrome" title={others.slice(HEADER_FACES).map(describe).join("\n")}>
+        <span className="flex h-5 items-center rounded-sm bg-veil-strong px-1 text-support tabular-nums text-muted-foreground ring-2 ring-chrome" title={others.slice(HEADER_FACES).map(describe).join("\n")}>
           +{others.length - shown.length}
         </span>
       )}

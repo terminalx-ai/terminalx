@@ -291,7 +291,7 @@ export function BotPicturePopover({
                     </span>
                   ) : (
                     <span className="pointer-events-none absolute inset-0 hidden items-center justify-center rounded-xl bg-black/10 group-hover/face:flex">
-                      <span className="inline-flex items-center gap-1 rounded-[6px] bg-black/60 px-2.5 py-0.5 text-body font-medium text-white">
+                      <span className="inline-flex items-center gap-1 rounded-sm bg-black/60 px-2.5 py-0.5 text-body font-medium text-white">
                         <Check className="size-3.5" />
                         Use
                       </span>
@@ -496,7 +496,7 @@ export function BotPicturePopover({
             Drop
           </span>
         )}
-        <span className="absolute -bottom-1.5 -right-1.5 grid size-7 place-items-center rounded-[9px] border border-hairline-strong bg-background text-muted-foreground shadow-sm transition-colors group-hover:bg-card group-hover:text-foreground">
+        <span className="absolute -bottom-1.5 -right-1.5 grid size-7 place-items-center rounded-md border border-hairline-strong bg-background text-muted-foreground shadow-sm transition-colors group-hover:bg-card group-hover:text-foreground">
           <Pencil className="size-3.5" />
         </span>
       </button>

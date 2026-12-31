@@ -80,7 +80,7 @@ export function WorktreeFolderRow({ last = false, inCard = false }: { last?: boo
   const isDefault = value === defaultValue;
 
   return (
-    <div className={cn("min-w-0", inCard ? "px-4 py-3.5" : cn("py-4", !last && "border-b border-hairline"))} data-testid="worktree-folder-row">
+    <div className={cn("min-w-0", inCard ? "px-4 py-2" : cn("py-4", !last && "border-b border-hairline"))} data-testid="worktree-folder-row">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0 flex-1">
           <h4 className={inCard ? "text-body font-medium text-foreground" : "text-body font-medium"}>Worktree folder for new projects</h4>

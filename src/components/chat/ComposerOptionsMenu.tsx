@@ -151,7 +151,7 @@ export function ComposerOptionsMenu({
   const hasMore = Boolean(onToggleDictate || onToggleVoiceMode || microphoneControl || hasWritingEntries || onContinueOnDevice || hasSnippets || onCreateSnippet || onSearchHistory || onStashDraft || (stashedCount > 0 && onRestoreStash));
 
   const rowClass =
-    "flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-body outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0";
+    "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-body outline-none hover:bg-(--control-hover) focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0";
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => { setOpen(next); if (next) setMore(false); }}>
@@ -189,7 +189,7 @@ export function ComposerOptionsMenu({
           collisionPadding={12}
           sticky="always"
           data-testid="composer-plus-popover"
-          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-[14px] bg-popover p-1.5 text-body text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
+          className="z-(--z-menu) w-72 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-xl bg-popover p-1.5 text-body text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
         >
           {hasPrimaryActions && (
             <div className="flex flex-col gap-0.5">

@@ -3,7 +3,7 @@ import { cn } from "@/lib/cn";
 
 /** Shared automation form input styles across AutomationEditor, AutomationSourceFields, and PrecheckSection. */
 export const AUTOMATION_INPUT =
-  "tx-field h-9 w-full min-w-0 rounded-[10px] bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60";
+  "tx-field h-9 w-full min-w-0 rounded-lg bg-transparent px-3 text-body text-foreground outline-none placeholder:text-faint aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60";
 
 export const AUTOMATION_TEXTAREA =
   "tx-field w-full min-w-0 resize-y rounded-xl bg-transparent px-3.5 py-2.5 text-body leading-relaxed text-foreground outline-none placeholder:text-faint aria-[invalid=true]:ring-1 aria-[invalid=true]:ring-destructive/60";
