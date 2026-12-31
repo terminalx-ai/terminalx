@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { MessageCircleQuestion } from "@/icons";
 import { AgentMark } from "@/components/AgentMark";
-import { askChoices, askClamp, askOpens, askSubject, askTitle, sendAnswer, useOpenWait, type AskChoice } from "@/components/dashboard/askInPlace";
+import { askChoices, askClamp, askOpens, askSubject, askTitle, openAskKey, sendAnswer, useOpenWait, type AskChoice } from "@/components/dashboard/askInPlace";
 import { Button } from "@/components/ui/button";
 import { CornerNotice } from "@/components/ui/CornerNotice";
 import { errorMessage } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { showError } from "@/lib/errorToasts";
 import { dismissNotice, holdNotice, openNotice, releaseNotice, type Notice } from "@/lib/notify";
+import { busyWith, useAnsweredTo } from "@/lib/requestAnswers";
 import type { SessionEntry } from "@/types/session";
 
 /**
@@ -86,7 +87,10 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
   // Once a request was shown, this notice has nothing else to say: it does not go back to "needs attention".
   const shown = useRef<string | null>(null);
   if (waiting) shown.current = notice.id;
-  const underWay = sending !== null;
+  // An answer given in another place, on Home or in Overview, is under way here as well.
+  const answered = useAnsweredTo(open && openAskKey(open));
+  const busy = sending?.choice ?? busyWith(answered);
+  const underWay = busy !== null;
   useEffect(() => {
     // The reader went to the chat by another way: the question is in front of them there.
     if (onScreen) { dismissNotice(notice.id); return; }
@@ -169,7 +173,7 @@ export function AskNotice({ notice, session, onScreen }: { notice: Notice; sessi
           }}>
           {choices?.map((choice, index) => (
             <Button key={`${requestId} ${choice.id}`} size="sm" variant={open?.ask.kind === "questions" || index > 0 ? "secondary" : "ghost"}
-              busy={underWay && sending.choice === choice.id} disabled={underWay && sending.choice !== choice.id}
+              busy={busy === choice.id} disabled={underWay && busy !== choice.id}
               // Not `disabled`: that would take the focus from whoever answers with the keyboard, each time a card comes.
               aria-disabled={!settled || undefined} onClick={() => send(choice)}>{choice.label}</Button>
           ))}

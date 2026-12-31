@@ -17,6 +17,7 @@ import { openThing, openToSaySomethingElse } from "@/lib/deskOpen";
 import { isMachineDashboardSession } from "@/lib/machineDashboard";
 import { capAt, dollarsText, estimateText } from "@/lib/orchestration";
 import { remoteAnswerBlocked, useRemoteAnswer, useRemoteAsk, type RemoteSession } from "@/lib/remoteWaits";
+import { LATE_WORDS, UNKNOWN_WORDS } from "@/lib/requestAnswers";
 import { dismissTicket } from "@/lib/tickets";
 import type { PairedMachine } from "@/types/machines";
 import type { SessionEntry } from "@/types/session";
@@ -217,7 +218,7 @@ export function DeskRow({ thing, goneAt, closing = false, folded = false, unfold
   const waited = waitText(thing.since, context.now);
   const recommended = thing.source === "bot" && thing.entry.kind === "item" ? thing.entry.item.question?.recommended : undefined;
   const settled = gone || sent || late;
-  const outcome = late ? "Too late: it was settled elsewhere, and your answer was not used" : here?.state === "sent" ? `Sent: ${here.label}` : sent ? "An answer is on its way" : gone ? "No longer waiting" : null;
+  const outcome = late ? LATE_WORDS : here?.state === "sent" ? `Sent: ${here.label}` : sent ? "An answer is on its way" : gone ? "No longer waiting" : null;
   const allows = ask?.kind === "permission" && !!subject;
   const free = ask?.kind === "questions" && (thing.source === "bot" || !!ask.questions?.[0]?.freeText);
   const plan = thing.source === "run" && thing.run.state === "awaitingApproval" ? planLine(thing) : null;
@@ -276,7 +277,7 @@ export function DeskRow({ thing, goneAt, closing = false, folded = false, unfold
                 // The words above open it as well: beside Allow and Deny it only comes when somebody is at the row. Its place is kept.
                 : <Button size="sm" variant={offered ? "ghost" : "secondary"} title={blocked ?? undefined} onClick={() => openThing(thing)}
                   className={offered ? "opacity-0 transition-opacity duration-[90ms] group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100" : undefined}>{offered ? "Open" : opensFor(thing, ask)}</Button>}
-              {unknown && <p role="status" className="w-full text-xs text-muted-foreground">Not known whether your answer arrived. Open it to see.</p>}
+              {unknown && <p role="status" className="w-full text-xs text-muted-foreground">{UNKNOWN_WORDS}</p>}
               {failed && <p role="alert" className="w-full text-xs text-destructive [overflow-wrap:anywhere]">Not sent: {failed.replace(/\.$/, "")}. Try again, or open it.</p>}
               {nudge && <p role="status" className="text-xs text-muted-foreground">It moved as you pressed. Press again.</p>}
             </>}
