@@ -68,6 +68,9 @@ Something with an order of work uses `Steps`, one step open at a time. Something
 
 - A press answers within a frame. A button that waits shows it in place (`busy`) and keeps its width.
 - What opens grows from what opened it. What unfolds pushes its neighbours; nothing jumps.
+- What waits is read once for the window (`deskState`) and counted there: Home, the line in the sidebar and the island beside the notch say one number. The island leaves out only a chat whose waiting tabs are muted.
+- A request takes one answer, wherever it is given (`requestAnswers`): each place that shows it is busy with that answer at once, and none sends a second.
+- A chat that is set aside leaves the sidebar's list and Home's finished work, never what waits for an answer.
 - A row with an answer on it does not move under a pointer: a list that sorts itself holds still while someone is in it, and what was settled keeps its place, without its buttons, until the pointer is gone (`useDeskRows`).
 - Something that succeeded says so where it was pressed (`CopySwap`, a drawn tick), not in a corner of the window.
 - Prefer an undo to a question, where it can really be undone.
