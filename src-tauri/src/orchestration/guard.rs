@@ -718,9 +718,10 @@ fn scan_in_words<T>(mut words: &[Word], within: Within, matches: Matches<T>) -> 
         // `env -S 'git push'` takes the program and its arguments out of one word.
         let mut splits = words.iter().enumerate().filter(|(_, word)| base(&word.text) == "env").filter_map(|(at, _)| split_string(&words[at + 1..]));
         if let Some((string, rest)) = splits.next() {
-            // It has escapes, variables and comments of its own.
-            if splits.next().is_some() || string.dynamic || string.text.contains(['\\', '$', '#']) || rest.iter().any(|word| word.dynamic) {
-                return CommandScan::Opaque("env -S with escapes or variables cannot be safely inspected");
+            // It has escapes, variables, comments and white space of its own, and the signs of a shell are text to it.
+            let plain = |c: char| c.is_alphanumeric() || " \t'\"-_./:=@,+%~^".contains(c);
+            if splits.next().is_some() || string.dynamic || !string.exact.chars().all(plain) || rest.iter().any(|word| word.dynamic) {
+                return CommandScan::Opaque("env -S with more than plain words cannot be safely inspected");
             }
             // It may begin with more options of `env`.
             let rest = rest.iter().map(|word| format!(" '{}'", word.text.replace('\'', "'\\''"))).collect::<String>();
@@ -1155,10 +1156,12 @@ struct Open {
     split_header: bool,
     /// The command being read begins after a brace, which ends one only here.
     after_brace: bool,
+    /// The parentheses closed last stood in the value of an assignment.
+    assigned: bool,
     /// A pattern in parentheses was closed: what follows it belongs to the same command.
     after_pattern: bool,
     /// The subscript of a name is open (`x[1 # 2]=3`), where a `#` is no comment.
-    subscript: bool,
+    subscript: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1180,6 +1183,8 @@ struct Paren {
     inner: Option<usize>,
     /// It stands in the middle of a command: zsh reads a pattern there.
     pattern: bool,
+    /// It stands in the value of an assignment (`x=(a)`).
+    assigned: bool,
 }
 
 /// What a `#` is that no word stands before.
@@ -1389,7 +1394,7 @@ impl<'a> Reader<'a> {
         self.nested = self.deeper()?;
         self.stops.entry(self.nested).or_default().push((self.at - 1, self.at));
         let around = std::mem::take(&mut self.open);
-        self.open.parens.push(Paren { at: self.at, commands: self.commands.len(), cases: 0, inner: None, pattern: false });
+        self.open.parens.push(Paren { at: self.at, commands: self.commands.len(), cases: 0, inner: None, pattern: false, assigned: false });
         let read = self.list(true);
         self.open = around;
         self.nested -= 1;
@@ -1735,14 +1740,16 @@ impl<'a> Reader<'a> {
                     self.open.hash = Hash::Word;
                 }
                 '(' => {
-                    let list = !self.open.after_pattern && self.open.word.as_ref().map_or(self.begins(), |word| is_assignment(&word.exact) && word.exact.find('=') == Some(word.exact.len() - 1));
+                    // Also when another group stands right before it (`x=a(b)(c)`).
+                    let assigned = self.open.word.as_ref().map_or(self.open.assigned && self.source[..from].ends_with(')'), |word| is_assignment(&word.exact));
+                    let list = !self.open.after_pattern && self.open.word.as_ref().map_or(self.begins() && self.begins_plainly(), |word| is_assignment(&word.exact) && word.exact.find('=') == Some(word.exact.len() - 1));
                     self.end_command();
                     if self.open.parens.len() >= Self::MOST_OPEN {
                         return Err("parentheses nested too deep to be safely inspected");
                     }
                     let cases = std::mem::take(&mut self.open.cases);
                     self.open.pattern = self.open.pattern.map(|_| Pattern::Other);
-                    self.open.parens.push(Paren { at: self.at, commands: self.commands.len(), cases, inner: None, pattern: !list });
+                    self.open.parens.push(Paren { at: self.at, commands: self.commands.len(), cases, inner: None, pattern: !list, assigned });
                     self.open.hash = if list { Hash::Comment } else { Hash::Flag };
                 }
                 ')' => {
@@ -1756,6 +1763,11 @@ impl<'a> Reader<'a> {
                         self.open.cases = paren.cases;
                         // The `()` of a function stands before a command.
                         self.open.after_pattern = paren.pattern && paren.at < from;
+                        // What is joined to it is part of the value, and the program comes after that (`x=(a)b git push`).
+                        self.open.assigned = paren.assigned;
+                        if paren.assigned && self.peek().is_some_and(|next| !" \t\n;&|()<>".contains(next)) {
+                            return Err("a value that goes on behind a `)` cannot be safely inspected");
+                        }
                         if whole {
                             return if self.open.odd_case && !self.flat { Err("a `case` in a substitution cannot be safely inspected") } else { Ok(()) };
                         }
@@ -1780,7 +1792,7 @@ impl<'a> Reader<'a> {
                     let mut parens = self.open.parens.iter().skip(usize::from(substituted));
                     // In a calculation or a pattern it is none, and what follows the `)` in it runs. Behind a `)` it is
                     // none to bash, nor to bash before 4 in a substitution where no blank stands before it.
-                    if before == Some(')') || self.open.subscript || self.open.parens.last().is_some_and(|paren| paren.pattern)
+                    if before == Some(')') || self.open.subscript > 0 || self.open.parens.last().is_some_and(|paren| paren.pattern)
                         || (comment.contains(')') && parens.any(|paren| paren.pattern || self.source[paren.at..].starts_with('(') || self.source[..paren.at].ends_with("((")))
                         || (self.nested > 0 && !before.is_none_or(|c| " \t\n".contains(c)) && comment.contains(['\'', '"', '`', '(', ')', '\\'])) {
                         return Err(NO_COMMENT);
@@ -1797,9 +1809,10 @@ impl<'a> Reader<'a> {
                         self.live.entry(self.nested).or_default().push(from);
                     }
                     if c == '[' {
-                        self.open.subscript |= self.open.word.as_ref().is_some_and(|word| is_assignment(&format!("{}=", word.exact)));
+                        let named = self.open.word.as_ref().is_some_and(|word| is_assignment(&format!("{}=", word.exact)));
+                        self.open.subscript += usize::from(named || self.open.subscript > 0);
                     } else if c == ']' {
-                        self.open.subscript = false;
+                        self.open.subscript = self.open.subscript.saturating_sub(1);
                     }
                     let word = self.word();
                     if c == '~' {
@@ -2447,13 +2460,13 @@ mod tests {
         }
         // White space, comments, descriptors and options that shells read in ways of their own.
         for hidden in [
-            "echo x\u{a0}# ; CMD", "echo x\r# ; CMD", "(( 16 # 2 )); CMD", "f() (( 1 # )); CMD", "[[ a =~ (b #c) ]]; CMD", "x=()# ; CMD", "echo \"$(echo a;# )\"; CMD; # \"\n)\"", "echo \"$(# )\"; CMD; # \"\n)\"", "echo ${x:-{} # }; CMD", "[[ a==(#i)b ]]; CMD", "[[ a == {a}(#i)x ]]; CMD", "trap -- '-x; CMD' EXIT", "env -S 'CMD'", "env -i -S 'CMD'", "sudo env '-SCMD'", "env --split-string='CMD'", "<&-CMD", ">&-CMD", ">&-x CMD", "echo a==(\t#& CMD; echo b", "false && echo $[1 # 2]; CMD", "false && x[1 # 2]=3; CMD", ">&\\\n-CMD", ">\\\n&-CMD", "echo \"$\\\n(CMD)\"", "echo \"$(\\\n# )\"; CMD; # \"\n)\"", "x=()\\\n# ; CMD", "echo ${x:-{\\\n} # }; CMD", "env \"-\\\nS\" \"CMD\"", "(\\\n( 16 # 2 )); CMD", "ls &!# ; CMD", "ls &!\\\n# ; CMD", "env -viS 'CMD'", "env --split 'CMD'", "env --s='CMD'", "env -S 'x\\_CMD'", "env -S '-i CMD'", "env -S '-u X CMD'", "env -S '-S CMD'", "env -u -Sx -S 'CMD'", "env -u -S -S 'CMD'", ": \"$(:)\"{a,b}; CMD; : '\"' \\'"] {
+            "echo x\u{a0}# ; CMD", "echo x\r# ; CMD", "(( 16 # 2 )); CMD", "f() (( 1 # )); CMD", "[[ a =~ (b #c) ]]; CMD", "x=()# ; CMD", "echo \"$(echo a;# )\"; CMD; # \"\n)\"", "echo \"$(# )\"; CMD; # \"\n)\"", "echo ${x:-{} # }; CMD", "[[ a==(#i)b ]]; CMD", "[[ a == {a}(#i)x ]]; CMD", "trap -- '-x; CMD' EXIT", "env -S 'CMD'", "env -i -S 'CMD'", "sudo env '-SCMD'", "env --split-string='CMD'", "<&-CMD", ">&-CMD", ">&-x CMD", "echo a==(\t#& CMD; echo b", "false && echo $[1 # 2]; CMD", "false && x[1 # 2]=3; CMD", ">&\\\n-CMD", ">\\\n&-CMD", "echo \"$\\\n(CMD)\"", "echo \"$(\\\n# )\"; CMD; # \"\n)\"", "x=()\\\n# ; CMD", "echo ${x:-{\\\n} # }; CMD", "env \"-\\\nS\" \"CMD\"", "(\\\n( 16 # 2 )); CMD", "ls &!# ; CMD", "ls &!\\\n# ; CMD", "env -S \"x\\_CMD\"", "env -S 'A=b\nCMD'", "env -S 'A=b\u{b}CMD'", "\"if\" (#|src); CMD", "time -p (a #|src); CMD", "false && x[y[1] # 2]=3; CMD", "false && x[[1] # 2]=3; CMD", "x=(a)b CMD", "x=(a)$'b' CMD", "x=(a)\"b\" CMD", "x=a(b)(c)d CMD", "env -viS 'CMD'", "env --split 'CMD'", "env --s='CMD'", "env -S 'x\\_CMD'", "env -S '-i CMD'", "env -S '-u X CMD'", "env -S '-S CMD'", "env -u -Sx -S 'CMD'", "env -u -S -S 'CMD'", ": \"$(:)\"{a,b}; CMD; : '\"' \\'"] {
             for command in ["git push", "gh pr merge 3"] {
                 let line = hidden.replace("CMD", command);
                 assert!(refused(&line).is_some(), "{line}");
             }
         }
-        for plain in ["cp \"$(pwd)/a\"{,.bak}", "ls \"$(git rev-parse --show-toplevel)\"/{src,docs}", "cat \"$(pwd)\"/x{1,2}.txt", "ls # (a list)", "x=$(\n  # the first (of two)\n  ls\n)", "cat <&- 2>&-", "(\n cd src # go in (first)\n ls\n)", "x=(\n a # one (1)\n b\n)", "data=\"${1:-{}}\" # default", "cargo test \\\n  --lib \\\n  && ls a \\\n  # done", "echo \"a \\\n b\"", "env A=1 git log -Sfoo#1", "a[1]=2 # x", "echo $[1+2] # sum", "f() (\n # one\n ls\n)", "env -i A=b cargo test", "env A=b sort -S 5M x", "env A=b git commit -S -m \"it's # 1\"", "cargo test 2>&1 >&-", "x=$({ case a in a) ls;; esac; })", "x=$(f() { case a in a) ls;; esac; }; f)", "x=$(for f in a b; do case $f in *.rs) echo \"$f\";; esac; done)", "echo $(echo use case study in docs)", "echo $(( 2 * ${#x} / (b + 1) ))"] {
+        for plain in ["cp \"$(pwd)/a\"{,.bak}", "ls \"$(git rev-parse --show-toplevel)\"/{src,docs}", "cat \"$(pwd)\"/x{1,2}.txt", "ls # (a list)", "x=$(\n  # the first (of two)\n  ls\n)", "cat <&- 2>&-", "(\n cd src # go in (first)\n ls\n)", "x=(\n a # one (1)\n b\n)", "data=\"${1:-{}}\" # default", "cargo test \\\n  --lib \\\n  && ls a \\\n  # done", "echo \"a \\\n b\"", "env A=1 git log -Sfoo#1", "a[1]=2 # x", "x=(a b); y=(c) ls", "(x=(a b))", "ls a[[:digit:]] # x", "if (ls # a (b)\n); then ls; fi", "echo $[1+2] # sum", "f() (\n # one\n ls\n)", "env -i A=b cargo test", "env A=b sort -S 5M x", "env A=b git commit -S -m \"it's # 1\"", "cargo test 2>&1 >&-", "x=$({ case a in a) ls;; esac; })", "x=$(f() { case a in a) ls;; esac; }; f)", "x=$(for f in a b; do case $f in *.rs) echo \"$f\";; esac; done)", "echo $(echo use case study in docs)", "echo $(( 2 * ${#x} / (b + 1) ))"] {
             assert_eq!(limit_of(plain), None, "{plain}");
         }
         // However deep, a line is read or refused at once.

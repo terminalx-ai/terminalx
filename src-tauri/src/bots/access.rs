@@ -1149,12 +1149,14 @@ fn own_settings(
             if given.is_some() || runs {
                 return given;
             }
-            // `--from-file=name=folder`, also with the value as a word of its own.
-            let files = args.iter().enumerate().filter_map(|(at, arg)| {
-                let value = arg.strip_prefix("--from-file")?;
-                if value.is_empty() { args.get(at + 1).copied() } else { value.strip_prefix('=') }
+            // Its options that take files of this computer, joined to them; as a word of its own a folder is read below.
+            let files = args.iter().filter_map(|arg| {
+                let long = ["--from-file=", "--from-env-file=", "--filename=", "--kustomize=", "--www="].iter().find_map(|option| arg.strip_prefix(option));
+                long.or_else(|| ["-f", "-k", "-w"].iter().find_map(|option| arg.strip_prefix(option)).map(|value| value.strip_prefix('=').unwrap_or(value)))
             });
-            if let Some(what) = files.filter(|_| name == "kubectl").find_map(|file| above(file.split_once('=').map_or(file, |(_, folder)| folder))) {
+            // Also `--from-file name=folder`.
+            let files = files.chain(args.windows(2).filter(|pair| pair[0] == "--from-file").map(|pair| pair[1]));
+            if let Some(what) = files.filter(|file| name == "kubectl" && !file.is_empty()).find_map(|file| above(file).or_else(|| above(file.split_once('=')?.1))) {
                 return Some(what);
             }
         }
