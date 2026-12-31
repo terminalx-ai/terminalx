@@ -1,10 +1,14 @@
 import { WorkspaceRpcError, type MachineProject, type RuntimeAgent, type RuntimeIssueRef, type WorkspaceRpcClient } from "@terminalx/portable/workspace";
+import { attachments, type FileInput, type ImageInput } from "@/lib/api";
+import { MAX_ATTACHMENT_BYTES, MAX_FILES_PER_MESSAGE } from "@/lib/attachmentRules";
+import { CLOUD_MAX_IMAGES, CLOUD_TOO_MANY_IMAGES, CloudImageError, MACHINE_FILES_OLD_RUNTIME, MACHINE_TOO_MANY_FILES } from "@/lib/cloudComposer";
 import { thisComputer } from "@/lib/platform";
-import { newCloudAgentTab } from "@/lib/cloudAgents";
+import { newCloudAgentTab, sendToCloudAgent } from "@/lib/cloudAgents";
 import { machineAgentScope } from "@/lib/machineCatalog";
 import { selectCloudSession } from "@/lib/sessions";
 import { prepareNewSessionOverview } from "@/lib/newSessionOverview";
 import { machineSessionKey } from "@/types/target";
+import type { IssuePipelineSettings } from "@/types/issuePipeline";
 import type { MachineConnectionState, PairedMachine } from "@/types/machines";
 import { seenText } from "@/components/machines/machineText";
 import { runningText } from "@/components/machines/useRunningSessions";
@@ -144,7 +148,7 @@ export class CreateAttempt {
 
   /** The create ended: forget the id unless the answer was lost on the way. */
   settle(error: unknown | null) {
-    if (error === null || error instanceof WorkspaceRpcError) this.kept = null;
+    if (error === null || error instanceof WorkspaceRpcError || error instanceof CloudImageError) this.kept = null;
   }
 
   /** Back to This Mac, or another machine: nothing carries over. */
@@ -170,7 +174,14 @@ export interface MachineSessionRequest {
   baseRef?: string | null;
   /** Started from an issue (`pipeline/1` on the machine): carried on to a pull request unless `pipeline` is false. */
   issue?: { ref: RuntimeIssueRef; body: string | null; pipeline: boolean } | null;
-  pipelineOptions?: { autoMerge: boolean; resolveConflicts: boolean };
+  /** Standalone Auto PR / Autopilot toggle (`pipeline/1` on the machine) when not starting from an issue. */
+  pipeline?: boolean;
+  pipelineOptions?: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean; standby?: boolean };
+  pipelineSettings?: IssuePipelineSettings;
+  /** Pre-start images attached to the first prompt (`composer/6`, or fallback post-create send on `composer/3`). */
+  images?: ImageInput[];
+  /** Pre-start files attached to the first prompt (`composer/6`, or fallback post-create send on `composer/4`). */
+  files?: FileInput[];
   /** Settings → Experimental → Native Codex, as a cloud start sends it (#644). */
   nativeCodex?: boolean;
 }
@@ -185,10 +196,133 @@ export interface MachineSessionCreated {
   pipelineNote: string | null;
 }
 
+/** One part of a pre-start upload, in base64 characters (384 KiB raw, matching `cloudComposer`). */
+const PRE_START_PART_CHARS = 512 * 1024;
+const preStartAttachmentIds = new WeakMap<ImageInput | FileInput, string>();
+
+function preStartAttachmentId(item: ImageInput | FileInput): string {
+  const known = preStartAttachmentIds.get(item);
+  if (known) return known;
+  const id = `att-${crypto.randomUUID().replace(/-/g, "")}`;
+  preStartAttachmentIds.set(item, id);
+  return id;
+}
+
+function fileBaseName(name: string): string {
+  return name.split(/[\\/]/).pop() || name;
+}
+
+function sendAttachPart(
+  client: WorkspaceRpcClient,
+  params: { attachmentId: string; kind?: "image" | "file"; mediaType: string; name?: string; offset: number; data: string; last: boolean },
+) {
+  if (typeof client.attachPart === "function") {
+    return client.attachPart(params);
+  }
+  return client.mutate("session.attach", params);
+}
+
+/**
+ * Upload pre-start files and images via `composer/6` pre-session `session.attach`
+ * (without `sessionId`/`tabId`) so `session.create` can consume them atomically
+ * with the first prompt (including Auto PR / issue pipelines).
+ */
+export async function uploadPreStartAttachments(
+  client: WorkspaceRpcClient,
+  images: readonly ImageInput[],
+  files: readonly FileInput[],
+  messages: { oldImages: string; oldFiles: string },
+): Promise<{ imageIds: string[]; fileIds: string[] }> {
+  if (images.length > CLOUD_MAX_IMAGES) throw new CloudImageError(CLOUD_TOO_MANY_IMAGES);
+  if (files.length + images.length > MAX_FILES_PER_MESSAGE) throw new CloudImageError(MACHINE_TOO_MANY_FILES);
+  if (images.length > 0 && !client.hasCapability("composer/3")) throw new CloudImageError(messages.oldImages);
+  if (files.length > 0 && !client.hasCapability("composer/4")) throw new CloudImageError(messages.oldFiles);
+
+  // Upload files first so a refused file costs no image upload.
+  const fileIds: string[] = [];
+  for (const file of files) {
+    const id = preStartAttachmentId(file);
+    if (fileIds.includes(id)) continue;
+    const name = fileBaseName(file.name);
+    const mediaType = file.mediaType ?? "";
+    const refuse = (error: unknown): never => {
+      if (error instanceof WorkspaceRpcError) throw new CloudImageError(`${name} was not sent: ${error.message}.`);
+      throw error;
+    };
+    const send = (offset: number, data: string, last: boolean) =>
+      sendAttachPart(client, { attachmentId: id, kind: "file", name, mediaType, offset, data, last }).catch(refuse);
+    if (file.path) {
+      let offset = 0;
+      for (;;) {
+        const part = await attachments.readPart(file.path, offset).catch((error: unknown) => {
+          throw new CloudImageError(`${name} was not sent: ${error instanceof Error ? error.message : String(error)}`);
+        });
+        if (part.size > MAX_ATTACHMENT_BYTES) throw new CloudImageError(`${name} was not sent: it is larger than ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MB.`);
+        const next = offset + part.bytes;
+        const last = next >= part.size;
+        if (part.bytes === 0 && !last) throw new CloudImageError(`${name} was not sent: it changed while it was read. Attach it again.`);
+        await send(offset, part.data, last);
+        if (last) break;
+        offset = next;
+      }
+    } else if (file.data !== undefined) {
+      const parts = Math.max(1, Math.ceil(file.data.length / PRE_START_PART_CHARS));
+      for (let part = 0; part < parts; part++) {
+        await send((part * PRE_START_PART_CHARS * 3) / 4, file.data.slice(part * PRE_START_PART_CHARS, (part + 1) * PRE_START_PART_CHARS), part === parts - 1);
+      }
+    } else {
+      throw new CloudImageError(`${name} was not sent: it could not be read.`);
+    }
+    fileIds.push(id);
+  }
+
+  const imageIds: string[] = [];
+  for (const image of images) {
+    const id = preStartAttachmentId(image);
+    if (imageIds.includes(id)) continue;
+    const parts = Math.max(1, Math.ceil(image.data.length / PRE_START_PART_CHARS));
+    for (let part = 0; part < parts; part++) {
+      await sendAttachPart(client, {
+        attachmentId: id,
+        mediaType: image.mediaType,
+        ...(image.name ? { name: image.name } : {}),
+        offset: (part * PRE_START_PART_CHARS * 3) / 4,
+        data: image.data.slice(part * PRE_START_PART_CHARS, (part + 1) * PRE_START_PART_CHARS),
+        last: part === parts - 1,
+      }).catch((error: unknown) => {
+        if (error instanceof WorkspaceRpcError) throw new CloudImageError(`${image.name ?? "The image"} was not sent: ${error.message}.`);
+        throw error;
+      });
+    }
+    imageIds.push(id);
+  }
+
+  return { imageIds, fileIds };
+}
+
+export interface MachineCreateParams {
+  projectId: string;
+  agent: string;
+  model: string | undefined;
+  effort: string | null;
+  mode: string;
+  prompt: string;
+  title: string;
+  useWorktree: boolean;
+  worktreeName: string | null;
+  baseRef: string | null;
+  nativeCodex: true | undefined;
+  issue?: RuntimeIssueRef;
+  issueBody?: string | null;
+  pipeline?: boolean;
+  pipelineOptions?: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean; standby?: boolean };
+  pipelineSettings?: Record<string, unknown>;
+}
+
 /** The `session.create` parameters of a request, as the attempt's digest and the wire both see them. */
-export function machineCreateParams(request: MachineSessionRequest) {
+export function machineCreateParams(request: MachineSessionRequest): MachineCreateParams {
   const issue = request.issue && request.issue.ref ? request.issue : null;
-  return {
+  const params: MachineCreateParams = {
     projectId: request.projectId,
     agent: request.agent,
     model: request.model || undefined,
@@ -200,10 +334,21 @@ export function machineCreateParams(request: MachineSessionRequest) {
     worktreeName: request.useWorktree ? (request.worktreeName ?? null) : null,
     baseRef: request.useWorktree ? (request.baseRef ?? null) : null,
     nativeCodex: request.nativeCodex || undefined,
-    ...(issue ? { issue: issue.ref, issueBody: issue.body, pipeline: issue.pipeline } : {}),
-    ...(request.pipelineOptions ? { pipelineOptions: request.pipelineOptions } : {}),
   };
+  if (issue) {
+    params.issue = issue.ref;
+    params.issueBody = issue.body;
+    params.pipeline = issue.pipeline;
+  } else if (request.pipeline !== undefined) {
+    params.pipeline = request.pipeline;
+  }
+  if (request.pipelineOptions) params.pipelineOptions = request.pipelineOptions;
+  if (request.pipelineSettings) params.pipelineSettings = request.pipelineSettings as unknown as Record<string, unknown>;
+  return params;
 }
+
+const MACHINE_IMAGES_OLD_RUNTIME = "This machine runs an older TerminalX that cannot take image attachments. Update it to attach images.";
+const MACHINE_PRE_START_PIPELINE_OLD_RUNTIME = "This machine runs an older TerminalX that cannot attach files while starting Auto PR or an issue. Update it, or send attachments after the session starts.";
 
 /**
  * Create the session on the machine and open it in the machine session view
@@ -213,13 +358,41 @@ export function machineCreateParams(request: MachineSessionRequest) {
  */
 export async function createMachineSession(client: WorkspaceRpcClient, request: MachineSessionRequest, clientRequestId: string, options: { select?: boolean } = {}): Promise<MachineSessionCreated> {
   const params = machineCreateParams(request);
-  // An issue goes only to a machine that carries issues on; an older one would start a plain session silently.
-  if (params.issue && !client.hasCapability("pipeline/1")) {
-    delete (params as Partial<typeof params>).issue;
-    delete (params as Partial<typeof params>).issueBody;
-    delete (params as Partial<typeof params>).pipeline;
+  // Pipelines and issues go only to a machine that carries them on; an older one would start a plain session silently.
+  if ((params.issue || params.pipeline !== undefined) && !client.hasCapability("pipeline/1")) {
+    delete params.issue;
+    delete params.issueBody;
+    delete params.pipeline;
+    delete params.pipelineOptions;
+    delete params.pipelineSettings;
   }
-  const created = await newCloudAgentTab(machineAgentScope(request.machineId), client, { ...params, clientRequestId });
+  const images = request.images ?? [];
+  const files = request.files ?? [];
+  const hasAttachments = images.length > 0 || files.length > 0;
+  const scope = machineAgentScope(request.machineId);
+
+  let created: Awaited<ReturnType<typeof newCloudAgentTab>>;
+  if (hasAttachments && client.hasCapability("composer/6")) {
+    const { imageIds, fileIds } = await uploadPreStartAttachments(client, images, files, {
+      oldImages: MACHINE_IMAGES_OLD_RUNTIME,
+      oldFiles: MACHINE_FILES_OLD_RUNTIME,
+    });
+    created = await newCloudAgentTab(scope, client, {
+      ...params,
+      ...(imageIds.length ? { images: imageIds } : {}),
+      ...(fileIds.length ? { files: fileIds } : {}),
+      clientRequestId,
+    });
+  } else if (hasAttachments) {
+    if (images.length > 0 && !client.hasCapability("composer/3")) throw new CloudImageError(MACHINE_IMAGES_OLD_RUNTIME);
+    if (files.length > 0 && !client.hasCapability("composer/4")) throw new CloudImageError(MACHINE_FILES_OLD_RUNTIME);
+    if (params.issue || params.pipeline === true) throw new CloudImageError(MACHINE_PRE_START_PIPELINE_OLD_RUNTIME);
+    created = await newCloudAgentTab(scope, client, { ...params, prompt: undefined, clientRequestId });
+    await sendToCloudAgent(scope, created.tabId, request.prompt, client, images, { files });
+  } else {
+    created = await newCloudAgentTab(scope, client, { ...params, clientRequestId });
+  }
+
   const key = machineSessionKey(request.machineId, request.projectId, created.sessionId);
   if (options.select !== false) {
     prepareNewSessionOverview(key);

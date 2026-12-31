@@ -70,6 +70,9 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 ///   own `gh`. `session.prs` lists the pull requests a number or words match
 ///   in the session's checkout; `session.prContext` reads one's context file
 ///   (Markdown), which the composer then attaches as a file (`composer/4`).
+/// - `composer/6`: pre-start attachments. `session.attach` allows omitted
+///   `sessionId`/`tabId` to stage uploads before creation, and `session.create`
+///   accepts uploaded `images` and `files` attachment IDs for the first prompt.
 /// - `ports/1` (PRO-28): streams to TCP ports on the workspace's loopback,
 ///   for private previews (`remote/ports.rs`, docs/CLOUD-PREVIEWS.md).
 /// - `mirror/1` (PRO-25): `mirror.manifest`, the files a desktop may copy
@@ -157,7 +160,7 @@ pub const PROTOCOL: &str = "terminalx-workspace-rpc/1";
 /// runtime that serves every project of its machine, so it is not in this
 /// list, which every runtime of this build knows: see [`served`].
 pub const CAPABILITIES: &[&str] = &[
-    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session/7", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1",
+    "pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session/7", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "composer/6", "ports/1",
     "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1",
 ];
 
@@ -677,6 +680,8 @@ pub fn namespace_prefixes(capability: &str) -> &'static [&'static str] {
         HANDOFF => &["session.handoff", "session.handoffContext"],
         // `composer/4` adds no method: `session.attach` takes `kind: "file"`
         // and `session.send` names `files` (PRO-407).
+        // `composer/6` adds no method: `session.attach` allows omitted
+        // `sessionId`/`tabId` and `session.create` accepts `images`/`files`.
         "ports/1" => &["ports."],
         WORKSPACE_SSH => &["ssh."],
         CLOUD_DESKTOP => &["desktop."],
@@ -1492,5 +1497,17 @@ mod tests {
         }
         let older = negotiate(&json!({"protocol": PROTOCOL, "want": ["session/1", "session/6"]}), &workspace).unwrap();
         assert!(!older.iter().any(|cap| cap == "session/7"));
+    }
+
+    #[test]
+    fn composer_6_pre_start_attachments_is_offered_and_negotiated() {
+        let workspace = served(false);
+        let machine = served(true);
+        assert!(workspace.contains(&"composer/6"));
+        assert!(machine.contains(&"composer/6"));
+        let older = negotiate(&json!({"protocol": PROTOCOL, "want": ["session/1", "composer/3", "composer/4", "composer/5"]}), &workspace).unwrap();
+        assert!(!older.iter().any(|cap| cap == "composer/6"));
+        let current = negotiate(&json!({"protocol": PROTOCOL, "want": ["session/1", "composer/3", "composer/4", "composer/6"]}), &machine).unwrap();
+        assert!(current.iter().any(|cap| cap == "composer/6"));
     }
 }

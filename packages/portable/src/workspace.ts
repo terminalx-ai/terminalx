@@ -47,6 +47,9 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * - `composer/4` (PRO-407): `session.attach` takes `kind: "file"`, any file;
  * - `composer/5` (#1329): the composer's `#` list, read with the runtime's
  *   own `gh`: `session.prs` and `session.prContext`;
+ * - `composer/6`: pre-start attachments. `session.attach` allows omitted
+ *   `sessionId`/`tabId` to stage uploads before creation, and `session.create`
+ *   accepts uploaded `images` and `files` attachment IDs for the first prompt;
  * - `ports/1` (PRO-28): streams to TCP ports on the workspace's loopback, for
  *   private previews (docs/CLOUD-PREVIEWS.md): `listPorts` here; the streams
  *   themselves are carried by the desktop's native forwarder;
@@ -93,7 +96,7 @@ export const WORKSPACE_DETAILS_RESOURCE_INTERVAL_MS = 10_000;
  * An older runtime grants none of them; check `hasCapability` before offering
  * the matching action.
  */
-export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session/7", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
+export const WORKSPACE_CAPABILITIES = ["pty/1", "pty/2", "fs/1", "git/1", "session/1", "session/2", "session/3", "session/4", "session/5", "session/6", "session/7", "session-usage/1", "ai-assist/1", "mcp-status/1", "session-status/1", "session-repository/1", "session-base/1", "session-cwd/1", "keys/1", "lifecycle/1", "agents/1", "antigravity-login/1", "auth-relay/1", "collab/1", "agent-pty/1", "composer/1", "composer/2", "composer/3", "composer/4", "composer/5", "composer/6", "ports/1", "mirror/1", "cleanup/1", "workspace/1", "workspace/2", "pipeline/1", "pipeline/2", "agent-commands/1", "environment/1", "git-pr-target/1", "checkpoints/1", "handoff/1", "follow-ups/1", "follow-ups/2", "bots/1", "swarm/1", "semantic-review/1", "verify-pr/1", "automation-reviews/1", "cloud-desktop/1", "workspace-transfer/3", "transfer/1", "ssh/1"] as const;
 /**
  * Offered only by a runtime that serves every project of its machine (docs/MACHINES.md).
  * `machine/3` (PRO-354): `machine.updateStatus`, `machine.update` and the
@@ -293,6 +296,7 @@ export const MUTATING_METHODS = new Set([
   "session.create",
   "session.close",
   "session.send",
+  "session.attach",
   "session.steer",
   "session.stop",
   "session.decide",
@@ -2187,7 +2191,7 @@ export class WorkspaceRpcClient {
     issue?: RuntimeIssueRef;
     issueBody?: string | null;
     pipeline?: boolean;
-    pipelineOptions?: { autoMerge: boolean; resolveConflicts: boolean };
+    pipelineOptions?: { autoMerge: boolean; resolveConflicts: boolean; trial?: boolean; fixChecks?: boolean; standby?: boolean };
     pipelineSettings?: Record<string, unknown>;
     worktreeName?: string | null;
     /** The desktop's Native Codex setting (#644): a Codex tab goes through Codex's app server where it can. An older runtime ignores it. */
@@ -2198,6 +2202,10 @@ export class WorkspaceRpcClient {
     baseRef?: string | null;
     /** Optional validated checkout/worktree directory inside the workspace/project to launch in directly (e.g. post-transfer handoff). */
     cwd?: string | null;
+    /** `composer/6`: uploaded image attachment IDs staged via `session.attach` before creation. */
+    images?: string[];
+    /** `composer/6`: uploaded file attachment IDs staged via `session.attach` before creation. */
+    files?: string[];
     /**
      * The create's idempotency id, when the caller keeps it: pressing Create
      * again after the connection gave up is then the same request, and the
@@ -2208,9 +2216,52 @@ export class WorkspaceRpcClient {
     if (params.repository && !this.hasCapability("session-repository/1")) throw new Error("cloud_repository_session_runtime_update_required");
     if (params.baseRef && !this.hasCapability("session-base/1")) throw new WorkspaceRpcError("capability_not_granted", "This runtime cannot start a session from another branch.", "session.create");
     if (params.cwd && !this.hasCapability("session-cwd/1")) throw new WorkspaceRpcError("capability_not_granted", "This runtime cannot start a session in an explicit transferred checkout.", "session.create");
+    if ((params.images?.length || params.files?.length) && !this.hasCapability("composer/6")) {
+      throw new WorkspaceRpcError("capability_not_granted", "This runtime cannot attach files before a session starts.", "session.create");
+    }
+    if (params.images?.length && !this.hasCapability("composer/3")) {
+      throw new WorkspaceRpcError("capability_not_granted", "This runtime does not support image attachments.", "session.create");
+    }
+    if (params.files?.length && !this.hasCapability("composer/4")) {
+      throw new WorkspaceRpcError("capability_not_granted", "This runtime takes image attachments only.", "session.create");
+    }
     const { clientRequestId, ...rest } = params;
-    const defined = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== undefined && value !== null && value !== ""));
+    const defined = Object.fromEntries(
+      Object.entries(rest).filter(([key, value]) =>
+        value !== undefined && value !== null && value !== "" && !((key === "images" || key === "files") && Array.isArray(value) && value.length === 0),
+      ),
+    );
     return this.mutate("session.create", defined, clientRequestId);
+  }
+
+  /**
+   * Upload one part of an image (`composer/3`) or file (`composer/4`) to the
+   * runtime's private attachment store. Omit `sessionId` and `tabId` on a
+   * `composer/6` runtime to stage attachments before `session.create`.
+   */
+  attachPart(params: {
+    sessionId?: string;
+    tabId?: string;
+    attachmentId: string;
+    kind?: "image" | "file";
+    mediaType: string;
+    name?: string;
+    offset: number;
+    data: string;
+    last: boolean;
+  }): Promise<{ attachmentId: string; size: number; complete: boolean }> {
+    if (params.kind === "file") {
+      if (!this.hasCapability("composer/4")) {
+        throw new WorkspaceRpcError("capability_not_granted", "This runtime takes image attachments only.", "session.attach");
+      }
+    } else if (!this.hasCapability("composer/3")) {
+      throw new WorkspaceRpcError("capability_not_granted", "This runtime does not support image attachments.", "session.attach");
+    }
+    if ((!params.sessionId || !params.tabId) && !this.hasCapability("composer/6")) {
+      throw new WorkspaceRpcError("capability_not_granted", "This runtime cannot attach files before a session starts.", "session.attach");
+    }
+    const defined = Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));
+    return this.mutate("session.attach", defined);
   }
 
   /** A fresh idempotency id for a mutation whose caller keeps it across attempts (`createAgentTab`). */

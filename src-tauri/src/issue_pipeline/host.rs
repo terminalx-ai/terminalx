@@ -628,6 +628,12 @@ impl Host for LocalHost {
         self.manager.stop_if_idle(&who.session_id, &who.tab_id, note, std::time::Duration::ZERO)
     }
 
+    fn mark_read(&self, who: &SessionRef) {
+        if let Err(error) = self.manager.mark_read(&who.session_id, &who.tab_id) {
+            log::warn!("mark pipeline helper tab {}/{} read: {error:#}", who.session_id, who.tab_id);
+        }
+    }
+
     /// An independent conversation in the owning session, with no fork or
     /// transcript copied from the author. Existing reviewer references are
     /// reused by the engine, including legacy separate sessions.

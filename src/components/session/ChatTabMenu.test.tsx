@@ -314,4 +314,54 @@ describe("ChatTabMenu", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(screen.queryByTestId("session-chat-tab-menu")).toBeNull();
   });
+
+  it("shows a blue unread dot on the trigger and on unread rows in the dropdown when another tab is unread", () => {
+    const t1 = makeTab("t1", "Chat 1", "idle");
+    const t2 = { ...makeTab("t2", "Chat 2", "idle"), markedUnread: true };
+    const t3 = makeTab("t3", "Chat 3", "completed");
+    const { session, row } = makeRow([t1, t2, t3]);
+    mockUseTabRow.mockReturnValue(row);
+
+    render(<ChatTabMenu session={session} selected={{ kind: "agent", id: "t1" }} />);
+
+    const trigger = screen.getByTestId("session-chat-tab-menu-trigger");
+    expect(screen.queryByTestId("session-chat-tab-menu-dot-waiting")).toBeNull();
+    expect(screen.queryByTestId("session-chat-tab-menu-dot-working")).toBeNull();
+    const unreadDot = screen.getByTestId("session-chat-tab-menu-dot-unread");
+    expect(unreadDot.className).toContain("bg-info");
+    expect(trigger.getAttribute("aria-label")).toBe(
+      "Chats in this session (1 of 3): Chat 1. Another chat is unread",
+    );
+
+    fireEvent.click(trigger);
+    expect(screen.queryByTestId("chat-tab-unread-t1")).toBeNull();
+    expect(screen.getByTestId("chat-tab-unread-t2").className).toContain("bg-info");
+    expect(screen.getByTestId("chat-tab-unread-t3").className).toContain("bg-info");
+    expect(screen.getByTestId("chat-tab-row-t2").textContent).toContain("Unread");
+    expect(screen.getByTestId("chat-tab-row-t3").textContent).toContain("Unread");
+  });
+
+  it("hides the trigger unread dot when another tab needs you or is working, and shows none when all others are idle", () => {
+    const { session, row } = makeRow([
+      makeTab("t1", "Chat 1", "idle"),
+      makeTab("t2", "Chat 2", "idle"),
+    ]);
+    mockUseTabRow.mockReturnValue(row);
+
+    const { rerender } = render(<ChatTabMenu session={session} selected={{ kind: "agent", id: "t1" }} />);
+    expect(screen.queryByTestId("session-chat-tab-menu-dot-unread")).toBeNull();
+    expect(screen.getByTestId("session-chat-tab-menu-trigger").getAttribute("aria-label")).toBe(
+      "Chats in this session (1 of 2): Chat 1",
+    );
+
+    const working = makeRow([
+      makeTab("t1", "Chat 1", "idle"),
+      makeTab("t2", "Chat 2", "in_progress"),
+      makeTab("t3", "Chat 3", "completed"),
+    ]);
+    mockUseTabRow.mockReturnValue(working.row);
+    rerender(<ChatTabMenu session={working.session} selected={{ kind: "agent", id: "t1" }} />);
+    expect(screen.getByTestId("session-chat-tab-menu-dot-working")).toBeTruthy();
+    expect(screen.queryByTestId("session-chat-tab-menu-dot-unread")).toBeNull();
+  });
 });

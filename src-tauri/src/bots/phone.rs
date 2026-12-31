@@ -286,7 +286,7 @@ fn chat(manager: &SessionManager, entry: &SessionEntry) -> Value {
         "modified": entry.modified,
         "home": is_home(entry),
         "duty": entry.automation.is_some(),
-        "running": entry.tabs.iter().any(|tab| manager.is_running(&entry.id, &tab.id)),
+        "running": entry.tabs.iter().any(|tab| tab.status == index::TabStatus::InProgress && manager.is_running(&entry.id, &tab.id)),
     })
 }
 

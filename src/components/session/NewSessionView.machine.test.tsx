@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   runtimeAgents: null as MachineAgentReport[] | null,
   machineState: { state: "direct", route: { kind: "lan", endpoint: "ws://127.0.0.1:51234/machine/1" }, since: 1, rttMs: 11 } as MachineConnectionState,
   machineProjects: [] as MachineProject[],
+  capabilities: ["machine/1", "session-base/1", "pipeline/1", "composer/3", "composer/4", "composer/6"] as string[],
+  createMachineSession: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -39,8 +41,10 @@ vi.mock("@/lib/machineConnections", () => {
     ssh: { target: "root@203.0.113.10", sshPort: 22, identityFile: null, remotePort: 6768, configPath: null },
   });
   const fakeClient = {
-    connection: { state: "connected", capabilities: ["machine/1", "session-base/1"] } as unknown as WorkspaceConnectionState,
-    hasCapability: (cap: string) => cap === "session-base/1",
+    get connection() {
+      return { state: "connected", capabilities: mocks.capabilities } as unknown as WorkspaceConnectionState;
+    },
+    hasCapability: (cap: string) => mocks.capabilities.includes(cap),
     onState: () => () => undefined,
     forProject: () => fakeClient,
   };
@@ -91,6 +95,10 @@ vi.mock("@/lib/machineCatalog", () => ({
 vi.mock("@/lib/machineUpdate", () => ({
   useClientState: () => ({ state: "connected" }),
 }));
+vi.mock("@/lib/machineNewSession", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/machineNewSession")>()),
+  createMachineSession: mocks.createMachineSession,
+}));
 
 const { NewSessionView } = await import("./NewSessionView");
 const { TooltipProvider } = await import("@/components/ui/tooltip");
@@ -99,6 +107,8 @@ const sessions = await import("@/lib/sessions");
 beforeEach(() => {
   localStorage.clear();
   mocks.openMachinePage.mockReset();
+  mocks.createMachineSession.mockReset().mockResolvedValue({ key: "machine:m-ubuntu:proj-cloud-demo:s-1", sessionId: "s-1", tabId: "t-1", startError: null, pipelineNote: null });
+  mocks.capabilities = ["machine/1", "session-base/1", "pipeline/1", "composer/3", "composer/4", "composer/6"];
   mocks.runtimeAgents = [];
   mocks.machineProjects = [
     {
@@ -166,5 +176,185 @@ describe("NewSessionView on a paired remote machine", () => {
     fireEvent.change(search, { target: { value: "login" } });
     fireEvent.keyDown(search, { key: "Enter" });
     await waitFor(() => expect(screen.getByTestId("machine-branch").textContent).toContain("from feat/login"));
+  });
+
+  it("toggles Work on a copy off for a machine git project, hides MachineBranchMenu, and sends useWorktree false with null baseRef", async () => {
+    mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn" }];
+    await sessions.refreshHarnesses();
+    render(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByTestId("machine-branch")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+    const toggle = await screen.findByRole("switch", { name: "New worktree on the machine" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+
+    await waitFor(() => expect(screen.queryByTestId("machine-branch")).toBeNull());
+    expect(screen.getByTestId("machine-current-branch").textContent).toContain("main");
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Edit directly on main" } });
+    fireEvent.click(screen.getByTestId("new-session-create"));
+    await waitFor(() => expect(mocks.createMachineSession).toHaveBeenCalledTimes(1));
+    expect(mocks.createMachineSession.mock.calls[0][1]).toMatchObject({
+      useWorktree: false,
+      baseRef: null,
+      prompt: "Edit directly on main",
+    });
+  });
+
+  it("exposes Auto PR menu on a paired machine and passes pipeline options on create", async () => {
+    mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn" }];
+    await sessions.refreshHarnesses();
+    render(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+
+    const autoPr = screen.getByTestId("auto-pr");
+    expect(autoPr.getAttribute("data-on")).toBe("false");
+    fireEvent.click(autoPr);
+    const modeItem = await screen.findByTestId("auto-pr-mode");
+    fireEvent.click(modeItem);
+    fireEvent.keyDown(screen.getByTestId("auto-pr-menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.getByTestId("auto-pr").getAttribute("data-on")).toBe("true"));
+
+    fireEvent.change(screen.getByRole("textbox", { name: "Prompt" }), { target: { value: "Ship feature" } });
+    fireEvent.click(screen.getByTestId("new-session-create"));
+    await waitFor(() => expect(mocks.createMachineSession).toHaveBeenCalledTimes(1));
+    expect(mocks.createMachineSession.mock.calls[0][1]).toMatchObject({
+      pipeline: true,
+      pipelineOptions: expect.objectContaining({ resolveConflicts: expect.any(Boolean) }),
+    });
+  });
+
+  it("allows attachment-only prompt on a machine with composer/3+composer/4 and passes images to createMachineSession", async () => {
+    mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn" }];
+    await sessions.refreshHarnesses();
+    render(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+
+    const createBtn = screen.getByTestId("new-session-create");
+    expect(createBtn.hasAttribute("disabled")).toBe(true);
+    const file = new File(["abc"], "shot.png", { type: "image/png" });
+    fireEvent.paste(screen.getByRole("textbox", { name: "Prompt" }), {
+      clipboardData: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], types: ["Files"] },
+    });
+    await waitFor(() => expect(createBtn.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(createBtn);
+    await waitFor(() => expect(mocks.createMachineSession).toHaveBeenCalledTimes(1));
+    expect(mocks.createMachineSession.mock.calls[0][1]).toMatchObject({
+      prompt: "",
+      images: [expect.objectContaining({ mediaType: "image/png", name: "shot.png" })],
+    });
+  });
+
+  it("generates a new clientRequestId when replacing an unnamed pasted screenshot after a lost answer", async () => {
+    mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn" }];
+    await sessions.refreshHarnesses();
+    mocks.createMachineSession.mockRejectedValueOnce(new Error("connection lost"));
+    render(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+
+    const textbox = screen.getByRole("textbox", { name: "Prompt" });
+    const first = new File(["first"], "", { type: "image/png" });
+    fireEvent.paste(textbox, {
+      clipboardData: { files: [first], items: [{ kind: "file", type: "image/png", getAsFile: () => first }], types: ["Files"] },
+    });
+    const createBtn = screen.getByTestId("new-session-create");
+    await waitFor(() => expect(createBtn.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(createBtn);
+    await waitFor(() => expect(mocks.createMachineSession).toHaveBeenCalledTimes(1));
+    const firstId = mocks.createMachineSession.mock.calls[0][2];
+
+    // Remove the first unnamed screenshot and paste a replacement unnamed screenshot.
+    fireEvent.click(screen.getByRole("button", { name: /^Remove/ }));
+    const second = new File(["second"], "", { type: "image/png" });
+    fireEvent.paste(textbox, {
+      clipboardData: { files: [second], items: [{ kind: "file", type: "image/png", getAsFile: () => second }], types: ["Files"] },
+    });
+    await waitFor(() => expect(createBtn.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(createBtn);
+    await waitFor(() => expect(mocks.createMachineSession).toHaveBeenCalledTimes(2));
+    const secondId = mocks.createMachineSession.mock.calls[1][2];
+    expect(secondId).not.toBe(firstId);
+  });
+
+  it("disables issuePipeline when Work on a copy is toggled off on a machine", async () => {
+    mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn" }];
+    await sessions.refreshHarnesses();
+    const { openMachineDraft, resetNewSessionSeedForTests } = await import("./MachineNewSession");
+    openMachineDraft("m-ubuntu", {
+      prompt: "Fix issue",
+      issue: { provider: "github", id: "99", identifier: "#99", title: "Fix it", url: "https://github.com/acme/api/issues/99", body: "Details" } as never,
+      issueProjectPath: null,
+    });
+    render(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+    const toggle = await screen.findByRole("switch", { name: "New worktree on the machine" });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.queryByTestId("machine-branch")).toBeNull());
+
+    fireEvent.click(screen.getByTestId("new-session-create"));
+    await waitFor(() => expect(mocks.createMachineSession).toHaveBeenCalledTimes(1));
+    expect(mocks.createMachineSession.mock.calls[0][1]).toMatchObject({
+      useWorktree: false,
+      issue: expect.objectContaining({ pipeline: false }),
+    });
+    resetNewSessionSeedForTests();
+  });
+
+  it("enables pre-start attachments on machines with composer/3+composer/4 and avoids cloud wording when unsupported", async () => {
+    mocks.runtimeAgents = [{ id: "claude", name: "Claude Code", signIn: "signedIn" }];
+    await sessions.refreshHarnesses();
+    const view = render(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByTestId("new-session-add-context"));
+    const attachRow = await screen.findByTestId("new-session-attach-action");
+    expect(attachRow.textContent).toContain("Attach files or images");
+
+    // Composer/3 only (no composer/4): images only.
+    mocks.capabilities = ["machine/1", "session-base/1", "composer/3"];
+    view.rerender(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId("new-session-attach-action").textContent).toContain("Attach images");
+
+    // Older machine without composer/3: hides attach action and never mentions "cloud session" on paste.
+    mocks.capabilities = ["machine/1", "session-base/1"];
+    view.rerender(
+      <TooltipProvider>
+        <NewSessionView />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("new-session-attach-action")).toBeNull();
+    const file = new File(["abc"], "shot.png", { type: "image/png" });
+    fireEvent.paste(screen.getByRole("textbox", { name: "Prompt" }), {
+      clipboardData: { files: [file], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], types: ["Files"] },
+    });
+    const notice = await screen.findByTestId("new-session-attach-notice");
+    expect(notice.textContent).toContain("Ubuntu-resolute-latest-amd64-base");
+    expect(notice.textContent).not.toMatch(/cloud session/i);
   });
 });

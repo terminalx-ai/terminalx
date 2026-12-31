@@ -776,10 +776,21 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
   const conn = useCloudConnection(node.key);
   const client = conn.state === "connected" ? connectedCloudClient(node.key) : null;
   const scope = useMemo(() => ({ organizationId: row.orgId, workspaceId: row.workspaceId }), [row.orgId, row.workspaceId]);
-  const canToggleUnread = !!client?.hasCapability("session/6") && !!frontTabId;
+  const unreadTabIds = useMemo(() => {
+    const matched = row.tabs.filter((tab) => tab.unread || tab.status === "completed").map((tab) => tab.tabId);
+    if (matched.length) return matched;
+    return unread && frontTabId ? [frontTabId] : [];
+  }, [row.tabs, unread, frontTabId]);
+  const hasUnread = unread || unreadTabIds.length > 0;
+  const canToggleUnread = !!client?.hasCapability("session/6") && (unreadTabIds.length > 0 || !!frontTabId);
   const toggleUnread = () => {
-    if (!frontTabId || !client) return;
-    void act(() => (unread ? markCloudAgentRead(scope, frontTabId, client) : markCloudAgentUnread(scope, frontTabId, client)));
+    if (!client) return;
+    if (hasUnread) {
+      if (!unreadTabIds.length) return;
+      void act(() => Promise.all(unreadTabIds.map((tabId) => markCloudAgentRead(scope, tabId, client))));
+    } else if (frontTabId) {
+      void act(() => markCloudAgentUnread(scope, frontTabId, client));
+    }
   };
   const runningTabIds = useMemo(() => {
     const active = row.tabs.filter((tab) => tab.status === "in_progress" || tab.status === "waiting").map((tab) => tab.tabId);
@@ -1014,7 +1025,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
               )}
               {canToggleUnread && (
                 <DropdownMenuItem onSelect={toggleUnread}>
-                  <Check /> {unread ? "Mark as read" : "Mark as unread"}
+                  <Check /> {hasUnread ? "Mark as read" : "Mark as unread"}
                 </DropdownMenuItem>
               )}
               <DropdownMenuSeparator />
@@ -1073,7 +1084,7 @@ function CloudSessionItem({ row, node, activity, status, projectedTabs: _project
             )}
             {canToggleUnread && (
               <ContextMenuItem onSelect={toggleUnread}>
-                <Check /> {unread ? "Mark as read" : "Mark as unread"}
+                <Check /> {hasUnread ? "Mark as read" : "Mark as unread"}
               </ContextMenuItem>
             )}
             <ContextMenuSeparator />
