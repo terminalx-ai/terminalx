@@ -198,6 +198,9 @@ export async function openBotPanel(view, tab = null) {
   const panel = view.locator("[data-right-panel]");
   if (!(await panel.isVisible())) await view.getByTestId("header-panel-toggle").click();
   await view.getByTestId("panel-core-tab-bot").click();
+  // The pointer goes on, as a hand does: resting on the tab it keeps that tab's tooltip open over the page's own tabs.
+  await view.page().mouse.move(1, 1);
+  await view.page().getByRole("tooltip").first().waitFor({ state: "hidden" });
   const page = panel.getByTestId("bot-inspector-panel");
   await page.waitFor();
   // Its space opens from nothing: what is measured next is measured once it is still.
