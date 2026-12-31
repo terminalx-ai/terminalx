@@ -3409,7 +3409,12 @@ fn codex_stdio_turn_completion_and_failure_notify_automation_observer() {
     assert!(observer.completed.lock().unwrap().is_empty(), "mid-turn sign-out must not complete an automation");
     assert_eq!(observer.failed.lock().unwrap().len(), 1);
     assert_eq!(observer.failed.lock().unwrap()[0].2, RecoveryKind::SignedOut.message());
-    manager.stop("stdio-auto", "tab").unwrap();
+    // The app lets go of a signed-out connection by itself, and a stop beside that is refused.
+    let deadline = Instant::now() + WAIT;
+    while let Err(error) = manager.stop("stdio-auto", "tab") {
+        assert!(Instant::now() < deadline, "{error:#}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[cfg(unix)]

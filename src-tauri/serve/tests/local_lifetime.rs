@@ -1523,7 +1523,11 @@ fn history_larger_than_an_ipc_frame_loads_including_a_single_oversized_event() {
         assert!(!data.is_empty());
         snapshot.extend(data);
     }
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&snapshot).unwrap(),serde_json::to_value(&loaded).unwrap());
+    // The chat was finished, and its last message has no answer: reading it saved a notice of that behind what was read.
+    let snapshot: Vec<serde_json::Value> = serde_json::from_slice(&snapshot).unwrap();
+    let (notice, read) = snapshot.split_last().unwrap();
+    assert_eq!(notice["payload"],json!({"type":"recovery","kind":"disconnected"}));
+    assert!(read==serde_json::to_value(&loaded).unwrap().as_array().unwrap().as_slice(),"the snapshot is the history that was read");
     let _: serde_json::Value = client.call("runtime.session.eventsClose",json!({"sessionId":session,"tabId":tab,"token":opened["token"]})).unwrap();
     let next = sessions.load_events(session,tab).unwrap();
     assert_eq!(&next[..loaded.len()],loaded.as_slice());
