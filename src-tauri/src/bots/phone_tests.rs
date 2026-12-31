@@ -138,6 +138,36 @@ fn a_bots_home_has_its_list_chats_duties_and_role_and_makes_nothing() {
     assert_eq!(call(&manager, "items", &json!({"id": bot.id})).unwrap()["items"][0]["number"], 1);
 }
 
+/// A bot's page said "Working" for as long as the agents of its chats had a program, long after their turns were over.
+#[test]
+#[cfg_attr(windows, ignore = "Bots are off on Windows")]
+fn a_bots_chat_is_running_only_while_its_turn_is_or_goes_on_by_itself() {
+    let _home = bots_on();
+    let (manager, sink) = manager();
+    let (bot, _) = asking(&sink);
+    let chat = crate::bots::chat::new_chat(&*sink, &bot.id, None).unwrap();
+    let tab = chat.tabs[0].id.clone();
+    manager.pretend_running_for_tests(&chat.id, &tab);
+    let soon = chrono::Utc::now().timestamp_millis() + 60_000;
+    for (status, goes_on_at, running) in [
+        (index::TabStatus::Idle, None, false),
+        (index::TabStatus::Completed, None, false),
+        (index::TabStatus::InProgress, None, true),
+        (index::TabStatus::Waiting, None, false),
+        (index::TabStatus::Waiting, Some(soon), true),
+    ] {
+        index::update_tab(&chat.id, &tab, |tab| {
+            tab.status = status;
+            tab.set_goes_on_at(goes_on_at);
+            Ok(())
+        })
+        .unwrap();
+        let home = call(&manager, "home", &json!({"id": bot.id})).unwrap();
+        let shown = home["chats"].as_array().unwrap().iter().find(|row| row["sessionId"] == chat.id.as_str()).unwrap()["running"].clone();
+        assert_eq!(shown, running, "{status:?}, goes on at {goes_on_at:?}");
+    }
+}
+
 #[test]
 #[cfg_attr(windows, ignore = "Bots are off on Windows")]
 fn with_bots_off_the_phone_is_refused_everything() {

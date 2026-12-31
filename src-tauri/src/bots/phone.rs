@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use super::items::{self, ItemState};
 use crate::session::SessionManager;
-use crate::store::index::{self, SessionEntry};
+use crate::store::index::{self, SessionEntry, TabStatus};
 
 /// The most of a bot's role a phone is sent; past it the phone says it was cut.
 const ROLE_BYTES: usize = 32 * 1024;
@@ -35,7 +35,7 @@ pub fn call(manager: &SessionManager, operation: &str, params: &Value) -> Result
     let id = || params["id"].as_str().ok_or_else(|| super::refused("id must be a string"));
     match operation {
         "list" => list(manager, None),
-        "home" => home(manager, id()?),
+        "home" => home(id()?),
         "items" => items::listing(&super::get(id()?)?.id),
         "answer" => {
             let mut call = json!({"id": id()?, "number": params["number"]});
@@ -229,7 +229,7 @@ pub fn row_bot(bots: &BTreeMap<String, super::Bot>, entry: &SessionEntry) -> Opt
 }
 
 /// A bot's home on the phone: its record, its list, its chats, its duties and its role.
-fn home(manager: &SessionManager, id: &str) -> Result<Value> {
+fn home(id: &str) -> Result<Value> {
     let bot = super::get(id)?;
     let list = items::listing(&bot.id)?;
     let pending_checkins = super::checkins::list(Some(&bot.id), None, false).unwrap_or_default();
@@ -244,7 +244,7 @@ fn home(manager: &SessionManager, id: &str) -> Result<Value> {
         .iter()
         .take(CHATS)
         .map(|entry| {
-            let mut row = chat(manager, entry);
+            let mut row = chat(entry);
             if let Some(ci) = checkins_by_session.get(&entry.id) {
                 row["checkIn"] = ci.clone();
             }
@@ -309,7 +309,8 @@ fn is_home(entry: &SessionEntry) -> bool {
     super::chat::session_bot(entry).is_some_and(|reference| reference.home)
 }
 
-fn chat(manager: &SessionManager, entry: &SessionEntry) -> Value {
+fn chat(entry: &SessionEntry) -> Value {
+    let now = chrono::Utc::now().timestamp_millis();
     let tab = entry.active_tab.as_deref().and_then(|id| entry.tabs.iter().find(|tab| tab.id == id)).or(entry.tabs.first());
     json!({
         "sessionId": entry.id,
@@ -318,7 +319,8 @@ fn chat(manager: &SessionManager, entry: &SessionEntry) -> Value {
         "modified": entry.modified,
         "home": is_home(entry),
         "duty": entry.automation.is_some(),
-        "running": entry.tabs.iter().any(|tab| manager.is_running(&entry.id, &tab.id)),
+        // At work, or about to go on by itself, as its row says. An agent whose turn is over still has its program.
+        "running": entry.tabs.iter().any(|tab| tab.status == TabStatus::InProgress || tab.goes_on_by_itself(now)),
     })
 }
 
