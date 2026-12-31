@@ -21,7 +21,7 @@ import { useOrganizationVisibility } from "@/lib/organizationVisibility";
 import { thisComputer } from "@/lib/platform";
 import { cloudAccessBlocked } from "@/lib/remoteWaits";
 import { familyNeeds, pieceOf, runSpend, type Need } from "@/lib/runFamily";
-import { useSessionRowFacts } from "@/lib/sessionRowStatus";
+import { useRowStatesRead, useSessionRowFacts } from "@/lib/sessionRowStatus";
 import { useSessionStore } from "@/lib/sessions";
 import { useTicketsAtAGlance, type TicketsState } from "@/lib/tickets";
 import type { NeedsYou, NeedsYouEntry } from "@/types/botItems";
@@ -75,6 +75,13 @@ const time = (value: string | null | undefined): number | null => {
   const at = value ? Date.parse(value) : NaN;
   return Number.isNaN(at) ? null : at;
 };
+
+/** The number of a session's open pull request, as far as this window knows. */
+export function openPrOf(session: OverviewSession): number | null {
+  const pr = (session.rowStatus as SessionStatusInput | null | undefined)?.branchStatus?.pr;
+  if (pr?.state === "OPEN") return pr.number;
+  return session.pipeline?.pr?.state === "open" ? session.pipeline.pr.number : null;
+}
 
 const KIND: Record<string, DeskKind> = { needs_permission: "allow", needs_answer: "answer", review_plan: "plan", setup_failed: "stopped" };
 
@@ -154,13 +161,14 @@ function botThings(needs: NeedsYou | null, bots: readonly Bot[]): DeskThing[] {
 const READY_RANK: Record<string, number> = { ready_to_merge: 0, open_pr: 1, checks_running: 2, in_merge_queue: 2, draft: 2, checks_failing: 1, merge_conflict: 1 };
 const readyRank = ({ session, view }: ReadyThing) => (view || (session && onlyToMerge(session)) ? 0 : READY_RANK[sessionStatus((session!.rowStatus ?? session!) as SessionStatusInput).id] ?? 3);
 
-/** Every source put together. Pure. */
-export function buildDesk({ sessions, tickets, bots, needs, runs, pipelines, now }: DeskSources): Desk {
+/** Every source put together. Pure. `withReady`: false where only what waits is shown, which spares judging all that is finished. */
+export function buildDesk({ sessions, tickets, bots, needs, runs, pipelines, now }: DeskSources, withReady = true): Desk {
   const listed = filterSessions(sessions as (OverviewSession & DashboardSession)[], { query: "", filters: NO_FILTERS, projectName: () => "" }) as OverviewSession[];
   const { views, folded } = overviewTickets(tickets, listed as (OverviewSession & DashboardSession)[], { now, lookedAt: null });
   const buckets = bucketSessions(listed as (OverviewSession & DashboardSession)[]) as Record<"needs" | "working" | "done", OverviewSession[]>;
   // Somebody else's to answer: this person may only look at it, so it does not wait for them.
-  const mine = buckets.needs.filter((session) => !isCloudDashboardSession(session) || !cloudAccessBlocked(session));
+  const theirs = (session: OverviewSession) => isCloudDashboardSession(session) && !!cloudAccessBlocked(session);
+  const mine = buckets.needs.filter((session) => !theirs(session));
   const stops = new Map([...pipelines].sort((a, b) => a.modified.localeCompare(b.modified)).map((pipeline) => [pipeline.author.sessionId, pipeline]));
   const allRuns = Object.values(runs).filter((run): run is Run => !!run && !OVER.has(run.state));
   const chat = (session: OverviewSession): DeskThing => {
@@ -170,7 +178,13 @@ export function buildDesk({ sessions, tickets, bots, needs, runs, pipelines, now
     return { id: session.id, source: "chat", session, kind: kindOf(session, stop), about: [`session:${session.id}`], holds: run && piece ? 1 + heldBy(run, piece.id) : 1, since: sinceOf(session, stop) };
   };
   const mergeable = (view: TicketView<OverviewSession>) => view.column === "needs" && !view.asking && view.headline.tone === "add";
-  const asked = views.filter((view) => view.column === "needs" && !mergeable(view)).map((view): DeskThing => ({
+  const byId = new Map(listed.map((session) => [session.id, session]));
+  // Nor does its ticket, where only such a chat asks and the run itself wants nothing.
+  const askedOfThem = (view: TicketView<OverviewSession>) => {
+    const asking = view.asking && view.ticket.column !== "needs" ? view.ticket.sessions.flatMap((id) => byId.get(id) ?? []).filter(waits) : [];
+    return asking.length > 0 && asking.every(theirs);
+  };
+  const asked = views.filter((view) => view.column === "needs" && !mergeable(view) && !askedOfThem(view)).map((view): DeskThing => ({
     id: view.id, source: "ticket", view, kind: "stopped", holds: 1,
     about: [view.id, ...ticketSessions(view.ticket).map((id) => `session:${id}`)],
     since: view.ticket.endedAt ?? view.ticket.asOf,
@@ -190,7 +204,7 @@ export function buildDesk({ sessions, tickets, bots, needs, runs, pipelines, now
   const ready = [
     ...merges.map((view): ReadyThing => ({ id: view.id, view, session: view.session, at: view.at })),
     ...mine.filter((session) => onlyToMerge(session) && !taken.has(session.id)).map((session): ReadyThing => ({ id: session.id, view: null, session, at: time(session.modified) ?? 0 })),
-    ...buckets.done.filter((session) => !folded.has(session.id) && readyToReview(session as OverviewSession & DashboardSession, at)).map((session): ReadyThing => ({ id: session.id, view: null, session, at: time(session.lastMessageAt ?? session.modified) ?? 0 })),
+    ...(withReady ? buckets.done : []).filter((session) => !folded.has(session.id) && readyToReview(session as OverviewSession & DashboardSession, at)).map((session): ReadyThing => ({ id: session.id, view: null, session, at: time(session.lastMessageAt ?? session.modified) ?? 0 })),
   ].map((entry) => ({ entry, rank: readyRank(entry) })).sort((a, b) => a.rank - b.rank || b.entry.at - a.entry.at || (a.entry.id < b.entry.id ? -1 : 1)).map(({ entry }) => entry);
   const working = buckets.working.filter((session) => !folded.has(session.id)).length + views.filter((view) => view.column === "working").length;
   return { things, ready, working };
@@ -217,8 +231,10 @@ export function accountSource({ ready, status }: Pick<AccountState, "ready" | "s
   return status.organizations ? "read" : status.lastError ? "failed" : "asking";
 }
 
-export function deskSources({ loaded, account, switches, machineList, pipelines, runs, bots, orgs, catalog, machines, machineStates, machineCatalog, tickets }: {
+export function deskSources({ loaded, branches, account, switches, machineList, pipelines, runs, bots, orgs, catalog, machines, machineStates, machineCatalog, tickets }: {
   loaded: boolean;
+  /** Whether the pull requests and the changes of the chats here are known: one with an open one is listed for it alone. */
+  branches: DeskSourceState["state"];
   account: DeskSourceState["state"];
   /** Whether runs and bots are on is known. */
   switches: DeskSourceState["state"];
@@ -237,6 +253,7 @@ export function deskSources({ loaded, account, switches, machineList, pipelines,
 }): DeskSourceState[] {
   const sources: DeskSourceState[] = [
     { name: `the chats on ${thisComputer}`, state: loaded ? "read" : "asking" },
+    { name: `the branches on ${thisComputer}`, state: branches },
     { name: `Autopilot on ${thisComputer}`, state: pipelines },
     { name: "your account", state: account },
     { name: "the runs and the bots", state: switches },
@@ -274,7 +291,8 @@ export interface FrontDesk extends Desk {
   blank: boolean;
 }
 
-export function useDesk(): FrontDesk {
+/** `withReady`: whether the finished work is shown as well (see `buildDesk`). */
+export function useDesk({ withReady = true }: { withReady?: boolean } = {}): FrontDesk {
   const store = useSessionStore();
   const account = useAccount();
   const { status } = account;
@@ -285,6 +303,8 @@ export function useDesk(): FrontDesk {
   const machineCatalog = useMachineCatalog();
   const { visibleIds } = useOrganizationVisibility();
   const facts = useSessionRowFacts(store.sessions);
+  const rowStates = useRowStatesRead();
+  const branches = store.sessions.length ? rowStates : "read";
   const pipelines = useIssuePipelines();
   const summaries = useSessionPipelines();
   const pipelinesRead = usePipelinesRead();
@@ -321,13 +341,13 @@ export function useDesk(): FrontDesk {
     read();
     return subscribeCollab(keys, read);
   }, [vms]);
-  const desk = useMemo(() => buildDesk({ sessions, tickets: tickets.cards, bots: botsOn ? bots : [], needs: botsOn ? needs : null, runs, pipelines, now }), [sessions, tickets.cards, bots, botsOn, needs, runs, pipelines, now, catalog, roles]);
+  const desk = useMemo(() => buildDesk({ sessions, tickets: tickets.cards, bots: botsOn ? bots : [], needs: botsOn ? needs : null, runs, pipelines, now }, withReady), [sessions, tickets.cards, bots, botsOn, needs, runs, pipelines, now, catalog, roles, withReady]);
 
   const sources = useMemo(() => deskSources({
-    loaded: store.loaded, account: accountSource(account), switches: experimental ? "read" : "asking", machineList: machinesError ? "failed" : machinesReady ? "read" : "asking", pipelines: pipelinesRead, runs: orchestrating ? runsRead : null,
+    loaded: store.loaded, branches, account: accountSource(account), switches: experimental ? "read" : "asking", machineList: machinesError ? "failed" : machinesReady ? "read" : "asking", pipelines: pipelinesRead, runs: orchestrating ? runsRead : null,
     bots: !botsOn ? null : needsError || needs?.counts.some((count) => count.error) ? "failed" : needs ? "read" : "asking",
     orgs: dashboardOrgs(status), catalog, machines, machineStates: states, machineCatalog: machineCatalog.machines, tickets: tickets.unread,
-  }), [store.loaded, account, experimental, machinesError, machinesReady, pipelinesRead, orchestrating, runsRead, botsOn, needsError, needs, status, catalog, machines, states, machineCatalog, tickets.unread]);
+  }), [store.loaded, branches, account, experimental, machinesError, machinesReady, pipelinesRead, orchestrating, runsRead, botsOn, needsError, needs, status, catalog, machines, states, machineCatalog, tickets.unread]);
   const asking = JSON.stringify([...new Set(sources.filter((source) => source.state === "asking").map((source) => source.name))]);
   // Which of them have been asked for too long: they count as not read, so the page does not look for ever.
   const [slow, setSlow] = useState<string | null>(null);

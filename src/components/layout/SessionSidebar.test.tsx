@@ -230,7 +230,7 @@ describe("what says that sessions wait for you", () => {
     act(() => store.selectSession(null));
     mount();
     expect(screen.getByRole("button", { name: /^Overview, .*needs? you/i }).querySelector(".bg-warning")).toBeTruthy();
-    expect(screen.getByTestId("needs-you-line").textContent).toContain("3 sessions need you");
+    expect(screen.getByTestId("needs-you-line").textContent).toContain("3 things need you");
   });
 
   it("is the line alone where the sidebar has no Overview", async () => {

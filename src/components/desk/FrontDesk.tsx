@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { ChevronRight, RotateCw } from "@/icons";
 import { deskReady } from "@terminalx/portable/desk";
 import type { OverviewSession } from "@/components/dashboard/sessionFacts";
@@ -9,7 +9,7 @@ import { refreshNeedsYou } from "@/lib/botItems";
 import { refreshCloudCatalog } from "@/lib/cloudCatalog";
 import { isCloudDashboardSession } from "@/lib/cloudDashboard";
 import { cn } from "@/lib/cn";
-import { useDesk } from "@/lib/desk";
+import { openPrOf, useDesk, type ReadyThing } from "@/lib/desk";
 import { readPipelinesAgain } from "@/lib/issuePipeline";
 import { reconnectMachine, useMachineConnections } from "@/lib/machineConnections";
 import { isMachineDashboardSession } from "@/lib/machineDashboard";
@@ -20,8 +20,13 @@ import { openAgents, useSessionStore } from "@/lib/sessions";
 import { useSessionSummaries } from "@/lib/summaries";
 import type { SessionEntry } from "@/types/session";
 import { DeskRow, type DeskContext } from "./DeskRow";
-import { ReadyRow } from "./ReadyRow";
 import { useDeskRows } from "./useDeskRows";
+
+/** Merging and proving come with it, which the window needs to know nothing of before it is drawn. */
+const ReadyRow = lazy(() => import("./ReadyRow").then((module) => ({ default: module.ReadyRow })));
+
+/** The pull request that finished work is about, as far as this window knows. */
+const prOf = ({ session, view }: ReadyThing): number | null => (session && openPrOf(session)) ?? view?.ticket.pr?.number ?? null;
 
 /** The message box under this page: `NewSessionView` draws both. */
 export interface DeskBox {
@@ -61,7 +66,8 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   const { machines } = useMachineConnections();
   const { things, ready, working, words, loading, unread, off, blank } = useDesk();
   const queue = useDeskRows(things);
-  const [merged, setMerged] = useState<ReadonlySet<string>>(() => new Set());
+  /** Which pull request of each was merged here: a later one of the same chat is work to look at again. */
+  const [merged, setMerged] = useState<ReadonlyMap<string, number>>(() => new Map());
   // Finished work also leaves when its facts are read at last. Only a merge from here has something to say.
   const work = useDeskRows(ready, (id) => merged.has(id));
   const [waitingShown, setWaitingShown] = useState(WAITING_SHOWN);
@@ -194,7 +200,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   };
 
   // One that was merged here is dealt with, though GitHub and the session have not said so yet.
-  const toLookAt = words.ready && deskReady(ready.filter((entry) => !merged.has(entry.id)).length);
+  const toLookAt = words.ready && deskReady(ready.filter((entry) => { const number = merged.get(entry.id); return number === undefined || (prOf(entry) ?? number) !== number; }).length);
 
   const calm = rows.length === 0 && work.rows.length === 0;
   const onBusy = under?.onBusy;
@@ -254,7 +260,10 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
             <section ref={readyPart} aria-label="Ready to review" data-testid="desk-ready" className="mb-8">
               <h2 className="mb-1 text-sm font-medium text-foreground">Ready to review</h2>
               <ul {...work.list}>
-                {finished.map((entry, index) => <ReadyRow key={entry.id} thing={entry.thing} further={index >= READY_SHOWN} goneAt={entry.goneAt} closing={entry.closingAt !== undefined} context={context} onMerged={() => { setMerged(new Set([...merged, entry.id])); next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }} />)}
+                {/* Their places are kept while the code comes, so that nothing below them moves. */}
+                <Suspense fallback={finished.map((entry) => <li key={entry.id} aria-hidden className="h-20 border-t border-hairline first:border-t-0" />)}>
+                {finished.map((entry, index) => <ReadyRow key={entry.id} thing={entry.thing} further={index >= READY_SHOWN} goneAt={entry.goneAt} closing={entry.closingAt !== undefined} context={context} onMerged={(number) => { setMerged((before) => new Map([...before, [entry.id, number]])); next(`[data-ready-row="${CSS.escape(entry.id)}"]`); }} />)}
+                </Suspense>
               </ul>
               {finished.length < work.rows.length && <Button variant="ghost" size="sm" className="-mx-2.5 mt-1" onClick={() => { firstNew.current = `[data-ready-row="${CSS.escape(work.rows[finished.length]!.id)}"]`; setReadyShown(finished.length + MORE); }}>Show {Math.min(MORE, work.rows.length - finished.length)} more</Button>}
             </section>

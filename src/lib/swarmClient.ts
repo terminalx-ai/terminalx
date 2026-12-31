@@ -938,7 +938,7 @@ export function useLiveSwarmBoard(
   const [loading, setLoading] = useState<boolean>(Boolean(swarmId));
   const [error, setError] = useState<string | null>(null);
   const [earlier, setEarlier] = useState<{ loading: boolean; error: string | null }>({ loading: false, error: null });
-  const readingEarlier = useRef(false);
+  const readingEarlier = useRef<object | null>(null);
   const localReadSeqRef = useRef<number>(0);
 
   const normalizedRemote = normalizeRemoteOptions(remote);
@@ -975,7 +975,8 @@ export function useLiveSwarmBoard(
 
   useEffect(() => {
     localReadSeqRef.current = 0;
-    setEarlier((prev) => (prev.error === null ? prev : { ...prev, error: null }));
+    readingEarlier.current = null;
+    setEarlier((prev) => (prev.error === null && !prev.loading ? prev : { loading: false, error: null }));
     let active = true;
     let unlisten: (() => void) | null = null;
     let initialLoaded = false;
@@ -1215,7 +1216,9 @@ export function useLiveSwarmBoard(
   const oldestSeq = snapshot?.earlierMessages ? snapshot.messages[0]?.seq : undefined;
   const loadEarlier = useCallback(() => {
     if (!swarmId || oldestSeq === undefined || readingEarlier.current) return;
-    readingEarlier.current = true;
+    // A read of the team shown before neither holds this one's back nor tells its error here.
+    const read = {};
+    readingEarlier.current = read;
     setEarlier({ loading: true, error: null });
     getSwarmSnapshot(swarmId, remoteRef.current, { before: oldestSeq })
       .then((page) => {
@@ -1225,10 +1228,12 @@ export function useLiveSwarmBoard(
           const older = page.messages.filter((m) => m.seq < oldestSeq);
           return { ...prev, messages: [...older, ...prev.messages], earlierMessages: page.earlierMessages ?? 0 };
         });
-        setEarlier({ loading: false, error: null });
+        if (readingEarlier.current === read) setEarlier({ loading: false, error: null });
       })
-      .catch((err) => setEarlier({ loading: false, error: err instanceof Error ? err.message : String(err) }))
-      .finally(() => { readingEarlier.current = false; });
+      .catch((err) => {
+        if (readingEarlier.current === read) setEarlier({ loading: false, error: err instanceof Error ? err.message : String(err) });
+      })
+      .finally(() => { if (readingEarlier.current === read) readingEarlier.current = null; });
   }, [swarmId, oldestSeq]);
 
   const markRead = useCallback((upToSeq?: number) => {

@@ -35,6 +35,8 @@ const LOOK_FOR_MS = 4_000;
 /** Opens the chat with the cursor in the field for an answer of one's own. */
 export function openToSaySomethingElse(thing: DeskThing) {
   openThing(thing);
+  // A bot's item has a box of its own. A field found beside it would be the one of another chat's question.
+  if (thing.source !== "chat") return;
   const until = Date.now() + LOOK_FOR_MS;
   const look = () => {
     const field = document.querySelector<HTMLElement>(ANSWER_FIELD);

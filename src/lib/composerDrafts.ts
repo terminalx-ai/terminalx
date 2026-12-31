@@ -205,9 +205,11 @@ function noteWrite(failed: boolean) {
 function persistState(): { written: boolean; durable: boolean } {
   if (writeTimer) clearTimeout(writeTimer);
   writeTimer = null;
-  unwritten.clear();
   const storage = getLocalStorage();
-  if (!storage) return { written: true, durable: false };
+  if (!storage) {
+    unwritten.clear();
+    return { written: true, durable: false };
+  }
   const stashes: Record<string, StashedDraft[]> = {};
   for (const [sessionId, list] of stashesBySession.entries()) {
     if (list.length > 0) stashes[sessionId] = [...list];
@@ -219,6 +221,8 @@ function persistState(): { written: boolean; durable: boolean } {
   const payload: PersistedDraftPayload = { version: 1, stashes, snapshots };
   try {
     storage.setItem(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(payload));
+    // Only now: what could not be written is all there is of it, and must outlast a read of what another window wrote.
+    unwritten.clear();
     noteWrite(false);
     return { written: true, durable: true };
   } catch {
@@ -368,8 +372,8 @@ export function saveSessionDraftSnapshot(
     pasteChips: pasteChips.map((chip) => ({ ...chip })),
     updatedAt: new Date().toISOString(),
   });
+  unwritten.add(sessionId);
   if (samePastes) {
-    unwritten.add(sessionId);
     writeTimer ??= setTimeout(persistState, WRITE_AFTER_MS);
     notify();
     return true;

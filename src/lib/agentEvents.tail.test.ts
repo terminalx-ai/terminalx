@@ -580,6 +580,39 @@ it("starts again when the history is read anew while all of a chat is being read
   unsubscribe();
 });
 
+it.each([["all of a chat", "loadAllOlderTabEvents"], ["one older page", "loadOlderTabEvents"]] as const)("leaves no gap when a newer tail that does not join on comes while %s is read", async (_, read) => {
+  const store = await import("./agentEvents");
+  mocks.listSessions.mockResolvedValue(mocks.sessions);
+  const unsubscribe = store.subscribeTabLog("s1", "t1", () => {});
+  pagedChat(60);
+  await store.loadTab("s1", "t1");
+  // The chat went on by more than one page while the connection was away.
+  pagedChat(210);
+  const paged = mocks.loadEventsTail.getMockImplementation()!;
+  let tail!: () => void;
+  mocks.loadEventsTail.mockImplementationOnce(async (...args: unknown[]) => {
+    await new Promise<void>((resolve) => { tail = resolve; });
+    return paged(...args);
+  });
+  const resumed = store.reconcileAgentEvents();
+  await vi.waitFor(() => expect(tail).toBeTypeOf("function"));
+  let older!: () => void;
+  mocks.loadEventsTail.mockImplementationOnce(async (...args: unknown[]) => {
+    await new Promise<void>((resolve) => { older = resolve; });
+    return paged(...args);
+  });
+  const reading = store[read]("s1", "t1");
+  // Copying the chat meanwhile waits for the same read, and must not take less for all of it.
+  const all = store.loadAllOlderTabEvents("s1", "t1");
+  tail();
+  await resumed;
+  older();
+  await Promise.all([reading, all]);
+  expect(store.getTabLog("s1", "t1").events.map((e) => e.seq)).toEqual(Array.from({ length: 210 }, (_, i) => i + 1));
+  expect(store.getTabLog("s1", "t1")).toMatchObject({ hasMoreOlder: false, loadingOlder: false });
+  unsubscribe();
+});
+
 it("loads a chat on screen whose first read a resume overtook", async () => {
   const store = await import("./agentEvents");
   mocks.listSessions.mockResolvedValue(mocks.sessions);
