@@ -27,10 +27,12 @@ export const MAX_KEPT_CODE = 500_000;
 /** What is coloured in one go. The window stands still meanwhile, for up to 1.5 ms a line. */
 export const PIECE_LINES = 50;
 export const PIECE_CODE = 10_000;
+/** How long the small steps between two pieces may keep the window. */
+const TURN_MS = 12;
 /** The most lines read again before a piece. */
-export const LEAD_LINES = 100;
-/** A block is drawn anew as a whole for new colours: after this many lines, and then each time they have doubled. */
-const FIRST_SHOWN = 400;
+export const LEAD_LINES = 150;
+/** A block of more lines is drawn in parts (`LinkedCode`) and shows each piece as it comes, any other its colours in one go. */
+export const LONG_LINES = 400;
 /** A block being written is coloured again after this long, or after five times what the last colouring took. */
 export const RECOLOUR_MS = 120;
 const MAX_RECOLOUR_MS = 3_000;
@@ -38,7 +40,7 @@ const MAX_RECOLOUR_MS = 3_000;
 const GIVEN_UP_MS = 10_000;
 
 const plain = (content: string): Line => (content ? [{ content, color: "inherit", offset: 0 }] : []);
-const linesOf = (code: string) => code.split(/\r?\n/);
+export const linesOf = (code: string) => code.split(/\r?\n/);
 
 /** Where a piece from line `at` ends: before a line at the left edge after an empty one, if there is one. */
 function pieceEnd(lines: string[], at: number): number {
@@ -81,7 +83,7 @@ function fitted(line: Line, content: string): Line {
 }
 
 /** The colours of `done` on `code`, where one is the beginning of the other. The words are always those of `code`. */
-function coloured(done: { code: string; result: HighlightResult }, code: string): HighlightResult {
+export function coloured(done: { code: string; result: HighlightResult }, code: string): HighlightResult {
   if (done.code === code) return done.result;
   const lines = linesOf(code);
   const same = Math.min(lines.length, done.result.tokens.length) - 1;
@@ -143,13 +145,20 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
   const run = async (block: Block, options: HighlightOptions) => {
     const code = block.latest, lines = linesOf(code), me = { startedAt: performance.now() };
     block.run = me;
-    /** The window's turn. False when the block was stopped or begun again meanwhile. */
-    const pause = async () => { await new Promise((go) => setTimeout(go)); return block.run === me; };
-    let shown = FIRST_SHOWN / 2;
+    let turnAt = me.startedAt;
+    /** The window's turn, after what is shown or a good while of work: each one waits for a frame. False when the block was stopped or begun again meanwhile. */
+    const pause = async (shown: boolean) => {
+      if (shown || performance.now() - turnAt > TURN_MS) {
+        await new Promise((go) => setTimeout(go));
+        turnAt = performance.now();
+      }
+      return block.run === me;
+    };
     for (let at = block.finished.length; at < lines.length;) {
       const end = pieceEnd(lines, at);
       if (end === at) {
-        // A line too long to be coloured in one go.
+        // A line too long to be coloured in one go. The last one may still grow, so it is not finished.
+        if (at === lines.length - 1) break;
         block.finished.push(plain(lines[at++]));
         continue;
       }
@@ -157,28 +166,31 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
       if (block.run !== me) return;
       const tokens = piece.tokens.slice(block.lead.length);
       const last = end === lines.length;
-      if (!last) block.finished.push(...tokens);
-      if (last || end >= shown * 2) {
-        shown = end;
+      const lead0 = block.lead, before = [...lead0, ...lines.slice(at, end)];
+      if (!last) {
+        block.finished.push(...tokens);
+        // Stopped from here on, it goes on with these.
+        block.lead = before.slice(-LEAD_LINES);
+      }
+      if (last || lines.length > LONG_LINES) {
         // What was coloured before it grew keeps its colours until its turn comes again.
         const rest = last ? { tokens } : { tokens: coloured(block.done ?? { code: "", result: { tokens: [[]] } }, code).tokens.slice(end) };
         show(block, { code, result: { ...piece, tokens: [...block.finished, ...rest.tokens] }, partly: !last });
       }
       at = end;
       if (last) break;
-      if (!await pause()) return;
-      const before = [...block.lead, ...lines.slice(end - tokens.length, end)];
+      if (!await pause(true)) return;
       let lead: string[] | undefined;
-      for (const some of piece.grammarState ? [[], enclosing(lines, end), block.lead] : []) {
+      for (const some of piece.grammarState ? [[], enclosing(lines, end), lead0] : []) {
         const tried = await colour(some, options);
-        if (!await pause()) return;
+        if (!await pause(false)) return;
         if (sameEnd(tried, piece)) { lead = some; break; }
       }
       // The piece itself always leads there. Only where even that is too long can a colour be another than in one go.
-      block.lead = lead ?? before.slice(-LEAD_LINES);
+      if (lead) block.lead = lead;
       me.startedAt = performance.now();
     }
-    if (block.done?.code !== code || block.done.partly) show(block, { code, result: { ...block.done?.result, tokens: [...block.finished] }, partly: false });
+    if (block.done?.code !== code || block.done.partly) show(block, { code, result: { ...block.done?.result, tokens: [...block.finished, ...lines.slice(block.finished.length).map(plain)] }, partly: false });
     block.run = undefined;
     const took = performance.now() - me.startedAt;
     block.timer = setTimeout(() => {
@@ -228,7 +240,8 @@ export function withOwnStore(base: CodeHighlighterPlugin): CodeHighlighterPlugin
         blocks = blocks.filter((one) => one !== block || !!one.done || one.asked.length > 0);
         return block.done ? coloured(block.done, code) : { tokens: linesOf(code).map(plain) };
       }
-      block.latest = code;
+      // Another view may already have asked for more of it.
+      if (code.length > block.latest.length) block.latest = code;
       block.asked.push({ code, show: callback });
       drop();
       const stuck = block.run && performance.now() - block.run.startedAt > GIVEN_UP_MS;
