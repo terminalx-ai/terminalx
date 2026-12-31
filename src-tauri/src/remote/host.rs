@@ -2122,9 +2122,38 @@ pub(crate) async fn send_sealed<S>(socket: &mut S, session: &mut E2eeSession, va
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
-    let frame = session.seal(value.to_string().as_bytes(), PayloadKind::Text)?;
+    send_text(socket, session, &value.to_string()).await
+}
+
+async fn send_text<S>(socket: &mut S, session: &mut E2eeSession, text: &str) -> Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let frame = session.seal(text.as_bytes(), PayloadKind::Text)?;
     socket.send(Message::Text(general_purpose::STANDARD.encode(frame).into())).await?;
     Ok(())
+}
+
+/// Whether `text`, coded as it goes out, is longer than the other side takes ([`websocket_config`]). It would end the
+/// connection for it, with all that runs over it.
+fn over_the_frame(text: &str) -> bool {
+    // With room for what sealing adds.
+    (text.len() + 256).div_ceil(3) * 4 > 4 * MAX_FRAME_BYTES
+}
+
+/// Send the answer to a request, or a notification. One that is too long is left out alone: a request is told so.
+async fn send_bounded<S>(socket: &mut S, session: &mut E2eeSession, value: &Value) -> Result<()>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let text = value.to_string();
+    if !over_the_frame(&text) {
+        return send_text(socket, session, &text).await;
+    }
+    log::warn!("too long for the other device, and not sent: {} bytes ({})", text.len(), value["event"].as_str().unwrap_or("an answer"));
+    let Some(id) = value["id"].as_str() else { return Ok(()) };
+    let refused = protocol::RpcError::new("frame_too_large", "The answer is too long to be sent to another device.");
+    send_sealed(socket, session, &protocol::failure(id, &refused)).await
 }
 
 async fn before_rpc_close<T>(
@@ -2180,11 +2209,11 @@ where
                 }
                 notification = notifications.recv() => {
                     let Some(notification) = notification else { return Ok(()) };
-                    send_sealed(socket, session, &notification).await?;
+                    send_bounded(socket, session, &notification).await?;
                 }
                 answer = answers.recv() => {
                     if let Some((answer, branch_read)) = answer {
-                        let Some(sent) = before_rpc_close(cancel, peer, send_sealed(socket, session, &answer)).await else {
+                        let Some(sent) = before_rpc_close(cancel, peer, send_bounded(socket, session, &answer)).await else {
                             // Drop the socket without flushing a partially queued reply.
                             return Ok(());
                         };
@@ -2204,7 +2233,7 @@ where
                             let request: Value = serde_json::from_slice(&plaintext)?;
                             if let Some(answer) = extra(&request) {
                                 let response = answer.await;
-                                send_sealed(socket, session, &response).await?;
+                                send_bounded(socket, session, &response).await?;
                                 continue;
                             }
                             let response = match request["method"].as_str() {
@@ -2253,7 +2282,7 @@ where
                                 }
                                 _ => rpc.handle(peer, &request).await,
                             };
-                            send_sealed(socket, session, &response).await?;
+                            send_bounded(socket, session, &response).await?;
                         }
                         Message::Binary(bytes) => {
                             // Binary streams are not part of workspace RPC v1; the
@@ -2423,6 +2452,37 @@ mod tests {
         let (close, mut cancel) = mpsc::unbounded_channel();
         close.send(()).unwrap();
         assert_eq!(before_rpc_close(&mut cancel, &peer, std::future::ready("diff")).await, None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_too_long_fails_alone_and_the_connection_goes_on() {
+        use crate::relay_e2ee::{begin_e2ee_session, E2eeClientHandshake, HostKeypair};
+        use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+        let keys = HostKeypair::generate();
+        let handshake = E2eeClientHandshake::new(&keys.public_key_b64(), "direct", None).unwrap();
+        let (ready, mut ours) = begin_e2ee_session(&keys, handshake.hello().clone(), "direct", None).unwrap();
+        let mut theirs = handshake.accept_ready(&serde_json::to_string(&ready).unwrap()).unwrap();
+        let (here, there) = tokio::io::duplex(8 * MAX_FRAME_BYTES);
+        let mut here = WebSocketStream::from_raw_socket(here, Role::Server, Some(websocket_config())).await;
+        let mut there = WebSocketStream::from_raw_socket(there, Role::Client, Some(websocket_config())).await;
+
+        let long = "a".repeat(3 * MAX_FRAME_BYTES);
+        for value in [
+            json!({ "id": "long", "ok": true, "result": long }),
+            json!({ "event": "long", "params": long }),
+            // The longest that still goes.
+            json!({ "id": "next", "ok": true, "result": "a".repeat(3 * MAX_FRAME_BYTES - 1024) }),
+        ] {
+            send_bounded(&mut here, &mut ours, &value).await.unwrap();
+        }
+        let mut answers = Vec::new();
+        for _ in 0..2 {
+            let Message::Text(text) = there.next().await.unwrap().expect("the connection stands") else { panic!("not a text") };
+            let plain = theirs.open(&general_purpose::STANDARD.decode(text.as_bytes()).unwrap(), PayloadKind::Text).unwrap();
+            answers.push(serde_json::from_slice::<Value>(&plain).unwrap());
+        }
+        assert_eq!((&answers[0]["id"], &answers[0]["ok"], &answers[0]["error"]["code"]), (&json!("long"), &json!(false), &json!("frame_too_large")));
+        assert_eq!((&answers[1]["id"], &answers[1]["ok"]), (&json!("next"), &json!(true)));
     }
 
     #[test]

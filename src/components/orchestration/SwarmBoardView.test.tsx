@@ -437,6 +437,26 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(groupOf("queued")).toBe("Working3");
   });
 
+  it("offers the messages that are older than those it has, also when none of these fits the search", () => {
+    const onLoadEarlier = vi.fn();
+    const view = (props: Partial<Parameters<typeof SwarmBoardView>[0]> = {}, earlierMessages = 1200) => (
+      <SwarmBoardView state={{ ...mockBoardState, earlierMessages }} initialTab="board" onLoadEarlier={onLoadEarlier} {...props} />
+    );
+    const { rerender } = render(view());
+    const button = () => screen.getByTestId<HTMLButtonElement>("swarm-feed-load-earlier");
+    expect(button().textContent).toBe("Show earlier messages (1200 more)");
+    fireEvent.click(button());
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    rerender(view({ loadingEarlier: true }));
+    expect([button().textContent, button().disabled]).toEqual(["Reading…", true]);
+    rerender(view({ earlierError: "The device does not answer." }));
+    expect(screen.getByRole("alert").textContent).toBe("The device does not answer.");
+    rerender(view({ state: { ...mockBoardState, messages: [], earlierMessages: 7 } }));
+    expect(button().textContent).toBe("Show earlier messages (7 more)");
+    rerender(view({}, 0));
+    expect(screen.queryByTestId("swarm-feed-load-earlier")).toBeNull();
+  });
+
   it("lists an agent that needs the person under Needs you, and under no other heading", () => {
     const [lead, first, ...rest] = mockBoardState.workers;
     const working = { ...mockBoardState, workers: [lead, { ...first, name: "asks", state: "working" as const }, { ...first, id: "m-busy", name: "busy", state: "working" as const }, ...rest] };

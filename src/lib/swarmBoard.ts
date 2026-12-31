@@ -137,6 +137,8 @@ export interface SwarmBoardState {
   workers: SwarmWorker[];
   threads: SwarmGoalThread[];
   messages: SwarmMessage[];
+  /** How many messages there are before those in `messages`: a long board is read in pieces, newest first. */
+  earlierMessages?: number;
   /** Highest board sequence number already seen by the current viewer. */
   lastReadSeq: number;
   /** Structured coordinator-published overview, when present. */

@@ -2780,7 +2780,7 @@ impl SwarmHost {
                 let snap: SwarmSnapshot = if params["withMessages"].as_bool() == Some(false) {
                     self.manager.get_swarm_team(swarm_id)?
                 } else {
-                    self.manager.get_swarm_snapshot(swarm_id)?
+                    self.manager.get_swarm_page(swarm_id, params["before"].as_u64(), crate::swarm_board::BOARD_PAGE_BYTES)?
                 };
                 Ok(to_value(snap)?)
             }

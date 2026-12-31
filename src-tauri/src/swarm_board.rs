@@ -141,6 +141,10 @@ fn default_next_lease() -> u64 {
     1
 }
 
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -624,6 +628,40 @@ pub const SWARM_WAIT_CATCH_UP_LIMIT: usize = 100;
 const BOARD_READ_BYTES: usize = 48 * 1024;
 /// About what a message takes beside its text.
 const BOARD_MESSAGE_BYTES: usize = 256;
+
+/// How much of a board the window of this computer is given at once, in bytes: what one answer may carry with much
+/// room to spare. The older messages come when they are asked for.
+pub const BOARD_PAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// What `message` takes on its way, in bytes.
+fn wire_bytes(message: &SwarmBoardMessage) -> usize {
+    serde_json::to_vec(message).map_or(0, |bytes| bytes.len()) + 1
+}
+
+/// `message` with as much of its text as fits in `max` bytes on its way, and a word of how much is missing.
+fn cut_to(mut message: SwarmBoardMessage, max: usize) -> SwarmBoardMessage {
+    let text = std::mem::take(&mut message.text);
+    let whole = text.chars().count();
+    let mut keep = text.len().min(max);
+    loop {
+        let kept = &text[..text.floor_char_boundary(keep)];
+        message.text = format!("{kept}\n\n[{} characters left out]", whole - kept.chars().count());
+        if keep == 0 || wire_bytes(&message) <= max {
+            return message;
+        }
+        keep /= 2;
+    }
+}
+
+/// `event` as it goes to another device in at most `max` bytes, when it has to be cut for that.
+pub fn event_cut_for_wire(event: &SwarmBoardEvent, max: usize) -> Option<SwarmBoardEvent> {
+    match event {
+        SwarmBoardEvent::MessagePosted { swarm_id, message } if wire_bytes(message) > max => {
+            Some(SwarmBoardEvent::MessagePosted { swarm_id: swarm_id.clone(), message: cut_to(message.clone(), max) })
+        }
+        _ => None,
+    }
+}
 
 /// How many of `messages` fit in one answer to an agent: at least one, however long it is.
 fn fit_one_read<'a>(messages: impl Iterator<Item = &'a SwarmBoardMessage>) -> usize {
@@ -1191,6 +1229,9 @@ pub struct SwarmSnapshot {
     pub host_stats: Option<SwarmHostStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
+    /// How many messages there are before those given here, when they did not all fit in one answer.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub earlier_messages: usize,
 }
 
 /// Lightweight summary returned by `list_swarms`.
@@ -1916,6 +1957,25 @@ impl SwarmInstance {
         self.snapshot_with(self.messages.clone())
     }
 
+    /// The newest messages, or the newest `before` one, that fit in `max_bytes`, and how many older ones there are.
+    /// One at least: a message that is longer by itself is cut.
+    fn page(&self, before: Option<u64>, max_bytes: usize) -> (Vec<SwarmBoardMessage>, usize) {
+        let end = before.map_or(self.messages.len(), |before| self.messages.partition_point(|m| m.seq < before));
+        let (mut start, mut room) = (end, max_bytes);
+        while start > 0 {
+            let takes = wire_bytes(&self.messages[start - 1]);
+            if takes > room {
+                break;
+            }
+            room -= takes;
+            start -= 1;
+        }
+        if start == end && end > 0 {
+            return (vec![cut_to(self.messages[end - 1].clone(), max_bytes)], end - 1);
+        }
+        (self.messages[start..end].to_vec(), start)
+    }
+
     fn snapshot_with(&self, messages: Vec<SwarmBoardMessage>) -> SwarmSnapshot {
         SwarmSnapshot {
             swarm_id: self.plan.swarm_id.clone(),
@@ -1932,6 +1992,7 @@ impl SwarmInstance {
             overview: self.overview.clone(),
             host_stats: Some(self.host_stats.clone()),
             superseded_by: self.plan.superseded_by.clone(),
+            earlier_messages: 0,
         }
     }
 
@@ -2233,8 +2294,18 @@ impl SwarmInstance {
                 if relayed {
                     continue;
                 }
-                member.last_read_seq = member.last_read_seq.max(seq);
-                member.wait_since = member.wait_since.max(seq);
+                // It answers what it was woken for, read or not. A message that came for it meanwhile it knows nothing
+                // of: that one stays unread, and wakes it after this turn.
+                let known = match self.wake_turns.get(&member.name) {
+                    Some(&read) if member.last_read_seq <= read => member.last_read_seq.max(member.last_nudged_seq),
+                    _ => member.last_read_seq,
+                };
+                let waiting = SwarmMember { wake_mode: SwarmWakeMode::Mentions, wait_since: known, ..member.clone() };
+                let unseen = self.messages[self.messages.partition_point(|m| m.seq <= known)..].iter()
+                    .any(|m| concerned_by(&waiting, m, &self.active_channels) && !m.tags.iter().any(|tag| tag == "brief"));
+                let read = if unseen { known } else { seq };
+                member.last_read_seq = member.last_read_seq.max(read);
+                member.wait_since = member.wait_since.max(read);
                 member.held_wake = None;
                 if self.pending.get(&member.name).is_some_and(|&through| through <= member.wait_since) {
                     self.pending.remove(&member.name);
@@ -3807,7 +3878,7 @@ impl SwarmManager {
     }
 
     /// Append a monotonically sequenced message to a swarm's board, parsing `@mentions`,
-    /// fast-forwarding the author's `last_read_seq` and `wait_since`, enqueuing coalesced
+    /// moving the author's `last_read_seq` and `wait_since` along unless a message waits for it, enqueuing coalesced
     /// wakes for concerned parked members, notifying `wait_for_mention` subscribers,
     /// and emitting a live `SwarmBoardEvent::MessagePosted`.
     pub fn post_message(
@@ -4229,7 +4300,10 @@ impl SwarmManager {
             inst.plan.members[member_idx].held_wake = None;
             inst.plan.members[member_idx].last_active_at = Some(now.clone());
             inst.plan.updated_at = now;
-            inst.persist_state_files()?;
+            // They are handed over all the same: refused now, they would count as read and never be shown.
+            if let Err(error) = inst.persist_state_files() {
+                log::warn!("save how far '@{handle}' has read in swarm '{swarm_id}': {error:#}");
+            }
         }
 
         Ok(MemberBoardRead {
@@ -5795,11 +5869,26 @@ impl SwarmManager {
     }
 
     /// [`Self::get_swarm_snapshot`] for whoever asks for the team and not for what it wrote: of the messages it has the
-    /// newest alone, for its number. A long board is many megabytes, and this is asked with each turn and each post.
+    /// newest alone, for its number, and no more than the beginning of a long one. A long board is many megabytes, and this is asked with each turn and each post.
     pub fn get_swarm_team(&self, swarm_id: &str) -> Result<SwarmSnapshot> {
         let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
         let inst = swarms.get(swarm_id).ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
-        Ok(inst.snapshot_with(inst.messages.last().cloned().into_iter().collect()))
+        let newest = inst.messages.last().map(|m| if wire_bytes(m) > BOARD_READ_BYTES { cut_to(m.clone(), BOARD_READ_BYTES) } else { m.clone() });
+        Ok(inst.snapshot_with(newest.into_iter().collect()))
+    }
+
+    /// [`Self::get_swarm_snapshot`] in at most about `max_bytes`: with the newest messages that fit, or the newest
+    /// `before` one, and how many older ones there are.
+    pub fn get_swarm_page(&self, swarm_id: &str, before: Option<u64>, max_bytes: usize) -> Result<SwarmSnapshot> {
+        let swarms = self.swarms.read().unwrap_or_else(|e| e.into_inner());
+        let inst = swarms.get(swarm_id).ok_or_else(|| anyhow!("swarm '{swarm_id}' not found"))?;
+        let mut snapshot = inst.snapshot_with(Vec::new());
+        // With room for the number of the older ones.
+        let around = serde_json::to_vec(&snapshot).map_or(0, |bytes| bytes.len()) + 64;
+        let (messages, earlier) = inst.page(before, max_bytes.saturating_sub(around).max(max_bytes / 8));
+        snapshot.messages = messages;
+        snapshot.earlier_messages = earlier;
+        Ok(snapshot)
     }
 
     fn sticky_path(&self) -> PathBuf {
@@ -6687,10 +6776,11 @@ pub mod commands {
         manager: tauri::State<'_, Arc<SwarmManager>>,
         swarm_id: String,
         with_messages: Option<bool>,
+        before: Option<u64>,
     ) -> Result<SwarmSnapshot, String> {
-        let params = json!({ "swarmId": swarm_id, "withMessages": with_messages });
+        let params = json!({ "swarmId": swarm_id, "withMessages": with_messages, "before": before });
         read(app_state, manager, "getSnapshot", params, Some(swarm_id.clone()), move |mgr| {
-            if with_messages == Some(false) { mgr.get_swarm_team(&swarm_id) } else { mgr.get_swarm_snapshot(&swarm_id) }
+            if with_messages == Some(false) { mgr.get_swarm_team(&swarm_id) } else { mgr.get_swarm_page(&swarm_id, before, super::BOARD_PAGE_BYTES) }
         })
         .await
     }
@@ -8191,6 +8281,93 @@ mod tests {
         let newest = mgr.newest_for_member(&id, "coordinator", 100).unwrap();
         assert_eq!(newest.messages.iter().map(|m| m.seq).collect::<Vec<_>>(), [6], "the newest that fit");
         assert_eq!(mgr.get_swarm_team(&id).unwrap().workers, before);
+    }
+
+    #[test]
+    fn a_long_board_is_handed_over_in_pieces_newest_first_and_none_is_too_long() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("pieces", "test", "").unwrap().swarm_id;
+        // Quotes and line ends take two bytes each on their way.
+        let text = "\"a\"\n".repeat(500);
+        for n in 0..20 { mgr.post_message(&id, "alice", format!("{n} {text}")).unwrap(); }
+        let max = 16 * 1024;
+        let size = |snapshot: &SwarmSnapshot| serde_json::to_vec(snapshot).unwrap().len();
+
+        let (mut seen, mut before, mut left) = (Vec::new(), None, 20);
+        while left > 0 {
+            let page = mgr.get_swarm_page(&id, before, max).unwrap();
+            assert!(size(&page) <= max, "{} bytes", size(&page));
+            assert!(page.messages.len() > 1, "as many as fit");
+            left = page.earlier_messages;
+            before = page.messages.first().map(|m| m.seq);
+            seen.splice(0..0, page.messages);
+        }
+        assert_eq!(seen, mgr.read_board(&id, None, None, None).unwrap(), "each of them once and in order");
+        assert!(mgr.get_swarm_page(&id, Some(1), max).unwrap().messages.is_empty(), "nothing before the first");
+        assert_eq!(mgr.get_swarm_page(&id, None, BOARD_PAGE_BYTES).unwrap(), mgr.get_swarm_snapshot(&id).unwrap());
+
+        // One that is too long by itself is cut, and says so; also as news, and beside the team.
+        let long = mgr.post_message(&id, "alice", "é".repeat(max)).unwrap();
+        let page = mgr.get_swarm_page(&id, None, max).unwrap();
+        assert!(size(&page) <= max + max / 8);
+        assert_eq!((page.messages.len(), page.messages[0].seq, page.earlier_messages), (1, long.seq, 20));
+        assert!(page.messages[0].text.starts_with("éé") && page.messages[0].text.ends_with(" characters left out]"));
+        let news = |max| event_cut_for_wire(&SwarmBoardEvent::MessagePosted { swarm_id: id.clone(), message: long.clone() }, max);
+        assert!(news(1024 * 1024).is_none(), "one that fits goes as it is");
+        assert!(serde_json::to_vec(&news(max).unwrap()).unwrap().len() < max + 256);
+    }
+
+    #[test]
+    fn a_message_that_comes_while_an_agent_works_wakes_it_also_when_it_posts_before_it_read_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("cross", "test", "").unwrap().swarm_id;
+        mgr.park(&id, "coordinator", 0, SwarmWakeMode::Mentions).unwrap();
+        let post = |from: &str, text: &str| mgr.post_message(&id, from, text).unwrap().seq;
+        let wake = || {
+            let wake = mgr.take_wake_if(&id, |_| true)?;
+            mgr.ack_wake(&id, &wake, true).unwrap();
+            Some(wake.through)
+        };
+        let ends = || {
+            let (member, quietly) = mgr.on_turn_finished_detailed(&id, "coordinator", SwarmTurnOutcome::Completed).unwrap();
+            assert!(member.is_live() && !quietly);
+        };
+        // It answers without reading: what it was woken for is done with.
+        let first = post("alice", "@coordinator first");
+        assert_eq!(wake(), Some(first));
+        post("coordinator", "@alice on it");
+        ends();
+        assert_eq!(wake(), None, "not again and again for the same");
+
+        // A second message crosses its answer.
+        let second = post("alice", "@coordinator second");
+        assert_eq!(wake(), Some(second));
+        let crossed = post("alice", "@coordinator stop, not that one");
+        post("coordinator", "@alice done with the second");
+        ends();
+        assert_eq!(wake(), Some(crossed), "it never saw that one");
+        let read = mgr.read_for_member_keeping_rest(&id, "coordinator", second, 100).unwrap();
+        assert_eq!(read.messages[0].seq, crossed);
+        // Talk of others that is not for it holds nothing up.
+        post("alice", "@bob see you");
+        let last = post("coordinator", "all right");
+        ends();
+        assert_eq!(wake(), None);
+        assert_eq!(mgr.get_swarm_team(&id).unwrap().workers[0].last_read_seq, last);
+    }
+
+    #[test]
+    fn messages_are_handed_over_also_when_the_read_mark_cannot_be_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = SwarmManager::with_root(tmp.path().into()).unwrap();
+        let id = mgr.create_swarm("full", "test", "").unwrap().swarm_id;
+        mgr.post_message(&id, "alice", "@coordinator hello").unwrap();
+        let checkpoint = tmp.path().join(&id).join("checkpoint.json");
+        fs::remove_file(&checkpoint).unwrap();
+        fs::create_dir(&checkpoint).unwrap();
+        assert_eq!(mgr.read_for_member_keeping_rest(&id, "coordinator", 0, 100).unwrap().messages.len(), 1);
     }
 
     #[test]

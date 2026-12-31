@@ -164,6 +164,10 @@ export interface SwarmBoardViewProps {
   /** Called when the user submits a message from the on-demand reply / post composer. */
   /** Rejects when the message could not be sent: the board then says why and keeps the text. */
   onSendMessage?: (draft: SwarmMessageDraft) => unknown;
+  /** Read the messages before those in `state`, when it says that there are some. */
+  onLoadEarlier?: () => void;
+  loadingEarlier?: boolean;
+  earlierError?: string | null;
   /** Called when the user marks the board read up to the latest message seq. */
   onMarkRead?: (upToSeq: number) => void;
   /** Called when a user clicks an agent on the map or beside a task. Its row and its tile show it on the board itself. */
@@ -833,6 +837,11 @@ interface SwarmMessageFeedProps {
   hasActiveFilters: boolean;
   filterKey: string;
   scrollToEndNonce: number;
+  /** How many older messages are not here yet, and how to get them. */
+  earlierCount: number;
+  onLoadEarlier?: () => void;
+  loadingEarlier: boolean;
+  earlierError: string | null;
   onClearFilters: () => void;
   onToggleFrom: (senderHandle: string) => void;
   onToggleMention: (handle: string) => void;
@@ -856,6 +865,10 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
   hasActiveFilters,
   filterKey,
   scrollToEndNonce,
+  earlierCount,
+  onLoadEarlier,
+  loadingEarlier,
+  earlierError,
   onClearFilters,
   onToggleFrom,
   onToggleMention,
@@ -908,6 +921,22 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     return computeMessageTops(messages, heightsRef.current);
   }, [swarmId, messages, viewportWidth]);
   topsRef.current = messageTops;
+
+  // Older messages came in above: what is being read stays where it is.
+  const firstSeqRef = useRef(messages[0]?.seq);
+  const firstSeqSwarmRef = useRef(swarmId);
+  useLayoutEffect(() => {
+    const was = firstSeqSwarmRef.current === swarmId ? firstSeqRef.current : undefined;
+    firstSeqRef.current = messages[0]?.seq;
+    firstSeqSwarmRef.current = swarmId;
+    const added = was === undefined ? 0 : seqIndexRef.current.get(was) ?? 0;
+    const el = feedScrollRef.current;
+    if (added === 0 || !el || pinnedToTailRef.current) return;
+    el.scrollTop += topsRef.current[added] ?? 0;
+    setBand((band) => (band.end > band.start ? { start: band.start + added, end: band.end + added } : band));
+  }, [messages, swarmId]);
+
+  const canLoadEarlier = earlierCount > 0 && !!onLoadEarlier;
 
   // Someone who scrolled up is reading: new messages wait below until they come back to the end.
   const goToFeedEnd = useCallback(() => {
@@ -1056,6 +1085,8 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     setAwayFromFeedEnd(!atEnd);
     rememberReadingPlace(swarmId, atEnd ? null : el.scrollTop);
     if (height <= 0) return;
+    // Near the oldest one here, the next piece is read. After a failure only the button asks again.
+    if (canLoadEarlier && !loadingEarlier && !earlierError && el.scrollTop < height) onLoadEarlier?.();
     if (height !== viewportHeight) {
       setViewportHeight(height);
     }
@@ -1072,7 +1103,7 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
       fallbackCount,
     );
     setBand((was) => (was.start === next.start && was.end === next.end ? was : next));
-  }, [autoFollow, viewportHeight, fallbackCount, swarmId]);
+  }, [autoFollow, viewportHeight, fallbackCount, swarmId, canLoadEarlier, loadingEarlier, earlierError, onLoadEarlier]);
 
   const effectivePinnedToTail = autoFollow && pinnedToTail;
   const knownBand = band.end > band.start && band.end <= messages.length;
@@ -1148,6 +1179,21 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
     : 0;
   const windowedMessages =
     start === 0 && end === messages.length ? messages : messages.slice(start, end);
+  // The first of those that are here, or none of them fits the search: older ones may.
+  const earlier = canLoadEarlier && start === 0 && (
+    <div className="flex flex-col items-center gap-1 py-2">
+      <button
+        type="button"
+        data-testid="swarm-feed-load-earlier"
+        disabled={loadingEarlier}
+        onClick={onLoadEarlier}
+        className="rounded-md bg-well px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-well/80 hover:text-foreground disabled:opacity-60"
+      >
+        {loadingEarlier ? "Reading…" : `Show earlier messages (${earlierCount} more)`}
+      </button>
+      {earlierError && <p role="alert" className="text-xs text-destructive">{earlierError}</p>}
+    </div>
+  );
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -1180,9 +1226,11 @@ const SwarmMessageFeed = memo(function SwarmMessageFeed({
                 Clear filters
               </button>
             )}
+            {earlier}
           </div>
         ) : (
           <>
+            {earlier}
             {topSpacerHeight > 0 && (
               <div
                 aria-hidden
@@ -1598,6 +1646,9 @@ export function SwarmBoardView({
   defaultWorkerModel = null,
   defaultWorkerEffort = null,
   ledElsewhere = null,
+  onLoadEarlier,
+  loadingEarlier = false,
+  earlierError = null,
   defaultMachineTarget = null,
   runHistory,
   selectedRunId,
@@ -3683,6 +3734,10 @@ export function SwarmBoardView({
             hasActiveFilters={hasActiveBoardFilters || Boolean(query.trim())}
             filterKey={boardFilterKey}
             scrollToEndNonce={scrollToEndNonce}
+            earlierCount={state.earlierMessages ?? 0}
+            onLoadEarlier={onLoadEarlier}
+            loadingEarlier={loadingEarlier}
+            earlierError={earlierError}
             onClearFilters={clearBoardFilters}
             onToggleFrom={handleToggleFromFilter}
             onToggleMention={handleToggleMentionFilter}

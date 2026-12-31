@@ -1711,10 +1711,11 @@ impl WorkspaceRpc {
             return;
         }
         let seq = self.swarm_event_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let cut = crate::swarm_board::event_cut_for_wire(event, MAX_SESSION_EVENT_WIRE_BYTES);
         let payload = json!({
             "swarmId": swarm_id,
             "seq": seq,
-            "event": event,
+            "event": cut.as_ref().unwrap_or(event),
         });
         for peer in self.live_peers() {
             if peer.granted(protocol::SWARM)
@@ -5178,7 +5179,8 @@ impl WorkspaceRpc {
         if params["withMessages"].as_bool() == Some(false) {
             return Ok(json!({ "snapshot": team }));
         }
-        let snap = host.manager().get_swarm_snapshot(swarm_id).map_err(Self::swarm_error)?;
+        // The newest that fit in one frame, whatever this device asks for: a longer answer ends the connection.
+        let snap = host.manager().get_swarm_page(swarm_id, params["before"].as_u64(), MAX_SESSION_REPLAY_PAGE_BYTES).map_err(Self::swarm_error)?;
         Ok(json!({ "snapshot": snap }))
     }
 

@@ -357,6 +357,44 @@ describe("useLiveSwarmBoard startup sync", () => {
     unmount();
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
+
+  it("reads a long board newest first, and the older pieces when they are asked for", async () => {
+    mocks.listen.mockResolvedValue(() => {});
+    const message = (seq: number) => ({ seq, sender: "worker-1", text: `note ${seq}`, createdAt: "2026-12-04T05:10:00Z", mentions: [], isDone: false });
+    const pieces: Record<string, SwarmSnapshot> = {
+      newest: makeSnapshot({ messages: [message(5), message(6)], earlierMessages: 4 }),
+      5: makeSnapshot({ messages: [message(3), message(4)], earlierMessages: 2 }),
+      // An older runtime does not know the question and sends all it has.
+      3: makeSnapshot({ messages: [1, 2, 3, 4, 5, 6].map(message) }),
+    };
+    let fails = true;
+    mocks.invoke.mockImplementation(async (cmd: string, args?: { before?: number }) => {
+      if (cmd !== "swarm_get_snapshot") return null;
+      if (args?.before === 5 && fails) throw new Error("The device does not answer.");
+      return pieces[args?.before ?? "newest"];
+    });
+    const { result, unmount } = renderHook(() => useLiveSwarmBoard("swarm-abc"));
+    const seqs = () => result.current.snapshot?.messages.map((m) => m.seq);
+    await waitFor(() => expect(seqs()).toEqual([5, 6]));
+
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(result.current.earlierError).toBe("The device does not answer."));
+    expect(seqs()).toEqual([5, 6]);
+
+    fails = false;
+    act(() => { result.current.loadEarlier(); result.current.loadEarlier(); });
+    await waitFor(() => expect(seqs()).toEqual([3, 4, 5, 6]));
+    expect(result.current.earlierError).toBeNull();
+    act(() => result.current.loadEarlier());
+    await waitFor(() => expect(seqs()).toEqual([1, 2, 3, 4, 5, 6]));
+    expect(result.current.snapshot?.earlierMessages).toBe(0);
+
+    const asked = () => mocks.invoke.mock.calls.filter(([cmd]) => cmd === "swarm_get_snapshot").length;
+    const before = asked();
+    act(() => result.current.loadEarlier());
+    expect(asked(), "there is nothing older").toBe(before);
+    unmount();
+  });
 });
 
 describe("swarmClient remote swarm/1 RPC routing", () => {

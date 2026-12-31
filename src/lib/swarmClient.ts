@@ -355,6 +355,7 @@ function normalizeRuntimeSwarmSnapshot(
     workers: (Array.isArray(raw.workers) ? raw.workers : []) as SwarmMember[],
     threads: (Array.isArray(raw.threads) ? raw.threads : []) as SwarmGoalThread[],
     messages: Array.isArray(raw.messages) ? raw.messages.map(normalizeRuntimeSwarmMessage) : [],
+    ...(raw.earlierMessages ? { earlierMessages: raw.earlierMessages } : {}),
     tasks: (Array.isArray(raw.tasks) ? raw.tasks : []) as SwarmPlanTask[],
     lastReadSeq: typeof raw.lastReadSeq === "number" ? raw.lastReadSeq : 0,
     overview: (raw.overview ?? null) as PublishedSwarmOverview | null,
@@ -524,12 +525,13 @@ export async function listSwarms(
 
 /**
  * A team as it is now. Its messages can be many megabytes: whoever needs only its members or its plan asks
- * `withMessages: false` and gets the newest message alone.
+ * `withMessages: false` and gets the newest message alone. A long board comes in pieces, newest first: `before` asks
+ * for those before that message.
  */
 export async function getSwarmSnapshot(
   swarmId: string,
   remote?: SwarmTransportTarget,
-  only: { withMessages?: false } = {},
+  only: { withMessages?: false; before?: number } = {},
 ): Promise<SwarmSnapshot> {
   const remoteCtx = await resolveRemoteSwarmClient(remote);
   if (remoteCtx) {
@@ -772,8 +774,11 @@ export function applySwarmBoardEvent(
 
     case "messagePosted": {
       const incoming = event.message;
-      const alreadyPresent = snapshot.messages.some((m) => m.seq === incoming.seq);
-      const messages = alreadyPresent
+      const newest = snapshot.messages[snapshot.messages.length - 1];
+      const alreadyPresent = !!newest && newest.seq >= incoming.seq && snapshot.messages.some((m) => m.seq === incoming.seq);
+      const messages = !newest || newest.seq < incoming.seq
+        ? [...snapshot.messages, incoming]
+        : alreadyPresent
         ? snapshot.messages.map((m) => (m.seq === incoming.seq ? incoming : m))
         : [...snapshot.messages, incoming].sort((a, b) => a.seq - b.seq);
 
@@ -913,6 +918,11 @@ export interface UseLiveSwarmBoardResult {
   publishOverview: (overview: SwarmOverview) => Promise<PublishedSwarmOverview | null>;
   markRead: (upToSeq?: number) => void;
   refresh: () => Promise<void>;
+  /** Read the next piece of messages older than those here. Does nothing while one is read, or when there are none. */
+  loadEarlier: () => void;
+  loadingEarlier: boolean;
+  /** Why the older messages could not be read. */
+  earlierError: string | null;
 }
 
 /**
@@ -927,6 +937,8 @@ export function useLiveSwarmBoard(
   const [snapshot, setSnapshot] = useState<SwarmSnapshot | null>(null);
   const [loading, setLoading] = useState<boolean>(Boolean(swarmId));
   const [error, setError] = useState<string | null>(null);
+  const [earlier, setEarlier] = useState<{ loading: boolean; error: string | null }>({ loading: false, error: null });
+  const readingEarlier = useRef(false);
   const localReadSeqRef = useRef<number>(0);
 
   const normalizedRemote = normalizeRemoteOptions(remote);
@@ -963,6 +975,7 @@ export function useLiveSwarmBoard(
 
   useEffect(() => {
     localReadSeqRef.current = 0;
+    setEarlier((prev) => (prev.error === null ? prev : { ...prev, error: null }));
     let active = true;
     let unlisten: (() => void) | null = null;
     let initialLoaded = false;
@@ -1199,6 +1212,25 @@ export function useLiveSwarmBoard(
     [swarmId],
   );
 
+  const oldestSeq = snapshot?.earlierMessages ? snapshot.messages[0]?.seq : undefined;
+  const loadEarlier = useCallback(() => {
+    if (!swarmId || oldestSeq === undefined || readingEarlier.current) return;
+    readingEarlier.current = true;
+    setEarlier({ loading: true, error: null });
+    getSwarmSnapshot(swarmId, remoteRef.current, { before: oldestSeq })
+      .then((page) => {
+        setSnapshot((prev) => {
+          // Another team, or read anew meanwhile: this piece does not join on.
+          if (!prev || prev.swarmId !== page.swarmId || prev.messages[0]?.seq !== oldestSeq) return prev;
+          const older = page.messages.filter((m) => m.seq < oldestSeq);
+          return { ...prev, messages: [...older, ...prev.messages], earlierMessages: page.earlierMessages ?? 0 };
+        });
+        setEarlier({ loading: false, error: null });
+      })
+      .catch((err) => setEarlier({ loading: false, error: err instanceof Error ? err.message : String(err) }))
+      .finally(() => { readingEarlier.current = false; });
+  }, [swarmId, oldestSeq]);
+
   const markRead = useCallback((upToSeq?: number) => {
     setSnapshot((prev) => {
       if (!prev) return prev;
@@ -1223,5 +1255,8 @@ export function useLiveSwarmBoard(
     publishOverview,
     markRead,
     refresh: loadSnapshot,
+    loadEarlier,
+    loadingEarlier: earlier.loading,
+    earlierError: earlier.error,
   };
 }
