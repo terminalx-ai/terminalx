@@ -35,6 +35,8 @@ export interface PooledHostSnapshot {
   lastUpdatedAt: number | null;
   /** Its list was read, or found unchanged, on the connection there is now. What it said on an earlier one may be hours old. */
   listed: boolean;
+  /** Goes up with each new connection: what was read on an earlier one, or changed in between, is to be read again. */
+  epoch: number;
   error: string | null;
   /** True only for secondary hosts that hold lightweight summary+notification subscriptions. */
   lightweight: boolean;
@@ -122,6 +124,7 @@ interface ManagedEntry {
   features: HostFeatures | null;
   lastUpdatedAt: number | null;
   listed: boolean;
+  epoch: number;
   error: string | null;
   unsubscribers: (() => void)[];
   notificationsUnsub: (() => void) | null;
@@ -495,6 +498,7 @@ export class HostConnectionPool {
       features: null,
       lastUpdatedAt: null,
       listed: false,
+      epoch: 0,
       error: null,
       unsubscribers: [],
       notificationsUnsub: null,
@@ -514,8 +518,11 @@ export class HostConnectionPool {
         entry.attempt = attempt;
         if (stage !== "connected") entry.listed = false;
         if (stage === "connected") {
+          entry.epoch += 1;
           entry.error = null;
           if (entry.role === "secondary") {
+            // The computer may offer other things than before: it is asked again, as the one in use is.
+            entry.api.resetConnection?.();
             this.attachSecondaryLightweightStreams(entry);
             if (this.appState === "active") {
               this.scheduleSecondaryRefresh(entry, true);
@@ -542,6 +549,10 @@ export class HostConnectionPool {
       }),
       connection.onConnected((kind) => {
         if (this.entries.get(host.id) !== entry) return;
+        if (kind === "resumed") {
+          entry.epoch += 1;
+          this.scheduleEmit();
+        }
         if (kind === "resumed" && entry.role === "secondary" && this.appState === "active") {
           this.scheduleSecondaryRefresh(entry, true);
         }
@@ -744,6 +755,7 @@ export class HostConnectionPool {
         features: entry.features,
         lastUpdatedAt: entry.lastUpdatedAt,
         listed: entry.listed,
+        epoch: entry.epoch,
         error: entry.error,
         lightweight: entry.role === "secondary",
       };

@@ -78,7 +78,7 @@ export function usePhoneDesk({ on, unified, foreground, pool, apiOf, paired, clo
     for (const id of unified ? pool.orderedHostIds : []) {
       const entry = pool.hosts[id];
       if (!entry || id === foreground?.id) continue;
-      list.push({ id, name: paired.find((machine) => machine.id === id)?.name ?? entry.host.label, api: apiOf(id), connected: entry.stage === "connected", epoch: 0, sessions: entry.sessions, state: entry.error && !entry.listed ? "failed" : hostReadState(entry.stage, entry.listed) });
+      list.push({ id, name: paired.find((machine) => machine.id === id)?.name ?? entry.host.label, api: apiOf(id), connected: entry.stage === "connected", epoch: entry.epoch, sessions: entry.sessions, state: entry.error && !entry.listed ? "failed" : hostReadState(entry.stage, entry.listed) });
     }
     for (const machine of paired) if (!list.some((host) => host.id === machine.id)) list.push({ id: machine.id, name: machine.name, api: null, connected: false, epoch: 0, sessions: [], state: machine.offline ? "off" : "unasked" });
     return list;
