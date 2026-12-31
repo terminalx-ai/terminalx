@@ -237,7 +237,7 @@ impl Owner {
 }
 
 /// [`stop_all`] from the menu this runtime shows itself while no window is open: a person chose it there.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(all(target_os = "macos", feature = "local-ui")), allow(dead_code))]
 pub(crate) fn stop_all_for_person(manager: &crate::session::SessionManager, lifetime: &Lifetime) -> Result<Value, ControlError> {
     stop_all(manager, lifetime, json!({"epoch": lifetime.status()["epoch"], "byPerson": true}))
 }
