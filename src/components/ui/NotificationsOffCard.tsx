@@ -186,8 +186,8 @@ export function NotificationsOffCard() {
     >
       <span className="[overflow-wrap:anywhere]">
         {off.asking
-          ? <>“{title}” needs you. Allow notifications, and you hear about that while you are in another app.</>
-          : <>“{title}” needs your approval, but {family === "macos" ? "macOS blocks TerminalX banners and the dock badge" : `${currentProfile.osName} blocks TerminalX notifications`}.</>}
+          ? <>Allow notifications to hear when “{title}” needs you, even in another app.</>
+          : <>“{title}” tried to notify you. {family === "macos" ? "macOS blocks TerminalX banners and the dock badge" : `${currentProfile.osName} blocks TerminalX notifications`}.</>}
         {!canOpenDirectly && " Enable notifications for TerminalX in your desktop environment’s Settings → Notifications."}
       </span>
     </CornerNotice>
