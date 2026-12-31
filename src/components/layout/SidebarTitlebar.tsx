@@ -312,12 +312,10 @@ function ViewSwitch({ checked }: { checked: boolean }) {
   );
 }
 
-const SECOND_LINE_HINT = "What a chat asks or said last, else its branch and pull request. Its words can be read by others while you share your screen.";
-
 /**
- * The sidebar's View menu (`Group by >`, `Sort by >`, `Archived only`, `Second line`,
+ * Compact 4-row Sidebar View popover (`Group by >`, `Sort by >`, `Archived Only`,
  * collapsible `Advanced ⌄`) with nested hover/click flyout submenus for Filters,
- * Pin automatically, and Mark all as read with an Undo toast.
+ * Subtitle, Decorations, Auto Pin, and Mark All as Read with Undo toast.
  */
 export function ViewMenu() {
   const filter = useSidebarFilter();
@@ -438,25 +436,6 @@ export function ViewMenu() {
             <ViewSwitch checked={showArchived} />
           </DropdownMenuItem>
 
-          <DropdownMenuItem
-            role="menuitemcheckbox"
-            aria-checked={prefs.sidebarSecondLine}
-            onSelect={(event) => {
-              event.preventDefault();
-              setPrefs({ sidebarSecondLine: !prefs.sidebarSecondLine });
-            }}
-          >
-            <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 truncate">
-              <span className="truncate">Second line</span>
-              <WithTooltip label={SECOND_LINE_HINT}>
-                <span aria-label={SECOND_LINE_HINT} className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-veil-raised text-faint">
-                  <Info className="size-3!" />
-                </span>
-              </WithTooltip>
-            </span>
-            <ViewSwitch checked={prefs.sidebarSecondLine} />
-          </DropdownMenuItem>
-
           <DropdownMenuItem data-testid="view-select-sessions" disabled={!canPick} onSelect={() => startPicking()}>
             <span className="min-w-0 flex-1 truncate">Select sessions</span>
           </DropdownMenuItem>
@@ -573,6 +552,44 @@ export function ViewMenu() {
                   </DropdownMenuSub>
 
                   <ProjectFilterMenu />
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                  <span className="min-w-0 flex-1 truncate">Subtitle</span>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-48 rounded-xl p-1.5" sideOffset={6}>
+                  <DropdownMenuItem
+                    role="menuitemcheckbox"
+                    aria-checked={prefs.sidebarSubtitleWorktree}
+                    onSelect={(event) => {
+                      event.preventDefault();
+                      setPrefs({ sidebarSubtitleWorktree: !prefs.sidebarSubtitleWorktree });
+                    }}
+                  >
+                    <span className="min-w-0 flex-1 truncate">Worktree</span>
+                    <ViewSwitch checked={prefs.sidebarSubtitleWorktree} />
+                  </DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                  <span className="min-w-0 flex-1 truncate">Decorations</span>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-48 rounded-xl p-1.5" sideOffset={6}>
+                  <DropdownMenuItem
+                    role="menuitemcheckbox"
+                    aria-checked={prefs.sidebarDecorationsPr}
+                    onSelect={(event) => {
+                      event.preventDefault();
+                      setPrefs({ sidebarDecorationsPr: !prefs.sidebarDecorationsPr });
+                    }}
+                  >
+                    <span className="min-w-0 flex-1 truncate">Pull requests</span>
+                    <ViewSwitch checked={prefs.sidebarDecorationsPr} />
+                  </DropdownMenuItem>
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
 

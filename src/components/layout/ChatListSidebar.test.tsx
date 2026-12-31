@@ -365,7 +365,7 @@ describe("a bot's chats (PRO-468)", () => {
 });
 
 describe("rows inside a status group", () => {
-  it("drop the working pill and mark that repeat their group's header, and keep the word for what the person is wanted for", async () => {
+  it("drop the status pill and mark that repeat their group's header, and keep them elsewhere", async () => {
     await boot([
       session("busy", "/repos/web", at(3), {}, "in_progress"),
       session("asks", "/repos/web", at(2), {}, "waiting"),
@@ -379,14 +379,14 @@ describe("rows inside a status group", () => {
     expect(within(rowOf("busy")).getByTestId("row-status-pill").textContent).toBe("Working");
     expect(rowOf("busy").querySelector("[data-session-status]")).toBeTruthy();
     unmount();
-    // Grouped by status, the Running row has no Working pill or mark. The Needs attention header does not say what is wanted, so the word stays.
+    // Grouped by status, the Running row has no Working pill or mark, the Needs attention row no Waiting one.
     prefs.setPrefs({ sidebarLayout: "status" });
     render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} visibility={pills} /></TooltipProvider>);
     expect(rowOf("busy").closest("[data-status-group]")?.getAttribute("data-status-group")).toBe("running");
     expect(within(rowOf("busy")).queryByTestId("row-status-pill")).toBeNull();
     expect(rowOf("busy").querySelector("[data-session-status]")).toBeNull();
     expect(rowOf("asks").closest("[data-status-group]")?.getAttribute("data-status-group")).toBe("needs_attention");
-    expect(within(rowOf("asks")).getByTestId("row-status-pill").textContent).toBe("Needs you");
+    expect(within(rowOf("asks")).queryByTestId("row-status-pill")).toBeNull();
     // Still read out for screen readers.
     expect(within(rowOf("busy")).getByRole("button", { name: "Talk busy", description: /Working/ })).toBeTruthy();
     cleanup();
@@ -394,7 +394,6 @@ describe("rows inside a status group", () => {
     render(<TooltipProvider><ProjectRail onHide={() => {}} onOpenSettings={() => {}} onOpenAccount={() => {}} onOpenHome={() => {}} onNewSession={() => {}} onOpenIssues={() => {}} onOpenAgents={() => {}} onOpenAutomations={() => {}} onOpenSkills={() => {}} onSearch={() => {}} /></TooltipProvider>);
     expect(within(rowOf("busy")).queryByTestId("row-status-dot")).toBeNull();
     expect(within(rowOf("asks")).queryByTestId("row-status-dot")).toBeNull();
-    expect(within(rowOf("asks")).getByTestId("row-status-pill").textContent).toBe("Needs you");
   });
 });
 
@@ -431,13 +430,13 @@ describe("row shapes in the status and list layouts", () => {
     const busy = rowOf("busy");
     expect(busy.getAttribute("data-row-lines")).toBe("2");
     expect(busy.className).toContain("h-11.5");
-    const subline = within(busy).getByTestId("row-second-line");
+    const subline = within(busy).getByTestId("row-subline");
     expect(subline.textContent).toBe("web · raccoon/fix-login");
     expect(subline.className).toContain("text-xs");
     expect(subline.className).toContain("truncate");
     const quiet = rowOf("quiet");
     expect(quiet.getAttribute("data-row-lines")).toBe("1");
-    expect(within(quiet).queryByTestId("row-second-line")).toBeNull();
+    expect(within(quiet).queryByTestId("row-subline")).toBeNull();
     // The time sits in a fixed-width slot that archive and ⋮ take over on hover, so the title never re-truncates.
     for (const row of [busy, quiet]) {
       const slot = row.querySelector<HTMLElement>("[data-row-slot]")!;
@@ -448,33 +447,27 @@ describe("row shapes in the status and list layouts", () => {
     }
   });
 
-  it("keeps an idle row's draft on its one line, after the title", async () => {
+  it("keeps an idle row's draft or worktree on its one line, after the title", async () => {
     await boot([session("quiet", "/repos/web", at(1), { worktreeName: "tidy-docs", cwd: "/repos/web/.raccoon/worktrees/tidy-docs", branch: "raccoon/tidy-docs" })]);
     prefs.setPrefs({ sidebarLayout: "status" });
     mount({ showDraftPreview: true });
     const quiet = rowOf("quiet");
-    // An idle row of these layouts has no second line, and nothing after its title until there is a draft.
+    // Both are choices of the reader's: neither shows until asked for.
     expect(within(quiet).queryByTestId("row-suffix")).toBeNull();
-    expect(within(quiet).queryByTestId("row-second-line")).toBeNull();
-    const { setDraft, clearDrafts } = await import("@/lib/drafts");
-    act(() => setDraft("quiet-tab", "Finish the summary"));
+    act(() => prefs.setPrefs({ sidebarSubtitleWorktree: true }));
     const suffix = within(quiet).getByTestId("row-suffix");
-    expect(within(suffix).getByTestId("row-draft").textContent).toBe("Finish the summary");
+    expect(suffix.textContent).toBe("tidy-docs");
     // On the title's own line, giving way to it, so the row keeps its height.
     expect(suffix.parentElement).toBe(quiet.querySelector("[data-row-title]")!.parentElement);
     expect(suffix.className).toContain("max-w-[45%]");
     expect(quiet.getAttribute("data-row-lines")).toBe("1");
+    // An unsent draft takes the worktree's place, as on a two-line row.
+    const { setDraft, clearDrafts } = await import("@/lib/drafts");
+    act(() => setDraft("quiet-tab", "Finish the summary"));
+    expect(within(within(quiet).getByTestId("row-suffix")).getByTestId("row-draft").textContent).toBe("Finish the summary");
+    expect(within(quiet).queryByText("tidy-docs")).toBeNull();
     act(() => clearDrafts((id) => id === "quiet-tab"));
-  });
-
-  it("draws every row on one line once the second line is off", async () => {
-    await boot(sessionsFor());
-    prefs.setPrefs({ sidebarLayout: "list", sidebarSecondLine: false });
-    mount();
-    expect(rowOf("busy").getAttribute("data-row-lines")).toBe("1");
-    expect(document.querySelector('[data-testid="row-second-line"]')).toBeNull();
-    act(() => prefs.setPrefs({ sidebarSecondLine: true }));
-    expect(rowOf("busy").getAttribute("data-row-lines")).toBe("2");
+    act(() => prefs.setPrefs({ sidebarSubtitleWorktree: false }));
   });
 
   it("lists active sessions first as two-line rows, then idle ones under a folding Idle header", async () => {
@@ -494,16 +487,16 @@ describe("row shapes in the status and list layouts", () => {
     expect(mark.closest("[data-row-slot]")).toBeTruthy();
   });
 
-  it("leaves Group by Project rows one line when the second line is off, with no subline or fixed slot, and marks unread with the dot there too", async () => {
+  it("leaves Group by Project rows one line, with no subline or fixed slot, and marks unread with the dot there too", async () => {
     await boot([...sessionsFor(), session("said", "/repos/web", at(2), { worktreeName: "notes", cwd: "/repos/web/.raccoon/worktrees/notes", branch: "raccoon/notes" }, "completed")]);
-    prefs.setPrefs({ sidebarLayout: "simple", sidebarSecondLine: false });
+    prefs.setPrefs({ sidebarLayout: "simple" });
     mount();
     // Here a row stands for a branch: its sessions are listed in its attribute (sessions on main fold under main).
     const branchRow = (id: string) => document.querySelector<HTMLElement>(`[data-row-sessions~="${id}"]`)!;
     for (const id of ["busy", "said"]) {
       const row = branchRow(id);
       expect(row.hasAttribute("data-row-lines")).toBe(false);
-      expect(within(row).queryByTestId("row-second-line")).toBeNull();
+      expect(within(row).queryByTestId("row-subline")).toBeNull();
       expect(row.querySelector("[data-row-slot]")).toBeNull();
       expect(row.className).not.toContain("h-11.5");
     }

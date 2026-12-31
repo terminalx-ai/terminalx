@@ -184,7 +184,6 @@ const measure = (page) =>
             mark: !!row.querySelector("svg, [data-status-mark]"),
             meta: row.querySelector("[data-row-meta]")?.getAttribute("data-row-meta") ?? null,
             metaText: row.querySelector("[data-row-meta]")?.textContent ?? null,
-            word: row.querySelector('[data-testid="row-status-pill"]')?.textContent ?? null,
             box: rect(row),
           })),
         })),
@@ -223,9 +222,7 @@ for (const colorScheme of ["light", "dark"]) {
       "dev-server's projects, one named as Mac mini's": dev?.projects.map((project) => project.name).join(",") === "tx-review-lab,terminalx",
       "a project lists its sessions, most recent first; archived ones are hidden": rowsOf(mini, "terminalx").map((row) => row.title).join("|") === "Add read markers to the catalog|Bisect the flaky relay e2e",
       "same-named projects keep their own sessions": rowsOf(dev, "terminalx").map((row) => row.key).join() === "machine:m-server:p-tx2:s-cache",
-      // What a session wants from the person stands in the place of its time or pull request.
-      "every row has a status mark, and metadata or the word for what it wants": everyRow.length === 5 && everyRow.every((row) => row.mark && !!row.meta !== !!row.word)
-        && everyRow.filter((row) => row.word).map((row) => `${row.title}: ${row.word}`).join() === "Bisect the flaky relay e2e: Needs you",
+      "every row has a status mark and metadata": everyRow.length === 5 && everyRow.every((row) => row.mark && row.meta),
       "a session with an open PR shows its number": rowsOf(mini, "terminalx-server")[0]?.metaText === "PR #212" && rowsOf(dev, "terminalx")[0]?.metaText === "PR #790",
       "rows stay inside the sidebar": everyRow.every((row) => inside(row.box, m.list)) && m.sections.every((section) => inside(section.actions, m.list)),
       "the sidebar does not scroll sideways": m.scrollsSideways === false,

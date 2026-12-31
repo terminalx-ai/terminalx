@@ -27,9 +27,7 @@ vi.mock("@/components/account/AccountSidebarEntry", () => ({ AccountSidebarEntry
 vi.mock("@/lib/automations", () => ({ useAutomationStore: () => ({ automations: [], runs: {} }) }));
 
 const { ProjectRail } = await import("./ProjectRail");
-const { orderConversations } = await import("./SessionSidebar");
-const { rowStatusPill, rowStatusText, wantsAmong } = await import("./RowStatusWord");
-const { SESSION_STATUSES } = await import("@terminalx/portable/sessionStatus");
+const { orderConversations, rowStatusPill } = await import("./SessionSidebar");
 const store = await import("@/lib/sessions");
 const prefs = await import("@/lib/prefs");
 const selection = await import("@/lib/rowSelection");
@@ -204,14 +202,15 @@ describe("what says that sessions wait for you", () => {
     return { ...entry, tabs: entry.tabs.map((tab) => ({ ...tab, status: "waiting" as const })) };
   };
 
-  it("is Overview's row, with no second line for it in the list", async () => {
-    await boot([waiting()]);
+  it("is the line above the list, and the dot on Overview's row", async () => {
+    await boot(["one", "two", "three"].map((id) => ({ ...waiting(), id, tabs: waiting().tabs.map((tab) => ({ ...tab, id: `${id}-tab` })) })));
+    act(() => store.selectSession(null));
     mount();
     expect(screen.getByRole("button", { name: /^Overview, .*needs? you/i }).querySelector(".bg-warning")).toBeTruthy();
-    expect(screen.queryByTestId("needs-you-line")).toBeNull();
+    expect(screen.getByTestId("needs-you-line").textContent).toContain("3 sessions need you");
   });
 
-  it("is the line above the list where the sidebar has no Overview", async () => {
+  it("is the line alone where the sidebar has no Overview", async () => {
     await boot([waiting()]);
     mount({ showOverview: false });
     expect(screen.queryByRole("button", { name: /^Overview/ })).toBeNull();
@@ -1664,9 +1663,9 @@ describe("calm sidebar status pills", () => {
   it("maps working, waiting/approval, and error states to crisp pills and suppresses them when idle or showing diff stats", () => {
     const desc = (icon: string, label: string) => ({ id: icon, icon, label, detail: label, color: "info" }) as never;
     expect(rowStatusPill(desc("working", "Working"))).toEqual({ tone: "working", label: "Working" });
-    expect(rowStatusPill(desc("approval", "Needs approval"))).toEqual({ tone: "waiting", label: "Needs you" });
-    expect(rowStatusPill(desc("attention", "Needs attention"))).toEqual({ tone: "waiting", label: "Needs you" });
-    expect(rowStatusPill(desc("failing", "Checks failing"))).toEqual({ tone: "error", label: "Checks failing" });
+    expect(rowStatusPill(desc("approval", "Needs approval"))).toEqual({ tone: "waiting", label: "Approval" });
+    expect(rowStatusPill(desc("attention", "Needs attention"))).toEqual({ tone: "waiting", label: "Waiting" });
+    expect(rowStatusPill(desc("failing", "Checks failing"))).toEqual({ tone: "error", label: "Error" });
     expect(rowStatusPill(desc("attention", "Needs attention"), { hasDiffStats: true })).toBeNull();
     expect(rowStatusPill(desc("approval", "Needs approval"), { hasDiffStats: true })).toBeNull();
     expect(rowStatusPill(desc("failing", "Checks failing"), { hasDiffStats: true })).toBeNull();
@@ -1713,20 +1712,17 @@ describe("calm sidebar status pills", () => {
       return prevInvoke(command, args);
     });
     await boot([active, waitingWithDiff, waitingNoDiff, idle]);
-    // The default sidebar has a word only on the rows that want something: no spinner, circle or word on the others.
+    // Default streamlined sidebar omits status spinners/circles and Working/Waiting pills across all rows.
     const { unmount } = mount();
     const defaultList = screen.getByTestId("conversation-list");
-    const wordOf = (id: string) => defaultList.querySelector<HTMLElement>(`[data-row-sessions="${id}"] [data-testid="row-status-pill"]`);
-    expect(defaultList.querySelectorAll('[data-testid="row-status-pill"]')).toHaveLength(2);
+    expect(defaultList.querySelectorAll('[data-testid="row-status-pill"]')).toHaveLength(0);
     expect(defaultList.querySelectorAll("[data-session-status]")).toHaveLength(0);
-    // A row that needs you says so in amber, in place of its mark and its age; a working row has a turning mark, an idle row none.
+    // …yet a row that needs you still says so with one still amber pinwheel, a working row a turning one, an idle row none.
     const dotOf = (id: string) => defaultList.querySelector(`[data-row-sessions="${id}"] [data-testid="row-status-dot"]`);
-    expect(wordOf("waiting-clean")?.textContent).toBe("Needs you");
-    expect(wordOf("waiting-clean")?.dataset.statusTone).toBe("waiting");
-    expect(wordOf("waiting-clean")?.className).toContain("group-hover/row:opacity-0");
-    expect(wordOf("waiting-clean")?.closest("[data-row-sessions]")?.querySelector('[data-row-meta="time"]')).toBeNull();
-    expect(dotOf("waiting-clean")).toBeNull();
-    expect(wordOf("waiting-diff")?.textContent).toBe("Needs you");
+    expect(dotOf("waiting-clean")?.getAttribute("data-status-tone")).toBe("waiting");
+    expect(dotOf("waiting-clean")?.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("needs-you");
+    expect(dotOf("waiting-clean")?.className).toContain("group-hover/row:opacity-0");
+    expect(dotOf("waiting-diff")?.getAttribute("data-status-tone")).toBe("waiting");
     expect(dotOf("working-1")?.getAttribute("data-status-tone")).toBe("working");
     expect(dotOf("working-1")?.querySelector("[data-status-pinwheel]")?.getAttribute("data-status-pinwheel")).toBe("working");
     expect(dotOf("working-1")?.className).toContain("group-hover/row:opacity-0");
@@ -1761,9 +1757,9 @@ describe("calm sidebar status pills", () => {
     expect(within(waitingDiffRow).getByText("+142")).toBeTruthy();
     expect(within(waitingDiffRow).getByRole("button", { name: "feat/polish, Polish calm workbench shell chrome" })).toBeTruthy();
 
-    // Waiting row WITHOUT diff stats keeps its word.
+    // Waiting row WITHOUT diff stats keeps its crisp Waiting pill.
     const cleanPill = within(waitingCleanRow).getByTestId("row-status-pill");
-    expect(cleanPill.textContent).toBe("Needs you");
+    expect(cleanPill.textContent).toBe("Waiting");
     expect(cleanPill.getAttribute("data-status-tone")).toBe("waiting");
     expect(cleanPill.querySelector(".text-warning")).toBeTruthy();
 
@@ -1772,7 +1768,7 @@ describe("calm sidebar status pills", () => {
   });
 });
 
-describe("what a waiting session wants (A036)", () => {
+describe("what a waiting session wants, for a screen reader and in the hover card", () => {
   const at = "2026-12-30T09:00:00Z";
   // Each on a branch of its own: chats on one branch share a row.
   const wanting = (id: string, activity: string | null, status = "waiting") => session(id, "/repos/web", at, {
@@ -1781,84 +1777,16 @@ describe("what a waiting session wants (A036)", () => {
     tabs: [{ id: `${id}-tab`, title: `Talk ${id}`, harness: "claude", model: "", permissionMode: "auto", status, activity, created: at, modified: at } as never],
   });
 
-  it("says approval, question and plan apart, and has no word on a working or idle row", async () => {
-    await boot([wanting("asks", "needs_answer"), wanting("runs", "needs_permission"), wanting("plans", "review_plan"), wanting("setup", "setup_failed", "idle"), wanting("busy", null, "in_progress"), wanting("calm", null, "idle")]);
+  it("tells a question and a plan from an approval, and has only the mark in the list", async () => {
+    await boot([wanting("asks", "needs_answer"), wanting("runs", "needs_permission"), wanting("plans", "review_plan"), wanting("setup", "setup_failed", "idle")]);
     mount();
-    const word = (id: string) => document.querySelector(`[data-row-sessions="${id}"] [data-testid="row-status-pill"]`)?.textContent ?? null;
-    expect([word("asks"), word("runs"), word("plans"), word("setup"), word("busy"), word("calm")]).toEqual(["Question", "Approval", "Plan to read", "Setup failed", null, null]);
-    // A screen reader is not told of an approval either.
-    expect(screen.getByRole("button", { name: /Talk asks$/, description: /Question/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Talk asks$/, description: /approval/i })).toBeNull();
-  });
-
-  it("says on the folded line of a branch what the most pressing chat behind it wants, and nothing once it is unfolded", async () => {
-    const onMain = (id: string, activity: string | null, status: string) => ({ ...wanting(id, activity, status), branch: "main", worktreeName: null, cwd: "/repos/web", rowStatus: undefined }) as SessionEntry;
-    await boot([onMain("busy", null, "in_progress"), onMain("asks", "needs_answer", "waiting"), onMain("runs", "needs_permission", "waiting"), onMain("calm", null, "idle")]);
-    act(() => store.selectSession(null));
-    mount();
-    const line = screen.getByRole("button", { name: /^main/, expanded: false });
-    const word = () => within(line).queryByTestId("row-status-pill")?.textContent;
-    expect(word()).toBe("Approval");
-    expect(line.getAttribute("aria-describedby")).toBeTruthy();
-    expect(document.getElementById(line.getAttribute("aria-describedby")!)?.textContent).toBe("Approval: Talk runs. Question: Talk asks");
-    // The approval is given: the question is next.
-    await act(async () => store.patchTab("runs", "runs-tab", { status: "in_progress", activity: null } as never));
-    await waitFor(() => expect(word()).toBe("Question"));
-    fireEvent.click(line);
-    expect(word()).toBeUndefined();
-    expect(line.getAttribute("aria-describedby")).toBeNull();
-    expect(document.querySelector('[data-row-sessions="asks"] [data-testid="row-status-pill"]')?.textContent).toBe("Question");
-  });
-
-  it("does not let a chat that works hide another's conflict on the folded line", () => {
-    const of = (id: string) => SESSION_STATUSES.find((status) => status.id === id)!;
-    const chats = ["works", "checks", "conflict", "calm"].map((id) => ({ id }));
-    const wants = wantsAmong(chats, { works: of("working"), checks: of("checks_failing"), conflict: of("merge_conflict"), calm: of("no_changes") });
-    expect(wants.map(({ session, pill }) => [session.id, pill.label])).toEqual([["conflict", "Merge conflict"], ["checks", "Checks failing"]]);
-    expect(wantsAmong(chats, { works: of("working") })).toEqual([]);
-  });
-
-  it("names a merge conflict and failing checks, with the pull request for a screen reader", () => {
-    const status = (id: string, icon: string, label: string) => ({ id, icon, label, detail: label, color: "accent", tooltip: "", pr: 48 });
-    expect(rowStatusPill(status("merge_conflict", "attention", "Needs you"))).toEqual({ tone: "waiting", label: "Merge conflict" });
-    expect(rowStatusPill(status("checks_failing", "failing", "Checks failing"))).toEqual({ tone: "error", label: "Checks failing" });
-    expect(rowStatusText(status("merge_conflict", "attention", "Needs you"))).toBe("Merge conflict · PR #48");
-  });
-});
-
-describe("the second line of a row (A065)", () => {
-  const at = "2026-12-30T09:00:00Z";
-  const pr = (branch: string, checks: string) => ({ tabs: [], branch, branchStatus: { branch, checked: true, headMatches: true, pr: { number: 48, state: "OPEN", draft: false, mergeable: "MERGEABLE", mergeStateStatus: "UNSTABLE", checks, inMergeQueue: false } } });
-  const tabOf = (id: string, status: string, extra: object = {}) => [{ id: `${id}-tab`, title: `Talk ${id}`, harness: "claude", model: "", permissionMode: "auto", status, created: at, modified: at, ...extra } as never];
-  const lineOf = (id: string) => document.querySelector<HTMLElement>(`[data-row-sessions="${id}"] [data-testid="row-second-line"]`);
-
-  it("shows what a chat asks or said last, else its branch and pull request, else nothing", async () => {
-    const base = mocks.invoke.getMockImplementation()!;
-    const read: string[] = [];
-    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
-      if (command !== "session_summaries") return base(command, args);
-      const { sessionIds } = args as { sessionIds: string[] };
-      read.push(...sessionIds);
-      return sessionIds.map((sessionId) => ({ sessionId, tabId: "", lastPrompt: "Pick one", lastReply: "I compared three.\nThe smallest one does all you need.", waitingOn: sessionId === "asks" ? "Which date library do you want?" : null, updatedAt: at }));
-    });
-    await boot([
-      session("asks", "/repos/web", at, { branch: "dates", tabs: tabOf("asks", "waiting", { activity: "needs_answer" }) }),
-      session("unread", "/repos/web", at, { worktreeName: "prices", cwd: "/repos/web/.worktrees/prices", branch: "prices", tabs: tabOf("unread", "completed", { markedUnread: true }) }),
-      session("failing", "/repos/web", at, { worktreeName: "sort-orders", branch: "sort-orders", rowStatus: pr("sort-orders", "FAILURE") as never }),
-      session("calm", "/repos/web", at, { branch: "main" }),
-    ]);
-    act(() => store.selectSession(null));
-    mount();
-    await waitFor(() => expect(lineOf("asks")?.textContent).toBe("Which date library do you want?"));
-    expect(lineOf("unread")?.textContent).toBe("“I compared three. The smallest one does all you need.”");
-    // The row's own word says that the checks fail, so the line does not say it twice.
-    await waitFor(() => expect(lineOf("failing")?.textContent).toMatch(/^sort-orders · PR #48/));
-    expect(lineOf("calm")).toBeNull();
-    // Only the two that want the text were read, once each.
-    expect(read.sort()).toEqual(["asks", "unread"]);
-    act(() => prefs.setPrefs({ sidebarSecondLine: false }));
-    for (const id of ["asks", "unread", "failing", "calm"]) expect(lineOf(id)).toBeNull();
-    act(() => prefs.setPrefs({ sidebarSecondLine: true }));
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-row-sessions="${id}"]`)!;
+    const said = (id: string) => document.getElementById(row(id).querySelector("[data-row-trigger]")!.getAttribute("aria-describedby")!)!.textContent;
+    expect(["asks", "runs", "plans", "setup"].map(said)).toEqual(["Question", "Needs approval", "Plan to read", "Setup failed"]);
+    for (const id of ["asks", "runs", "plans", "setup"]) {
+      expect(within(row(id)).queryByTestId("row-status-pill")).toBeNull();
+      expect(within(row(id)).getByTestId("row-status-dot").dataset.statusTone).toBe("waiting");
+    }
   });
 });
 
@@ -2096,7 +2024,7 @@ describe("zero-shift hover overlays, keyboard nav, and scroll restoration", () =
     const row = (id: string) => list.querySelector(`[data-row-sessions~="${id}"]`) as HTMLElement;
     const trailing = (id: string) => row(id).querySelector('[data-testid="row-status-dot"] [data-status-pinwheel]')?.getAttribute("data-status-pinwheel") ?? null;
     expect(trailing("w1")).toBe("working");
-    expect(row("wait1").querySelector('[data-testid="row-status-pill"]')?.textContent).toBe("Needs you");
+    expect(trailing("wait1")).toBe("needs-you");
     expect(trailing("i1")).toBeNull();
     // Nothing visible sits before the title, so an active row's title starts where an idle row's does.
     const leading = (id: string) => {
@@ -2139,18 +2067,19 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
       sidebarEnvironment: "all",
       sidebarShowAutomations: true,
       sidebarShowPlugins: true,
-      sidebarSecondLine: true,
+      sidebarSubtitleWorktree: false,
+      sidebarDecorationsPr: true,
       sidebarAutoPin: false,
     });
   });
 
-  it("opens a compact View popover by default and expands Advanced flyouts on click", async () => {
+  it("opens a compact 4-row View popover by default and expands Advanced flyouts on click", async () => {
     await boot([session("s1", "/repos/web", new Date().toISOString())]);
     mount();
     fireEvent.click(screen.getByTestId("sidebar-filter"));
     const popover = await screen.findByTestId("sidebar-view-popover");
     const collapsedItems = [...popover.querySelectorAll('[role^="menuitem"]')].map((el) => el.textContent?.trim());
-    expect(collapsedItems).toEqual(["Group byProject", "Sort byLast response", "Archived only", "Second line", "Select sessions", "Advanced"]);
+    expect(collapsedItems).toEqual(["Group byProject", "Sort byLast response", "Archived only", "Select sessions", "Advanced"]);
 
     fireEvent.click(within(popover).getByTestId("view-advanced-toggle"));
     const expandedItems = [...popover.querySelectorAll('[role^="menuitem"]')].map((el) => el.textContent?.trim());
@@ -2158,10 +2087,11 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
       "Group byProject",
       "Sort byLast response",
       "Archived only",
-      "Second line",
       "Select sessions",
       "Advanced",
       "Filters",
+      "Subtitle",
+      "Decorations",
       "Pin automatically",
       "Mark all as read",
     ]);
@@ -2214,7 +2144,7 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "set_tabs_unread")).toHaveLength(2);
   });
 
-  it("shows second lines, PR decorations, per-project Show N More, and Meta quick-jump badges", async () => {
+  it("shows worktree subtitles, PR decorations, per-project Show N More, and Meta quick-jump badges", async () => {
     const now = Date.now();
     const at = (mins: number) => new Date(now - mins * 60_000).toISOString();
     const nine = Array.from({ length: 9 }, (_, i) =>
@@ -2245,15 +2175,15 @@ describe("Sidebar View popover, Mark All as Read Undo toast, and row polish", ()
     const showMore = within(web).getByTestId("project-show-more");
     expect(showMore.textContent).toBe("Show 3 more");
 
-    // The second line names the branch and the pull request, so the row needs no icon for it.
-    expect(within(web).getAllByTestId("row-second-line")[0].textContent).toBe("wt-1 · PR #42 merged");
+    // PR decoration is visible on sessions with a PR when Decorations → Pull Requests is on.
+    expect(within(web).getByTestId("row-pr-decoration").getAttribute("data-pr-state")).toBe("merged");
+    act(() => prefs.setPrefs({ sidebarDecorationsPr: false }));
     expect(within(web).queryByTestId("row-pr-decoration")).toBeNull();
 
-    // Off, every row is one line again and the pull request is a small icon with its words in the tooltip.
-    act(() => prefs.setPrefs({ sidebarSecondLine: false }));
-    expect(within(web).queryByTestId("row-second-line")).toBeNull();
-    expect(within(web).getByTestId("row-pr-decoration").getAttribute("data-pr-state")).toBe("merged");
-    act(() => prefs.setPrefs({ sidebarSecondLine: true }));
+    // Worktree subtitle stays hidden by default and appears when Subtitle → Worktree is enabled.
+    expect(within(web).queryByTestId("row-worktree-subtitle")).toBeNull();
+    act(() => prefs.setPrefs({ sidebarSubtitleWorktree: true }));
+    expect(within(web).getAllByTestId("row-worktree-subtitle")[0].textContent).toBe("wt-1");
 
     // Holding primary modifier displays quick-jump badges 1..6 (and clears on release).
     const { isMac } = await import("@/lib/platform");
@@ -2480,7 +2410,7 @@ describe("Wave 2: Bots multi-session tree and plugin filter isolation (SuperDesi
 
     // The one row of every session: its agent's mark, its status, one line, its own menu and Archive (none for the home chat).
     for (const row of rows.values()) expect(within(row).getByTestId("provider-icon-stack").dataset.providers).toBe("claude");
-    expect(within(rows.get("PR #42 check")!).getByTestId("row-status-pill").dataset.statusTone).toBe("waiting");
+    expect(within(rows.get("PR #42 check")!).getByTestId("row-status-dot").dataset.statusTone).toBe("waiting");
     expect(within(rows.get("Deploy flake")!).getByTestId("row-status-dot").dataset.statusTone).toBe("working");
     expect(within(rows.get("Deploy flake")!).getByRole("button", { name: "Archive Deploy flake" })).toBeTruthy();
     expect(within(rows.get("Home chat")!).queryByRole("button", { name: "Archive Home chat" })).toBeNull();

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type SessionSummary } from "@/lib/api";
 import { sessionStatus, type SessionEntry } from "@/types/session";
 
@@ -20,7 +20,6 @@ import { sessionStatus, type SessionEntry } from "@/types/session";
 const REFRESH_MS = 30_000;
 
 const MAX_SUMMARIES_CACHE = 200;
-const rowListeners = new Set<() => void>();
 const cache = new Map<string, { key: string; summary: SessionSummary }>();
 
 function cacheSet(sessionId: string, entry: { key: string; summary: SessionSummary }) {
@@ -31,7 +30,6 @@ function cacheSet(sessionId: string, entry: { key: string; summary: SessionSumma
     if (oldest === undefined) break;
     cache.delete(oldest);
   }
-  for (const listener of rowListeners) listener();
 }
 
 export function cacheKey(s: SessionEntry): string {
@@ -113,77 +111,6 @@ export function useSessionSummaries(sessions: SessionEntry[], enabled: boolean):
     // `signature` stands in for the sessions and `version` says the cache moved,
     // so neither the array's identity nor the cache needs watching directly.
   }, [signature, version, fetching]);
-}
-
-/**
- * One sidebar row's summary, from the same cache. Unlike a page of cards, a row
- * has no timer: the sidebar is always open, and each read opens the end of a
- * log per tab. It asks once when it comes into view while it wants the text,
- * and again only when its session moved (`cacheKey`). What several rows ask for
- * goes out in one call, one call at a time, and a session that keeps moving is
- * read again at most every `ROW_AGAIN_MS`.
- */
-const ROW_BATCH_MS = 200;
-const ROW_AGAIN_MS = 5_000;
-const rowWants = new Map<string, SessionEntry>();
-const rowReadAt = new Map<string, number>();
-let rowTimer: ReturnType<typeof setTimeout> | undefined;
-let rowReading = false;
-
-function scheduleRows() {
-  // Counted anew: a session waiting for its turn to be read again must not hold up one that has just come into view.
-  clearTimeout(rowTimer);
-  rowTimer = undefined;
-  if (rowReading || !rowWants.size) return;
-  const now = Date.now();
-  const due = Math.min(...[...rowWants.keys()].map((id) => (rowReadAt.get(id) ?? 0) + ROW_AGAIN_MS));
-  rowTimer = setTimeout(() => void readRows(), Math.max(ROW_BATCH_MS, due - now));
-}
-
-async function readRows() {
-  rowTimer = undefined;
-  const now = Date.now();
-  for (const [id, at] of rowReadAt) if (now - at >= ROW_AGAIN_MS) rowReadAt.delete(id);
-  // What was read by a page of cards meanwhile needs no second read.
-  for (const [id, session] of rowWants) if (cache.get(id)?.key === cacheKey(session)) rowWants.delete(id);
-  const batch = [...rowWants.values()].filter((session) => !rowReadAt.has(session.id));
-  if (!batch.length) return scheduleRows();
-  rowReading = true;
-  for (const session of batch) {
-    rowWants.delete(session.id);
-    rowReadAt.set(session.id, now);
-  }
-  try {
-    const list = await api.sessionSummaries(batch.map((session) => session.id));
-    for (const session of batch) cacheSet(session.id, { key: cacheKey(session), summary: list.find((summary) => summary.sessionId === session.id) ?? empty(session) });
-  } catch {
-    // Without an answer a row falls back to its branch. The empty key makes the next reader ask again.
-    for (const session of batch) if (!cache.has(session.id)) cacheSet(session.id, { key: "", summary: empty(session) });
-  } finally {
-    rowReading = false;
-    scheduleRows();
-  }
-}
-
-const subscribeRows = (listener: () => void) => {
-  rowListeners.add(listener);
-  return () => void rowListeners.delete(listener);
-};
-
-/** Undefined until it was read; `wanted` is false for a row out of view or with nothing to tell. */
-export function useRowSummary(session: SessionEntry, wanted: boolean): SessionSummary | undefined {
-  const latest = useRef(session);
-  latest.current = session;
-  const key = wanted ? cacheKey(session) : null;
-  useEffect(() => {
-    if (key === null) return;
-    const { id } = latest.current;
-    if (cache.get(id)?.key === key) return;
-    rowWants.set(id, latest.current);
-    scheduleRows();
-    return () => void rowWants.delete(id);
-  }, [session.id, key]);
-  return useSyncExternalStore(subscribeRows, () => (wanted ? cache.get(session.id)?.summary : undefined));
 }
 
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());

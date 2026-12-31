@@ -48,14 +48,6 @@ export function nestWorkers(
   return { top, workersOf };
 }
 
-/** The sessions with everything under them, at any depth, each once. */
-export function withFamilies(sessions: readonly SessionEntry[], workersOf: Readonly<Record<string, readonly SessionEntry[]>>): SessionEntry[] {
-  const all = new Map(sessions.map((session) => [session.id, session]));
-  // A map goes on to what is added while it is walked.
-  for (const id of all.keys()) for (const worker of workersOf[id] ?? []) if (!all.has(worker.id)) all.set(worker.id, worker);
-  return [...all.values()];
-}
-
 /** Whether `id` is in the family under `lead`, at any depth: an open session holds every lead above it unfolded. */
 export function familyHolds(workersOf: Readonly<Record<string, readonly SessionEntry[]>>, lead: string, id: string | null): boolean {
   if (!id) return false;
