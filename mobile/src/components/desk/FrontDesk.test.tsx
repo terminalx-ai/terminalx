@@ -164,6 +164,16 @@ it("answers a bot's question by the answer's place in the bot's own list, and op
   expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
+it("sends a bot's answer once for two taps that land before the page is drawn again", async () => {
+  const bots = { bots: { revision: 1, bots: [{ id: "ada", name: "Ada", roleTitle: "Billing" }], unreadable: 0 }, needsYou: { counts: [], entries: [{ kind: "item", botId: "ada", at: null, item: { number: 1, title: "Refunds", state: "needsYou", question: { id: "q", asked: "", text: "Refund?", answers: ["Yes", "No"] } } }] }, team: [] } as unknown as BotsOverview;
+  const api = host();
+  await page.show(<Desk api={api} sessions={[]} bots={bots} />);
+  await pass(STILL_FOR_MS);
+  const [yes, no] = [page.byId("answer-bot:ada#1:q-0")!, page.byId("answer-bot:ada#1:q-1")!];
+  await act(async () => { yes.click(); no.click(); });
+  expect(api.answerBot).toHaveBeenCalledTimes(1);
+});
+
 it("shows a bot's question, and offers no answer to it, on a phone that may only look", async () => {
   const bots = { bots: { revision: 1, bots: [{ id: "ada", name: "Ada", roleTitle: "Billing" }], unreadable: 0 }, needsYou: { counts: [], entries: [{ kind: "item", botId: "ada", at: null, item: { number: 1, title: "Refunds", state: "needsYou", question: { id: "q", asked: "", text: "Refund it?", answers: ["Yes", "No"] } } }] }, team: [] } as unknown as BotsOverview;
   await page.show(<Desk api={host()} sessions={[]} bots={bots} drives={false} />);

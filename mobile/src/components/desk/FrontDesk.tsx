@@ -147,6 +147,8 @@ function DeskRow({ thing, gone, hereId, placeOf, asks, still, moved, first, last
   const now = asked ?? bot;
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [botBusy, setBotBusy] = useState(false);
+  // As a ref too: a second tap lands before the first one's render.
+  const botSending = useRef(false);
   const [botError, setBotError] = useState<string | null>(null);
   /** The request a press was not taken for, because the rows had just moved. */
   const [nudgedFor, setNudgedFor] = useState<string | null>(null);
@@ -186,12 +188,13 @@ function DeskRow({ thing, gone, hereId, placeOf, asks, still, moved, first, last
     void asks.respond(thing.row, optionId).then((ok) => { if (ok) arrived(now.ask.requestId, `Sent: ${label}`); });
   };
   const answerBot = async (answers: Record<string, string>) => {
-    if (thing.source !== "bot" || thing.entry.kind !== "item" || !thing.entry.item.question || botBusy) return;
+    if (thing.source !== "bot" || thing.entry.kind !== "item" || !thing.entry.item.question || botSending.current) return;
     const { item } = thing.entry;
     const question = thing.entry.item.question;
     const label = Object.values(answers)[0]!;
     const place = placeOf(thing.hostId);
     if (!place) return;
+    botSending.current = true;
     setBotBusy(true);
     setBotError(null);
     try {
@@ -202,6 +205,7 @@ function DeskRow({ thing, gone, hereId, placeOf, asks, still, moved, first, last
     } catch (cause) {
       setBotError(screenMessage(cause, "Couldn’t reach the computer. Try again once it is connected."));
     } finally {
+      botSending.current = false;
       setBotBusy(false);
     }
   };
