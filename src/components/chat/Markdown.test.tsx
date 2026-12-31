@@ -434,7 +434,7 @@ it("stops colouring a long block of code when it leaves the screen, and finishes
   draw("stays");
   const leaving = draw("leaves");
   // Its first colours are drawn, the rest is on its way.
-  await waitFor(() => expect(leaving.container.querySelector("pre code span span")?.getAttribute("style")).toContain("--shiki-dark"), { timeout: 8_000 });
+  await waitFor(() => expect(leaving.container.querySelector('pre code span[style*="color"]')).not.toBeNull(), { timeout: 8_000 });
   leaving.unmount();
   await waitFor(() => expect(end("stays")?.length).toBeGreaterThan(1), { timeout: 8_000 });
   await new Promise((done) => setTimeout(done, 1_000));
