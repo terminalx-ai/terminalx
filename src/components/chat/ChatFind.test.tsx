@@ -69,3 +69,24 @@ it.each([false, true])("keeps the selected code visible across DOM replacement (
   fireEvent.change(screen.getByRole("textbox", { name: "Find in chat" }), { target: { value: "codeNeedle" } });
   await waitFor(() => expect(screen.getByTestId("code-body").scrollTop).toBeGreaterThan(0));
 });
+
+it("defers transcript indexing until a non-empty query is entered", () => {
+  const flatMapSpy = vi.spyOn(transcript.turns, "flatMap");
+  const view = render(<Fixture generation={0} />, { wrapper: TooltipProvider });
+  const root = view.container.firstElementChild as HTMLElement;
+  root.focus();
+
+  // Opening Find with an empty query does not index the transcript yet.
+  fireEvent.keyDown(root, { key: "f", ctrlKey: true });
+  const input = screen.getByRole("textbox", { name: "Find in chat" });
+  expect(flatMapSpy).not.toHaveBeenCalled();
+
+  // Whitespace-only input still skips indexing.
+  fireEvent.change(input, { target: { value: "   " } });
+  expect(flatMapSpy).not.toHaveBeenCalled();
+
+  // Entering a query indexes the transcript and reports matches immediately.
+  fireEvent.change(input, { target: { value: "codeNeedle" } });
+  expect(flatMapSpy).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("status").textContent).toBe("1 of 1");
+});

@@ -1082,6 +1082,101 @@ describe("withoutStatusBlock", () => {
     ], false).turns[0];
     expect(onlyBlock.work.filter((item) => item.kind === "text")).toEqual([]);
   });
+
+  it("matches full line-by-line status stripping across long incremental streams, CRLF splits, partial fences, and prefix edits", () => {
+    const referenceWithoutStatus = (text: string, streaming: boolean): string => {
+      if (!text.includes("```")) return text;
+      if (!streaming && !/terminalx-status/i.test(text)) return text;
+      const eol = text.includes("\r\n") ? "\r\n" : "\n";
+      const lines = text.split("\n");
+      const segments: string[][] = [];
+      let current: string[] = [];
+      let inOther: { char: string; len: number } | null = null;
+      let inStatusLen = 0;
+      let removed = false;
+      for (let i = 0; i < lines.length; i++) {
+        const raw = lines[i];
+        const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+        if (inStatusLen > 0) {
+          const close = /^ {0,3}(`{3,})[ \t]*$/.exec(line);
+          if (close && close[1].length >= inStatusLen) inStatusLen = 0;
+          continue;
+        }
+        if (inOther) {
+          current.push(line);
+          const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+          if (close && close[1][0] === inOther.char && close[1].length >= inOther.len) inOther = null;
+          continue;
+        }
+        const open = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(line);
+        if (open) {
+          const marker = open[1];
+          if (marker[0] === "`" && open[2].includes("`")) {
+            current.push(line);
+            continue;
+          }
+          const lower = open[2].trim().toLowerCase();
+          if (marker[0] === "`") {
+            if (lower === "terminalx-status") {
+              inStatusLen = marker.length;
+              removed = true;
+              segments.push(current);
+              current = [];
+              continue;
+            }
+            if (streaming && i === lines.length - 1 && (lower === "" || "terminalx-status".startsWith(lower))) {
+              removed = true;
+              segments.push(current);
+              current = [];
+              break;
+            }
+          }
+          inOther = { char: marker[0], len: marker.length };
+        }
+        current.push(line);
+      }
+      if (!removed) return text;
+      segments.push(current);
+      const cleaned: string[] = [];
+      for (let i = 0; i < segments.length; i++) {
+        let s = 0;
+        let e = segments[i].length;
+        if (i > 0) while (s < e && segments[i][s].trim() === "") s++;
+        if (i < segments.length - 1) while (e > s && segments[i][e - 1].trim() === "") e--;
+        if (e > s) cleaned.push(segments[i].slice(s, e).join(eol));
+      }
+      return cleaned.join(`${eol}${eol}`);
+    };
+
+    const body =
+      ("Summary paragraph.\n\n```ts\nexport const n = 1;\n```\n\n").repeat(120) +
+      "Quoted example:\n\n````md\n```terminalx-status\n{\"status\":\"done\"}\n```\n````\n\n" +
+      "~~~txt\n```terminalx-status\n```\n~~~\n\n" +
+      "Before status.\n\n  ```TerminalX-Status  \n{\"status\":\"blocked\"}\n  ```  \n\nAfter status.\n\n```terminalx-status\n{\"status\":\"done\"}\n```";
+
+    // Stream past the 4 KB cache threshold in small chunks covering partial fence prefixes.
+    for (let pos = 4000; pos <= body.length; pos += 7) {
+      const slice = body.slice(0, pos);
+      expect(withoutStatusBlock(slice, { streaming: true })).toBe(referenceWithoutStatus(slice, true));
+    }
+    // Verify identical text transitioning from streaming: true -> false (with trailing partial fence).
+    const partial = `${"x".repeat(4500)}\n\n\`\`\`terminalx-st`;
+    expect(withoutStatusBlock(partial, { streaming: true })).toBe(referenceWithoutStatus(partial, true));
+    expect(withoutStatusBlock(partial, { streaming: false })).toBe(referenceWithoutStatus(partial, false));
+
+    // Verify CRLF split across streaming deltas past cache threshold.
+    const crlfDoc = `${"line\r\n".repeat(800)}\r\n\`\`\`terminalx-status\r\n{"status":"done"}\r\n\`\`\`\r\n\r\nTail.\r\n`;
+    for (let pos = 4790; pos <= crlfDoc.length; pos += 1) {
+      const slice = crlfDoc.slice(0, pos);
+      expect(withoutStatusBlock(slice, { streaming: true })).toBe(referenceWithoutStatus(slice, true));
+    }
+
+    // Verify non-monotonic prefix edit invalidates the cache safely.
+    const base = `${"alpha\n".repeat(800)}End.`;
+    expect(withoutStatusBlock(base, { streaming: true })).toBe(base);
+    const mutated = `\`\`\`terminalx-status\n{"status":"done"}\n\`\`\`\n\n${base}`;
+    expect(withoutStatusBlock(mutated, { streaming: true })).toBe(referenceWithoutStatus(mutated, true));
+  });
 });
 
 describe("a question the agent stopped waiting for", () => {

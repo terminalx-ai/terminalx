@@ -272,6 +272,35 @@ describe("StatusGroups", () => {
     expect(screen.getAllByText("Session idle-12")).toHaveLength(1);
   });
 
+  it("does not mount hidden rows in collapsed groups or behind Show N more until expanded", () => {
+    const renderedIds: string[] = [];
+    const TrackedRow = ({ row }: { row: SessionEntry }) => {
+      renderedIds.push(row.id);
+      return <Row row={row} />;
+    };
+
+    // Idle group starts open, but rows 11..25 behind Show 15 more must not mount until expanded.
+    const { container } = render(<ul><StatusGroups sessions={idleMany(25)}>{(row) => <TrackedRow key={row.id} row={row} />}</StatusGroups></ul>);
+    expect(renderedIds).toHaveLength(10);
+    expect(container.querySelectorAll("[data-testid='status-group-more-rows'] [data-shape]")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show 15 more" }));
+    expect(container.querySelectorAll("[data-shape]")).toHaveLength(25);
+    expect(visibleRows()).toHaveLength(25);
+
+    // Collapsed status group mounts zero rows inside its fold until expanded.
+    cleanup();
+    renderedIds.length = 0;
+    setPrefs({ sidebarSections: { "status:local:idle": "collapsed" } });
+    const collapsed = render(<ul><StatusGroups sessions={idleMany(5)}>{(row) => <TrackedRow key={row.id} row={row} />}</StatusGroups></ul>);
+    expect(renderedIds).toHaveLength(0);
+    expect(collapsed.container.querySelectorAll("[data-shape]")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Idle 5" }));
+    expect(collapsed.container.querySelectorAll("[data-shape]")).toHaveLength(5);
+    expect(visibleRows()).toHaveLength(5);
+  });
+
   it("draws two-line rows in Needs attention, Running and Unread, one-line rows in Idle", () => {
     const rows = [
       session("needs-1", { tabs: [tab("idle")], rowStatus: { tabs: [{ status: "idle", activity: "needs_permission" }] } }),

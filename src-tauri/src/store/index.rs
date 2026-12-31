@@ -1031,6 +1031,14 @@ pub fn load() -> Result<Vec<SessionEntry>> {
     Ok(sessions)
 }
 
+/// Raw working-directory strings for every indexed session, read from
+/// `INDEX_CACHE` without cloning full [`SessionEntry`]s or projecting message
+/// activity.
+pub(crate) fn session_cwds() -> Result<Vec<String>> {
+    let (file, _) = load_cached()?;
+    Ok(file.sessions.iter().map(|session| session.cwd.clone()).collect())
+}
+
 /// Replace the sessions. What the file holds besides them (tab layouts,
 /// closed tabs, fields a newer build wrote) is kept. Everything outside
 /// tests goes through [`update`]; tests lay an index down with this.
@@ -2391,5 +2399,38 @@ mod tests {
                 "{label}: backup must preserve exact corrupt bytes"
             );
         }
+    }
+
+    #[test]
+    fn session_cwds_matches_load_cwds_across_empty_updates_and_removals() {
+        let _home = crate::store::temp_home();
+        assert!(session_cwds().unwrap().is_empty());
+        assert_eq!(session_cwds().unwrap(), load().unwrap().into_iter().map(|s| s.cwd).collect::<Vec<_>>());
+
+        let mut a = entry("a");
+        a.cwd = "/workspace/alpha".into();
+        let mut b = entry("b");
+        b.cwd = "/workspace/beta".into();
+        let mut c = entry("c");
+        c.cwd = "/workspace/alpha".into();
+        save(&[a, b, c]).unwrap();
+
+        let expected: Vec<String> = load().unwrap().into_iter().map(|s| s.cwd).collect();
+        assert_eq!(session_cwds().unwrap(), expected);
+        assert_eq!(expected, vec!["/workspace/alpha", "/workspace/beta", "/workspace/alpha"]);
+
+        update(|sessions| {
+            sessions.retain(|s| s.id != "b");
+            Ok(())
+        })
+        .unwrap();
+        let expected_after: Vec<String> = load().unwrap().into_iter().map(|s| s.cwd).collect();
+        assert_eq!(session_cwds().unwrap(), expected_after);
+        assert_eq!(expected_after, vec!["/workspace/alpha", "/workspace/alpha"]);
+
+        // External deletion of index.json immediately clears session_cwds().
+        std::fs::remove_file(file_path().unwrap()).unwrap();
+        assert!(session_cwds().unwrap().is_empty());
+        assert!(load().unwrap().is_empty());
     }
 }
