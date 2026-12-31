@@ -229,4 +229,37 @@ describe("multi-session & fleet helpers", () => {
     await waitFor(() => expect(result.current.total).toBeCloseTo(4.5));
     expect(result.current.byBot).toEqual({ b1: 2.0, b2: 2.5 });
   });
+
+  it("ignores non-bot session usage updates and only re-fetches bots whose sessions changed", async () => {
+    spentTodayMock.mockReset();
+    spentTodayMock.mockImplementation(async (id: string) => ({ usd: id === "b1" ? 1.0 : 2.0, day: "2026-11-20" }));
+    const bots = [{ id: "b1" }, { id: "b2" }] as Bot[];
+    const b1Chat = session("s-b1", { bot: { id: "b1" }, tabs: [tab("idle", 1.0)] as never });
+    const b2Child = session("s-b2", { botStarted: { id: "b2" }, tabs: [tab("idle", 2.0)] as never });
+    const plain = session("s-plain", { tabs: [tab("idle", 0.5)] as never });
+
+    const { result, rerender } = renderHook(({ sessions }) => useFleetSpend(bots, sessions), {
+      initialProps: { sessions: [b1Chat, b2Child, plain] },
+    });
+
+    await waitFor(() => expect(result.current.total).toBeCloseTo(3.0));
+    expect(spentTodayMock).toHaveBeenCalledTimes(2);
+    spentTodayMock.mockClear();
+
+    // A non-bot session finishes a turn and records new cost: zero bot spend IPCs should fire.
+    const plainAfter = session("s-plain", { tabs: [tab("idle", 9.75)] as never });
+    rerender({ sessions: [b1Chat, b2Child, plainAfter] });
+    await Promise.resolve();
+    expect(spentTodayMock).not.toHaveBeenCalled();
+
+    // A session started by b2 updates cost: only b2 should be re-fetched, not b1.
+    spentTodayMock.mockImplementation(async (id: string) => ({ usd: id === "b2" ? 3.5 : 1.0, day: "2026-11-20" }));
+    const b2ChildAfter = session("s-b2", { botStarted: { id: "b2" }, tabs: [tab("idle", 3.5)] as never });
+    rerender({ sessions: [b1Chat, b2ChildAfter, plainAfter] });
+
+    await waitFor(() => expect(result.current.total).toBeCloseTo(4.5));
+    expect(spentTodayMock).toHaveBeenCalledTimes(1);
+    expect(spentTodayMock).toHaveBeenCalledWith("b2");
+    expect(result.current.byBot).toEqual({ b1: 1.0, b2: 3.5 });
+  });
 });
