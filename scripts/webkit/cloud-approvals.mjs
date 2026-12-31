@@ -52,6 +52,8 @@ for (const [colorScheme, width] of [["light", 1280], ["dark", 760]]) {
     const composer = document.querySelector("textarea, [contenteditable=true]").getBoundingClientRect();
     return element.scrollWidth <= element.clientWidth + 1 && box.right <= innerWidth && box.bottom <= composer.top + 1;
   });
+  // It waits for the person, so it has a colour, which the quiet ground has not.
+  const calls = shown && await notice.evaluate((element) => !element.classList.contains("tx-quiet") && getComputedStyle(element).backgroundColor !== "rgba(0, 0, 0, 0)");
   if (screenshots) await page.screenshot({ path: `${screenshots}/cloud-cut-off-${colorScheme}.png` });
   if (shown) await button.click();
   const sent = shown && await page.waitForFunction(() => window.__PW_RUNTIME__.commands.length > 0, null, { timeout: 4_000 }).then(() => true, () => false);
@@ -60,6 +62,7 @@ for (const [colorScheme, width] of [["light", 1280], ["dark", 760]]) {
   const gone = await notice.waitFor({ state: "detached", timeout: 4_000 }).then(() => true, () => false);
   failed += report(`cut off by a restart, ${colorScheme}, ${width}px`, {
     "Continue shows above the composer, inside the window": shown && fits,
+    "it is marked as one that needs the person": calls,
     "one press sends the agent on, once": sent && commands.length === 1 && commands[0].payload.text === "continue",
     "it goes once the agent works again": gone,
   }, commands);

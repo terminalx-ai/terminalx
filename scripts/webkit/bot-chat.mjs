@@ -148,7 +148,16 @@ async function smallestWindowsWindow(colorScheme) {
   const actions = plain.getByTestId("turn-cut-off");
   await actions.waitFor();
   const cutOff = await actions.getByRole("button").evaluateAll((all) => all.map((button) => Math.round(button.getBoundingClientRect().top + button.getBoundingClientRect().height / 2)));
-  failed += report(`answer cut off ${name}`, { "its two buttons stand on one line": cutOff.length === 2 && Math.abs(cutOff[0] - cutOff[1]) <= 1 }, cutOff);
+  const countdown = await actions.evaluate((element) => {
+    const quiet = document.body.appendChild(Object.assign(document.createElement("div"), { className: "tx-quiet" }));
+    const ground = getComputedStyle(quiet).backgroundColor;
+    quiet.remove();
+    return { ground: getComputedStyle(element).backgroundColor, quiet: ground };
+  });
+  failed += report(`answer cut off ${name}`, {
+    "its two buttons stand on one line": cutOff.length === 2 && Math.abs(cutOff[0] - cutOff[1]) <= 1,
+    "it lies on the quiet ground while it goes on by itself": countdown.ground === countdown.quiet,
+  }, { cutOff, ...countdown });
   await openRightPanelTab(page, "changes");
   buttonsOff["changes, of a session"] = await windowButtonsOff(page);
 

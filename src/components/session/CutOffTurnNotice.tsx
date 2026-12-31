@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Play } from "@/icons";
 import { GOES_ON_SOON } from "@terminalx/portable/recovery";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 import { formatAutoResumeCountdown, isAutoResumePending, type AutoResumeControls } from "@/lib/sessionAutoResume";
 
 /**
@@ -10,6 +11,8 @@ import { formatAutoResumeCountdown, isAutoResumePending, type AutoResumeControls
  */
 export function CutOffTurnNotice({ busy, onContinue, automatic = null }: { busy: boolean; onContinue: () => void; automatic?: AutoResumeControls | null }) {
   const pending = isAutoResumePending(automatic?.entry);
+  // Amber is for what needs the person, and until it has given up it does not.
+  const goesOn = pending || automatic?.entry.status === "dispatching";
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!pending) return;
@@ -22,7 +25,7 @@ export function CutOffTurnNotice({ busy, onContinue, automatic = null }: { busy:
     : automatic?.entry.status === "exhausted" ? ` It went on by itself ${automatic.entry.attemptsUsed} times and was cut off again, so it waits for you.` : "";
   return (
     <section aria-label="Answer cut off" data-testid="turn-cut-off"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel px-4 py-2.5 text-xs bg-pill-waiting-bg">
+      className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-panel px-4 py-2.5 text-xs", goesOn ? "tx-quiet" : "bg-pill-waiting-bg")}>
       <p className="min-w-0 flex-1 basis-48 text-foreground"><span role="status">{automatic?.entry.cutOff?.cause === "disconnected" ? "The connection was lost during this answer." : "A restart cut this answer off."}</span>{then}</p>
       {/* One item of the line, so a narrow chat moves both under the words and never one of them. */}
       <div className="flex shrink-0 items-center gap-2" data-testid="turn-cut-off-actions">
