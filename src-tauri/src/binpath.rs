@@ -24,6 +24,48 @@ use std::time::{Duration, Instant};
 /// again. Every agent check resolves every CLI, so this bounds the cost.
 const MISS_RECHECK: Duration = Duration::from_secs(2);
 
+/// How long `$SHELL -lc` may take to report `PATH` before falling back to the
+/// inherited `PATH` and [`known_dirs`]. A heavy `.zshrc` (nvm, conda) finishes
+/// within a second or two; a hung or interactive startup script must never
+/// wedge app boot.
+#[cfg(unix)]
+const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// How long a freshly read login-shell `PATH` is treated as current by
+/// [`refresh_login_path`] when `force` is `false`. Prevents back-to-back
+/// `$SHELL -lc` spawns right after [`warm_async`] or another recent read.
+/// Explicit Re-check passes `force = true` to bypass this window.
+#[cfg(unix)]
+const LOGIN_PATH_FRESHNESS: Duration = Duration::from_secs(15);
+
+/// Non-duplicate-prone binaries pre-resolved by [`warm_async`] in one pass:
+/// `git` plus the remaining built-in harness CLIs so boot `list_harnesses`
+/// hits the warm cache without scanning PATH directories on the IPC call.
+const WARM_SINGLE_BINARIES: &[&str] = &[
+    "git",
+    "opencode",
+    "cursor-agent",
+    "pi",
+    "omp",
+    "grok",
+    "gemini",
+    "copilot",
+    "kiro-cli",
+    "hermes",
+    "goose",
+    "cline",
+    "devin",
+    "kimi",
+    "kilo",
+    "qwen",
+    "droid",
+    "auggie",
+    "mimo",
+    "codebuddy",
+    "dsh",
+    "fx",
+];
+
 #[derive(Clone)]
 enum Lookup {
     Found(PathBuf),
@@ -137,15 +179,8 @@ fn installs_in(name: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 #[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        p.is_file() && p.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        p.is_file()
-    }
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 static PRIORITY_DIR: OnceLock<String> = OnceLock::new();
@@ -174,7 +209,27 @@ static LOGIN_PATH_READ: Mutex<()> = Mutex::new(());
 /// reports without touching the process environment other tests share.
 #[cfg(all(unix, test))]
 static TEST_LOGIN_SHELL: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Test-only override for [`LOGIN_SHELL_TIMEOUT`], so timeout tests do not
+/// have to wait several seconds.
+#[cfg(all(unix, test))]
+static TEST_LOGIN_SHELL_TIMEOUT: Mutex<Option<Duration>> = Mutex::new(None);
 static WARM_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Single-flight gate for cold per-binary probes so concurrent boot callers
+/// (`warm_async`, model pre-warm, and `list_harnesses`) share one directory
+/// scan and `--version` probe per binary instead of duplicating subprocesses.
+struct InFlight {
+    active: Mutex<std::collections::HashSet<String>>,
+    ready: std::sync::Condvar,
+}
+
+fn in_flight() -> &'static InFlight {
+    static F: OnceLock<InFlight> = OnceLock::new();
+    F.get_or_init(|| InFlight {
+        active: Mutex::new(std::collections::HashSet::new()),
+        ready: std::sync::Condvar::new(),
+    })
+}
 
 /// Pre-warm [`login_path`] and pre-resolve frequently used CLI binaries on a
 /// background thread so the first session creation or agent boot never blocks
@@ -185,13 +240,107 @@ pub fn warm_async() {
     }
     let _ = std::thread::Builder::new()
         .name("tx-binpath-warm".into())
-        .spawn(|| {
-            let _ = login_path();
-            for bin in ["git", "claude", "codex", "agy", "opencode", "cursor-agent", "pi", "gemini"] {
-                let _ = resolve(bin);
-            }
-        });
+        .spawn(warm_sync);
 }
+
+#[cfg(unix)]
+fn warm_sync() {
+    let login = current_login_path();
+    let existing_dirs: Vec<PathBuf> = login
+        .dirs
+        .iter()
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .cloned()
+        .collect();
+    let extra_dirs: Vec<PathBuf> = crate::store::settings::load_arc()
+        .extra_bin_dirs
+        .iter()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .collect();
+    let now = Instant::now();
+    std::thread::scope(|scope| {
+        for &bin in OFTEN_INSTALLED_TWICE {
+            let existing_dirs = &existing_dirs;
+            let extra_dirs = &extra_dirs;
+            scope.spawn(move || {
+                let _ = resolve_at_with(bin, now, || {
+                    resolve_uncached_in(bin, existing_dirs, extra_dirs)
+                });
+            });
+        }
+        for &bin in WARM_SINGLE_BINARIES {
+            let _ = resolve_at_with(bin, now, || {
+                resolve_uncached_in(bin, &existing_dirs, &extra_dirs)
+            });
+        }
+    });
+}
+
+#[cfg(windows)]
+fn warm_sync() {
+    let path = login_path();
+    let search = std::ffi::OsStr::new(&path);
+    let now = Instant::now();
+    for &bin in ["claude", "codex", "agy"].iter().chain(WARM_SINGLE_BINARIES.iter()) {
+        let _ = resolve_at_with(bin, now, || resolve_in(bin, search));
+    }
+}
+
+/// Concurrently resolve any uncached binaries in [`OFTEN_INSTALLED_TWICE`] so
+/// multiple `--version` probes run in parallel rather than serially. Returns
+/// immediately without spawning threads when all entries are already warm.
+#[cfg(unix)]
+pub(crate) fn warm_duplicate_candidates() {
+    let now = Instant::now();
+    let pending: Vec<&'static str> = {
+        let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+        OFTEN_INSTALLED_TWICE
+            .iter()
+            .copied()
+            .filter(|&bin| {
+                let warm = match guard.get(bin) {
+                    Some(Lookup::Found(_)) => true,
+                    Some(Lookup::Missing(at)) => now.saturating_duration_since(*at) < MISS_RECHECK,
+                    None => false,
+                };
+                !warm
+            })
+            .collect()
+    };
+    if pending.len() < 2 {
+        return;
+    }
+    let login = current_login_path();
+    let existing_dirs: Vec<PathBuf> = login
+        .dirs
+        .iter()
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .cloned()
+        .collect();
+    let extra_dirs: Vec<PathBuf> = crate::store::settings::load_arc()
+        .extra_bin_dirs
+        .iter()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute() && dir.is_dir())
+        .collect();
+    std::thread::scope(|scope| {
+        for bin in pending {
+            let existing_dirs = &existing_dirs;
+            let extra_dirs = &extra_dirs;
+            scope.spawn(move || {
+                let _ = resolve_at_with(bin, now, || {
+                    resolve_uncached_in(bin, existing_dirs, extra_dirs)
+                });
+            });
+        }
+    });
+}
+
+#[cfg(windows)]
+pub(crate) fn warm_duplicate_candidates() {}
 
 /// Put `dir` before every other directory in [`login_path`], so a shim in it
 /// (the cloud workspace's `gh`, see `cloud_github`) wins over the real
@@ -238,21 +387,36 @@ fn current_login_path() -> Arc<LoginPath> {
     fresh
 }
 
-/// Read the login shell's `PATH` again and replace the kept one, so a CLI in
-/// a directory the person added to their shell startup files after launch is
-/// found. Concurrent callers share one read: a caller that waited while
-/// another read finished uses that result instead of starting a second shell.
+/// Read the login shell's `PATH` again and replace the kept one.
+///
+/// When `force` is `false`, a reading younger than [`LOGIN_PATH_FRESHNESS`] is
+/// reused so callers right after [`warm_async`] never spawn a duplicate
+/// `$SHELL -lc`. When `force` is `true` (explicit user-triggered Re-check),
+/// the freshness window is bypassed so a directory just added to shell startup
+/// files is found without waiting. Concurrent callers share one read in either
+/// mode.
 #[cfg(unix)]
-pub fn refresh_login_path() {
+pub fn refresh_login_path(force: bool) {
     let requested = Instant::now();
-    let _reading = LOGIN_PATH_READ.lock().unwrap_or_else(|e| e.into_inner());
-    if LOGIN_PATH
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|current| current.read_at >= requested)
+    if !force
+        && LOGIN_PATH
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|current| requested.saturating_duration_since(current.read_at) < LOGIN_PATH_FRESHNESS)
     {
         return;
+    }
+    let _reading = LOGIN_PATH_READ.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(current) = LOGIN_PATH.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let fresh = if force {
+            current.read_at >= requested
+        } else {
+            requested.saturating_duration_since(current.read_at) < LOGIN_PATH_FRESHNESS
+        };
+        if fresh {
+            return;
+        }
     }
     let fresh = Arc::new(read_login_path());
     *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = Some(fresh);
@@ -261,7 +425,7 @@ pub fn refresh_login_path() {
 /// Windows builds its `PATH` fresh on every [`login_path`] call, so there is
 /// nothing kept to refresh.
 #[cfg(windows)]
-pub fn refresh_login_path() {}
+pub fn refresh_login_path(_force: bool) {}
 
 #[cfg(unix)]
 fn login_shell() -> String {
@@ -273,20 +437,46 @@ fn login_shell() -> String {
 }
 
 #[cfg(unix)]
+fn login_shell_timeout() -> Duration {
+    #[cfg(test)]
+    if let Some(timeout) = *TEST_LOGIN_SHELL_TIMEOUT.lock().unwrap_or_else(|e| e.into_inner()) {
+        return timeout;
+    }
+    LOGIN_SHELL_TIMEOUT
+}
+
+#[cfg(unix)]
 fn read_login_path() -> LoginPath {
     let started = Instant::now();
     let inherited = std::env::var("PATH").unwrap_or_default();
-    let from_shell = Command::new(login_shell())
-        .args(["-lc", "printf %s \"$PATH\""])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
+    let shell = login_shell();
+    let timeout = login_shell_timeout();
+    let mut command = Command::new(&shell);
+    command.args(["-lc", "printf %s \"$PATH\""]);
+    let from_shell = match crate::git::capture_within(command, timeout) {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+        Ok(_) => String::new(),
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                log::warn!(
+                    "login shell {shell:?} timed out after {} ms reading PATH; falling back to inherited PATH and known directories",
+                    timeout.as_millis()
+                );
+            }
+            String::new()
+        }
+    };
     let mut seen = std::collections::HashSet::new();
     let mut parts: Vec<String> = Vec::new();
     let priority = PRIORITY_DIR.get().cloned();
-    for dir in priority.into_iter().chain(known_dirs().iter().map(|p| p.to_string_lossy().into_owned())).chain(from_shell.split(':').map(String::from)).chain(inherited.split(':').map(String::from)) {
+    for dir in priority
+        .into_iter()
+        .chain(known_dirs().iter().map(|p| p.to_string_lossy().into_owned()))
+        .chain(from_shell.split(':').map(String::from))
+        .chain(inherited.split(':').map(String::from))
+    {
         if dir.is_empty() || !seen.insert(dir.clone()) {
             continue;
         }
@@ -430,16 +620,52 @@ fn system_tool_in(name: &str, root: &std::path::Path) -> Option<PathBuf> {
 }
 
 fn resolve_at(name: &str, now: Instant) -> Option<PathBuf> {
-    let cached = cache().lock().unwrap().get(name).cloned();
-    let found = match cached {
-        Some(Lookup::Found(path)) => return Some(path),
-        Some(Lookup::Missing(at)) if now.saturating_duration_since(at) < MISS_RECHECK => return None,
-        Some(Lookup::Missing(_)) => resolve_uncached(name),
-        None => resolve_uncached(name),
-    };
-    let entry = found.clone().map_or(Lookup::Missing(now), Lookup::Found);
-    cache().lock().unwrap().insert(name.to_string(), entry);
-    found
+    resolve_at_with(name, now, || resolve_uncached(name))
+}
+
+fn resolve_at_with(name: &str, now: Instant, probe: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    let mut probe = Some(probe);
+    loop {
+        {
+            let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+            match guard.get(name) {
+                Some(Lookup::Found(path)) => return Some(path.clone()),
+                Some(Lookup::Missing(at)) if now.saturating_duration_since(*at) < MISS_RECHECK => return None,
+                _ => {}
+            }
+        }
+        let inflight = in_flight();
+        let mut active = inflight.active.lock().unwrap_or_else(|e| e.into_inner());
+        if active.contains(name) {
+            let _active = inflight.ready.wait(active).unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
+        {
+            let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+            match guard.get(name) {
+                Some(Lookup::Found(path)) => return Some(path.clone()),
+                Some(Lookup::Missing(at)) if now.saturating_duration_since(*at) < MISS_RECHECK => return None,
+                _ => {}
+            }
+        }
+        active.insert(name.to_string());
+        drop(active);
+
+        struct FlightGuard<'a>(&'a str);
+        impl Drop for FlightGuard<'_> {
+            fn drop(&mut self) {
+                let inflight = in_flight();
+                inflight.active.lock().unwrap_or_else(|e| e.into_inner()).remove(self.0);
+                inflight.ready.notify_all();
+            }
+        }
+        let _flight = FlightGuard(name);
+
+        let found = probe.take().expect("probe runs once")();
+        let entry = found.clone().map_or(Lookup::Missing(now), Lookup::Found);
+        cache().lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), entry);
+        return found;
+    }
 }
 
 
@@ -461,8 +687,8 @@ pub fn invalidate_binary(name: &str) {
 /// scan, and drops any previously found entry whose file disappeared on disk.
 /// Runs a login shell: call it off the async runtime.
 pub fn recheck_missing() {
-    refresh_login_path();
-    let mut guard = cache().lock().unwrap();
+    refresh_login_path(true);
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_name, lookup| match lookup {
         // Another install may be the newest by now.
         #[cfg(unix)]
@@ -481,35 +707,12 @@ pub fn recheck_missing() {
     });
 }
 
-/// `name` itself when it is a path, else the first executable of that name in
-/// [`login_path`]'s directories (or any extra bin dirs configured in settings).
 #[cfg(unix)]
-fn scan(name: &str) -> Option<PathBuf> {
-    if name.contains('/') {
-        let p = PathBuf::from(name);
-        return is_executable(&p).then_some(p);
-    }
-    if !is_safe_command_name(name) {
-        return None;
-    }
-    if let Some(found) = current_login_path()
-        .dirs
-        .iter()
+fn scan_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter()
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(name))
-        .find(|p| p.is_absolute() && is_executable(p))
-    {
-        return Some(found);
-    }
-    let settings = crate::store::settings::load_arc();
-    if !settings.extra_bin_dirs.is_empty() {
-        return settings
-            .extra_bin_dirs
-            .iter()
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| PathBuf::from(dir).join(name))
-            .find(|p| p.is_absolute() && is_executable(p));
-    }
-    None
+        .find(|p| is_executable(p))
 }
 
 #[cfg(unix)]
@@ -528,11 +731,51 @@ fn is_safe_command_name(name: &str) -> bool {
 /// An agent found more than once is asked for its version, see [`newest_install`].
 #[cfg(unix)]
 fn resolve_uncached(name: &str) -> Option<PathBuf> {
-    let first = scan(name)?;
-    if !OFTEN_INSTALLED_TWICE.contains(&name) || priority_dir().is_some_and(|dir| first.starts_with(dir)) {
-        return Some(first);
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        return is_executable(&p).then_some(p);
     }
-    newest_install(installs_in(name, &current_login_path().dirs), |path| {
+    if !is_safe_command_name(name) {
+        return None;
+    }
+    let login = current_login_path();
+    let settings = crate::store::settings::load_arc();
+    let extra_dirs: Vec<PathBuf> = settings
+        .extra_bin_dirs
+        .iter()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    resolve_uncached_in(name, &login.dirs, &extra_dirs)
+}
+
+#[cfg(unix)]
+fn resolve_uncached_in(name: &str, dirs: &[PathBuf], extra_dirs: &[PathBuf]) -> Option<PathBuf> {
+    if name.contains('/') {
+        let p = PathBuf::from(name);
+        return is_executable(&p).then_some(p);
+    }
+    if !is_safe_command_name(name) {
+        return None;
+    }
+    if !OFTEN_INSTALLED_TWICE.contains(&name) {
+        return scan_dirs(name, dirs).or_else(|| scan_dirs(name, extra_dirs));
+    }
+    if let Some(dir) = priority_dir() {
+        let prioritized = dir.join(name);
+        if prioritized.is_absolute() && is_executable(&prioritized) && dirs.iter().any(|d| d == dir) {
+            return Some(prioritized);
+        }
+    }
+    let installs = installs_in(name, dirs);
+    if installs.is_empty() {
+        return scan_dirs(name, extra_dirs);
+    }
+    if installs.len() == 1 {
+        return installs.into_iter().next();
+    }
+    let first = installs[0].clone();
+    newest_install(installs, |path| {
         crate::harness::executables::version_within(path, INSTALL_VERSION_TIMEOUT)
     })
     .or(Some(first))
@@ -973,7 +1216,7 @@ mod tests {
     impl Drop for RealLoginShell {
         fn drop(&mut self) {
             *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            refresh_login_path();
+            *TEST_LOGIN_SHELL_TIMEOUT.lock().unwrap_or_else(|e| e.into_inner()) = None;
             recheck_missing();
         }
     }
@@ -1081,5 +1324,205 @@ mod tests {
         assert!(release_numbers("18.20.5") > release_numbers("18.8.0"));
         assert_eq!(release_numbers("2.1.0-beta"), None);
         assert_eq!(release_numbers(""), None);
+    }
+
+    /// The freshness window on [`refresh_login_path`] prevents back-to-back
+    /// `$SHELL -lc` spawns right after [`warm_sync`], while explicit
+    /// `refresh_login_path(true)` still forces a fresh shell read.
+    #[cfg(unix)]
+    #[test]
+    fn refresh_login_path_freshness_window_prevents_duplicate_shell_spawn_after_warm() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RealLoginShell;
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir(&bin_dir).unwrap();
+        let counter = dir.path().join("shell-count");
+        std::fs::write(&counter, "").unwrap();
+        let shell = dir.path().join("counting-shell");
+        std::fs::write(
+            &shell,
+            format!("#!/bin/sh\necho 1 >> '{}'\nprintf '%s' '{}'\n", counter.display(), bin_dir.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(shell);
+        *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate();
+
+        warm_sync();
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+
+        // Immediate sequential and concurrent refreshes within LOGIN_PATH_FRESHNESS
+        // must reuse the warm LoginPath without spawning another shell.
+        refresh_login_path(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| refresh_login_path(false));
+            }
+        });
+        assert_eq!(
+            std::fs::read_to_string(&counter).unwrap().lines().count(),
+            1,
+            "freshness window must suppress duplicate login-shell spawns right after warm"
+        );
+
+        // Explicit forced refresh bypasses the freshness window.
+        refresh_login_path(true);
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 2);
+    }
+
+    /// A hung login shell (for example a broken `.zshrc` or `sleep 30`) must
+    /// time out cleanly, kill its process group without leaving zombies, and
+    /// fall back to the inherited PATH and [`known_dirs`].
+    #[cfg(unix)]
+    #[test]
+    fn hung_login_shell_times_out_cleanly_and_falls_back_to_inherited_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RealLoginShell;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let shell = dir.path().join("hung-shell");
+        std::fs::write(
+            &shell,
+            format!("#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n", pid_file.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(shell);
+        *TEST_LOGIN_SHELL_TIMEOUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Duration::from_millis(250));
+        *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate();
+
+        let started = Instant::now();
+        let path = login_path();
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "hung login shell took {elapsed:?}, expected bounded timeout around 250ms"
+        );
+        assert!(path.contains("/usr/bin"), "fallback PATH should keep inherited/known dirs: {path}");
+        assert!(resolve("git").is_some(), "fallback PATH should still resolve git");
+
+        // Verify the grandchild `sleep 30` was terminated along with the shell's process group.
+        if let Ok(pid_text) = std::fs::read_to_string(&pid_file) {
+            if let Ok(pid) = pid_text.trim().parse::<libc::pid_t>() {
+                // Give the kernel a brief moment to complete SIGKILL teardown.
+                std::thread::sleep(Duration::from_millis(50));
+                // SAFETY: signal 0 only probes whether the process still exists.
+                let alive = unsafe { libc::kill(pid, 0) } == 0;
+                assert!(!alive, "grandchild sleep process {pid} survived login shell timeout");
+            }
+        }
+    }
+
+    /// Explicit [`recheck_missing`] discovers a newly installed binary in a
+    /// PATH directory immediately without waiting for `MISS_RECHECK`.
+    #[cfg(unix)]
+    #[test]
+    fn recheck_missing_discovers_newly_installed_binary_in_path_immediately() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RealLoginShell;
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("fresh-bin");
+        std::fs::create_dir(&bin_dir).unwrap();
+        let shell = dir.path().join("fake-shell");
+        std::fs::write(&shell, format!("#!/bin/sh\nprintf '%s' '{}'\n", bin_dir.display())).unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(shell);
+        *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate();
+
+        let cli_name = "tx-brand-new-installed-cli";
+        assert_eq!(resolve_system(cli_name), None);
+
+        let cli_path = bin_dir.join(cli_name);
+        std::fs::write(&cli_path, "#!/bin/sh\necho 1.0.0\n").unwrap();
+        std::fs::set_permissions(&cli_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Still cached as missing within MISS_RECHECK until explicit refresh.
+        assert_eq!(resolve_system(cli_name), None);
+        recheck_missing();
+        assert_eq!(resolve_system(cli_name), Some(cli_path));
+    }
+
+    /// Every built-in harness binary in the catalog is covered by [`warm_sync`]
+    /// so boot `list_harnesses` hits the warm cache without scanning PATH dirs.
+    #[cfg(unix)]
+    #[test]
+    fn warm_sync_warms_all_catalog_binaries_and_probes_duplicates_concurrently() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = RealLoginShell;
+        let dir = tempfile::tempdir().unwrap();
+        let d1 = dir.path().join("d1");
+        let d2 = dir.path().join("d2");
+        std::fs::create_dir(&d1).unwrap();
+        std::fs::create_dir(&d2).unwrap();
+        let counter = dir.path().join("shell-count");
+        std::fs::write(&counter, "").unwrap();
+        let shell = dir.path().join("fake-shell");
+        std::fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\necho 1 >> '{}'\nprintf '%s:%s' '{}' '{}'\n",
+                counter.display(),
+                d1.display(),
+                d2.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        for bin in OFTEN_INSTALLED_TWICE {
+            let p1 = d1.join(bin);
+            let p2 = d2.join(bin);
+            std::fs::write(&p1, "#!/bin/sh\nsleep 0.15\necho 1.0.0\n").unwrap();
+            std::fs::set_permissions(&p1, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(&p2, "#!/bin/sh\nsleep 0.15\necho 99.0.0\n").unwrap();
+            std::fs::set_permissions(&p2, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        *TEST_LOGIN_SHELL.lock().unwrap_or_else(|e| e.into_inner()) = Some(shell);
+        *LOGIN_PATH.write().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate();
+
+        warm_sync();
+
+        let t_offered = Instant::now();
+        let offered = crate::harness::offered();
+        let offered_elapsed = t_offered.elapsed();
+        assert!(!offered.is_empty());
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
+        assert!(
+            offered_elapsed < Duration::from_millis(50),
+            "warm harness::offered() took {offered_elapsed:?}, expected cache hit"
+        );
+        for bin in OFTEN_INSTALLED_TWICE {
+            let found = resolve_system(bin).expect("duplicate test binary should resolve");
+            assert!(
+                found == d2.join(bin) || found.starts_with(known_dirs()[0].parent().unwrap_or(Path::new("/"))),
+                "expected newest install for {bin}, got {found:?}"
+            );
+        }
+        // Every built-in harness binary should be cached (Found or Missing) by warm_sync.
+        let cached = cache().lock().unwrap_or_else(|e| e.into_inner());
+        for info in offered {
+            if !info.id.starts_with("acp:") {
+                assert!(
+                    cached.contains_key(&info.binary),
+                    "binary {} (harness {}) was not warmed by warm_sync",
+                    info.binary,
+                    info.id
+                );
+            }
+        }
     }
 }

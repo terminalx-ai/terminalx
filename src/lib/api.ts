@@ -1052,7 +1052,10 @@ export const api = {
     invoke<{ session: SessionEntry; tabId: string; note: string | null; turn?: number | null }>("fork_turn", { sessionId, tabId, endSeq, into }),
 
   // harnesses
-  listHarnesses: () => invoke<HarnessInfo[]>("list_harnesses"),
+  listHarnesses: (refresh?: boolean) =>
+    refresh
+      ? invoke<HarnessInfo[]>("list_harnesses", { refresh: true })
+      : invoke<HarnessInfo[]>("list_harnesses"),
 
   // first-party command line tool and discovery skill
   cliToolStatus: () => invoke<CliToolStatus>("cli_tool_status"),
