@@ -329,4 +329,33 @@ describe("Move to section choices (design 07.13, 07.14)", () => {
   it("does not offer a second section of a name that is taken", () => {
     expect(sectionChoices(sections, ["a"], "bugs", listed).createName).toBeNull();
   });
+
+  it("matches tabs consistently with pre-tokenized search and hand-crafted tab items without ownNormalized", () => {
+    const manualTab = {
+      id: "session-tab:s1:t1",
+      group: "session-tabs" as const,
+      sessionId: "s1",
+      tabId: "t1",
+      sessionTitle: "Feature work",
+      tabTitle: "Audit hooks",
+      harness: "claude",
+      harnessName: "Claude Code",
+      model: "sonnet",
+      status: "idle" as const,
+      modified: "2026-11-10T10:00:00Z",
+      projectPath: "/code/app",
+      primary: "Feature work › Audit hooks",
+      secondary: "Claude Code · sonnet · app",
+      recentAt: Date.parse("2026-11-10T10:00:00Z"),
+      searchFields: [
+        { text: "Audit hooks", normalized: "audit hooks", target: "keywords" as const, weight: -8 },
+        { text: "Feature work › Audit hooks", normalized: "feature work › audit hooks", target: "primary" as const, weight: 0 },
+        { text: "Claude Code · sonnet · app", normalized: "claude code · sonnet · app", target: "secondary" as const, weight: 18 },
+      ],
+    };
+    const index = { sessions: [], tabs: [manualTab], workspaces: [], projects: [] };
+    // Matches when a token matches the tab's own title or model, and excludes session-only matches.
+    expect(searchPaletteIndex(index, "audit sonnet").tabs.map((m) => m.item.tabId)).toEqual(["t1"]);
+    expect(searchPaletteIndex(index, "feature work").tabs).toEqual([]);
+  });
 });
