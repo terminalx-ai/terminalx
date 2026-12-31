@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { ChevronRight, RotateCw } from "@/icons";
 import { deskReady } from "@terminalx/portable/desk";
 import type { OverviewSession } from "@/components/dashboard/sessionFacts";
@@ -12,6 +12,7 @@ import { cn } from "@/lib/cn";
 import { useDesk } from "@/lib/deskState";
 import { readPipelinesAgain } from "@/lib/issuePipeline";
 import { reconnectMachine, useMachineConnections } from "@/lib/machineConnections";
+import { lazyView } from "@/lib/lazyView";
 import { isMachineDashboardSession } from "@/lib/machineDashboard";
 import { readRunsAgain } from "@/lib/orchestration";
 import { ThisComputer } from "@/lib/platform";
@@ -19,8 +20,7 @@ import { sessionProjectName } from "@/lib/quickChats";
 import { openAgents, useSessionStore } from "@/lib/sessions";
 import { useSessionSummaries } from "@/lib/summaries";
 import type { SessionEntry } from "@/types/session";
-import { DeskRow, type DeskContext } from "./DeskRow";
-import { ReadyRow } from "./ReadyRow";
+import type { DeskContext } from "./DeskRow";
 import { useDeskRows } from "./useDeskRows";
 
 /** The message box under this page: `NewSessionView` draws both. */
@@ -29,6 +29,14 @@ export interface DeskBox {
   /** Told whether something waits or is ready, so that the box can leave it the room. */
   onBusy: (busy: boolean) => void;
 }
+
+/**
+ * The rows, and with them reading and answering requests, git and the merge, are no part of what the window starts
+ * with: Home is drawn first. They are asked for as soon as it is, and are here before the queue is known.
+ */
+const DeskRow = lazyView(() => import("./DeskRow").then((module) => ({ default: module.DeskRow })));
+const ReadyRow = lazyView(() => import("./ReadyRow").then((module) => ({ default: module.ReadyRow })));
+export const preloadDeskRows = () => Promise.all([DeskRow.preload(), ReadyRow.preload()]);
 
 /** The first are on the page whole, with their answers. */
 const OPEN_ROWS = 3;
@@ -68,6 +76,8 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
   const [readyShown, setReadyShown] = useState(READY_SHOWN);
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
   const page = useRef<HTMLDivElement>(null);
+  // One that does not come now is asked for again when a row is drawn.
+  useEffect(() => { void preloadDeskRows().catch(() => {}); }, []);
   const field = under?.field;
   const box = useCallback(() => field?.current ?? null, [field]);
   const [now, setNow] = useState(() => Date.now());
@@ -239,7 +249,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
               )}
             </header>
           )}
-          {rows.length > 0 && (
+          {rows.length > 0 && <Suspense fallback={null}>
             <section aria-label="Needs you" data-testid="desk-needs-you" className="mb-8">
               <h2 className={cn("mb-1 text-sm font-medium transition-colors duration-[160ms] [@media(max-height:640px)]:sr-only", things.length ? "text-warning" : "text-muted-foreground")}>Needs you</h2>
               <ul {...queue.list}>
@@ -249,8 +259,8 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
               </ul>
               {shown.length < rows.length && <Button variant="ghost" size="sm" className="-mx-2.5 mt-1" onClick={() => { firstNew.current = `[data-desk-row="${CSS.escape(rows[shown.length]!.id)}"]`; setWaitingShown(shown.length + MORE); }}>Show {Math.min(MORE, rows.length - shown.length)} more</Button>}
             </section>
-          )}
-          {work.rows.length > 0 && (
+          </Suspense>}
+          {work.rows.length > 0 && <Suspense fallback={null}>
             <section ref={readyPart} aria-label="Ready to review" data-testid="desk-ready" className="mb-8">
               <h2 className="mb-1 text-sm font-medium text-foreground">Ready to review</h2>
               <ul {...work.list}>
@@ -258,7 +268,7 @@ export function FrontDesk({ greeting, box: under, children }: { greeting: ReactN
               </ul>
               {finished.length < work.rows.length && <Button variant="ghost" size="sm" className="-mx-2.5 mt-1" onClick={() => { firstNew.current = `[data-ready-row="${CSS.escape(work.rows[finished.length]!.id)}"]`; setReadyShown(finished.length + MORE); }}>Show {Math.min(MORE, work.rows.length - finished.length)} more</Button>}
             </section>
-          )}
+          </Suspense>}
           {!calm && going && <div className="-mx-2 mb-4">{going}</div>}
           {children}
         </div>

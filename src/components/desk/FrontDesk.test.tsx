@@ -22,7 +22,8 @@ const show = async (box?: import("./FrontDesk").DeskBox) => {
   vi.resetModules();
   const { bootSessions } = await import("@/lib/sessions");
   const { bootIssuePipelines } = await import("@/lib/issuePipeline");
-  const { FrontDesk } = await import("./FrontDesk");
+  const { FrontDesk, preloadDeskRows } = await import("./FrontDesk");
+  await preloadDeskRows();
   const { DeskKeeper } = await import("@/lib/desk");
   await act(async () => { await bootSessions(); await bootIssuePipelines(); });
   const began = performance.now();
