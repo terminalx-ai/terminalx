@@ -412,9 +412,10 @@ it("offers New team beside New session, quieter, and reaches both with the arrow
   const session = screen.getByRole("button", { name: "New session" });
   const team = screen.getByRole("button", { name: "New team" });
   expect(session.nextElementSibling).toBe(team);
-  // One control material on the page: the first button has it, the second only a hairline.
-  expect(session.className).toContain("tx-control");
-  expect(team.className).not.toContain("tx-control");
+  // Both are plain rows, as every destination: the first in full ink, the second muted, neither in a box.
+  expect(session.className.split(" ")).toContain("text-foreground");
+  expect(team.className.split(" ")).toContain("text-muted-foreground");
+  for (const button of [session, team]) expect(button.className).not.toMatch(/tx-control|shadow-hairline/);
   session.focus();
   fireEvent.keyDown(session, { key: "ArrowRight" });
   expect(document.activeElement).toBe(team);
