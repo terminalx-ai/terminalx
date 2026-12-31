@@ -828,8 +828,8 @@ describe("a quick chat in the floating window's compact chrome", () => {
     expect(screen.getByTestId("session-project").textContent).toBe("project");
     expect(screen.getByTestId("session-branch").textContent).toBe("main");
     expect(screen.queryByTestId("session-title")).toBeNull();
-    // Asked about the folder once, refreshing native metadata for this privacy generation.
-    expect(guard.calls.filter((call) => call.command === "github_identity").map((call) => call.args)).toEqual([{ projectPath: "/Users/me/shop", refresh: true }]);
+    // Asked about the folder once without bypassing the backend cache on cold mount.
+    expect(guard.calls.filter((call) => call.command === "github_identity").map((call) => call.args)).toEqual([{ projectPath: "/Users/me/shop", refresh: false }]);
   });
 
   it.each([
@@ -890,15 +890,14 @@ describe("a quick chat in the floating window's compact chrome", () => {
       const chip = await screen.findByRole("button", { name: "Connected to GitHub as linked-account" });
       expect(getSessionStore().sessions.find((entry) => entry.id === session.id)?.cwd).toBe(cwd);
       expect(screen.queryByRole("tab", { name: "Branch" })).toBeNull();
-      // A new privacy generation requires a fresh native lookup, even before
-      // an explicit refresh. The provider identity changes independently.
-      expect(guard.calls.filter((call) => call.command === "github_identity").map((call) => call.args)).toEqual([{ projectPath: linkedPath, refresh: true }]);
+      // Cold mount reuses the backend cache; clicking the chip triggers an explicit refresh.
+      expect(guard.calls.filter((call) => call.command === "github_identity").map((call) => call.args)).toEqual([{ projectPath: linkedPath, refresh: false }]);
 
       login = "refreshed-account";
       fireEvent.click(chip);
       expect(await screen.findByRole("button", { name: "Connected to GitHub as refreshed-account" })).toBeTruthy();
       expect(guard.calls.filter((call) => call.command === "github_identity").map((call) => call.args)).toEqual([
-        { projectPath: linkedPath, refresh: true },
+        { projectPath: linkedPath, refresh: false },
         { projectPath: linkedPath, refresh: true },
       ]);
 

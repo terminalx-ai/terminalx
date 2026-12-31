@@ -154,7 +154,7 @@ describe("a project's picture", () => {
   it("is the picture of whoever owns the repository on GitHub, until it has a look of its own", async () => {
     const base = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
-      if (command === "github_identity") return { login: "trade100x", source: "ssh", email: null, repo: "acme-inc/web" };
+      if (command === "github_repo") return "acme-inc/web";
       return base(command, args);
     });
     await boot([session("here", "/repos/web", new Date(Date.UTC(2026, 9, 1)).toISOString())]);
@@ -163,8 +163,9 @@ describe("a project's picture", () => {
     const avatar = await within(web).findByTestId("project-avatar");
     expect(avatar.getAttribute("src")).toBe("https://github.com/acme-inc.png?size=32");
     expect(avatar.getAttribute("title")).toBe("On GitHub as acme-inc/web");
-    // The project's first lookup refreshes native metadata for this policy generation.
-    expect(mocks.invoke.mock.calls.filter(([command]) => command === "github_identity").map(([, args]) => args)).toEqual([{ projectPath: "/repos/web", refresh: true }]);
+    // Project rows read local repository metadata without triggering SSH or `gh` probes.
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "github_repo").map(([, args]) => args)).toEqual([{ projectPath: "/repos/web" }]);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "github_identity")).toEqual([]);
   });
 });
 
