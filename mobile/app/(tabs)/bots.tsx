@@ -78,9 +78,26 @@ function BotsScreen() {
     enabled: Boolean(host && overview.offered === true),
   });
   const connected = connectionUsable(useConnectionState(app));
-  const answers = useBotAnswer(app.api, () => void overview.refresh());
+  const value = overview.value;
+  const team = value?.bots.bots ?? [];
+  const bots = useMemo(() => new Map(team.map((bot) => [bot.id, bot])), [team]);
+  const { chatsByBot, refresh: refreshChats } = useBotsSessionsByBot(
+    app.api,
+    team,
+    Boolean(host && overview.offered === true && team.length > 0),
+    app.connectionEpoch,
+    app.sessions,
+  );
+  const answers = useBotAnswer(app.api, () => {
+    void overview.refresh();
+    void refreshChats();
+  });
   const pull = usePullRefresh(async () => {
-    await Promise.all([overview.refresh(), fleet.supported ? fleet.refresh() : Promise.resolve()]);
+    await Promise.all([
+      overview.refresh(),
+      fleet.supported ? fleet.refresh() : Promise.resolve(),
+      refreshChats(),
+    ]);
   });
   const [viewMode, setViewMode] = useState<BotsViewMode>("byBot");
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
@@ -89,16 +106,6 @@ function BotsScreen() {
   const [pausing, setPausing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [resuming, setResuming] = useState(false);
-
-  const value = overview.value;
-  const team = value?.bots.bots ?? [];
-  const bots = useMemo(() => new Map(team.map((bot) => [bot.id, bot])), [team]);
-  const chatsByBot = useBotsSessionsByBot(
-    app.api,
-    team,
-    Boolean(host && overview.offered === true && team.length > 0),
-    app.connectionEpoch,
-  );
   const now = useNow();
   const words = useHostWords();
   const [selectedBot, setSelectedBot] = useState<{

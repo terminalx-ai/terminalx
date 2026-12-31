@@ -443,6 +443,7 @@ export function tabEntry(tab: CloudAgentTab, asleep: boolean): TabEntry {
     permissionMode: info.permissionMode,
     requestedPermissionMode: info.requestedPermissionMode,
     status: statusShown(tab, asleep),
+    markedUnread: tab.unread,
     created: info.created,
     modified: info.modified,
     // A stopped workspace is read only from what was saved; nothing more is on its way.

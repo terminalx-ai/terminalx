@@ -10,7 +10,7 @@ import { useDictationContext } from "@/lib/dictationContext";
 import { cloudPipelineSettings } from "@/lib/issuePipeline";
 import { useClaudeStandbyPrewarm } from "@/lib/claudePrewarm";
 import { automates, launchOptions, usePipelineLaunch, pipelineSettings, preparePipelineLaunch } from "@/lib/pipelineLaunch";
-import { useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { Popover } from "radix-ui";
 import { ArrowUp, AtSign, Bug, Check, ChevronDown, CircleAlert, CircleDot, Cloud, FileCode2, FileText, Folder, FolderOpen, FolderGit2, GitBranch, GitFork, Github, GitPullRequest, GitPullRequestArrow, Keyboard, LogoLinear, MessageCircle, Network, Paperclip, Plus, Settings, ShieldCheck, SlashSquare, X, Zap } from "@/icons";
 import { compareProjectNames, focusProjectSearchOnArrowUp, keepProjectSearchFocus as keepSearchFocus, ProjectPickerSearch } from "./ProjectPickerSearch";
@@ -90,12 +90,13 @@ import { useCommandChip } from "@/components/chat/CommandChip";
 import { getActivePluginSlashCommands, useMarketplacePlugins } from "@/lib/marketplacePlugins";
 import { ALL_PLUGIN_COMMAND_NAMES } from "@/lib/pluginCatalog";
 import { useNewSessionPicker } from "./useNewSessionPicker";
-import { COMMANDS_RESTRICTED_NOTE, remoteProjectFiles, type ComposerCommandList, type ComposerCommands, type ComposerFiles } from "@/lib/cloudComposer";
+import { COMMANDS_RESTRICTED_NOTE, CloudImageError, remoteProjectFiles, type ComposerCommandList, type ComposerCommands, type ComposerFiles } from "@/lib/cloudComposer";
 import { localCommands } from "@/lib/localCommands";
 import { tokenAtCaret } from "@/lib/pickers";
 import { loadSnippets, useSnippets } from "@/lib/snippets";
 import { createSwarm, type SwarmRpcClient, type SwarmSnapshot } from "@/lib/swarmClient";
-import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "@/types/target";
+import { cloudWorkspaceKey, machineProjectKey, parseCloudWorkspaceKey } from "@/types/target";
+import { getMachineAutomations, subscribeMachineAutomations, subscribeMachinePipelines } from "@/lib/machineAutomations";
 import {
   buildSwarmCoordinatorPrompt,
   deriveSwarmTitle,
@@ -126,7 +127,7 @@ import { cn } from "@/lib/cn";
 import { ORCHESTRATE_TITLE, orchestratePrompt, useOrchestrateOffered } from "@/lib/orchestrateStart";
 import { showRunView } from "@/lib/orchestration";
 import { WithTooltip } from "@/components/ui/tooltip";
-import type { SessionEntry, WorkStatus } from "@/types/session";
+import type { BranchInfo, SessionEntry, WorkStatus } from "@/types/session";
 import { cloudPlacementError, cloudStartError, quoteText, useCloudDraft, useCloudIdleOptions, useCloudProjectChoices } from "./CloudNewSession";
 import { CloudResumeStatus } from "@/components/cloud/CloudResumeStatus";
 import { CloudStartSession, useCloudStart } from "./CloudStartSession";
@@ -151,11 +152,25 @@ import { MachineBranchMenu, MachineFormLine, MachineProjectMenu, WhereMenu, take
 
 /** Why a create on a machine did not happen, in words; a lost answer says pressing Create again is safe. */
 export function machineStartError(error: unknown, name: string): string {
+  if (error instanceof CloudImageError) {
+    return error.message;
+  }
   if (error instanceof WorkspaceRpcError) {
     const message = typeof error.message === "string" ? error.message.trim() : "";
     return message ? message.slice(0, 300) : `${name} refused the new session (${error.code}).`;
   }
   return `${name} stopped answering before it confirmed the session. Press Create again: it does not start a second one.`;
+}
+
+/** Map a cloud VM's advertised repository directory to the `git.branches` repo name. */
+function cloudBranchesRepo(directory: string | null | undefined): string | null {
+  if (!directory) return null;
+  const trimmed = directory.replace(/\/+$/, "");
+  for (const prefix of ["/var/lib/terminalx/workspace/", "/srv/terminalx/state/workspace/"]) {
+    if (trimmed.startsWith(prefix)) return trimmed.slice(prefix.length) || ".";
+  }
+  if (trimmed === "/var/lib/terminalx/workspace" || trimmed === "/srv/terminalx/state/workspace") return ".";
+  return trimmed.startsWith("/") ? null : trimmed;
 }
 
 /** The first line of a setup script, with a mark when there is more, or null when none is saved. */
@@ -569,14 +584,21 @@ export function NewSessionView({
   const [addingMachine, setAddingMachine] = useState(false);
   /** The branch a machine session's worktree is cut from; null is its project's default. */
   const [machineBase, setMachineBase] = useState<string | null>(null);
+  /** User override for "Work on a copy" on a paired machine; null follows the machine draft default. */
+  const [machineUseWorktree, setMachineUseWorktree] = useState<boolean | null>(null);
+  /** The branch a cloud VM session's worktree is cut from; null is the repo's default. */
+  const [cloudBase, setCloudBase] = useState<string | null>(null);
+  const [cloudDefaultBranch, setCloudDefaultBranch] = useState<string | null>(null);
   /** The create's idempotency id, kept across a Create pressed again after a lost answer. */
   const [machineAttempt] = useState(() => new CreateAttempt(() => crypto.randomUUID()));
   const machineKey = machine ? `${machine.machineId}:${machine.project?.projectId ?? ""}` : null;
   useEffect(() => {
     // Another machine or project, or This Mac again: nothing of the last one carries over.
     setMachineBase(null);
+    setMachineUseWorktree(null);
     machineAttempt.reset();
-  }, [machineKey, machineAttempt]);
+  }, [machineKey, machine?.useWorktree, machineAttempt]);
+  const cloudProjectKey = cloud?.project?.key ?? null;
   // An issue's start or a handoff opened the form on a machine with something in it: taken once.
   const seed = useNewSessionSeed();
   const pendingPrompt = store.newSessionPrompt ?? null;
@@ -688,8 +710,12 @@ export function NewSessionView({
   const project = projectless ? null : (store.projects.find((p) => p.path === wanted) ?? (preset ? null : store.projects[0]) ?? null);
   // A projectless chat cuts no worktree, whatever the folder it is pointed at.
   const isGit = projectless ? false : machine ? machine.project?.kind !== "folder" : cloud ? true : project?.kind !== "folder";
-  // On a machine a session gets a new worktree beside its project there, unless a fresh transfer preserved uncommitted edits in place.
-  const useWorktree = isGit && ((machine ? machine.useWorktree !== false : false) || !!pullRequest || !!preset?.fromBranch || (controlledUseWorktree ?? localUseWorktree));
+  // On a machine a session defaults to a new worktree unless a fresh transfer preserved uncommitted edits in place, and the user may toggle it.
+  const useWorktree = isGit && (
+    machine
+      ? (machineUseWorktree ?? (machine.useWorktree !== false))
+      : (!!pullRequest || !!preset?.fromBranch || (controlledUseWorktree ?? localUseWorktree))
+  );
   const defaultCloudPlan = cloud?.project && cloud.mayStart ? planCloudStart(cloud.project) : null;
   const [placementChoice, setPlacementChoice] = useState<PlacementChoice | null>(null);
   const [visibility, setVisibility] = useState<{ orgId: string; mode: CloudCreatePlacement["accessMode"] } | null>(null);
@@ -761,6 +787,16 @@ export function NewSessionView({
     idleChoice,
   });
   const cloudPlan = placement.startsNew ? { kind: "create" as const } : defaultCloudPlan;
+  const cloudReuseWorkspaceId = cloudPlan?.kind === "reuse" ? cloudPlan.node.item.workspace.id : null;
+  useEffect(() => {
+    setCloudBase(null);
+    setCloudDefaultBranch(null);
+  }, [cloudProjectKey, cloudReuseWorkspaceId]);
+  const cloudFallbackBranch = cloudPlan?.kind === "reuse"
+    ? (cloudDefaultBranch?.trim()
+      || cloudPlan.node.item.workspace.repositories?.find((r) => r.targetDirectory === cloudPlan.repository?.directory)?.ref?.trim()
+      || "main")
+    : "main";
   // A reused or woken workspace keeps its own idle window.
   const legacyIdleOptions = useCloudIdleOptions(!placement.readyHere && cloudPlan?.kind === "create" ? cloud?.project?.orgId ?? null : null);
   const idleOptions = placement.startsNew ? placement.idleOptions : legacyIdleOptions;
@@ -768,13 +804,54 @@ export function NewSessionView({
     : idleOptions ? initialIdleSuspend(idleOptions.choices, idleOptions.defaultMinutes, idleChoice) : null;
   // Only with several accounts does a start name one; with one, the request is as it always was.
   const onAccount = accountId ? { account: accountId } : {};
-  const pipelineLaunch = usePipelineLaunch(machine ? null : cloud?.project?.key ?? project?.path ?? null,
-    cloud?.project ? cloudPipelineSettings(cloud.project.key) : pipelineSettings(project),
-    projectless ? "Attach a Git project to automate this session." : !isGit || (!useWorktree && !preset?.cwd) ? "Start on a worktree branch to automate this session." : cloudPlan?.kind === "create" ? "The first cloud session starts on the base branch. Automate a worktree session after the VM starts." : undefined,
+  // Subscribe to a paired machine's per-project Autopilot settings only when targeting a machine.
+  const subscribeMachineAutopilot = useCallback(
+    (listener: () => void) => {
+      if (!machine) return () => {};
+      try {
+        return subscribeMachineAutomations(listener);
+      } catch {
+        return subscribeMachinePipelines(listener);
+      }
+    },
+    [!!machine], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const machineAutomations = useSyncExternalStore(
+    subscribeMachineAutopilot,
+    () => (machine ? getMachineAutomations() : null),
+    () => (machine ? getMachineAutomations() : null),
+  );
+  const machinePipeline = machine?.project
+    ? pipelineSettings({ issuePipeline: machineAutomations?.machines[machine.machineId]?.autopilot[machine.project.projectId] ?? null })
+    : pipelineSettings(null);
+  const pipelineUnavailable = projectless
+    ? "Attach a Git project to automate this session."
+    : machine && !machine.project
+      ? "Choose a project to automate this session."
+      : machine && !machine.client
+        ? "Connect to the machine to automate this session."
+        : machine && machine.client && !machine.client.hasCapability("pipeline/1")
+          ? "Update TerminalX on this machine to use Auto PR."
+          : !isGit || (!useWorktree && !preset?.cwd)
+            ? "Start on a worktree branch to automate this session."
+            : cloudPlan?.kind === "create"
+              ? "The first cloud session starts on the base branch. Automate a worktree session after the VM starts."
+              : undefined;
+  const pipelineLaunch = usePipelineLaunch(
+    machine
+      ? (machine.project ? machineProjectKey(machine.machineId, machine.project.projectId) : null)
+      : cloud?.project?.key ?? project?.path ?? null,
+    machine
+      ? machinePipeline
+      : cloud?.project
+        ? cloudPipelineSettings(cloud.project.key)
+        : pipelineSettings(project),
+    pipelineUnavailable,
     cloud ? "Cloud VMs require a person to merge." : undefined,
     // A picked issue makes this a session started from an issue: switches nobody touched follow it.
-    // On by default only where the session's chat has the menu to see it and turn it off: a cloud chat has none yet.
-    issue ? "issue" : cloud ? "unattended" : outsideCode ? "outside" : "session");
+    // On by default only where the session's chat has the menu to see it and turn it off.
+    issue ? "issue" : (cloud || machine) ? "unattended" : outsideCode ? "outside" : "session",
+  );
   // Orchestrate (PRO-337): a session of a local git project can lead a run; a cloud draft, a chat or the compact window cannot.
   const orchestrateShown = useOrchestrateOffered({ local: !projectless && !remote && !!project, git: isGit, cloud: remote, quick: projectless, compact });
   // A cloud session runs the agent installed on the workspace, not on this computer.
@@ -997,20 +1074,50 @@ export function NewSessionView({
       },
     };
   }, [remote, busy, harness?.id, machine, machineFilesClient, cloud?.project?.key, cloudModelClient]);
+  const machineAttachAllowed = !!machine && !!machine.client && machine.client.hasCapability("composer/3");
+  const machineAttachAnyFile = machineAttachAllowed && !!machine?.client?.hasCapability("composer/4");
+  const cloudReuseConnected = cloudPlan?.kind === "reuse" && cloudModelClient?.connection.state === "connected";
+  const cloudAttachAllowed = !!cloud && (
+    cloudPlan?.kind === "wake" ||
+    (cloudPlan?.kind === "reuse" && (!cloudReuseConnected || !!cloudModelClient?.hasCapability("composer/3")))
+  );
+  const cloudAttachAnyFile = !!cloud && (
+    cloudPlan?.kind === "wake" ||
+    (cloudPlan?.kind === "reuse" && (!cloudReuseConnected || !!cloudModelClient?.hasCapability("composer/4")))
+  );
+  const attachAllowed = !remote || machineAttachAllowed || cloudAttachAllowed;
+  const attachAnyFile = !remote || machineAttachAnyFile || cloudAttachAnyFile;
+  const attachDisabledReason = !remote
+    ? null
+    : machine
+      ? !machine.client
+        ? `Connect to ${machine.name} before attaching files or images.`
+        : !machine.client.hasCapability("composer/3")
+          ? `${machine.name} runs an older TerminalX that does not support attachments. Update it to attach files or images.`
+          : null
+      : cloudPlan?.kind === "create" || !cloudPlan
+        ? "Attachments can be added once the new cloud VM starts."
+        : cloudReuseConnected && !cloudModelClient?.hasCapability("composer/3")
+          ? "This cloud VM runs an older TerminalX that does not support attachments. Update it to attach files or images."
+          : null;
   const attach = useAttachments({
     textareaRef: ref,
     draft: text,
     onDraftChange: setText,
     mentionFiles: !remote,
-    anyFile: !remote,
-    disabledReason: remote ? "Attachments can be added once the cloud session starts." : null,
+    anyFile: attachAnyFile,
+    disabledReason: attachDisabledReason,
   });
-  // Drop any local attachments if the target switches to a cloud/remote workspace so Create is never silently disabled.
+  // Drop queued or refused attachments that the newly chosen target cannot accept so Create is never silently blocked.
   useEffect(() => {
-    if (remote && (attach.images.length > 0 || attach.files.length > 0)) {
+    if (!attachAllowed && attach.attachments.length > 0) {
       attach.clear();
+    } else if (attachAllowed && !attachAnyFile && attach.files.length > 0) {
+      for (const item of attach.attachments) {
+        if (item.file) attach.remove(item.id);
+      }
     }
-  }, [remote, attach]);
+  }, [attachAllowed, attachAnyFile, attach]);
   // Refused chips are never sent, and alone make no prompt.
   const hasImages = attach.images.length + attach.files.length > 0;
   const currentSwarmProblem = swarmError ? swarmCommandProblem(text, hasImages) : null;
@@ -1151,17 +1258,19 @@ export function NewSessionView({
   const canSend = useMemo(
     () =>
       machine
-        ? !!machine.client && !!machine.project && !!harness && (text.trim().length > 0 || !!issue) && !hasImages && !busy && machineSignIn !== "signedOut"
+        ? !!machine.client && !!machine.project && !!harness && (text.trim().length > 0 || (attachAllowed && hasImages) || !!issue) && !busy && machineSignIn !== "signedOut"
         : cloud
-        ? !!cloud.project && !!harness && text.trim().length > 0 && !hasImages && !busy && cloud.project.selected && cloud.mayStart === true && (!placement.blocked || retryingCloudCreate)
+        ? !!cloud.project && !!harness && (text.trim().length > 0 || (attachAllowed && hasImages)) && !busy && cloud.project.selected && cloud.mayStart === true && (!placement.blocked || retryingCloudCreate)
         : projectless
           ? !!harness && available && (text.trim().length > 0 || hasImages) && !busy
           : !!project && !!harness && available && (text.trim().length > 0 || hasImages || !!issue || !!pullRequest) && !busy && !prMention.attaching,
-    [machine, machineSignIn, cloud, projectless, project, harness, available, text, hasImages, issue, pullRequest, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
+    [machine, machineSignIn, cloud, projectless, project, harness, available, text, attachAllowed, hasImages, issue, pullRequest, busy, prMention.attaching, placement.blocked, retryingCloudCreate],
   );
 
   const cloudRequest = (promptOverride?: string): CloudSessionRequest => {
     const effectiveAgent = vendorCloudActive && vendorCloudChoice ? vendorCloudChoice : harness!.id;
+    const images = attachAllowed ? [...attach.images] : [];
+    const files = attachAllowed ? [...attach.files] : [];
     return {
       agent: effectiveAgent,
       model: effectiveAgent === CLAUDE_CLOUD_HARNESS ? "" : modelId,
@@ -1170,7 +1279,10 @@ export function NewSessionView({
       // The person's own words: a retry compares them, and the shared prompts are added once, as the request leaves (cloudNewSession).
       prompt: promptOverride ?? text,
       useWorktree,
-      ...(automates(pipelineLaunch.value) && pipelineLaunch.value.resolveConflicts ? { pipeline: launchOptions(pipelineLaunch.value), pipelineSettings: pipelineLaunch.settings } : {}),
+      ...(useWorktree && cloudBase ? { baseRef: cloudBase } : {}),
+      ...(automates(pipelineLaunch.value) ? { pipeline: { ...launchOptions(pipelineLaunch.value), on: true }, pipelineSettings: pipelineLaunch.settings } : {}),
+      ...(images.length ? { images } : {}),
+      ...(files.length ? { files } : {}),
       ...(idleMinutes !== null ? { idleSuspendMinutes: idleMinutes } : {}),
     };
   };
@@ -1209,9 +1321,13 @@ export function NewSessionView({
     let held = false;
     try {
       if (plan.kind === "create") {
+        const request = cloudRequest(promptOverride);
+        if (request.images?.length || request.files?.length) {
+          setError("Attachments can be added once the new cloud VM starts.");
+          return;
+        }
         // The limits are still checked first; the wait reads as one step, the create the person asked for.
         setStarting("Creating the VM…");
-        const request = cloudRequest(promptOverride);
         const prepared = pending && retryingCloudCreate ? pending
           : placement.startsNew && placement.quote && placement.idleOptions ? await prepareCloudCreate(project, request, {
             quote: placement.quote, defaultIdleSuspendMinutes: placement.idleOptions.defaultMinutes, accessMode,
@@ -1286,6 +1402,7 @@ export function NewSessionView({
           promoteSessionStickyToNewSession(swarmScopeKey, createdSessionId, remoteSwarmClient);
         }
         setText("");
+        attach.clear();
       }
     } catch (e) {
       // The person stopped waiting: their message is still here, and there is nothing to report.
@@ -1369,8 +1486,29 @@ export function NewSessionView({
     const effectiveAgent = vendorCloudActive && vendorCloudChoice ? vendorCloudChoice : harness.id;
     const effectiveModel = effectiveAgent === CLAUDE_CLOUD_HARNESS ? "" : modelId;
     const effectiveEffort = effectiveAgent === CLAUDE_CLOUD_HARNESS ? null : effort;
+    const images = attachAllowed ? [...attach.images] : [];
+    const files = attachAllowed ? [...attach.files] : [];
+    const pipelineActive = !issue && automates(pipelineLaunch.value);
+    const issuePipeline = issue
+      ? (issue.provider !== "jira" && !pipelineLaunch.unavailable && pipelineLaunch.settings.enabled && pipelineLaunch.value.on !== false)
+      : false;
+    const machinePipelineOptions = pipelineActive || (issuePipeline && pipelineLaunch.chosen) ? launchOptions(pipelineLaunch.value) : null;
+    const queuedAttachmentIds = attachAllowed ? attach.attachments.filter((item) => !item.refused).map((item) => item.id) : [];
     // The id follows what the person asked for, not the prompt read below: an issue's comments may change between tries.
-    const id = machineAttempt.idFor({ machine: machine.machineId, projectId, agent: effectiveAgent, model: effectiveModel, effort: effectiveEffort, mode, text: draftText, issue: issue?.id ?? null, baseRef, useWorktree });
+    const id = machineAttempt.idFor({
+      machine: machine.machineId,
+      projectId,
+      agent: effectiveAgent,
+      model: effectiveModel,
+      effort: effectiveEffort,
+      mode,
+      text: draftText,
+      issue: issue?.id ?? null,
+      baseRef,
+      useWorktree,
+      pipeline: pipelineActive ? machinePipelineOptions : issuePipeline ? (machinePipelineOptions ?? true) : false,
+      attachments: queuedAttachmentIds.length ? queuedAttachmentIds : undefined,
+    });
     setBusy(true);
     setError(null);
     try {
@@ -1413,7 +1551,11 @@ export function NewSessionView({
         useWorktree,
         worktreeName: issue ? issueWorktreeName(issue.identifier, issue.title) : null,
         baseRef,
-        issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issue.provider !== "jira" && pipelineLaunch.value.on !== false } : null,
+        issue: issue ? { ref: { provider: issue.provider, id: issue.id, identifier: issue.identifier, title: issue.title, url: issue.url }, body: ("description" in issue && typeof issue.description === "string" ? issue.description : null) ?? issue.body ?? null, pipeline: issuePipeline } : null,
+        ...(pipelineActive ? { pipeline: true, pipelineOptions: machinePipelineOptions!, pipelineSettings: pipelineLaunch.settings } : {}),
+        ...(issuePipeline && machinePipelineOptions ? { pipelineOptions: machinePipelineOptions } : {}),
+        ...(images.length ? { images } : {}),
+        ...(files.length ? { files } : {}),
         nativeCodex,
       }, id);
       if (launchedMachineSwarm && made.key) {
@@ -1427,6 +1569,7 @@ export function NewSessionView({
       }
       machineAttempt.settle(null);
       setText("");
+      attach.clear();
       setIssue(null);
       setIssueSource(null);
       // The session is there and open; a first prompt that did not go says why in its transcript too.
@@ -2135,7 +2278,7 @@ export function NewSessionView({
             data-composer-box
             {...attach.dropZoneProps}
           >
-            <DropHint dragging={attach.dragging} />
+            <DropHint dragging={attach.dragging} mentionFiles={attachAnyFile} />
 
             {/* Where: the computer, the project, the branch it starts from, and what was picked to start from. */}
             <div className="flex min-h-9 flex-wrap items-center gap-0.5 px-2 pt-2" data-testid="new-session-header">
@@ -2143,7 +2286,20 @@ export function NewSessionView({
               {machine ? (
                 <>
                   <MachineProjectMenu draft={machine} disabled={busy} />
-                  <MachineBranchMenu draft={machine} base={machineBase} onBase={setMachineBase} disabled={busy} />
+                  {!isGit ? (
+                    machine.project ? (
+                      <span className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground" title="Agents, terminals, and files are available. Git features require a repository.">
+                        <FolderOpen className="size-3.5" /> No Git
+                      </span>
+                    ) : null
+                  ) : useWorktree ? (
+                    <MachineBranchMenu draft={machine} base={machineBase} onBase={setMachineBase} disabled={busy} />
+                  ) : (
+                    <span className="flex min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground" data-testid="machine-current-branch">
+                      <GitBranch className="size-3.5 shrink-0" />
+                      <span className="truncate font-mono">{machine.project?.defaultBranch ?? "current branch"}</span>
+                    </span>
+                  )}
                 </>
               ) : projectless ? (
                 <DropdownMenu {...folderMenu.root}>
@@ -2279,7 +2435,37 @@ export function NewSessionView({
                   onChange={(branch) => startSessionIn(project.path, null, branch)}
                   disabled={busy}
                 />
-              ) : localGit && (pullRequest || checkoutBranch) ? null : (
+              ) : localGit && (pullRequest || checkoutBranch) ? null : cloud && !projectless && !cloud.project?.blank && isGit && useWorktree && cloudPlan?.kind === "reuse" && !!cloudPlan.repository && cloudReuseConnected && cloudModelClient?.hasCapability("git/1") && cloudModelClient?.hasCapability("session-base/1") ? (
+                <>
+                  {branchInfo}
+                  <BaseBranchMenu
+                    projectPath=""
+                    value={cloudBase ?? cloudFallbackBranch}
+                    defaultBranch={cloudFallbackBranch}
+                    onChange={(branch) => setCloudBase(branch === cloudFallbackBranch ? null : branch)}
+                    disabled={busy}
+                    loadBranches={async () => {
+                      const only = (name: string): BranchInfo => ({ name, current: false, remote: false });
+                      if (!cloudModelClient) return [only(cloudFallbackBranch)];
+                      const repo = cloudBranchesRepo(cloudPlan.repository?.directory);
+                      let result: { branches: BranchInfo[]; current: string | null; defaultBranch: string | null };
+                      try {
+                        result = await cloudModelClient.call("git.branches", repo ? { repo } : {});
+                      } catch (err) {
+                        if (repo) result = await cloudModelClient.call("git.branches", {});
+                        else throw err;
+                      }
+                      const listedDefault = result.defaultBranch?.trim() || null;
+                      const listed = listedDefault ?? cloudFallbackBranch;
+                      setCloudDefaultBranch(listedDefault);
+                      const localBranches = result.branches.filter((branch) => !branch.remote);
+                      return localBranches.some((branch) => branch.name === listed) ? localBranches : [only(listed), ...localBranches];
+                    }}
+                    title="The branch the new worktree is made from"
+                    testId="cloud-branch"
+                  />
+                </>
+              ) : (
                 branchInfo
               )}
               {placement.startsNew && cloud?.project && <CloudPlacementChips
@@ -2422,7 +2608,7 @@ export function NewSessionView({
 
               {/* How: what to add, the model, Auto PR; then permissions, the microphone and send. */}
               <div className="flex flex-wrap items-center gap-1 px-2.5 pb-2.5 pt-1" data-testid="new-session-toolbar">
-                {!remote && <AttachButton attach={attach} disabled={busy} hideButton />}
+                {attachAllowed && <AttachButton attach={attach} disabled={busy} hideButton />}
                 <Popover.Root open={plusMenuOpen} onOpenChange={setPlusMenuOpen}>
                   <WithTooltip label="Add context and options" side="top">
                     <Popover.Trigger asChild>
@@ -2449,7 +2635,7 @@ export function NewSessionView({
                       data-testid="new-session-plus-popover"
                       className="z-(--z-menu) w-80 max-w-[calc(100vw-2rem)] max-h-[min(var(--radix-popover-content-available-height),calc(100dvh-24px))] overflow-y-auto overscroll-contain scrollbar-thin rounded-[14px] bg-popover p-1.5 text-xs text-popover-foreground shadow-elevated hairline outline-none motion-safe:data-[state=open]:animate-menu-in"
                     >
-                      {!remote && <PlusRow icon={Paperclip} label="Attach files or images" data-testid="new-session-attach-action" onClick={() => { setPlusMenuOpen(false); void attach.chooseFiles(); }} />}
+                      {attachAllowed && <PlusRow icon={Paperclip} label={attachAnyFile ? "Attach files or images" : "Attach images"} data-testid="new-session-attach-action" onClick={() => { setPlusMenuOpen(false); void attach.chooseFiles(); }} />}
                       {(remote ? !!remoteFiles : projectless ? !!quickCwd : !!project) && (
                         <PlusRow icon={AtSign} label="Mention a file" hint="@" data-testid="new-session-mention-trigger" onClick={() => { setPlusMenuOpen(false); picker.startMention(); }} />
                       )}
@@ -2479,25 +2665,26 @@ export function NewSessionView({
                         />
                       )}
 
-                      {!machine && !projectless && isGit && ((!preset?.cwd && (cloud || (project && !pullRequest && !checkoutBranch))) || compact) && (
+                      {!projectless && isGit && ((!preset?.cwd && (cloud || (machine && !!machine.project) || (project && !pullRequest && !checkoutBranch))) || compact) && (
                         <>
                           <div className="mx-2.5 my-1.5 border-t border-hairline" />
                           <div className="flex flex-col gap-2 px-2.5 py-1" data-testid="worktree-section">
-                            {!preset?.cwd && (cloud || (project && !pullRequest && !checkoutBranch)) && (
+                            {!preset?.cwd && (cloud || (machine && !!machine.project) || (project && !pullRequest && !checkoutBranch)) && (
                               <label className="flex items-center justify-between gap-3 text-xs">
                                 <span className="min-w-0">
                                   <span className="block text-foreground">Work on a copy</span>
                                   <span className="block text-muted-foreground">
                                     {useWorktree
                                       ? "A new branch and folder, named after the task."
-                                      : `Works directly on ${cloud ? "the workspace's checkout" : (status?.branch ?? "the current branch")}.`}
+                                      : `Works directly on ${machine ? (machine.project?.defaultBranch ?? "the project's checkout") : cloud ? "the workspace's checkout" : (status?.branch ?? "the current branch")}.`}
                                   </span>
                                 </span>
                                 <Switch
-                                  aria-label={cloud ? "New worktree on the cloud VM" : "Start on a new branch in a worktree"}
+                                  aria-label={machine ? "New worktree on the machine" : cloud ? "New worktree on the cloud VM" : "Start on a new branch in a worktree"}
                                   checked={!!useWorktree}
                                   onCheckedChange={(on) => {
-                                    if (cloud) setUseWorktree(on);
+                                    if (machine) setMachineUseWorktree(on);
+                                    else if (cloud) setUseWorktree(on);
                                     else if (project) pickBranch(on ? { kind: "new" } : { kind: "open", cwd: project.path });
                                   }}
                                 />
@@ -2600,7 +2787,7 @@ export function NewSessionView({
                   </span>
                 )}
 
-                {!machine && !projectless && !compact && <LaunchAutoPrMenu launch={pipelineLaunch} project={cloud ? undefined : project ?? undefined} disabled={busy} />}
+                {!projectless && !compact && <LaunchAutoPrMenu launch={pipelineLaunch} project={remote ? undefined : project ?? undefined} disabled={busy} />}
 
                 <div className="ml-auto flex shrink-0 items-center gap-1">
                   {!vendorCloudActive && (

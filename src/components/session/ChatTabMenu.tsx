@@ -66,14 +66,18 @@ const TAB_POSITION_SHORTCUTS = [
 const MENU_WIDTH = 328;
 const MENU_MARGIN = 8;
 
-function statusWord(status: ReturnType<typeof peerStatus>): string {
+function isTabUnread(tab: AgentPeer): boolean {
+  return Boolean(tab.tab.markedUnread) || peerStatus(tab) === "completed";
+}
+
+function statusWord(status: ReturnType<typeof peerStatus>, unread: boolean): string {
   switch (status) {
     case "in_progress":
       return "Working";
     case "waiting":
       return "Needs you";
     default:
-      return "Idle";
+      return unread ? "Unread" : "Idle";
   }
 }
 
@@ -205,6 +209,7 @@ export function ChatTabMenu({
   const otherTabs = chatTabs.filter((tab) => tab.key !== activePeer.key);
   const otherNeedsYou = otherTabs.some((tab) => peerStatus(tab) === "waiting");
   const otherWorking = !otherNeedsYou && otherTabs.some((tab) => peerStatus(tab) === "in_progress");
+  const otherUnread = !otherNeedsYou && !otherWorking && otherTabs.some(isTabUnread);
 
   // Compute split availability against chat-only panes (matches #2043 WorkspacePanes / TabMenu).
   const chatKeys = chatTabs.map((tab) => tab.key);
@@ -305,7 +310,7 @@ export function ChatTabMenu({
         type="button"
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={`Chats in this session (${activeIndex + 1} of ${chatTabs.length}): ${activeLabel}${otherNeedsYou ? ". Another chat needs you" : otherWorking ? ". Another chat is working" : ""}`}
+        aria-label={`Chats in this session (${activeIndex + 1} of ${chatTabs.length}): ${activeLabel}${otherNeedsYou ? ". Another chat needs you" : otherWorking ? ". Another chat is working" : otherUnread ? ". Another chat is unread" : ""}`}
         onClick={() => setOpen((current) => !current)}
         data-testid="session-chat-tab-menu-trigger"
         className={cn(
@@ -326,6 +331,13 @@ export function ChatTabMenu({
           <span
             aria-label="Another chat is working"
             data-testid="session-chat-tab-menu-dot-working"
+            className="size-1.5 shrink-0 rounded-full bg-info"
+          />
+        )}
+        {otherUnread && (
+          <span
+            aria-label="Another chat is unread"
+            data-testid="session-chat-tab-menu-dot-unread"
             className="size-1.5 shrink-0 rounded-full bg-info"
           />
         )}
@@ -376,6 +388,8 @@ export function ChatTabMenu({
               const isEditing = editingKey === tab.key;
               const label = labelOf(tab);
               const status = peerStatus(tab);
+              const unread = isTabUnread(tab);
+              const leadingUnread = !isActive && status !== "waiting" && status !== "in_progress" && unread;
               const shortcutId: ShortcutId | null =
                 index < TAB_POSITION_SHORTCUTS.length
                   ? TAB_POSITION_SHORTCUTS[index]!
@@ -459,21 +473,36 @@ export function ChatTabMenu({
                         <span className="size-2 rounded-full bg-warning" />
                       ) : status === "in_progress" ? (
                         <span className="size-2 rounded-full bg-info" />
+                      ) : leadingUnread ? (
+                        <span
+                          aria-label="Unread"
+                          data-testid={`chat-tab-unread-${tab.id}`}
+                          className="size-1.5 rounded-full bg-info"
+                        />
                       ) : (
                         <span className="size-1.5 rounded-full bg-muted-foreground/40" />
                       )}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className={cn("block truncate text-xs", isActive ? "font-medium text-foreground" : "text-foreground/90")}>
-                        {label}
+                      <span className="flex items-center gap-1.5">
+                        <span className={cn("min-w-0 truncate text-xs", isActive || unread ? "font-medium text-foreground" : "text-foreground/90")}>
+                          {label}
+                        </span>
+                        {unread && !leadingUnread && (
+                          <span
+                            aria-label="Unread"
+                            data-testid={`chat-tab-unread-${tab.id}`}
+                            className="size-1.5 shrink-0 rounded-full bg-info"
+                          />
+                        )}
                       </span>
                       <span
                         className={cn(
                           "block truncate text-2xs",
-                          status === "waiting" ? "text-warning" : status === "in_progress" ? "text-info" : "text-faint",
+                          status === "waiting" ? "text-warning" : status === "in_progress" || unread ? "text-info" : "text-faint",
                         )}
                       >
-                        {harnessLabel(tab.tab.harness)} · {statusWord(status)}
+                        {harnessLabel(tab.tab.harness)} · {statusWord(status, unread)}
                       </span>
                     </span>
                   </button>

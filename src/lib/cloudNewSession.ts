@@ -1,9 +1,12 @@
-import { api, experimental, type AccountStatus, type CloudWorkspaceLaunchInput, type CloudWorkspaceProviderId, type CloudWorkspaceQuota, type CloudWorkspaceQuote, type CloudWorkspaceSetup, type CloudWorkspaceSnapshot } from "@/lib/api";
+import { api, experimental, type AccountStatus, type CloudWorkspaceLaunchInput, type CloudWorkspaceProviderId, type CloudWorkspaceQuota, type CloudWorkspaceQuote, type CloudWorkspaceSetup, type CloudWorkspaceSnapshot, type FileInput, type ImageInput } from "@/lib/api";
 import { primeSharedPrompts, withNewChatPrompts } from "@/lib/sharedSetups";
 import { initialSessionTitle } from "@/lib/sessionNames";
 import { getAccount } from "@/lib/account";
 import { isMultiOrg } from "@/lib/multiOrg";
-import { getCloudAgents, newCloudAgentTab } from "@/lib/cloudAgents";
+import { getCloudAgents, newCloudAgentTab, sendToCloudAgent } from "@/lib/cloudAgents";
+import { CLOUD_FILES_OLD_RUNTIME, CLOUD_IMAGES_OLD_RUNTIME, CloudImageError } from "@/lib/cloudComposer";
+import { uploadPreStartAttachments } from "@/lib/machineNewSession";
+import { automates, launchOptions } from "@/lib/pipelineLaunch";
 import { takeStartedPipeline } from "@/lib/cloudPipelines";
 import { cloudOrgArg, defaultOrgId, findCloudWorkspace, getCloudCatalog, isChanging, rememberCreatedWorkspace, subscribeCloudCatalog } from "@/lib/cloudCatalog";
 import {
@@ -60,6 +63,12 @@ export interface CloudSessionRequest {
   mode: string;
   prompt: string;
   useWorktree: boolean;
+  /** `session-base/1`: the branch a new worktree is cut from on an existing cloud VM; default branch without it. */
+  baseRef?: string | null;
+  /** Pre-start images attached to the first prompt (`composer/6`, or fallback post-create send on `composer/3`). */
+  images?: ImageInput[];
+  /** Pre-start files attached to the first prompt (`composer/6`, or fallback post-create send on `composer/4`). */
+  files?: FileInput[];
   /** The session's title; the prompt's first line otherwise. */
   title?: string;
   /** Started from an issue (#433): named after it, and carried on to a pull request unless `pipeline` is false. */
@@ -213,6 +222,32 @@ export async function startInWorkspace(
     // Settings → Experimental → Native Codex follows the reader into a workspace (#644).
     const nativeCodex = (await experimental.nativeCodexFor(request.agent)) || undefined;
     if (request.prompt.trim()) await primeSharedPrompts(`cloud:${orgId}`);
+    const effectivePrompt = request.prompt.trim() ? withNewChatPrompts(request.prompt, `cloud:${orgId}`) : undefined;
+    const standalonePipeline = !issue && automates(request.pipeline);
+    const images = request.images ?? [];
+    const files = request.files ?? [];
+    const hasAttachments = images.length > 0 || files.length > 0;
+    let preStartAttachments: { images?: string[]; files?: string[] } = {};
+    let deferredSend = false;
+    if (hasAttachments) {
+      if (client.hasCapability("composer/6")) {
+        const { imageIds, fileIds } = await uploadPreStartAttachments(client, images, files, {
+          oldImages: CLOUD_IMAGES_OLD_RUNTIME,
+          oldFiles: CLOUD_FILES_OLD_RUNTIME,
+        });
+        preStartAttachments = {
+          ...(imageIds.length ? { images: imageIds } : {}),
+          ...(fileIds.length ? { files: fileIds } : {}),
+        };
+      } else {
+        if (images.length > 0 && !client.hasCapability("composer/3")) throw new CloudImageError(CLOUD_IMAGES_OLD_RUNTIME);
+        if (files.length > 0 && !client.hasCapability("composer/4")) throw new CloudImageError(CLOUD_FILES_OLD_RUNTIME);
+        if (issue || standalonePipeline) {
+          throw new CloudImageError("This cloud VM runs an older TerminalX that cannot attach files while starting Auto PR or an issue. Update it, or send attachments after the session starts.");
+        }
+        deferredSend = true;
+      }
+    }
     const params = {
       nativeCodex,
       agent: request.agent,
@@ -221,14 +256,16 @@ export async function startInWorkspace(
       mode: request.mode || undefined,
       title: request.title || titleOf(request.prompt) || undefined,
       // PRO-154: general instructions and branch names, this organization's then the person's.
-      prompt: request.prompt.trim() ? withNewChatPrompts(request.prompt, `cloud:${orgId}`) : undefined,
+      prompt: deferredSend ? undefined : effectivePrompt,
       useWorktree: request.useWorktree,
+      ...(request.useWorktree && request.baseRef && client.hasCapability("session-base/1") ? { baseRef: request.baseRef } : {}),
       ...(plan.repository ? { repository: { identity: plan.repository.identity, directory: plan.repository.directory! } } : {}),
-      ...(request.pipeline?.resolveConflicts ? { pipeline: true, pipelineOptions: { ...request.pipeline, autoMerge: false }, pipelineSettings: request.pipelineSettings as unknown as Record<string, unknown> } : {}),
+      ...(standalonePipeline && request.pipeline ? { pipeline: true, pipelineOptions: { ...launchOptions(request.pipeline), autoMerge: false }, pipelineSettings: request.pipelineSettings as unknown as Record<string, unknown> } : {}),
       ...(issue
         ? { issue: issue.ref, issueBody: issue.body, worktreeName: issue.worktreeName, pipeline: issue.pipeline, pipelineSettings: issue.settings as unknown as Record<string, unknown>,
-            ...(issue.pipeline && request.pipeline ? { pipelineOptions: { ...request.pipeline, autoMerge: false } } : {}) }
+            ...(issue.pipeline && request.pipeline ? { pipelineOptions: { ...launchOptions(request.pipeline), autoMerge: false } } : {}) }
         : {}),
+      ...preStartAttachments,
     };
     let created: Awaited<ReturnType<typeof newCloudAgentTab>>;
     try {
@@ -236,7 +273,10 @@ export async function startInWorkspace(
     } catch (error) {
       // A workspace whose folder has no Git repository cannot cut a worktree; the session works in the folder.
       if (plan.repository || !request.useWorktree || !worktreeRefused(error)) throw error;
-      created = await newCloudAgentTab(scope, client, { ...params, useWorktree: false });
+      created = await newCloudAgentTab(scope, client, { ...params, useWorktree: false, baseRef: undefined });
+    }
+    if (deferredSend) {
+      await sendToCloudAgent(scope, created.tabId, effectivePrompt ?? "", client, images, { files });
     }
     const tabId = created.tabId;
     if (created.pipeline) takeStartedPipeline(target, created.pipeline);
