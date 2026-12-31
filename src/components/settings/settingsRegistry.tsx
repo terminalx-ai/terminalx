@@ -1223,6 +1223,12 @@ export const SETTINGS_ROWS = [
     storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.readyToMergeNotifications" },
   }),
   defineSetting({
+    id: "notifications.island", section: "notifications", title: "Island at the top of the screen", macOnly: true,
+    description: "Shows what your agents do beside the notch, and opens instead of a banner when one needs you.",
+    searchTerms: ["notch", "dynamic island", "menu bar", "approve", "allow", "banner", "overlay"], scope: "user",
+    storage: { kind: "file", location: "$TERMINALX_HOME/settings.json#preferences.island" },
+  }),
+  defineSetting({
     id: "general.sounds", section: "notifications", title: "Sounds",
     description: "A short tone when an agent finishes or needs you.",
     searchTerms: ["mute", "silence", "noise", "quiet", "notifications", "general", "sounds", "completion", "sound", "volume", "chime", "audio", "bell"], scope: "user",

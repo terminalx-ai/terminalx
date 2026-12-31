@@ -92,10 +92,10 @@ class TxLiveActivitiesModule : Module() {
   private fun accentColorFor(status: String, privacyMode: String): Int {
     if (privacyMode == "nothing") return 0xFFA0A0A6.toInt()
     return when (status) {
-      "starting", "running" -> 0xFF5B8DEF.toInt()
-      "waiting_for_approval", "waiting_for_input" -> 0xFFD6A744.toInt()
-      "completed" -> 0xFF55B979.toInt()
-      "failed" -> 0xFFDB695F.toInt()
+      "starting", "running" -> 0xFF7DB0FF.toInt()
+      "waiting_for_approval", "waiting_for_input" -> 0xFFF2B95A.toInt()
+      "completed" -> 0xFF62D991.toInt()
+      "failed" -> 0xFFFF7A7A.toInt()
       else -> 0xFFA0A0A6.toInt()
     }
   }

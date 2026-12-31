@@ -106,6 +106,7 @@ pub(crate) const CONSTRAINTS: &[Constraint] = &[
     one_of("preferences.updateChannel", &["stable", "beta"]),
     one_of("preferences.sendKey", &["enter", "mod+enter"]),
     one_of("preferences.completionSound", &["none", "soft-chime", "two-tone", "glass-tap", "typewriter-bell", "shutter-click", "raccoon-chirp", "bubble-pop", "wood-block"]),
+    one_of("preferences.island", &["everything", "sessionName", "nothing", "off"]),
     one_of("preferences.fontScale", &["sm", "md", "lg"]),
     whole("preferences.appZoom", 50, 300, "expected a zoom percentage from 50 to 300"),
     one_of("preferences.codeFont", &["geist-mono", "ia-writer-mono", "custom"]),

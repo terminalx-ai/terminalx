@@ -105,6 +105,7 @@ One thing has one name, on the desktop, on the phone and in Settings. Look here 
 | Bot | The tab of the right panel, in a bot's chat, with its Work, Chats, Apps and Settings | Inspector |
 | Check-in | A bounded, scheduled follow-up a bot sets in its chat | Wake, poll, cron |
 | Share… | Letting other people into a session | Share session… |
+| Island | What the sessions do, beside a notch or a phone's camera | Dynamic Island, notch, overlay |
 | Mark as read, Mark as unread | | Mark read, mark unread |
 
 - Sentence case everywhere, menus included. Capitals are for names of products, agents, people and organizations, for buttons quoted in a sentence, and for keys.
