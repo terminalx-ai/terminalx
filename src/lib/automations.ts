@@ -125,8 +125,10 @@ export function loadAutomationRuns(automationId: string): Promise<AutomationRun[
   const request = automationsApi
     .runs(automationId)
     .then((runs) => {
-      set({ runs: { ...state.runs, [automationId]: runs } });
-      return runs;
+      // Do not resurrect a pending run that `automation_run_removed` dropped while this read was in flight.
+      const visible = runs.filter((run) => !removedRuns.has(run.runId));
+      set({ runs: { ...state.runs, [automationId]: visible } });
+      return visible;
     })
     .finally(() => {
       loading.delete(automationId);

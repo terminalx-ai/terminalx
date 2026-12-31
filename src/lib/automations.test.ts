@@ -11,11 +11,12 @@ vi.mock("@tauri-apps/api/event", () => ({
 const noteAutomationFailure = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/notify", () => ({ noteAutomationFailure }));
 const runNow = vi.hoisted(() => vi.fn());
+const runs = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api", () => ({
-  automationsApi: { list: vi.fn(async () => []), issueStates: vi.fn(async () => []), runNow },
+  automationsApi: { list: vi.fn(async () => []), issueStates: vi.fn(async () => []), runNow, runs },
 }));
 
-const { bootAutomations, getAutomationStore, runAutomationNow } = await import("./automations");
+const { bootAutomations, getAutomationStore, loadAutomationRuns, runAutomationNow } = await import("./automations");
 
 function run(runId: string, runNumber: number): AutomationRun {
   return { runId, runNumber, automationId: "a1", trigger: "manual", status: "pending", repeatCount: 1 };
@@ -49,6 +50,19 @@ describe("automation run history", () => {
     });
     await runAutomationNow("a1");
     expect(getAutomationStore().runs.a1.some((value) => value.runId === "folded")).toBe(false);
+  });
+
+  it("does not let an in-flight runs load bring back a pending run already removed", async () => {
+    await bootAutomations();
+    let resolveRuns!: (value: AutomationRun[]) => void;
+    runs.mockImplementationOnce(() => new Promise<AutomationRun[]>((resolve) => { resolveRuns = resolve; }));
+
+    const pending = loadAutomationRuns("a1");
+    handlers.get("automation_run_removed")!({ payload: { automationId: "a1", runId: "stale-pending" } });
+    resolveRuns([run("stale-pending", 10), { ...run("kept", 9), status: "failed", repeatCount: 2 }]);
+    await pending;
+
+    expect(getAutomationStore().runs.a1.map((value) => value.runId)).toEqual(["kept"]);
   });
 });
 
