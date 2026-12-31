@@ -1473,15 +1473,15 @@ impl ControlService {
             .and_then(Value::as_u64)
             .map_or(crate::swarm_board::SWARM_WAIT_CATCH_UP_LIMIT, |n| (n as usize).clamp(1, 500));
         let (include_briefs, include_killed) = Self::roster_flags(&params);
-        // Only what is handed over counts as read; the rest wakes it again.
-        let read = match since {
-            Some(since) => mgr.read_for_member_keeping_rest(&swarm_id, &member_name, since, limit),
-            // What it has not read, and when there is nothing of that, the newest.
-            None => mgr.get_swarm_team(&swarm_id)
-                .map(|snap| snap.workers.iter().find(|m| m.name == member_name).map_or(0, |m| m.last_read_seq))
-                .and_then(|since| mgr.read_for_member_keeping_rest(&swarm_id, &member_name, since, limit))
-                .and_then(|read| if read.messages.is_empty() { mgr.newest_for_member(&swarm_id, &member_name, limit) } else { Ok(read) }),
-        };
+        // Only what is handed over counts as read; the rest wakes it again. So it begins at the first one not read,
+        // also when the agent names a later place: it may take the head it was told for what it has read.
+        let mark = mgr.get_swarm_team(&swarm_id).ok()
+            .and_then(|snap| snap.workers.into_iter().find(|m| m.name == member_name))
+            .map_or(0, |m| m.last_read_seq);
+        let asked = since.filter(|since| *since > 0);
+        let read = mgr.read_for_member_keeping_rest(&swarm_id, &member_name, asked.map_or(mark, |since| since.min(mark)), limit)
+            // With no place named and nothing left to read, the newest.
+            .and_then(|read| if asked.is_none() && read.messages.is_empty() { mgr.newest_for_member(&swarm_id, &member_name, limit) } else { Ok(read) });
 
         match read {
             Ok(read) => {
@@ -1525,7 +1525,8 @@ impl ControlService {
         let since = params
             .get("since")
             .and_then(Value::as_u64)
-            .unwrap_or(current_last_read);
+            // From what it has read: a message between that and a later place would wake it no more.
+            .map_or(current_last_read, |since| since.min(current_last_read));
 
         let mode = match params.get("mode").and_then(Value::as_str).map(str::trim) {
             Some(s) if s.eq_ignore_ascii_case("mentions") => crate::swarm_board::SwarmWakeMode::Mentions,
@@ -2240,6 +2241,16 @@ mod swarm_mcp_tests {
         assert_eq!(texts(&unread()), ["late 1"]);
         let newest = texts(&unread());
         assert_eq!((newest.len(), newest.last().map(String::as_str)), (cap, Some("late 1")), "all read: the newest ones");
+
+        // An agent that was given a part, and names the head it was told: the rest is still shown to it, and still wakes it.
+        for n in 0..3 { mgr.post_message(&swarm_id, "user", format!("@coordinator more {n}")).unwrap(); }
+        let part = read(json!({"since": 0, "limit": 1}));
+        assert_eq!((texts(&part), &part["more"]), (vec!["@coordinator more 0".to_string()], &json!(true)));
+        let waits = service.execute_for_tests("mcp.swarm_wait", json!({"since": part["head"], "caller": caller})).unwrap();
+        assert_eq!(waits["parked"], true, "{waits}");
+        let nudged = mgr.get_swarm_team(&swarm_id).unwrap().workers.iter().find(|m| m.name == "coordinator").unwrap().last_nudged_seq;
+        assert_eq!(json!(nudged), part["head"], "it is woken for the rest at once");
+        assert_eq!(texts(&read(json!({"since": part["head"]}))), ["@coordinator more 1", "@coordinator more 2"]);
     }
 
     #[test]

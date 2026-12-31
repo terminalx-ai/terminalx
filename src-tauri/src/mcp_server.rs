@@ -1040,7 +1040,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "since": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Return messages with sequence number strictly greater than `since` (default: what you have not read yet, or the newest messages when you have read all)."
+                        "description": "Return messages with sequence number strictly greater than `since` (default: what you have not read yet, or the newest messages when you have read all). Messages you have not read come first, also when they are older than `since`."
                     },
                     "limit": {
                         "type": "integer",
