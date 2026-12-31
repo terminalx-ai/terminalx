@@ -71,7 +71,7 @@ import { rememberedRuntimeReading, useCloudModelClient, useRuntimeModels } from 
 import { cloudInstalledHarnesses } from "@/lib/cloudHarnesses";
 import { chooseMode } from "@/lib/dialogs";
 import { getFavourites, type ModelSwitchRequest } from "@/lib/favourites";
-import { useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
+import { sayNoFavourite, useFavouriteModelShortcuts } from "@/lib/favouriteShortcuts";
 import { useSessionAgent } from "@/lib/useSessionAgent";
 import { EFFORT_LABEL, FIRST_RUN_PERMISSION_MODE, PERMISSION_MODES, runningModelName, useModels } from "@/lib/models";
 import { buildUnifiedModelChoices } from "@/lib/modelLoadouts";
@@ -558,6 +558,8 @@ export function NewSessionView({
   }, [modal, text]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The page was opened to start a team, and where it runs now has none. */
+  const [teamWanted, setTeamWanted] = useState(false);
   const [swarmError, setSwarmError] = useState<"empty" | "invalid_workers" | null>(null);
   useEffect(() => {
     preloadChatChunks();
@@ -984,10 +986,13 @@ export function NewSessionView({
   useEffect(() => {
     if (!pendingPrompt) return;
     takeNewSessionPrompt?.(pendingPrompt.nonce);
-    setText(pendingPrompt.text);
-    const end = pendingPrompt.text.length;
+    // "New team" turns Team mode on over what is in the box already, and types no command where there are no teams.
+    setTeamWanted(!!pendingPrompt.team);
+    const next = !pendingPrompt.team ? pendingPrompt.text : !swarmAllowed || parseSwarmCommand(text) !== null ? text : toggleSwarmSlashPrefix(text);
+    setText(next);
+    const end = next.length;
     // A prompt with a part left to fill in, <like this>, arrives with that part selected.
-    const blank = /<[^<>\n]+>/.exec(pendingPrompt.text);
+    const blank = pendingPrompt.team ? null : /<[^<>\n]+>/.exec(next);
     setCaret(blank ? blank.index + blank[0].length : end);
     const focusComposer = () => {
       const field = ref.current;
@@ -2201,7 +2206,7 @@ export function NewSessionView({
   useFavouriteModelShortcuts((index) => {
     if (ref.current?.closest('[inert], [aria-hidden="true"]')) return;
     const favourite = getFavourites()[index];
-    if (!favourite) return false;
+    if (!favourite) return sayNoFavourite(index);
     pickModelChoice({ provider: favourite.provider, model: favourite.model, effort: favourite.effort, fast: favourite.fast, source: "shortcut" });
   }, { enabled: !busy && !launchProgress, priority: modal ? 1 : undefined });
   const modelText = menuSelection.unavailableModel
@@ -2212,7 +2217,15 @@ export function NewSessionView({
   const effortText = menuSelection.effort ? (EFFORT_LABEL[menuSelection.effort] ?? menuSelection.effort) : null;
   const permission = PERMISSION_MODES.find((m) => m.id === menuSelection.mode);
   const modeText = permission?.label ?? menuSelection.mode;
-  const swarmDraftActive = parseSwarmCommand(text) !== null;
+  const teamDraft = parseSwarmCommand(text);
+  const swarmDraftActive = teamDraft !== null;
+  const teamUndescribed = swarmAllowed && teamDraft?.goal === "" && !hasImages;
+  // Asked for on a machine or a VM without teams, Team mode comes on once the reader picks a place that has them.
+  useEffect(() => {
+    if (!teamWanted || !swarmAllowed) return;
+    setTeamWanted(false);
+    setText((now) => (parseSwarmCommand(now) !== null ? now : toggleSwarmSlashPrefix(now)));
+  }, [teamWanted, swarmAllowed]);
 
   const firstName = account.state === "signed-in"
     ? (account.identity?.name?.trim().split(/\s+/)[0] || null)
@@ -2526,6 +2539,18 @@ export function NewSessionView({
               </p>
             )}
 
+            {teamWanted && !swarmAllowed ? (
+              <p role="status" data-testid="new-team-unavailable" className="px-4 pt-1.5 text-xs text-muted-foreground">
+                There are no teams {machine ? `on ${machine.name}` : "in this VM"} yet. Pick a project on this computer to start one.
+              </p>
+            ) : teamUndescribed && (
+              <p role="note" data-testid="new-team-hint" className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-1.5 text-xs text-muted-foreground">
+                {projectless && !quickCwd
+                  ? <>A team works in a project. Add one first.<Button type="button" size="xs" variant="secondary" disabled={busy} onClick={() => void pickProject()}>Add a project…</Button></>
+                  : "A main agent splits the task and starts the others."}
+              </p>
+            )}
+
             <div className="relative">
               <div className="relative px-4 pb-1.5 pt-2">
                 {prMention.menu}
@@ -2539,12 +2564,19 @@ export function NewSessionView({
                 )}
                 <div className="relative min-w-0">
                 {commandChip.overlay}
+                {/* The box holds the command, so its own placeholder does not show: the question stands where the task begins. */}
+                {teamUndescribed && !/\S\s*\n/.test(text) && (
+                  <span aria-hidden data-testid="new-team-question" className="pointer-events-none absolute inset-x-0 top-0 block overflow-hidden text-sm leading-6 text-ellipsis whitespace-pre" style={commandChip.textStyle}>
+                    <span className="invisible">{text.replace(/\s*$/, " ")}</span><span className="text-placeholder">What should the team do?</span>
+                  </span>
+                )}
                 <textarea
                   ref={ref}
                   autoFocus
                   aria-label="Prompt"
                   aria-invalid={!!currentSwarmProblem || undefined}
                   aria-describedby={currentSwarmProblem ? "new-session-swarm-problem" : undefined}
+                  aria-description={teamUndescribed ? "What should the team do?" : undefined}
                   disabled={busy}
                   data-new-session-prompt
                   {...textProps}

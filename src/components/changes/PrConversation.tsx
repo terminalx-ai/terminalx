@@ -75,6 +75,9 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
   const [editing, setEditing] = useState(false);
   const [editBase, setEditBase] = useState<{ title: string; body: string } | null>(null);
   const [approval, setApproval] = useState<string | null>(null);
+  /** The account "Ask for changes" would write as, while its dialog is open. What was written stays until it is sent. */
+  const [asking, setAsking] = useState<string | null>(null);
+  const [wanted, setWanted] = useState("");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [query, setQuery] = useState("");
@@ -153,9 +156,11 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [access, canRefresh, source, query]);
 
-  const act = async (action: PrConversationAction) => {
-    if (!access.client || busy.current || !source.canWrite) return;
-    if (action.kind === "approve" ? (!canApprove || action.viewer !== data?.viewer) : (!editable || (action.kind !== "edit" && !open))) return;
+  /** Whether GitHub took it. */
+  const act = async (action: PrConversationAction): Promise<boolean> => {
+    if (!access.client || busy.current || !source.canWrite) return false;
+    const review = action.kind === "approve" || action.kind === "requestChanges";
+    if (review ? (!canReview || action.viewer !== data?.viewer) : (!editable || (action.kind !== "edit" && !open))) return false;
     busy.current = true;
     sequence.current++;
     setWorking(true);
@@ -163,7 +168,7 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
     setActionError(null);
     try {
       const update = await access.client.act(action);
-      if (!alive.current) return;
+      if (!alive.current) return true;
       if (action.kind === "edit") {
         setData((value) => value && { ...value, title: action.title, body: action.body });
         changed.current(action.title, action.body);
@@ -179,8 +184,10 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
         changed.current(next.title, next.body);
         setError(null);
       } else if (update?.error) setError(update.error);
+      return true;
     } catch (error) {
       if (alive.current) setActionError(source.errorMessage(error));
+      return false;
     } finally {
       busy.current = false;
       if (alive.current) setWorking(false);
@@ -189,13 +196,15 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
 
   const editable = source.canWrite && !!access.client && !!data?.canEdit;
   const open = data?.state === "OPEN";
-  const canApprove = !!(open && source.canWrite && access.client && !source.cloud && row.association?.scope.kind !== "cloud" && data.viewer && !data.viewer.toLowerCase().endsWith("[bot]") && data.viewer.toLowerCase() !== data.author.toLowerCase());
+  // Approving and asking for changes are both a review: only by a person, and never of their own pull request.
+  const canReview = !!(open && source.canWrite && access.client && !source.cloud && row.association?.scope.kind !== "cloud" && data.viewer && !data.viewer.toLowerCase().endsWith("[bot]") && data.viewer.toLowerCase() !== data.author.toLowerCase());
   const candidates = results.filter((login) => login.toLowerCase() !== data?.author.toLowerCase());
   const items = useMemo(() => order === "oldest" ? data?.activity ?? [] : [...(data?.activity ?? [])].reverse(), [data?.activity, order]);
+  const askingNow = asking !== null && asking === data?.viewer && canReview;
   if (!source.conversation) return null;
   const pr = row.pr!;
   const alerts = <>
-    {actionError && <div role="alert" className="rounded-md bg-destructive/10 p-2 text-destructive">{actionError}</div>}
+    {actionError && !askingNow && <div role="alert" className="rounded-md bg-destructive/10 p-2 text-destructive">{actionError}</div>}
     {(access.error || error) && <div role="alert" className="rounded-md bg-destructive/10 p-2 text-destructive">{access.error || error}<Button size="xs" variant="ghost" disabled={working || loading} onClick={() => setRevision((value) => value + 1)}>Retry</Button></div>}
   </>;
   if (merged) return <div className="flex min-w-0 flex-col gap-3 text-xs" aria-label={`Conversation for PR #${pr.number}`} aria-busy={loading}>
@@ -214,19 +223,38 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
     {alerts}
     {!data && !error && !access.error && <p className="tx-late text-faint">Loading conversation…</p>}
     {data && <section aria-label="Review">
-      <SectionHead title="Review"
+      <SectionHead wrap title="Review"
         summary={[approved && `${approved} approved`, changes && `${changes} changes requested`, waiting && `${waiting} waiting`, data.unresolvedThreads && `${data.unresolvedThreads} unresolved`].filter(Boolean).join(" · ")}
         action={<>
-          {canApprove && <SectionAction onClick={() => setApproval(data.viewer)} disabled={working}><Check className="size-3" />Approve</SectionAction>}
+          {canReview && <SectionAction onClick={() => setApproval(data.viewer)} disabled={working}><Check className="size-3" />Approve</SectionAction>}
+          {canReview && <SectionAction onClick={() => { setActionError(null); setAsking(data.viewer); }} disabled={working}><MessageSquare className="size-3" />Ask for changes</SectionAction>}
           {canRequest && <SectionAction aria-expanded={requesting} onClick={() => { setRequesting((value) => !value); setQuery(""); }} disabled={working}><UserPlus className="size-3" />Request</SectionAction>}
         </>} />
-      <Dialog open={approval !== null && approval === data.viewer && canApprove} onOpenChange={(show) => { if (!show) setApproval(null); }}>
+      <Dialog open={approval !== null && approval === data.viewer && canReview} onOpenChange={(show) => { if (!show) setApproval(null); }}>
         <DialogContent>
           <DialogHeader><DialogTitle>Approve pull request #{pr.number}?</DialogTitle>
             <DialogDescription>This submits an approving review on GitHub as {approval}.</DialogDescription>
           </DialogHeader>
-          <p className="text-sm">{data.title}</p>
+          <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{data.title}</p>
           <DialogFooter><Button variant="ghost" onClick={() => setApproval(null)}>Cancel</Button><Button variant="accent" disabled={working} onClick={() => { const viewer = approval; setApproval(null); if (viewer) void act({ kind: "approve", viewer }); }}>Confirm approval</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={askingNow} onOpenChange={(show) => { if (!show && !working) setAsking(null); }}>
+        <DialogContent>
+          <form className="contents" onSubmit={(event) => {
+            event.preventDefault();
+            if (asking && wanted.trim()) void act({ kind: "requestChanges", viewer: asking, body: wanted.trim() }).then((sent) => { if (sent && alive.current) { setAsking(null); setWanted(""); } });
+          }}>
+            <DialogHeader><DialogTitle>Ask for changes on pull request #{pr.number}</DialogTitle>
+              <DialogDescription>This sends a review on GitHub as {asking}.</DialogDescription>
+            </DialogHeader>
+            <p className="mb-2 text-sm text-muted-foreground [overflow-wrap:anywhere]">{data.title}</p>
+            <label className="grid gap-1.5 text-sm font-medium">What should change?
+              <textarea autoFocus value={wanted} onChange={(event) => setWanted(event.target.value)} disabled={working} rows={6} maxLength={65_536} className="tx-field min-h-24 w-full resize-y p-2 text-sm font-normal outline-none" />
+            </label>
+            {actionError && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">Not sent. What you wrote is still here. {actionError}</p>}
+            <DialogFooter><Button type="button" variant="ghost" disabled={working} onClick={() => setAsking(null)}>Cancel</Button><Button type="submit" variant="accent" busy={working} disabled={!wanted.trim()}>Send</Button></DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
       <ul className="mt-1.5 flex flex-col gap-0.5">
@@ -277,11 +305,11 @@ function ConversationContent({ source, row, active, refresh, onEdited, onSummary
 }
 
 /** A section's small uppercase heading, a summary after it and its action at the right (design 05.08). */
-export function SectionHead({ title, summary, action }: { title: string; summary?: ReactNode; action?: ReactNode }) {
-  return <div className="flex min-h-5 min-w-0 items-center gap-2">
+export function SectionHead({ title, summary, action, wrap = false }: { title: string; summary?: ReactNode; action?: ReactNode; /** Its actions go to a line of their own where they do not fit, and to a second one where they still do not. */ wrap?: boolean }) {
+  return <div className={cn("flex min-h-5 min-w-0 items-center gap-2", wrap && "flex-wrap gap-y-1")}>
     <h3 className="shrink-0 text-xs font-medium text-foreground">{title}</h3>
     {summary != null && summary !== "" && <span className="min-w-0 truncate text-xs text-muted-foreground">{summary}</span>}
-    {action && <span className="ml-auto flex shrink-0 items-center gap-2.5">{action}</span>}
+    {action && <span className={cn("ml-auto flex items-center gap-2.5", wrap ? "min-w-0 flex-wrap justify-end gap-y-1 [&>button]:whitespace-nowrap" : "shrink-0")}>{action}</span>}
   </div>;
 }
 

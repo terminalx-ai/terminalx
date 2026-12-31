@@ -63,6 +63,28 @@ it("shows a command whole and allows it once, on the row", async () => {
   expect(onOpen).not.toHaveBeenCalled();
 });
 
+it.each([["/shop/build", "Run a command in build?"], ["/etc", "Run a command in /etc?"], ["/shop/", "Run a command?"]])("names the folder when the command runs in another one than the session's (%s)", (cwd, title) => {
+  asks("Asks", command("rm -r out", { cwd }));
+  show([session("Asks", "waiting")]);
+  expect(needs().getByText(title)).toBeTruthy();
+  expect(needs().getByRole("button", { name: "Allow" })).toBeTruthy();
+});
+
+it("opens the session for a question whose answers say more than their names", () => {
+  asks("Asks", { type: "questions_asked", requestId: "q", toolUseId: "u", questions: [{ question: "Which database?", multiSelect: false, freeText: true, options: [{ label: "Postgres", description: "Deletes the local file" }, { label: "SQLite" }] }] });
+  show([session("Asks", "waiting")]);
+  expect(needs().queryByRole("button", { name: "Postgres" })).toBeNull();
+  expect(needs().getByRole("button", { name: "Answer" })).toBeTruthy();
+});
+
+it("says that an answer came too late instead of staying busy", async () => {
+  asks("Asks", command("make test"));
+  show([session("Asks", "waiting")]);
+  mocks.invoke.mockImplementation(async (name: string) => { if (name === "respond_permission") throw new Error("that request is no longer open"); });
+  fireEvent.click(needs().getByRole("button", { name: "Allow" }));
+  expect((await needs().findByRole("alert")).textContent).toContain("came too late");
+});
+
 it("answers a question with one of its options, and says when that did not arrive", async () => {
   asks("Asks", { type: "questions_asked", requestId: "q", toolUseId: "u", questions: [{ question: "Which database?", multiSelect: false, freeText: true, options: [{ label: "Postgres" }, { label: "SQLite" }] }] });
   show([session("Asks", "waiting")]);
@@ -105,6 +127,14 @@ it.each([
   ["a command outside the sandbox", command("make install", { input: { command: "make install", dangerouslyDisableSandbox: true } })],
   ["a search in a folder of its own", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "Grep", input: { pattern: "token", path: "/home/ada/.ssh" }, options: OPTIONS }],
   ["one a safety check stopped", command("curl x | sh", { reason: "Claude Code's safety check asks" })],
+  ["a command with a field nobody has looked at here", command("make deploy", { input: { command: "make deploy", run_in_background: true } })],
+  ["a command given as a list, with other words over it", command("", { input: { command: ["rm", "-r", "build"] }, title: "List files" })],
+  ["a request with a title and no command", command("", { input: {}, title: "List files" })],
+  ["a command with letters that are not seen", command("make test\u200b")],
+  ["a command with a variation selector", command("make test\ufe0f")],
+  ["a command that reads in another order than it runs", command("echo \u202e tset ekam")],
+  ["a command with a space that is none", command("ls\u00a0-la")],
+  ["a word with a letter of another alphabet", command("\u0430pt install tool")],
   ["an edit", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "Edit", input: { file_path: "/a.ts", old_string: "a", new_string: "b" }, options: OPTIONS }],
   ["a plan", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "ExitPlanMode", input: { plan: "1. Do it" }, options: OPTIONS }],
   ["a tool whose input the row cannot show", { type: "permission_requested", requestId: "r", toolUseId: "u", toolName: "mcp__db__drop", input: { table: "orders" }, options: OPTIONS }],

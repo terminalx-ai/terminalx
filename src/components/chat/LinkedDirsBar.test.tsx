@@ -8,6 +8,7 @@ describe("LinkedDirsBar", () => {
   it("shortens macOS and Linux home paths cleanly", () => {
     expect(shortFolderPath("/Users/alice/code/app")).toBe("~/code/app");
     expect(shortFolderPath("/home/bob/work")).toBe("~/work");
+    expect(shortFolderPath("C:\\Users\\bob\\code\\app")).toBe("~/code/app");
     expect(shortFolderPath("/private/tmp/tx-user-preview/.raccoon/swarms/swarm-123")).toBe(
       "/private/tmp/tx-user-preview/.raccoon/swarms/swarm-123",
     );

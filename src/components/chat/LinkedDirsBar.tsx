@@ -1,9 +1,5 @@
-/** Shorten an absolute folder path for chip display (e.g. `/Users/alice/code/app` -> `~/code/app`). */
-export function shortFolderPath(path: string): string {
-  const homeMatch = path.match(/^\/(?:Users|home)\/[^/]+(\/.*)?$/);
-  if (homeMatch) return `~${homeMatch[1] ?? ""}`;
-  return path;
-}
+/** An absolute folder path as a chip shows it (`/Users/alice/code/app` -> `~/code/app`). */
+export { homeLike as shortFolderPath } from "@/lib/homePath";
 
 /**
  * Composer banner for directories linked to this tab via `/add-dir` or

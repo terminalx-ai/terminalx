@@ -89,9 +89,6 @@ const MAX_SETTINGS: usize = 1000;
 pub const BUSY_SKIP: &str = "Skipped: its previous run had not finished.";
 /// A due run skipped because the duty's previous run asked its owner something they have not answered.
 pub const WAITING_SKIP: &str = "Skipped: its previous run waits for your answer.";
-/// Keys of a run's record: since when it waits for its owner, and how many seconds it waited before that.
-const WAITING_SINCE: &str = "waitingSince";
-const WAITED_SECONDS: &str = "waitedSeconds";
 /// How long a duty's run may take, unless its definition says otherwise.
 pub const RUN_TIMEOUT_MINUTES: u32 = 30;
 /// How many of a duty's newest finished runs keep their sessions in the bot's list; older ones are archived.
@@ -435,7 +432,7 @@ pub fn may_wake(app: &impl AutomationHost, automation: &Automation, now: DateTim
     // A run still going: stopped once past its time, and no second one meanwhile.
     let runs = automation_store::list_runs(&automation.id).unwrap_or_default();
     if let Some(running) = runs.iter().find(|run| matches!(run.status, AutomationRunStatus::Pending | AutomationRunStatus::Running)) {
-        let (waiting, waited) = waits_for_owner(app, automation, running, now);
+        let (waiting, waited) = automations::waits_for_owner(app, running, now);
         if waiting || !time_out(app, automation, running, now, waited) {
             skip_due(app, automation, now, if waiting { WAITING_SKIP } else { BUSY_SKIP }, AutomationRunStatus::Cancelled);
             return false;
@@ -480,33 +477,6 @@ fn skip_due(app: &impl AutomationHost, automation: &Automation, now: DateTime<Ut
     if let Err(error) = automations::record_skipped(app, automation, scheduled_for, status, why) {
         log::warn!("duty {}: record its skipped run: {error:#}", automation.id);
     }
-}
-
-/// Whether `run` waits for its owner now (its agent asked them a question, or for a permission), and how long it has
-/// waited in all, which is not time it worked. Kept on the run's record as the wait begins and ends, so a run is
-/// never stopped with its question still open, nor right after the answer for the time the answer took.
-fn waits_for_owner(app: &impl AutomationHost, automation: &Automation, run: &AutomationRun, now: DateTime<Utc>) -> (bool, chrono::TimeDelta) {
-    let waited = chrono::TimeDelta::seconds(run.unknown.get(WAITED_SECONDS).and_then(Value::as_i64).unwrap_or(0).max(0));
-    let (Some(session), Some(tab)) = (run.session_id.as_deref(), run.tab_id.as_deref()) else { return (false, waited) };
-    let Ok(sessions) = app.sessions() else { return (false, waited) };
-    let waiting = sessions.pending_permissions_now().iter().any(|ask| ask.session_id == session && ask.tab_id == tab);
-    let since = run.unknown.get(WAITING_SINCE).and_then(Value::as_str).and_then(|at| DateTime::parse_from_rfc3339(at).ok()).map(|at| at.with_timezone(&Utc));
-    let total = waited + since.map_or(chrono::TimeDelta::zero(), |since| now.signed_duration_since(since).max(chrono::TimeDelta::zero()));
-    if waiting != since.is_some() {
-        let kept = automation_store::replace_run(&automation.id, &run.run_id, |run| {
-            if waiting {
-                run.unknown.insert(WAITING_SINCE.into(), json!(now.to_rfc3339()));
-            } else {
-                run.unknown.remove(WAITING_SINCE);
-                run.unknown.insert(WAITED_SECONDS.into(), json!(total.num_seconds()));
-            }
-            Ok(())
-        });
-        if let Err(error) = kept {
-            log::warn!("duty {}: note that its run waits for its owner: {error:#}", automation.id);
-        }
-    }
-    (waiting, total)
 }
 
 /// End `run` as timed out, and stop its agent, once it has gone on longer

@@ -35,6 +35,8 @@ import { ReadingAloudBar } from "./ReadingAloudBar";
 import { turnFileChanges } from "@/lib/turnChanges";
 import { GoalBanner } from "./GoalBanner";
 import { showPanelBackgroundTask } from "@/lib/panelTab";
+import { quoteSelection } from "@/lib/selectionQuote";
+import { documentSelection, SelectionToChat } from "./SelectionToChat";
 import { extractBackgroundTasksFromTranscript } from "@/lib/rightPanelOverview";
 import type { RightPanelBackgroundTask } from "@/components/layout/RightPanelNewTabHub";
 import { InlineBackgroundTaskOutput, useBackgroundTaskKillState } from "@/components/session/BackgroundTaskOutputView";
@@ -179,6 +181,7 @@ export const Chat = memo(function Chat({
   onEditPrompt,
   onEditMessage,
   webLinksOnly = false,
+  onAddToChat,
   emptyState,
   beforeTurns,
   afterTurns,
@@ -308,6 +311,8 @@ export const Chat = memo(function Chat({
   onEditMessage?: (request: EditMessageRequest) => Promise<boolean | void> | boolean | void;
   /** Restrict transcript Markdown to web links only (e.g. untrusted guest sessions). */
   webLinksOnly?: boolean;
+  /** Puts text selected in a reply into the message box. Left out where there is none. */
+  onAddToChat?: (text: string) => void;
   /** Custom empty-state content shown when the conversation has no turns yet. */
   emptyState?: ReactNode;
   /** What was said before this conversation, drawn above its turns in the same scroller (a switch of agent). */
@@ -1061,6 +1066,8 @@ export const Chat = memo(function Chat({
   useEffect(() => {
     setUndoPreviewSeq(null);
   }, [turns.length]);
+  const frame = useRef<HTMLDivElement>(null);
+  const readSelection = useCallback(() => documentSelection(content.current, "[data-turn-reply]", quoteSelection), []);
   const handleResetAt = useCallback(
     (endSeq: number, turnIndex: number, boundary: ResetBoundary = "afterTurn") => {
       setUndoPreviewSeq(null);
@@ -1086,7 +1093,7 @@ export const Chat = memo(function Chat({
           <GoalBanner goal={transcript.goal} onCommand={onGoalCommand} onEdit={onEditGoal} />
         </div>
       )}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={frame} className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} data-chat-scroller style={footerHeight > 0 ? { scrollPaddingBottom: footerHeight + FOOTER_FADE_PX } : undefined} className={cn("min-h-0 flex-1 overflow-y-scroll overscroll-none scrollbar-visible [scrollbar-gutter:stable] [overflow-anchor:none]", promptMapClearance)}>
         {screenReaderMode && (
           <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="screen-reader-announcer">
@@ -1191,33 +1198,10 @@ export const Chat = memo(function Chat({
                 agent={agent}
                 webLinksOnly={webLinksOnly}
                 highlighted={highlightedTurn === t.key}
-                compactBottom={isLast && activeBackgroundTasks.length > 0}
               />
             );
           })}
           <div data-spacer aria-hidden style={{ height: turnTops[turns.length] - turnTops[end] }} />
-          {activeBackgroundTasks.length > 0 && (
-            <RunningTasksIndicator
-              sessionId={sessionId}
-              tabId={tabId}
-              cwd={cwd}
-              linkContext={
-                !webLinksOnly && (cwd || fileSourceKey || gitSourceKey)
-                  ? {
-                      sessionId: linkSessionId ?? sessionId,
-                      cwd: cwd ?? fileRoot ?? "",
-                      fileSourceKey,
-                      fileRoot,
-                      gitSourceKey,
-                    }
-                  : undefined
-              }
-              tasks={activeBackgroundTasks}
-              onOpenTask={showPanelBackgroundTask}
-              onKillTask={(task) => void killBackgroundTask(task, tabId)}
-              isKillingTask={isBackgroundTaskKilling}
-            />
-          )}
           {quietSignal && (
             <div className="mb-4" role="status" aria-live="polite" data-testid="chat-status-signal">
               <SignalLine signal={quietSignal} />
@@ -1300,6 +1284,7 @@ export const Chat = memo(function Chat({
           </DisclosureMemory>
         </div>
       </div>
+      {onAddToChat && <SelectionToChat frame={frame} read={readSelection} onAdd={onAddToChat} enabled={active} bottomInset={footerHeight} />}
       {showPromptMap && (
         // Beside the scrollbar, never over it: the rail's dots take clicks and wheels the bar must get (#1287).
         <div
@@ -1381,6 +1366,28 @@ export const Chat = memo(function Chat({
           </Button>
         </div>
         <ReadingAloudBar sessionId={sessionId} tabId={tabId} />
+        {activeBackgroundTasks.length > 0 && (
+          <RunningTasksIndicator
+            sessionId={sessionId}
+            tabId={tabId}
+            cwd={cwd}
+            linkContext={
+              !webLinksOnly && (cwd || fileSourceKey || gitSourceKey)
+                ? {
+                    sessionId: linkSessionId ?? sessionId,
+                    cwd: cwd ?? fileRoot ?? "",
+                    fileSourceKey,
+                    fileRoot,
+                    gitSourceKey,
+                  }
+                : undefined
+            }
+            tasks={activeBackgroundTasks}
+            onOpenTask={showPanelBackgroundTask}
+            onKillTask={(task) => void killBackgroundTask(task, tabId)}
+            isKillingTask={isBackgroundTaskKilling}
+          />
+        )}
         {footer}
       </div>
     </div>
@@ -1518,7 +1525,10 @@ function InlineHistoryLoadFailed({ error, onRetry }: { error?: string | null; on
   );
 }
 
-/** Subtle status line below the last reply when background tasks/processes are still running for this session. */
+/**
+ * What still runs for this session, on one line above the message box: there wherever the reader has scrolled to. Its
+ * list opens upwards and scrolls by itself, and in a short window it gives up its height before the message box does.
+ */
 function RunningTasksIndicator({
   sessionId,
   tabId,
@@ -1551,20 +1561,21 @@ function RunningTasksIndicator({
   const count = tasks.length;
   const label = count === 1 ? "1 task running" : `${count} tasks running`;
   return (
-    <div className="relative z-10 mb-4" data-testid="chat-background-tasks" role="status" aria-live="polite">
+    // The list comes after its button in the page, so Tab goes from one into the other, and is drawn above it.
+    <div className="relative z-10 mx-auto flex min-h-8 w-full max-w-[var(--conversation-max-width,780px)] shrink-[999] flex-col-reverse px-6 pt-1 @max-[520px]:px-3.5" data-testid="chat-background-tasks" role="status" aria-live="polite">
       <button
         type="button"
         onClick={() => setOpen((was) => !was)}
         aria-expanded={open}
         data-testid="chat-background-tasks-toggle"
-        className="group/tasks -mx-2 inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
+        className="group/tasks -mx-2 inline-flex max-w-full min-w-0 shrink-0 items-center self-start gap-1.5 rounded-lg px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         <StatusPinwheel decorative state="working" className="size-3" />
         <span className="min-w-0 truncate tabular-nums">{label}</span>
-        <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "rotate-90")} />
+        <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform duration-150", open && "-rotate-90")} />
       </button>
       {open && (
-        <ul className="mt-1 space-y-1 pl-2 text-xs text-muted-foreground" data-testid="chat-background-tasks-list">
+        <ul className="mb-1 max-h-[min(40vh,20rem)] min-h-0 space-y-1 overflow-y-auto overscroll-contain pl-2 text-xs text-muted-foreground scrollbar-thin" data-testid="chat-background-tasks-list" data-chat-scrollbox>
           {tasks.map((task) => {
             const taskText = task.label?.trim() || task.command?.trim() || task.kind?.trim() || task.id;
             const expanded = expandedTaskIds.has(task.id);
@@ -1605,8 +1616,8 @@ function RunningTasksIndicator({
                     <button
                       type="button"
                       data-testid={`chat-background-task-kill-${task.id}`}
-                      aria-label={`Cancel ${taskText}`}
-                      title="Cancel running task"
+                      aria-label={`Stop ${taskText}`}
+                      title="Stop background task"
                       disabled={killing}
                       onClick={() => onKillTask(task)}
                       className="flex size-5 shrink-0 items-center justify-center rounded text-faint opacity-75 transition-colors hover:bg-destructive/15 hover:text-destructive hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-40"

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, MoreHorizontal, Pencil, Trash2 } from "lucide-react-native";
 import type { HeldQueue } from "@terminalx/portable/events";
+import { limitWaitText } from "@terminalx/portable/heldQueue";
 import { Button } from "@mobile/ui/primitives";
 import { MenuSheet } from "@mobile/ui/page";
 import { useTheme } from "@mobile/ui/theme";
@@ -104,7 +105,7 @@ export function HeldQueueTray({
         onPress={() => setExpanded((prev) => !prev)}
         style={styles.header}
       >
-        <Text style={[styles.headerTitle, { color: palette.ink }]}>{held?.paused ? "Queue paused" : "Sends after this turn"}</Text>
+        <Text style={[styles.headerTitle, { color: palette.ink }]}>{(held && limitWaitText(held)) ?? (held?.paused ? "Queue paused" : "Sends after this turn")}</Text>
         <Text style={[styles.headerMeta, { color: palette.muted }]}>{items.length}</Text>
         {!canEdit ? (
           <Text style={[styles.readOnlyTag, { color: palette.muted }]}>View-only</Text>
@@ -202,7 +203,7 @@ const styles = StyleSheet.create({
   more: { width: 36, height: 36, borderRadius: 10, alignItems: "center", justifyContent: "center" },
   tray: { borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, overflow: "hidden", paddingHorizontal: 14, paddingVertical: 10, gap: 8 },
   header: { minHeight: 32, flexDirection: "row", alignItems: "center", gap: 6 },
-  headerTitle: { fontSize: 15, fontWeight: "600" },
+  headerTitle: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
   headerMeta: { fontSize: 13, flex: 1 },
   readOnlyTag: { fontSize: 12, fontWeight: "600" },
   chevron: { paddingLeft: 4 },

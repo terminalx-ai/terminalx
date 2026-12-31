@@ -18,6 +18,7 @@ vi.mock("@/lib/api", () => ({ invoke }));
 import { ReviewCommentsProvider } from "./ReviewComments";
 import { DiffPane } from "./DiffPane";
 import { getDraft, setDraft } from "@/lib/drafts";
+import { notifyReviewsChanged } from "@/lib/reviewComments";
 import { FileList } from "./FileList";
 let comments: ReviewComment[];
 let id = 0;
@@ -33,7 +34,8 @@ beforeEach(() => {
     if (action.type === "save") {
       if (action.expected) comments = comments.map((c) => c.id === action.expected.id ? { ...c, note: action.note, revision: c.revision + 1, sent: false } : c);
       else comments.push({ ...action.anchor, id: `${++id}`, revision: 1, note: action.note, sent: false, outdated: false });
-    } else if (action.type === "delete") comments = comments.filter((c) => c.id !== action.expected.id);
+    } else if (action.type === "resolve") comments = comments.map((c) => c.id === action.expected.id ? { ...c, resolved: action.resolved } : c);
+    else if (action.type === "delete") comments = comments.filter((c) => c.id !== action.expected.id);
     else if (action.type === "reconcile") comments = comments.map((c) => {
       if (c.base !== action.base || c.path !== action.path) return c;
       const location = locateReview(c, action[c.side]);
@@ -304,4 +306,21 @@ it("asks about an unsaved draft held by a hidden tab in the panel that starts a 
   fireEvent.click(within(ask).getByRole("button", { name: "Discard" }));
   await waitFor(() => expect((shown.getByRole("textbox", { name: "Review comment" }) as HTMLTextAreaElement).value).toBe(""));
   expect(hidden.queryByRole("textbox", { name: "Review comment" })).toBeNull();
+});
+
+it("draws an agent's answer under the comment as soon as it comes, and lets the person resolve it", async () => {
+  const sent: ReviewComment = { id: "answered", revision: 1, base, path: "a", side: "after", startLine: 1, endLine: 1, lineText: "new", note: "Why this name?", sent: true, outdated: false, sentTo: { sessionId: "s", tabId: "review-tab" } };
+  comments = [sent];
+  render(<ReviewCommentsProvider source={source("local:/answers")} tabId="review-tab"><DiffPane base={base} path="a" before="old" after="new" mode="unified" /></ReviewCommentsProvider>);
+  const card = () => within(document.querySelector<HTMLElement>(".diff-pane article")!);
+  await waitFor(() => expect(card().getByText("Sent")).toBeTruthy());
+  expect(card().queryByRole("button", { name: "Resolve" })).toBeNull();
+  comments = [{ ...sent, answers: [{ id: "x", text: "It is what the invoice calls it.", author: { kind: "agent", name: "Claude" }, at: "2026-12-01T12:00:00Z" }] }];
+  act(() => notifyReviewsChanged());
+  await waitFor(() => expect(card().getByText("Answered")).toBeTruthy());
+  expect(card().getByTestId("review-answer").textContent).toContain("It is what the invoice calls it.");
+  expect(card().getByText("Claude")).toBeTruthy();
+  fireEvent.click(card().getByRole("button", { name: "Resolve" }));
+  await waitFor(() => expect(card().getByText("Resolved")).toBeTruthy());
+  expect(card().getByRole("button", { name: "Open again" })).toBeTruthy();
 });

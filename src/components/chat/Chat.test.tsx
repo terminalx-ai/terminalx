@@ -1795,7 +1795,7 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     expect(screen.queryByTestId("chat-background-tasks")).toBeNull();
   });
 
-  it("keeps running background tasks above and non-overlapping with the last turn so clicks are never intercepted", () => {
+  it("keeps running background tasks in the fixed part above the message box, out of the scrolled conversation", () => {
     const base = buildTranscript(syntheticLog(2, false), false);
     const withTasks = {
       ...base,
@@ -1813,7 +1813,7 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
         answering={false}
         onAnswerPermission={() => {}}
         onAnswerQuestions={() => {}}
-        footer={null}
+        footer={<div data-testid="message-box" />}
       />,
     );
 
@@ -1821,10 +1821,11 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     const prevTurn = turns[turns.length - 2]!;
     const lastTurn = turns[turns.length - 1]!;
     expect(prevTurn.className).toContain("pb-9");
-    expect(lastTurn.className).toContain("pb-5");
-    expect(lastTurn.className).not.toContain("pb-9");
+    expect(lastTurn.className).toContain("pb-9");
 
     const indicator = screen.getByTestId("chat-background-tasks");
+    expect(container.querySelector("[data-chat-scroller]")!.contains(indicator)).toBe(false);
+    expect(indicator.compareDocumentPosition(screen.getByTestId("message-box")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(indicator.className).toContain("relative");
     expect(indicator.className).toContain("z-10");
     expect(indicator.className).not.toContain("-mt-4");
@@ -1920,7 +1921,7 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
       />,
     );
 
-    // Clicking the running task expands the inline terminal card directly below it with command + Cancel button.
+    // Clicking the running task expands the inline terminal card directly below it with command + Stop button.
     fireEvent.click(screen.getByTestId("chat-background-tasks-toggle"));
     const itemBtn = screen.getByTestId("chat-background-task-item-b-console");
     expect(itemBtn.getAttribute("aria-expanded")).toBe("false");
@@ -1928,7 +1929,7 @@ describe("PromptMap scroller clearance by conversationWidth", () => {
     expect(itemBtn.getAttribute("aria-expanded")).toBe("true");
     const inlineCard = screen.getByTestId("chat-background-task-output-b-console");
     expect(inlineCard.textContent).toContain("pnpm --filter console dev");
-    expect(screen.getByTestId("chat-background-task-inline-kill-b-console").textContent).toContain("Cancel");
+    expect(screen.getByTestId("chat-background-task-inline-kill-b-console").textContent).toContain("Stop");
 
     // The persisted cancelled task event appears directly in the chat timeline and expands to show its saved trace.
     const cancelledRow = screen.getByTestId("cancelled-background-task-b-api");

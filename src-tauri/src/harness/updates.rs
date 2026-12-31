@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -642,7 +642,7 @@ fn execute(plan: &Plan, progress: impl FnMut(&str)) -> Result<Ended> {
 fn execute_within(words: &[String], env: &[(&'static str, PathBuf)], quiet: Duration, longest: Duration, mut progress: impl FnMut(&str)) -> Result<Ended> {
     let file = tempfile::Builder::new().prefix("terminalx-agent-update-").suffix(".log").tempfile()?;
     let (program, args) = words.split_first().context("nothing to run")?;
-    let mut command = Command::new(program);
+    let mut command = crate::binpath::command_for(program);
     command
         .args(args)
         .current_dir(dirs::home_dir().context("no home directory")?)
@@ -991,7 +991,7 @@ fi
         let dir = tempfile::tempdir().unwrap();
         let prefix = std::fs::canonicalize(dir.path()).unwrap();
         let npm = crate::binpath::resolve("npm").unwrap();
-        let install = Command::new(npm).args(["install", "-g", "--prefix"]).arg(&prefix).arg("@google/gemini-cli@0.74.0").env("PATH", crate::binpath::login_path()).output().unwrap();
+        let install = std::process::Command::new(npm).args(["install", "-g", "--prefix"]).arg(&prefix).arg("@google/gemini-cli@0.74.0").env("PATH", crate::binpath::login_path()).output().unwrap();
         assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
         crate::harness::executables::set("gemini", prefix.join("bin/gemini").to_str()).unwrap();
 
@@ -1016,7 +1016,7 @@ fi
             let root = std::fs::canonicalize(dir.path()).unwrap().join(manager);
             std::fs::create_dir_all(&root).unwrap();
             let env = [(variable, root.clone())];
-            let old = Command::new(crate::binpath::resolve(manager).unwrap()).args(["add", "-g", "@openai/codex@0.176.0"]).env("PATH", path_with(&env)).env(variable, &root).output().unwrap();
+            let old = std::process::Command::new(crate::binpath::resolve(manager).unwrap()).args(["add", "-g", "@openai/codex@0.176.0"]).env("PATH", path_with(&env)).env(variable, &root).output().unwrap();
             assert!(old.status.success(), "{}{}", String::from_utf8_lossy(&old.stdout), String::from_utf8_lossy(&old.stderr));
             crate::harness::executables::set("codex", root.join(folder).join("codex").to_str()).unwrap();
             let release = release_of("codex", "Codex", true).unwrap();

@@ -14,6 +14,7 @@ import { cn } from "@/lib/cn";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { githubAvatarUrl, useGithubIdentity } from "@/lib/githubIdentity";
 import { useSessionPipelines, withPipelines } from "@/lib/issuePipeline";
+import { homeShort, useHome } from "@/lib/homePath";
 import { basename } from "@/lib/paths";
 import { revealInFileManager } from "@/lib/platform";
 import { requestProjectSettings } from "@/lib/projectAdded";
@@ -36,6 +37,7 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
  * settings are one press away in the header.
  */
 export function ProjectOverview({ path }: { path: string }) {
+  const home = useHome();
   const store = useSessionStore();
   const project = store.projects.find((entry) => entry.path === path) ?? null;
   const git = project?.kind !== "folder";
@@ -94,7 +96,7 @@ export function ProjectOverview({ path }: { path: string }) {
           lead={<>
             {identity?.repo
               ? <button type="button" onClick={() => void openExternalWebUrl(`https://github.com/${identity.repo}`)} className="rounded hover:text-foreground">github.com/{identity.repo}</button>
-              : <span className="break-all font-mono text-xs" title={path}>{path.replace(/^\/(?:Users|home)\/[^/]+/, "~")}</span>}
+              : <span className="break-all font-mono text-xs" title={path}>{homeShort(path, home)}</span>}
             {overview?.defaultBranch && <> · <span className="font-mono text-xs">{overview.defaultBranch}</span></>}
           </>}
           actions={<>

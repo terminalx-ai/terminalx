@@ -569,7 +569,7 @@ fn start_with(program: &Path, extra_args: &[String], path_env: &str, parent: &Pa
     command.args(["-c", WATCHDOG, "codex-login"]).arg(program);
     // No watchdog shell: the CLI runs in a job that ends with this process.
     #[cfg(windows)]
-    let mut command = Command::new(program);
+    let mut command = crate::binpath::command_for(program);
     command
         .args(["login", "--device-auth", "-c", "cli_auth_credentials_store=\"file\""])
         .args(extra_args)

@@ -503,7 +503,7 @@ describe("RightPanelNewTabHub Terminal & Background Task launch (#1829)", () => 
     expect(onFocusBackgroundTask).toHaveBeenCalledWith("pane-1");
   });
 
-  it("invokes onKillBackgroundTask without focusing the task when clicking Kill", () => {
+  it("invokes onKillBackgroundTask without focusing the task when clicking Stop", () => {
     const onFocusBackgroundTask = vi.fn();
     const onKillBackgroundTask = vi.fn();
     const task = {
@@ -537,6 +537,7 @@ describe("RightPanelNewTabHub Terminal & Background Task launch (#1829)", () => 
       </TooltipProvider>,
     );
 
+    expect(screen.getByRole("button", { name: "Stop Start web app" }).title).toBe("Stop background task");
     fireEvent.click(screen.getByTestId("hub-task-kill-bweb1"));
     expect(onKillBackgroundTask).toHaveBeenCalledWith(task);
     expect(onFocusBackgroundTask).not.toHaveBeenCalled();

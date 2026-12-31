@@ -6,12 +6,12 @@ import { Button } from "@/components/ui/button";
 import { WithTooltip } from "@/components/ui/tooltip";
 import { AsyncDropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/menu";
 import { useRowMenu } from "@/components/ui/useRowMenu";
-import { StatusMarkIcon, rowMeta } from "@/components/ui/SessionStatus";
+import { StatusMarkIcon, rowMeta, rowStatusText } from "@/components/ui/SessionStatus";
 import { RowActions, actionRow, yieldsToRowActions } from "@/components/layout/RowActions";
 import { SIDEBAR_MENU_PLACEMENT } from "@/components/layout/sidebarMenu";
 import { RowTime } from "@/components/layout/SidebarRows";
 import { useFold } from "@/components/layout/useFold";
-import { sessionStatus as detailedStatus, statusText } from "@terminalx/portable/sessionStatus";
+import { sessionStatus as detailedStatus } from "@terminalx/portable/sessionStatus";
 import type { WorkspaceCapability } from "@terminalx/portable/workspace";
 import { errorMessage } from "@/lib/api";
 import { markCloudAgentRead, markCloudAgentUnread, stopCloudAgent } from "@/lib/cloudAgents";
@@ -250,7 +250,7 @@ export function MachineSessionItem({ row, projectName, machineName, reachable, s
           >
             <StatusMarkIcon status={status} decorative />
             <span id={statusDescriptionId} hidden>
-              {statusText(status)}
+              {rowStatusText(status)}
             </span>
             {row.pinned && <Pin className="size-3 shrink-0 text-faint" aria-label="Pinned" />}
             <span className={cn("min-w-0 flex-1 truncate text-sm", row.archived && "text-faint")}>{row.title}</span>

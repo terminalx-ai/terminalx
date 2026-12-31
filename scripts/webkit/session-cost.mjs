@@ -32,7 +32,7 @@ const fixture = (sessionCost) => `
     { harness: "claude", id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
   ];
   backend.answers.load_tab_events = () => [];
-  backend.answers.experimental_settings = { nativeCodex: false, sessionCost: ${sessionCost} };
+  backend.answers.experimental_settings = { nativeCodex: false, showSessionCost: ${sessionCost} };
   window.__PW_USAGE_READS__ = 0;
   backend.answers.session_usage = () => { window.__PW_USAGE_READS__++; return { usage: null, session }; };
   backend.answers.check_agent_readiness = ({ harness }) => ({ state: "ready", checkedAt: at, version: "1", loginMethod: harness === "claude" ? "Claude account" : "ChatGPT account", plan: "max" });
@@ -51,7 +51,7 @@ const fixture = (sessionCost) => `
 `;
 
 try {
-  // Off (the default): the header has no cost.
+  // Turned off: the header has no cost.
   {
     const page = await open(browser, server.url, { cloud: false, localProjects: 1 }, { width: 1440, height: 900 }, { extra: fixture(false), colorScheme: "dark" });
     await openConversation(page, "Make slugify handle punctuation");

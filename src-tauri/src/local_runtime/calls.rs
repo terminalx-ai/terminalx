@@ -400,6 +400,7 @@ pub(crate) fn session(manager: &SessionManager, method: &str, params: Value) -> 
         "noteTyping" => { manager.note_typing(session, tab); Value::Null }
         // `opened`: only shown, which does not start an agent nobody is about to use.
         "ensureStarted" if params["opened"].as_bool() == Some(true) => { manager.start_on_open(session, tab)?; Value::Null }
+        "restartWithApprovals" => json!(manager.restart_with_approvals(session, tab)?),
         "ensureStarted" => { manager.ensure_started(session, tab)?; Value::Null }
         "events" => serde_json::to_value(manager.load_events(session, tab)?)?,
         "eventsTail" => serde_json::to_value(manager.load_events_tail(

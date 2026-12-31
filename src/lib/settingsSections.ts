@@ -36,7 +36,7 @@ export const SETTINGS_SECTIONS = [
   { id: "organizations", title: "Organizations", description: "Members, cloud VMs and organization settings", terms: ["cloud workspaces team invite billing compute environment agent logins routes github setup"] },
   { id: "storage", title: "Storage", description: "Clean up merged worktrees and leftover files", terms: ["disk space remove delete cleanup"] },
   { id: "git", title: "Git defaults", description: "Branches, pull requests and removing workspaces", terms: ["git branch worktree remove delete keep ask"] },
-  { id: "experimental", title: "Experimental", description: "Try Native Codex, session cost, local VM tasks, OpenCode and Bots", terms: ["app server stdio", "session cost", "tokens", "local vm tasks computer", "opencode providers models", "bots roles employees"] },
+  { id: "experimental", title: "Experimental", description: "Try Native Codex, GitLab, local VM tasks and your own agents", terms: ["app server stdio", "session cost", "tokens", "local vm tasks computer", "bots roles employees"] },
   { id: "advanced", title: "Terminal and folders", description: "New tabs, terminal history and where workspaces are kept", terms: ["advanced scrollback presets worktree folder option meta sync cloud"] },
   { id: "about", title: "Updates and about", description: "Version, updates and changelog", terms: ["release channel beta"] },
 ] as const;

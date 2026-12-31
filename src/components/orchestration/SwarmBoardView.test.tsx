@@ -422,6 +422,17 @@ describe("SwarmBoardView (Single-Column 5-Tab Layout)", () => {
     expect(within(screen.getByTestId("swarm-member-row-p3-orchestration")).queryByRole("alert")).toBeNull();
   });
 
+  it("says on an agent's row until when it waits for its usage limit, and does not show it at work", () => {
+    const worker = { ...mockBoardState.workers[2], id: "a", name: "prices", state: "working" as const };
+    const board = (limitUntil?: number): SwarmBoardState => ({ ...mockBoardState, workers: [mockBoardState.workers[0], { ...worker, limitUntil }] });
+    const { rerender } = render(<SwarmBoardView state={board(Date.now() + 3_600_000)} initialTab="members" />);
+    expect(screen.getByTestId("swarm-worker-limit-prices").textContent).toMatch(/^Waits for its limit, goes on at .*\d/);
+    expect(screen.queryByTestId("swarm-worker-pulse-prices")).toBeNull();
+    rerender(<SwarmBoardView state={board()} initialTab="members" />);
+    expect(screen.queryByTestId("swarm-worker-limit-prices")).toBeNull();
+    expect(screen.getByTestId("swarm-worker-pulse-prices")).toBeTruthy();
+  });
+
   it("says on an agent's row that messages wait for it, and why, until it works again", () => {
     const like = mockBoardState.workers[2];
     const held = (reason: "noPlace" | "undelivered" | "restart", unread: number) => ({ since: "2026-12-03T18:20:00Z", unread, reason });

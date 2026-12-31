@@ -12,7 +12,7 @@ export type SecretRequestCardState = "pending" | "approved" | "denied" | "expire
  *
  * Raw secret values are forbidden at both the type level and runtime boundary:
  * resolved secrets flow directly from 1Password into an isolated child process
- * environment in Rust and never pass through React state, DOM, or agent context.
+ * environment in Rust and never pass through React state or the DOM.
  */
 export interface SecretRequestCardData {
   readonly requestId: string;
@@ -240,7 +240,7 @@ function escapeUntrusted(value: unknown): string {
 
 const STATUS_LABELS: Record<SecretRequestCardState, string> = {
   pending: "Waiting for approval",
-  approved: "Approved — bound for isolated child env injection",
+  approved: "Approved",
   denied: "Denied",
   expired: "Expired",
 };
@@ -322,7 +322,7 @@ export function SecretRequestCard({
   return (
     <section
       aria-labelledby={`${id}-title`}
-      aria-describedby={`${id}-disclosure`}
+      aria-describedby={state === "pending" || state === "approved" ? `${id}-disclosure` : undefined}
       data-ask-card
       data-testid="secret-request-card"
       data-secret-state={validState ?? "unavailable"}
@@ -344,14 +344,14 @@ export function SecretRequestCard({
             className="max-w-full border-border-control bg-surface-subtle text-foreground"
           >
             <EyeOff className="size-3 shrink-0" aria-hidden="true" />
-            <span className="truncate">Hidden from agent context</span>
+            <span className="truncate">Not shown in the chat</span>
           </Chip>
         </div>
       </div>
 
       <div className="px-4 py-3.5">
         <h3 id={`${id}-title`} className="text-sm font-medium leading-snug text-foreground">
-          Approve this secret request?
+          {state === "pending" ? "Approve this secret request?" : "Secret request"}
         </h3>
         <p role="status" aria-live="polite" className="mt-1 text-xs text-muted-foreground">
           {statusLabel}
@@ -404,19 +404,23 @@ export function SecretRequestCard({
           )}
         </dl>
 
-        <p
-          id={`${id}-disclosure`}
-          className="tx-quiet mt-3.5 flex items-start gap-2 rounded-control px-3 py-2 text-xs leading-relaxed text-muted-foreground"
-        >
-          <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span>
-            Approving resolves this reference from 1Password into a short-lived, single-use handle
-            and injects <span className="font-mono">{envVar}</span> only into the authorized child
-            process environment with automatic <span className="font-mono">[REDACTED]</span> output
-            scrubbing. The raw secret value is never shown here, saved in transcripts, or exposed
-            to agent context.
-          </span>
-        </p>
+        {/* What approving does, while it is to be decided; after a yes, what stays true. How the agent gets it says the note below. */}
+        {(state === "pending" || state === "approved") && (
+          <p
+            id={`${id}-disclosure`}
+            className="tx-quiet mt-3.5 flex items-start gap-2 rounded-control px-3 py-2 text-xs leading-relaxed text-muted-foreground"
+          >
+            <Info className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span>
+              {state === "pending" && <>
+                Approving reads the secret from 1Password, for this chat only. The agent gets it
+                as <span className="font-mono">{envVar}</span> when you start it again within 5 minutes.{" "}
+              </>}
+              TerminalX does not show {state === "pending" ? "it" : "the secret"}, and puts <span className="font-mono">[REDACTED]</span> in its place
+              in what the agent prints.
+            </span>
+          </p>
+        )}
 
         {state === "pending" && !complete && (
           <p className="mt-2.5 text-xs text-warning">

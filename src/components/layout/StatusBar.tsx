@@ -98,10 +98,9 @@ export function StatusBar({
   const hasActiveResources =
     settings.visible &&
     settings.resources &&
-    (resources.agentCount > 0 ||
-      resources.orphanCount > 0 ||
-      resources.rssBytes != null ||
-      (!resourcesAvailable && hasActiveUsage));
+    // An old reading is not shown as if it were true now; it comes back with the next one.
+    resourcesAvailable &&
+    (resources.agentCount > 0 || resources.orphanCount > 0 || resources.rssBytes != null);
   const hasStatusContent = hasActiveUsage || hasActiveResources || (settings.visible && keepAwake.holding) || !!runtime;
   if (!hasStatusContent) return null;
 
@@ -196,13 +195,7 @@ function ResourceCluster({ narrow }: { narrow: boolean }) {
     setOpen(false); setPending(null); setError(null); setKilling(null);
     return () => { killOperation.current++; };
   }, [resourcesAvailable, resourceGeneration]);
-  if (!settings.resources) return null;
-  if (!resourcesAvailable) return (
-    <button type="button" aria-label="Resources unavailable" onClick={() => void refreshResourceSample()}
-      disabled={resourcesRefreshing} className="h-[19px] rounded-sm px-1.5 text-muted-foreground outline-none transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50">
-      Resources unavailable
-    </button>
-  );
+  if (!settings.resources || !resourcesAvailable) return null;
 
   const pressureClass = resources.pressure != null && resources.pressure >= 0.8
     ? "text-destructive"
@@ -683,6 +676,9 @@ function formatCreditBalance(balance: string): string {
   return Number.isFinite(value) ? value.toLocaleString(undefined, { maximumFractionDigits: 2 }) : balance;
 }
 
+/** Said only when a refresh failed and no earlier number is known. */
+const UNREAD_USAGE = "Usage could not be read";
+
 interface UsageClusterProps {
   tier: StatusTier;
   onOpenAgentSettings?: () => void;
@@ -690,7 +686,7 @@ interface UsageClusterProps {
 }
 
 function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageClusterProps) {
-  const { settings, usage, usageRefreshing, usageError } = useStatus();
+  const { settings, usage, usageRefreshing, usageError, usageErrorReason } = useStatus();
   const showAntigravityClaudeGpt = useExperimentalSettings()?.antigravityClaudeGptLimits === true;
   const [open, setOpen] = useState(false);
   const [detailAgent, setDetailAgent] = useState<UsageAgent | null>(null);
@@ -759,11 +755,13 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
       const reset = effectiveReset(window, now);
       return `${agentName(agent)} ${windowLabel(window)} ${Math.round(shownPercent(window, settings.percent))}% ${settings.percent}${usageExpired(window, now) ? ", window expired; awaiting update" : reset == null ? "" : `, resets ${formatResetCountdown(reset, now, "")}`}`;
     })).join("; ")
-    : "Usage unavailable";
+    : UNREAD_USAGE;
   const detailGroup = groups.find(({ agent }) => agent === detailAgent) ?? null;
   // Claude's notice also explains an empty popover; Codex's and Antigravity's only matter beside their windows.
   const notices: Array<RefreshNotice & { key: string }> = usageError
-    ? [{ key: "app", title: "Couldn't refresh usage", detail: errorReason(usageError), raw: usageError, tone: "warning" }]
+    ? [groups.length
+      ? { key: "app", title: "Couldn't refresh usage", detail: errorReason(usageError), raw: usageError, tone: "warning" }
+      : { key: "app", title: UNREAD_USAGE, detail: usageErrorReason ? errorReason(usageErrorReason) : null, raw: usageErrorReason ?? "", tone: "warning" }]
     : AGENTS.filter((agent) => agent === "claude" || groups.some((group) => group.agent === agent))
       .flatMap((agent) => {
         const notice = refreshNotice(agent, providerRefresh(usage, agent), now);
@@ -850,7 +848,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
               })}
             </span>
           ) : (
-            "Usage —"
+            <span className="block truncate text-warning">{UNREAD_USAGE}</span>
           )}
         </button>
       </PopoverPrimitive.Trigger>
@@ -916,6 +914,9 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
                     <div className="text-foreground">{notice.title}</div>
                     {notice.detail ? <div className="mt-0.5 truncate text-muted-foreground">{notice.detail}</div> : null}
                   </div>
+                  {groups.length === 0 && usageError ? (
+                    <Button size="xs" variant="secondary" className="ml-auto shrink-0" busy={usageRefreshing} onClick={() => void refreshUsage(true)}>Try again</Button>
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -990,7 +991,7 @@ function UsageCluster({ tier, onOpenAgentSettings, onOpenUsageDetails }: UsageCl
                 );
               })}
             </ul>
-          ) : (
+          ) : usageError ? null : (
             <div className="rounded-lg bg-well/50 px-3 py-6 text-center text-xs text-faint ring-1 ring-inset ring-hairline">
               Usage appears after a Claude turn, or a Codex or Antigravity refresh.
             </div>

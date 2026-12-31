@@ -399,7 +399,7 @@ describe("the machine's projects (21.10, PRO-351)", () => {
     expect(order.slice(0, 3)).toEqual(["Projects", "Agents", "Resources"]);
     const rows = within(section).getAllByTestId("machine-page-project");
     expect(rows.map((row) => within(row).getByTestId("machine-project-sessions").textContent)).toEqual(["2 sessions", "No sessions"]);
-    expect(within(rows[0]).getByTestId("machine-project-path").textContent).toBe("/home/paresh/code/tx-review-lab");
+    expect(within(rows[0]).getByTestId("machine-project-path").textContent).toBe("~/code/tx-review-lab");
     expect(within(section).getByRole("button", { name: "Add a project" })).toBeTruthy();
     expect(within(section).getByRole("button", { name: "More for tx-review-lab on dev-server" })).toBeTruthy();
   });

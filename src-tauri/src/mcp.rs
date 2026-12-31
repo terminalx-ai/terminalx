@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -398,7 +398,7 @@ fn probe_codex(cwd: &Path) -> McpStatusSnapshot {
 }
 
 fn run_cli_with_timeout(program: &Path, args: &[&str], cwd: &Path, timeout: Duration) -> Result<(String, String, bool)> {
-    let mut command = Command::new(program);
+    let mut command = crate::binpath::command_for(program);
     command
         .args(args)
         .current_dir(cwd)

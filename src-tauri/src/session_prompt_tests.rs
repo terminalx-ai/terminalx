@@ -1782,6 +1782,43 @@ fn a_queued_composer_prompt_the_cli_takes_after_the_turn_starts_the_next_one() {
     }
 }
 
+/// Two messages wait. The first starts the next turn, which its hook opened
+/// already; the second is read inside that turn and starts none.
+fn of_two_queued_prompts_only_the_first_starts_the_turn_a_hook_opened() {
+    for kind in BOTH {
+        let rig = Rig::of(kind, "");
+        rig.compose("start", 0);
+        rig.cli_takes("start");
+        assert!(rig.compose("first", 0) && rig.compose("second", 0), "{kind:?}");
+        rig.cli_replies("one");
+
+        rig.cli_takes("first");
+        rig.append(&rig.cli().steer("second"));
+        assert_eq!(rig.taken_as_prompts(), ["first"], "{kind:?}");
+        assert!(rig.held().is_empty(), "{kind:?}");
+        rig.cli_replies("two");
+        assert!(!rig.turn_open(), "{kind:?}: `Stop` closes it");
+        assert_eq!(rig.completed_turns(), 2, "{kind:?}");
+        assert_eq!(rig.told(), ["user: start", "queued: first", "queued: second", "reply: one", "end", "taken: second", "reply: two", "end"], "{kind:?}");
+    }
+}
+
+/// A hook told of a prompt that was never recorded. The turn after it is
+/// started by its own message, and one sent into that turn starts none.
+fn a_prompt_that_was_never_recorded_is_not_owed_by_the_next_turn() {
+    let rig = Rig::of(CliKind::Claude, "");
+    rig.hook("UserPromptSubmit", json!({ "prompt": "never recorded" }));
+    rig.hook("Stop", json!({ "last_assistant_message": "one" }));
+    assert!(!rig.turn_open(), "`Stop` closes a turn without a recorded prompt");
+
+    assert!(!rig.compose("start", 0));
+    rig.cli_takes("start");
+    assert!(rig.compose("into it", 0));
+    rig.append(&rig.cli().steer("into it"));
+    assert!(rig.taken_as_prompts().is_empty());
+    assert_eq!(rig.told().last().unwrap(), "taken: into it");
+}
+
 /// The reader queues a prompt from the composer and presses Escape. Both
 /// CLIs stop the turn and send what was queued at once, as their next prompt
 /// (#427; Claude Code 2.1.296 writes the interruption and then the prompt,
@@ -1948,20 +1985,20 @@ fn a_conversation_the_cli_keeps_in_another_folder_is_still_heard() {
     write(&cli.prompt("typed in the terminal"));
     write(&cli.reply("the reply"));
     rig.hook("Stop", json!({ "transcript_path": transcript.to_str().unwrap(), "last_assistant_message": "the reply" }));
-    assert_eq!(rig.told(), ["reply: the reply"], "the reply with no question, and a turn that never ends");
-    assert!(rig.turn_open());
+    assert_eq!(rig.told(), ["reply: the reply", "end"], "the reply with no question; `Stop` ends the turn its hook opened");
+    assert!(!rig.turn_open());
 
     // The tab knows its own conversation by name, in the folder it is in.
     follow(Some(crate::hooks::ConversationFile::new(projects.clone(), "conversation.jsonl".into())));
     rig.hook("SessionStart", named(&transcript));
     assert_eq!(rig.tail.path(), transcript);
-    assert_eq!(rig.told(), ["reply: the reply"], "what the file already held is history, not news");
+    assert_eq!(rig.told(), ["reply: the reply", "end"], "what the file already held is history, not news");
 
     rig.hook("UserPromptSubmit", named(&transcript));
     write(&cli.prompt("typed after the fix"));
     write(&cli.reply("heard"));
     rig.hook("Stop", json!({ "transcript_path": transcript.to_str().unwrap(), "last_assistant_message": "heard" }));
-    assert_eq!(rig.told()[1..], ["user: typed after the fix", "reply: heard", "end"]);
+    assert_eq!(rig.told()[2..], ["user: typed after the fix", "reply: heard", "end"]);
     assert!(!rig.turn_open());
 
     // Another checkout's conversations are not this tab's, in two frames or
@@ -1981,7 +2018,7 @@ fn a_conversation_the_cli_keeps_in_another_folder_is_still_heard() {
     std::fs::write(&neighbour, cli.prompt("a neighbour's prompt")).unwrap();
     rig.hook("UserPromptSubmit", named(&neighbour));
     assert_eq!(rig.tail.path(), transcript);
-    assert_eq!(rig.told().len(), 4, "nothing of anyone else's was read out: {:?}", rig.told());
+    assert_eq!(rig.told().len(), 5, "nothing of anyone else's was read out: {:?}", rig.told());
 
     // A `/clear` starts a new file. Whichever of the two folders the CLI
     // opens it in — beside the old file, or under the checkout as it is
@@ -1995,7 +2032,7 @@ fn a_conversation_the_cli_keeps_in_another_folder_is_still_heard() {
         rig.manager.pump(&rig.rt, &rig.tail);
         rig.hook("Stop", named(&cleared));
     }
-    assert_eq!(rig.told()[4..], ["user: after a clear", "end", "user: after a clear", "end"]);
+    assert_eq!(rig.told()[5..], ["user: after a clear", "end", "user: after a clear", "end"]);
     rig.hook("Stop", named(&transcript));
     assert_eq!(rig.tail.path(), transcript, "and the conversation it began with still is");
 }
@@ -4017,6 +4054,8 @@ fn session_prompt_batch_6() {
 #[test]
 fn session_prompt_batch_7() {
     a_queued_composer_prompt_the_cli_takes_after_the_turn_starts_the_next_one();
+    of_two_queued_prompts_only_the_first_starts_the_turn_a_hook_opened();
+    a_prompt_that_was_never_recorded_is_not_owed_by_the_next_turn();
     a_queued_prompt_the_cli_sends_once_its_turn_was_stopped_starts_the_next_turn();
     a_prompt_queued_long_before_its_turn_was_stopped_is_still_expected();
     a_queued_prompt_the_cli_kept_back_when_its_turn_was_stopped_is_flagged_and_still_that_message_when_sent();

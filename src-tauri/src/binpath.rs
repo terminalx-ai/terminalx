@@ -579,6 +579,85 @@ fn windows_can_start(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|ext| ["exe", "com", "cmd", "bat"].iter().any(|known| ext.eq_ignore_ascii_case(known)))
 }
 
+/// Tells cmd to look a plain program name up on the PATH only.
+#[cfg(windows)]
+pub(crate) const PROGRAMS_FROM_PATH_ONLY: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// Whether `program` is a batch file, which Windows hands to cmd.
+#[cfg(windows)]
+pub(crate) fn is_batch(program: &std::path::Path) -> bool {
+    program.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+}
+
+/// A command that starts `program`, an agent's CLI or another program found by [`resolve`]. On Windows an npm
+/// launcher is a batch file: what it runs is started itself, by its full path, so cmd takes no part. Any other
+/// batch file looks its programs up on the PATH only. An `env_clear` on the command takes that second part away.
+pub fn command_for(program: impl AsRef<std::path::Path>) -> std::process::Command {
+    let program = program.as_ref();
+    #[cfg(windows)]
+    if is_batch(program) {
+        if let Some(argv) = npm_launcher_target(program) {
+            let mut command = std::process::Command::new(&argv[0]);
+            command.args(&argv[1..]);
+            return command;
+        }
+        let mut command = std::process::Command::new(program);
+        command.env(PROGRAMS_FROM_PATH_ONLY, "1");
+        return command;
+    }
+    std::process::Command::new(program)
+}
+
+/// What an npm `.cmd` launcher runs: a native `.exe`/`.com` binary named as
+/// `"%dp0%\...exe" %*`, or its `node` followed by a script named as
+/// `"%dp0%\...js" %*`. None for any other batch file.
+#[cfg(windows)]
+pub(crate) fn npm_launcher_target(launcher: &std::path::Path) -> Option<Vec<String>> {
+    const LARGEST_LAUNCHER: u64 = 64 * 1024;
+    if std::fs::metadata(launcher).ok()?.len() > LARGEST_LAUNCHER {
+        return None;
+    }
+    let text = std::fs::read_to_string(launcher).ok()?;
+    let (before, after_dp0) = text
+        .rsplit_once("\"%dp0%\\")
+        .or_else(|| text.rsplit_once("\"%~dp0\\"))?;
+    let before = before.lines().last().filter(|_| !before.ends_with('\n')).unwrap_or_default().trim_end();
+    let (relative, rest) = after_dp0.split_once('"')?;
+    if !rest.trim_start().starts_with("%*") {
+        return None;
+    }
+    let folder = launcher.parent()?;
+    let target = folder.join(relative);
+    if !target.is_file() {
+        return None;
+    }
+    let ext = target.extension()?;
+    if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com") {
+        // Nothing else on its line starts it, or is given to it first.
+        if !(before.is_empty() || before == "@" || before.ends_with('&')) {
+            return None;
+        }
+        return Some(vec![target.to_string_lossy().into_owned()]);
+    }
+    let is_script = ["js", "cjs", "mjs"].iter().any(|known| ext.eq_ignore_ascii_case(known));
+    if !is_script {
+        return None;
+    }
+    // Started by node, with nothing between the two.
+    let set = |value: &str| value.trim_end().trim_end_matches('"').rsplit(['\\', '/']).next().is_some_and(|name| name.eq_ignore_ascii_case("node") || name.eq_ignore_ascii_case("node.exe"));
+    let by_node = if before.ends_with("\"%_prog%\"") {
+        text.lines().filter_map(|line| line.split_once("_prog=")).all(|(_, value)| set(value))
+    } else {
+        before.split(['&', '(', '@', ' ', '\t']).next_back().is_some_and(|word| !word.is_empty() && set(word))
+    };
+    if !by_node {
+        return None;
+    }
+    let beside = folder.join("node.exe");
+    let node = if beside.is_file() { beside } else { resolve("node")? };
+    Some(vec![node.to_string_lossy().into_owned(), target.to_string_lossy().into_owned()])
+}
+
 /// The POSIX shell a setup, archive or action script runs in on Windows:
 /// Git for Windows' `sh.exe`, which every Git install has. Found from the
 /// `git` on the login PATH (`<git>/cmd/git.exe` or `<git>/bin/git.exe` has
@@ -1081,5 +1160,119 @@ mod tests {
         assert!(release_numbers("18.20.5") > release_numbers("18.8.0"));
         assert_eq!(release_numbers("2.1.0-beta"), None);
         assert_eq!(release_numbers(""), None);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod command_for_tests {
+    use super::{command_for, PROGRAMS_FROM_PATH_ONLY};
+    use std::path::Path;
+
+    /// A folder with a program called `helper` that says which folder it came from.
+    fn helper_in(dir: &Path, says: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("helper.cmd"), format!("@echo {says}\r\n")).unwrap();
+    }
+
+    fn said(command: &mut std::process::Command, cwd: &Path) -> String {
+        let output = command.current_dir(cwd).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[test]
+    fn an_npm_launcher_is_started_as_the_program_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("node_modules").join("cli").join("bin.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, b"").unwrap();
+        let node = dir.path().join("node.exe");
+        std::fs::write(&node, b"").unwrap();
+        let launcher = dir.path().join("cli.cmd");
+        std::fs::write(&launcher, "@ECHO off\r\nSET \"_prog=node\"\r\n\"%_prog%\"  \"%dp0%\\node_modules\\cli\\bin.js\" %*\r\n").unwrap();
+        let mut command = command_for(&launcher);
+        command.arg("--version");
+        assert_eq!(command.get_program(), node.as_os_str());
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [script.as_os_str(), "--version".as_ref()]);
+    }
+
+    #[test]
+    fn a_launcher_that_starts_its_script_another_way_is_started_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cli.js"), b"").unwrap();
+        std::fs::write(dir.path().join("cli.exe"), b"").unwrap();
+        std::fs::write(dir.path().join("node.exe"), b"").unwrap();
+        let launcher = dir.path().join("cli.cmd");
+        let reads = |lines: &str| {
+            std::fs::write(&launcher, lines).unwrap();
+            super::npm_launcher_target(&launcher).is_some()
+        };
+        for lines in [
+            "SET \"_prog=%dp0%\\node.exe\"\r\nSET \"_prog=node\"\r\n\"%_prog%\"  \"%dp0%\\cli.js\" %*\r\n",
+            "@IF EXIST \"%~dp0\\node.exe\" (\r\n  \"%~dp0\\node.exe\"  \"%~dp0\\cli.js\" %*\r\n) ELSE (\r\n  node  \"%~dp0\\cli.js\" %*\r\n)\r\n",
+            "\"%dp0%\\cli.exe\"   %*\r\n",
+            "title %COMSPEC% & \"%dp0%\\cli.exe\" %*\r\n",
+        ] {
+            assert!(reads(lines), "{lines}");
+        }
+        for lines in [
+            "SET \"_prog=bun\"\r\n\"%_prog%\"  \"%dp0%\\cli.js\" %*\r\n",
+            "SET \"_prog=node\"\r\n\"%_prog%\" --no-warnings \"%dp0%\\cli.js\" %*\r\n",
+            "node --no-warnings \"%~dp0\\cli.js\" %*\r\n",
+            "wrapper \"%~dp0\\cli.exe\" %*\r\n",
+        ] {
+            assert!(!reads(lines), "{lines}");
+        }
+    }
+
+    #[test]
+    fn any_other_launcher_finds_its_programs_on_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tools, work) = (dir.path().join("tools"), dir.path().join("work"));
+        helper_in(&tools, "from the path");
+        helper_in(&work, "from the working folder");
+        let launcher = tools.join("cli.cmd");
+        std::fs::write(&launcher, "@helper %*\r\n").unwrap();
+        let path = std::env::join_paths(std::iter::once(tools.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+        assert_eq!(said(command_for(&launcher).env("PATH", path), &work), "from the path");
+    }
+
+    #[test]
+    fn a_program_is_started_as_it_is() {
+        let command = command_for(r"C:\Tools\cli.exe");
+        assert_eq!(command.get_program(), r"C:\Tools\cli.exe");
+        assert!(command.get_envs().all(|(name, _)| name != PROGRAMS_FROM_PATH_ONLY));
+    }
+}
+
+#[cfg(test)]
+mod program_starts_tests {
+    /// Agent programs, and others an npm launcher may stand for, are started by [`super::command_for`]. These files
+    /// start something else by a name of the same kind: a tool of the system, a program of the app's own, or a
+    /// machine's.
+    const OTHERS: &[&str] = &[
+        "background_tasks.rs", "binpath.rs", "browser/process.rs", "computer/desktop_script/bridge.rs", "computer/permissions.rs", "container_vm.rs",
+        "forge/gitlab.rs", "github.rs", "harness/read_only.rs", "idle_agents.rs", "local_runtime/handover.rs", "local_vm/fake_helper.rs",
+        "local_vm/guest_readiness.rs", "local_vm/linux_activation.rs", "local_vm/linux_install.rs", "local_vm/process.rs", "os_sandbox/bwrap.rs", "os_sandbox/mod.rs",
+        "pty/supervisor.rs", "remote/cloud_desktop.rs", "serve.rs", "serve_cli/service.rs", "serve_cli/update.rs", "sidebar_activity.rs",
+        "simulator/devices.rs",
+    ];
+
+    #[test]
+    fn agent_programs_are_started_by_command_for() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let start = regex::Regex::new(r"Command::new\(&?(?:[a-z_]+\.)?(?:program|binary|resolved|path|launcher|gt_bin|command|agent|cli|npx|npm|pnpm|yarn|bun|node)\)").unwrap();
+        let (mut folders, mut found) = (vec![root.clone()], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { folders.push(path); continue; }
+                let name = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+                if !name.ends_with(".rs") || name.contains("test") || OTHERS.contains(&name.as_str()) { continue; }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.split("\nmod tests {").next().unwrap();
+                found.extend(code.lines().enumerate().filter(|(_, line)| start.is_match(line)).map(|(at, line)| format!("{name}:{}: {}", at + 1, line.trim())));
+            }
+        }
+        assert!(found.is_empty(), "start these with binpath::command_for, or name the file in OTHERS:\n{}", found.join("\n"));
     }
 }

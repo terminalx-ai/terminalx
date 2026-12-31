@@ -103,7 +103,7 @@ describe("Settings search", () => {
   });
 
   it("lends the open page's controls to its results instead of mounting it again", async () => {
-    const settings = vi.spyOn(experimental, "settings").mockResolvedValue({ nativeCodex: false, sessionCost: false } as never);
+    const settings = vi.spyOn(experimental, "settings").mockResolvedValue({ nativeCodex: false, showSessionCost: false } as never);
     render(<SettingsPage initialTab="experimental" onBack={vi.fn()} />);
     // The page has read its switches (the app's shared store reads them too).
     await waitFor(() => expect(screen.getByRole("switch", { name: "Session cost" }).hasAttribute("disabled")).toBe(false));
@@ -116,7 +116,7 @@ describe("Settings search", () => {
   });
 
   it("says, above the results, when a change made from a result is refused", async () => {
-    vi.spyOn(experimental, "settings").mockResolvedValue({ nativeCodex: false, sessionCost: false } as never);
+    vi.spyOn(experimental, "settings").mockResolvedValue({ nativeCodex: false, showSessionCost: false } as never);
     vi.spyOn(experimental, "setSessionCost").mockRejectedValue(new Error("refused by the runtime"));
     render(<SettingsPage initialTab="appearance" onBack={vi.fn()} />);
     fireEvent.change(search(), { target: { value: "session cost" } });

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { limitTime } from "@terminalx/portable/heldQueue";
 import { formatResetCountdown } from "@/lib/statusTime";
 
 /** Exact prompt dispatched once a rate-limit reset window passes. */
@@ -59,6 +60,8 @@ export interface AutoResumeControls {
   onSnooze?: (snoozeMs?: number) => void | Promise<void>;
   onSwitchAccount?: () => void;
   switchAccountLabel?: string;
+  /** Messages that go out after the chat has gone on. */
+  queued?: number;
 }
 
 export function isAutoResumePending(entry: AutoResumeEntry | null | undefined): boolean {
@@ -85,6 +88,25 @@ export function formatAutoResumeCountdown(resumeAtMs: number, nowMs: number): st
     return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
   }
   return formatResetCountdown(resumeAtMs, nowMs, "") || "soon";
+}
+
+/** "2:10 AM", with its day when that is a day or more off: the time alone could be read as the next one. The queue says it the same way (`limitWaitText`). */
+export function resumeClock(atMs: number, nowMs = Date.now()): string {
+  return limitTime(atMs, nowMs);
+}
+
+/**
+ * When the chat goes on by itself: at a time after a limit, in some seconds after a connection that was lost.
+ * `resetSaid`: the reset the card names above. The time is left out only when it is that one, and not after a snooze.
+ */
+export function autoResumeText({ entry, queued = 0 }: Pick<AutoResumeControls, "entry" | "queued">, nowMs: number, resetSaid: number | null = null): string {
+  if (entry.status === "dispatching") return "Going on now…";
+  if (entry.status === "exhausted") return `It tried ${entry.attemptsUsed} ${entry.attemptsUsed === 1 ? "time" : "times"} and does not go on by itself any more`;
+  if (entry.cutOff) return `Goes on in ${formatAutoResumeCountdown(entry.resumeAtMs, nowMs)}`;
+  const then = queued > 0 ? `, then your ${queued === 1 ? "message follows" : `${queued} messages follow`}` : "";
+  // The runtime waits two seconds more than the limit.
+  const atReset = resetSaid !== null && entry.status === "armed" && !entry.capped && Math.abs(entry.resumeAtMs - resetSaid) < 60_000;
+  return `${atReset ? "Goes on by itself" : `Goes on at ${resumeClock(entry.resumeAtMs, nowMs)}`}${then}`;
 }
 
 /**

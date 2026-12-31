@@ -197,6 +197,11 @@ export interface HeldQueue {
   uncertain?: string | null;
   /** Paused only until the question in the agent's terminal is answered; sent by itself then. */
   awaitsAnswer?: boolean;
+  /**
+   * The plan's limit is reached. With `until` (epoch milliseconds) the chat goes on by itself then,
+   * and the queue after it. Without it the queue is also `paused`: nothing is known to go on.
+   */
+  waitsForLimit?: { until?: number };
 }
 
 /** Reported by Codex; tokensUsed is goal usage, not context-window occupancy. */

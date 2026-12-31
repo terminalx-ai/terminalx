@@ -442,7 +442,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
     expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === "swarm_create")).toHaveLength(1);
   });
 
-  it("retries with force: true when active workers conflict on explicit /swarm and user confirms Interrupt & start new task", async () => {
+  it("retries with force: true when active workers conflict on explicit /swarm and user confirms Stop them and start the new task", async () => {
     const first = makeSnapshot("swarm-active-1", "Task 1");
     const second = makeSnapshot("swarm-active-2", "Task 2");
     let createCount = 0;
@@ -472,7 +472,7 @@ describe("Composer /swarm slash command wiring (PRO-616)", () => {
       conflictToast = getErrorToasts().find((t) => t.key === "swarm-workers-active:tab-swarm-1");
       expect(conflictToast).toBeTruthy();
     });
-    const interruptAction = conflictToast!.actions?.find((a) => a.label === "Interrupt & start new task");
+    const interruptAction = conflictToast!.actions?.find((a) => a.label === "Stop them and start the new task");
     expect(interruptAction).toBeTruthy();
     await runErrorAction(conflictToast!.id, interruptAction!);
 

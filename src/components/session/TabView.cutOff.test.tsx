@@ -257,6 +257,10 @@ describe("a turn on this computer that a restart cut off", () => {
     timer({ status: "cancelled", cancelReason: "restart_requires_confirmation" });
     expect(await shown()).toBe("A restart cut this answer off. Continue");
     cleanup();
+    // Quitting with "Stop All" was the person's own doing, and is not called a restart.
+    timer({ status: "cancelled", cancelReason: "all_stopped" });
+    expect(await shown()).toBe("You stopped all agents. Send a message to go on. Continue");
+    cleanup();
     timer({ status: "cancelled", cancelReason: "user_cancelled" });
     render(<Harness backend={localSessionBackend(session.id)} />);
     await act(async () => { await Promise.resolve(); });

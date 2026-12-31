@@ -1,5 +1,5 @@
 import { revealInFileManager } from "@/lib/platform";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Compartment, EditorState, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import {
@@ -20,10 +20,12 @@ import { highlightSelectionMatches, openSearchPanel, searchKeymap } from "@codem
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Download } from "@/icons";
 import { Markdown } from "@/components/chat/Markdown";
+import { documentSelection, EDITOR_SELECTION, FileToChatContext, SelectionToChat, type SelectionSpot } from "@/components/chat/SelectionToChat";
 import { ExcalidrawPreview } from "@/components/preview/ExcalidrawPreview";
 import { Button } from "@/components/ui/button";
 import { api, fs } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
+import { filePlace, quoteSelection } from "@/lib/selectionQuote";
 import { getPrefs, usePrefs } from "@/lib/prefs";
 import { registerLiveEditor } from "@/lib/editorViews";
 import { localProjectImages } from "@/lib/projectImages";
@@ -310,6 +312,37 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   const copyFocused = useCallback(() => (status === "ready" && paneRef.current?.contains(document.activeElement) ? (void copyContents(), true) : false), [status, copyContents]);
   useShortcut("files.copyContents", copyFocused, { enabled: visible });
 
+  // Selected text goes into the chat beside this file, with its place in the file.
+  const toChat = useContext(FileToChatContext);
+  const place = attachment?.path ?? (entry.readOnly || (!entry.source && toChat && entry.root !== toChat.cwd) ? abs : entry.rel);
+  const readSelection = useCallback((): SelectionSpot | null => {
+    // A preview is drawn from the file: it has no lines of its own.
+    if (preview) return documentSelection(previewContainerRef.current, "[data-markdown-style]", (text) => quoteSelection(text, place));
+    const view = viewRef.current;
+    if (!view) return null;
+    const { from, to } = view.state.selection.main;
+    if (from === to || to < view.viewport.from || from > view.viewport.to) return null;
+    const { doc } = view.state;
+    if (to - from < 1_000 && !doc.sliceString(from, to).trim()) return null;
+    const box = view.scrollDOM.getBoundingClientRect();
+    return {
+      start: view.coordsAtPos(from) ?? box,
+      end: view.coordsAtPos(to) ?? box,
+      quote: () => {
+        const first = doc.lineAt(from);
+        const last = doc.lineAt(to);
+        // A selection that ends before the first character of a line does not hold that line.
+        const line = last.number > first.number && last.from === to ? last.number - 1 : last.number;
+        return quoteSelection(doc.sliceString(from, to), filePlace(place, first.number, line));
+      },
+    };
+  }, [preview, place]);
+  const addToChat = useCallback((text: string) => {
+    const view = viewRef.current;
+    if (view && !preview) view.dispatch({ selection: { anchor: view.state.selection.main.to } });
+    toChat?.add(text);
+  }, [preview, toChat]);
+
   // Wrap and whitespace change the open view at once.
   useEffect(() => {
     viewRef.current?.dispatch({ effects: [wrapSlot.reconfigure(wrapExtension(editorWrap)), whitespaceSlot.reconfigure(whitespaceExtension(editorShowWhitespace))] });
@@ -476,6 +509,8 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
             ...historyKeymap,
           ]),
           EditorView.updateListener.of((u) => {
+            // A caret that moves tells nobody; a selection that is made, changed or gone does.
+            if (u.selectionSet && !(u.startState.selection.main.empty && u.state.selection.main.empty)) document.dispatchEvent(new Event(EDITOR_SELECTION));
             if (!u.docChanged) return;
             const d = !docEqualsString(u.state.doc, savedDoc.current);
             if (d !== dirtyRef.current) {
@@ -626,7 +661,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
   }, [visible, status, source, entry.rel, checkForChange]);
 
   return (
-    <div ref={paneRef} className="flex h-full min-h-0 flex-col bg-background">
+    <div ref={paneRef} className="relative flex h-full min-h-0 flex-col bg-background">
       {attachment ? (
         <AttachmentToolbar
           path={attachment.path}
@@ -736,6 +771,7 @@ export function EditorPane({ entry, visible, embedded = false }: { entry: FileEd
       )}
       <div ref={host} className={cn("editor-pane min-h-0 flex-1 overflow-auto scrollbar-thin select-text", (status !== "ready" || preview) && "hidden")} />
       {find && createPortal(<FindBar handle={find} />, find.dom)}
+      {toChat && <SelectionToChat frame={paneRef} read={readSelection} onAdd={addToChat} enabled={visible && status === "ready"} notice="Added to chat draft" />}
     </div>
   );
 }

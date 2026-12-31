@@ -32,7 +32,7 @@ vi.mock("@/lib/cloudTerminals", () => ({
   closeCloudTerminal: vi.fn(async () => undefined),
   selectCloudTerminal: vi.fn(),
   setCloudTerminalShown: vi.fn(),
-  errorCode: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  terminalErrorText: (_act: string, e: unknown) => ({ text: e instanceof Error ? e.message : String(e), details: null }),
 }));
 vi.mock("@/lib/cloudCollab", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/cloudCollab")>()),

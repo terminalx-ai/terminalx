@@ -125,6 +125,33 @@ it("offers approval to a non-author and prevents writes on a read-only source", 
   expect(screen.queryByLabelText("Search reviewers")).toBeNull();
 });
 
+it("asks for changes with a text, as the account it names, and keeps the text when GitHub does not take it", async () => {
+  render(view());
+  fireEvent.click(await screen.findByRole("button", { name: "Ask for changes" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(screen.getByRole("dialog").textContent).toContain("as reviewer");
+  const send = () => dialog.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+  expect(send().disabled).toBe(true);
+  fireEvent.change(dialog.getByLabelText("What should change?"), { target: { value: "  \n" } });
+  expect(send().disabled).toBe(true);
+  fireEvent.change(dialog.getByLabelText("What should change?"), { target: { value: "Please add a test.\n" } });
+  vi.mocked(access.act).mockRejectedValueOnce(new Error("offline"));
+  fireEvent.click(send());
+  expect((await dialog.findByRole("alert")).textContent).toContain("offline");
+  expect((dialog.getByLabelText("What should change?") as HTMLTextAreaElement).value).toBe("Please add a test.\n");
+  fireEvent.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(access.act).toHaveBeenLastCalledWith({ kind: "requestChanges", viewer: "reviewer", body: "Please add a test." });
+  expect(access.act).toHaveBeenCalledTimes(2);
+});
+
+it.each([["your own", { viewer: "AUTHOR" }], ["a closed", { state: "CLOSED" }], ["a bot's", { viewer: "app[bot]" }]])("does not offer to ask for changes on %s pull request", async (_what, change) => {
+  Object.assign(data, change);
+  render(view());
+  await screen.findByText(/2 unresolved/);
+  expect(screen.queryByRole("button", { name: "Ask for changes" })).toBeNull();
+});
+
 it.each([[true, "app[bot]"], [true, "personal-looking-login"], [false, "app[bot]"]])("does not offer approval for cloud=%s and viewer=%s", async (cloud, viewer) => {
   source = { ...source, cloud };
   data.viewer = viewer;
