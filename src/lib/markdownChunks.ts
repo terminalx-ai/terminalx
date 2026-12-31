@@ -7,6 +7,10 @@ export interface ChunkStreamState {
   scanIndex: number;
   fences: number;
   lastBreak: number;
+  /** Offset past the newline pair that triggered the latest settled chunk, for tail-shrink resume. */
+  settledAt?: number;
+  /** Cached chunks array for identical-string short-circuiting. */
+  chunks?: string[];
 }
 
 /**
@@ -14,35 +18,67 @@ export interface ChunkStreamState {
  * only newly added bytes (O(delta)) instead of re-scanning from 0 (O(L²)).
  */
 export function chunkStreamIncremental(text: string, prev: ChunkStreamState | null): { chunks: string[]; state: ChunkStreamState } {
+  if (prev !== null && text === prev.text) {
+    const chunks = prev.chunks ?? [...prev.settled, text.slice(prev.start)];
+    return { chunks, state: prev };
+  }
   if (text.length < CHUNK) {
+    const chunks = [text];
     return {
-      chunks: [text],
-      state: { text, settled: [], start: 0, scanIndex: 0, fences: 0, lastBreak: -1 },
+      chunks,
+      state: { text, settled: [], start: 0, scanIndex: 0, fences: 0, lastBreak: -1, settledAt: 0, chunks },
     };
   }
-  const canResume = prev !== null && text.length >= prev.text.length && text.startsWith(prev.text);
-  const settled = canResume ? prev.settled.slice() : [];
-  let start = canResume ? prev.start : 0;
-  let fences = canResume ? prev.fences : 0;
-  let lastBreak = canResume ? prev.lastBreak : -1;
+  // Use slice equality instead of `startsWith` so V8 compares flat/sliced buffers
+  // via fast memcmp while still verifying every prefix byte on non-monotonic edits.
+  const canResumeAppend =
+    prev !== null &&
+    text.length >= prev.text.length &&
+    text.slice(0, prev.text.length) === prev.text;
+  // When a trailing guard (partial closing fence, citation, or status fence) temporarily
+  // trims a few bytes from the unsettled tail, keep all already-settled chunks intact
+  // and re-scan only the unsettled tail.
+  const canResumeSettled =
+    !canResumeAppend &&
+    prev !== null &&
+    prev.start > 0 &&
+    prev.settledAt !== undefined &&
+    prev.settledAt > 0 &&
+    text.length >= prev.settledAt &&
+    text.slice(0, prev.settledAt) === prev.text.slice(0, prev.settledAt);
+
+  // Copy-on-write: reuse `prev.settled` without cloning when no new chunk settles on this frame.
+  let settled = canResumeAppend || canResumeSettled ? prev.settled : [];
+  let settledOwned = !(canResumeAppend || canResumeSettled);
+  let start = canResumeAppend || canResumeSettled ? prev.start : 0;
+  let fences = canResumeAppend ? prev.fences : 0;
+  let lastBreak = canResumeAppend ? prev.lastBreak : -1;
+  let settledAt = canResumeAppend || canResumeSettled ? (prev.settledAt ?? 0) : 0;
   // Re-check up to 2 chars before previous end in case a ``` fence or \n\n straddled a delta boundary.
-  let i = canResume ? Math.max(start, prev.scanIndex) : 0;
+  // On tail-shrink resume, step 1 char before `start` so a triple newline spanning `start` updates `lastBreak`.
+  let i = canResumeAppend ? Math.max(start, prev.scanIndex) : canResumeSettled ? Math.max(0, start - 1) : 0;
   const limit = text.length;
   for (; i < limit; i++) {
-    if (text.charCodeAt(i) === 96 && text.startsWith("```", i)) {
+    const code = text.charCodeAt(i);
+    if (code === 96 && i + 2 < limit && text.charCodeAt(i + 1) === 96 && text.charCodeAt(i + 2) === 96) {
       fences++;
       i += 2;
       continue;
     }
-    if (text.charCodeAt(i) === 10 && fences % 2 === 0) {
+    if (code === 10 && fences % 2 === 0) {
       // If `\n` is the very last byte of the current streaming delta, hold scanIndex
       // here so a `\n` arriving in the next delta still sees a `\n\n` paragraph break.
       if (i + 1 === limit) break;
       const para = text.charCodeAt(i + 1) === 10;
       if (para || i - start > CHUNK * 2) lastBreak = i + (para ? 2 : 1);
       if (i - start >= CHUNK && lastBreak > start) {
+        if (!settledOwned) {
+          settled = settled.slice();
+          settledOwned = true;
+        }
         settled.push(text.slice(start, lastBreak));
         start = lastBreak;
+        settledAt = Math.max(start, i + 2);
       }
     }
   }
@@ -54,7 +90,7 @@ export function chunkStreamIncremental(text: string, prev: ChunkStreamState | nu
   const chunks = [...settled, text.slice(start)];
   return {
     chunks,
-    state: { text, settled, start, scanIndex: nextScan, fences, lastBreak },
+    state: { text, settled, start, scanIndex: nextScan, fences, lastBreak, settledAt, chunks },
   };
 }
 

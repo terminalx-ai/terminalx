@@ -5,7 +5,7 @@
 //! filename matches. Capped so a monorepo can't pin a core.
 
 use crate::paths::Canonical;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1104,49 +1104,164 @@ pub fn authorize_local_link_file(candidate: &Path) -> Result<PathBuf> {
     Ok(canonical)
 }
 
-/// Canonical roots of registered projects, active session workspaces, and quick-chat folders.
-pub fn registered_workspace_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkspaceRootsKey {
+    store_root: PathBuf,
+    projects_stamp: Option<crate::store::FileStamp>,
+    index_stamp: Option<crate::store::FileStamp>,
+    index_revision: u64,
+    quick_stamp: Option<crate::store::FileStamp>,
+    chats_stamp: Option<crate::store::FileStamp>,
+    attachments_stamp: Option<crate::store::FileStamp>,
+}
+
+struct CachedWorkspaceRoots {
+    key: WorkspaceRootsKey,
+    registered: Arc<Vec<PathBuf>>,
+    allowed_read: Arc<Vec<PathBuf>>,
+}
+
+fn workspace_roots_cache() -> &'static Mutex<Option<CachedWorkspaceRoots>> {
+    static CACHE: OnceLock<Mutex<Option<CachedWorkspaceRoots>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_WORKSPACE_ROOTS_REBUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn workspace_roots_key(store_root: &Path) -> Option<WorkspaceRootsKey> {
+    Some(WorkspaceRootsKey {
+        store_root: store_root.to_path_buf(),
+        projects_stamp: crate::store::file_stamp(&store_root.join("projects.json")).ok()?,
+        index_stamp: crate::store::file_stamp(&store_root.join("sessions/index.json")).ok()?,
+        index_revision: crate::store::index::revision(),
+        quick_stamp: crate::store::file_stamp(&store_root.join("quick")).ok()?,
+        chats_stamp: crate::store::file_stamp(&store_root.join("Chats")).ok()?,
+        attachments_stamp: crate::store::file_stamp(&store_root.join("attachments")).ok()?,
+    })
+}
+
+/// Only store a freshly built snapshot if none of its backing store files or
+/// implicit directories changed while we were reading and canonicalizing them.
+/// Creating `$TERMINALX_HOME/quick` on first use is expected because the
+/// freshly built root list already includes it.
+fn same_roots_key_allowing_quick_init(before: &WorkspaceRootsKey, after: &WorkspaceRootsKey) -> bool {
+    before.store_root == after.store_root
+        && before.projects_stamp == after.projects_stamp
+        && before.index_stamp == after.index_stamp
+        && before.index_revision == after.index_revision
+        && before.chats_stamp == after.chats_stamp
+        && before.attachments_stamp == after.attachments_stamp
+        && (before.quick_stamp == after.quick_stamp
+            || (before.quick_stamp.is_none() && after.quick_stamp.is_some()))
+}
+
+fn compute_workspace_roots(store_root: Option<&Path>) -> (Arc<Vec<PathBuf>>, Arc<Vec<PathBuf>>, bool) {
+    #[cfg(test)]
+    TEST_WORKSPACE_ROOTS_REBUILDS.with(|count| count.set(count.get() + 1));
+
+    let mut cacheable = true;
+    let mut seen_raw: HashSet<PathBuf> = HashSet::new();
+    let mut seen_canonical: HashSet<PathBuf> = HashSet::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
     let mut push_unique = |path: PathBuf| {
-        if let Ok(canonical) = path.canonical() {
-            if !roots.contains(&canonical) {
+        if path.as_os_str().is_empty() || seen_raw.contains(&path) {
+            return;
+        }
+        let canonical = path.canonical().ok();
+        seen_raw.insert(path);
+        if let Some(canonical) = canonical {
+            if !seen_canonical.contains(&canonical) {
+                seen_canonical.insert(canonical.clone());
                 roots.push(canonical);
             }
         }
     };
-    if let Ok((projects, _)) = crate::store::projects::list() {
-        for project in projects {
-            push_unique(PathBuf::from(project.path));
+    match crate::store::projects::list() {
+        Ok((projects, _)) => {
+            for project in projects {
+                push_unique(PathBuf::from(project.path));
+            }
         }
+        Err(_) => cacheable = false,
     }
-    if let Ok(sessions) = crate::store::index::load() {
-        for session in sessions {
-            push_unique(PathBuf::from(session.cwd));
+    match crate::store::index::session_cwds() {
+        Ok(cwds) => {
+            for cwd in cwds {
+                push_unique(PathBuf::from(cwd));
+            }
         }
+        Err(_) => cacheable = false,
     }
     if let Ok(quick_root) = crate::store::quick::root() {
         push_unique(quick_root);
     }
-    if let Ok(store_root) = crate::store::root() {
-        push_unique(store_root.join("Chats"));
+    if let Some(root) = store_root {
+        push_unique(root.join("Chats"));
     }
-    roots
+    let registered = Arc::new(roots);
+    let allowed_read = if let Some(att) = store_root.and_then(|r| r.join("attachments").canonical().ok()) {
+        if seen_canonical.contains(&att) {
+            Arc::clone(&registered)
+        } else {
+            let mut with_att = (*registered).clone();
+            with_att.push(att);
+            Arc::new(with_att)
+        }
+    } else {
+        Arc::clone(&registered)
+    };
+    (registered, allowed_read, cacheable)
 }
 
-/// Canonical root for stored session attachments (`$TERMINALX_HOME/attachments`).
-pub fn attachments_root() -> Option<PathBuf> {
-    crate::store::root().ok()?.join("attachments").canonical().ok()
+fn resolved_workspace_roots() -> (Arc<Vec<PathBuf>>, Arc<Vec<PathBuf>>) {
+    let Ok(store_root) = crate::store::root() else {
+        let (registered, allowed_read, _) = compute_workspace_roots(None);
+        return (registered, allowed_read);
+    };
+    let Some(key_before) = workspace_roots_key(&store_root) else {
+        let (registered, allowed_read, _) = compute_workspace_roots(Some(&store_root));
+        return (registered, allowed_read);
+    };
+    {
+        let cache = workspace_roots_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.as_ref() {
+            if entry.key == key_before {
+                return (Arc::clone(&entry.registered), Arc::clone(&entry.allowed_read));
+            }
+        }
+    }
+    let (registered, allowed_read, cacheable) = compute_workspace_roots(Some(&store_root));
+    if cacheable && crate::store::root().ok().as_deref() == Some(store_root.as_path()) {
+        if let Some(key_after) = workspace_roots_key(&store_root) {
+            if same_roots_key_allowing_quick_init(&key_before, &key_after) {
+                let mut cache = workspace_roots_cache().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(existing) = cache.as_ref() {
+                    if existing.key == key_after {
+                        return (Arc::clone(&existing.registered), Arc::clone(&existing.allowed_read));
+                    }
+                }
+                *cache = Some(CachedWorkspaceRoots {
+                    key: key_after,
+                    registered: Arc::clone(&registered),
+                    allowed_read: Arc::clone(&allowed_read),
+                });
+            }
+        }
+    }
+    (registered, allowed_read)
+}
+
+/// Canonical roots of registered projects, active session workspaces, and quick-chat folders.
+pub fn registered_workspace_roots() -> Arc<Vec<PathBuf>> {
+    resolved_workspace_roots().0
 }
 
 /// Canonical roots allowed for read/inspect/media operations: registered workspaces + attachments.
-pub fn allowed_read_roots() -> Vec<PathBuf> {
-    let mut roots = registered_workspace_roots();
-    if let Some(att) = attachments_root() {
-        if !roots.contains(&att) {
-            roots.push(att);
-        }
-    }
-    roots
+pub fn allowed_read_roots() -> Arc<Vec<PathBuf>> {
+    resolved_workspace_roots().1
 }
 
 /// Most specific containing root for `canonical`.
@@ -2697,5 +2812,284 @@ mod tree_tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn workspace_roots_cache_reuses_arc_and_invalidates_immediately_on_store_changes() {
+        use crate::store::index::{SessionEntry, SessionKind};
+        use std::collections::BTreeMap;
+
+        let _home = crate::store::temp_home();
+        let rebuilds = || TEST_WORKSPACE_ROOTS_REBUILDS.with(std::cell::Cell::get);
+
+        let container = tempfile::tempdir().unwrap();
+        // Same-length directory names verify atomic same-size replacement invalidates too.
+        let proj_a = container.path().join("proj-aaa");
+        let proj_b = container.path().join("proj-bbb");
+        let wt_dir = container.path().join("wt-001");
+        let outside = container.path().join("outside");
+        for d in [&proj_a, &proj_b, &wt_dir, &outside] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let file_a = proj_a.join("a.txt");
+        let file_b = proj_b.join("b.txt");
+        let file_wt = wt_dir.join("wt.txt");
+        let file_out = outside.join("secret.txt");
+        std::fs::write(&file_a, "alpha").unwrap();
+        std::fs::write(&file_b, "beta").unwrap();
+        std::fs::write(&file_wt, "worktree").unwrap();
+        std::fs::write(&file_out, "outside").unwrap();
+
+        // Warm cache on an empty store; subsequent reads reuse the exact same Arc with 0 rebuilds.
+        let r0 = rebuilds();
+        let first = allowed_read_roots();
+        assert_eq!(rebuilds(), r0 + 1);
+        let second = allowed_read_roots();
+        assert_eq!(rebuilds(), r0 + 1, "cache hit must not rebuild roots");
+        assert!(Arc::ptr_eq(&first, &second), "cache hit must share Arc without cloning");
+
+        // Outside and unregistered directories are strictly rejected.
+        assert!(read_text_confined(&file_out, false).is_err());
+        assert!(read_text_confined(&file_a, false).is_err());
+        assert!(write_text_confined(&proj_a.join("new.txt"), "x").is_err());
+        assert!(search_confined(&proj_a, "a", 10, false).is_err());
+        assert!(stat_mtime_confined(&file_a, false).is_none());
+
+        // Adding a project immediately invalidates the cache and grants confined access.
+        let added_a = crate::store::projects::add(proj_a.to_str().unwrap()).unwrap();
+        let r_after_add = rebuilds();
+        assert_eq!(read_text_confined(&file_a, false).unwrap().content, "alpha");
+        assert_eq!(rebuilds(), r_after_add + 1);
+        assert!(write_text_confined(&proj_a.join("written.txt"), "ok").is_ok());
+        assert!(search_confined(&proj_a, "a.txt", 10, false).is_ok());
+        assert!(stat_mtime_confined(&file_a, false).is_some());
+        assert!(list_dir_confined(&proj_a, "").is_ok());
+        assert_eq!(rebuilds(), r_after_add + 1, "repeated confined calls must hit the cache");
+        assert!(read_text_confined(&file_out, false).is_err());
+
+        // Removing the project immediately revokes all confined access.
+        crate::store::projects::remove(&added_a.path).unwrap();
+        assert!(read_text_confined(&file_a, false).is_err());
+        assert!(write_text_confined(&proj_a.join("after_remove.txt"), "no").is_err());
+        assert!(create_text_confined(&proj_a.join("after_remove_create.txt"), "no").is_err());
+        assert!(search_confined(&proj_a, "a.txt", 10, false).is_err());
+        assert!(stat_mtime_confined(&file_a, false).is_none());
+        assert!(list_dir_confined(&proj_a, "").is_err());
+
+        // Rapid same-length atomic replacement of projects.json immediately swaps roots.
+        let projects_path = crate::store::root().unwrap().join("projects.json");
+        let canon_a = proj_a.canonical().unwrap();
+        let canon_b = proj_b.canonical().unwrap();
+        crate::store::write_json(
+            &projects_path,
+            &serde_json::json!({ "projects": [{ "path": canon_a.to_string_lossy(), "name": "proj-aaa", "kind": "folder" }] }),
+        )
+        .unwrap();
+        assert_eq!(read_text_confined(&file_a, false).unwrap().content, "alpha");
+        assert!(read_text_confined(&file_b, false).is_err());
+
+        crate::store::write_json(
+            &projects_path,
+            &serde_json::json!({ "projects": [{ "path": canon_b.to_string_lossy(), "name": "proj-bbb", "kind": "folder" }] }),
+        )
+        .unwrap();
+        assert!(read_text_confined(&file_a, false).is_err());
+        assert_eq!(read_text_confined(&file_b, false).unwrap().content, "beta");
+
+        // Deleting projects.json externally immediately revokes access.
+        std::fs::remove_file(&projects_path).unwrap();
+        assert!(read_text_confined(&file_b, false).is_err());
+
+        // Adding and removing a session worktree immediately updates confined roots.
+        let session = SessionEntry {
+            auto_pr: Default::default(),
+            id: "sess-1".into(),
+            kind: SessionKind::Project,
+            project_path: canon_a.to_string_lossy().into_owned(),
+            cwd: wt_dir.canonical().unwrap().to_string_lossy().into_owned(),
+            worktree_name: Some("wt-001".into()),
+            branch: None,
+            base_ref: None,
+            worktree_base: None,
+            worktree_removed: false,
+            removed_workspace: None,
+            issue: None,
+            issue_work: Default::default(),
+            automation: None,
+            title: "t".into(),
+            created: "2026-06-01T00:00:00.000Z".into(),
+            modified: "2026-06-01T00:00:00.000Z".into(),
+            archived: false,
+            archive: Default::default(),
+            pinned: false,
+            manual_status: None,
+            set_aside: None,
+            tabs: vec![],
+            active_tab: None,
+            link: None,
+            parent: None,
+            unknown: BTreeMap::new(),
+        };
+        crate::store::index::save(&[session]).unwrap();
+        assert_eq!(read_text_confined(&file_wt, false).unwrap().content, "worktree");
+        assert!(write_text_confined(&wt_dir.join("wt_new.txt"), "ok").is_ok());
+
+        crate::store::index::update(|sessions| {
+            sessions.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert!(read_text_confined(&file_wt, false).is_err());
+        assert!(write_text_confined(&wt_dir.join("wt_after.txt"), "no").is_err());
+
+        // Creating Chats and attachments after warmup invalidates cache immediately;
+        // attachments is read-only (in allowed_read_roots, not registered_workspace_roots).
+        let store_root = crate::store::root().unwrap();
+        let chats_dir = store_root.join("Chats");
+        std::fs::create_dir_all(&chats_dir).unwrap();
+        let chat_file = chats_dir.join("note.md");
+        std::fs::write(&chat_file, "chat").unwrap();
+        assert_eq!(read_text_confined(&chat_file, false).unwrap().content, "chat");
+        assert!(write_text_confined(&chats_dir.join("chat_w.md"), "ok").is_ok());
+
+        let att_dir = store_root.join("attachments/s1");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        let att_file = att_dir.join("clip.txt");
+        std::fs::write(&att_file, "attached").unwrap();
+        assert_eq!(read_text_confined(&att_file, false).unwrap().content, "attached");
+        assert!(
+            write_text_confined(&att_dir.join("evil.txt"), "no").is_err(),
+            "attachments must remain read-only"
+        );
+        std::fs::remove_dir_all(store_root.join("attachments")).unwrap();
+        assert!(read_text_confined(&att_file, false).is_err());
+    }
+
+    #[test]
+    fn workspace_roots_deduplicates_aliases_handles_missing_dangling_and_isolates_store_homes() {
+        use crate::store::index::{SessionEntry, SessionKind};
+        use std::collections::BTreeMap;
+
+        let _home = crate::store::temp_home();
+        let container = tempfile::tempdir().unwrap();
+        let real_proj = container.path().join("real-proj");
+        std::fs::create_dir_all(&real_proj).unwrap();
+        let canon_proj = real_proj.canonical().unwrap();
+        let missing_dir = container.path().join("does-not-exist");
+
+        let added = crate::store::projects::add(real_proj.to_str().unwrap()).unwrap();
+        assert_eq!(added.path, canon_proj.to_string_lossy());
+
+        #[cfg(unix)]
+        let (alias_cwd, dangling_cwd) = {
+            let link_to_proj = container.path().join("proj-symlink");
+            std::os::unix::fs::symlink(&real_proj, &link_to_proj).unwrap();
+
+            let dangling = container.path().join("dangling-symlink");
+            std::os::unix::fs::symlink(container.path().join("gone-target"), &dangling).unwrap();
+            (
+                link_to_proj.to_string_lossy().into_owned(),
+                dangling.to_string_lossy().into_owned(),
+            )
+        };
+        #[cfg(not(unix))]
+        let (alias_cwd, dangling_cwd) = (
+            canon_proj.to_string_lossy().into_owned(),
+            missing_dir.to_string_lossy().into_owned(),
+        );
+
+        let make_s = |id: &str, cwd: &str| SessionEntry {
+            auto_pr: Default::default(),
+            id: id.into(),
+            kind: SessionKind::Project,
+            project_path: canon_proj.to_string_lossy().into_owned(),
+            cwd: cwd.into(),
+            worktree_name: None,
+            branch: None,
+            base_ref: None,
+            worktree_base: None,
+            worktree_removed: false,
+            removed_workspace: None,
+            issue: None,
+            issue_work: Default::default(),
+            automation: None,
+            title: "t".into(),
+            created: "2026-06-01T00:00:00.000Z".into(),
+            modified: "2026-06-01T00:00:00.000Z".into(),
+            archived: false,
+            archive: Default::default(),
+            pinned: false,
+            manual_status: None,
+            set_aside: None,
+            tabs: vec![],
+            active_tab: None,
+            link: None,
+            parent: None,
+            unknown: BTreeMap::new(),
+        };
+
+        crate::store::index::save(&[
+            make_s("s1", &alias_cwd),
+            make_s("s2", &canon_proj.to_string_lossy()),
+            make_s("s3", &missing_dir.to_string_lossy()),
+            make_s("s4", &dangling_cwd),
+            make_s("s5", ""),
+        ])
+        .unwrap();
+
+        let roots = registered_workspace_roots();
+        assert_eq!(
+            roots.iter().filter(|r| **r == canon_proj).count(),
+            1,
+            "canonical aliases must be deduplicated"
+        );
+        assert!(roots.iter().all(|r| r.exists()), "missing and dangling roots must be omitted");
+
+        // Switching TERMINALX_HOME must never leak cached roots from the previous home.
+        let prev_home = std::env::var_os("TERMINALX_HOME");
+        let second_home = tempfile::tempdir().unwrap();
+        std::env::set_var("TERMINALX_HOME", second_home.path());
+        let file_in_first_home_proj = real_proj.join("probe.txt");
+        std::fs::write(&file_in_first_home_proj, "probe").unwrap();
+        let second_roots = registered_workspace_roots();
+        assert!(
+            !second_roots.contains(&canon_proj),
+            "roots from previous TERMINALX_HOME must not leak into a new store home"
+        );
+        assert!(read_text_confined(&file_in_first_home_proj, false).is_err());
+
+        // Restore the first home and verify concurrent readers stay consistent with mid-flight updates.
+        if let Some(prev) = prev_home {
+            std::env::set_var("TERMINALX_HOME", prev);
+        }
+        assert!(read_text_confined(&file_in_first_home_proj, false).is_ok());
+
+        let other_proj = container.path().join("other-proj");
+        std::fs::create_dir_all(&other_proj).unwrap();
+        let other_file = other_proj.join("data.txt");
+        std::fs::write(&other_file, "ok").unwrap();
+        let other_str = other_proj.to_string_lossy().to_string();
+
+        std::thread::scope(|s| {
+            let reader_file = file_in_first_home_proj.clone();
+            for _ in 0..4 {
+                let f = reader_file.clone();
+                s.spawn(move || {
+                    for _ in 0..30 {
+                        assert!(read_text_confined(&f, false).is_ok());
+                    }
+                });
+            }
+            let writer_path = other_str.clone();
+            s.spawn(move || {
+                for _ in 0..5 {
+                    let added = crate::store::projects::add(&writer_path).unwrap();
+                    crate::store::projects::remove(&added.path).unwrap();
+                }
+            });
+        });
+
+        // After writer removes `other_proj`, cache must not retain stale access to it.
+        assert!(read_text_confined(&other_file, false).is_err());
     }
 }

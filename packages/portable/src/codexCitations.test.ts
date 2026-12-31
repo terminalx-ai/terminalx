@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  CODEX_FILE_CITATION_MAX_LENGTH,
+  CODEX_FILE_CITATION_OPEN,
   codexFileCitationLabel,
   codexFileCitationName,
   codexFileCitationParts,
@@ -81,5 +83,55 @@ describe("Codex file citations (#776)", () => {
     // Closed or ended by its line, a marker is what it is: a link, or text.
     expect(withoutPartialCodexFileCitation(":codex-file-citation{broken} and more")).toBe(":codex-file-citation{broken} and more");
     expect(withoutPartialCodexFileCitation(':codex-file-citation{path="/a.xlsx"\nNext line')).toBe(':codex-file-citation{path="/a.xlsx"\nNext line');
+  });
+
+  it("matches full-string scanning across long replies, exact max-length boundaries, and multiple colons", () => {
+    const referenceWithoutPartial = (text: string): string => {
+      const closes = (from: number) => {
+        let quote: string | null = null;
+        for (let i = from; i < text.length; i++) {
+          const c = text[i];
+          if (c === "\n" || c === "\r") return true;
+          if (quote) {
+            if (c === quote) quote = null;
+          } else if (c === '"' || c === "'") quote = c;
+          else if (c === "}") return true;
+        }
+        return false;
+      };
+      const at = text.lastIndexOf(CODEX_FILE_CITATION_OPEN);
+      if (at >= 0 && text.length - at <= CODEX_FILE_CITATION_MAX_LENGTH && !closes(at + CODEX_FILE_CITATION_OPEN.length)) {
+        return text.slice(0, at);
+      }
+      for (let length = Math.min(CODEX_FILE_CITATION_OPEN.length - 1, text.length); length >= 2; length--) {
+        if (text.endsWith(CODEX_FILE_CITATION_OPEN.slice(0, length))) return text.slice(0, -length);
+      }
+      return text;
+    };
+
+    const longPrefix = `${OUTPUT}\n${"ordinary prose ".repeat(1500)}\n`;
+    const cases = [
+      longPrefix,
+      `${longPrefix}a:b:codex-fi`,
+      `${longPrefix}a:codex:x`,
+      `${longPrefix}${OUTPUT}:codex-file-cit`,
+      `${longPrefix}:c`,
+      `${longPrefix}:`,
+      `${longPrefix}${CODEX_FILE_CITATION_OPEN}path="/a/b}c`,
+      `${longPrefix}${CODEX_FILE_CITATION_OPEN}path='/a/b}c'`,
+      `${longPrefix}${CODEX_FILE_CITATION_OPEN}path="/a/b"}\r\n:codex`,
+      `${CODEX_FILE_CITATION_OPEN}${"x".repeat(CODEX_FILE_CITATION_MAX_LENGTH - CODEX_FILE_CITATION_OPEN.length - 1)}`,
+      `${CODEX_FILE_CITATION_OPEN}${"x".repeat(CODEX_FILE_CITATION_MAX_LENGTH - CODEX_FILE_CITATION_OPEN.length)}`,
+      `${CODEX_FILE_CITATION_OPEN}${"x".repeat(CODEX_FILE_CITATION_MAX_LENGTH - CODEX_FILE_CITATION_OPEN.length + 1)}`,
+    ];
+    for (const sample of cases) {
+      expect(withoutPartialCodexFileCitation(sample)).toBe(referenceWithoutPartial(sample));
+    }
+    // Character-by-character streaming of a citation at the end of a >20 KB reply.
+    const streamed = `${longPrefix}See ${OUTPUT} done.`;
+    for (let end = longPrefix.length; end <= streamed.length; end++) {
+      const slice = streamed.slice(0, end);
+      expect(withoutPartialCodexFileCitation(slice)).toBe(referenceWithoutPartial(slice));
+    }
   });
 });

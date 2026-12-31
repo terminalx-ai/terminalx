@@ -84,6 +84,30 @@ describe("clampToSafeRevealBoundary", () => {
     expect(clampToSafeRevealBoundary("a\u{1F1FA}\u{1F1F8}b", 3)).toBe(1);
     expect(clampToSafeRevealBoundary("a\u{1F1FA}\u{1F1F8}b", 5)).toBe(5);
   });
+
+  it("matches full-string Intl.Segmenter across long strings, CRLF, ZWJ emojis, long flag runs, and oversized combining clusters", () => {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    const referenceClamp = (text: string, index: number) => {
+      if (index <= 0) return 0;
+      if (index >= text.length) return text.length;
+      return segmenter.segment(text).containing(index)?.index ?? 0;
+    };
+
+    const longPrefix = "ascii prose line\r\n".repeat(600);
+    const flagRun = "\u{1F1FA}\u{1F1F8}\u{1F1EC}\u{1F1E7}\u{1F1EF}\u{1F1F5}".repeat(45);
+    const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
+    const zalgo = `a${"\u0301".repeat(220)}b`;
+    const corpus = `${longPrefix}start ${family} \u{1F44D}\u{1F3FD} e\u0301 1\uFE0F\u20E3 \r\n ${flagRun} ${zalgo} 日本語العربية end`;
+
+    // Exhaustively check every boundary inside the rich Unicode tail (well past 10 KB offset).
+    for (let idx = longPrefix.length - 4; idx <= corpus.length; idx++) {
+      expect(clampToSafeRevealBoundary(corpus, idx)).toBe(referenceClamp(corpus, idx));
+    }
+    // Check CRLF and ASCII positions in the prefix too.
+    for (let idx = 0; idx < 80; idx++) {
+      expect(clampToSafeRevealBoundary(corpus, idx)).toBe(referenceClamp(corpus, idx));
+    }
+  });
 });
 
 describe("nextTextRevealFrame", () => {
@@ -144,6 +168,63 @@ describe("text reveal state & trailing guards", () => {
     expect(withholdPartialClosingFence("    code\n    ```\n\n`")).toBe("    code\n    ```\n\n`");
     expect(withholdPartialClosingFence("````md\nInside\n```")).toBe("````md\nInside\n");
     expect(withholdPartialClosingFence("~~~\ncode\n~~")).toBe("~~~\ncode\n");
+  });
+
+  it("matches reference line-by-line fence scanning across nested, CRLF, list-indented, and long multi-block replies", () => {
+    const UNFINISHED = /^(?:[ \t]*)(`+|~+)$/;
+    const OPENER = /^((?: {0,3}>)*)(?: {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+)? {0,3}(`{3,}|~{3,})(.*)$/;
+    const referenceWithhold = (text: string): string => {
+      const lineStart = text.lastIndexOf("\n") + 1;
+      if (lineStart === 0) return text;
+      const lastLineText = text.slice(lineStart);
+      const runMatch = UNFINISHED.exec(lastLineText);
+      if (!runMatch) return text;
+      const run = runMatch[1];
+      const lines = text.slice(0, lineStart).split(/\r?\n/);
+      let open: { char: "`" | "~"; len: number; indentMax: number } | null = null;
+      for (let i = 0; i < lines.length - 1; i++) {
+        const line = lines[i];
+        if (open === null) {
+          if (/^(?: {4}|\t)/.test(line)) continue;
+          const m = OPENER.exec(line);
+          if (!m) continue;
+          const fence = m[2];
+          const ch = fence[0] as "`" | "~";
+          if (ch === "`" && m[3].includes("`")) continue;
+          open = { char: ch, len: fence.length, indentMax: line.slice(0, line.indexOf(fence)).length + 3 };
+        } else {
+          const stripped = line.replace(/^[ \t]+/, "");
+          const leading = line.length - stripped.length;
+          if (leading <= open.indentMax && stripped.length >= open.len && stripped[0] === open.char) {
+            let count = 0;
+            while (count < stripped.length && stripped[count] === open.char) count++;
+            if (count >= open.len && /^[ \t]*$/.test(stripped.slice(count))) open = null;
+          }
+        }
+      }
+      if (!open || run[0] !== open.char || run.length >= open.len) return text;
+      const leading = lastLineText.length - lastLineText.replace(/^[ \t]+/, "").length;
+      if (leading > open.indentMax) return text;
+      return text.slice(0, lineStart);
+    };
+
+    const blocks = [
+      "prose\n```ts\nconst x = 1;\n```\n",
+      "prose\r\n````md\r\n```js\r\ninside\r\n```\r\n",
+      "- ```py\n  print(1)\n",
+      "> ~~~sh\n> echo hi\n",
+      "    ```indented\n    not a fence\n",
+      "```inline``` prose\n",
+      "~~~\nalpha\n~~~\n```ts\nopen\n",
+    ];
+    const tails = ["`", "``", "```", "````", "  ``", "      ``", "~", "~~", "~~~", "`x", "`` ", ""];
+    const longFiller = "ordinary prose line\n".repeat(400);
+    for (const block of blocks) {
+      for (const tail of tails) {
+        const sample = longFiller + block + tail;
+        expect(withholdPartialClosingFence(sample)).toBe(referenceWithhold(sample));
+      }
+    }
   });
 });
 

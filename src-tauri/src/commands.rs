@@ -6950,7 +6950,7 @@ pub async fn linear_teams() -> CmdResult<Vec<crate::issues::IssueTeam>> {
 
 #[tauri::command]
 pub async fn github_repo(project_path: String) -> CmdResult<Option<String>> {
-    tauri::async_runtime::spawn_blocking(move || crate::issues::github_repo(Path::new(&project_path)))
+    tauri::async_runtime::spawn_blocking(move || crate::github_identity::github_repo_fast(Path::new(&project_path)))
         .await
         .map_err(err)
 }

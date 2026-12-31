@@ -173,6 +173,27 @@ export function archivedConversations(sessions: SessionEntry[], sort: SidebarSor
   return order?.custom ? customSessionOrder(archived, order) : archived.sort((a, b) => compareSidebarSessions(a, b, sort));
 }
 
+const projectsByPathCache = new WeakMap<readonly Project[], { length: number; map: Map<string, Project> }>();
+
+/** Index projects by canonical path once per pass (preserving first-match order) so session lookups stay O(1). */
+function indexProjectsByPath(projects: readonly Project[]): Map<string, Project> {
+  const map = new Map<string, Project>();
+  for (let i = 0; i < projects.length; i++) {
+    const project = projects[i];
+    const key = canon(project.path);
+    if (!map.has(key)) map.set(key, project);
+  }
+  return map;
+}
+
+function projectsByPathFor(projects: readonly Project[]): ReadonlyMap<string, Project> {
+  const cached = projectsByPathCache.get(projects);
+  if (cached && cached.length === projects.length) return cached.map;
+  const map = indexProjectsByPath(projects);
+  projectsByPathCache.set(projects, { length: projects.length, map });
+  return map;
+}
+
 /**
  * What a conversation is linked to, with the branch it works on: a chat's is
  * the repo its agent last worked in (nothing until it has), a project
@@ -183,20 +204,22 @@ export function conversationLink(
   projects: Project[],
   chatsPath: string | null,
   workspaces: Record<string, Workspace[]> = {},
+  projectsByPath?: ReadonlyMap<string, Project>,
 ): { path: string; project: Project | null; name: string; branch: string | null } | null {
   // A quick chat has no project: its path is its scratch folder, named by its own id (#1464).
   if (isQuickChat(session)) return quickChatLink(session, projects, chatsPath, workspaces);
   // The branch is named the same way the tab strip groups a branch's sessions by (`conversationBranch`).
   const branch = conversationBranch(session, chatsPath, workspaces);
-  if (canon(session.projectPath) === chatsPath) {
+  const byPath = projectsByPath ?? projectsByPathFor(projects);
+  const path = canon(session.projectPath);
+  if (path === chatsPath) {
     // A chat links itself to whichever repo its agent last worked in.
     if (!session.link) return null;
     const linked = canon(session.link.path);
-    const project = projects.find((entry) => canon(entry.path) === linked) ?? null;
+    const project = byPath.get(linked) ?? null;
     return { path: session.link.path, project, name: project?.name ?? basename(linked), branch };
   }
-  const path = canon(session.projectPath);
-  const project = projects.find((entry) => canon(entry.path) === path) ?? null;
+  const project = byPath.get(path) ?? null;
   return { path: session.projectPath, project, name: project?.name ?? basename(path), branch };
 }
 
@@ -258,9 +281,10 @@ export function groupConversations(
   const groups = new Map<string, ConversationGroup>();
   const chats: SessionEntry[] = [];
   const archivedChats: SessionEntry[] = [];
+  const projectsByPath = indexProjectsByPath(projects);
   const listed = new Map(sessions.map((session) => [session.id, session]));
   const linkOf = (session: SessionEntry) => {
-    const own = conversationLink(session, projects, chatsPath, workspaces);
+    const own = conversationLink(session, projects, chatsPath, workspaces, projectsByPath);
     if (!nestChildren || !isQuickChat(session)) return own;
     // Up through quick chats to the first session that is not one; a loop in the records follows nothing.
     const seen = new Set([session.id]);
@@ -269,7 +293,7 @@ export function groupConversations(
       seen.add(parent.id);
       parent = parent.parent?.sessionId ? listed.get(parent.parent.sessionId) : undefined;
     }
-    const lead = parent && !seen.has(parent.id) ? conversationLink(parent, projects, chatsPath, workspaces) : null;
+    const lead = parent && !seen.has(parent.id) ? conversationLink(parent, projects, chatsPath, workspaces, projectsByPath) : null;
     return lead ? { ...lead, branch: own?.project === lead.project ? own.branch : lead.branch } : own;
   };
   const add = (session: SessionEntry, archived: boolean) => {
@@ -1253,11 +1277,19 @@ export function ArchivedSidebarView({
     }
   }, [sessions.length]);
   const { sections: localSections } = useLocalSections();
+  const projectsByPath = useMemo(() => indexProjectsByPath(projects), [projects]);
   const needle = query.trim().toLocaleLowerCase();
   const grouped = useMemo(() => {
+    const linkCache = new Map<string, ReturnType<typeof conversationLink>>();
+    const resolveLink = (session: SessionEntry) => {
+      if (linkCache.has(session.id)) return linkCache.get(session.id) ?? null;
+      const link = conversationLink(session, projects, chatsPath, workspaces, projectsByPath);
+      linkCache.set(session.id, link);
+      return link;
+    };
     const matching = needle
       ? sessions.filter((session) => {
-          const link = conversationLink(session, projects, chatsPath, workspaces);
+          const link = resolveLink(session);
           const haystack = [conversationTitle(session), link?.name, link?.branch, session.branch, session.cwd]
             .filter(Boolean)
             .join(" ")
@@ -1270,7 +1302,7 @@ export function ArchivedSidebarView({
     const projectGroups = new Map<string, { path: string; name: string; project: Project | null; sessions: SessionEntry[]; branches: Record<string, string | null> }>();
     const chats: SessionEntry[] = [];
     for (const session of bySection.ungrouped) {
-      const link = conversationLink(session, projects, chatsPath, workspaces);
+      const link = resolveLink(session);
       if (!link) {
         chats.push(session);
         continue;
@@ -1281,15 +1313,17 @@ export function ArchivedSidebarView({
       group.branches[session.id] = link.branch;
       projectGroups.set(key, group);
     }
-    return { sections, groups: [...projectGroups.values()], chats };
-  }, [sessions, localSections, projects, chatsPath, workspaces, needle]);
+    return { sections, groups: [...projectGroups.values()], chats, links: linkCache };
+  }, [sessions, localSections, projects, projectsByPath, chatsPath, workspaces, needle]);
   const shownCount =
     grouped.sections.reduce((sum, entry) => sum + entry.items.length, 0) +
     grouped.groups.reduce((sum, g) => sum + g.sessions.length, 0) +
     grouped.chats.length;
 
   const archivedRow = (session: SessionEntry, explicitBranch?: string | null, explicitLocation?: string) => {
-    const link = explicitBranch !== undefined ? null : conversationLink(session, projects, chatsPath, workspaces);
+    const link = explicitBranch !== undefined
+      ? null
+      : (grouped.links.get(session.id) ?? conversationLink(session, projects, chatsPath, workspaces, projectsByPath));
     return (
       <ConversationRow
         key={session.id}
@@ -2161,8 +2195,9 @@ const ProjectGroup = memo(function ProjectGroup({
         )}
       </DropdownMenu>
       {/* The branches slide open and closed: a grid row that grows from nothing to its content's height, which a height alone cannot animate. */}
-      <FoldBody open={open} testId="project-branches">
-      {/* Rows are inset and rounded; their content is indented by `--indent` under the project's name. */}
+      <FoldBody open={open} lazy testId="project-branches">
+      {() => (
+      /* Rows are inset and rounded; their content is indented by `--indent` under the project's name. */
       <RunFamiliesContext.Provider value={families}>
       <ul className="flex flex-col [--indent:10px] [--indent-2:24px]">
         <SidebarSortList items={shown.map(sortBranch)}>
@@ -2185,6 +2220,7 @@ const ProjectGroup = memo(function ProjectGroup({
         )}
       </ul>
       </RunFamiliesContext.Provider>
+      )}
       </FoldBody>
       {renaming !== null && (
         <RenameBranchDialog
@@ -2205,9 +2241,10 @@ const ProjectGroup = memo(function ProjectGroup({
  * one in its project's folder), but out of the live list. Folded until opened, and open while it holds the open
  * conversation or a filter is on. `children` are list items.
  */
-export function RemovedWorkspaces({ id, count, opened, children }: { id: string; count: number; opened: boolean; children: ReactNode }) {
+export function RemovedWorkspaces({ id, count, opened, children }: { id: string; count: number; opened: boolean; children: ReactNode | (() => ReactNode) }) {
   const [open, toggle] = useFold(`removed-workspaces:${id}`, false);
   const expanded = open || opened;
+  const lazy = typeof children === "function";
   return (
     <li data-testid="removed-workspaces">
       <button
@@ -2220,7 +2257,7 @@ export function RemovedWorkspaces({ id, count, opened, children }: { id: string;
         <span className="min-w-0 truncate">Removed workspaces ({count})</span>
         <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")} />
       </button>
-      <FoldBody open={expanded}><ul className="flex flex-col">{children}</ul></FoldBody>
+      <FoldBody open={expanded} lazy={lazy}>{() => <ul className="flex flex-col">{typeof children === "function" ? children() : children}</ul>}</FoldBody>
     </li>
   );
 }
@@ -2230,7 +2267,7 @@ export function RemovedWorkspaces({ id, count, opened, children }: { id: string;
  * list. Open until the reader folds it, and open whatever its fold while it holds the open conversation. A row's
  * Unarchive, or a message to it, puts it back. `children` are list items.
  */
-export function ArchivedSessions({ id, count, opened, children }: { id: string; count: number; opened: boolean; children: ReactNode }) {
+export function ArchivedSessions({ id, count, opened, children }: { id: string; count: number; opened: boolean; children: ReactNode | (() => ReactNode) }) {
   const [open, toggle] = useFold(`archived-sessions:${id}`, true);
   const expanded = open || opened;
   return (
@@ -2246,7 +2283,7 @@ export function ArchivedSessions({ id, count, opened, children }: { id: string; 
         <span className="min-w-0 truncate">Archived ({count})</span>
         <ChevronDown className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")} />
       </button>
-      <FoldBody open={expanded}><ul className="flex flex-col">{children}</ul></FoldBody>
+      <FoldBody open={expanded} lazy>{() => <ul className="flex flex-col">{typeof children === "function" ? children() : children}</ul>}</FoldBody>
     </li>
   );
 }

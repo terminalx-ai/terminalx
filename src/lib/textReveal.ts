@@ -61,6 +61,15 @@ export function computeRevealStep(input: {
   return Math.min(backlog, Math.max(1, step));
 }
 
+/** Printable ASCII plus tab/LF always forms a standalone grapheme boundary with another such character (UAX #29). */
+function isSimpleAscii(code: number): boolean {
+  return (code >= 0x20 && code <= 0x7e) || code === 0x0a || code === 0x09;
+}
+
+function isRegionalIndicator(codePoint: number | undefined): boolean {
+  return codePoint !== undefined && codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
+}
+
 /**
  * Pull a raw UTF-16 cut index back to the start of the enclosing grapheme
  * cluster so streaming never splits surrogate pairs, combining marks, ZWJ
@@ -69,8 +78,40 @@ export function computeRevealStep(input: {
 export function clampToSafeRevealBoundary(text: string, index: number): number {
   if (index <= 0) return 0;
   if (index >= text.length) return text.length;
-  const segment = graphemeSegmenter?.segment(text).containing(index);
-  return segment?.index ?? 0;
+  if (!graphemeSegmenter) return 0;
+
+  if (isSimpleAscii(text.charCodeAt(index - 1)) && isSimpleAscii(text.charCodeAt(index))) {
+    return index;
+  }
+
+  // Segment only a bounded local window around `index` instead of passing the
+  // entire accumulated reply to `Intl.Segmenter`.
+  let winEnd = Math.min(text.length, index + 64);
+  if (winEnd < text.length) {
+    const endPrev = text.charCodeAt(winEnd - 1);
+    if (endPrev >= 0xd800 && endPrev <= 0xdbff) winEnd += 1;
+  }
+
+  let lookback = 128;
+  for (;;) {
+    let winStart = Math.max(0, index - lookback);
+    if (winStart > 0) {
+      const startCode = text.charCodeAt(winStart);
+      if (startCode >= 0xdc00 && startCode <= 0xdfff) winStart -= 1;
+      // Regional indicators pair from the start of a contiguous run (UAX #29 GB12/GB13),
+      // so include the full run prefix whenever `winStart` lands inside one.
+      while (winStart >= 2 && isRegionalIndicator(text.codePointAt(winStart - 2))) {
+        winStart -= 2;
+      }
+    }
+    const slice = winStart === 0 && winEnd === text.length ? text : text.slice(winStart, winEnd);
+    const segment = graphemeSegmenter.segment(slice).containing(index - winStart);
+    const segIndex = segment?.index ?? 0;
+    if (segIndex > 0 || winStart === 0) {
+      return winStart + segIndex;
+    }
+    lookback *= 2;
+  }
 }
 
 export interface TextRevealFrame {
@@ -197,6 +238,11 @@ const FENCE_OPENER = /^((?: {0,3}>)*)(?: {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+)? {0,3
  * block does not briefly grow a bogus line and then collapse a frame later.
  */
 export function withholdPartialClosingFence(text: string): string {
+  if (text.length === 0) return text;
+  // `UNFINISHED_FENCE_RUN` requires the final character to be `` ` `` or `~`.
+  const lastCode = text.charCodeAt(text.length - 1);
+  if (lastCode !== 96 && lastCode !== 126) return text;
+
   const lineStart = text.lastIndexOf("\n") + 1;
   if (lineStart === 0) return text;
   const lastLineText = text.slice(lineStart);
@@ -204,13 +250,40 @@ export function withholdPartialClosingFence(text: string): string {
   if (!runMatch) return text;
   const run = runMatch[1];
 
-  // Scan prior lines to see if a fenced code block is currently open.
-  const prefix = text.slice(0, lineStart);
-  const lines = prefix.split(/\r?\n/);
-  // The trailing element after the final newline is empty; inspect lines before it.
+  // Jump across fence markers (` ``` ` / `~~~`) before `lineStart` instead of
+  // splitting the entire prefix into lines.
   let openFence: { char: "`" | "~"; len: number; indentMax: number } | null = null;
-  for (let i = 0; i < lines.length - 1; i++) {
-    const line = lines[i];
+  let pos = 0;
+  let nextTick = text.indexOf("```", 0);
+  if (nextTick >= lineStart) nextTick = -1;
+  let nextTilde = text.indexOf("~~~", 0);
+  if (nextTilde >= lineStart) nextTilde = -1;
+
+  while (pos < lineStart) {
+    let hit: number;
+    if (openFence === null) {
+      if (nextTick < 0 && nextTilde < 0) break;
+      hit = nextTick < 0 ? nextTilde : nextTilde < 0 ? nextTick : Math.min(nextTick, nextTilde);
+    } else {
+      hit = openFence.char === "`" ? nextTick : nextTilde;
+      if (hit < 0) break;
+    }
+
+    const ls = hit === 0 ? 0 : text.lastIndexOf("\n", hit - 1) + 1;
+    const nl = text.indexOf("\n", hit);
+    const le = nl > ls && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+    const line = text.slice(ls, le);
+    pos = nl + 1;
+
+    if (nextTick >= 0 && nextTick < pos) {
+      nextTick = pos < lineStart ? text.indexOf("```", pos) : -1;
+      if (nextTick >= lineStart) nextTick = -1;
+    }
+    if (nextTilde >= 0 && nextTilde < pos) {
+      nextTilde = pos < lineStart ? text.indexOf("~~~", pos) : -1;
+      if (nextTilde >= lineStart) nextTilde = -1;
+    }
+
     if (openFence === null) {
       // Skip 4-space indented code blocks (not fenced openers).
       if (/^(?: {4}|\t)/.test(line)) continue;

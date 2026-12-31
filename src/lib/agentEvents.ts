@@ -95,6 +95,10 @@ interface StoredLog extends TabLog {
   heldPieces?: AgentEvent[];
   /** The running text a history read brought has every piece up to this seq; one that comes late is not added again. */
   liveSeq?: number;
+  /** Committed event ids currently in `events`, for O(1) duplicate checks on fast merge paths. */
+  eventIds: Set<string>;
+  /** Set when an in-place mutation may have broken sorted or unique-id invariants on `events`. */
+  needsCanonicalMerge?: boolean;
 }
 /** Maximum number of inactive (0-listener, non-streaming) tab logs retained in memory. */
 export const MAX_INACTIVE_TAB_LOGS = 20;
@@ -279,7 +283,7 @@ function getLog(k: string): StoredLog {
     return l;
   }
   const events: AgentEvent[] = [];
-  l = { ...EMPTY, events, stream: [], admission: { generation: 0 }, eventsVersion: 0, eventsSnapshot: EMPTY_EVENTS, committedSnapshot: EMPTY };
+  l = { ...EMPTY, events, stream: [], admission: { generation: 0 }, eventsVersion: 0, eventsSnapshot: EMPTY_EVENTS, committedSnapshot: EMPTY, eventIds: new Set() };
   logs.set(k, l);
   evictInactiveLogs(k);
   return l;
@@ -608,6 +612,11 @@ function noteProgress(log: StoredLog, sessionId: string, tabId: string, ev: Agen
   return true;
 }
 
+function recordPushedEvent(log: StoredLog, ev: AgentEvent) {
+  if (log.eventIds.has(ev.id)) log.needsCanonicalMerge = true;
+  else log.eventIds.add(ev.id);
+}
+
 export function applyEvent(ev: AgentEvent) {
   const k = key(ev.sessionId, ev.tabId);
   const log = getLog(k);
@@ -664,10 +673,16 @@ export function applyEvent(ev: AgentEvent) {
     // As `mergeTabEvents`: a saved event replaces a transient one at its seq.
     if (transient(ev) && log.events.some((known) => known.seq === ev.seq && !transient(known))) return;
     const events = log.events.filter((known) => transient(ev) || !(transient(known) && known.seq === ev.seq));
+    const removedTransient = events.length !== log.events.length;
     let at = events.length;
     while (at > 0 && events[at - 1].seq > ev.seq) at--;
     events.splice(at, 0, ev);
     log.events = events;
+    if (removedTransient) {
+      log.eventIds = new Set(events.map((item) => item.id));
+    } else {
+      recordPushedEvent(log, ev);
+    }
     log.eventsDirty = true;
     if (!ev.subagent) retirePreviews(log, p, true);
     if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) {
@@ -695,6 +710,7 @@ export function applyEvent(ev: AgentEvent) {
       }
     }
     if (priorIndex >= 0) {
+      const priorId = log.events[priorIndex].id;
       const prevPayload = log.events[priorIndex].payload as Extract<AgentEvent["payload"], { type: "usage_update" }>;
       const merged: Extract<AgentEvent["payload"], { type: "usage_update" }> = {
         ...prevPayload,
@@ -703,8 +719,14 @@ export function applyEvent(ev: AgentEvent) {
         model: p.model ?? prevPayload.model,
       };
       replaceUsageEventInPlace(log.events, priorIndex, { ...ev, payload: merged });
+      if (priorId !== ev.id) log.eventIds.delete(priorId);
+      if (log.eventIds.has(ev.id) || (priorIndex < log.events.length - 1 && ev.seq > log.events[priorIndex + 1].seq)) {
+        log.needsCanonicalMerge = true;
+      }
+      log.eventIds.add(ev.id);
     } else {
       log.events.push(ev);
+      recordPushedEvent(log, ev);
     }
     log.eventsDirty = true;
     touch(k);
@@ -712,12 +734,14 @@ export function applyEvent(ev: AgentEvent) {
   }
   if (p.type === "model_request_started") {
     log.events.push(ev);
+    recordPushedEvent(log, ev);
     log.eventsDirty = true;
     touch(k, true);
     return;
   }
   if (!ev.subagent) retirePreviews(log, p);
   log.events.push(ev);
+  recordPushedEvent(log, ev);
   log.eventsDirty = true;
   if (log.firstMessage && recordsFirstMessage(log.firstMessage, ev)) {
     log.firstTurnStartedAt = log.firstMessage.startedAt;
@@ -841,28 +865,109 @@ export async function loadAllOlderTabEvents(sessionId: string, tabId: string): P
   const initial = logs.get(k);
   if (!initial || !initial.hasMoreOlder) return;
   const token = historyReadToken(initial);
-  for (let pages = 0; pages < 500; pages++) {
-    const beforeStep = logs.get(k);
+
+  // Await any in-flight older-page fetch (or concurrent loadAllOlderTabEvents) for this generation.
+  while (true) {
+    const existing = inflightOlderLoads.get(k);
+    if (!existing || existing.incarnation !== token.incarnation || existing.generation !== token.generation) break;
+    const added = await existing.promise;
+    const afterExisting = logs.get(k);
     if (
-      !beforeStep
-      || beforeStep.admission !== token.incarnation
-      || beforeStep.admission.generation !== token.generation
-      || !beforeStep.hasMoreOlder
-    ) {
-      return;
-    }
-    const added = await loadOlderTabEvents(sessionId, tabId);
-    const afterStep = logs.get(k);
-    if (
-      !afterStep
-      || afterStep.admission !== token.incarnation
-      || afterStep.admission.generation !== token.generation
-      || !afterStep.hasMoreOlder
-      || afterStep.olderLoadError
+      !afterExisting
+      || afterExisting.admission !== token.incarnation
+      || afterExisting.admission.generation !== token.generation
+      || !afterExisting.hasMoreOlder
+      || afterExisting.olderLoadError
       || added === 0
     ) {
       return;
     }
+  }
+
+  const startLog = logs.get(k);
+  if (
+    !startLog
+    || startLog.admission !== token.incarnation
+    || startLog.admission.generation !== token.generation
+    || !startLog.hasMoreOlder
+    || startLog.oldestLoadedSeq == null
+  ) {
+    return;
+  }
+
+  // Accumulate backward pages in memory and commit them in one O(N) merge
+  // instead of re-merging and re-notifying subscribers on every page.
+  startLog.loadingOlder = true;
+  startLog.olderLoadError = undefined;
+  touch(k, true);
+
+  const promise = (async (): Promise<number> => {
+    const fetchedPages: AgentEvent[][] = [];
+    let before = startLog.oldestLoadedSeq!;
+    let hasMoreOlder = true;
+    let leadingConversation: string | null = startLog.leadingConversation ?? null;
+    let olderLoadError: string | undefined;
+
+    for (let pages = 0; pages < 500; pages++) {
+      let page: EventsTailPage;
+      try {
+        page = await runHistoryRead(true, () => fetchHistoryPage(sessionId, tabId, { before }));
+      } catch (error) {
+        olderLoadError = error instanceof Error ? error.message : String(error);
+        break;
+      }
+      const current = logs.get(k);
+      if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) {
+        return 0;
+      }
+      hasMoreOlder = page.hasMoreOlder && page.events.length > 0;
+      leadingConversation = hasMoreOlder ? (page.leadingConversation ?? null) : null;
+      if (page.oldestSeq != null) {
+        before = Math.min(before, page.oldestSeq);
+      }
+      if (page.events.length > 0) {
+        fetchedPages.push(page.events);
+      }
+      if (!hasMoreOlder || page.events.length === 0) break;
+    }
+
+    const current = logs.get(k);
+    if (!current || current.admission !== token.incarnation || current.admission.generation !== token.generation) {
+      return 0;
+    }
+    current.loadingOlder = false;
+    current.olderLoadError = olderLoadError;
+    current.hasMoreOlder = hasMoreOlder;
+    current.leadingConversation = leadingConversation;
+    current.oldestLoadedSeq = current.oldestLoadedSeq != null
+      ? Math.min(current.oldestLoadedSeq, before)
+      : before;
+
+    if (fetchedPages.length > 0) {
+      let totalEvents = 0;
+      for (let i = 0; i < fetchedPages.length; i++) totalEvents += fetchedPages[i].length;
+      const combined = new Array<AgentEvent>(totalEvents);
+      let offset = 0;
+      // Pages were fetched newest-to-oldest; flatten oldest-to-newest so mergeTabEvents hits fastPrepend.
+      for (let i = fetchedPages.length - 1; i >= 0; i--) {
+        const pageEvents = fetchedPages[i];
+        for (let j = 0; j < pageEvents.length; j++) {
+          combined[offset++] = pageEvents[j];
+        }
+      }
+      mergeTabEvents(sessionId, tabId, combined);
+      return totalEvents;
+    }
+    touch(k, true);
+    return 0;
+  })();
+
+  const entry = { incarnation: token.incarnation, generation: token.generation, promise };
+  inflightOlderLoads.set(k, entry);
+  try {
+    await promise;
+  } finally {
+    if (inflightOlderLoads.get(k) === entry) inflightOlderLoads.delete(k);
   }
 }
 
@@ -964,28 +1069,55 @@ export function mergeTabEvents(sessionId: string, tabId: string, events: AgentEv
       log.firstMessage = undefined;
     }
     if (committed.some((ev) => ev.payload.type === "turn_completed")) log.firstTurnStartedAt = undefined;
-    // Fast path for monotonic append-only replay pages (the common case for
-    // paginated `session.subscribe`): avoid O(N log N) Map/Set/sort rebuilds.
-    const lastExistingSeq = log.events.length ? log.events[log.events.length - 1].seq : 0;
-    let fastAppend = true;
-    let prevSeq = lastExistingSeq;
-    for (let i = 0; i < committed.length; i++) {
-      const ev = committed[i];
-      if (ev.seq <= prevSeq || transient(ev)) {
-        fastAppend = false;
-        break;
+    // Fast path for monotonic append-only replay pages (`session.subscribe`) and
+    // monotonic backward history pages (`loadOlderTabEvents` / `loadAllOlderTabEvents`):
+    // avoid O(N log N) Map/Set/sort rebuilds when incoming events are strictly increasing,
+    // non-transient, disjoint in seq from existing events, and free of duplicate ids.
+    let usedFastPath = false;
+    const existingLen = log.events.length;
+    if (!log.needsCanonicalMerge) {
+      const firstIncomingSeq = committed[0].seq;
+      const lastIncomingSeq = committed[committed.length - 1].seq;
+      const fastAppend = existingLen === 0 || firstIncomingSeq > log.events[existingLen - 1].seq;
+      const fastPrepend = existingLen > 0 && lastIncomingSeq < log.events[0].seq;
+      if (fastAppend || fastPrepend) {
+        let valid = true;
+        let prevSeq = 0;
+        const seenIncoming = committed.length > 1 ? new Set<string>() : null;
+        for (let i = 0; i < committed.length; i++) {
+          const ev = committed[i];
+          if (
+            (i > 0 && !(ev.seq > prevSeq))
+            || transient(ev)
+            || log.eventIds.has(ev.id)
+            || (seenIncoming !== null && seenIncoming.has(ev.id))
+          ) {
+            valid = false;
+            break;
+          }
+          if (seenIncoming !== null) seenIncoming.add(ev.id);
+          prevSeq = ev.seq;
+        }
+        if (valid) {
+          log.events = existingLen === 0
+            ? committed
+            : fastPrepend
+              ? committed.concat(log.events)
+              : log.events.concat(committed);
+          for (let i = 0; i < committed.length; i++) log.eventIds.add(committed[i].id);
+          usedFastPath = true;
+        }
       }
-      prevSeq = ev.seq;
     }
-    if (fastAppend) {
-      log.events = log.events.length ? log.events.concat(committed) : committed;
-    } else {
+    if (!usedFastPath) {
       const byId = new Map(log.events.map((ev) => [ev.id, ev]));
       for (const ev of committed) byId.set(ev.id, ev);
       const savedSeqs = new Set([...byId.values()].filter((ev) => !transient(ev)).map((ev) => ev.seq));
       log.events = [...byId.values()]
         .filter((ev) => !(transient(ev) && savedSeqs.has(ev.seq)))
         .sort((a, b) => a.seq - b.seq);
+      log.eventIds = new Set(log.events.map((ev) => ev.id));
+      log.needsCanonicalMerge = false;
     }
     // Only admitted events can retire a send. A replay can include a transient
     // indicator whose sequence was reused by a saved event after a restart.
@@ -1018,6 +1150,8 @@ export function replaceTabEvents(sessionId: string, tabId: string, events: Agent
   log.events = [...byId.values()]
     .filter((ev) => !(transient(ev) && savedSeqs.has(ev.seq)))
     .sort((a, b) => a.seq - b.seq);
+  log.eventIds = new Set(log.events.map((ev) => ev.id));
+  log.needsCanonicalMerge = false;
   log.stream = [];
   log.loadingOlder = false;
   log.firstMessage = undefined;
@@ -1281,13 +1415,41 @@ export async function reconcileAgentEvents(options?: { runtimeRestarted?: boolea
   }
 }
 
+let lastLiveTabSessions: readonly SessionEntry[] | null = null;
+let liveTabKeys = new Set<string>();
+
+function liveTabKey(sessionId: string, tabId: string): string {
+  return `${sessionId}\0${tabId}`;
+}
+
+function invalidateLiveTabCache() {
+  lastLiveTabSessions = null;
+}
+
+/** O(1) live tab lookup derived from `getSessions().sessions`, rebuilt only when the array reference changes. */
+function liveTab(sessionId: string, tabId: string): boolean {
+  const sessions = getSessions().sessions;
+  if (sessions !== lastLiveTabSessions) {
+    const next = new Set<string>();
+    for (let i = 0; i < sessions.length; i++) {
+      const session = sessions[i];
+      const tabs = session.tabs;
+      for (let j = 0; j < tabs.length; j++) {
+        next.add(liveTabKey(session.id, tabs[j].id));
+      }
+    }
+    liveTabKeys = next;
+    lastLiveTabSessions = sessions;
+  }
+  return liveTabKeys.has(liveTabKey(sessionId, tabId));
+}
+
 export async function subscribeAgentEvents() {
   if (subscribed) return;
   subscribed = true;
   onAppResume(() => void reconcileAgentEvents());
   try {
     // Events published while the live connection was down never arrived.
-    const liveTab = (sessionId: string, tabId: string) => getSessions().sessions.some((session) => session.id === sessionId && session.tabs.some((tab) => tab.id === tabId));
     await Promise.all([
       listen("local_runtime_reattached", () => void reconcileAgentEvents({ runtimeRestarted: true })),
       listen<AgentEvent>("agent_event", ({ payload }) => {
@@ -1300,12 +1462,14 @@ export async function subscribeAgentEvents() {
         if (liveTab(payload.sessionId, payload.tabId)) void reloadTabHistory(payload.sessionId, payload.tabId, payload.generation).catch(() => undefined);
       }),
       listen<string>("session_deleted", ({ payload: id }) => {
+        invalidateLiveTabCache();
         for (const k of logs.keys()) if (k.startsWith(`${id}/`)) {
           logs.delete(k);
           touch(k, true);
         }
       }),
       listen<SessionEntry>("session_updated", ({ payload: session }) => {
+        invalidateLiveTabCache();
         for (const tab of session.tabs) {
           // It carries the tab's status into the list; one not reported on its own before is news too.
           const log = logs.get(key(session.id, tab.id));

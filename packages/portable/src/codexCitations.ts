@@ -206,10 +206,33 @@ export function isCodexFileOutput(citation: CodexFileCitation): boolean {
  * whole, instead of as raw text that turns into a link.
  */
 export function withoutPartialCodexFileCitation(text: string): string {
-  const at = text.lastIndexOf(CODEX_FILE_CITATION_OPEN);
-  if (at >= 0 && text.length - at <= CODEX_FILE_CITATION_MAX_LENGTH && !closesOnItsLine(text, at + CODEX_FILE_CITATION_OPEN.length)) return text.slice(0, at);
-  for (let length = Math.min(CODEX_FILE_CITATION_OPEN.length - 1, text.length); length >= 2; length--) {
-    if (text.endsWith(CODEX_FILE_CITATION_OPEN.slice(0, length))) return text.slice(0, -length);
+  const len = text.length;
+  if (len < 2) return text;
+  // A partial marker must live on the trailing line within `CODEX_FILE_CITATION_MAX_LENGTH`
+  // bytes of EOF, so bound the search to that tail window instead of scanning from 0.
+  const windowStart = Math.max(0, len - CODEX_FILE_CITATION_MAX_LENGTH);
+  let lineStart = len;
+  while (lineStart > windowStart) {
+    const c = text.charCodeAt(lineStart - 1);
+    if (c === 10 || c === 13) break;
+    lineStart--;
+  }
+  if (lineStart === len) return text;
+  const line = lineStart === 0 ? text : text.slice(lineStart);
+  const rel = line.lastIndexOf(CODEX_FILE_CITATION_OPEN);
+  if (rel >= 0 && !closesOnItsLine(line, rel + CODEX_FILE_CITATION_OPEN.length)) {
+    return text.slice(0, lineStart + rel);
+  }
+  if (line.length >= 2) {
+    // `CODEX_FILE_CITATION_OPEN` contains only a single `:` at index 0, so only the
+    // last `:` before the final character can begin a partial open-marker prefix.
+    const colonAt = line.lastIndexOf(":", line.length - 2);
+    if (colonAt >= 0) {
+      const prefixLen = line.length - colonAt;
+      if (prefixLen < CODEX_FILE_CITATION_OPEN.length && CODEX_FILE_CITATION_OPEN.startsWith(line.slice(colonAt))) {
+        return text.slice(0, lineStart + colonAt);
+      }
+    }
   }
   return text;
 }
