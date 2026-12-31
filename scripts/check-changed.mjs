@@ -43,7 +43,7 @@ export function rustModule(file, read = (path) => readFileSync(join(ROOT, path),
  * The checks for a list of changed files, in the order they run: the quick ones first. `readers` are tests that name a
  * changed file and read it as text, which no import shows.
  */
-export function planChecks(files, { rust = true, areas = {}, readers = [] } = {}, moduleOf = rustModule) {
+export function planChecks(files, { rust = true, areas = {}, readers = [], nextest = true } = {}, moduleOf = rustModule) {
   const checks = [];
   const skipped = [];
   const add = (name, command, options = {}) => checks.push({ name, command, ...options });
@@ -72,7 +72,10 @@ export function planChecks(files, { rust = true, areas = {}, readers = [] } = {}
     // A module inside another one that runs anyway adds nothing.
     const filters = modules.filter((module) => !modules.some((other) => other !== module && module.startsWith(other)));
     const cwd = "src-tauri";
-    if (filters.length) add("Rust: tests of the changed modules", ["cargo", "test", "--locked", "--lib", "--", ...filters], { cwd, ran: true });
+    // Each test in a process of its own, as in CI: some set what a process can set only once, and fail beside each other.
+    const runner = nextest ? ["nextest", "run", "--no-fail-fast", "--locked", "--lib"] : ["test", "--locked", "--lib", "--"];
+    if (filters.length) add("Rust: tests of the changed modules", ["cargo", ...runner, ...filters], { cwd, ran: true });
+    if (filters.length && !nextest) skipped.push("Rust tests in a process each, as CI runs them: install cargo-nextest, or run a test that failed once more by its name");
     add("Rust: field names", ["cargo", "test", "--locked", "--test", "serde_field_naming"], { cwd });
     add("Rust: clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"], { cwd });
     add("Runtime: clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"], { cwd: "src-tauri/serve" });
@@ -107,6 +110,7 @@ function readersOf(files) {
   return lines(stdout ?? "");
 }
 const lines = (text) => text.split("\n").filter(Boolean);
+const hasNextest = () => spawnSync("cargo", ["nextest", "--version"], { cwd: join(ROOT, "src-tauri"), shell: process.platform === "win32" }).status === 0;
 
 function areasOf(base) {
   const found = spawnSync("python3", ["infra/ci-runners/macos-rust.py", "--base", base, "--head", "HEAD"], { cwd: ROOT, encoding: "utf8", env: { ...process.env, GITHUB_OUTPUT: "" }, shell: false });
@@ -132,7 +136,8 @@ function main(args) {
   const ref = wants("--base") ? args[args.indexOf("--base") + 1] : "origin/main";
   const base = git("merge-base", ref, "HEAD").trim();
   const files = [...new Set([...lines(git("diff", "--name-only", "--diff-filter=d", base)), ...lines(git("ls-files", "--others", "--exclude-standard"))])].filter((file) => existsSync(join(ROOT, file)));
-  const { checks, skipped } = planChecks(files, { rust: !wants("--no-rust"), areas: areasOf(base), readers: readersOf(files) });
+  const rust = !wants("--no-rust") && files.some((file) => file.startsWith("src-tauri/"));
+  const { checks, skipped } = planChecks(files, { rust: !wants("--no-rust"), areas: areasOf(base), readers: readersOf(files), nextest: rust && hasNextest() });
   console.log(`${files.length} changed ${files.length === 1 ? "file" : "files"} since ${base.slice(0, 9)} (${ref})\n`);
   if (wants("--list")) {
     for (const { name, command, cwd } of checks) console.log(`- ${name}: ${cwd ? `(cd ${cwd}) ` : ""}${command.slice(0, 8).join(" ")}${command.length > 8 ? " …" : ""}`);

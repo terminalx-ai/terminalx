@@ -68,13 +68,16 @@ interface Wait {
   remote: RemoteSession | null;
 }
 
-/** What the thing asks, read from where it is kept, and where an answer goes. Only a row that is on screen reads. */
-function useWait(thing: DeskThing, gone: boolean): Wait {
+/**
+ * What the thing asks, read from where it is kept, and where an answer goes. Only a row that is on screen reads, and one
+ * that is a single line does not read a chat elsewhere: following one brings all of it over, for words nobody asked to see.
+ */
+function useWait(thing: DeskThing, gone: boolean, folded: boolean): Wait {
   const session = thing.source === "chat" && !gone ? thing.session : null;
   const local = session && isLocal(session) ? session : null;
   const remote = session && !isLocal(session) ? session as RemoteSession : null;
   const here = useOpenWait(local);
-  const there = useRemoteAsk(remote);
+  const there = useRemoteAsk(folded ? null : remote);
   const bot = useMemo(() => botAsk(thing), [thing]);
   if (thing.source === "bot") {
     const { entry } = thing;
@@ -169,7 +172,7 @@ export function DeskRow({ thing, goneAt, closing = false, folded = false, unfold
 }) {
   const gone = goneAt !== null;
   const row = useRef<HTMLLIElement>(null);
-  const wait = useWait(thing, gone);
+  const wait = useWait(thing, gone, folded);
   // What the row last said stands while it leaves: an empty row in its place would say nothing about what was settled.
   const last = useRef(wait);
   if (!gone) last.current = wait;

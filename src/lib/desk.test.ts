@@ -104,6 +104,16 @@ describe("the front desk's queue", () => {
     expect(stopped.map((thing) => thing.source)).toEqual(["ticket"]);
   });
 
+  it("leaves out the ticket of a cloud chat that this person may not answer, unless its run wants somebody itself", () => {
+    access.blocked.add("w");
+    const cloud = chat("cloud:o:w:s", "waiting", 6, { kind: "cloud", orgId: "o", workspaceId: "w", sessionId: "s", stopped: false });
+    const ticket = (column: string) => ({ key: "k", id: "t1", place: { kind: "org", id: "o" }, issue: { identifier: "#7", title: "Search", url: "" }, column, headline: { label: "Working", tone: "info" }, note: null, pr: null, mergedBy: null, unfinished: false, takenAt: NOW.getTime() - 1000, startedAt: NOW.getTime() - 1000, endedAt: null, asOf: null, use: null, sessions: ["cloud:o:w:s"], others: [] }) as unknown as TicketCard;
+    expect(buildDesk({ ...nothing, sessions: [cloud], tickets: [ticket("working")] }).things).toEqual([]);
+    expect(buildDesk({ ...nothing, sessions: [cloud], tickets: [ticket("needs")] }).things.map((thing) => thing.source)).toEqual(["ticket"]);
+    access.blocked.clear();
+    expect(buildDesk({ ...nothing, sessions: [cloud], tickets: [ticket("working")] }).things.map((thing) => thing.source)).toEqual(["chat"]);
+  });
+
   it("asks for a plan that Autopilot stopped at, since the time it stopped", () => {
     const pipelines = [{ id: "p", author: { sessionId: "author", tabId: "t" }, modified: at(12), state: "needsYou", reason: { kind: "planApproval" } }] as unknown as IssuePipeline[];
     const { things } = buildDesk({ ...nothing, sessions: [chat("author", "idle", 300, { pipeline: pipe("Plan needs you", "warning") })], pipelines });
@@ -138,7 +148,7 @@ describe("finished work on the front desk", () => {
 });
 
 describe("what the front desk could look at", () => {
-  const known = { loaded: true, account: "read" as const, switches: "read" as const, machineList: "read" as const, machineCatalog: {}, pipelines: "read" as const, runs: null, bots: null, orgs: [], catalog: { orgs: {} }, machines: [], machineStates: {}, tickets: [] };
+  const known = { loaded: true, branches: "read" as const, account: "read" as const, switches: "read" as const, machineList: "read" as const, machineCatalog: {}, pipelines: "read" as const, runs: null, bots: null, orgs: [], catalog: { orgs: {} }, machines: [], machineStates: {}, tickets: [] };
   const states = (extra: object) => Object.fromEntries(deskSources({ ...known, ...extra }).map((source) => [source.name, source.state]));
 
   it("does not count a machine that is away as looked at", () => {

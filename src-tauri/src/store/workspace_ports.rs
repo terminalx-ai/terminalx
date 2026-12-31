@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 use anyhow::{bail, ensure, Result};
 use super::{IndexFile, SerializeDelta, SessionEntry, Touched};

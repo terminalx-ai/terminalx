@@ -11,7 +11,7 @@ import { showError } from "@/lib/errorToasts";
 import { errorMessage } from "@/lib/api";
 import { isCloudDashboardSession } from "@/lib/cloudDashboard";
 import { cn } from "@/lib/cn";
-import type { ReadyThing } from "@/lib/desk";
+import { openPrOf, type ReadyThing } from "@/lib/desk";
 import { checksFact, proofFact, sizeFact, statusChecksFact, uncommittedFact, type Fact, type FactTone } from "@/lib/deskProof";
 import { openExternalWebUrl } from "@/lib/externalUrl";
 import { isMergeRequestUrl } from "@/lib/forgeWords";
@@ -59,8 +59,8 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   context: DeskContext;
   /** Far down the list: GitHub is asked about it less often. */
   further?: boolean;
-  /** Merged from here. `late`: found out afterwards, with nobody at the row. */
-  onMerged?: (late: boolean) => void;
+  /** Which pull request was merged from here. `late`: found out afterwards, with nobody at the row. */
+  onMerged?: (number: number, late: boolean) => void;
 }) {
   const { session, view } = thing;
   const prefs = usePrefs();
@@ -71,7 +71,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
   const seen = useInSight(place);
   const [asking, setAsking] = useState(false);
   const status = (session?.rowStatus ?? null) as SessionStatusInput | null;
-  const known = status?.branchStatus?.pr?.state === "OPEN" ? status.branchStatus.pr.number : session?.pipeline?.pr?.state === "open" ? session.pipeline.pr.number : null;
+  const known = session ? openPrOf(session) : null;
   const { row, pr, stacked, stackUnread, proof, recorded, empty, fresh, merged, error, again, current } = useReadyWork(local && known !== null ? local : null, { seen, further, asking });
   const [proving, setProving] = useState(false);
   const [working, setWorking] = useState(false);
@@ -112,7 +112,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
         try { await source.deleteMergedBranch(pr.number, row.association?.url); } catch (cause) { kept = ` Its branch was kept: ${source.errorMessage(cause)}`; }
       }
       setDone({ ok: true, text: `Merged #${asked.number}${kept && `.${kept}`}` });
-      onMerged?.(false);
+      onMerged?.(asked.number, false);
       landed = true;
       await sweep(choices);
     } catch (cause) {
@@ -137,7 +137,7 @@ export function ReadyRow({ thing, goneAt = null, closing = false, context, furth
     lost.current = null;
     // The branch goes only with a merge that is known to be this one.
     setDone({ ok: true, text: `Merged #${failed.number}${failed.choices.deleteBranch ? ". Its branch was kept" : ""}` });
-    onMerged?.(true);
+    onMerged?.(failed.number, true);
     void sweep(failed.choices).catch(() => {});
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once for the merge that was found
   }, [wasMerged]);

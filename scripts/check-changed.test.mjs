@@ -29,6 +29,15 @@ describe("check-changed", () => {
     expect(names([core("store/index.rs"), serve("tests/headless_pair.rs")])).toEqual(["Rust: tests of the changed modules", "Rust: field names", "Rust: clippy", "Runtime: clippy", "Runtime: headless_pair"]);
   });
 
+  it("gives each Rust test a process of its own, or says that it could not", () => {
+    const own = planChecks([core("store/index.rs")], {}, () => "store::index::");
+    expect(own.checks[0].command).toEqual(["cargo", "nextest", "run", "--no-fail-fast", "--locked", "--lib", "store::index::"]);
+    expect(own.skipped.join()).not.toContain("nextest");
+    const shared = planChecks([core("store/index.rs")], { nextest: false }, () => "store::index::");
+    expect(shared.checks[0].command).toEqual(["cargo", "test", "--locked", "--lib", "--", "store::index::"]);
+    expect(shared.skipped.join()).toContain("cargo-nextest");
+  });
+
   it("runs a test that reads a changed file without importing it", () => {
     const { checks } = planChecks([core("events.rs")], { readers: ["src/types/events.test.ts", "mobile/src/events.test.ts"] }, () => "events::");
     expect(checks.find(({ name }) => name === "Tests that use the changed files").command).toContain("src/types/events.test.ts");
