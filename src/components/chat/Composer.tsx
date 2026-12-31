@@ -78,7 +78,9 @@ import { AttachmentChips } from "./ComposerAttachments";
 import { ComposerAiEditor, type AiEditorRangeEdit, type AiEditorSelection } from "./ComposerAiEditor";
 import { ComposerHistorySearch } from "./ComposerHistorySearch";
 import { ComposerPermissionMenu } from "./ComposerPermissionMenu";
+import { RunLocationPicker } from "./RunLocationPicker";
 import { ComposerOptionsMenu } from "./ComposerOptionsMenu";
+import { CLAUDE_CLOUD_HARNESS, isVendorCloudHarness, localHarnessForCloud } from "@/lib/vendorCloud";
 import { composerPlaceholder } from "./composerPlaceholder";
 import { nextEffortChoice } from "./ModelPickerSearch";
 import { RichComposerEditor } from "./RichComposerEditor";
@@ -242,6 +244,8 @@ export function Composer({
   onDismissFastModeNotice,
   onApplyFavouriteSlot,
   onSwitchModel,
+  onSwitchRunLocation,
+  runLocationLock,
   planMode = true,
   agentHandoff,
   hasConversation = false,
@@ -417,6 +421,10 @@ export function Composer({
   onApplyFavouriteSlot?: (slot: FavouriteModelSlot) => void;
   /** Unified model switch request from the shared AgentModelMenu (P6/P8). */
   onSwitchModel?: (req: ModelSwitchRequest) => void;
+  /** Switch between local execution and vendor cloud (`claude` ↔ `claude-cloud`, `codex` ↔ `codex-cloud`). */
+  onSwitchRunLocation?: (targetHarness: string) => void;
+  /** Tooltip reason when the Local / Cloud picker is disabled. */
+  runLocationLock?: string | null;
   /** This agent has a Plan mode it enforces: off, Shift+Tab offers no Plan and nothing is called read-only. */
   planMode?: boolean;
   /**
@@ -497,7 +505,11 @@ export function Composer({
   /** The Auto PR menu, told whether the box is too narrow for its words. */
   autoPr?: (narrow: boolean, home?: "bar" | "menu") => ReactNode;
 }) {
-  const { models: listed, refresh: refreshPickerModels, loaded: modelsLoaded } = usePickerModels(useModels(tab.harness), !modelsAreLocal, modelClient, tab.harness);
+  const inVendorCloud = isVendorCloudHarness(tab.harness);
+  const modelCatalogHarness = inVendorCloud
+    ? (localHarnessForCloud(tab.harness) ?? tab.harness)
+    : tab.harness;
+  const { models: listed, refresh: refreshPickerModels, loaded: modelsLoaded } = usePickerModels(useModels(modelCatalogHarness), !modelsAreLocal, modelClient, modelCatalogHarness);
   const model = modelForTab(listed, tab.model);
   // What may be chosen here, plus what the tab is already on if that is not among them.
   const models = useMemo(() => model && !listed.some((m) => m.id === model.id) ? [...listed, model] : listed, [listed, model?.id]);
@@ -1880,18 +1892,23 @@ export function Composer({
   // The model picker's label, and its tooltip: the whole of it when the button has to truncate.
   // An alias reads as the version it is running, once someone has said which.
   const noModelsFound = noModels && modelsLoaded && !retryingModels;
+  const isClaudeCloud = tab.harness.trim().toLowerCase() === CLAUDE_CLOUD_HARNESS;
   // It keeps the session's own model when the agent lists none: "None found" is said in the menu, not here.
-  const modelName = model ? runningModelName(model, reportedModel) : tab.model ? prettyModelId(tab.model) : "Model";
+  const modelName = isClaudeCloud
+    ? "Claude Cloud"
+    : model ? runningModelName(model, reportedModel) : tab.model ? prettyModelId(tab.model) : "Model";
   const runs = model ? aliasRuns(model, reportedModel) : null;
-  const effortName = tab.effort && (noModels || model?.efforts.length) ? (EFFORT_LABEL[tab.effort] ?? tab.effort) : null;
+  const effortName = !isClaudeCloud && tab.effort && (noModels || model?.efforts.length) ? (EFFORT_LABEL[tab.effort] ?? tab.effort) : null;
   // A level the agent reported that this model's list does not carry is still the one in use.
   const efforts = effortChoices(model, tab.effort);
   // The pickers show what the agent is running. A choice it has not confirmed yet is said beside them, not shown as made.
   // A switch said with its Undo below is not said twice.
   const pendingNote = pendingSettingsNote(switched && tab.requestedModel === switched.to ? { ...tab, requestedModel: null } : tab, models, busy);
-  const modelTitle = `Model: ${model?.alias ? `${model.label} (latest${runs ? `, running ${prettyModelId(runs)}` : ""})` : modelName}${effortName ? ` · ${effortName}` : ""}`;
+  const modelTitle = isClaudeCloud
+    ? "Claude Cloud chooses its own model."
+    : `Model: ${model?.alias ? `${model.label} (latest${runs ? `, running ${prettyModelId(runs)}` : ""})` : modelName}${effortName ? ` · ${effortName}` : ""}`;
   const permissionLabel = modeLabel(tab.permissionMode);
-  const modelLock = settingsLockedReason ?? modelLockedReason;
+  const modelLock = settingsLockedReason ?? modelLockedReason ?? (isClaudeCloud ? "Claude Cloud chooses its own model." : null);
   const modeLock = settingsLockedReason ?? modeLockedReason;
   // The picker's own id for the tab's mode; none when the agent reported one the picker does not offer (#417).
   const pickedMode = pickerMode(tab.permissionMode)?.id;
@@ -2558,6 +2575,15 @@ export function Composer({
             </ComposerModelMenuContent>
           </DropdownMenu>
 
+          {onSwitchRunLocation && (
+            <RunLocationPicker
+              harness={tab.harness}
+              disabled={disabled || busy}
+              lockReason={runLocationLock ?? settingsLockedReason}
+              onChange={onSwitchRunLocation}
+            />
+          )}
+
           {(sidekickSettings.enabled || sidekickLoadoutOpen) && (
             <Popover.Root open={sidekickLoadoutOpen} onOpenChange={setSidekickLoadoutOpen}>
               <Popover.Trigger asChild>
@@ -2647,20 +2673,22 @@ export function Composer({
                 showQuota
               />
             )}
-            <ComposerPermissionMenu
-              picked={pickedMode ?? null}
-              reported={tab.permissionMode}
-              label={permissionLabel}
-              requested={tab.requestedPermissionMode ?? null}
-              lockReason={modeLock}
-              disabled={disabled}
-              heading="What it may do without asking"
-              settingsMode={getPrefs().lastMode}
-              bypassHint={bypassHint}
-              planShortcut={planShortcut}
-              onOpenChange={setModeMenuOpen}
-              onChoose={(mode) => chooseMode(tab.harness, mode, onSetMode)}
-            />
+            {!inVendorCloud && (
+              <ComposerPermissionMenu
+                picked={pickedMode ?? null}
+                reported={tab.permissionMode}
+                label={permissionLabel}
+                requested={tab.requestedPermissionMode ?? null}
+                lockReason={modeLock}
+                disabled={disabled}
+                heading="What it may do without asking"
+                settingsMode={getPrefs().lastMode}
+                bypassHint={bypassHint}
+                planShortcut={planShortcut}
+                onOpenChange={setModeMenuOpen}
+                onChoose={(mode) => chooseMode(tab.harness, mode, onSetMode)}
+              />
+            )}
             {showAiEditor && (
               <ComposerAiEditor
                 draft={draft}

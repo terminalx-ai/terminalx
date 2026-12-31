@@ -144,8 +144,15 @@ const AGENTS = {
 export type KnownAgentId = keyof typeof AGENTS;
 export const KNOWN_AGENT_IDS = Object.freeze(Object.keys(AGENTS) as KnownAgentId[]);
 
+const CLOUD_AGENT_BASE: Readonly<Record<string, KnownAgentId>> = {
+  "claude-cloud": "claude",
+  "codex-cloud": "codex",
+};
+
 export function lookupAgent(id: string): Agent | undefined {
-  return AGENTS[id.toLowerCase() as KnownAgentId];
+  const lower = id.toLowerCase();
+  const base = CLOUD_AGENT_BASE[lower];
+  return AGENTS[(base ?? lower) as KnownAgentId];
 }
 
 /** Who makes a known agent ("OpenAI"), or `undefined` when that is not on record. */
@@ -154,6 +161,9 @@ export function agentVendor(id: string): string | undefined {
 }
 
 export function agentName(id: string): string {
+  const lower = id.toLowerCase();
+  const base = CLOUD_AGENT_BASE[lower];
+  if (base) return `${AGENTS[base].name} (Cloud)`;
   return lookupAgent(id)?.name ?? (id.trim() || "Unknown agent");
 }
 

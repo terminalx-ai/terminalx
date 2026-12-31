@@ -5769,6 +5769,26 @@ impl WorkspaceRpc {
                 return Err(RpcError::invalid(format!("unknown permission mode {mode}")));
             }
         }
+        if let Some(local_agent) = crate::structured_chat::vendor_cloud::local_harness_for_cloud(agent) {
+            if !crate::structured_chat::vendor_cloud::vendor_cloud_supported_on_host() {
+                return Err(RpcError::new(
+                    "unavailable",
+                    "Cloud chats are currently available on macOS and Linux.",
+                ));
+            }
+            let backing = self
+                .offered_agents()
+                .into_iter()
+                .find(|harness| harness.id == local_agent)
+                .ok_or_else(|| RpcError::invalid(format!("agent {agent} is not offered")))?;
+            if !backing.available {
+                return Err(RpcError::new(
+                    "unavailable",
+                    format!("{} is not installed in this workspace", backing.name),
+                ));
+            }
+            return Ok(());
+        }
         let agent = self
             .offered_agents()
             .into_iter()
@@ -5844,6 +5864,11 @@ impl WorkspaceRpc {
                     "modes": modes,
                     "defaultMode": index::DEFAULT_PERMISSION_MODE,
                 });
+                if crate::structured_chat::vendor_cloud::vendor_cloud_supported_on_host()
+                    && crate::structured_chat::vendor_cloud::cloud_harness_for_local(&agent.id).is_some()
+                {
+                    described["vendorCloud"] = json!(true);
+                }
                 if let Some(sign_in) = sign_ins.get(&agent.id) {
                     described["version"] = json!(sign_in.version);
                     described["signIn"] = json!(sign_in.state);
@@ -7504,6 +7529,11 @@ impl WorkspaceRpc {
         let model = required_str(&params, "model")?;
         if model.trim().is_empty() || model.len() > 200 {
             return Err(RpcError::invalid("model must be a non-empty short string"));
+        }
+        if crate::harness::HarnessId::parse(&tab.harness).settings().model
+            == crate::harness::settings::Apply::Unsupported
+        {
+            return Err(RpcError::invalid("This agent chooses its own model."));
         }
         crate::harness::claude::models::validate(&tab.harness, model).map_err(|error| RpcError::invalid(error.to_string()))?;
         let settings = crate::cloud_agents::Settings { model: Some(model.to_string()), effort: None, mode: None };
