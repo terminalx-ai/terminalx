@@ -26,6 +26,7 @@ Run them from the repository root. Node 24, pnpm, and the Rust version in `rust-
 pnpm install --frozen-lockfile
 TERMINALX_HOME=~/.raccoon-dev pnpm tauri:dev                 # the app, with a data folder of its own
 
+pnpm check:changed                                           # the checks that belong to what you changed; --list only names them
 pnpm exec tsc --noEmit
 pnpm lint:type-scale
 pnpm vitest run src/lib/sessionNames.test.ts                 # one test file
